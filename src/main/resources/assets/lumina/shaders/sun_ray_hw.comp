@@ -1,0 +1,74 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform SunRaySettings {
+    vec4 sunDirection;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 cameraBlockPosition;
+    vec4 cameraOffset;
+};
+
+layout(set = 0, binding = 1) uniform sampler2D albedoTex;
+layout(set = 0, binding = 2) uniform sampler2D normalTex;
+layout(set = 0, binding = 3) uniform sampler2D depthTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
+layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+
+#include "include/sun_shade.glsl"
+#define LUMINA_NON_OPAQUE_ATTR_BINDING 7
+#include "include/rt_query.glsl"
+
+vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
+    float depth = texture(depthTex, uv).r;
+    vec4 view = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    return view.xyz / view.w;
+}
+
+vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
+    vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
+    vec3 right = viewPositionAt(uv + vec2(texel.x, 0.0), inverseProjection);
+    vec3 left = viewPositionAt(uv - vec2(texel.x, 0.0), inverseProjection);
+    vec3 up = viewPositionAt(uv + vec2(0.0, texel.y), inverseProjection);
+    vec3 down = viewPositionAt(uv - vec2(0.0, texel.y), inverseProjection);
+    return normalize(cross(right - left, up - down));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(albedoTex, 0);
+    if (pixel.x >= size.x || pixel.y >= size.y) {
+        return;
+    }
+
+    mat4 inverseProjection = inverse(projection);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec3 albedo = texture(albedoTex, uv).rgb;
+    float depth = texture(depthTex, uv).r;
+    if (depth <= 0.0) {
+        imageStore(outputColor, pixel, vec4(albedo, 1.0));
+        return;
+    }
+
+    vec3 normal = texture(normalTex, uv).xyz;
+    if (dot(normal, normal) < 0.01) {
+        normal = viewNormalFromDepth(uv, inverseProjection);
+    }
+
+    normal = normalize(normal);
+    vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
+    vec3 sunDir = normalize(sunDirection.xyz);
+
+    vec4 viewPos = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    viewPos /= viewPos.w;
+    vec3 relativeWorldPos = cameraOffset.xyz + mat3(viewToWorld) * viewPos.xyz;
+    float nDotL = max(dot(worldNormal, sunDir), 0.0);
+    vec3 visibility = vec3(1.0);
+    if (nDotL > 0.0 && sunDirection.w > 0.0) {
+        visibility = luminaRayQuerySun(relativeWorldPos + worldNormal * 0.002, sunDir);
+    }
+
+    imageStore(outputColor, pixel, vec4(luminaShadeSun(albedo, visibility, nDotL, sunDirection.w), 1.0));
+}

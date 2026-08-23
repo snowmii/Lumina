@@ -1,0 +1,13 @@
+{
+  "key.lumina.options": "Open Lumina Options",
+  "options.lumina.title": "Lumina Options",
+  "options.lumina.sun_azimuth": "Sun yaw offset",
+  "options.lumina.sun_intensity": "Sun intensity",
+  "options.lumina.block_light_intensity": "Block light intensity",
+  "options.lumina.rays_per_pixel": "Rays per pixel",
+  "options.lumina.hardware_ray_tracing": "Hardware ray tracing",
+  "options.lumina.temporal_accumulation": "Temporal accumulation",
+  "options.lumina.temporal_accumulation.tooltip": "Accumulates emissive samples over frames. Turns DLSS (jitter / Ray Reconstruction) off while enabled.",
+  "options.lumina.light_reguess": "Emissive light re-guess",
+  "options.lumina.light_reguess.tooltip": "When a sampled light is occluded, try other nearby lights (up to 8) before giving up."
+}

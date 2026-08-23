@@ -1,0 +1,225 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform EmissiveRaySettings {
+    vec4 unusedSunDirection;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 cameraBlockPosition;
+    vec4 cameraOffset;
+    ivec4 emissiveInfo;
+};
+
+layout(set = 0, binding = 1) uniform sampler2D albedoTex;
+layout(set = 0, binding = 2) uniform sampler2D normalTex;
+layout(set = 0, binding = 3) uniform sampler2D depthTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
+layout(set = 0, binding = 6) uniform sampler2D emissiveLights;
+layout(set = 0, binding = 7) uniform isampler2D emissiveRanges;
+layout(set = 0, binding = 8) uniform sampler2D blockAtlas;
+
+const float LUMINA_SUN_MAX_DISTANCE = 48.0;
+#define LUMINA_NON_OPAQUE_ATTR_BINDING 9
+#include "include/rt_query.glsl"
+
+ivec3 luminaSectionAt(ivec3 cell) {
+    return ivec3(
+        cell.x >= 0 ? cell.x / 16 : (cell.x - 15) / 16,
+        cell.y >= 0 ? cell.y / 16 : (cell.y - 15) / 16,
+        cell.z >= 0 ? cell.z / 16 : (cell.z - 15) / 16
+    );
+}
+
+int luminaSectionPage(ivec3 section) {
+    ivec3 slot = ivec3(
+        (section.x % 8 + 8) % 8,
+        (section.y % 8 + 8) % 8,
+        (section.z % 8 + 8) % 8
+    );
+    return slot.x + slot.y * 8 + slot.z * 64;
+}
+
+vec4 luminaUnpackStoredRgba(float packed, float alpha) {
+    uint bits = uint(packed);
+    return vec4(float(bits & 255u), float((bits >> 8) & 255u),
+                float((bits >> 16) & 255u), alpha * 255.0) / 255.0;
+}
+
+const float PI = 3.14159265359;
+const int EMISSIVE_TRIANGLE_TEXELS = 6;
+const int EMISSIVE_ATLAS_WIDTH = 1024;
+
+uint wangHash(uint seed) {
+    seed += seed << 10u;
+    seed ^= seed >> 6u;
+    seed += seed << 3u;
+    seed ^= seed >> 11u;
+    seed += seed << 15u;
+    return seed;
+}
+
+float nextFloat(inout uint seed) {
+    seed = wangHash(seed);
+    return float(seed) * (1.0 / 4294967296.0);
+}
+
+vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
+    float depth = texture(depthTex, uv).r;
+    vec4 view = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    return view.xyz / view.w;
+}
+
+vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
+    vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
+    vec3 right = viewPositionAt(uv + vec2(texel.x, 0.0), inverseProjection);
+    vec3 left = viewPositionAt(uv - vec2(texel.x, 0.0), inverseProjection);
+    vec3 up = viewPositionAt(uv + vec2(0.0, texel.y), inverseProjection);
+    vec3 down = viewPositionAt(uv - vec2(0.0, texel.y), inverseProjection);
+    return normalize(cross(right - left, up - down));
+}
+
+ivec2 emissiveTexelPos(int triangle, int texel) {
+    int linear = triangle * EMISSIVE_TRIANGLE_TEXELS + texel;
+    return ivec2(linear % EMISSIVE_ATLAS_WIDTH, linear / EMISSIVE_ATLAS_WIDTH);
+}
+
+vec4 emissiveData(int triangle, int vertex, int offset) {
+    return texelFetch(emissiveLights, emissiveTexelPos(triangle, vertex * 2 + offset), 0);
+}
+
+vec3 emissivePosition(int triangle, int vertex) {
+    return emissiveData(triangle, vertex, 0).xyz;
+}
+
+vec2 emissiveUv(int triangle, int vertex) {
+    return vec2(emissiveData(triangle, vertex, 0).w, emissiveData(triangle, vertex, 1).x);
+}
+
+vec4 emissiveTint(int triangle, int vertex) {
+    vec4 data = emissiveData(triangle, vertex, 1);
+    return luminaUnpackStoredRgba(data.y, data.z);
+}
+
+float emissiveLevel(int triangle) {
+    return emissiveData(triangle, 0, 1).w;
+}
+
+ivec2 emissiveRangeAt(ivec3 section) {
+    int page = luminaSectionPage(section);
+    return texelFetch(emissiveRanges, ivec2(page % 32, page / 32), 0).xy;
+}
+
+int pickLocalEmissive(vec3 absSurface, inout uint seed, out int poolCount) {
+    ivec3 centerSection = luminaSectionAt(ivec3(floor(absSurface)));
+    int starts[27];
+    int counts[27];
+    int buckets = 0;
+    poolCount = 0;
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                ivec2 range = emissiveRangeAt(centerSection + ivec3(dx, dy, dz));
+                if (range.y > 0) {
+                    starts[buckets] = range.x;
+                    counts[buckets] = range.y;
+                    poolCount += range.y;
+                    buckets++;
+                }
+            }
+        }
+    }
+    if (poolCount <= 0) return -1;
+    int pick = min(int(nextFloat(seed) * float(poolCount)), poolCount - 1);
+    for (int i = 0; i < 27; ++i) {
+        if (i >= buckets) break;
+        if (pick < counts[i]) return starts[i] + pick;
+        pick -= counts[i];
+    }
+    return starts[0];
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(albedoTex, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    float depth = texture(depthTex, uv).r;
+    int count = emissiveInfo.x;
+    if (depth <= 0.0 || count <= 0) {
+        imageStore(outputColor, pixel, vec4(0.0));
+        return;
+    }
+
+    mat4 inverseProjection = inverse(projection);
+    vec3 albedo = texture(albedoTex, uv).rgb;
+    vec3 normal = texture(normalTex, uv).xyz;
+    if (dot(normal, normal) < 0.01) normal = viewNormalFromDepth(uv, inverseProjection);
+    normal = normalize(normal);
+    vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
+    vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
+    vec3 absSurface = surfacePos + vec3(cameraBlockPosition.xyz);
+
+    int rays = clamp(emissiveInfo.w, 1, 16);
+    vec3 contribution = vec3(0.0);
+    uint seed = wangHash(uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(emissiveInfo.y) * 26699u);
+
+    for (int ray = 0; ray < 16; ++ray) {
+        if (ray >= rays || count <= 0) break;
+        int lightAttempts = clamp(emissiveInfo.z, 1, 8);
+        for (int attempt = 0; attempt < lightAttempts; ++attempt) {
+            int poolCount;
+            int triangle = pickLocalEmissive(absSurface, seed, poolCount);
+            if (triangle < 0 || poolCount <= 0) break;
+            vec3 a = emissivePosition(triangle, 0);
+            vec3 b = emissivePosition(triangle, 1);
+            vec3 c = emissivePosition(triangle, 2);
+            vec3 normalVector = cross(b - a, c - a);
+            float area = 0.5 * length(normalVector);
+            vec3 faceNormal = normalize(normalVector);
+            vec3 center = (a + b + c) / 3.0;
+            float radius = max(length(a - center), max(length(b - center), length(c - center)));
+            float root = sqrt(nextFloat(seed));
+            vec3 barycentric = vec3(1.0 - root, root * (1.0 - nextFloat(seed)), 0.0);
+            barycentric.z = 1.0 - barycentric.x - barycentric.y;
+            vec3 sampleWorld = a * barycentric.x + b * barycentric.y + c * barycentric.z;
+            vec2 sampleUv = emissiveUv(triangle, 0) * barycentric.x
+                + emissiveUv(triangle, 1) * barycentric.y
+                + emissiveUv(triangle, 2) * barycentric.z;
+            vec4 tint = emissiveTint(triangle, 0) * barycentric.x
+                + emissiveTint(triangle, 1) * barycentric.y
+                + emissiveTint(triangle, 2) * barycentric.z;
+            vec4 emitter = textureLod(blockAtlas, sampleUv, 0.0) * tint;
+            vec3 sampleRelative = sampleWorld - vec3(cameraBlockPosition.xyz);
+            vec3 toLight = sampleRelative - surfacePos;
+            float distanceToLight = length(toLight);
+            float level = emissiveLevel(triangle);
+            bool frontFacing = area > 0.000001 && dot(normalVector, absSurface - center) > 0.0;
+            bool inRange = length(center - absSurface) <= level + radius && distanceToLight <= level;
+            if (!(frontFacing && inRange && emitter.a > 0.001 && distanceToLight > 0.001)) continue;
+
+            vec3 direction = toLight / distanceToLight;
+            float nDotLSigned = dot(worldNormal, direction);
+            float nDotL = abs(nDotLSigned);
+            float nDotEmit = max(dot(faceNormal, -direction), 0.0);
+            if (nDotL <= 0.0 || nDotEmit <= 0.0) continue;
+
+            // Match sun bias (0.002), not 0.05 — large bias + short rays speckles visibility.
+            vec3 origin = surfacePos + worldNormal * (0.002 * sign(nDotLSigned + 1e-8));
+            toLight = sampleRelative - origin;
+            distanceToLight = length(toLight);
+            direction = toLight / max(distanceToLight, 1e-8);
+            vec3 visibility = luminaRayQueryToLight(origin, direction, distanceToLight);
+            if (dot(visibility, visibility) <= 1.0e-8) continue;
+
+            vec3 radiance = emitter.rgb * emitter.a * (level / 15.0) * PI * cameraOffset.w;
+            contribution += albedo * visibility * radiance * nDotL * nDotEmit * (float(poolCount) * area / max(distanceToLight * distanceToLight, 0.0001)) / PI;
+            break;
+        }
+    }
+
+    contribution /= float(rays);
+    imageStore(outputColor, pixel, vec4(contribution, 1.0));
+}

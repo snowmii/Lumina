@@ -1,0 +1,281 @@
+package me.snowmii.lumina
+
+import me.snowmii.vklib.api.ImageBinding
+import me.snowmii.vklib.api.VulkanContext
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
+import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VkCommandBuffer
+import org.lwjgl.vulkan.VkDevice
+import org.lwjgl.vulkan.VkImageCopy
+import org.lwjgl.vulkan.VkImageCreateInfo
+import org.lwjgl.vulkan.VkImageViewCreateInfo
+import org.lwjgl.vulkan.VkMemoryRequirements
+import org.lwjgl.vulkan.VkPhysicalDevice
+
+/** RGBA16F storage target for hardware ray passes, copied into a RenderPearl target each frame. */
+internal class HardwareRayOutput(
+	context: VulkanContext,
+) : AutoCloseable {
+	private val device: VkDevice = context.requireVkDevice()
+	private val physicalDevice: VkPhysicalDevice = context.requireVkPhysicalDevice()
+
+	private var width = 0
+	private var height = 0
+	private var image = 0L
+	private var imageView = 0L
+	private var memory = 0L
+	private var needsGeneralLayout = false
+
+	fun ensure(newWidth: Int, newHeight: Int): ImageBinding {
+		if (newWidth != width || newHeight != height) {
+			destroyImage()
+			width = newWidth
+			height = newHeight
+			createImage()
+			needsGeneralLayout = true
+		}
+		return ImageBinding(imageView, image, FORMAT)
+	}
+
+	fun transitionLayoutIfNeeded(commandBuffer: VkCommandBuffer) {
+		val firstUse = needsGeneralLayout
+		needsGeneralLayout = false
+		recordImageBarrier(
+			commandBuffer,
+			image,
+			if (firstUse) VK10.VK_IMAGE_LAYOUT_UNDEFINED else VK10.VK_IMAGE_LAYOUT_GENERAL,
+			VK10.VK_IMAGE_LAYOUT_GENERAL,
+			if (firstUse) 0 else VK10.VK_ACCESS_TRANSFER_READ_BIT,
+			VK10.VK_ACCESS_SHADER_WRITE_BIT,
+			if (firstUse) VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT else VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		)
+	}
+
+	fun copyTo(commandBuffer: VkCommandBuffer, destination: ImageBinding) {
+		MemoryStack.stackPush().use { stack ->
+			val barriers = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(2, stack)
+			barriers[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+			barriers[0].srcAccessMask(VK10.VK_ACCESS_SHADER_WRITE_BIT)
+			barriers[0].dstAccessMask(VK10.VK_ACCESS_TRANSFER_READ_BIT)
+			barriers[0].oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			barriers[0].newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			barriers[0].srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barriers[0].dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barriers[0].image(image)
+			barriers[0].subresourceRange()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.baseMipLevel(0)
+				.levelCount(1)
+				.baseArrayLayer(0)
+				.layerCount(1)
+
+			barriers[1].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+			barriers[1].srcAccessMask(0)
+			barriers[1].dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+			barriers[1].oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			barriers[1].newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			barriers[1].srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barriers[1].dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barriers[1].image(destination.image)
+			barriers[1].subresourceRange()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.baseMipLevel(0)
+				.levelCount(1)
+				.baseArrayLayer(0)
+				.layerCount(1)
+
+			VK10.vkCmdPipelineBarrier(
+				commandBuffer,
+				VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0,
+				null as org.lwjgl.vulkan.VkMemoryBarrier.Buffer?,
+				null,
+				barriers,
+			)
+
+			val region = VkImageCopy.calloc(1, stack)
+			region[0]
+				.srcSubresource()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.mipLevel(0)
+				.baseArrayLayer(0)
+				.layerCount(1)
+			region[0]
+				.dstSubresource()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.mipLevel(0)
+				.baseArrayLayer(0)
+				.layerCount(1)
+			region[0].extent().set(width, height, 1)
+			VK10.vkCmdCopyImage(
+				commandBuffer,
+				image,
+				VK10.VK_IMAGE_LAYOUT_GENERAL,
+				destination.image,
+				VK10.VK_IMAGE_LAYOUT_GENERAL,
+				region,
+			)
+
+			val postCopy = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack)
+			postCopy[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+			postCopy[0].srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+			postCopy[0].dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
+			postCopy[0].oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			postCopy[0].newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+			postCopy[0].srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			postCopy[0].dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			postCopy[0].image(destination.image)
+			postCopy[0].subresourceRange()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.baseMipLevel(0)
+				.levelCount(1)
+				.baseArrayLayer(0)
+				.layerCount(1)
+			VK10.vkCmdPipelineBarrier(
+				commandBuffer,
+				VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				0,
+				null as org.lwjgl.vulkan.VkMemoryBarrier.Buffer?,
+				null,
+				postCopy,
+			)
+		}
+	}
+
+	private fun recordImageBarrier(
+		commandBuffer: VkCommandBuffer,
+		targetImage: Long,
+		oldLayout: Int,
+		newLayout: Int,
+		srcAccess: Int,
+		dstAccess: Int,
+		srcStage: Int,
+		dstStage: Int,
+	) {
+		MemoryStack.stackPush().use { stack ->
+			val barrier = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack)
+			barrier[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+			barrier[0].srcAccessMask(srcAccess)
+			barrier[0].dstAccessMask(dstAccess)
+			barrier[0].oldLayout(oldLayout)
+			barrier[0].newLayout(newLayout)
+			barrier[0].srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barrier[0].dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+			barrier[0].image(targetImage)
+			barrier[0].subresourceRange()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.baseMipLevel(0)
+				.levelCount(1)
+				.baseArrayLayer(0)
+				.layerCount(1)
+			VK10.vkCmdPipelineBarrier(
+				commandBuffer,
+				srcStage,
+				dstStage,
+				0,
+				null as org.lwjgl.vulkan.VkMemoryBarrier.Buffer?,
+				null,
+				barrier,
+			)
+		}
+	}
+
+	private fun createImage() {
+		val imageInfo = VkImageCreateInfo.calloc()
+		val imageHandle = MemoryUtil.memAllocLong(1)
+		try {
+			imageInfo.sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+			imageInfo.imageType(VK10.VK_IMAGE_TYPE_2D)
+			imageInfo.format(FORMAT)
+			imageInfo.extent().set(width, height, 1)
+			imageInfo.mipLevels(1)
+			imageInfo.arrayLayers(1)
+			imageInfo.samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+			imageInfo.tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+			imageInfo.usage(VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+			imageInfo.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+			imageInfo.initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+			VulkanRtBuffers.checkVk(VK10.vkCreateImage(device, imageInfo, null, imageHandle), "vkCreateImage")
+			image = imageHandle.get(0)
+		} finally {
+			imageInfo.free()
+			MemoryUtil.memFree(imageHandle)
+		}
+
+		val requirements = VkMemoryRequirements.calloc()
+		try {
+			VK10.vkGetImageMemoryRequirements(device, image, requirements)
+			val memoryHandle = MemoryUtil.memAllocLong(1)
+			try {
+				val allocateInfo = org.lwjgl.vulkan.VkMemoryAllocateInfo.calloc()
+				try {
+					allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+					allocateInfo.allocationSize(requirements.size())
+					allocateInfo.memoryTypeIndex(
+						VulkanRtBuffers.findMemoryType(
+							physicalDevice,
+							requirements.memoryTypeBits(),
+							VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+						)
+					)
+					VulkanRtBuffers.checkVk(VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory")
+					memory = memoryHandle.get(0)
+				} finally {
+					allocateInfo.free()
+				}
+				VulkanRtBuffers.checkVk(VK10.vkBindImageMemory(device, image, memory, 0), "vkBindImageMemory")
+			} finally {
+				MemoryUtil.memFree(memoryHandle)
+			}
+		} finally {
+			requirements.free()
+		}
+
+		val viewInfo = VkImageViewCreateInfo.calloc()
+		val viewHandle = MemoryUtil.memAllocLong(1)
+		try {
+			viewInfo.sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+			viewInfo.image(image)
+			viewInfo.viewType(VK10.VK_IMAGE_VIEW_TYPE_2D)
+			viewInfo.format(FORMAT)
+			viewInfo.subresourceRange()
+				.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+				.baseMipLevel(0)
+				.levelCount(1)
+				.baseArrayLayer(0)
+				.layerCount(1)
+			VulkanRtBuffers.checkVk(VK10.vkCreateImageView(device, viewInfo, null, viewHandle), "vkCreateImageView")
+			imageView = viewHandle.get(0)
+		} finally {
+			viewInfo.free()
+			MemoryUtil.memFree(viewHandle)
+		}
+	}
+
+	private fun destroyImage() {
+		if (imageView != 0L) {
+			VK10.vkDestroyImageView(device, imageView, null)
+			imageView = 0L
+		}
+		if (image != 0L) {
+			VK10.vkDestroyImage(device, image, null)
+			image = 0L
+		}
+		if (memory != 0L) {
+			VK10.vkFreeMemory(device, memory, null)
+			memory = 0L
+		}
+		width = 0
+		height = 0
+	}
+
+	override fun close() = destroyImage()
+
+	companion object {
+		private const val FORMAT = VK10.VK_FORMAT_R16G16B16A16_SFLOAT
+	}
+}

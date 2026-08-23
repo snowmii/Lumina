@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "package": "me.snowmii.lumina.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "BlockRenderMixin",
+    "CardinalLightingMixin",
+    "DebugScreenEntriesInvoker",
+    "FogRendererMixin",
+    "FrontendCommandEncoderMixin",
+    "FrontendRenderPassMixin",
+    "GameRendererMixin",
+    "LevelExtractorAccesor",
+    "LightmapMixin",
+    "ProjectionMatrixBufferMixin",
+    "RenderSystemMixin",
+    "SectionCompilerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}
