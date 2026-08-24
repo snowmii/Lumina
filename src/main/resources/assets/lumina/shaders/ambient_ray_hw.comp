@@ -74,19 +74,65 @@ vec3 sampleHemisphere(vec3 hemisphereNormal, inout uint seed) {
     return normalize(t * local.x + b * local.y + hemisphereNormal * local.z);
 }
 
+vec3 currentBlasWireframe(vec3 origin, vec3 direction, int targetInstance) {
+    if (targetInstance < 0) return vec3(1.0, 0.0, 1.0);
+    rayQueryEXT query;
+    rayQueryInitializeEXT(
+        query,
+        sceneTlas,
+        gl_RayFlagsNoOpaqueEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFFu,
+        origin,
+        0.001,
+        direction,
+        64.0
+    );
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
+            && int(rayQueryGetIntersectionInstanceIdEXT(query, false)) == targetInstance) {
+            rayQueryConfirmIntersectionEXT(query);
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        return vec3(0.0);
+    }
+    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    float edgeDistance = min(1.0 - bary.x - bary.y, min(bary.x, bary.y));
+    float edge = 1.0 - smoothstep(0.0, 0.025, edgeDistance);
+    uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    uint geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    uint hash = wangHash(primitive ^ (geometry * 0x9E3779B9u));
+    vec3 triangleColor = vec3(
+        float(hash & 255u),
+        float((hash >> 8u) & 255u),
+        float((hash >> 16u) & 255u)
+    ) / 255.0;
+    triangleColor = triangleColor * 0.75 + 0.15;
+    return mix(triangleColor * 0.35, vec3(4.0), edge);
+}
+
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(albedoTex, 0);
     if (any(greaterThanEqual(pixel, size))) return;
 
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    int debugMode = sampleInfo.x;
+    mat4 inverseProjection = inverse(projection);
     float depth = texture(depthTex, uv).r;
     if (depth <= 0.0) {
         imageStore(outputColor, pixel, vec4(0.0));
         return;
     }
 
-    mat4 inverseProjection = inverse(projection);
+    if (debugMode == 3) {
+        vec3 viewRay = viewPositionAt(uv, inverseProjection);
+        vec3 direction = normalize(mat3(viewToWorld) * viewRay);
+        vec3 color = currentBlasWireframe(cameraOffset.xyz, direction, cameraBlockPosition.w);
+        imageStore(outputColor, pixel, vec4(color, 1.0));
+        return;
+    }
+
     vec3 albedo = texture(albedoTex, uv).rgb;
     vec3 normal = texture(normalTex, uv).xyz;
     if (dot(normal, normal) < 0.01) normal = viewNormalFromDepth(uv, inverseProjection);
@@ -94,7 +140,6 @@ void main() {
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
 
-    int debugMode = sampleInfo.x;
     if (debugMode == 2) {
         imageStore(outputColor, pixel, vec4(worldNormal * 0.5 + 0.5, 1.0));
         return;
@@ -102,13 +147,14 @@ void main() {
 
     bool debugMaterial = debugMode == 1;
     float screenEmissiveLevel;
+    vec3 screenHitColor;
     int screenMaterial = luminaProbeScreenMaterial(
-        surfacePos, cameraOffset.xyz, debugMaterial, screenEmissiveLevel
+        surfacePos, cameraOffset.xyz, debugMaterial, screenEmissiveLevel, screenHitColor
     );
     if (debugMaterial) {
         vec3 color = screenMaterial == 5 ? vec3(4.0, 0.0, 4.0)
             : (screenMaterial == 4 ? vec3(4.0, 4.0, 0.0)
-            : (screenMaterial == 2 ? vec3(0.0, 4.0, 0.0)
+            : (screenMaterial == 2 ? screenHitColor * 2.0
             : (screenMaterial == 1 ? vec3(0.0, 0.0, 4.0) : vec3(4.0, 0.0, 0.0))));
         imageStore(outputColor, pixel, vec4(color, 1.0));
         return;

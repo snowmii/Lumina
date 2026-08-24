@@ -350,11 +350,13 @@ object HardwareRayTracer {
 					frame.cameraBlockPosition.x,
 					frame.cameraBlockPosition.y,
 					frame.cameraBlockPosition.z,
-					frame.rayScene.trianglePageHeight,
+					sceneAcceleration?.currentSectionInstanceId() ?: -1,
 				)
 				.putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
 				.putIVec4(
 					when {
+						net.minecraft.client.Minecraft.getInstance().debugEntries
+							.isCurrentlyEnabled(Lumina.CURRENT_BLAS_WIREFRAME_DEBUG) -> 3
 						net.minecraft.client.Minecraft.getInstance().debugEntries
 							.isCurrentlyEnabled(Lumina.AMBIENT_NORMAL_DEBUG) -> 2
 						net.minecraft.client.Minecraft.getInstance().debugEntries

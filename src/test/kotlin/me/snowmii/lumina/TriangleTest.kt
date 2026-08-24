@@ -37,4 +37,5 @@ class TriangleTest {
 
         assertEquals(0, Triangle.emissiveCellIndex(boundaryQuad, true, solid, occupied, emission))
     }
+
 }

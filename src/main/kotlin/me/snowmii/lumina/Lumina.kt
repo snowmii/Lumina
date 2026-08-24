@@ -4,10 +4,6 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mojang.blaze3d.platform.InputConstants
-import me.snowmii.dlss.api.BeforeDlssEvaluation
-import me.snowmii.dlss.api.RayReconstruction
-import me.snowmii.dlss.api.rayReconstructionGuidesOf
-import me.snowmii.dlss.client.ClientRuntime
 import net.minecraft.client.Minecraft
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.loader.api.FabricLoader
@@ -37,6 +33,9 @@ object Lumina : ClientModInitializer {
 
     @JvmField
     val AMBIENT_NORMAL_DEBUG: Identifier = id("ambient_normals")
+
+    @JvmField
+    val CURRENT_BLAS_WIREFRAME_DEBUG: Identifier = id("current_blas_wireframe")
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -103,25 +102,12 @@ object Lumina : ClientModInitializer {
             AMBIENT_NORMAL_DEBUG,
             LuminaMaterialDebugEntry,
         )
+        me.snowmii.lumina.mixin.DebugScreenEntriesInvoker.luminaRegister(
+            CURRENT_BLAS_WIREFRAME_DEBUG,
+            LuminaMaterialDebugEntry,
+        )
 
-        BeforeDlssEvaluation.EVENT.register { renderWorldIfNeeded() }
-
-        if (mcDlssLoaded) {
-            // mc-dlss owns the RR toggle; Lumina only supplies guides when asked.
-            RayReconstruction.guides = {
-                // Accum owns denoising; do not hand guides to RR while it is on.
-                if (temporalAccumulation) null
-                else guides?.let {
-                    rayReconstructionGuidesOf(
-                        it.noisyColor,
-                        it.diffuseAlbedo,
-                        it.specularAlbedo,
-                        it.normalRoughness,
-                        it.specularHitDistance,
-                    )
-                }
-            }
-        }
+        if (mcDlssLoaded) McDlssIntegration.install()
 
         val optionsKey = KeyMappingHelper.registerKeyMapping(
             KeyMapping(
@@ -150,14 +136,7 @@ object Lumina : ClientModInitializer {
 
     /** Forces DLSS off so projection jitter / RR cannot fight Lumina history. */
     fun disableDlssForAccumulation() {
-        if (!mcDlssLoaded || !temporalAccumulation) return
-        val controls = ClientRuntime.active().activeControls()
-        if (controls != null) {
-            if (controls.rayReconstructionEnabled) controls.setRayReconstructionEnabled(false)
-            if (controls.enabled) controls.setEnabled(false)
-        } else {
-            RayReconstruction.enabled = false
-        }
+        if (mcDlssLoaded && temporalAccumulation) McDlssIntegration.disableForAccumulation()
     }
 
     fun loadConfig() {

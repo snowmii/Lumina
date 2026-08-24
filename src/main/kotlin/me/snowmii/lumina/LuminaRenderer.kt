@@ -12,10 +12,6 @@ import com.mojang.renderpearl.frontend.FrontendRenderPipeline
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.dlss.api.RayReconstruction
-import me.snowmii.dlss.api.RayReconstructionGuides
-import me.snowmii.dlss.api.rayReconstructionGuidesOf
-import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.mixin.LevelExtractorAccesor
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
@@ -278,18 +274,7 @@ class LuminaRenderer {
             specularHitDistance = specularHitDistance!!.view,
         )
         Lumina.guides = guideFrame
-        val rrGuides = if (Lumina.mcDlssLoaded) {
-            rayReconstructionGuidesOf(
-                guideFrame.noisyColor,
-                guideFrame.diffuseAlbedo,
-                guideFrame.specularAlbedo,
-                guideFrame.normalRoughness,
-                guideFrame.specularHitDistance,
-            )
-        } else {
-            null
-        }
-        if (shouldCompositePreview(rrGuides)) {
+        if (!Lumina.mcDlssLoaded || McDlssIntegration.shouldCompositePreview(guideFrame)) {
             compositeToMain(color)
         }
     }
@@ -444,19 +429,6 @@ class LuminaRenderer {
 			it.draw(3, 1, 0, 0)
 		}
 	}
-
-    private fun shouldCompositePreview(rrGuides: RayReconstructionGuides?): Boolean {
-        if (Lumina.temporalAccumulation) return true
-        if (!Lumina.mcDlssLoaded) return true
-        if (!RayReconstruction.enabled) return true
-        // Runtime-off still runs BeforeDlssEvaluation, but mc-dlss no longer evaluates RR guides.
-        val controls = ClientRuntime.active().activeControls()
-        if (controls == null || !controls.enabled) return true
-        // Guides missing or RR inactive this frame: composite so rays stay visible under SR/vanilla.
-        if (rrGuides == null) return true
-        // RR armed with valid guides during the DLSS world phase: mc-dlss reads noisyColor directly.
-        return ClientRuntime.active().activeWorldPhase() == null
-    }
 
     private fun compositeToMain(color: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)

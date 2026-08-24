@@ -194,9 +194,11 @@ bool luminaSurfaceEmissiveRadiance(
 // Classify nearest TLAS material at reconstructed screen depth. Camera-ray ordering avoids
 // neighboring/coplanar non-opaque faces stealing classification from visible surface.
 int luminaProbeScreenMaterial(
-    vec3 surfacePos, vec3 cameraPos, bool debugMaterial, out float emissiveLevel
+    vec3 surfacePos, vec3 cameraPos, bool debugMaterial,
+    out float emissiveLevel, out vec3 hitColor
 ) {
     emissiveLevel = 0.0;
+    hitColor = vec3(0.0);
     vec3 direction = normalize(surfacePos - cameraPos);
     vec3 origin = surfacePos - direction * 0.05;
     rayQueryEXT query;
@@ -231,14 +233,17 @@ int luminaProbeScreenMaterial(
             bestT = t;
             material = 2;
             emissiveLevel = level;
+            hitColor = texel.rgb;
         } else if (luminaHitTransmits(texel, level)) {
             bestT = t;
             material = 1;
             emissiveLevel = 0.0;
+            hitColor = texel.rgb;
         } else if (luminaHitBlocks(texel, level)) {
             bestT = t;
             material = debugMaterial ? 5 : 0;
             emissiveLevel = 0.0;
+            hitColor = texel.rgb;
         }
         // Alpha-rejected texels do not own screen pixel; continue to backing geometry.
     }

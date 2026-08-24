@@ -84,6 +84,11 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 	fun tlasHandle(): Long = committedTlas?.handle ?: 0L
 	fun nonOpaqueAttrsHandle(): Long = committedAttrs?.handle() ?: 0L
 
+	fun currentSectionInstanceId(): Int {
+		val target = SectionPos.asLong(cameraSectionX, cameraSectionY, cameraSectionZ)
+		return committedBlas.keys.sorted().indexOf(target)
+	}
+
 	fun debugSnapshot(): AccelDebugSnapshot {
 		val blases = ArrayList<AccelDebugBlas>(committedBlas.size)
 		for (entry in committedBlas.values) blases += entry.debugBounds

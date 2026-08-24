@@ -21,7 +21,7 @@ dependencies {
 	implementation("net.fabricmc:fabric-loader:${providers.gradleProperty("loader_version").get()}")
 	implementation("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}")
 	"localRuntime"("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}") { isTransitive = false }
-	implementation("me.snowmii:mc-dlss:1.0.0")
+	compileOnly("me.snowmii:mc-dlss:1.0.0")
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
