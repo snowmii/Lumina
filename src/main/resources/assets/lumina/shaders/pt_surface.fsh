@@ -8,6 +8,6 @@ layout(location = 0) in vec2 texCoord;
 layout(location = 0) out vec4 outAlbedo;
 
 void main() {
-    // Stored as RGBA16F for DLSS-RR (linear-ish). Keep alpha so lighting can treat translucents as two-sided.
+    // Stored as RGBA16F for DLSS-RR (linear-ish).
     outAlbedo = texture(ColorTexture, texCoord);
 }

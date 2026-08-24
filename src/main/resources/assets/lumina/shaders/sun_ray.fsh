@@ -119,9 +119,21 @@ vec4 triangleColor(int page, int tri, int vert) {
     return unpackStoredRgba(data.y, data.z);
 }
 
-float triangleMaterial(int page, int tri) {
+float triangleLightLevel(int page, int tri) {
     int texel = tri * TRIANGLE_TEXELS + 1;
     return texelFetch(SceneTriangles, triangleTexelPos(page, texel), 0).w;
+}
+
+bool luminaHitEmissive(vec4 texel, float lightLevel) {
+    return lightLevel > 0.001 && texel.a > 0.001;
+}
+
+bool luminaHitBlocks(vec4 texel, float lightLevel) {
+    return lightLevel <= 0.001 && texel.a >= 0.95;
+}
+
+bool luminaHitTransmits(vec4 texel, float lightLevel) {
+    return lightLevel <= 0.001 && texel.a >= 0.02 && texel.a < 0.95;
 }
 
 bool intersectsTriangle(
@@ -146,9 +158,8 @@ bool intersectsTriangle(
 }
 
 vec3 translucentSurfaceTransmission(vec4 surface) {
-    float opticalDepth = clamp(surface.a, 0.0, 1.0);
-    vec3 attenuation = exp(log(clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0))) * opticalDepth);
-    return attenuation * 0.96;
+    float weight = clamp(surface.a, 0.0, 1.0) * 0.5;
+    return mix(vec3(1.0), clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0)), weight) * 0.98;
 }
 
 vec3 triangleTransmissionAt(
@@ -179,16 +190,12 @@ vec3 triangleTransmissionAt(
             vec2 uv = triangleUv(page, tri, 0) * weightA
                 + triangleUv(page, tri, 1) * barycentric.x
                 + triangleUv(page, tri, 2) * barycentric.y;
-            vec4 tint = triangleColor(page, tri, 0) * weightA
-                + triangleColor(page, tri, 1) * barycentric.x
-                + triangleColor(page, tri, 2) * barycentric.y;
-            vec4 surface = textureLod(BlockAtlas, uv, 0.0) * tint;
-            float material = triangleMaterial(page, tri);
-            if (material < 0.5) return vec3(0.0);
-            if (material < 1.5) {
-                if (surface.a >= 0.5) return vec3(0.0);
-            } else if (surface.a >= 0.1) {
-                transmission *= translucentSurfaceTransmission(surface);
+            // Atlas texel only — vertex Color is smooth lighting and washes glass transmission.
+            vec4 texel = textureLod(BlockAtlas, uv, 0.0);
+            float lightLevel = triangleLightLevel(page, tri);
+            if (luminaHitBlocks(texel, lightLevel)) return vec3(0.0);
+            if (luminaHitTransmits(texel, lightLevel) && distance > 0.02) {
+                transmission *= translucentSurfaceTransmission(texel);
             }
         }
     }
@@ -209,7 +216,8 @@ vec3 traceSun(vec3 relativeOrigin, vec3 direction) {
     vec3 transmission = vec3(1.0);
     float tEnter = 0.0;
     for (int i = 0; i < 96; ++i) {
-        if (fullBlockAt(cell)) return vec3(0.0);
+        // Starting inside a solid (glass texel biased into a neighbor) must not black out.
+        if (i > 0 && fullBlockAt(cell)) return vec3(0.0);
         float tExit = min(sideDistance.x, min(sideDistance.y, sideDistance.z));
         float segmentStart = max(tEnter - 0.001, 0.001);
         float segmentEnd = min(tExit + 0.001, 48.0);
@@ -253,7 +261,7 @@ void main() {
     vec3 visibility = vec3(0.0);
     vec3 sunLight = vec3(0.0);
     if (nDotL > 0.0 && SunDirection.w > 0.0) {
-        visibility = traceSun(relativeWorldPosition + worldNormal * 0.002, sunDirection);
+        visibility = traceSun(relativeWorldPosition + sunDirection * 0.002, sunDirection);
         sunLight = visibility * SUN_IRRADIANCE * SunDirection.w * nDotL / PI;
     }
 

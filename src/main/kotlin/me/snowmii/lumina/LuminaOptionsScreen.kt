@@ -55,17 +55,44 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         (Lumina.blockLightIntensityMultiplier - 0.1) / 19.9,
         { Lumina.blockLightIntensityMultiplier = it * 19.9 + 0.1 }
     )
-    private val hardwareRayTracing = OptionInstance.createBoolean(
-        "options.lumina.hardware_ray_tracing",
-        OptionInstance.noTooltip(),
-        Lumina.hardwareRayTracing,
-    ) { enabled ->
-        Lumina.hardwareRayTracing = enabled
+    private val sunRayMode = rayModeOption("options.lumina.sun_ray_mode", { Lumina.sunRayMode }) {
+        Lumina.sunRayMode = it
         HardwareRaySupport.refreshEnabled()
     }
+    private val emissiveRayMode = rayModeOption("options.lumina.emissive_ray_mode", { Lumina.emissiveRayMode }) {
+        Lumina.emissiveRayMode = it
+        HardwareRaySupport.refreshEnabled()
+    }
+    private val ambientRayMode = OptionInstance.createBoolean(
+        "options.lumina.ambient_ray_mode",
+        OptionInstance.noTooltip(),
+        Lumina.ambientRayMode == RayPassMode.HARDWARE,
+    ) { enabled ->
+        Lumina.ambientRayMode = if (enabled) RayPassMode.HARDWARE else RayPassMode.OFF
+        HardwareRaySupport.refreshEnabled()
+    }
+    private val ambientMaxBlocks = OptionInstance(
+        "options.lumina.ambient_max_blocks",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.ambient_max_blocks.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(1, 256),
+        Lumina.ambientMaxBlocks.coerceIn(1, 256),
+        { Lumina.ambientMaxBlocks = it }
+    )
+    private val hwAccelSectionRadius = OptionInstance(
+        "options.lumina.hw_accel_section_radius",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.hw_accel_section_radius.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(1, 16),
+        Lumina.hwAccelSectionRadius.coerceIn(1, 16),
+        {
+            Lumina.hwAccelSectionRadius = it
+            Lumina.luminaRenderer.refreshAccelRadius()
+        }
+    )
     private val temporalAccumulation = OptionInstance.createBoolean(
         "options.lumina.temporal_accumulation",
-        OptionInstance.noTooltip(),
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.temporal_accumulation.tooltip")),
         Lumina.temporalAccumulation,
     ) { enabled ->
         Lumina.temporalAccumulation = enabled
@@ -73,28 +100,31 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     }
     private val raysPerPixel = OptionInstance(
         "options.lumina.rays_per_pixel",
-        OptionInstance.noTooltip(),
-        { caption, value ->
-            Component.translatable("options.generic_value", caption, value)
-        },
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.rays_per_pixel.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
         OptionInstance.IntRange(1, 16),
         Lumina.raysPerPixel.coerceIn(1, 16),
         { Lumina.raysPerPixel = it }
     )
-    private val lightReguess = OptionInstance.createBoolean(
+    private val lightReguess = OptionInstance(
         "options.lumina.light_reguess",
-        OptionInstance.noTooltip(),
-        Lumina.lightReguess,
-    ) { enabled ->
-        Lumina.lightReguess = enabled
-    }
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.light_reguess.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(0, 8),
+        Lumina.lightReguess.coerceIn(0, 8),
+        { Lumina.lightReguess = it }
+    )
 
     override fun addOptions() {
         list!!.addBig(sunAzimuth)
         list!!.addBig(sunIntensity)
         list!!.addBig(blockLightIntensity)
+        list!!.addBig(sunRayMode)
+        list!!.addBig(emissiveRayMode)
+        list!!.addBig(ambientRayMode)
+        list!!.addBig(ambientMaxBlocks)
+        list!!.addBig(hwAccelSectionRadius)
         list!!.addBig(raysPerPixel)
-        list!!.addBig(hardwareRayTracing)
         list!!.addBig(temporalAccumulation)
         list!!.addBig(lightReguess)
     }
@@ -103,4 +133,24 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         Lumina.saveConfig()
         super.removed()
     }
+
+    private fun rayModeOption(
+        key: String,
+        getter: () -> RayPassMode,
+        setter: (RayPassMode) -> Unit,
+    ): OptionInstance<Int> = OptionInstance(
+        key,
+        OptionInstance.noTooltip(),
+        { caption, value ->
+            val mode = RayPassMode.fromOrdinal(value)
+            Component.translatable(
+                "options.generic_value",
+                caption,
+                Component.translatable("options.lumina.ray_mode.${mode.name.lowercase()}")
+            )
+        },
+        OptionInstance.IntRange(0, 2),
+        getter().ordinal,
+        { setter(RayPassMode.fromOrdinal(it)) }
+    )
 }

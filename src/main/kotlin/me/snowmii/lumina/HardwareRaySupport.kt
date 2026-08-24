@@ -28,12 +28,16 @@ object HardwareRaySupport {
 	var lastEmissiveHardware: Boolean = false
 		internal set
 
+	@Volatile
+	var lastAmbientHardware: Boolean = false
+		internal set
+
 	fun available(): Boolean = enabled && contextReady && !disabledAfterFailure
 
 	fun context(): VulkanContext? = if (available()) VulkanContextRegistry.getCurrent() else null
 
 	internal fun refreshEnabled() {
-		enabled = Lumina.hardwareRayTracing
+		enabled = Lumina.wantsHardwareRays()
 		// Re-arm after the user flips the option so a one-shot failure does not
 		// leave the toggle looking dead for the rest of the session.
 		if (enabled) {
@@ -53,24 +57,39 @@ object HardwareRaySupport {
 		)
 	}
 
+	private fun label(mode: RayPassMode, hardware: Boolean): String = when (mode) {
+		RayPassMode.OFF -> "off"
+		RayPassMode.HARDWARE -> if (hardware) "HW" else "SW"
+		RayPassMode.SOFTWARE -> "SW"
+	}
+
 	/** One-line F3 status (mc-dlss style). */
 	fun debugLine(): String {
-		if (!enabled) return "Lumina RT: off"
+		if (!Lumina.wantsHardwareRays()) {
+			return "Lumina RT: sun=${label(Lumina.sunRayMode, false)} emissive=${label(Lumina.emissiveRayMode, false)} ambient=${label(Lumina.ambientRayMode, false)}"
+		}
 		if (!contextReady) return "Lumina RT: waiting for Vulkan"
 		if (disabledAfterFailure) {
 			return "Lumina RT: software fallback (${failureReason ?: "error"})"
 		}
-		val sun = if (lastSunHardware) "HW" else "SW"
+		val sun = label(Lumina.sunRayMode, lastSunHardware)
 		val emissive = when {
+			Lumina.emissiveRayMode == RayPassMode.OFF -> "off"
 			Lumina.temporalAccumulation -> "accum"
-			lastEmissiveHardware -> "HW"
-			else -> "SW"
+			else -> label(Lumina.emissiveRayMode, lastEmissiveHardware)
 		}
-		val anySw = !lastSunHardware || (!Lumina.temporalAccumulation && !lastEmissiveHardware)
+		val ambient = when (Lumina.ambientRayMode) {
+			RayPassMode.OFF -> "off"
+			RayPassMode.HARDWARE -> if (lastAmbientHardware) "HW" else "unavailable"
+			RayPassMode.SOFTWARE -> "unavailable"
+		}
+		val anySw = (Lumina.sunRayMode == RayPassMode.HARDWARE && !lastSunHardware) ||
+			(Lumina.emissiveRayMode == RayPassMode.HARDWARE && !Lumina.temporalAccumulation && !lastEmissiveHardware) ||
+			(Lumina.ambientRayMode == RayPassMode.HARDWARE && !lastAmbientHardware)
 		return if (anySw) {
-			"Lumina RT: sun=$sun emissive=$emissive (software fallback)"
+			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient (software fallback)"
 		} else {
-			"Lumina RT: sun=$sun emissive=$emissive"
+			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient"
 		}
 	}
 }

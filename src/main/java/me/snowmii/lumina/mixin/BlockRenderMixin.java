@@ -20,17 +20,13 @@ public class BlockRenderMixin {
     @Final
     @Shadow private boolean ambientOcclusion;
 
-    @Mutable
-    @Final
-    @Shadow private boolean cull;
-
     @Inject(method = "tesselateBlock", at = @At("HEAD"))
-    private void lumina$disableAoAndFaceCull(
+    private void lumina$disableAo(
         BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
         BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
     ) {
         ambientOcclusion = false;
-        // Keep neighbor faces in the section mesh so ray capture is not missing shared glass/cutout sides.
-        cull = false;
+        // Do not force cull=false: glass/cutout faces against solids and lamps stay in the
+        // translucent mesh, shade nearly black, and read as broken dark faces on the glass.
     }
 }

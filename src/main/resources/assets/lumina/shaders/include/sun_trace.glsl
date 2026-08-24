@@ -80,7 +80,7 @@ vec4 luminaTriangleColor(int page, int tri, int vert) {
     return luminaUnpackStoredRgba(data.y, data.z);
 }
 
-float luminaTriangleMaterial(int page, int tri) {
+float luminaTriangleLightLevel(int page, int tri) {
     int texel = tri * LUMINA_TRIANGLE_TEXELS + 1;
     return texelFetch(sceneTriangles, luminaTriangleTexelPos(page, texel), 0).w;
 }
@@ -106,10 +106,11 @@ bool luminaIntersectsTriangle(
     return distance >= minDistance && distance <= maxDistance;
 }
 
+#include "lumina_atlas_hit.glsl"
+
 vec3 luminaTranslucentSurfaceTransmission(vec4 surface) {
-    float opticalDepth = clamp(surface.a, 0.0, 1.0);
-    vec3 attenuation = exp(log(clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0))) * opticalDepth);
-    return attenuation * 0.96;
+    float weight = clamp(surface.a, 0.0, 1.0) * 0.5;
+    return mix(vec3(1.0), clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0)), weight) * 0.98;
 }
 
 vec3 luminaTriangleTransmissionAt(
@@ -140,16 +141,12 @@ vec3 luminaTriangleTransmissionAt(
             vec2 uv = luminaTriangleUv(page, tri, 0) * weightA
                 + luminaTriangleUv(page, tri, 1) * barycentric.x
                 + luminaTriangleUv(page, tri, 2) * barycentric.y;
-            vec4 tint = luminaTriangleColor(page, tri, 0) * weightA
-                + luminaTriangleColor(page, tri, 1) * barycentric.x
-                + luminaTriangleColor(page, tri, 2) * barycentric.y;
-            vec4 surface = textureLod(blockAtlas, uv, 0.0) * tint;
-            float material = luminaTriangleMaterial(page, tri);
-            if (material < 0.5) return vec3(0.0);
-            if (material < 1.5) {
-                if (surface.a >= 0.5) return vec3(0.0);
-            } else if (surface.a >= 0.1) {
-                transmission *= luminaTranslucentSurfaceTransmission(surface);
+            // Atlas texel only — vertex Color is smooth lighting and washes glass transmission.
+            vec4 texel = textureLod(blockAtlas, uv, 0.0);
+            float lightLevel = luminaTriangleLightLevel(page, tri);
+            if (luminaHitBlocks(texel, lightLevel)) return vec3(0.0);
+            if (luminaHitTransmits(texel, lightLevel) && distance > 0.02) {
+                transmission *= luminaTranslucentSurfaceTransmission(texel);
             }
         }
     }
@@ -171,7 +168,8 @@ vec3 luminaTrace(vec3 relativeOrigin, vec3 direction, float maxDistance, ivec3 t
     float tEnter = 0.0;
     for (int i = 0; i < 96; ++i) {
         if (stopAtTarget && all(equal(cell, targetCell))) return transmission;
-        if (luminaFullBlockAt(cell)) return vec3(0.0);
+        // Starting inside a solid (glass texel biased into a neighbor) must not black out.
+        if (i > 0 && luminaFullBlockAt(cell)) return vec3(0.0);
         float tExit = min(sideDistance.x, min(sideDistance.y, sideDistance.z));
         // Faces lie on voxel planes (0.01 inward is cell ownership only). Hit t can sit
         // slightly before tEnter / after tExit — pad both ends so near+far faces stay stable.

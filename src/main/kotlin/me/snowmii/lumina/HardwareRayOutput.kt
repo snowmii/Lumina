@@ -2,6 +2,7 @@ package me.snowmii.lumina
 
 import me.snowmii.vklib.api.ImageBinding
 import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.vklib.api.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -199,7 +200,7 @@ internal class HardwareRayOutput(
 			imageInfo.usage(VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
 			imageInfo.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
 			imageInfo.initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
-			VulkanRtBuffers.checkVk(VK10.vkCreateImage(device, imageInfo, null, imageHandle), "vkCreateImage")
+			VulkanMemory.checkVk(VK10.vkCreateImage(device, imageInfo, null, imageHandle), "vkCreateImage")
 			image = imageHandle.get(0)
 		} finally {
 			imageInfo.free()
@@ -216,18 +217,18 @@ internal class HardwareRayOutput(
 					allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
 					allocateInfo.allocationSize(requirements.size())
 					allocateInfo.memoryTypeIndex(
-						VulkanRtBuffers.findMemoryType(
+						VulkanMemory.findMemoryType(
 							physicalDevice,
 							requirements.memoryTypeBits(),
 							VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
 						)
 					)
-					VulkanRtBuffers.checkVk(VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory")
+					VulkanMemory.checkVk(VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory")
 					memory = memoryHandle.get(0)
 				} finally {
 					allocateInfo.free()
 				}
-				VulkanRtBuffers.checkVk(VK10.vkBindImageMemory(device, image, memory, 0), "vkBindImageMemory")
+				VulkanMemory.checkVk(VK10.vkBindImageMemory(device, image, memory, 0), "vkBindImageMemory")
 			} finally {
 				MemoryUtil.memFree(memoryHandle)
 			}
@@ -248,7 +249,7 @@ internal class HardwareRayOutput(
 				.levelCount(1)
 				.baseArrayLayer(0)
 				.layerCount(1)
-			VulkanRtBuffers.checkVk(VK10.vkCreateImageView(device, viewInfo, null, viewHandle), "vkCreateImageView")
+			VulkanMemory.checkVk(VK10.vkCreateImageView(device, viewInfo, null, viewHandle), "vkCreateImageView")
 			imageView = viewHandle.get(0)
 		} finally {
 			viewInfo.free()

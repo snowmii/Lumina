@@ -67,7 +67,7 @@ void main() {
     float nDotL = max(dot(worldNormal, sunDir), 0.0);
     vec3 visibility = vec3(1.0);
     if (nDotL > 0.0 && sunDirection.w > 0.0) {
-        visibility = luminaRayQuerySun(relativeWorldPos + worldNormal * 0.002, sunDir);
+        visibility = luminaRayQuerySun(relativeWorldPos + sunDir * 0.002, sunDir);
     }
 
     imageStore(outputColor, pixel, vec4(luminaShadeSun(albedo, visibility, nDotL, sunDirection.w), 1.0));

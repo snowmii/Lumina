@@ -8,8 +8,8 @@ import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.api.rayReconstructionGuidesOf
 import me.snowmii.dlss.client.ClientRuntime
-import net.fabricmc.api.ClientModInitializer
 import net.minecraft.client.Minecraft
+import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.loader.api.FabricLoader
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
@@ -28,6 +28,15 @@ object Lumina : ClientModInitializer {
 
     @JvmField
     val mcDlssLoaded: Boolean = FabricLoader.getInstance().isModLoaded("mc-dlss")
+
+    @JvmField
+    val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
+
+    @JvmField
+    val AMBIENT_MATERIAL_DEBUG: Identifier = id("ambient_materials")
+
+    @JvmField
+    val AMBIENT_NORMAL_DEBUG: Identifier = id("ambient_normals")
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -61,13 +70,22 @@ object Lumina : ClientModInitializer {
     var sunAzimuthOffsetDegrees = 0.0
     var sunIntensityMultiplier = 1.0
     var blockLightIntensityMultiplier = 1.0
-    var hardwareRayTracing = true
+    var sunRayMode = RayPassMode.HARDWARE
+    var emissiveRayMode = RayPassMode.HARDWARE
+    var ambientRayMode = RayPassMode.HARDWARE
+    /** Max blocks an ambient scatter ray may travel before giving up. */
+    var ambientMaxBlocks = 64
+    /**
+     * HW BLAS/TLAS radius in sections (Chebyshev, XYZ).
+     * Full render-distance coverage blows host/device memory; keep this small.
+     */
+    var hwAccelSectionRadius = 4
     /** Lumina emissive temporal accum. When on, DLSS (jitter/RR) is forced off. */
     var temporalAccumulation = false
-    /** Emissive light samples per pixel per frame (1–16). */
+    /** Samples per pixel per frame for emissive + ambient (1–16). */
     var raysPerPixel = 1
-    /** Re-pick emissive lights when visibility fails (up to 8 attempts). */
-    var lightReguess = true
+    /** Extra tries when a sample misses (0 = no retries / single attempt, max 8) for emissive + ambient. */
+    var lightReguess = 8
 
     private val configFile get() = FabricLoader.getInstance().configDir.resolve("lumina.json")
 
@@ -76,6 +94,15 @@ object Lumina : ClientModInitializer {
         loadConfig()
         HardwareRaySupport.refreshEnabled()
         me.snowmii.lumina.mixin.DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
+        me.snowmii.lumina.mixin.DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
+        me.snowmii.lumina.mixin.DebugScreenEntriesInvoker.luminaRegister(
+            AMBIENT_MATERIAL_DEBUG,
+            LuminaMaterialDebugEntry,
+        )
+        me.snowmii.lumina.mixin.DebugScreenEntriesInvoker.luminaRegister(
+            AMBIENT_NORMAL_DEBUG,
+            LuminaMaterialDebugEntry,
+        )
 
         BeforeDlssEvaluation.EVENT.register { renderWorldIfNeeded() }
 
@@ -116,6 +143,11 @@ object Lumina : ClientModInitializer {
 
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
+    fun wantsHardwareRays(): Boolean =
+        sunRayMode == RayPassMode.HARDWARE ||
+            emissiveRayMode == RayPassMode.HARDWARE ||
+            ambientRayMode == RayPassMode.HARDWARE
+
     /** Forces DLSS off so projection jitter / RR cannot fight Lumina history. */
     fun disableDlssForAccumulation() {
         if (!mcDlssLoaded || !temporalAccumulation) return
@@ -136,10 +168,29 @@ object Lumina : ClientModInitializer {
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let { sunAzimuthOffsetDegrees = it }
             json.get("sunIntensityMultiplier")?.asDouble?.let { sunIntensityMultiplier = it }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
-            json.get("hardwareRayTracing")?.asBoolean?.let { hardwareRayTracing = it }
             json.get("temporalAccumulation")?.asBoolean?.let { temporalAccumulation = it }
             json.get("raysPerPixel")?.asInt?.let { raysPerPixel = it.coerceIn(1, 16) }
-            json.get("lightReguess")?.asBoolean?.let { lightReguess = it }
+            json.get("lightReguess")?.let { el ->
+                when {
+                    el.isJsonPrimitive && el.asJsonPrimitive.isNumber ->
+                        lightReguess = el.asInt.coerceIn(0, 8)
+                    el.isJsonPrimitive && el.asJsonPrimitive.isBoolean ->
+                        lightReguess = if (el.asBoolean) 8 else 0
+                }
+            }
+            json.get("ambientMaxBlocks")?.asInt?.let { ambientMaxBlocks = it.coerceIn(1, 256) }
+            json.get("hwAccelSectionRadius")?.asInt?.let { hwAccelSectionRadius = it.coerceIn(1, 16) }
+
+            val legacyHw = json.get("hardwareRayTracing")?.asBoolean
+            val fallback = when (legacyHw) {
+                false -> RayPassMode.SOFTWARE
+                else -> RayPassMode.HARDWARE
+            }
+            sunRayMode = RayPassMode.fromName(json.get("sunRayMode")?.asString, fallback)
+            emissiveRayMode = RayPassMode.fromName(json.get("emissiveRayMode")?.asString, fallback)
+            ambientRayMode = RayPassMode.fromName(json.get("ambientRayMode")?.asString, fallback)
+            // Ambient is hardware-only; migrate legacy software config.
+            if (ambientRayMode == RayPassMode.SOFTWARE) ambientRayMode = RayPassMode.HARDWARE
         }
         HardwareRaySupport.refreshEnabled()
     }
@@ -149,7 +200,11 @@ object Lumina : ClientModInitializer {
             addProperty("sunAzimuthOffsetDegrees", sunAzimuthOffsetDegrees)
             addProperty("sunIntensityMultiplier", sunIntensityMultiplier)
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
-            addProperty("hardwareRayTracing", hardwareRayTracing)
+            addProperty("sunRayMode", sunRayMode.name)
+            addProperty("emissiveRayMode", emissiveRayMode.name)
+            addProperty("ambientRayMode", ambientRayMode.name)
+            addProperty("ambientMaxBlocks", ambientMaxBlocks)
+            addProperty("hwAccelSectionRadius", hwAccelSectionRadius)
             addProperty("temporalAccumulation", temporalAccumulation)
             addProperty("raysPerPixel", raysPerPixel)
             addProperty("lightReguess", lightReguess)

@@ -32,7 +32,7 @@ import org.lwjgl.system.MemoryStack
 import java.util.IdentityHashMap
 import java.util.Optional
 
-private const val PT_SETTINGS_SIZE = 128
+private const val PT_SETTINGS_SIZE = 144
 
 class LuminaRenderer {
     private val mc get() = Minecraft.getInstance()
@@ -46,6 +46,7 @@ class LuminaRenderer {
     private var specularHitDistance: Target? = null
     private var emissiveHistoryA: Target? = null
     private var emissiveHistoryB: Target? = null
+    private var ambientScratch: Target? = null
     private var emissiveHistoryWriteA = true
     private var frameIndex = 0
     private val sourcePipelines = IdentityHashMap<CompiledRenderPipeline, RenderPipeline>()
@@ -88,6 +89,7 @@ class LuminaRenderer {
         }
 
         rayScene.upload()
+		HardwareRayTracer.beginFrame()
 
         val sunAngle = ((mc.levelExtractor) as LevelExtractorAccesor).levelRenderState.skyRenderState.sunAngle
         val sunHeight = Mth.cos(sunAngle.toDouble())
@@ -101,6 +103,17 @@ class LuminaRenderer {
         val viewToWorld = mc.gameRenderer.mainCamera().getViewRotationMatrix(Matrix4f()).invert()
         val cameraPosition = mc.gameRenderer.mainCamera().position()
         val cameraBlockPosition = BlockPos.containing(cameraPosition)
+        val cameraSection = SectionPos.of(
+            SectionPos.blockToSectionCoord(kotlin.math.floor(cameraPosition.x).toInt()),
+            SectionPos.blockToSectionCoord(kotlin.math.floor(cameraPosition.y).toInt()),
+            SectionPos.blockToSectionCoord(kotlin.math.floor(cameraPosition.z).toInt()),
+        )
+        val hwRayOrigin = cameraSection.origin()
+        val hwCameraOffset = Vector3f(
+            (cameraPosition.x - hwRayOrigin.x).toFloat(),
+            (cameraPosition.y - hwRayOrigin.y).toFloat(),
+            (cameraPosition.z - hwRayOrigin.z).toFloat(),
+        )
         val currentFrameIndex = frameIndex++
         MemoryStack.stackPush().use {
             val settings = Std140Builder.onStack(it, PT_SETTINGS_SIZE)
@@ -115,7 +128,7 @@ class LuminaRenderer {
                     cameraBlockPosition.x,
                     cameraBlockPosition.y,
                     cameraBlockPosition.z,
-                    if (Lumina.lightReguess) 8 else 1,
+                    Lumina.lightReguess.coerceIn(0, 8),
                 )
                 .putVec4(
                     (cameraPosition.x - cameraBlockPosition.x).toFloat(),
@@ -129,71 +142,130 @@ class LuminaRenderer {
                     rayScene.trianglePageHeight,
                     Lumina.raysPerPixel.coerceIn(1, 16),
                 )
+                .putIVec4(Lumina.ambientMaxBlocks.coerceIn(1, 256), 0, 0, 0)
                 .get()
             encoder.writeToBuffer(ptSettings.slice(), settings)
         }
 
         val noisy = noisyColor!!.view
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
-
-        val sunHardware = HardwareRayTracer.traceSunVisibility(
-            SunRayFrame(
-                rayScene = rayScene,
-                albedo = diffuseAlbedo!!.view,
-                normal = normalRoughness!!.view,
-                depth = depth,
-                output = noisy,
-                blockAtlas = blockAtlas,
-                width = width,
-                height = height,
-                sunDirection = sunDirection,
-                sunIntensity = maxOf(sunHeight, 0.0f) * Lumina.sunIntensityMultiplier.toFloat(),
-                viewToWorld = viewToWorld,
-                projection = levelProjectionMatrix,
-                cameraBlockPosition = cameraBlockPosition,
-                cameraOffset = Vector3f(
-                    (cameraPosition.x - cameraBlockPosition.x).toFloat(),
-                    (cameraPosition.y - cameraBlockPosition.y).toFloat(),
-                    (cameraPosition.z - cameraBlockPosition.z).toFloat(),
-                ),
-                blockLightIntensity = Lumina.blockLightIntensityMultiplier.toFloat(),
-            )
+        val cameraOffset = Vector3f(
+            (cameraPosition.x - cameraBlockPosition.x).toFloat(),
+            (cameraPosition.y - cameraBlockPosition.y).toFloat(),
+            (cameraPosition.z - cameraBlockPosition.z).toFloat(),
         )
-        HardwareRaySupport.lastSunHardware = sunHardware
-        if (!sunHardware) {
-            renderSunRay(noisy, depth, blockAtlas)
+        // HW TLAS + rayQuery use section-origin space (rebuild TLAS once per 16-block section).
+        if (Lumina.wantsHardwareRays()) {
+            HardwareRayTracer.prepareSceneAcceleration(rayScene, hwRayOrigin)
         }
-        val hardwareEmissive = !Lumina.temporalAccumulation && HardwareRayTracer.traceEmissive(
-            EmissiveRayFrame(
-                rayScene = rayScene,
-                albedo = diffuseAlbedo!!.view,
-                normal = normalRoughness!!.view,
-                depth = depth,
-                output = emissiveHistoryA!!.view,
-                blockAtlas = blockAtlas,
-                width = width,
-                height = height,
-                viewToWorld = viewToWorld,
-                projection = levelProjectionMatrix,
-                cameraBlockPosition = cameraBlockPosition,
-                cameraOffset = Vector3f(
-                    (cameraPosition.x - cameraBlockPosition.x).toFloat(),
-                    (cameraPosition.y - cameraBlockPosition.y).toFloat(),
-                    (cameraPosition.z - cameraBlockPosition.z).toFloat(),
-                ),
-                blockLightIntensity = Lumina.blockLightIntensityMultiplier.toFloat(),
-                emissiveCount = rayScene.emissiveCount,
-                frameIndex = currentFrameIndex,
-                raysPerPixel = Lumina.raysPerPixel.coerceIn(1, 16),
-            )
-        )
-        HardwareRaySupport.lastEmissiveHardware = hardwareEmissive
-        if (Lumina.temporalAccumulation) {
-            renderEmissiveAccumulate(noisy, depth, blockAtlas)
-        } else if (hardwareEmissive) {
-            renderEmissiveCombine(noisy, emissiveHistoryA!!.view)
-        } else {
-            renderEmissiveRay(noisy, depth, blockAtlas)
+
+        HardwareRaySupport.lastSunHardware = false
+        when (Lumina.sunRayMode) {
+            RayPassMode.OFF -> blitAlbedo(noisy)
+            RayPassMode.HARDWARE -> {
+                val sunHardware = HardwareRayTracer.traceSunVisibility(
+                    SunRayFrame(
+                        rayScene = rayScene,
+                        albedo = diffuseAlbedo!!.view,
+                        normal = normalRoughness!!.view,
+                        depth = depth,
+                        output = noisy,
+                        blockAtlas = blockAtlas,
+                        width = width,
+                        height = height,
+                        sunDirection = sunDirection,
+                        sunIntensity = maxOf(sunHeight, 0.0f) * Lumina.sunIntensityMultiplier.toFloat(),
+                        viewToWorld = viewToWorld,
+                        projection = levelProjectionMatrix,
+                        cameraBlockPosition = hwRayOrigin,
+                        cameraOffset = hwCameraOffset,
+                        blockLightIntensity = Lumina.blockLightIntensityMultiplier.toFloat(),
+                    )
+                )
+                HardwareRaySupport.lastSunHardware = sunHardware
+                if (!sunHardware) renderSunRay(noisy, depth, blockAtlas)
+            }
+            RayPassMode.SOFTWARE -> renderSunRay(noisy, depth, blockAtlas)
+        }
+
+        HardwareRaySupport.lastEmissiveHardware = false
+        when (Lumina.emissiveRayMode) {
+            RayPassMode.OFF -> Unit
+            RayPassMode.HARDWARE -> {
+                if (Lumina.temporalAccumulation) {
+                    renderEmissiveAccumulate(noisy, depth, blockAtlas)
+                } else {
+                    val hardwareEmissive = HardwareRayTracer.traceEmissive(
+                        EmissiveRayFrame(
+                            rayScene = rayScene,
+                            albedo = diffuseAlbedo!!.view,
+                            normal = normalRoughness!!.view,
+                            depth = depth,
+                            output = emissiveHistoryA!!.view,
+                            blockAtlas = blockAtlas,
+                            width = width,
+                            height = height,
+                            viewToWorld = viewToWorld,
+                            projection = levelProjectionMatrix,
+                            cameraBlockPosition = hwRayOrigin,
+                            cameraOffset = hwCameraOffset,
+                            blockLightIntensity = Lumina.blockLightIntensityMultiplier.toFloat(),
+                            emissiveCount = rayScene.emissiveCount,
+                            frameIndex = currentFrameIndex,
+                            raysPerPixel = Lumina.raysPerPixel.coerceIn(1, 16),
+                        )
+                    )
+                    HardwareRaySupport.lastEmissiveHardware = hardwareEmissive
+                    if (hardwareEmissive) {
+                        renderEmissiveCombine(noisy, emissiveHistoryA!!.view)
+                    } else {
+                        renderEmissiveRay(noisy, depth, blockAtlas)
+                    }
+                }
+            }
+            RayPassMode.SOFTWARE -> {
+                if (Lumina.temporalAccumulation) {
+                    renderEmissiveAccumulate(noisy, depth, blockAtlas)
+                } else {
+                    renderEmissiveRay(noisy, depth, blockAtlas)
+                }
+            }
+        }
+
+        HardwareRaySupport.lastAmbientHardware = false
+        when (Lumina.ambientRayMode) {
+            RayPassMode.OFF -> Unit
+            RayPassMode.HARDWARE -> {
+                // Ambient is hardware-only (all-triangle TLAS).
+                val hardwareAmbient = HardwareRayTracer.traceAmbient(
+                    AmbientRayFrame(
+                        rayScene = rayScene,
+                        albedo = diffuseAlbedo!!.view,
+                        normal = normalRoughness!!.view,
+                        depth = depth,
+                        output = ambientScratch!!.view,
+                        blockAtlas = blockAtlas,
+                        width = width,
+                        height = height,
+                        viewToWorld = viewToWorld,
+                        projection = levelProjectionMatrix,
+                        cameraBlockPosition = hwRayOrigin,
+                        cameraOffset = hwCameraOffset,
+                        blockLightIntensity = Lumina.blockLightIntensityMultiplier.toFloat(),
+                        frameIndex = currentFrameIndex,
+                        raysPerPixel = Lumina.raysPerPixel.coerceIn(1, 16),
+                        maxBlocks = minOf(
+                            Lumina.ambientMaxBlocks.coerceIn(1, 256),
+                            Lumina.hwAccelSectionRadius.coerceIn(1, 16) * 16,
+                        ),
+                    )
+                )
+                HardwareRaySupport.lastAmbientHardware = hardwareAmbient
+                if (hardwareAmbient) {
+                    renderEmissiveCombine(noisy, ambientScratch!!.view)
+                }
+            }
+            RayPassMode.SOFTWARE -> Unit // Legacy config is migrated to HARDWARE.
         }
 
         val guideFrame = LuminaGuideFrame(
@@ -224,6 +296,10 @@ class LuminaRenderer {
 
     fun captureSection(sectionPos: SectionPos, region: RenderSectionRegion, results: SectionCompiler.Results) {
         rayScene.capture(sectionPos, region, results)
+    }
+
+    fun refreshAccelRadius() {
+        rayScene.refreshAccelRadius()
     }
 
     fun attachNormalTarget(descriptor: RenderPassDescriptor): RenderPassDescriptor {
@@ -281,6 +357,18 @@ class LuminaRenderer {
             .withShaderDefine("LUMINA_NORMALS")
             .build()
     }
+
+	private fun blitAlbedo(noisy: GpuTextureView) {
+		val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
+		RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+			{ "Lumina albedo blit" }, noisy, java.util.Optional.empty()
+		).use {
+			it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.SURFACE))
+			RenderSystem.bindDefaultUniforms(it)
+			it.setUniform("ColorTexture", diffuseAlbedo!!.view, sampler)
+			it.draw(3, 1, 0, 0)
+		}
+	}
 
 	private fun renderSunRay(color: GpuTextureView, depth: GpuTextureView, blockAtlas: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
@@ -394,11 +482,13 @@ class LuminaRenderer {
         specularHitDistance = Target("SpecularHitDistance", GpuFormat.RGBA16_FLOAT, width, height)
         emissiveHistoryA = Target("EmissiveHistoryA", GpuFormat.RGBA16_FLOAT, width, height)
         emissiveHistoryB = Target("EmissiveHistoryB", GpuFormat.RGBA16_FLOAT, width, height)
+        ambientScratch = Target("AmbientScratch", GpuFormat.RGBA16_FLOAT, width, height)
         emissiveHistoryWriteA = true
         val clear = Vector4f(0f, 0f, 0f, 0f)
         RenderSystem.getDevice().createCommandEncoder().apply {
             clearColorTexture(emissiveHistoryA!!.texture, clear)
             clearColorTexture(emissiveHistoryB!!.texture, clear)
+            clearColorTexture(ambientScratch!!.texture, clear)
         }
         Lumina.guides = null
     }
@@ -411,6 +501,7 @@ class LuminaRenderer {
         specularHitDistance?.close()
         emissiveHistoryA?.close()
         emissiveHistoryB?.close()
+        ambientScratch?.close()
         diffuseAlbedo = null
         specularAlbedo = null
         normalRoughness = null
@@ -418,6 +509,7 @@ class LuminaRenderer {
         specularHitDistance = null
         emissiveHistoryA = null
         emissiveHistoryB = null
+        ambientScratch = null
     }
 }
 

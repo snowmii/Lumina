@@ -5,6 +5,7 @@
   "client": [
     "BlockRenderMixin",
     "CardinalLightingMixin",
+    "DebugRendererMixin",
     "DebugScreenEntriesInvoker",
     "FogRendererMixin",
     "FrontendCommandEncoderMixin",

@@ -1,8 +1,10 @@
 package me.snowmii.lumina
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.vklib.api.DeviceBuffer
 import me.snowmii.vklib.api.ImageBinding
 import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.vklib.api.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -32,6 +34,10 @@ internal class HardwareRayPipeline(
 	/** Binding index of the non-opaque attr SSBO; -1 if unused. */
 	private val attrBinding: Int = -1,
 ) : AutoCloseable {
+	companion object {
+		const val SETTINGS_RING = 3
+		const val SETTINGS_SIZE = 192
+	}
 	private val device: VkDevice = context.requireVkDevice()
 	private val shaderModule: Long
 	private val pipelineLayout: Long
@@ -39,7 +45,7 @@ internal class HardwareRayPipeline(
 	private val descriptorPool: Long
 	private val descriptorSets: LongArray
 	private val sampler: Long
-	private val settingsRing: Array<VulkanRtBuffers.DeviceBuffer>
+	private val settingsRing: Array<DeviceBuffer>
 	private var frameSlot = 0
 	private val physicalDevice = context.requireVkPhysicalDevice()
 
@@ -76,12 +82,13 @@ internal class HardwareRayPipeline(
 		}
 		sampler = createSampler()
 		settingsRing = Array(SETTINGS_RING) {
-			VulkanRtBuffers.DeviceBuffer.create(
+			DeviceBuffer.create(
 				device,
 				physicalDevice,
-				HW_SUN_SETTINGS_SIZE.toLong(),
+				SETTINGS_SIZE.toLong(),
 				VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
 				VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				false,
 			)
 		}
 	}
@@ -107,7 +114,7 @@ internal class HardwareRayPipeline(
 			}
 			val set = descriptorSets[frameSlot]
 			val writes = VkWriteDescriptorSet.calloc(descriptorCount, stack)
-			writeUniformBuffer(stack, writes, set, settingsRing[frameSlot].handle)
+			writeUniformBuffer(stack, writes, set, settingsRing[frameSlot].handle())
 			writeCombinedImage(stack, writes, set, 1, albedo.view, sampler)
 			writeCombinedImage(stack, writes, set, 2, normal.view, sampler)
 			writeCombinedImage(stack, writes, set, 3, depth.view, sampler)
@@ -182,7 +189,7 @@ internal class HardwareRayPipeline(
 		buffer: Long,
 	) {
 		val info = org.lwjgl.vulkan.VkDescriptorBufferInfo.calloc(1, stack)
-		info.get(0).buffer(buffer).offset(0).range(HW_SUN_SETTINGS_SIZE.toLong())
+		info.get(0).buffer(buffer).offset(0).range(SETTINGS_SIZE.toLong())
 		writes[0].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
 		writes[0].dstSet(set)
 		writes[0].dstBinding(0)
@@ -240,7 +247,7 @@ internal class HardwareRayPipeline(
 		return try {
 			createInfo.sType(VK10.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)
 			createInfo.pCode(spirv)
-			VulkanRtBuffers.checkVk(VK10.vkCreateShaderModule(device, createInfo, null, handle), "vkCreateShaderModule")
+			VulkanMemory.checkVk(VK10.vkCreateShaderModule(device, createInfo, null, handle), "vkCreateShaderModule")
 			handle.get(0)
 		} finally {
 			createInfo.free()
@@ -255,7 +262,7 @@ internal class HardwareRayPipeline(
 		return try {
 			createInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
 			createInfo.pBindings(bindings)
-			VulkanRtBuffers.checkVk(VK10.vkCreateDescriptorSetLayout(device, createInfo, null, handle), "vkCreateDescriptorSetLayout")
+			VulkanMemory.checkVk(VK10.vkCreateDescriptorSetLayout(device, createInfo, null, handle), "vkCreateDescriptorSetLayout")
 			handle.get(0)
 		} finally {
 			createInfo.free()
@@ -270,7 +277,7 @@ internal class HardwareRayPipeline(
 		return try {
 			createInfo.sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
 			createInfo.pSetLayouts(setLayouts)
-			VulkanRtBuffers.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
+			VulkanMemory.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
 			handle.get(0)
 		} finally {
 			createInfo.free()
@@ -292,7 +299,7 @@ internal class HardwareRayPipeline(
 			createInfo[0].sType(VK10.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
 			createInfo[0].stage(stage[0])
 			createInfo[0].layout(pipelineLayout)
-			VulkanRtBuffers.checkVk(VK10.vkCreateComputePipelines(device, 0L, createInfo, null, handle), "vkCreateComputePipelines")
+			VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, 0L, createInfo, null, handle), "vkCreateComputePipelines")
 			handle[0]
 		} finally {
 			stage.free()
@@ -316,7 +323,7 @@ internal class HardwareRayPipeline(
 			createInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
 			createInfo.maxSets(sets)
 			createInfo.pPoolSizes(sizes)
-			VulkanRtBuffers.checkVk(VK10.vkCreateDescriptorPool(device, createInfo, null, handle), "vkCreateDescriptorPool")
+			VulkanMemory.checkVk(VK10.vkCreateDescriptorPool(device, createInfo, null, handle), "vkCreateDescriptorPool")
 			handle.get(0)
 		} finally {
 			sizes.free()
@@ -333,7 +340,7 @@ internal class HardwareRayPipeline(
 			allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
 			allocateInfo.descriptorPool(descriptorPool)
 			allocateInfo.pSetLayouts(setLayouts)
-			VulkanRtBuffers.checkVk(VK10.vkAllocateDescriptorSets(device, allocateInfo, handle), "vkAllocateDescriptorSets")
+			VulkanMemory.checkVk(VK10.vkAllocateDescriptorSets(device, allocateInfo, handle), "vkAllocateDescriptorSets")
 			handle.get(0)
 		} finally {
 			allocateInfo.free()
@@ -352,7 +359,7 @@ internal class HardwareRayPipeline(
 			createInfo.addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
 			createInfo.addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
 			createInfo.addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-			VulkanRtBuffers.checkVk(VK10.vkCreateSampler(device, createInfo, null, handle), "vkCreateSampler")
+			VulkanMemory.checkVk(VK10.vkCreateSampler(device, createInfo, null, handle), "vkCreateSampler")
 			handle.get(0)
 		} finally {
 			createInfo.free()
@@ -372,5 +379,3 @@ internal class HardwareRayPipeline(
 
 internal fun requireBinding(view: GpuTextureView?): ImageBinding =
 	me.snowmii.vklib.imageBindingOf(view) ?: error("Vulkan image binding required for hardware ray tracing")
-
-private const val SETTINGS_RING = 3

@@ -1,0 +1,154 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+// Ambient: cosine-weighted random directions; retries re-roll direction until a
+// scatter ray hits an emissive (hardware rayQuery only — no voxel DDA).
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform AmbientRaySettings {
+    vec4 ambientParams;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 cameraBlockPosition;
+    vec4 cameraOffset;
+    ivec4 sampleInfo;
+};
+
+layout(set = 0, binding = 1) uniform sampler2D albedoTex;
+layout(set = 0, binding = 2) uniform sampler2D normalTex;
+layout(set = 0, binding = 3) uniform sampler2D depthTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
+layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+
+const float LUMINA_SUN_MAX_DISTANCE = 96.0;
+#define LUMINA_NON_OPAQUE_ATTR_BINDING 7
+#include "include/rt_query.glsl"
+
+const float PI = 3.14159265359;
+
+uint wangHash(uint seed) {
+    seed += seed << 10u;
+    seed ^= seed >> 6u;
+    seed += seed << 3u;
+    seed ^= seed >> 11u;
+    seed += seed << 15u;
+    return seed;
+}
+
+float nextFloat(inout uint seed) {
+    seed = wangHash(seed);
+    return float(seed) * (1.0 / 4294967296.0);
+}
+
+vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
+    float depth = texture(depthTex, uv).r;
+    vec4 view = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    return view.xyz / view.w;
+}
+
+vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
+    vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
+    vec3 right = viewPositionAt(uv + vec2(texel.x, 0.0), inverseProjection);
+    vec3 left = viewPositionAt(uv - vec2(texel.x, 0.0), inverseProjection);
+    vec3 up = viewPositionAt(uv + vec2(0.0, texel.y), inverseProjection);
+    vec3 down = viewPositionAt(uv - vec2(0.0, texel.y), inverseProjection);
+    return normalize(cross(right - left, up - down));
+}
+
+void orthonormalBasis(vec3 n, out vec3 t, out vec3 b) {
+    vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    t = normalize(cross(up, n));
+    b = cross(n, t);
+}
+
+// Cosine-weighted hemisphere around `hemisphereNormal`.
+vec3 sampleHemisphere(vec3 hemisphereNormal, inout uint seed) {
+    float u1 = nextFloat(seed);
+    float u2 = nextFloat(seed);
+    float r = sqrt(u1);
+    float phi = 2.0 * PI * u2;
+    vec3 local = vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
+    vec3 t, b;
+    orthonormalBasis(hemisphereNormal, t, b);
+    return normalize(t * local.x + b * local.y + hemisphereNormal * local.z);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(albedoTex, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    float depth = texture(depthTex, uv).r;
+    if (depth <= 0.0) {
+        imageStore(outputColor, pixel, vec4(0.0));
+        return;
+    }
+
+    mat4 inverseProjection = inverse(projection);
+    vec3 albedo = texture(albedoTex, uv).rgb;
+    vec3 normal = texture(normalTex, uv).xyz;
+    if (dot(normal, normal) < 0.01) normal = viewNormalFromDepth(uv, inverseProjection);
+    normal = normalize(normal);
+    vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
+    vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
+
+    int debugMode = sampleInfo.x;
+    if (debugMode == 2) {
+        imageStore(outputColor, pixel, vec4(worldNormal * 0.5 + 0.5, 1.0));
+        return;
+    }
+
+    bool debugMaterial = debugMode == 1;
+    float screenEmissiveLevel;
+    int screenMaterial = luminaProbeScreenMaterial(
+        surfacePos, cameraOffset.xyz, debugMaterial, screenEmissiveLevel
+    );
+    if (debugMaterial) {
+        vec3 color = screenMaterial == 5 ? vec3(4.0, 0.0, 4.0)
+            : (screenMaterial == 4 ? vec3(4.0, 4.0, 0.0)
+            : (screenMaterial == 2 ? vec3(0.0, 4.0, 0.0)
+            : (screenMaterial == 1 ? vec3(0.0, 0.0, 4.0) : vec3(4.0, 0.0, 0.0))));
+        imageStore(outputColor, pixel, vec4(color, 1.0));
+        return;
+    }
+    if (screenMaterial == 2) {
+        float brightness = (screenEmissiveLevel / 15.0) * cameraOffset.w;
+        imageStore(outputColor, pixel, vec4(albedo * brightness, 1.0));
+        return;
+    }
+
+    // Translucent screen texels may scatter toward either side of their surface.
+    bool twoSided = screenMaterial == 1;
+
+    int rays = clamp(sampleInfo.w, 1, 16);
+    int attempts = clamp(sampleInfo.z, 1, 8);
+    float maxDistance = clamp(ambientParams.x, 1.0, 256.0);
+    vec3 contribution = vec3(0.0);
+    uint seed = wangHash(uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(sampleInfo.y) * 26699u ^ 0xA17u);
+
+    for (int ray = 0; ray < 16; ++ray) {
+        if (ray >= rays) break;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            if (attempt >= attempts) break;
+            float side = (!twoSided || nextFloat(seed) < 0.5) ? 1.0 : -1.0;
+            vec3 direction = sampleHemisphere(worldNormal * side, seed);
+            float nDotL = max(dot(worldNormal * side, direction), 0.0);
+            if (nDotL <= 0.0001) continue;
+
+            vec3 origin = surfacePos + direction * 0.002;
+
+            vec3 outRadiance;
+            float hitT = luminaRayQueryAmbient(origin, direction, maxDistance, cameraOffset.w, outRadiance);
+            if (hitT > maxDistance) continue;
+            if (dot(outRadiance, outRadiance) <= 1.0e-8) continue;
+
+            contribution += albedo * outRadiance / PI;
+            break;
+        }
+    }
+
+    contribution /= float(rays);
+    imageStore(outputColor, pixel, vec4(contribution, 1.0));
+}

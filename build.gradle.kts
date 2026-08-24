@@ -26,6 +26,7 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
     implementation("net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}")
+    testImplementation(kotlin("test"))
 }
 
 val compileHwShaders = tasks.register<Exec>("compileHwShaders") {
@@ -67,10 +68,29 @@ val compileHwEmissiveShader = tasks.register<Exec>("compileHwEmissiveShader") {
 	)
 }
 
+val compileHwAmbientShader = tasks.register<Exec>("compileHwAmbientShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/ambient_ray_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/ambient_ray_hw.spv")
+	inputs.files(input, file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"))
+	outputs.file(output)
+	commandLine(
+		file("$vulkanSdk/bin/glslc.exe"),
+		"--target-env=vulkan1.2",
+		"--target-spv=spv1.4",
+		"-fshader-stage=compute",
+		"-I", shaderDir,
+		input,
+		"-o",
+		output,
+	)
+}
+
 tasks.processResources {
 	val version = version
 	inputs.property("version", version)
-	dependsOn(compileHwShaders, compileHwEmissiveShader)
+	dependsOn(compileHwShaders, compileHwEmissiveShader, compileHwAmbientShader)
 
 	filesMatching("fabric.mod.json") {
 		expand("version" to version)
@@ -109,7 +129,7 @@ java {
 	targetCompatibility = JavaVersion.VERSION_25
 }
 
-tasks.named("sourcesJar") { dependsOn(compileHwShaders, compileHwEmissiveShader) }
+tasks.named("sourcesJar") { dependsOn(compileHwShaders, compileHwEmissiveShader, compileHwAmbientShader) }
 
 tasks.jar {
 	val projectName = project.name
