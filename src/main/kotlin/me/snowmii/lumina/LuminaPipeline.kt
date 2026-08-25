@@ -16,7 +16,20 @@ object LuminaPipeline {
 		.withUniform("ColorTexture", UniformType.COMBINED_IMAGE_SAMPLER)
 		.build()
 
+	private val PREVIEW_INPUTS = BindGroupLayout.builder()
+		.withUniform("ColorTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+		.withUniform("SceneTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+		.withUniform("DiffuseTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+		.withUniform("SpecularTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+		.build()
+
 	private val FLOAT_COLOR = ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL)
+
+	val MATERIAL_SAMPLERS: BindGroupLayout = BindGroupLayout.builder()
+		.withUniform("LuminaNormalAo", UniformType.COMBINED_IMAGE_SAMPLER)
+		.withUniform("LuminaSpecularRoughness", UniformType.COMBINED_IMAGE_SAMPLER)
+		.withUniform("LuminaMaterialProperties", UniformType.COMBINED_IMAGE_SAMPLER)
+		.build()
 
 	private val GUIDE_SAMPLERS = BindGroupLayout.builder()
 		.withUniform("AlbedoTexture", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -47,7 +60,7 @@ object LuminaPipeline {
 			.withLocation(Lumina.id("pipeline/pt_preview"))
 			.withVertexShader("core/screenquad")
 			.withFragmentShader(Lumina.id("pt_preview"))
-			.withBindGroupLayout(INPUTS)
+			.withBindGroupLayout(PREVIEW_INPUTS)
 			.withColorTargetState(0, ColorTargetState.DEFAULT)
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.build()

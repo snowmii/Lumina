@@ -28,6 +28,7 @@ layout(location = 5) in vec2 texCoord0;
 layout(location = 6) in vec2 texCoordGlint;
 #endif
 #ifdef LUMINA_NORMALS
+#include <lumina:material.glsl>
 layout(location = 8) in vec3 luminaViewNormal;
 layout(location = 9) in vec3 luminaViewPosition;
 #endif
@@ -37,6 +38,8 @@ layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
+layout(location = 3) out vec4 luminaDiffuseAlbedo;
+layout(location = 4) out vec4 luminaSpecularAlbedo;
 #endif
 #endif
 
@@ -80,9 +83,12 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
+    LuminaMaterial material = luminaUnmaterialled();
     vec3 normal = normalize(luminaViewNormal);
-    luminaNormal = vec4(gl_FrontFacing ? normal : -normal, 1.0);
+    luminaNormal = vec4(gl_FrontFacing ? normal : -normal, material.linearRoughness);
     luminaPosition = vec4(luminaViewPosition, 1.0);
+    luminaDiffuseAlbedo = vec4(luminaSrgbToLinear(color.rgb), 1.0);
+    luminaSpecularAlbedo = vec4(material.specularF0, 1.0);
     #endif
     #endif
 }

@@ -12,7 +12,9 @@ layout(location = 1) in float cylindricalVertexDistance;
 layout(location = 2) in vec4 vertexColor;
 layout(location = 3) in vec2 texCoord0;
 #ifdef LUMINA_NORMALS
+#include <lumina:material.glsl>
 layout(location = 8) in vec3 luminaViewPosition;
+layout(location = 9) in vec4 luminaTint;
 #endif
 
 #ifndef OIT_ALPHA_ONLY
@@ -20,6 +22,8 @@ layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
+layout(location = 3) out vec4 luminaDiffuseAlbedo;
+layout(location = 4) out vec4 luminaSpecularAlbedo;
 #endif
 #endif
 
@@ -47,9 +51,22 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
-    vec3 normal = normalize(cross(dFdx(luminaViewPosition), dFdy(luminaViewPosition)));
-    luminaNormal = vec4(gl_FrontFacing ? normal : -normal, 1.0);
+    LuminaMaterial material = luminaMaterialAt(texCoord0);
+    vec3 dpdx = dFdx(luminaViewPosition);
+    vec3 dpdy = dFdy(luminaViewPosition);
+    vec2 duvdx = dFdx(texCoord0);
+    vec2 duvdy = dFdy(texCoord0);
+    vec3 geometricNormal = normalize(cross(dpdx, dpdy));
+    geometricNormal = gl_FrontFacing ? geometricNormal : -geometricNormal;
+    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    vec3 tangent = abs(determinant) > 1.0e-8 ? normalize((dpdx * duvdy.y - dpdy * duvdx.y) / determinant) : vec3(1.0, 0.0, 0.0);
+    vec3 bitangent = normalize(cross(geometricNormal, tangent)) * (determinant < 0.0 ? -1.0 : 1.0);
+    vec3 normal = normalize(tangent * material.tangentNormal.x + bitangent * material.tangentNormal.y + geometricNormal * material.tangentNormal.z);
+    vec3 baseColor = luminaSrgbToLinear((texture(Sampler0, texCoord0) * luminaTint * ColorModulator).rgb);
+    luminaNormal = vec4(normal, material.linearRoughness);
     luminaPosition = vec4(luminaViewPosition, 1.0);
+    luminaDiffuseAlbedo = vec4(baseColor * material.diffuseWeight, 1.0);
+    luminaSpecularAlbedo = vec4(material.specularF0, 1.0);
     #endif
     #endif
 }

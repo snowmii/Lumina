@@ -43,4 +43,13 @@ public abstract class FrontendRenderPassMixin {
     private CompiledRenderPipeline lumina$useNormalPipeline(CompiledRenderPipeline pipeline) {
         return this.lumina$normalPass ? Lumina.luminaRenderer.normalPipeline(pipeline) : pipeline;
     }
+
+    @Inject(
+            method = "setPipeline(Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;)V",
+            at = @At("TAIL"))
+    private void lumina$bindMaterialAtlases(CompiledRenderPipeline pipeline, CallbackInfo ci) {
+        if (this.lumina$normalPass) {
+            Lumina.luminaRenderer.bindMaterialAtlases((RenderPass) (Object) this);
+        }
+    }
 }

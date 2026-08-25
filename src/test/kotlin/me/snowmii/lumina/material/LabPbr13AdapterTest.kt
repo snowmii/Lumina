@@ -1,0 +1,60 @@
+package me.snowmii.lumina.material
+
+import kotlin.math.sqrt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class LabPbr13AdapterTest {
+    private val white = Rgb(1f, 1f, 1f)
+
+    @Test
+    fun missingMapsStayUnmaterialled() {
+        assertEquals(CanonicalMaterialSample.UNMATERIALLED, translate(white, null, null))
+    }
+
+    @Test
+    fun decodesRequiredLabPbrChannels() {
+        val material = translate(
+            white,
+            Rgba8(255, 0, 64, 128),
+            Rgba8(128, 51, 0, 127),
+        )
+
+        assertTrue(material.tangentNormal.r > 0f)
+        assertTrue(material.tangentNormal.g > 0f) // DirectX Y- converted to Lumina +Y.
+        assertEquals(1f, length(material.tangentNormal), 1e-5f)
+        assertEquals(64f / 255f, material.ambientOcclusion, 1e-6f)
+        assertEquals((1f - 128f / 255f) * (1f - 128f / 255f), material.linearRoughness, 1e-6f)
+        assertEquals(51f / 255f, material.specularF0.r, 1e-6f)
+        assertEquals(1f, material.diffuseWeight)
+        assertEquals(127f / 254f, material.emissionStrength, 1e-6f)
+    }
+
+    @Test
+    fun spbrMetalAndEmissionSamplesTranslateWithoutVanillaGuesses() {
+        // Center texels from SPBR-21 gold_block_s (G=238) and glowstone_s (A=213).
+        val goldBaseLinear = Rgb(0.991f, 0.745f, 0.065f)
+        val gold = translate(goldBaseLinear, null, Rgba8(200, 238, 0, 255))
+        val glowstone = translate(white, null, Rgba8(128, 0, 0, 213))
+
+        assertEquals(0f, gold.diffuseWeight)
+        assertEquals(goldBaseLinear, gold.specularF0)
+        assertEquals(0f, gold.emissionStrength)
+        assertEquals(213f / 254f, glowstone.emissionStrength, 1e-6f)
+    }
+
+    @Test
+    fun predefinedMetalsUseLabPbrOpticalConstants() {
+        val gold = translate(white, null, Rgba8(255, 231, 0, 255))
+
+        assertEquals(0f, gold.diffuseWeight)
+        assertTrue(gold.specularF0.r > gold.specularF0.g)
+        assertTrue(gold.specularF0.g > gold.specularF0.b)
+    }
+
+    private fun translate(baseColor: Rgb, normal: Rgba8?, specular: Rgba8?) =
+        LabPbr13Adapter.translate(LabPbr13Sample(baseColor, normal, specular))
+
+    private fun length(value: Rgb) = sqrt(value.r * value.r + value.g * value.g + value.b * value.b)
+}

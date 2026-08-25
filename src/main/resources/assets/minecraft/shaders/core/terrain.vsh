@@ -30,6 +30,7 @@ layout(location = 3) out vec2 texCoord0;
 layout(location = 4) out float chunkVisibility;
 #ifdef LUMINA_NORMALS
 layout(location = 8) out vec3 luminaViewPosition;
+layout(location = 9) out vec4 luminaTint;
 #endif
 
 void main() {
@@ -38,6 +39,7 @@ void main() {
 
 #ifdef LUMINA_NORMALS
     luminaViewPosition = (ModelViewMat * vec4(pos, 1.0)).xyz;
+    luminaTint = Color;
 #endif
     sphericalVertexDistance = fog_spherical_distance(pos);
     cylindricalVertexDistance = fog_cylindrical_distance(pos);

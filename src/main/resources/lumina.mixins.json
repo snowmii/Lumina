@@ -3,6 +3,7 @@
   "package": "me.snowmii.lumina.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "AtlasManagerMixin",
     "BlockRenderMixin",
     "CardinalLightingMixin",
     "DebugRendererMixin",
@@ -15,7 +16,10 @@
     "LightmapMixin",
     "ProjectionMatrixBufferMixin",
     "RenderSystemMixin",
-    "SectionCompilerMixin"
+    "SectionCompilerMixin",
+    "SpriteContentsAccessor",
+    "TextureAtlasMixin",
+    "TextureAtlasSpriteInvoker"
   ],
   "injectors": {
     "defaultRequire": 1
