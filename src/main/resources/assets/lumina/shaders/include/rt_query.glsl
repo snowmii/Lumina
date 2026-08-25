@@ -14,12 +14,20 @@ layout(std430, set = 0, binding = LUMINA_NON_OPAQUE_ATTR_BINDING) readonly buffe
     float luminaNonOpaqueAttrs[];
 };
 
+const float LUMINA_RAY_ORIGIN_EPSILON = 0.0001;
+const float LUMINA_RAY_T_MIN = 0.0;
+
+vec3 luminaOffsetRayOrigin(vec3 surfacePos, vec3 worldNormal, vec3 direction) {
+    float side = dot(direction, worldNormal) >= 0.0 ? 1.0 : -1.0;
+    return surfacePos + worldNormal * side * LUMINA_RAY_ORIGIN_EPSILON;
+}
+
 vec3 luminaTranslucentTransmission(vec4 surface) {
     float weight = clamp(surface.a, 0.0, 1.0) * 0.5;
     return mix(vec3(1.0), clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0)), weight) * 0.98;
 }
 
-void luminaFetchNonOpaque(
+void luminaFetchTriangleHit(
     uint attr, vec2 barycentric,
     out float lightLevel, out vec4 texel
 ) {
@@ -32,42 +40,69 @@ void luminaFetchNonOpaque(
     texel = textureLod(blockAtlas, uv, 0.0);
 }
 
-#define LUMINA_ANY_HIT_VISIBILITY(query, transmission, blockEmissive, earlyOut) \
+bool luminaAttrTranslucentLayer(uint attr) {
+    return luminaNonOpaqueAttrs[attr] > 0.5;
+}
+
+uint luminaInstanceOpaqueTriCount(rayQueryEXT query, bool committed) {
+    if (committed) {
+        return rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query, true) & 0xFFFFFFu;
+    }
+    return rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query, false) & 0xFFFFFFu;
+}
+
+uint luminaTriangleAttrIndex(rayQueryEXT query, bool committed) {
+    uint attrBase;
+    uint opaqueTris;
+    uint geom;
+    uint prim;
+    if (committed) {
+        attrBase = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
+        opaqueTris = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query, true) & 0xFFFFFFu;
+        geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+        prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    } else {
+        attrBase = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
+        opaqueTris = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query, false) & 0xFFFFFFu;
+        geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
+        prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
+    }
+    uint tri = (geom == 0u) ? prim : (opaqueTris + prim);
+    return (attrBase + tri) * 16u;
+}
+
+#define LUMINA_ANY_HIT_VISIBILITY(query, transmission, earlyOut) \
     if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT) { \
-        uint _attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) \
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u; \
+        uint _attr = luminaTriangleAttrIndex(query, false); \
         float _level; vec4 _texel; \
-        luminaFetchNonOpaque(_attr, rayQueryGetIntersectionBarycentricsEXT(query, false), _level, _texel); \
-        if (luminaHitEmissive(_texel, _level)) { \
-            if (blockEmissive) rayQueryConfirmIntersectionEXT(query); \
-        } else if (luminaHitBlocks(_texel, _level)) { \
+        luminaFetchTriangleHit(_attr, rayQueryGetIntersectionBarycentricsEXT(query, false), _level, _texel); \
+        bool _opaque; bool _transmits; \
+        luminaHitOpacity(_texel, luminaAttrTranslucentLayer(_attr), _opaque, _transmits); \
+        if (_opaque) { \
             rayQueryConfirmIntersectionEXT(query); \
-        } else if (luminaHitTransmits(_texel, _level)) { \
-            float _hitT = rayQueryGetIntersectionTEXT(query, false); \
-            if (_hitT > 0.02) { \
-                transmission *= luminaTranslucentTransmission(_texel); \
-                if (dot(transmission, transmission) <= 0.000001) { earlyOut } \
-            } \
+        } else if (_transmits) { \
+            transmission *= luminaTranslucentTransmission(_texel); \
+            if (dot(transmission, transmission) <= 0.000001) { earlyOut } \
         } \
     }
 
 vec3 luminaRayQueryVisibility(
-    vec3 worldOrigin, vec3 direction, float maxDistance, bool blockEmissive
+    vec3 worldOrigin, vec3 direction, float maxDistance
 ) {
     rayQueryEXT query;
     rayQueryInitializeEXT(
         query,
         sceneTlas,
-        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+        gl_RayFlagsSkipClosestHitShaderEXT,
         0xFFu,
         worldOrigin,
-        0.001,
+        LUMINA_RAY_T_MIN,
         direction,
         maxDistance
     );
     vec3 transmission = vec3(1.0);
     while (rayQueryProceedEXT(query)) {
-        LUMINA_ANY_HIT_VISIBILITY(query, transmission, blockEmissive, return vec3(0.0);)
+        LUMINA_ANY_HIT_VISIBILITY(query, transmission, return vec3(0.0);)
     }
     if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
         return vec3(0.0);
@@ -75,15 +110,349 @@ vec3 luminaRayQueryVisibility(
     return transmission;
 }
 
-vec3 luminaRayQuerySun(vec3 worldOrigin, vec3 sunDirection) {
-    float coveredDistance = min(LUMINA_SUN_MAX_DISTANCE, float(cameraBlockPosition.w));
-    return luminaRayQueryVisibility(worldOrigin, sunDirection, coveredDistance, true);
+vec3 luminaRayQueryToLight(vec3 worldOrigin, vec3 direction, float maxDistance) {
+    return luminaRayQueryVisibility(worldOrigin, direction, maxDistance);
 }
 
-vec3 luminaRayQueryToLight(vec3 worldOrigin, vec3 direction, float maxDistance) {
-    return luminaRayQueryVisibility(
-        worldOrigin, direction, max(maxDistance - 0.002, 0.001), false
+#ifndef LUMINA_PATH_MAX_EVENTS
+#define LUMINA_PATH_MAX_EVENTS 16
+#endif
+
+float luminaRayQueryDirectedPath(
+    vec3 worldOrigin,
+    vec3 direction,
+    float maxDistance,
+    float blockLightIntensity,
+    out vec3 outRadiance,
+    out vec3 outThroughput
+) {
+    outRadiance = vec3(0.0);
+    outThroughput = vec3(0.0);
+
+    float eventT[LUMINA_PATH_MAX_EVENTS];
+    vec3 eventLi[LUMINA_PATH_MAX_EVENTS];
+    vec3 eventTransmit[LUMINA_PATH_MAX_EVENTS];
+    bool eventOpaque[LUMINA_PATH_MAX_EVENTS];
+    int eventCount = 0;
+    float blockerT = maxDistance + 1.0;
+
+    rayQueryEXT query;
+    rayQueryInitializeEXT(
+        query,
+        sceneTlas,
+        gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFFu,
+        worldOrigin,
+        LUMINA_RAY_T_MIN,
+        direction,
+        maxDistance
     );
+
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+            continue;
+        }
+        float hitT = rayQueryGetIntersectionTEXT(query, false);
+        if (hitT >= blockerT) {
+            continue;
+        }
+
+        uint attr = luminaTriangleAttrIndex(query, false);
+        float lightLevel;
+        vec4 texel;
+        luminaFetchTriangleHit(
+            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
+        );
+        bool translucentLayer = luminaAttrTranslucentLayer(attr);
+        bool bright = luminaHasBrightness(lightLevel);
+        bool opaque;
+        bool transmits;
+        luminaHitOpacity(texel, translucentLayer, opaque, transmits);
+
+        if (!bright && !opaque && !transmits) {
+            continue;
+        }
+
+        vec3 li = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
+        vec3 transmit = transmits ? luminaTranslucentTransmission(texel) : vec3(1.0);
+
+        if (opaque) {
+            rayQueryConfirmIntersectionEXT(query);
+            blockerT = hitT;
+            int kept = 0;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (eventT[i] < blockerT) {
+                    eventT[kept] = eventT[i];
+                    eventLi[kept] = eventLi[i];
+                    eventTransmit[kept] = eventTransmit[i];
+                    eventOpaque[kept] = eventOpaque[i];
+                    kept++;
+                }
+            }
+            eventCount = kept;
+        }
+
+        if (eventCount < LUMINA_PATH_MAX_EVENTS) {
+            int slot = eventCount;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (hitT < eventT[i]) {
+                    slot = i;
+                    break;
+                }
+            }
+            for (int i = eventCount; i > slot; --i) {
+                eventT[i] = eventT[i - 1];
+                eventLi[i] = eventLi[i - 1];
+                eventTransmit[i] = eventTransmit[i - 1];
+                eventOpaque[i] = eventOpaque[i - 1];
+            }
+            eventT[slot] = hitT;
+            eventLi[slot] = li;
+            eventTransmit[slot] = transmit;
+            eventOpaque[slot] = opaque;
+            eventCount++;
+        } else if (hitT < eventT[eventCount - 1]) {
+            int slot = eventCount - 1;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (hitT < eventT[i]) {
+                    slot = i;
+                    break;
+                }
+            }
+            for (int i = eventCount - 1; i > slot; --i) {
+                eventT[i] = eventT[i - 1];
+                eventLi[i] = eventLi[i - 1];
+                eventTransmit[i] = eventTransmit[i - 1];
+                eventOpaque[i] = eventOpaque[i - 1];
+            }
+            eventT[slot] = hitT;
+            eventLi[slot] = li;
+            eventTransmit[slot] = transmit;
+            eventOpaque[slot] = opaque;
+        }
+    }
+
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        float committedT = rayQueryGetIntersectionTEXT(query, true);
+        if (committedT < blockerT) {
+            blockerT = committedT;
+            int kept = 0;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (eventT[i] < blockerT) {
+                    eventT[kept] = eventT[i];
+                    eventLi[kept] = eventLi[i];
+                    eventTransmit[kept] = eventTransmit[i];
+                    eventOpaque[kept] = eventOpaque[i];
+                    kept++;
+                }
+            }
+            eventCount = kept;
+            if (eventCount < LUMINA_PATH_MAX_EVENTS) {
+                uint attr = luminaTriangleAttrIndex(query, true);
+                float lightLevel;
+                vec4 texel;
+                luminaFetchTriangleHit(
+                    attr, rayQueryGetIntersectionBarycentricsEXT(query, true), lightLevel, texel
+                );
+                eventT[eventCount] = committedT;
+                eventLi[eventCount] = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
+                eventTransmit[eventCount] = vec3(1.0);
+                eventOpaque[eventCount] = true;
+                eventCount++;
+            }
+        }
+    }
+
+    vec3 throughput = vec3(1.0);
+    float firstEmissiveT = maxDistance + 1.0;
+    bool blocked = false;
+    for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+        if (i >= eventCount) break;
+        if (eventT[i] >= blockerT && !eventOpaque[i]) {
+            continue;
+        }
+        if (dot(eventLi[i], eventLi[i]) > 1.0e-12) {
+            outRadiance += throughput * eventLi[i];
+            firstEmissiveT = min(firstEmissiveT, eventT[i]);
+        }
+        if (eventOpaque[i]) {
+            blocked = true;
+            break;
+        }
+        throughput *= eventTransmit[i];
+        if (dot(throughput, throughput) <= 1.0e-12) {
+            blocked = true;
+            break;
+        }
+    }
+
+    if (!blocked && blockerT > maxDistance) {
+        outThroughput = throughput;
+    }
+
+    if (dot(outRadiance, outRadiance) <= 1.0e-12 && dot(outThroughput, outThroughput) <= 1.0e-12) {
+        return maxDistance + 1.0;
+    }
+    if (dot(outRadiance, outRadiance) <= 1.0e-12) {
+        return maxDistance;
+    }
+    return firstEmissiveT;
+}
+
+// Ambient directed-path duplicate without emissive accumulation or emissive blocking.
+void luminaRayQueryDirectedPathSun(
+    vec3 worldOrigin,
+    vec3 direction,
+    float maxDistance,
+    out vec3 outThroughput
+) {
+    outThroughput = vec3(0.0);
+
+    float eventT[LUMINA_PATH_MAX_EVENTS];
+    vec3 eventTransmit[LUMINA_PATH_MAX_EVENTS];
+    bool eventOpaque[LUMINA_PATH_MAX_EVENTS];
+    int eventCount = 0;
+    float blockerT = maxDistance + 1.0;
+
+    rayQueryEXT query;
+    rayQueryInitializeEXT(
+        query,
+        sceneTlas,
+        gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFFu,
+        worldOrigin,
+        LUMINA_RAY_T_MIN,
+        direction,
+        maxDistance
+    );
+
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+            continue;
+        }
+        float hitT = rayQueryGetIntersectionTEXT(query, false);
+        if (hitT >= blockerT) {
+            continue;
+        }
+
+        uint attr = luminaTriangleAttrIndex(query, false);
+        float lightLevel;
+        vec4 texel;
+        luminaFetchTriangleHit(
+            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
+        );
+        bool translucentLayer = luminaAttrTranslucentLayer(attr);
+        bool opaque;
+        bool transmits;
+        luminaHitOpacity(texel, translucentLayer, opaque, transmits);
+
+        if (!opaque && !transmits) {
+            continue;
+        }
+
+        vec3 transmit = transmits ? luminaTranslucentTransmission(texel) : vec3(1.0);
+
+        if (opaque) {
+            rayQueryConfirmIntersectionEXT(query);
+            blockerT = hitT;
+            int kept = 0;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (eventT[i] < blockerT) {
+                    eventT[kept] = eventT[i];
+                    eventTransmit[kept] = eventTransmit[i];
+                    eventOpaque[kept] = eventOpaque[i];
+                    kept++;
+                }
+            }
+            eventCount = kept;
+        }
+
+        if (eventCount < LUMINA_PATH_MAX_EVENTS) {
+            int slot = eventCount;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (hitT < eventT[i]) {
+                    slot = i;
+                    break;
+                }
+            }
+            for (int i = eventCount; i > slot; --i) {
+                eventT[i] = eventT[i - 1];
+                eventTransmit[i] = eventTransmit[i - 1];
+                eventOpaque[i] = eventOpaque[i - 1];
+            }
+            eventT[slot] = hitT;
+            eventTransmit[slot] = transmit;
+            eventOpaque[slot] = opaque;
+            eventCount++;
+        } else if (hitT < eventT[eventCount - 1]) {
+            int slot = eventCount - 1;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (hitT < eventT[i]) {
+                    slot = i;
+                    break;
+                }
+            }
+            for (int i = eventCount - 1; i > slot; --i) {
+                eventT[i] = eventT[i - 1];
+                eventTransmit[i] = eventTransmit[i - 1];
+                eventOpaque[i] = eventOpaque[i - 1];
+            }
+            eventT[slot] = hitT;
+            eventTransmit[slot] = transmit;
+            eventOpaque[slot] = opaque;
+        }
+    }
+
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        float committedT = rayQueryGetIntersectionTEXT(query, true);
+        if (committedT < blockerT) {
+            blockerT = committedT;
+            int kept = 0;
+            for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+                if (i >= eventCount) break;
+                if (eventT[i] < blockerT) {
+                    eventT[kept] = eventT[i];
+                    eventTransmit[kept] = eventTransmit[i];
+                    eventOpaque[kept] = eventOpaque[i];
+                    kept++;
+                }
+            }
+            eventCount = kept;
+            if (eventCount < LUMINA_PATH_MAX_EVENTS) {
+                eventT[eventCount] = committedT;
+                eventTransmit[eventCount] = vec3(1.0);
+                eventOpaque[eventCount] = true;
+                eventCount++;
+            }
+        }
+    }
+
+    vec3 throughput = vec3(1.0);
+    bool blocked = false;
+    for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
+        if (i >= eventCount) break;
+        if (eventT[i] >= blockerT && !eventOpaque[i]) {
+            continue;
+        }
+        if (eventOpaque[i]) {
+            blocked = true;
+            break;
+        }
+        throughput *= eventTransmit[i];
+        if (dot(throughput, throughput) <= 1.0e-12) {
+            blocked = true;
+            break;
+        }
+    }
+
+    if (!blocked && blockerT > maxDistance) {
+        outThroughput = throughput;
+    }
 }
 
 float luminaRayQueryAmbient(
@@ -93,64 +462,23 @@ float luminaRayQueryAmbient(
     float blockLightIntensity,
     out vec3 outRadiance
 ) {
-    outRadiance = vec3(0.0);
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query,
-        sceneTlas,
-        gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFFu,
-        worldOrigin,
-        0.001,
-        direction,
-        maxDistance
+    vec3 unusedThroughput;
+    return luminaRayQueryDirectedPath(
+        worldOrigin, direction, maxDistance, blockLightIntensity, outRadiance, unusedThroughput
     );
-    float firstLightT = maxDistance + 1.0;
-    vec3 lightRadiance = vec3(0.0);
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
-            continue;
-        }
-        float hitT = rayQueryGetIntersectionTEXT(query, false);
-        if (hitT <= 0.001) {
-            continue;
-        }
-        uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u;
-        float lightLevel;
-        vec4 texel;
-        luminaFetchNonOpaque(
-            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
-        );
-
-        if (luminaHitEmissive(texel, lightLevel) && hitT < firstLightT) {
-            lightRadiance = texel.rgb * texel.a
-                * (lightLevel / 15.0) * LUMINA_EMISSIVE_RADIANCE * blockLightIntensity;
-            firstLightT = hitT;
-        }
-
-        if (luminaHitBlocks(texel, lightLevel)) {
-            rayQueryConfirmIntersectionEXT(query);
-        }
-    }
-
-    float blockerT = rayQueryGetIntersectionTypeEXT(query, true)
-        == gl_RayQueryCommittedIntersectionNoneEXT
-        ? maxDistance + 1.0
-        : rayQueryGetIntersectionTEXT(query, true);
-    if (firstLightT > blockerT + 0.0001 || dot(lightRadiance, lightRadiance) <= 1.0e-8) {
-        return maxDistance + 1.0;
-    }
-
-    vec3 visibility = luminaRayQueryToLight(worldOrigin, direction, firstLightT);
-    outRadiance = visibility * lightRadiance;
-    if (dot(outRadiance, outRadiance) <= 1.0e-8) {
-        return maxDistance + 1.0;
-    }
-    return firstLightT;
 }
 
-bool luminaSurfaceEmissiveRadiance(
+vec3 luminaRayQuerySun(
+    vec3 worldOrigin,
+    vec3 direction,
+    float maxDistance
+) {
+    vec3 throughput;
+    luminaRayQueryDirectedPathSun(worldOrigin, direction, maxDistance, throughput);
+    return throughput;
+}
+
+bool luminaSurfaceDirectBrightness(
     vec3 surfacePos, vec3 worldNormal, float blockLightIntensity, out vec3 radiance
 ) {
     radiance = vec3(0.0);
@@ -172,200 +500,34 @@ bool luminaSurfaceEmissiveRadiance(
         if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
             continue;
         }
-        uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u;
+        uint attr = luminaTriangleAttrIndex(query, false);
         float lightLevel;
         vec4 texel;
-        luminaFetchNonOpaque(
+        luminaFetchTriangleHit(
             attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
         );
-        if (luminaHitEmissive(texel, lightLevel)) {
-            float t = rayQueryGetIntersectionTEXT(query, false);
-            if (t < bestT) {
-                bestT = t;
-                radiance = texel.rgb * texel.a
-                    * (lightLevel / 15.0) * LUMINA_EMISSIVE_RADIANCE * blockLightIntensity;
-            }
-        }
-    }
-    return dot(radiance, radiance) > 1.0e-8;
-}
-
-// Classify nearest TLAS material at reconstructed screen depth. Camera-ray ordering avoids
-// neighboring/coplanar non-opaque faces stealing classification from visible surface.
-int luminaProbeScreenMaterial(
-    vec3 surfacePos, vec3 cameraPos, bool debugMaterial,
-    out float emissiveLevel, out vec3 hitColor
-) {
-    emissiveLevel = 0.0;
-    hitColor = vec3(0.0);
-    vec3 direction = normalize(surfacePos - cameraPos);
-    vec3 origin = surfacePos - direction * 0.05;
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query,
-        sceneTlas,
-        gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFFu,
-        origin,
-        0.001,
-        direction,
-        0.10
-    );
-    float bestT = 1.0;
-    int material = 0;
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+        if (!luminaHasBrightness(lightLevel)) {
             continue;
         }
         float t = rayQueryGetIntersectionTEXT(query, false);
-        // Probe starts 0.05 before reconstructed depth. Ignore geometry behind visible texel;
-        // triangle-edge misses must not promote a deeper emissive into a bright seam.
-        if (abs(t - 0.05) > 0.01 || t >= bestT) continue;
-        uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u;
-        float level;
-        vec4 texel;
-        luminaFetchNonOpaque(
-            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), level, texel
-        );
-        if (luminaHitEmissive(texel, level)) {
+        if (t < bestT) {
             bestT = t;
-            material = 2;
-            emissiveLevel = level;
-            hitColor = texel.rgb;
-        } else if (luminaHitTransmits(texel, level)) {
-            bestT = t;
-            material = 1;
-            emissiveLevel = 0.0;
-            hitColor = texel.rgb;
-        } else if (luminaHitBlocks(texel, level)) {
-            bestT = t;
-            material = debugMaterial ? 5 : 0;
-            emissiveLevel = 0.0;
-            hitColor = texel.rgb;
-        }
-        // Alpha-rejected texels do not own screen pixel; continue to backing geometry.
-    }
-    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT
-        && rayQueryGetIntersectionTEXT(query, true) < bestT) {
-        emissiveLevel = 0.0;
-        return debugMaterial && material == 2 ? 4 : (debugMaterial ? material : 0);
-    }
-    return material;
-}
-
-bool luminaProbeSurfaceTranslucent(vec3 surfacePos, vec3 worldNormal) {
-    vec3 n = normalize(worldNormal);
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query,
-        sceneTlas,
-        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFFu,
-        surfacePos - n * 0.002,
-        0.001,
-        n,
-        0.05
-    );
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
-            continue;
-        }
-        uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u;
-        float level;
-        vec4 texel;
-        luminaFetchNonOpaque(
-            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), level, texel
-        );
-        if (luminaHitTransmits(texel, level)) {
-            return true;
-        }
-        if (luminaHitBlocks(texel, level) || luminaHitEmissive(texel, level)) {
-            rayQueryConfirmIntersectionEXT(query);
+            radiance = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
         }
     }
-    return false;
-}
-
-bool luminaThroughTranslucent(
-    vec3 surfacePos,
-    vec3 intoScene,
-    float maxDistance,
-    out vec3 behindPos,
-    out vec3 transmission,
-    out bool behindIsEmissive,
-    out vec3 emissiveRadiance,
-    float blockLightIntensity
-) {
-    behindPos = surfacePos;
-    transmission = vec3(1.0);
-    behindIsEmissive = false;
-    emissiveRadiance = vec3(0.0);
-    vec3 origin = surfacePos + intoScene * 0.002;
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query,
-        sceneTlas,
-        gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFFu,
-        origin,
-        0.001,
-        intoScene,
-        maxDistance
-    );
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
-            continue;
-        }
-        float hitT = rayQueryGetIntersectionTEXT(query, false);
-        if (hitT <= 0.02) {
-            continue;
-        }
-        uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)
-            + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)) * 16u;
-        float level;
-        vec4 texel;
-        luminaFetchNonOpaque(
-            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), level, texel
-        );
-        if (luminaHitBlocks(texel, level) || luminaHitEmissive(texel, level)) {
-            rayQueryConfirmIntersectionEXT(query);
-        } else if (luminaHitTransmits(texel, level)) {
-            transmission *= luminaTranslucentTransmission(texel);
-            if (dot(transmission, transmission) <= 0.000001) {
-                transmission = vec3(1.0);
-                return false;
-            }
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        float t = rayQueryGetIntersectionTEXT(query, true);
+        if (t < bestT) {
+            uint attr = luminaTriangleAttrIndex(query, true);
+            float lightLevel;
+            vec4 texel;
+            luminaFetchTriangleHit(
+                attr, rayQueryGetIntersectionBarycentricsEXT(query, true), lightLevel, texel
+            );
+            radiance = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
         }
     }
-    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        transmission = vec3(1.0);
-        return false;
-    }
-    float t = rayQueryGetIntersectionTEXT(query, true);
-    behindPos = origin + intoScene * t - intoScene * 0.002;
-
-    uint sbt = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(query, true);
-    uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
-    if (sbt != 0u && geom == 0u) {
-        return true;
-    }
-
-    uint attr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true)
-        + rayQueryGetIntersectionPrimitiveIndexEXT(query, true)) * 16u;
-    float level;
-    vec4 texel;
-    luminaFetchNonOpaque(
-        attr, rayQueryGetIntersectionBarycentricsEXT(query, true), level, texel
-    );
-    if (luminaHitEmissive(texel, level)) {
-        behindIsEmissive = true;
-        emissiveRadiance = transmission * texel.rgb * texel.a
-            * (level / 15.0) * LUMINA_EMISSIVE_RADIANCE * blockLightIntensity;
-    }
-    return true;
+    return dot(radiance, radiance) > 1.0e-8;
 }
 
 #endif

@@ -26,7 +26,5 @@ public class BlockRenderMixin {
         BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
     ) {
         ambientOcclusion = false;
-        // Do not force cull=false: glass/cutout faces against solids and lamps stay in the
-        // translucent mesh, shade nearly black, and read as broken dark faces on the glass.
     }
 }

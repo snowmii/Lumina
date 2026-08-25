@@ -202,16 +202,18 @@ float triangleLightLevel(int page, int tri) {
     return texelFetch(SceneTriangles, triangleTexelPos(page, texel), 0).w;
 }
 
-bool luminaHitEmissive(vec4 texel, float lightLevel) {
-    return lightLevel > 0.001 && texel.a > 0.001;
+bool luminaHasBrightness(float lightLevel) {
+    return lightLevel > 0.001;
 }
 
-bool luminaHitBlocks(vec4 texel, float lightLevel) {
-    return lightLevel <= 0.001 && texel.a >= 0.95;
+vec3 luminaDirectBrightness(vec4 texel, float lightLevel, float intensityScale) {
+    if (!luminaHasBrightness(lightLevel)) return vec3(0.0);
+    return texel.rgb * texel.a * (lightLevel / 15.0) * intensityScale;
 }
 
-bool luminaHitTransmits(vec4 texel, float lightLevel) {
-    return lightLevel <= 0.001 && texel.a >= 0.02 && texel.a < 0.95;
+void luminaHitOpacity(vec4 texel, out bool opaque, out bool transmits) {
+    opaque = texel.a > 0.99;
+    transmits = !opaque && texel.a >= 0.01;
 }
 
 bool intersectsTriangle(
@@ -271,8 +273,11 @@ vec3 triangleTransmissionAt(
             // Atlas texel only — vertex Color is smooth lighting and washes glass transmission.
             vec4 texel = textureLod(BlockAtlas, uv, 0.0);
             float lightLevel = triangleLightLevel(page, tri);
-            if (luminaHitBlocks(texel, lightLevel)) return vec3(0.0);
-            if (luminaHitTransmits(texel, lightLevel) && distance > 0.02) {
+            bool opaque;
+            bool transmits;
+            luminaHitOpacity(texel, opaque, transmits);
+            if (opaque) return vec3(0.0);
+            if (transmits && distance > 0.02) {
                 transmission *= translucentSurfaceTransmission(texel);
             }
         }
@@ -345,10 +350,10 @@ bool surfaceEmissiveRadiance(vec3 relativeOrigin, vec3 worldNormal, out vec3 rad
                         + emissiveUv(triangle, 1) * barycentric.x
                         + emissiveUv(triangle, 2) * barycentric.y;
                     vec4 emitter = textureLod(BlockAtlas, sampleUv, 0.0);
-                    if (emitter.a <= 0.001) continue;
                     float level = emissiveLevel(triangle);
+                    if (!luminaHasBrightness(level)) continue;
                     bestT = distance;
-                    radiance = emitter.rgb * emitter.a * (level / 15.0) * EMISSIVE_RADIANCE * CameraOffset.w;
+                    radiance = luminaDirectBrightness(emitter, level, EMISSIVE_RADIANCE * CameraOffset.w);
                 }
             }
         }

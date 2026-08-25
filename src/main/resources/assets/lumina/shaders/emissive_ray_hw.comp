@@ -19,8 +19,8 @@ layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D emissiveLights;
 layout(set = 0, binding = 7) uniform isampler2D emissiveRanges;
 layout(set = 0, binding = 8) uniform sampler2D blockAtlas;
+layout(set = 0, binding = 10) uniform sampler2D positionTex;
 
-const float LUMINA_SUN_MAX_DISTANCE = 48.0;
 #define LUMINA_NON_OPAQUE_ATTR_BINDING 9
 #include "include/rt_query.glsl"
 
@@ -66,6 +66,8 @@ float nextFloat(inout uint seed) {
 }
 
 vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
+    vec4 rasterPosition = texture(positionTex, uv);
+    if (rasterPosition.w > 0.0) return rasterPosition.xyz;
     float depth = texture(depthTex, uv).r;
     vec4 view = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     return view.xyz / view.w;
@@ -162,34 +164,10 @@ void main() {
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
     vec3 absSurface = surfacePos + vec3(cameraBlockPosition.xyz);
 
-    // Emissive faces first (e.g. lantern bottom on glass). Never classify those as glass.
-    vec3 selfRadiance;
-    if (luminaSurfaceEmissiveRadiance(surfacePos, worldNormal, cameraOffset.w, selfRadiance)) {
-        imageStore(outputColor, pixel, vec4(albedo * selfRadiance / PI, 1.0));
+    vec3 selfBrightness = vec3(0.0);
+    if (luminaSurfaceDirectBrightness(surfacePos, worldNormal, cameraOffset.w, selfBrightness)) {
+        imageStore(outputColor, pixel, vec4(albedo * selfBrightness, 1.0));
         return;
-    }
-
-    // Glass depth: shade the surface behind the pane. On failure, keep shading the glass
-    // face itself — never write black (that was the solid black rectangles on glass).
-    vec3 glassTransmission = vec3(1.0);
-    if (luminaProbeSurfaceTranslucent(surfacePos, worldNormal)) {
-        vec3 intoScene = normalize(surfacePos - cameraOffset.xyz);
-        vec3 behindPos;
-        bool behindIsEmissive;
-        vec3 emissiveRadiance;
-        if (luminaThroughTranslucent(
-            surfacePos, intoScene, 8.0, behindPos, glassTransmission,
-            behindIsEmissive, emissiveRadiance, cameraOffset.w
-        )) {
-            if (behindIsEmissive) {
-                imageStore(outputColor, pixel, vec4(albedo * emissiveRadiance / PI, 1.0));
-                return;
-            }
-            surfacePos = behindPos;
-            absSurface = behindPos + vec3(cameraBlockPosition.xyz);
-            worldNormal = -intoScene;
-        }
-        // else: fall through and NEE from the glass face
     }
 
     if (count <= 0) {
@@ -238,7 +216,7 @@ void main() {
             float nDotEmit = max(dot(faceNormal, -direction), 0.0);
             if (nDotL <= 0.0 || nDotEmit <= 0.0) continue;
 
-            vec3 origin = surfacePos + direction * 0.002;
+            vec3 origin = luminaOffsetRayOrigin(surfacePos, worldNormal, direction);
             toLight = sampleRelative - origin;
             distanceToLight = length(toLight);
             direction = toLight / max(distanceToLight, 1e-8);
@@ -246,7 +224,7 @@ void main() {
             if (dot(visibility, visibility) <= 1.0e-8) continue;
 
             vec3 radiance = emitter.rgb * emitter.a * (level / 15.0) * PI * cameraOffset.w;
-            contribution += albedo * glassTransmission * visibility * radiance * nDotL * nDotEmit
+            contribution += albedo * visibility * radiance * nDotL * nDotEmit
                 * (float(poolCount) * area / max(distanceToLight * distanceToLight, 0.0001)) / PI;
             break;
         }

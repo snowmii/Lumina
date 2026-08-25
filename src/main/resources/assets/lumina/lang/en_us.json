@@ -16,8 +16,6 @@
   "options.lumina.ray_mode.hardware": "Hardware",
   "options.lumina.rays_per_pixel": "Rays per pixel",
   "options.lumina.rays_per_pixel.tooltip": "Samples per pixel for emissive and ambient rays each frame (1–16).",
-  "options.lumina.temporal_accumulation": "Temporal accumulation",
-  "options.lumina.temporal_accumulation.tooltip": "Accumulates emissive samples over frames. Turns DLSS (jitter / Ray Reconstruction) off while enabled.",
   "options.lumina.light_reguess": "Retry until hit",
   "options.lumina.light_reguess.tooltip": "Max attempts per sample when a pick misses (0 = no retries / single try, up to 8). Applies to emissive and ambient rays.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS"

@@ -1,4 +1,5 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
+import me.snowmii.lumina.*
 
 import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanContextRegistry
@@ -66,26 +67,25 @@ object HardwareRaySupport {
 	/** One-line F3 status (mc-dlss style). */
 	fun debugLine(): String {
 		if (!Lumina.wantsHardwareRays()) {
-			return "Lumina RT: sun=${label(Lumina.sunRayMode, false)} emissive=${label(Lumina.emissiveRayMode, false)} ambient=${label(Lumina.ambientRayMode, false)}"
+			return "Lumina RT: sun=${label(LuminaConfig.sunRayMode, false)} emissive=${label(LuminaConfig.emissiveRayMode, false)} ambient=${label(LuminaConfig.ambientRayMode, false)}"
 		}
 		if (!contextReady) return "Lumina RT: waiting for Vulkan"
 		if (disabledAfterFailure) {
 			return "Lumina RT: software fallback (${failureReason ?: "error"})"
 		}
-		val sun = label(Lumina.sunRayMode, lastSunHardware)
+		val sun = label(LuminaConfig.sunRayMode, lastSunHardware)
 		val emissive = when {
-			Lumina.emissiveRayMode == RayPassMode.OFF -> "off"
-			Lumina.temporalAccumulation -> "accum"
-			else -> label(Lumina.emissiveRayMode, lastEmissiveHardware)
+			LuminaConfig.emissiveRayMode == RayPassMode.OFF -> "off"
+			else -> label(LuminaConfig.emissiveRayMode, lastEmissiveHardware)
 		}
-		val ambient = when (Lumina.ambientRayMode) {
+		val ambient = when (LuminaConfig.ambientRayMode) {
 			RayPassMode.OFF -> "off"
 			RayPassMode.HARDWARE -> if (lastAmbientHardware) "HW" else "unavailable"
 			RayPassMode.SOFTWARE -> "unavailable"
 		}
-		val anySw = (Lumina.sunRayMode == RayPassMode.HARDWARE && !lastSunHardware) ||
-			(Lumina.emissiveRayMode == RayPassMode.HARDWARE && !Lumina.temporalAccumulation && !lastEmissiveHardware) ||
-			(Lumina.ambientRayMode == RayPassMode.HARDWARE && !lastAmbientHardware)
+		val anySw = (LuminaConfig.sunRayMode == RayPassMode.HARDWARE && !lastSunHardware) ||
+			(LuminaConfig.emissiveRayMode == RayPassMode.HARDWARE && !lastEmissiveHardware) ||
+			(LuminaConfig.ambientRayMode == RayPassMode.HARDWARE && !lastAmbientHardware)
 		return if (anySw) {
 			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient (software fallback)"
 		} else {

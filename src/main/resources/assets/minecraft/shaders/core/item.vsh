@@ -36,6 +36,7 @@ layout(location = 6) out vec2 texCoordGlint;
 #endif
 #ifdef LUMINA_NORMALS
 layout(location = 8) out vec3 luminaViewNormal;
+layout(location = 9) out vec3 luminaViewPosition;
 #endif
 
 void main() {
@@ -43,6 +44,7 @@ void main() {
 
 #ifdef LUMINA_NORMALS
     luminaViewNormal = normalize(transpose(inverse(mat3(ModelViewMat))) * Normal);
+    luminaViewPosition = (ModelViewMat * vec4(Position, 1.0)).xyz;
 #endif
     #ifndef OIT_ALPHA_ONLY
     sphericalVertexDistance = fog_spherical_distance(Position);

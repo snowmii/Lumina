@@ -3,16 +3,19 @@ package me.snowmii.lumina
 import com.mojang.renderpearl.api.textures.GpuTextureView
 
 /**
- * One frame of DLSS-RR guide buffers owned by Lumina.
+ * DLSS-RR guide set — also the standard lighting targets when RR is off.
  *
- * Contract: [docs/rr-guides.md]. Depth, motion, and jitter stay with mc-dlss.
+ * Order matches [me.snowmii.dlss.api.rayReconstructionGuidesOf]:
+ * noisy color, diffuse albedo, specular albedo, normal/roughness, specular hit distance.
+ *
+ * Depth / motion / jitter stay with mc-dlss. Unused specular channels may be a cleared placeholder.
  */
 data class LuminaGuideFrame(
 	val width: Int,
 	val height: Int,
+	val noisyColor: GpuTextureView,
 	val diffuseAlbedo: GpuTextureView,
 	val specularAlbedo: GpuTextureView,
 	val normalRoughness: GpuTextureView,
-	val noisyColor: GpuTextureView,
 	val specularHitDistance: GpuTextureView,
 )

@@ -1,4 +1,4 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
 
 import me.snowmii.vklib.api.ImageBinding
 import me.snowmii.vklib.api.VulkanContext

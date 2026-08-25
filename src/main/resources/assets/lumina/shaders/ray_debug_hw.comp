@@ -1,0 +1,149 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform DebugRaySettings {
+    vec4 unusedAmbientParams;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 debugTarget; // w: current TLAS instance ID
+    vec4 cameraOffset;
+    ivec4 debugInfo; // x: debug mode
+};
+
+layout(set = 0, binding = 2) uniform sampler2D normalTex;
+layout(set = 0, binding = 3) uniform sampler2D depthTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
+layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+layout(set = 0, binding = 8) uniform sampler2D positionTex;
+
+#define LUMINA_NON_OPAQUE_ATTR_BINDING 7
+#include "include/rt_query.glsl"
+
+uint wangHash(uint seed) {
+    seed += seed << 10u;
+    seed ^= seed >> 6u;
+    seed += seed << 3u;
+    seed ^= seed >> 11u;
+    seed += seed << 15u;
+    return seed;
+}
+
+vec3 viewPositionFromRasterOrDepth(vec2 uv, mat4 inverseProjection) {
+    vec4 rasterPosition = texture(positionTex, uv);
+    if (rasterPosition.w > 0.0) return rasterPosition.xyz;
+    float depth = texture(depthTex, uv).r;
+    vec4 viewPosition = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    return viewPosition.xyz / viewPosition.w;
+}
+
+vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
+    vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
+    vec3 right = viewPositionFromRasterOrDepth(uv + vec2(texel.x, 0.0), inverseProjection);
+    vec3 left = viewPositionFromRasterOrDepth(uv - vec2(texel.x, 0.0), inverseProjection);
+    vec3 up = viewPositionFromRasterOrDepth(uv + vec2(0.0, texel.y), inverseProjection);
+    vec3 down = viewPositionFromRasterOrDepth(uv - vec2(0.0, texel.y), inverseProjection);
+    return normalize(cross(right - left, up - down));
+}
+
+vec3 currentInstanceTrianglesDebug(
+    vec3 origin,
+    vec3 direction,
+    int targetInstance,
+    bool depthView
+) {
+    if (targetInstance < 0) return vec3(1.0, 0.0, 1.0);
+
+    rayQueryEXT query;
+    rayQueryInitializeEXT(
+        query,
+        sceneTlas,
+        gl_RayFlagsNoOpaqueEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFFu,
+        origin,
+        0.001,
+        direction,
+        64.0
+    );
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
+            && int(rayQueryGetIntersectionInstanceIdEXT(query, false)) == targetInstance) {
+            rayQueryConfirmIntersectionEXT(query);
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        return vec3(0.0);
+    }
+
+    vec2 barycentric = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    float edgeDistance = min(
+        1.0 - barycentric.x - barycentric.y,
+        min(barycentric.x, barycentric.y)
+    );
+    float hitT = rayQueryGetIntersectionTEXT(query, true);
+    // ~1px wire on typical 1-block faces (no dFdx in compute). Fixed bary
+    // width made large tris look like fat slabs and buried the mesh.
+    float pxPerBlock = max(float(textureSize(depthTex, 0).y) * 0.35 / max(hitT, 0.25), 8.0);
+    float edgeWidth = 1.0 / pxPerBlock;
+    float edge = 1.0 - smoothstep(edgeWidth * 0.25, edgeWidth, edgeDistance);
+
+    if (depthView) {
+        float depth = clamp(hitT / 32.0, 0.0, 1.0);
+        float interval = min(fract(hitT), 1.0 - fract(hitT));
+        float band = smoothstep(0.0, 0.04, interval);
+        return mix(vec3(1.0, 0.05, 0.02), vec3(0.02, 0.15, 1.0), depth)
+            * mix(0.2, 1.0, band);
+    }
+
+    uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    uint geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    uint hash = wangHash(primitive ^ (geometry * 0x9E3779B9u));
+    vec3 fill = (vec3(
+        hash & 255u,
+        (hash >> 8u) & 255u,
+        (hash >> 16u) & 255u
+    ) / 255.0 * 0.75 + 0.15) * 0.55;
+    return mix(fill, vec3(1.0), edge);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(depthTex, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    float depth = texture(depthTex, uv).r;
+    mat4 inverseProjection = inverse(projection);
+    int mode = debugInfo.x;
+
+    if (depth <= 0.0) {
+        imageStore(outputColor, pixel, vec4(0.0));
+        return;
+    }
+
+    if (mode == 2 || mode == 3) {
+        vec3 viewPosition = viewPositionFromRasterOrDepth(uv, inverseProjection);
+        vec3 direction = normalize(mat3(viewToWorld) * viewPosition);
+        vec3 color = currentInstanceTrianglesDebug(
+            cameraOffset.xyz,
+            direction,
+            debugTarget.w,
+            mode == 3
+        );
+        imageStore(outputColor, pixel, vec4(color, 1.0));
+        return;
+    }
+
+    vec3 normal = texture(normalTex, uv).xyz;
+    if (dot(normal, normal) < 0.01) {
+        normal = viewNormalFromDepth(uv, inverseProjection);
+    }
+    vec3 worldNormal = normalize(mat3(viewToWorld) * normalize(normal));
+    if (mode == 1) {
+        imageStore(outputColor, pixel, vec4(worldNormal * 0.5 + 0.5, 1.0));
+        return;
+    }
+
+    imageStore(outputColor, pixel, vec4(0.0));
+}

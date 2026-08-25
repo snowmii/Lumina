@@ -1,4 +1,4 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
 
 /** World-space bounds of one BLAS instance in the current TLAS. */
 data class AccelDebugBlas(

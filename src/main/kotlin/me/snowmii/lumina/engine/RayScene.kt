@@ -1,4 +1,5 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
+import me.snowmii.lumina.*
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
@@ -44,7 +45,7 @@ private const val SECTION_PAGE_SLOTS =
     SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER
 // Per-section emissive (start,count); shader samples ±1 section neighborhood only.
 private const val MAX_EMISSIVE_TRIANGLES = 8192
-private const val EMISSIVE_TRIANGLE_GPU_FLOATS = Triangle.GPU_FLOATS
+private const val EMISSIVE_TRIANGLE_GPU_FLOATS = GPU_FLOATS
 private const val EMISSIVE_ATLAS_WIDTH = 1024
 private const val EMISSIVE_ATLAS_HEIGHT = MAX_EMISSIVE_TRIANGLES * TRIANGLE_TEXELS / EMISSIVE_ATLAS_WIDTH
 private const val EMISSIVE_RANGE_BYTES = 16
@@ -61,10 +62,6 @@ class RayScene : AutoCloseable {
         private set
     @Volatile
     private var triangleAtlasGeneration = 0
-    @Volatile
-    private var hwAccelRevision = 0L
-    @Volatile
-    private var accelInvalidate = false
     private var uploadedAtlasGeneration = -1
     private var level: Any? = null
     private var cameraSection = Long.MIN_VALUE
@@ -82,7 +79,6 @@ class RayScene : AutoCloseable {
     private var emissiveUploadBuffer: java.nio.ByteBuffer? = null
     private var emissiveRangeBuffer: java.nio.ByteBuffer? = null
     private var triangleUploadPage: java.nio.ByteBuffer? = null
-    private val accelInputScratch = ArrayList<SectionAccelInput>(512)
     /** Per-worker scratch — SectionCompiler captures on ForkJoin threads. */
     private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
     val trianglePageHeight: Int
@@ -128,13 +124,11 @@ class RayScene : AutoCloseable {
         val cells = scanSection(scratch, region, origin)
         val (packed, emissives) = capturePackedMeshes(scratch, results)
         val sw = packSwScene(packed, cells)
-        // Expand/classify/inset once on SectionCompiler worker. Do not retain packed HW input.
-        val accel = packAccelInput(packed, sectionPos)
         val key = sectionPos.asLong()
         val update = SectionUpdate(
             Minecraft.getInstance().level,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            accel, emissives, sw,
+            emissives, sw,
             captureRevision,
         )
         var published = false
@@ -147,47 +141,6 @@ class RayScene : AutoCloseable {
         if (!published) return
         queuedRecaptures.remove(key)
         dirtySections += key
-        hwAccelRevision++
-    }
-
-    fun hwAccelRevision(): Long = hwAccelRevision
-
-    fun consumeAccelInvalidate(): Boolean {
-        if (!accelInvalidate) return false
-        accelInvalidate = false
-        return true
-    }
-
-    /** Drop host HW meshes once their BLAS lives on the GPU. */
-    fun releaseHwCpuAfterAccel(accelerated: Collection<SectionAccelBuild>) {
-        for (built in accelerated) {
-            val update = cachedSections[built.key] ?: continue
-            if (update.revision == built.revision) {
-                update.accel = SectionAccelArrays.EMPTY
-                update.hwUploadPending = false
-            }
-        }
-    }
-
-    /** Recapture a culled BLAS only while its section remains in the CPU keep cache. */
-    fun requestHwRecapture(culledKeys: Collection<Long>) {
-        for (key in culledKeys) {
-            val update = cachedSections[key] ?: continue
-            if (!update.hwUploadPending) queueRecapture(key)
-        }
-    }
-
-    fun refreshAccelRadius() {
-        val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraY = SectionPos.blockToSectionCoord(camera.y)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        for (dx in -radius..radius) for (dy in -radius..radius) for (dz in -radius..radius) {
-            val key = SectionPos.asLong(cameraX + dx, cameraY + dy, cameraZ + dz)
-            val update = cachedSections[key]
-            if (update == null || !update.hwUploadPending) queueRecapture(key)
-        }
     }
 
     private fun queueRecapture(key: Long) {
@@ -211,35 +164,8 @@ class RayScene : AutoCloseable {
         }
     }
 
-    /**
-     * CPU meshes that still need a GPU BLAS upload.
-     * Sections already uploaded (empty hwTriangles) are owned by the GPU and omitted.
-     */
-    fun pendingHwUploads(cameraX: Int, cameraY: Int, cameraZ: Int): List<SectionAccelInput> {
-        val radius = Lumina.hwAccelSectionRadius.coerceIn(1, 16)
-        accelInputScratch.clear()
-        for (update in cachedSections.values) {
-            if (!update.hwUploadPending) continue
-            if (!update.isInHwAccelRange(cameraX, cameraY, cameraZ, radius)) continue
-            accelInputScratch += SectionAccelInput(
-                key = SectionPos.asLong(update.x, update.y, update.z),
-                sectionX = update.x,
-                sectionY = update.y,
-                sectionZ = update.z,
-                accel = update.accel,
-                revision = update.revision,
-            )
-        }
-        val dx = { input: SectionAccelInput -> input.sectionX - cameraX }
-        accelInputScratch.sortWith(compareBy<SectionAccelInput>({
-            val x = dx(it); val y = it.sectionY - cameraY; val z = it.sectionZ - cameraZ
-            x.toLong() * x + y.toLong() * y + z.toLong() * z
-        }, { it.key }))
-        return accelInputScratch
-    }
-
     private fun keepRadius(): Int =
-        maxOf(SCENE_SECTION_RADIUS, Lumina.hwAccelSectionRadius.coerceIn(1, 16))
+        SCENE_SECTION_RADIUS
 
     private fun inKeepRange(
         x: Int, y: Int, z: Int,
@@ -260,8 +186,6 @@ class RayScene : AutoCloseable {
             dirtySections.clear()
             recaptureQueue.clear()
             queuedRecaptures.clear()
-            hwAccelRevision++
-            accelInvalidate = true
         }
         ensureTextures()
         drainRecaptures(currentLevel)
@@ -278,7 +202,6 @@ class RayScene : AutoCloseable {
         val evicted = cachedSections.entries.removeIf { (_, update) ->
             !inKeepRange(update.x, update.y, update.z, cameraX, cameraY, cameraZ, radius)
         }
-        if (evicted) hwAccelRevision++
 
         if (cameraMoved) {
             val previous = cameraSection
@@ -392,7 +315,7 @@ class RayScene : AutoCloseable {
                             )
 
                             tag.clear()
-                            val triCount = update.sw.triangles.size / Triangle.GPU_FLOATS
+                            val triCount = update.sw.triangles.size / GPU_FLOATS
                             update.sw.uploadedTriangleCount = triCount
                             tag
                                 .putInt(update.x).putInt(update.y).putInt(update.z)
@@ -587,7 +510,6 @@ class RayScene : AutoCloseable {
         maxSectionTriangles = INITIAL_MAX_SECTION_TRIANGLES
         triangleAtlasGeneration = 0
         uploadedAtlasGeneration = -1
-        accelInvalidate = true
         emissiveUploadFloats = null
         triangleUploadPage?.let { MemoryUtil.memFree(it) }; triangleUploadPage = null
         emissiveUploadBuffer?.let { MemoryUtil.memFree(it) }; emissiveUploadBuffer = null
@@ -648,56 +570,15 @@ class RayScene : AutoCloseable {
         val occupied = scratch.occupied
         val emissionLevels = scratch.emission
         builder.reset()
-        walkMeshQuads(scratch, results) { opaque, vertices, uvs ->
+        walkMeshQuads(scratch, results) { opaque, translucent, vertices, uvs ->
             val cellIndex = Triangle.emissiveCellIndex(
-                vertices, opaque, solid, occupied, emissionLevels,
+                vertices, opaque, translucent, solid, occupied, emissionLevels,
             )
             val lightLevel = emissionLevels[cellIndex]
-            builder.appendTri(vertices, uvs, 0, 1, 2, opaque, lightLevel, cellIndex)
-            builder.appendTri(vertices, uvs, 2, 3, 0, opaque, lightLevel, cellIndex)
+            builder.appendTri(vertices, uvs, 0, 1, 2, opaque, translucent, lightLevel, cellIndex)
+            builder.appendTri(vertices, uvs, 2, 3, 0, opaque, translucent, lightLevel, cellIndex)
         }
         return builder.buildHw() to builder.buildEmissive()
-    }
-
-    private fun packAccelInput(packed: PackedTriangles, sectionPos: SectionPos): SectionAccelArrays {
-        if (packed.isEmpty()) return SectionAccelArrays.EMPTY
-        var opaqueCount = 0
-        var nonOpaqueCount = 0
-        for (i in 0 until packed.count) {
-            val light = packed.posUvLight[i * PackedTriangles.FLOATS_PER_TRI + 15]
-            if (PackedTriangles.opaque(packed.meta[i]) && light <= 0f) opaqueCount++ else nonOpaqueCount++
-        }
-        val vertices = FloatArray((opaqueCount + nonOpaqueCount) * 9)
-        val attrs = FloatArray(nonOpaqueCount * SceneAcceleration.NON_OPAQUE_ATTR_FLOATS)
-        val ox = sectionPos.x() * SECTION_SIZE.toFloat()
-        val oy = sectionPos.y() * SECTION_SIZE.toFloat()
-        val oz = sectionPos.z() * SECTION_SIZE.toFloat()
-        var opaqueIndex = 0
-        var nonOpaqueIndex = opaqueCount
-        var attrIndex = 0
-        for (i in 0 until packed.count) {
-            val base = i * PackedTriangles.FLOATS_PER_TRI
-            val d = packed.posUvLight
-            val light = d[base + 15]
-            val opaque = PackedTriangles.opaque(packed.meta[i]) && light <= 0f
-            val out = if (opaque) opaqueIndex++ else nonOpaqueIndex++
-            val dst = out * 9
-            var ax = d[base] + ox; var ay = d[base + 1] + oy; var az = d[base + 2] + oz
-            var bx = d[base + 3] + ox; var by = d[base + 4] + oy; var bz = d[base + 5] + oz
-            var cx = d[base + 6] + ox; var cy = d[base + 7] + oy; var cz = d[base + 8] + oz
-            vertices[dst] = ax; vertices[dst + 1] = ay; vertices[dst + 2] = az
-            vertices[dst + 3] = bx; vertices[dst + 4] = by; vertices[dst + 5] = bz
-            vertices[dst + 6] = cx; vertices[dst + 7] = cy; vertices[dst + 8] = cz
-            if (!opaque) {
-                val a = attrIndex * SceneAcceleration.NON_OPAQUE_ATTR_FLOATS
-                attrs[a + 1] = light
-                attrs[a + 2] = d[base + 9]; attrs[a + 3] = d[base + 10]
-                attrs[a + 4] = d[base + 11]; attrs[a + 5] = d[base + 12]
-                attrs[a + 6] = d[base + 13]; attrs[a + 7] = d[base + 14]
-                attrIndex++
-            }
-        }
-        return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)
     }
 
     private fun packSwScene(hwTriangles: PackedTriangles, cells: ByteArray): SwSectionCapture {
@@ -726,11 +607,11 @@ class RayScene : AutoCloseable {
             order += i
         }
         order.sortBy { PackedTriangles.cellIndex(meta[it]) }
-        val packed = FloatArray(order.size * Triangle.GPU_FLOATS)
+        val packed = FloatArray(order.size * GPU_FLOATS)
         val ranges = IntArray(SECTION_VOLUME * 2)
         for (index in order.indices) {
             val srcTri = order[index]
-            writePackedLocalGpu(hwTriangles, srcTri, packed, index * Triangle.GPU_FLOATS)
+            writePackedLocalGpu(hwTriangles, srcTri, packed, index * GPU_FLOATS)
             val cellIndex = PackedTriangles.cellIndex(meta[srcTri])
             val range = cellIndex * 2
             if (ranges[range + 1] == 0) ranges[range] = index
@@ -756,9 +637,9 @@ class RayScene : AutoCloseable {
         val d = src.posUvLight
         val opaque = PackedTriangles.opaque(src.meta[tri])
         val light = d[base + 15]
-        val atlas = LuminaAtlas.BLOCK.ordinal.toFloat()
+        val atlas = LuminaAtlas.BLOCKS.ordinal.toFloat()
         fun corner(destCorner: Int, posOff: Int, uvOff: Int, writeOpaque: Boolean, writeLight: Float) {
-            val o = destOffset + destCorner * Triangle.CORNER_FLOATS
+            val o = destOffset + destCorner * CORNER_FLOATS
             dest[o] = d[base + posOff] + worldX
             dest[o + 1] = d[base + posOff + 1] + worldY
             dest[o + 2] = d[base + posOff + 2] + worldZ
@@ -776,7 +657,7 @@ class RayScene : AutoCloseable {
     private inline fun walkMeshQuads(
         scratch: CaptureScratch,
         results: SectionCompiler.Results,
-        block: (opaque: Boolean, vertices: FloatArray, uvs: FloatArray) -> Unit,
+        block: (opaque: Boolean, translucent: Boolean, vertices: FloatArray, uvs: FloatArray) -> Unit,
     ) {
         for (layer in arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)) {
             val mesh = results.renderedLayers[layer] ?: continue
@@ -789,6 +670,7 @@ class RayScene : AutoCloseable {
             val vertices = scratch.quadVertices
             val uvs = scratch.quadUvs
             val opaque = layer == ChunkSectionLayer.SOLID
+            val translucent = layer == ChunkSectionLayer.TRANSLUCENT
 
             for (quad in 0 until draw.vertexCount() / 4) {
                 for (vertex in 0 until 4) {
@@ -801,47 +683,39 @@ class RayScene : AutoCloseable {
                     uvs[vertex * 2] = buffer.getFloat(uvOffset)
                     uvs[vertex * 2 + 1] = buffer.getFloat(uvOffset + 4)
                 }
-                block(opaque, vertices, uvs)
+                block(opaque, translucent, vertices, uvs)
             }
         }
     }
 }
 
 /** Software-only section data: voxel bits + cell-sorted triangle atlas. */
-private class SwSectionCapture(
+internal class SwSectionCapture(
     val cells: ByteArray,
     var triangles: FloatArray,
     val triangleRanges: IntArray,
-    var uploadedTriangleCount: Int = triangles.size / Triangle.GPU_FLOATS,
+    var uploadedTriangleCount: Int = triangles.size / GPU_FLOATS,
 ) {
     fun releaseTriangleCpu() {
         if (triangles.isEmpty()) return
-        uploadedTriangleCount = triangles.size / Triangle.GPU_FLOATS
+        uploadedTriangleCount = triangles.size / GPU_FLOATS
         triangles = FloatArray(0)
     }
 }
 
-private class SectionUpdate(
+internal class SectionUpdate(
     val level: Any?,
     val x: Int,
     val y: Int,
     val z: Int,
-    var accel: SectionAccelArrays,
     val emissives: PackedTriangles,
     val sw: SwSectionCapture,
     val revision: Int,
-    var hwUploadPending: Boolean = true,
 ) {
     fun isNear(cameraX: Int, cameraY: Int, cameraZ: Int): Boolean =
         kotlin.math.abs(x - cameraX) <= SCENE_SECTION_RADIUS &&
             kotlin.math.abs(y - cameraY) <= SCENE_SECTION_RADIUS &&
             kotlin.math.abs(z - cameraZ) <= SCENE_SECTION_RADIUS
-
-    /** Chebyshev radius in section coords for HW BLAS inclusion. */
-    fun isInHwAccelRange(cameraX: Int, cameraY: Int, cameraZ: Int, radius: Int): Boolean =
-        kotlin.math.abs(x - cameraX) <= radius &&
-            kotlin.math.abs(y - cameraY) <= radius &&
-            kotlin.math.abs(z - cameraZ) <= radius
 }
 
 private class SceneTexture(label: String, format: GpuFormat, width: Int, height: Int) : AutoCloseable {
@@ -862,24 +736,3 @@ private class SceneTexture(label: String, format: GpuFormat, width: Int, height:
     }
 }
 
-/** HW BLAS input: compact packed section triangles. */
-data class SectionAccelBuild(val key: Long, val revision: Int)
-
-data class SectionAccelArrays(
-    val vertices: FloatArray,
-    val attrs: FloatArray,
-    val opaqueTriCount: Int,
-    val nonOpaqueTriCount: Int,
-) {
-    val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
-    companion object { val EMPTY = SectionAccelArrays(FloatArray(0), FloatArray(0), 0, 0) }
-}
-
-data class SectionAccelInput(
-    val key: Long,
-    val sectionX: Int,
-    val sectionY: Int,
-    val sectionZ: Int,
-    val accel: SectionAccelArrays,
-    val revision: Int,
-)

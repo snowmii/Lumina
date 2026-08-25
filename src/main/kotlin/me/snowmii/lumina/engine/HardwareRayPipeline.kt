@@ -1,4 +1,4 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.vklib.api.DeviceBuffer
@@ -7,21 +7,7 @@ import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
-import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.KHRAccelerationStructure
-import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR
-import org.lwjgl.vulkan.VkComputePipelineCreateInfo
-import org.lwjgl.vulkan.VkDescriptorPoolCreateInfo
-import org.lwjgl.vulkan.VkDescriptorPoolSize
-import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo
-import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
-import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
-import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
-import org.lwjgl.vulkan.VkSamplerCreateInfo
-import org.lwjgl.vulkan.VkShaderModuleCreateInfo
-import org.lwjgl.vulkan.VkWriteDescriptorSet
+import org.lwjgl.vulkan.*
 import java.nio.ByteBuffer
 import kotlin.math.max
 

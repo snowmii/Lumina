@@ -1,4 +1,5 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
+import me.snowmii.lumina.*
 
 /** Per-pass backend: skip, fragment DDA, or Vulkan ray-query compute. */
 enum class RayPassMode {

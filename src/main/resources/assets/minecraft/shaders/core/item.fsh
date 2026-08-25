@@ -29,12 +29,14 @@ layout(location = 6) in vec2 texCoordGlint;
 #endif
 #ifdef LUMINA_NORMALS
 layout(location = 8) in vec3 luminaViewNormal;
+layout(location = 9) in vec3 luminaViewPosition;
 #endif
 
 #ifndef OIT_ALPHA_ONLY
 layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
+layout(location = 2) out vec4 luminaPosition;
 #endif
 #endif
 
@@ -80,6 +82,7 @@ void main() {
     #ifdef LUMINA_NORMALS
     vec3 normal = normalize(luminaViewNormal);
     luminaNormal = vec4(gl_FrontFacing ? normal : -normal, 1.0);
+    luminaPosition = vec4(luminaViewPosition, 1.0);
     #endif
     #endif
 }

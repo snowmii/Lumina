@@ -53,40 +53,6 @@ object LuminaPipeline {
 			.build()
 	)
 
-	val DEBUG_NORMAL: RenderPipeline = RenderPipelines.register(
-		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-			.withLocation(Lumina.id("pipeline/debug_normal"))
-			.withVertexShader("core/screenquad")
-			.withFragmentShader(Lumina.id("debug_normal"))
-			.withBindGroupLayout(
-				BindGroupLayout.builder()
-					.withUniform("AlbedoTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("NormalTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.build()
-			)
-			.withColorTargetState(ColorTargetState.DEFAULT)
-			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-			.build()
-	)
-
-	val DEBUG_4IN1: RenderPipeline = RenderPipelines.register(
-		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-			.withLocation(Lumina.id("pipeline/debug_3in1"))
-			.withVertexShader("core/screenquad")
-			.withFragmentShader(Lumina.id("debug_3in1"))
-			.withBindGroupLayout(BindGroupLayouts.PROJECTION)
-			.withBindGroupLayout(
-				BindGroupLayout.builder()
-					.withUniform("AlbedoTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("DepthTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("NormalTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.build()
-			)
-			.withColorTargetState(ColorTargetState.DEFAULT)
-			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-			.build()
-	)
-
 	val SUN_RAY: RenderPipeline = RenderPipelines.register(
 		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
 			.withLocation(Lumina.id("pipeline/sun_ray"))
@@ -124,34 +90,6 @@ object LuminaPipeline {
 				0,
 				ColorTargetState(Optional.of(BlendFunction.ADDITIVE), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
 			)
-			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-			.build()
-	)
-
-	/** Accumulate multi-spp emissive into history (replace, not additive). */
-	val EMISSIVE_ACCUMULATE: RenderPipeline = RenderPipelines.register(
-		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-			.withLocation(Lumina.id("pipeline/emissive_accumulate"))
-			.withVertexShader("core/screenquad")
-			.withFragmentShader(Lumina.id("emissive_accumulate"))
-			.withBindGroupLayout(BindGroupLayouts.PROJECTION)
-			.withBindGroupLayout(
-				BindGroupLayout.builder()
-					.withUniform("AlbedoTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("NormalTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("DepthTexture", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("PtSettings", UniformType.UNIFORM_BUFFER)
-					.withUniform("SceneVoxels", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("SceneSections", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("SceneTriangles", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("SceneTriangleRanges", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("EmissiveLights", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("EmissiveRanges", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("BlockAtlas", UniformType.COMBINED_IMAGE_SAMPLER)
-					.withUniform("EmissiveHistory", UniformType.COMBINED_IMAGE_SAMPLER)
-					.build()
-			)
-			.withColorTargetState(0, FLOAT_COLOR)
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.build()
 	)

@@ -1,4 +1,5 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
+import me.snowmii.lumina.*
 
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.renderpearl.api.textures.GpuTextureView
@@ -17,9 +18,11 @@ object HardwareRayTracer {
 	private var sunPipeline: HardwareRayPipeline? = null
 	private var emissivePipeline: HardwareRayPipeline? = null
 	private var ambientPipeline: HardwareRayPipeline? = null
+	private var ambientDebugPipeline: HardwareRayPipeline? = null
 	private var sunOutput: HardwareRayOutput? = null
 	private var emissiveOutput: HardwareRayOutput? = null
 	private var ambientOutput: HardwareRayOutput? = null
+	private var ambientDebugOutput: HardwareRayOutput? = null
 	private var sceneAcceleration: SceneAcceleration? = null
 	private var loggedTraceFailure = false
 	private var loggedEmissiveFailure = false
@@ -43,18 +46,18 @@ object HardwareRayTracer {
 	}
 
 	/** Sync BLAS/TLAS once per frame before any HW trace pass. */
-	fun prepareSceneAcceleration(rayScene: RayScene, cameraBlock: BlockPos): Boolean {
+	fun prepareSceneAcceleration(hwScene: HardwareRayScene, cameraBlock: BlockPos): Boolean {
 		if (!HardwareRaySupport.available()) return false
 		val acceleration = sceneAcceleration ?: return false
 		val context = HardwareRaySupport.context() ?: return false
-		if (rayScene.consumeAccelInvalidate()) {
+		if (hwScene.consumeInvalidate()) {
 			acceleration.invalidateAll()
 		}
 		val sectionX = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.x)
 		val sectionY = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.y)
 		val sectionZ = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.z)
-		val sectionRadius = Lumina.hwAccelSectionRadius.coerceIn(1, 16)
-		val pending = rayScene.pendingHwUploads(sectionX, sectionY, sectionZ)
+		val sectionRadius = LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16)
+		val pending = hwScene.pendingUploads(sectionX, sectionY, sectionZ)
 		if (!acceleration.needsSync(sectionX, sectionY, sectionZ, sectionRadius, pending.isNotEmpty())) {
 			return acceleration.ready
 		}
@@ -63,8 +66,8 @@ object HardwareRayTracer {
 			acceleration.sync(pending, sectionX, sectionY, sectionZ, sectionRadius, commandBuffer)
 			context.enqueueOnEngineEncoder(commandBuffer)
 			acceleration.commitUploads()
-			rayScene.releaseHwCpuAfterAccel(acceleration.takeRebuiltKeys())
-			rayScene.requestHwRecapture(acceleration.takeCulledKeys())
+			hwScene.releaseCpuAfterAccel(acceleration.takeRebuiltKeys())
+			hwScene.requestRecapture(acceleration.takeCulledKeys())
 			acceleration.ready
 		}.onFailure { error ->
 			acceleration.abandonUploads()
@@ -92,9 +95,11 @@ object HardwareRayTracer {
 		sunPipeline?.close(); sunPipeline = null
 		emissivePipeline?.close(); emissivePipeline = null
 		ambientPipeline?.close(); ambientPipeline = null
+		ambientDebugPipeline?.close(); ambientDebugPipeline = null
 		sunOutput?.close(); sunOutput = null
 		emissiveOutput?.close(); emissiveOutput = null
 		ambientOutput?.close(); ambientOutput = null
+		ambientDebugOutput?.close(); ambientDebugOutput = null
 	}
 
 	init {
@@ -103,27 +108,35 @@ object HardwareRayTracer {
 					closeResources()
 					sunPipeline = HardwareRayPipeline(
 						context,
-						descriptorCount = 8,
+						descriptorCount = 9,
 						tlasBinding = 5,
 						attrBinding = 7,
 					)
 					emissivePipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/emissive_ray_hw.spv",
-						descriptorCount = 10,
+						descriptorCount = 11,
 						tlasBinding = 5,
 						attrBinding = 9,
 					)
 					ambientPipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/ambient_ray_hw.spv",
-						descriptorCount = 8,
+						descriptorCount = 9,
+						tlasBinding = 5,
+						attrBinding = 7,
+					)
+					ambientDebugPipeline = HardwareRayPipeline(
+						context,
+						"assets/lumina/shaders/ray_debug_hw.spv",
+						descriptorCount = 9,
 						tlasBinding = 5,
 						attrBinding = 7,
 					)
 					sunOutput = HardwareRayOutput(context)
 					emissiveOutput = HardwareRayOutput(context)
 					ambientOutput = HardwareRayOutput(context)
+					ambientDebugOutput = HardwareRayOutput(context)
 					sceneAcceleration = SceneAcceleration(context)
 					logger.info("Hardware sun, emissive, and ambient compute initialized")
 				}.onFailure {
@@ -138,11 +151,9 @@ object HardwareRayTracer {
 		val context = HardwareRaySupport.context() ?: return false
 			val compute = sunPipeline ?: return false
 			val rayOutput = sunOutput ?: return false
-		val scene = frame.rayScene.sceneBindings() ?: return false
-
 		return runCatching {
 			val commandBuffer = context.allocateRecordingCommandBuffer()
-			val settings = buildSettings(frame)
+			val settings = buildSunSettings(frame)
 			compute.writeSettings(settings)
 			val storageOutput = rayOutput.ensure(frame.width, frame.height)
 			val destination = requireBinding(frame.output)
@@ -161,6 +172,7 @@ object HardwareRayTracer {
 				tlas,
 				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
 				requireBinding(frame.blockAtlas),
+				requireBinding(frame.position),
 			)
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
@@ -180,7 +192,7 @@ object HardwareRayTracer {
 		val context = HardwareRaySupport.context() ?: return false
 		val compute = emissivePipeline ?: return false
 		val rayOutput = emissiveOutput ?: return false
-		val scene = frame.rayScene.sceneBindings() ?: return false
+		val scene = frame.hwScene.emissiveBindings() ?: return false
 
 		return runCatching {
 			val commandBuffer = context.allocateRecordingCommandBuffer()
@@ -205,6 +217,7 @@ object HardwareRayTracer {
 				requireBinding(scene.emissives),
 				requireBinding(scene.emissiveRanges),
 				requireBinding(frame.blockAtlas),
+				requireBinding(frame.position),
 			)
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
@@ -219,14 +232,17 @@ object HardwareRayTracer {
 	}
 
 	fun traceAmbient(frame: AmbientRayFrame): Boolean {
-		if (!HardwareRaySupport.available() || frame.rayScene.emissiveCount <= 0) return false
+		if (!HardwareRaySupport.available()) return false
+		val debugMode = ambientDebugMode()
+		if (debugMode == 0 && frame.hwScene.emissiveCount <= 0) return false
 		val context = HardwareRaySupport.context() ?: return false
-		val compute = ambientPipeline ?: return false
-		val rayOutput = ambientOutput ?: return false
+		val debug = debugMode != 0
+		val compute = (if (debug) ambientDebugPipeline else ambientPipeline) ?: return false
+		val rayOutput = (if (debug) ambientDebugOutput else ambientOutput) ?: return false
 
 		return runCatching {
 			val commandBuffer = context.allocateRecordingCommandBuffer()
-			val settings = buildAmbientSettings(frame)
+			val settings = if (debug) buildRayDebugSettings(frame, debugMode) else buildAmbientSettings(frame)
 			compute.writeSettings(settings)
 			val storageOutput = rayOutput.ensure(frame.width, frame.height)
 			val destination = requireBinding(frame.output)
@@ -245,6 +261,7 @@ object HardwareRayTracer {
 				tlas,
 				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
 				requireBinding(frame.blockAtlas),
+				requireBinding(frame.position),
 			)
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
@@ -283,7 +300,7 @@ object HardwareRayTracer {
 		}
 	}
 
-	private fun buildSettings(frame: SunRayFrame): java.nio.ByteBuffer {
+	private fun buildSunSettings(frame: SunRayFrame): java.nio.ByteBuffer {
 		val buffer = settingsBuffer()
 		MemoryStack.stackPush().use { stack ->
 			val settings = Std140Builder.onStack(stack, HardwareRayPipeline.SETTINGS_SIZE)
@@ -299,7 +316,7 @@ object HardwareRayTracer {
 					frame.cameraBlockPosition.x,
 					frame.cameraBlockPosition.y,
 					frame.cameraBlockPosition.z,
-					Lumina.hwAccelSectionRadius.coerceIn(1, 16) * 16,
+					LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16) * 16,
 				)
 				.putVec4(
 					frame.cameraOffset.x,
@@ -324,13 +341,13 @@ object HardwareRayTracer {
 					frame.cameraBlockPosition.x,
 					frame.cameraBlockPosition.y,
 					frame.cameraBlockPosition.z,
-					frame.rayScene.trianglePageHeight,
+					0,
 				)
 				.putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
 				.putIVec4(
 					frame.emissiveCount,
 					frame.frameIndex,
-					Lumina.lightReguess.coerceIn(0, 8),
+					LuminaConfig.lightReguess.coerceIn(0, 8),
 					frame.raysPerPixel,
 				)
 				.get()
@@ -339,7 +356,29 @@ object HardwareRayTracer {
 		return buffer
 	}
 
-	private fun buildAmbientSettings(frame: AmbientRayFrame): java.nio.ByteBuffer {
+	fun ambientDebugActive(): Boolean = ambientDebugMode() != 0
+
+	private fun ambientDebugMode(): Int {
+		val debug = net.minecraft.client.Minecraft.getInstance().debugEntries
+		return when {
+			debug.isCurrentlyEnabled(Lumina.CURRENT_BLAS_DEPTH_DEBUG) -> 3
+			debug.isCurrentlyEnabled(Lumina.CURRENT_BLAS_WIREFRAME_DEBUG) -> 2
+			debug.isCurrentlyEnabled(Lumina.AMBIENT_NORMAL_DEBUG) -> 1
+			else -> 0
+		}
+	}
+
+	private fun buildAmbientSettings(frame: AmbientRayFrame): java.nio.ByteBuffer =
+		buildAmbientSettings(frame, 0, -1)
+
+	private fun buildRayDebugSettings(frame: AmbientRayFrame, debugMode: Int): java.nio.ByteBuffer =
+		buildAmbientSettings(frame, debugMode, sceneAcceleration?.currentSectionInstanceId() ?: -1)
+
+	private fun buildAmbientSettings(
+		frame: AmbientRayFrame,
+		mode: Int,
+		targetInstance: Int,
+	): java.nio.ByteBuffer {
 		val buffer = settingsBuffer()
 		MemoryStack.stackPush().use { stack ->
 			val settings = Std140Builder.onStack(stack, HardwareRayPipeline.SETTINGS_SIZE)
@@ -350,21 +389,13 @@ object HardwareRayTracer {
 					frame.cameraBlockPosition.x,
 					frame.cameraBlockPosition.y,
 					frame.cameraBlockPosition.z,
-					sceneAcceleration?.currentSectionInstanceId() ?: -1,
+					targetInstance,
 				)
 				.putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
 				.putIVec4(
-					when {
-						net.minecraft.client.Minecraft.getInstance().debugEntries
-							.isCurrentlyEnabled(Lumina.CURRENT_BLAS_WIREFRAME_DEBUG) -> 3
-						net.minecraft.client.Minecraft.getInstance().debugEntries
-							.isCurrentlyEnabled(Lumina.AMBIENT_NORMAL_DEBUG) -> 2
-						net.minecraft.client.Minecraft.getInstance().debugEntries
-							.isCurrentlyEnabled(Lumina.AMBIENT_MATERIAL_DEBUG) -> 1
-						else -> 0
-					},
+					mode,
 					frame.frameIndex,
-					Lumina.lightReguess.coerceIn(0, 8),
+					LuminaConfig.lightReguess.coerceIn(0, 8),
 					frame.raysPerPixel,
 				)
 				.get()
@@ -375,9 +406,9 @@ object HardwareRayTracer {
 }
 
 data class SunRayFrame(
-	val rayScene: RayScene,
 	val albedo: GpuTextureView,
 	val normal: GpuTextureView,
+	val position: GpuTextureView,
 	val depth: GpuTextureView,
 	val output: GpuTextureView,
 	val blockAtlas: GpuTextureView,
@@ -393,9 +424,10 @@ data class SunRayFrame(
 )
 
 data class EmissiveRayFrame(
-	val rayScene: RayScene,
+	val hwScene: HardwareRayScene,
 	val albedo: GpuTextureView,
 	val normal: GpuTextureView,
+	val position: GpuTextureView,
 	val depth: GpuTextureView,
 	val output: GpuTextureView,
 	val blockAtlas: GpuTextureView,
@@ -412,9 +444,10 @@ data class EmissiveRayFrame(
 )
 
 data class AmbientRayFrame(
-	val rayScene: RayScene,
+	val hwScene: HardwareRayScene,
 	val albedo: GpuTextureView,
 	val normal: GpuTextureView,
+	val position: GpuTextureView,
 	val depth: GpuTextureView,
 	val output: GpuTextureView,
 	val blockAtlas: GpuTextureView,

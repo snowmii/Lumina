@@ -144,8 +144,11 @@ vec3 luminaTriangleTransmissionAt(
             // Atlas texel only — vertex Color is smooth lighting and washes glass transmission.
             vec4 texel = textureLod(blockAtlas, uv, 0.0);
             float lightLevel = luminaTriangleLightLevel(page, tri);
-            if (luminaHitBlocks(texel, lightLevel)) return vec3(0.0);
-            if (luminaHitTransmits(texel, lightLevel) && distance > 0.02) {
+            bool opaque;
+            bool transmits;
+            luminaHitOpacity(texel, false, opaque, transmits);
+            if (opaque) return vec3(0.0);
+            if (transmits && distance > 0.02) {
                 transmission *= luminaTranslucentSurfaceTransmission(texel);
             }
         }

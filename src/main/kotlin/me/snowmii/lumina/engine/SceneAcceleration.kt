@@ -1,4 +1,5 @@
-package me.snowmii.lumina
+package me.snowmii.lumina.engine
+import me.snowmii.lumina.*
 
 import me.snowmii.vklib.api.AccelerationStructure
 import me.snowmii.vklib.api.DeviceBuffer
@@ -29,7 +30,7 @@ import java.nio.ByteOrder
 import kotlin.math.max
 
 /**
- * Per-section BLASes + scene TLAS for sections inside [Lumina.hwAccelSectionRadius].
+ * Per-section BLASes + scene TLAS for sections inside [LuminaConfig.hwAccelSectionRadius].
  *
  * Ownership: once a section mesh is uploaded, the BLAS lives only on the GPU.
  * CPU mesh is discarded. Rebuild only when that section's content revision changes
@@ -392,7 +393,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 				// Reuse unused SBT offset as ray-query metadata: geometry 0 is opaque when set.
 				host.putInt(
 					(KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR shl 24) or
-						if (blas.hasOpaque) 1 else 0,
+						(blas.opaqueTriCount and 0xFFFFFF),
 				)
 				host.putLong(blas.address)
 			}
@@ -519,7 +520,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 				GpuBarriers.afterAccelerationStructureBuild(cmd)
 				BlasEntry(
 					acceleration, vbo, revision, mesh.attrCount, attrsDevice,
-					mesh.opaqueTriCount > 0, mesh.opaqueTriCount + mesh.nonOpaqueTriCount, debugBounds,
+					mesh.opaqueTriCount, mesh.opaqueTriCount + mesh.nonOpaqueTriCount, debugBounds,
 				)
 			}
 			acceleration = null
@@ -636,7 +637,14 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			attrBuf.asFloatBuffer().put(accel.attrs)
 			vertBuf.position(0).limit(accel.vertices.size * 4)
 			attrBuf.position(0).limit(accel.attrs.size * 4)
-			return Mesh(vertBuf, accel.vertices.size / 3, accel.opaqueTriCount, accel.nonOpaqueTriCount, attrBuf, accel.nonOpaqueTriCount)
+			return Mesh(
+				vertBuf,
+				accel.vertices.size / 3,
+				accel.opaqueTriCount,
+				accel.nonOpaqueTriCount,
+				attrBuf,
+				accel.opaqueTriCount + accel.nonOpaqueTriCount,
+			)
 		} catch (failure: Throwable) {
 			MemoryUtil.memFree(vertBuf)
 			throw failure
@@ -719,7 +727,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		val revision: Int,
 		val attrCount: Int,
 		val attrsDevice: DeviceBuffer?,
-		val hasOpaque: Boolean,
+		val opaqueTriCount: Int,
 		val triangleCount: Int,
 		val debugBounds: AccelDebugBlas,
 	) : AsEntry(acceleration) {

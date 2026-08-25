@@ -19,6 +19,7 @@ layout(location = 8) in vec3 luminaViewPosition;
 layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
+layout(location = 2) out vec4 luminaPosition;
 #endif
 #endif
 
@@ -48,6 +49,7 @@ void main() {
     #ifdef LUMINA_NORMALS
     vec3 normal = normalize(cross(dFdx(luminaViewPosition), dFdy(luminaViewPosition)));
     luminaNormal = vec4(gl_FrontFacing ? normal : -normal, 1.0);
+    luminaPosition = vec4(luminaViewPosition, 1.0);
     #endif
     #endif
 }

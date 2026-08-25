@@ -1,4 +1,5 @@
 package me.snowmii.lumina
+import me.snowmii.lumina.engine.*
 
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer
 import net.minecraft.client.gui.components.debug.DebugScreenEntry

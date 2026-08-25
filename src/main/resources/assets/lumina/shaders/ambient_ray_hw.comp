@@ -1,18 +1,18 @@
 #version 460
 #extension GL_EXT_ray_query : require
 
-// Ambient: cosine-weighted random directions; retries re-roll direction until a
-// scatter ray hits an emissive (hardware rayQuery only — no voxel DDA).
+// Ambient: cosine-weighted scatter; single rayQuery accumulates emissives until opaque.
+// See docs/hw-ambient-single-query.md.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform AmbientRaySettings {
-    vec4 ambientParams;
+    vec4 traceParams; // x: maximum trace distance
     mat4 viewToWorld;
     mat4 projection;
-    ivec4 cameraBlockPosition;
+    ivec4 unusedSceneData;
     vec4 cameraOffset;
-    ivec4 sampleInfo;
+    ivec4 samplingInfo; // y: frame, z: retries, w: rays per pixel
 };
 
 layout(set = 0, binding = 1) uniform sampler2D albedoTex;
@@ -20,8 +20,8 @@ layout(set = 0, binding = 2) uniform sampler2D normalTex;
 layout(set = 0, binding = 3) uniform sampler2D depthTex;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+layout(set = 0, binding = 8) uniform sampler2D positionTex;
 
-const float LUMINA_SUN_MAX_DISTANCE = 96.0;
 #define LUMINA_NON_OPAQUE_ATTR_BINDING 7
 #include "include/rt_query.glsl"
 
@@ -42,6 +42,8 @@ float nextFloat(inout uint seed) {
 }
 
 vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
+    vec4 rasterPosition = texture(positionTex, uv);
+    if (rasterPosition.w > 0.0) return rasterPosition.xyz;
     float depth = texture(depthTex, uv).r;
     vec4 view = inverseProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
     return view.xyz / view.w;
@@ -74,62 +76,16 @@ vec3 sampleHemisphere(vec3 hemisphereNormal, inout uint seed) {
     return normalize(t * local.x + b * local.y + hemisphereNormal * local.z);
 }
 
-vec3 currentBlasWireframe(vec3 origin, vec3 direction, int targetInstance) {
-    if (targetInstance < 0) return vec3(1.0, 0.0, 1.0);
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query,
-        sceneTlas,
-        gl_RayFlagsNoOpaqueEXT | gl_RayFlagsSkipClosestHitShaderEXT,
-        0xFFu,
-        origin,
-        0.001,
-        direction,
-        64.0
-    );
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
-            && int(rayQueryGetIntersectionInstanceIdEXT(query, false)) == targetInstance) {
-            rayQueryConfirmIntersectionEXT(query);
-        }
-    }
-    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        return vec3(0.0);
-    }
-    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    float edgeDistance = min(1.0 - bary.x - bary.y, min(bary.x, bary.y));
-    float edge = 1.0 - smoothstep(0.0, 0.025, edgeDistance);
-    uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
-    uint geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
-    uint hash = wangHash(primitive ^ (geometry * 0x9E3779B9u));
-    vec3 triangleColor = vec3(
-        float(hash & 255u),
-        float((hash >> 8u) & 255u),
-        float((hash >> 16u) & 255u)
-    ) / 255.0;
-    triangleColor = triangleColor * 0.75 + 0.15;
-    return mix(triangleColor * 0.35, vec3(4.0), edge);
-}
-
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(albedoTex, 0);
     if (any(greaterThanEqual(pixel, size))) return;
 
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    int debugMode = sampleInfo.x;
     mat4 inverseProjection = inverse(projection);
     float depth = texture(depthTex, uv).r;
     if (depth <= 0.0) {
         imageStore(outputColor, pixel, vec4(0.0));
-        return;
-    }
-
-    if (debugMode == 3) {
-        vec3 viewRay = viewPositionAt(uv, inverseProjection);
-        vec3 direction = normalize(mat3(viewToWorld) * viewRay);
-        vec3 color = currentBlasWireframe(cameraOffset.xyz, direction, cameraBlockPosition.w);
-        imageStore(outputColor, pixel, vec4(color, 1.0));
         return;
     }
 
@@ -140,61 +96,36 @@ void main() {
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
 
-    if (debugMode == 2) {
-        imageStore(outputColor, pixel, vec4(worldNormal * 0.5 + 0.5, 1.0));
-        return;
-    }
+    vec3 selfBrightness = vec3(0.0);
+    luminaSurfaceDirectBrightness(surfacePos, worldNormal, cameraOffset.w, selfBrightness);
 
-    bool debugMaterial = debugMode == 1;
-    float screenEmissiveLevel;
-    vec3 screenHitColor;
-    int screenMaterial = luminaProbeScreenMaterial(
-        surfacePos, cameraOffset.xyz, debugMaterial, screenEmissiveLevel, screenHitColor
-    );
-    if (debugMaterial) {
-        vec3 color = screenMaterial == 5 ? vec3(4.0, 0.0, 4.0)
-            : (screenMaterial == 4 ? vec3(4.0, 4.0, 0.0)
-            : (screenMaterial == 2 ? screenHitColor * 2.0
-            : (screenMaterial == 1 ? vec3(0.0, 0.0, 4.0) : vec3(4.0, 0.0, 0.0))));
-        imageStore(outputColor, pixel, vec4(color, 1.0));
-        return;
-    }
-    if (screenMaterial == 2) {
-        float brightness = (screenEmissiveLevel / 15.0) * cameraOffset.w;
-        imageStore(outputColor, pixel, vec4(albedo * brightness, 1.0));
-        return;
-    }
-
-    // Translucent screen texels may scatter toward either side of their surface.
-    bool twoSided = screenMaterial == 1;
-
-    int rays = clamp(sampleInfo.w, 1, 16);
-    int attempts = clamp(sampleInfo.z, 1, 8);
-    float maxDistance = clamp(ambientParams.x, 1.0, 256.0);
+    int rays = clamp(samplingInfo.w, 1, 16);
+    int attempts = clamp(samplingInfo.z, 1, 8);
+    float maxDistance = clamp(traceParams.x, 1.0, 256.0);
     vec3 contribution = vec3(0.0);
-    uint seed = wangHash(uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(sampleInfo.y) * 26699u ^ 0xA17u);
+    uint seed = wangHash(uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(samplingInfo.y) * 26699u ^ 0xA17u);
 
     for (int ray = 0; ray < 16; ++ray) {
         if (ray >= rays) break;
         for (int attempt = 0; attempt < 8; ++attempt) {
             if (attempt >= attempts) break;
-            float side = (!twoSided || nextFloat(seed) < 0.5) ? 1.0 : -1.0;
-            vec3 direction = sampleHemisphere(worldNormal * side, seed);
-            float nDotL = max(dot(worldNormal * side, direction), 0.0);
+            vec3 direction = sampleHemisphere(worldNormal, seed);
+            float nDotL = max(dot(worldNormal, direction), 0.0);
             if (nDotL <= 0.0001) continue;
 
-            vec3 origin = surfacePos + direction * 0.002;
+            vec3 origin = luminaOffsetRayOrigin(surfacePos, worldNormal, direction);
 
             vec3 outRadiance;
             float hitT = luminaRayQueryAmbient(origin, direction, maxDistance, cameraOffset.w, outRadiance);
             if (hitT > maxDistance) continue;
             if (dot(outRadiance, outRadiance) <= 1.0e-8) continue;
 
-            contribution += albedo * outRadiance / PI;
+            contribution += albedo * outRadiance;
             break;
         }
     }
 
     contribution /= float(rays);
+    contribution += albedo * selfBrightness;
     imageStore(outputColor, pixel, vec4(contribution, 1.0));
 }
