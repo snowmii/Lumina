@@ -1,0 +1,255 @@
+#ifndef LUMINA_BSDF_GLSL
+#define LUMINA_BSDF_GLSL
+
+#ifndef LUMINA_BSDF_PI
+#define LUMINA_BSDF_PI 3.14159265359
+#endif
+
+#ifndef LUMINA_RNG_GLSL
+#define LUMINA_RNG_GLSL
+uint luminaWangHash(uint seed) {
+    seed += seed << 10u;
+    seed ^= seed >> 6u;
+    seed += seed << 3u;
+    seed ^= seed >> 11u;
+    seed += seed << 15u;
+    return seed;
+}
+
+float luminaNextFloat(inout uint seed) {
+    seed = luminaWangHash(seed);
+    return float(seed) * (1.0 / 4294967296.0);
+}
+#endif
+
+struct LuminaSurface {
+    vec3 diffuseAlbedo;
+    vec3 specularF0;
+    float linearRoughness;
+    float diffuseWeight;
+};
+
+struct LuminaBsdfSample {
+    vec3 direction;
+    vec3 f;
+    float pdf;
+    bool specular;
+};
+
+float luminaLuminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float luminaSafeDiv(float n, float d) {
+    return n / max(d, 1.0e-8);
+}
+
+float luminaClampRoughness(float linearRoughness) {
+    return clamp(linearRoughness, 0.045, 1.0);
+}
+
+vec3 luminaSchlickFresnel(vec3 f0, float cosTheta) {
+    float m = clamp(1.0 - cosTheta, 0.0, 1.0);
+    float m2 = m * m;
+    float m5 = m2 * m2 * m;
+    return f0 + (vec3(1.0) - f0) * m5;
+}
+
+float luminaGgxD(float nDotH, float alpha) {
+    float a2 = alpha * alpha;
+    float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
+    return a2 / max(LUMINA_BSDF_PI * d * d, 1.0e-12);
+}
+
+float luminaSmithG1(float nDotX, float alpha) {
+    float nDotXClamped = max(nDotX, 1.0e-8);
+    float a2 = alpha * alpha;
+    float tan2 = (1.0 - nDotXClamped * nDotXClamped) / (nDotXClamped * nDotXClamped);
+    return 2.0 / (1.0 + sqrt(1.0 + a2 * tan2));
+}
+
+float luminaSmithG2(float nDotL, float nDotV, float alpha) {
+    return luminaSmithG1(nDotL, alpha) * luminaSmithG1(nDotV, alpha);
+}
+
+void luminaOrthonormalBasis(vec3 n, out vec3 t, out vec3 b) {
+    vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    t = normalize(cross(up, n));
+    b = cross(n, t);
+}
+
+vec3 luminaToWorld(vec3 local, vec3 n) {
+    vec3 t, b;
+    luminaOrthonormalBasis(n, t, b);
+    return normalize(t * local.x + b * local.y + n * local.z);
+}
+
+vec3 luminaToLocal(vec3 world, vec3 n) {
+    vec3 t, b;
+    luminaOrthonormalBasis(n, t, b);
+    return vec3(dot(world, t), dot(world, b), dot(world, n));
+}
+
+vec3 luminaSampleCosineHemisphere(inout uint seed) {
+    float u1 = luminaNextFloat(seed);
+    float u2 = luminaNextFloat(seed);
+    float r = sqrt(u1);
+    float phi = 2.0 * LUMINA_BSDF_PI * u2;
+    return vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
+}
+
+// Heitz VNDF sampling over the visible GGX hemisphere (outgoing in local space).
+vec3 luminaSampleGgxVndf(vec3 wo, float alpha, inout uint seed) {
+    float u1 = luminaNextFloat(seed);
+    float u2 = luminaNextFloat(seed);
+    vec3 vh = normalize(vec3(alpha * wo.x, alpha * wo.y, wo.z));
+    float lensq = vh.x * vh.x + vh.y * vh.y;
+    vec3 t1 = lensq > 0.0 ? vec3(-vh.y, vh.x, 0.0) / sqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 t2 = cross(vh, t1);
+    float r = sqrt(u1);
+    float phi = 2.0 * LUMINA_BSDF_PI * u2;
+    float t1Len = r * cos(phi);
+    float t2Len = r * sin(phi);
+    float s = 0.5 * (1.0 + vh.z);
+    t2Len = (1.0 - s) * sqrt(max(1.0 - t1Len * t1Len, 0.0)) + s * t2Len;
+    vec3 nh = t1 * t1Len + t2 * t2Len + vh * sqrt(max(1.0 - t1Len * t1Len - t2Len * t2Len, 0.0));
+    return normalize(vec3(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+}
+
+float luminaSpecularSamplePdf(float nDotH, float nDotV, float nDotL, float vDotH, float alpha) {
+    float d = luminaGgxD(nDotH, alpha);
+    float g1 = luminaSmithG1(nDotV, alpha);
+    float pdfH = luminaSafeDiv(d * g1 * max(vDotH, 0.0), nDotV);
+    return luminaSafeDiv(pdfH, 4.0 * max(vDotH, 1.0e-8));
+}
+
+vec3 luminaEvaluateBsdf(
+    LuminaSurface material,
+    vec3 normal,
+    vec3 outgoing,
+    vec3 incoming
+) {
+    float nDotV = dot(normal, outgoing);
+    float nDotL = dot(normal, incoming);
+    if (nDotV <= 0.0 || nDotL <= 0.0) {
+        return vec3(0.0);
+    }
+
+    vec3 h = outgoing + incoming;
+    float hLen2 = dot(h, h);
+    if (hLen2 < 1.0e-12) {
+        return vec3(0.0);
+    }
+    h *= inversesqrt(hLen2);
+
+    float nDotH = max(dot(normal, h), 0.0);
+    float vDotH = max(dot(outgoing, h), 0.0);
+    float alpha = luminaClampRoughness(material.linearRoughness);
+
+    vec3 f = luminaSchlickFresnel(material.specularF0, vDotH);
+    float d = luminaGgxD(nDotH, alpha);
+    float g = luminaSmithG2(nDotL, nDotV, alpha);
+    vec3 specular = f * luminaSafeDiv(d * g, 4.0 * nDotV * nDotL);
+
+    // F0 == 0 must stay pure Lambert so ambient reduces to albedo * pathRadiance.
+    vec3 diffuse;
+    if (luminaLuminance(material.specularF0) <= 1.0e-8) {
+        diffuse = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
+            * clamp(material.diffuseWeight, 0.0, 1.0);
+    } else {
+        diffuse = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
+            * (vec3(1.0) - f)
+            * clamp(material.diffuseWeight, 0.0, 1.0);
+    }
+
+    return diffuse + specular;
+}
+
+float luminaDiffuseSpecularMix(LuminaSurface material) {
+    float diffWeight = clamp(material.diffuseWeight, 0.0, 1.0)
+        * luminaLuminance(material.diffuseAlbedo);
+    float specWeight = luminaLuminance(material.specularF0);
+    float sum = diffWeight + specWeight;
+    if (sum <= 1.0e-8) {
+        return 1.0;
+    }
+    // Probability of choosing the diffuse lobe.
+    return clamp(diffWeight / sum, 0.0, 1.0);
+}
+
+LuminaBsdfSample luminaSampleBsdf(
+    LuminaSurface material,
+    vec3 normal,
+    vec3 outgoing,
+    inout uint seed
+) {
+    LuminaBsdfSample sampleValue;
+    sampleValue.direction = vec3(0.0);
+    sampleValue.f = vec3(0.0);
+    sampleValue.pdf = 0.0;
+    sampleValue.specular = false;
+
+    float nDotV = dot(normal, outgoing);
+    if (nDotV <= 0.0) {
+        return sampleValue;
+    }
+
+    float alpha = luminaClampRoughness(material.linearRoughness);
+    float pDiffuse = luminaDiffuseSpecularMix(material);
+    float lobeSelect = luminaNextFloat(seed);
+    vec3 woLocal = luminaToLocal(outgoing, normal);
+
+    if (lobeSelect < pDiffuse) {
+        vec3 wiLocal = luminaSampleCosineHemisphere(seed);
+        sampleValue.direction = luminaToWorld(wiLocal, normal);
+        float nDotL = max(dot(normal, sampleValue.direction), 0.0);
+        if (nDotL <= 1.0e-8) {
+            return sampleValue;
+        }
+        sampleValue.specular = false;
+        sampleValue.f = luminaEvaluateBsdf(material, normal, outgoing, sampleValue.direction);
+        float pdfDiffuse = nDotL * (1.0 / LUMINA_BSDF_PI);
+        vec3 h = normalize(outgoing + sampleValue.direction);
+        float nDotH = max(dot(normal, h), 0.0);
+        float vDotH = max(dot(outgoing, h), 0.0);
+        float pdfSpecular = luminaSpecularSamplePdf(nDotH, nDotV, nDotL, vDotH, alpha);
+        sampleValue.pdf = pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
+    } else {
+        vec3 hLocal = luminaSampleGgxVndf(woLocal, alpha, seed);
+        vec3 h = luminaToWorld(hLocal, normal);
+        sampleValue.direction = reflect(-outgoing, h);
+        float nDotL = dot(normal, sampleValue.direction);
+        if (nDotL <= 1.0e-8) {
+            return sampleValue;
+        }
+        sampleValue.specular = true;
+        sampleValue.f = luminaEvaluateBsdf(material, normal, outgoing, sampleValue.direction);
+        float nDotH = max(dot(normal, h), 0.0);
+        float vDotH = max(dot(outgoing, h), 0.0);
+        float pdfSpecular = luminaSpecularSamplePdf(nDotH, nDotV, nDotL, vDotH, alpha);
+        float pdfDiffuse = nDotL * (1.0 / LUMINA_BSDF_PI);
+        sampleValue.pdf = pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
+    }
+
+    if (!(sampleValue.pdf > 0.0) || any(isnan(sampleValue.f)) || any(isinf(sampleValue.f))) {
+        sampleValue.pdf = 0.0;
+        sampleValue.f = vec3(0.0);
+    }
+    return sampleValue;
+}
+
+LuminaSurface luminaSurfaceFromPrimary(
+    vec3 diffuseAlbedo,
+    vec3 specularF0,
+    float linearRoughness,
+    float diffuseWeight
+) {
+    LuminaSurface surface;
+    surface.diffuseAlbedo = diffuseAlbedo;
+    surface.specularF0 = specularF0;
+    surface.linearRoughness = linearRoughness;
+    surface.diffuseWeight = diffuseWeight;
+    return surface;
+}
+
+#endif

@@ -59,8 +59,11 @@ void main() {
     vec3 geometricNormal = normalize(cross(dpdx, dpdy));
     geometricNormal = gl_FrontFacing ? geometricNormal : -geometricNormal;
     float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-    vec3 tangent = abs(determinant) > 1.0e-8 ? normalize((dpdx * duvdy.y - dpdy * duvdx.y) / determinant) : vec3(1.0, 0.0, 0.0);
-    vec3 bitangent = normalize(cross(geometricNormal, tangent)) * (determinant < 0.0 ? -1.0 : 1.0);
+    float orientation = determinant < 0.0 ? -1.0 : 1.0;
+    vec3 tangentRaw = dpdx * duvdy.y - dpdy * duvdx.y;
+    vec3 bitangentRaw = -dpdx * duvdy.x + dpdy * duvdx.x;
+    vec3 tangent = tangentRaw * inversesqrt(max(dot(tangentRaw, tangentRaw), 1.0e-30)) * orientation;
+    vec3 bitangent = -bitangentRaw * inversesqrt(max(dot(bitangentRaw, bitangentRaw), 1.0e-30)) * orientation;
     vec3 normal = normalize(tangent * material.tangentNormal.x + bitangent * material.tangentNormal.y + geometricNormal * material.tangentNormal.z);
     vec3 baseColor = luminaSrgbToLinear((texture(Sampler0, texCoord0) * luminaTint * ColorModulator).rgb);
     luminaNormal = vec4(normal, material.linearRoughness);

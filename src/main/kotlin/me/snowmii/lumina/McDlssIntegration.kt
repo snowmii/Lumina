@@ -9,16 +9,15 @@ import me.snowmii.dlss.client.ClientRuntime
 internal object McDlssIntegration {
     fun install() {
         BeforeDlssEvaluation.EVENT.register { Lumina.renderWorldIfNeeded() }
+        // Bind at consumption time so vk-lib reports each image's final frame layout.
         RayReconstruction.guides = { Lumina.guides?.let(::guidesOf) }
     }
 
     fun shouldCompositePreview(frame: LuminaGuideFrame): Boolean {
-        if (!RayReconstruction.enabled) return true
+        if (guidesOf(frame) == null || !RayReconstruction.enabled) return true
         val runtime = ClientRuntime.active()
         val controls = runtime.activeControls()
-        if (controls == null || !controls.enabled) return true
-        guidesOf(frame) // Validate guide construction before mc-dlss consumes the provider.
-        return runtime.activeWorldPhase() == null
+        return controls == null || !controls.enabled || runtime.activeWorldPhase() == null
     }
 
     private fun guidesOf(frame: LuminaGuideFrame) = rayReconstructionGuidesOf(

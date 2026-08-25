@@ -40,4 +40,5 @@ replay_*.log
 *.jfr
 /docs/*
 !/docs/pbr-support-plan.md
+!/docs/radiance-cache-plan.md
 /.codegraph/

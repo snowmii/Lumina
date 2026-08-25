@@ -21,7 +21,7 @@ dependencies {
 	implementation("net.fabricmc:fabric-loader:${providers.gradleProperty("loader_version").get()}")
 	implementation("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}")
 	"localRuntime"("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}") { isTransitive = false }
-	compileOnly("me.snowmii:mc-dlss:1.0.0")
+	implementation("me.snowmii:mc-dlss:1.0.0")
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
@@ -116,6 +116,8 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") }.configur
 	dependsOn(gradle.includedBuild("mc-dlss").task(":streamline:provisionStreamlineSdk"))
 	jvmArgs("--enable-native-access=ALL-UNNAMED")
 	args("--graphicsBackend", "vulkan")
+	args("-DMC_DEBUG_ENABLED")
+	args("-DMC_DEBUG_HOTKEYS")
 	systemProperty("mc.dlss.sdk-path", dlssData.absolutePath)
 	systemProperty("mc.dlss.data-path", dlssData.absolutePath)
 	for (name in listOf("enabled", "mode", "preset", "output-width", "output-height", "debug-log")) {

@@ -64,7 +64,10 @@ void main() {
     }
 
     normal = normalize(normal);
+    vec3 geometricNormal = viewNormalFromDepth(uv, inverseProjection);
+    if (dot(geometricNormal, normal) < 0.0) geometricNormal = -geometricNormal;
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
+    vec3 worldGeometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
     vec3 sunDir = normalize(sunDirection.xyz);
 
     vec3 surfacePos = cameraOffset.xyz
@@ -73,7 +76,7 @@ void main() {
 
     vec3 visibility = vec3(0.0);
     if (nDotL > 0.0 && sunDirection.w > 0.0) {
-        vec3 origin = luminaOffsetRayOrigin(surfacePos, worldNormal, sunDir);
+        vec3 origin = luminaOffsetRayOrigin(surfacePos, worldGeometricNormal, sunDir);
         float maxDistance = min(LUMINA_SUN_MAX_DISTANCE, float(cameraBlockPosition.w));
         visibility = luminaRayQuerySun(origin, sunDir, maxDistance);
     }

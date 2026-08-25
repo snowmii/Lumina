@@ -95,6 +95,8 @@ object Lumina : ClientModInitializer {
     @JvmStatic
     fun resetWorldRender() {
         worldRendered = false
+        guides = null
+        luminaRenderer.beginWorldFrame()
     }
 
     /**

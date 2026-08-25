@@ -40,8 +40,89 @@ void luminaFetchTriangleHit(
     texel = textureLod(blockAtlas, uv, 0.0);
 }
 
+void luminaFetchTriangleShading(
+    uint attr, vec2 barycentric,
+    out float lightLevel, out vec4 texel, out vec2 uv,
+    out vec3 geometricNormal, out vec3 tangent, out float handedness
+) {
+    lightLevel = luminaNonOpaqueAttrs[attr + 1u];
+    vec3 w = vec3(1.0 - barycentric.x - barycentric.y, barycentric);
+    uv = vec2(
+        dot(w, vec3(luminaNonOpaqueAttrs[attr + 2u], luminaNonOpaqueAttrs[attr + 4u], luminaNonOpaqueAttrs[attr + 6u])),
+        dot(w, vec3(luminaNonOpaqueAttrs[attr + 3u], luminaNonOpaqueAttrs[attr + 5u], luminaNonOpaqueAttrs[attr + 7u]))
+    );
+    texel = textureLod(blockAtlas, uv, 0.0);
+    geometricNormal = vec3(
+        luminaNonOpaqueAttrs[attr + 8u],
+        luminaNonOpaqueAttrs[attr + 9u],
+        luminaNonOpaqueAttrs[attr + 10u]
+    );
+    tangent = vec3(
+        luminaNonOpaqueAttrs[attr + 11u],
+        luminaNonOpaqueAttrs[attr + 12u],
+        luminaNonOpaqueAttrs[attr + 13u]
+    );
+    handedness = luminaNonOpaqueAttrs[attr + 14u];
+}
+
 bool luminaAttrTranslucentLayer(uint attr) {
     return luminaNonOpaqueAttrs[attr] > 0.5;
+}
+
+struct LuminaBounceHit {
+    bool hit;
+    float distance;
+    vec3 position;
+    vec3 geometricNormal;
+    vec3 tangent;
+    float tangentHandedness;
+    vec2 uv;
+    vec4 texel;
+    float lightLevel;
+    vec3 transmission;
+};
+
+struct LuminaDirectedPathResult {
+    vec3 emissiveRadiance;
+    vec3 escapeThroughput;
+    LuminaBounceHit opaqueHit;
+    float firstEmissiveDistance;
+};
+
+LuminaBounceHit luminaEmptyBounceHit() {
+    LuminaBounceHit hit;
+    hit.hit = false;
+    hit.distance = 0.0;
+    hit.position = vec3(0.0);
+    hit.geometricNormal = vec3(0.0);
+    hit.tangent = vec3(0.0);
+    hit.tangentHandedness = 1.0;
+    hit.uv = vec2(0.0);
+    hit.texel = vec4(0.0);
+    hit.lightLevel = 0.0;
+    hit.transmission = vec3(1.0);
+    return hit;
+}
+
+LuminaBounceHit luminaMakeBounceHit(
+    vec3 worldOrigin,
+    vec3 direction,
+    float hitT,
+    uint attr,
+    vec2 barycentric,
+    vec3 transmission
+) {
+    LuminaBounceHit hit = luminaEmptyBounceHit();
+    hit.hit = true;
+    hit.distance = hitT;
+    hit.position = worldOrigin + direction * hitT;
+    hit.transmission = transmission;
+    luminaFetchTriangleShading(
+        attr, barycentric,
+        hit.lightLevel, hit.texel, hit.uv,
+        hit.geometricNormal, hit.tangent, hit.tangentHandedness
+    );
+    return hit;
 }
 
 uint luminaInstanceOpaqueTriCount(rayQueryEXT query, bool committed) {
@@ -118,16 +199,17 @@ vec3 luminaRayQueryToLight(vec3 worldOrigin, vec3 direction, float maxDistance) 
 #define LUMINA_PATH_MAX_EVENTS 16
 #endif
 
-float luminaRayQueryDirectedPath(
+LuminaDirectedPathResult luminaRayQueryDirectedPathEx(
     vec3 worldOrigin,
     vec3 direction,
     float maxDistance,
-    float blockLightIntensity,
-    out vec3 outRadiance,
-    out vec3 outThroughput
+    float blockLightIntensity
 ) {
-    outRadiance = vec3(0.0);
-    outThroughput = vec3(0.0);
+    LuminaDirectedPathResult result;
+    result.emissiveRadiance = vec3(0.0);
+    result.escapeThroughput = vec3(0.0);
+    result.opaqueHit = luminaEmptyBounceHit();
+    result.firstEmissiveDistance = maxDistance + 1.0;
 
     float eventT[LUMINA_PATH_MAX_EVENTS];
     vec3 eventLi[LUMINA_PATH_MAX_EVENTS];
@@ -158,11 +240,10 @@ float luminaRayQueryDirectedPath(
         }
 
         uint attr = luminaTriangleAttrIndex(query, false);
+        vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
         float lightLevel;
         vec4 texel;
-        luminaFetchTriangleHit(
-            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
-        );
+        luminaFetchTriangleHit(attr, bary, lightLevel, texel);
         bool translucentLayer = luminaAttrTranslucentLayer(attr);
         bool bright = luminaHasBrightness(lightLevel);
         bool opaque;
@@ -179,6 +260,7 @@ float luminaRayQueryDirectedPath(
         if (opaque) {
             rayQueryConfirmIntersectionEXT(query);
             blockerT = hitT;
+            result.opaqueHit = luminaMakeBounceHit(worldOrigin, direction, hitT, attr, bary, vec3(1.0));
             int kept = 0;
             for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
                 if (i >= eventCount) break;
@@ -250,13 +332,15 @@ float luminaRayQueryDirectedPath(
                 }
             }
             eventCount = kept;
+            uint attr = luminaTriangleAttrIndex(query, true);
+            vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+            float lightLevel;
+            vec4 texel;
+            luminaFetchTriangleHit(attr, bary, lightLevel, texel);
+            result.opaqueHit = luminaMakeBounceHit(
+                worldOrigin, direction, committedT, attr, bary, vec3(1.0)
+            );
             if (eventCount < LUMINA_PATH_MAX_EVENTS) {
-                uint attr = luminaTriangleAttrIndex(query, true);
-                float lightLevel;
-                vec4 texel;
-                luminaFetchTriangleHit(
-                    attr, rayQueryGetIntersectionBarycentricsEXT(query, true), lightLevel, texel
-                );
                 eventT[eventCount] = committedT;
                 eventLi[eventCount] = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
                 eventTransmit[eventCount] = vec3(1.0);
@@ -267,7 +351,6 @@ float luminaRayQueryDirectedPath(
     }
 
     vec3 throughput = vec3(1.0);
-    float firstEmissiveT = maxDistance + 1.0;
     bool blocked = false;
     for (int i = 0; i < LUMINA_PATH_MAX_EVENTS; ++i) {
         if (i >= eventCount) break;
@@ -275,10 +358,13 @@ float luminaRayQueryDirectedPath(
             continue;
         }
         if (dot(eventLi[i], eventLi[i]) > 1.0e-12) {
-            outRadiance += throughput * eventLi[i];
-            firstEmissiveT = min(firstEmissiveT, eventT[i]);
+            result.emissiveRadiance += throughput * eventLi[i];
+            result.firstEmissiveDistance = min(result.firstEmissiveDistance, eventT[i]);
         }
         if (eventOpaque[i]) {
+            if (result.opaqueHit.hit) {
+                result.opaqueHit.transmission = throughput;
+            }
             blocked = true;
             break;
         }
@@ -290,8 +376,24 @@ float luminaRayQueryDirectedPath(
     }
 
     if (!blocked && blockerT > maxDistance) {
-        outThroughput = throughput;
+        result.escapeThroughput = throughput;
     }
+    return result;
+}
+
+float luminaRayQueryDirectedPath(
+    vec3 worldOrigin,
+    vec3 direction,
+    float maxDistance,
+    float blockLightIntensity,
+    out vec3 outRadiance,
+    out vec3 outThroughput
+) {
+    LuminaDirectedPathResult path = luminaRayQueryDirectedPathEx(
+        worldOrigin, direction, maxDistance, blockLightIntensity
+    );
+    outRadiance = path.emissiveRadiance;
+    outThroughput = path.escapeThroughput;
 
     if (dot(outRadiance, outRadiance) <= 1.0e-12 && dot(outThroughput, outThroughput) <= 1.0e-12) {
         return maxDistance + 1.0;
@@ -299,7 +401,7 @@ float luminaRayQueryDirectedPath(
     if (dot(outRadiance, outRadiance) <= 1.0e-12) {
         return maxDistance;
     }
-    return firstEmissiveT;
+    return path.firstEmissiveDistance;
 }
 
 // Ambient directed-path duplicate without emissive accumulation or emissive blocking.

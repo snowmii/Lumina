@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor
 import com.mojang.renderpearl.api.pipeline.ColorTargetState
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
+import com.mojang.renderpearl.api.pipeline.ShaderType
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
@@ -56,6 +57,7 @@ class LuminaRenderer {
     private val sourcePipelinesByName = HashMap<String, RenderPipeline>()
     private val normalPipelines = IdentityHashMap<RenderPipeline, RenderPipeline>()
     private val levelProjectionMatrix = Matrix4f()
+    private var projectionCaptured = false
     private val ptSettings by lazy {
         RenderSystem.getDevice().createBuffer(
             { "Lumina path-tracing settings" },
@@ -64,8 +66,14 @@ class LuminaRenderer {
         )
     }
 
+    fun beginWorldFrame() {
+        projectionCaptured = false
+    }
+
     fun captureProjection(projectionMatrix: Matrix4f) {
+        if (projectionCaptured) return
         levelProjectionMatrix.set(projectionMatrix)
+        projectionCaptured = true
     }
 
     fun render() {
@@ -264,10 +272,17 @@ class LuminaRenderer {
             RayPassMode.SOFTWARE -> Unit // Legacy config is migrated to HARDWARE.
         }
 
+        if (HardwareRayTracer.ambientNormalDebugActive()) {
+            Lumina.guides = null
+            blitNormalDebug(color, noisy)
+            return
+        }
+
+        val rrInput = prepareRrInput(noisy)
         val guideFrame = LuminaGuideFrame(
             width = width,
             height = height,
-            noisyColor = noisy,
+            noisyColor = rrInput,
             diffuseAlbedo = diffuseAlbedo!!.view,
             specularAlbedo = specularAlbedo!!.view,
             normalRoughness = normalRoughness!!.view,
@@ -275,7 +290,7 @@ class LuminaRenderer {
         )
         Lumina.guides = guideFrame
         if (!Lumina.mcDlssLoaded || McDlssIntegration.shouldCompositePreview(guideFrame)) {
-            compositeToMain(color)
+            compositeToMain(color, noisy)
         }
     }
 
@@ -293,10 +308,13 @@ class LuminaRenderer {
     fun attachNormalTarget(descriptor: RenderPassDescriptor): RenderPassDescriptor {
         val label = descriptor.label().get()
         if (label != "Main" && label != "Solid") return descriptor
-        val color = descriptor.colorAttachments().firstOrNull()?.textureView() ?: return descriptor
+        // Preserve foreign MRT layouts. mc-dlss object-velocity passes use separate labels.
+        val existingAttachments = descriptor.colorAttachments().filterNotNull()
+        if (existingAttachments.size != 1) return descriptor
+        val color = existingAttachments[0].textureView()
         ensureTargets(color.getWidth(0), color.getHeight(0))
 
-        val attachments = ArrayList(descriptor.colorAttachments().filterNotNull())
+        val attachments = ArrayList(existingAttachments)
         attachments += RenderPassDescriptor.Attachment(normalRoughness!!.view, Optional.of<Vector4fc>(Vector4f()))
         attachments += RenderPassDescriptor.Attachment(surfacePosition!!.view, Optional.of<Vector4fc>(Vector4f()))
         attachments += RenderPassDescriptor.Attachment(diffuseAlbedo!!.view, Optional.of<Vector4fc>(Vector4f()))
@@ -356,10 +374,15 @@ class LuminaRenderer {
             Optional.of(primitiveTopology),
             pushConstantSize()
         )
-        return RenderPipeline.builder(snippet)
+        val builder = RenderPipeline.builder(snippet)
             .withLocation(Lumina.id("pipeline/normal/${location.namespace}/${location.path}"))
             .withShaderDefine("LUMINA_NORMALS")
-            .build()
+        if (shaders[ShaderType.VERTEX]?.path == "core/terrain") {
+            builder
+                .withVertexShader(Lumina.id("core/terrain"))
+                .withFragmentShader(Lumina.id("core/terrain"))
+        }
+        return builder.build()
     }
 
 	private fun blitAlbedo(noisy: GpuTextureView) {
@@ -437,14 +460,43 @@ class LuminaRenderer {
         }
     }
 
-    private fun compositeToMain(color: GpuTextureView) {
+    private fun prepareRrInput(noisy: GpuTextureView): GpuTextureView {
+        val output = lightingScratch!!.view
+        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
+        RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+            { "Lumina RR input composition" }, output, Optional.empty()
+        ).use {
+            it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.RR_INPUT))
+            RenderSystem.bindDefaultUniforms(it)
+            it.setUniform("ColorTexture", noisy, sampler)
+            it.setUniform("SceneTexture", sceneColor!!.view, sampler)
+            it.setUniform("DiffuseTexture", diffuseAlbedo!!.view, sampler)
+            it.setUniform("SpecularTexture", specularAlbedo!!.view, sampler)
+            it.draw(3, 1, 0, 0)
+        }
+        return output
+    }
+
+    private fun blitNormalDebug(color: GpuTextureView, normalDebug: GpuTextureView) {
+        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
+        RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+            { "Lumina mapped-normal debug" }, color, Optional.empty()
+        ).use {
+            it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.NORMAL_DEBUG))
+            RenderSystem.bindDefaultUniforms(it)
+            it.setUniform("ColorTexture", normalDebug, sampler)
+            it.draw(3, 1, 0, 0)
+        }
+    }
+
+    private fun compositeToMain(color: GpuTextureView, noisy: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
         RenderSystem.getDevice().createCommandEncoder().createRenderPass(
             { "Lumina guide preview" }, color, java.util.Optional.empty()
         ).use {
             it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.PREVIEW))
             RenderSystem.bindDefaultUniforms(it)
-            it.setUniform("ColorTexture", noisyColor!!.view, sampler)
+            it.setUniform("ColorTexture", noisy, sampler)
             it.setUniform("SceneTexture", sceneColor!!.view, sampler)
             it.setUniform("DiffuseTexture", diffuseAlbedo!!.view, sampler)
             it.setUniform("SpecularTexture", specularAlbedo!!.view, sampler)

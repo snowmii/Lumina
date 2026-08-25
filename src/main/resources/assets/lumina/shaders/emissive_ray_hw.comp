@@ -160,7 +160,10 @@ void main() {
     vec3 normal = texture(normalTex, uv).xyz;
     if (dot(normal, normal) < 0.01) normal = viewNormalFromDepth(uv, inverseProjection);
     normal = normalize(normal);
+    vec3 geometricNormal = viewNormalFromDepth(uv, inverseProjection);
+    if (dot(geometricNormal, normal) < 0.0) geometricNormal = -geometricNormal;
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
+    vec3 worldGeometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
     vec3 absSurface = surfacePos + vec3(cameraBlockPosition.xyz);
 
@@ -216,7 +219,7 @@ void main() {
             float nDotEmit = max(dot(faceNormal, -direction), 0.0);
             if (nDotL <= 0.0 || nDotEmit <= 0.0) continue;
 
-            vec3 origin = luminaOffsetRayOrigin(surfacePos, worldNormal, direction);
+            vec3 origin = luminaOffsetRayOrigin(surfacePos, worldGeometricNormal, direction);
             toLight = sampleRelative - origin;
             distanceToLight = length(toLight);
             direction = toLight / max(distanceToLight, 1e-8);

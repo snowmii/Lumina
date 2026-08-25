@@ -358,6 +358,8 @@ object HardwareRayTracer {
 
 	fun ambientDebugActive(): Boolean = ambientDebugMode() != 0
 
+	fun ambientNormalDebugActive(): Boolean = ambientDebugMode() == 1
+
 	private fun ambientDebugMode(): Int {
 		val debug = net.minecraft.client.Minecraft.getInstance().debugEntries
 		return when {
