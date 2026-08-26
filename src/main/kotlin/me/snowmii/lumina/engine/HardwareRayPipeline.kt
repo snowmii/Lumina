@@ -19,6 +19,7 @@ internal class HardwareRayPipeline(
 	private val tlasBinding: Int = -1,
 	/** Binding index of the non-opaque attr SSBO; -1 if unused. */
 	private val attrBinding: Int = -1,
+	private val extraStorageBufferBindings: Set<Int> = emptySet(),
 ) : AutoCloseable {
 	companion object {
 		const val SETTINGS_RING = 3
@@ -34,8 +35,13 @@ internal class HardwareRayPipeline(
 	private val settingsRing: Array<DeviceBuffer>
 	private var frameSlot = 0
 	private val physicalDevice = context.requireVkPhysicalDevice()
+	private val storageBufferBindings = buildSet {
+		if (attrBinding >= 0) add(attrBinding)
+		addAll(extraStorageBufferBindings)
+	}
 
 	init {
+		require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == attrBinding })
 		val spirv = loadSpirv()
 		shaderModule = createShaderModule(spirv)
 		val layoutBindings = VkDescriptorSetLayoutBinding.calloc(descriptorCount)
@@ -51,7 +57,7 @@ internal class HardwareRayPipeline(
 			for (binding in 5 until descriptorCount) {
 				val type = when (binding) {
 					tlasBinding -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
-					attrBinding -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+					in storageBufferBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
 					else -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
 				}
 				layoutBindings[binding].binding(binding).descriptorType(type)
@@ -91,12 +97,16 @@ internal class HardwareRayPipeline(
 		output: ImageBinding,
 		tlas: Long = 0L,
 		nonOpaqueAttrs: Long = 0L,
-		vararg extraTextures: ImageBinding,
+		extraTextures: List<ImageBinding> = emptyList(),
+		extraStorageBuffers: Map<Int, Long> = emptyMap(),
 	) {
 		MemoryStack.stackPush().use { stack ->
-			val textureSlots = (5 until descriptorCount).count { it != attrBinding && it != tlasBinding }
+			val textureSlots = (5 until descriptorCount).count { it !in storageBufferBindings && it != tlasBinding }
 			check(extraTextures.size == textureSlots) {
 				"expected $textureSlots textures, got ${extraTextures.size}"
+			}
+			check(extraStorageBuffers.keys == extraStorageBufferBindings) {
+				"expected storage buffers $extraStorageBufferBindings, got ${extraStorageBuffers.keys}"
 			}
 			val set = descriptorSets[frameSlot]
 			val writes = VkWriteDescriptorSet.calloc(descriptorCount, stack)
@@ -110,6 +120,9 @@ internal class HardwareRayPipeline(
 				when (binding) {
 					tlasBinding -> writeAccelerationStructure(stack, writes, set, binding, tlas)
 					attrBinding -> writeStorageBuffer(stack, writes, set, binding, nonOpaqueAttrs)
+					in extraStorageBufferBindings -> writeStorageBuffer(
+						stack, writes, set, binding, extraStorageBuffers.getValue(binding)
+					)
 					else -> {
 						writeCombinedImage(stack, writes, set, binding, extraTextures[texIndex].view, sampler)
 						texIndex++
@@ -305,7 +318,8 @@ internal class HardwareRayPipeline(
 				.descriptorCount(sets * max(1, descriptorCount))
 			sizes[2].type(VK12.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets)
 			sizes[3].type(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets)
-			sizes[4].type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets)
+			sizes[4].type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+				.descriptorCount(sets * max(1, storageBufferBindings.size))
 			createInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
 			createInfo.maxSets(sets)
 			createInfo.pPoolSizes(sizes)

@@ -77,9 +77,10 @@ object Bsdf {
         val f = schlickFresnel(material.specularF0, vDotH)
         val d = ggxD(nDotH, alpha)
         val g = smithG1(nDotL, alpha) * smithG1(nDotV, alpha)
-        val specular = f * safeDiv(d * g, 4f * nDotV * nDotL)
+        val diffuseOnly = material.specularF0.luminance() <= 1e-8f
+        val specular = if (diffuseOnly) Vec3(0f, 0f, 0f) else f * safeDiv(d * g, 4f * nDotV * nDotL)
         val weight = material.diffuseWeight.coerceIn(0f, 1f)
-        val diffuse = if (material.specularF0.luminance() <= 1e-8f) {
+        val diffuse = if (diffuseOnly) {
             material.diffuseAlbedo * (1f / PI.toFloat()) * weight
         } else {
             material.diffuseAlbedo * (1f / PI.toFloat()) * (Vec3(1f, 1f, 1f) - f) * weight

@@ -20,8 +20,10 @@ layout(set = 0, binding = 3) uniform sampler2D depthTex;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 8) uniform sampler2D positionTex;
+layout(set = 0, binding = 9) uniform sampler2D specularTex;
 
 #include "include/sun_shade.glsl"
+#include "include/bsdf.glsl"
 #define LUMINA_NON_OPAQUE_ATTR_BINDING 7
 #include "include/rt_query.glsl"
 
@@ -52,13 +54,15 @@ void main() {
     mat4 inverseProjection = inverse(projection);
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     vec3 albedo = texture(albedoTex, uv).rgb;
+    vec3 specularF0 = texture(specularTex, uv).rgb;
     float depth = texture(depthTex, uv).r;
     if (depth <= 0.0) {
         imageStore(outputColor, pixel, vec4(albedo, 1.0));
         return;
     }
 
-    vec3 normal = texture(normalTex, uv).xyz;
+    vec4 normalRoughness = texture(normalTex, uv);
+    vec3 normal = normalRoughness.xyz;
     if (dot(normal, normal) < 0.01) {
         normal = viewNormalFromDepth(uv, inverseProjection);
     }
@@ -81,6 +85,12 @@ void main() {
         visibility = luminaRayQuerySun(origin, sunDir, maxDistance);
     }
 
-    vec3 lighting = albedo * luminaSunLight(visibility, nDotL, sunDirection.w);
+    vec3 outgoing = normalize(cameraOffset.xyz - surfacePos);
+    LuminaSurface material = luminaSurfaceFromPrimary(
+        albedo, specularF0, normalRoughness.a, 1.0
+    );
+    vec3 incomingSun = visibility * LUMINA_SUN_IRRADIANCE * sunDirection.w;
+    vec3 lighting = luminaEvaluateBsdf(material, worldNormal, outgoing, sunDir)
+        * incomingSun * nDotL;
     imageStore(outputColor, pixel, vec4(albedo + lighting, 1.0));
 }

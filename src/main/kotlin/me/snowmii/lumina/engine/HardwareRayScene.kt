@@ -111,6 +111,9 @@ class HardwareRayScene : AutoCloseable {
         scanSection(scratch, region, sectionPos.origin())
         val (packed, emissivePacked) = capturePackedMeshes(scratch, results)
         val accel = packHwSectionAccel(packed, sectionPos)
+        for (index in 15 until accel.attrs.size step 16) {
+            accel.attrs[index] = captureRevision.toFloat()
+        }
         val key = sectionPos.asLong()
         val update = HwSectionUpdate(
             Minecraft.getInstance().level,
@@ -593,7 +596,7 @@ internal fun packHwSectionAccel(packed: PackedTriangles, sectionPos: SectionPos)
 
 /**
  * Attr layout (16 floats): translucent, light, UV0..UV2, geometric normal,
- * tangent, handedness, material signature flags.
+ * tangent, handedness, BLAS capture revision.
  */
 internal fun writeTriangleAttrs(
     attrs: FloatArray,

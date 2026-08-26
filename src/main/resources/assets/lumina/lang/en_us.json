@@ -18,5 +18,7 @@
   "options.lumina.rays_per_pixel.tooltip": "Samples per pixel for emissive and ambient rays each frame (1–16).",
   "options.lumina.light_reguess": "Retry until hit",
   "options.lumina.light_reguess.tooltip": "Max attempts per sample when a pick misses (0 = no retries / single try, up to 8). Applies to emissive and ambient rays.",
+  "options.lumina.radiance_cache_max_age": "Cache age (frames)",
+  "options.lumina.radiance_cache_max_age.tooltip": "Visible frames before a radiance-cache entry expires (2–600). Off-screen entries stop aging.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS"
 }

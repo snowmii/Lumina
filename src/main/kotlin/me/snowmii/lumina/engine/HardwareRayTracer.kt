@@ -24,6 +24,7 @@ object HardwareRayTracer {
 	private var ambientOutput: HardwareRayOutput? = null
 	private var ambientDebugOutput: HardwareRayOutput? = null
 	private var sceneAcceleration: SceneAcceleration? = null
+	private var radianceCache: HardwareRadianceCache? = null
 	private var loggedTraceFailure = false
 	private var loggedEmissiveFailure = false
 	private var loggedAmbientFailure = false
@@ -52,6 +53,7 @@ object HardwareRayTracer {
 		val context = HardwareRaySupport.context() ?: return false
 		if (hwScene.consumeInvalidate()) {
 			acceleration.invalidateAll()
+			radianceCache?.invalidate()
 		}
 		val sectionX = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.x)
 		val sectionY = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.y)
@@ -92,6 +94,7 @@ object HardwareRayTracer {
 	private fun closeResources() {
 		// Scene wait-idles its device before any resource used by pending frames is destroyed.
 		sceneAcceleration?.close(); sceneAcceleration = null
+		radianceCache?.close(); radianceCache = null
 		sunPipeline?.close(); sunPipeline = null
 		emissivePipeline?.close(); emissivePipeline = null
 		ambientPipeline?.close(); ambientPipeline = null
@@ -108,7 +111,7 @@ object HardwareRayTracer {
 					closeResources()
 					sunPipeline = HardwareRayPipeline(
 						context,
-						descriptorCount = 9,
+						descriptorCount = 10,
 						tlasBinding = 5,
 						attrBinding = 7,
 					)
@@ -122,9 +125,10 @@ object HardwareRayTracer {
 					ambientPipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/ambient_ray_hw.spv",
-						descriptorCount = 9,
+						descriptorCount = 13,
 						tlasBinding = 5,
 						attrBinding = 7,
+						extraStorageBufferBindings = setOf(10, 11),
 					)
 					ambientDebugPipeline = HardwareRayPipeline(
 						context,
@@ -138,7 +142,8 @@ object HardwareRayTracer {
 					ambientOutput = HardwareRayOutput(context)
 					ambientDebugOutput = HardwareRayOutput(context)
 					sceneAcceleration = SceneAcceleration(context)
-					logger.info("Hardware sun, emissive, and ambient compute initialized")
+					radianceCache = HardwareRadianceCache(context)
+					logger.info("Hardware sun, emissive, ambient compute, and radiance cache initialized")
 				}.onFailure {
 					logger.warn("Hardware ray compute init failed; using software rays", it)
 					runCatching { closeResources() }
@@ -171,8 +176,11 @@ object HardwareRayTracer {
 				storageOutput,
 				tlas,
 				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
-				requireBinding(frame.blockAtlas),
-				requireBinding(frame.position),
+				extraTextures = listOf(
+					requireBinding(frame.blockAtlas),
+					requireBinding(frame.position),
+					requireBinding(frame.specularAlbedo),
+				),
 			)
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
@@ -214,10 +222,12 @@ object HardwareRayTracer {
 				storageOutput,
 				tlas,
 				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
-				requireBinding(scene.emissives),
-				requireBinding(scene.emissiveRanges),
-				requireBinding(frame.blockAtlas),
-				requireBinding(frame.position),
+				extraTextures = listOf(
+					requireBinding(scene.emissives),
+					requireBinding(scene.emissiveRanges),
+					requireBinding(frame.blockAtlas),
+					requireBinding(frame.position),
+				),
 			)
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
@@ -234,7 +244,6 @@ object HardwareRayTracer {
 	fun traceAmbient(frame: AmbientRayFrame): Boolean {
 		if (!HardwareRaySupport.available()) return false
 		val debugMode = ambientDebugMode()
-		if (debugMode == 0 && frame.hwScene.emissiveCount <= 0) return false
 		val context = HardwareRaySupport.context() ?: return false
 		val debug = debugMode != 0
 		val compute = (if (debug) ambientDebugPipeline else ambientPipeline) ?: return false
@@ -253,19 +262,45 @@ object HardwareRayTracer {
 				context.enqueueOnEngineEncoder(commandBuffer)
 				return@runCatching false
 			}
-			compute.updateFrameBindings(
-				requireBinding(frame.albedo),
-				requireBinding(frame.normal),
-				requireBinding(frame.depth),
-				storageOutput,
-				tlas,
-				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
-				requireBinding(frame.blockAtlas),
-				requireBinding(frame.position),
-			)
+			if (debug) {
+				compute.updateFrameBindings(
+					requireBinding(frame.albedo),
+					requireBinding(frame.normal),
+					requireBinding(frame.depth),
+					storageOutput,
+					tlas,
+					sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+					extraTextures = listOf(
+						requireBinding(frame.blockAtlas),
+						requireBinding(frame.position),
+					),
+				)
+			} else {
+				val cache = radianceCache ?: return@runCatching false
+				cache.beginFrame(commandBuffer)
+				compute.updateFrameBindings(
+					requireBinding(frame.albedo),
+					requireBinding(frame.normal),
+					requireBinding(frame.depth),
+					storageOutput,
+					tlas,
+					sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+					extraTextures = listOf(
+						requireBinding(frame.blockAtlas),
+						requireBinding(frame.position),
+						requireBinding(frame.litScene),
+						requireBinding(frame.specularAlbedo),
+					),
+					extraStorageBuffers = mapOf(
+						10 to cache.readHandle(),
+						11 to cache.writeHandle(),
+					),
+				)
+			}
 			compute.dispatch(commandBuffer, frame.width, frame.height)
 			rayOutput.copyTo(commandBuffer, destination)
 			context.enqueueOnEngineEncoder(commandBuffer)
+			if (!debug) radianceCache?.swap()
 			true
 		}.onFailure { error ->
 			if (!loggedAmbientFailure) {
@@ -384,7 +419,12 @@ object HardwareRayTracer {
 		val buffer = settingsBuffer()
 		MemoryStack.stackPush().use { stack ->
 			val settings = Std140Builder.onStack(stack, HardwareRayPipeline.SETTINGS_SIZE)
-				.putVec4(frame.maxBlocks.toFloat(), 0f, 0f, 0f)
+				.putVec4(
+					frame.maxBlocks.toFloat(),
+					LuminaConfig.radianceCacheMaxAgeFrames.coerceIn(2, 600).toFloat(),
+					0f,
+					0f,
+				)
 				.putMat4f(frame.viewToWorld)
 				.putMat4f(frame.projection)
 				.putIVec4(
@@ -414,6 +454,7 @@ data class SunRayFrame(
 	val depth: GpuTextureView,
 	val output: GpuTextureView,
 	val blockAtlas: GpuTextureView,
+	val specularAlbedo: GpuTextureView,
 	val width: Int,
 	val height: Int,
 	val sunDirection: Vector3f,
@@ -453,6 +494,8 @@ data class AmbientRayFrame(
 	val depth: GpuTextureView,
 	val output: GpuTextureView,
 	val blockAtlas: GpuTextureView,
+	val litScene: GpuTextureView,
+	val specularAlbedo: GpuTextureView,
 	val width: Int,
 	val height: Int,
 	val viewToWorld: Matrix4f,

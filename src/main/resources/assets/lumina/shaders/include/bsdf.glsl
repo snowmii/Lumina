@@ -149,11 +149,14 @@ vec3 luminaEvaluateBsdf(
     vec3 f = luminaSchlickFresnel(material.specularF0, vDotH);
     float d = luminaGgxD(nDotH, alpha);
     float g = luminaSmithG2(nDotL, nDotV, alpha);
-    vec3 specular = f * luminaSafeDiv(d * g, 4.0 * nDotV * nDotL);
+    bool diffuseOnly = luminaLuminance(material.specularF0) <= 1.0e-8;
+    vec3 specular = diffuseOnly
+        ? vec3(0.0)
+        : f * luminaSafeDiv(d * g, 4.0 * nDotV * nDotL);
 
     // F0 == 0 must stay pure Lambert so ambient reduces to albedo * pathRadiance.
     vec3 diffuse;
-    if (luminaLuminance(material.specularF0) <= 1.0e-8) {
+    if (diffuseOnly) {
         diffuse = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
             * clamp(material.diffuseWeight, 0.0, 1.0);
     } else {

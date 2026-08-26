@@ -35,7 +35,13 @@ val compileHwShaders = tasks.register<Exec>("compileHwShaders") {
 	val shaderDir = file("src/main/resources/assets/lumina/shaders")
 	val input = file("src/main/resources/assets/lumina/shaders/sun_ray_hw.comp")
 	val output = file("src/main/resources/assets/lumina/shaders/sun_ray_hw.spv")
-	inputs.files(input, file("src/main/resources/assets/lumina/shaders/include/sun_shade.glsl"), file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"), file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"))
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/sun_shade.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+	)
 	outputs.file(output)
 	commandLine(
 		glslc,
@@ -73,7 +79,13 @@ val compileHwAmbientShader = tasks.register<Exec>("compileHwAmbientShader") {
 	val shaderDir = file("src/main/resources/assets/lumina/shaders")
 	val input = file("src/main/resources/assets/lumina/shaders/ambient_ray_hw.comp")
 	val output = file("src/main/resources/assets/lumina/shaders/ambient_ray_hw.spv")
-	inputs.files(input, file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"), file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"))
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/radiance_cache.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+	)
 	outputs.file(output)
 	commandLine(
 		file("$vulkanSdk/bin/glslc.exe"),

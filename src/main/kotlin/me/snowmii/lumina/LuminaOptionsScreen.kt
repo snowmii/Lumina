@@ -107,6 +107,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.lightReguess.coerceIn(0, 8),
         { LuminaConfig.lightReguess = it }
     )
+    private val radianceCacheMaxAge = OptionInstance(
+        "options.lumina.radiance_cache_max_age",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.radiance_cache_max_age.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(2, 600),
+        LuminaConfig.radianceCacheMaxAgeFrames.coerceIn(2, 600),
+        { LuminaConfig.radianceCacheMaxAgeFrames = it }
+    )
 
     override fun addOptions() {
         list!!.addBig(sunAzimuth)
@@ -119,6 +127,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         list!!.addBig(hwAccelSectionRadius)
         list!!.addBig(raysPerPixel)
         list!!.addBig(lightReguess)
+        list!!.addBig(radianceCacheMaxAge)
     }
 
     override fun removed() {

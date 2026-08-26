@@ -7,10 +7,10 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform AmbientRaySettings {
-    vec4 traceParams; // x: maximum trace distance
+    vec4 traceParams; // x: maximum trace distance, y: cache max age in frames
     mat4 viewToWorld;
     mat4 projection;
-    ivec4 unusedSceneData;
+    ivec4 sceneData; // xyz: section origin in absolute block coordinates
     vec4 cameraOffset;
     ivec4 samplingInfo; // y: frame, z: retries, w: rays per pixel
 };
@@ -21,25 +21,13 @@ layout(set = 0, binding = 3) uniform sampler2D depthTex;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 8) uniform sampler2D positionTex;
+layout(set = 0, binding = 9) uniform sampler2D litSceneTex;
+layout(set = 0, binding = 12) uniform sampler2D specularTex;
 
 #define LUMINA_NON_OPAQUE_ATTR_BINDING 7
 #include "include/rt_query.glsl"
-
-const float PI = 3.14159265359;
-
-uint wangHash(uint seed) {
-    seed += seed << 10u;
-    seed ^= seed >> 6u;
-    seed += seed << 3u;
-    seed ^= seed >> 11u;
-    seed += seed << 15u;
-    return seed;
-}
-
-float nextFloat(inout uint seed) {
-    seed = wangHash(seed);
-    return float(seed) * (1.0 / 4294967296.0);
-}
+#include "include/radiance_cache.glsl"
+#include "include/bsdf.glsl"
 
 vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {
     vec4 rasterPosition = texture(positionTex, uv);
@@ -58,24 +46,6 @@ vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
     return normalize(cross(right - left, up - down));
 }
 
-void orthonormalBasis(vec3 n, out vec3 t, out vec3 b) {
-    vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    t = normalize(cross(up, n));
-    b = cross(n, t);
-}
-
-// Cosine-weighted hemisphere around `hemisphereNormal`.
-vec3 sampleHemisphere(vec3 hemisphereNormal, inout uint seed) {
-    float u1 = nextFloat(seed);
-    float u2 = nextFloat(seed);
-    float r = sqrt(u1);
-    float phi = 2.0 * PI * u2;
-    vec3 local = vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
-    vec3 t, b;
-    orthonormalBasis(hemisphereNormal, t, b);
-    return normalize(t * local.x + b * local.y + hemisphereNormal * local.z);
-}
-
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(albedoTex, 0);
@@ -90,7 +60,9 @@ void main() {
     }
 
     vec3 albedo = texture(albedoTex, uv).rgb;
-    vec3 normal = texture(normalTex, uv).xyz;
+    vec3 specularF0 = texture(specularTex, uv).rgb;
+    vec4 normalRoughness = texture(normalTex, uv);
+    vec3 normal = normalRoughness.xyz;
     if (dot(normal, normal) < 0.01) normal = viewNormalFromDepth(uv, inverseProjection);
     normal = normalize(normal);
     vec3 geometricNormal = viewNormalFromDepth(uv, inverseProjection);
@@ -98,37 +70,83 @@ void main() {
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
     vec3 worldGeometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
+    vec3 outgoing = normalize(cameraOffset.xyz - surfacePos);
+    LuminaSurface primaryMaterial = luminaSurfaceFromPrimary(
+        albedo, specularF0, normalRoughness.a, 1.0
+    );
 
     vec3 selfBrightness = vec3(0.0);
-    luminaSurfaceDirectBrightness(surfacePos, worldGeometricNormal, cameraOffset.w, selfBrightness);
+    float primaryBlasRevision;
+    luminaSurfaceDirectBrightness(
+        surfacePos, worldGeometricNormal, cameraOffset.w, selfBrightness, primaryBlasRevision
+    );
 
     int rays = clamp(samplingInfo.w, 1, 16);
     int attempts = clamp(samplingInfo.z, 1, 8);
     float maxDistance = clamp(traceParams.x, 1.0, 256.0);
+    float currentFrame = float(samplingInfo.y);
+    float cacheMaxAge = clamp(traceParams.y, 2.0, 600.0);
     vec3 contribution = vec3(0.0);
-    uint seed = wangHash(uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(samplingInfo.y) * 26699u ^ 0xA17u);
+    vec3 cacheableContribution = vec3(0.0);
+    uint seed = luminaWangHash(
+        uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(samplingInfo.y) * 26699u ^ 0xA17u
+    );
 
     for (int ray = 0; ray < 16; ++ray) {
         if (ray >= rays) break;
         for (int attempt = 0; attempt < 8; ++attempt) {
             if (attempt >= attempts) break;
-            vec3 direction = sampleHemisphere(worldNormal, seed);
+            LuminaBsdfSample sampleValue = luminaSampleBsdf(
+                primaryMaterial, worldNormal, outgoing, seed
+            );
+            if (!(sampleValue.pdf > 1.0e-8)) continue;
+            vec3 direction = sampleValue.direction;
             float nDotL = max(dot(worldNormal, direction), 0.0);
-            if (nDotL <= 0.0001) continue;
+            if (nDotL <= 1.0e-8) continue;
+            vec3 transportWeight = sampleValue.f * nDotL / sampleValue.pdf;
 
             vec3 origin = luminaOffsetRayOrigin(surfacePos, worldGeometricNormal, direction);
 
-            vec3 outRadiance;
-            float hitT = luminaRayQueryAmbient(origin, direction, maxDistance, cameraOffset.w, outRadiance);
-            if (hitT > maxDistance) continue;
-            if (dot(outRadiance, outRadiance) <= 1.0e-8) continue;
+            LuminaDirectedPathResult path = luminaRayQueryDirectedPathEx(
+                origin, direction, maxDistance, cameraOffset.w
+            );
+            vec3 directRadiance = path.emissiveRadiance;
+            vec3 reusedRadiance = vec3(0.0);
+            if (path.opaqueHit.hit) {
+                vec3 cachedRadiance;
+                vec3 hitWorldPosition = vec3(sceneData.xyz) + path.opaqueHit.position;
+                vec3 hitNormal = path.opaqueHit.geometricNormal;
+                if (dot(hitNormal, direction) > 0.0) hitNormal = -hitNormal;
+                if (luminaCacheLookup(
+                    hitWorldPosition, hitNormal, path.opaqueHit.blasRevision, cacheMaxAge, cachedRadiance
+                )) {
+                    reusedRadiance = path.opaqueHit.transmission * cachedRadiance;
+                }
+            }
+            // Cache miss is intentionally black: no second visibility ray, no recursive bounce.
+            if (dot(directRadiance + reusedRadiance, directRadiance + reusedRadiance) <= 1.0e-8) continue;
 
-            contribution += albedo * outRadiance;
+            contribution += transportWeight * (directRadiance + reusedRadiance);
+            cacheableContribution += transportWeight * directRadiance;
             break;
         }
     }
 
     contribution /= float(rays);
-    contribution += albedo * selfBrightness;
+    cacheableContribution /= float(rays);
+    vec3 selfEmission = albedo * selfBrightness;
+    contribution += selfEmission;
+    cacheableContribution += selfEmission;
     imageStore(outputColor, pixel, vec4(contribution, 1.0));
+
+    // Never republish reused GI: that would become temporal recursive bouncing.
+    vec3 primaryWorldPosition = vec3(sceneData.xyz) + surfacePos;
+    luminaCacheStore(
+        primaryWorldPosition,
+        worldGeometricNormal,
+        max(texture(litSceneTex, uv).rgb - albedo, vec3(0.0)) + cacheableContribution,
+        currentFrame,
+        primaryBlasRevision,
+        cacheMaxAge
+    );
 }

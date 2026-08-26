@@ -29,6 +29,8 @@ object LuminaConfig {
     var raysPerPixel = 1
     /** Extra tries when a sample misses (0 = no retries / single attempt, max 8) for emissive + ambient. */
     var lightReguess = 8
+    /** Visible frames before a radiance-cache entry expires; off-screen entries freeze. */
+    var radianceCacheMaxAgeFrames = 120
 
     fun loadConfig() {
         val path = configFile
@@ -49,6 +51,9 @@ object LuminaConfig {
             }
             json.get("ambientMaxBlocks")?.asInt?.let { ambientMaxBlocks = it.coerceIn(1, 256) }
             json.get("hwAccelSectionRadius")?.asInt?.let { hwAccelSectionRadius = it.coerceIn(1, 16) }
+            json.get("radianceCacheMaxAgeFrames")?.asInt?.let {
+                radianceCacheMaxAgeFrames = it.coerceIn(2, 600)
+            }
 
             val legacyHw = json.get("hardwareRayTracing")?.asBoolean
             val fallback = when (legacyHw) {
@@ -76,6 +81,7 @@ object LuminaConfig {
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius)
             addProperty("raysPerPixel", raysPerPixel)
             addProperty("lightReguess", lightReguess)
+            addProperty("radianceCacheMaxAgeFrames", radianceCacheMaxAgeFrames)
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))
     }

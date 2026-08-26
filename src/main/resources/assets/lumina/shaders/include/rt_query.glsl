@@ -79,6 +79,7 @@ struct LuminaBounceHit {
     vec2 uv;
     vec4 texel;
     float lightLevel;
+    float blasRevision;
     vec3 transmission;
 };
 
@@ -100,6 +101,7 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.uv = vec2(0.0);
     hit.texel = vec4(0.0);
     hit.lightLevel = 0.0;
+    hit.blasRevision = 0.0;
     hit.transmission = vec3(1.0);
     return hit;
 }
@@ -122,6 +124,7 @@ LuminaBounceHit luminaMakeBounceHit(
         hit.lightLevel, hit.texel, hit.uv,
         hit.geometricNormal, hit.tangent, hit.tangentHandedness
     );
+    hit.blasRevision = luminaNonOpaqueAttrs[attr + 15u];
     return hit;
 }
 
@@ -581,9 +584,14 @@ vec3 luminaRayQuerySun(
 }
 
 bool luminaSurfaceDirectBrightness(
-    vec3 surfacePos, vec3 worldNormal, float blockLightIntensity, out vec3 radiance
+    vec3 surfacePos,
+    vec3 worldNormal,
+    float blockLightIntensity,
+    out vec3 radiance,
+    out float blasRevision
 ) {
     radiance = vec3(0.0);
+    blasRevision = 0.0;
     vec3 dir = -normalize(worldNormal);
     vec3 origin = surfacePos + worldNormal * 0.002;
     rayQueryEXT query;
@@ -598,20 +606,23 @@ bool luminaSurfaceDirectBrightness(
         0.05
     );
     float bestT = 1.0;
+    float bestSurfaceT = 1.0;
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
             continue;
         }
         uint attr = luminaTriangleAttrIndex(query, false);
+        float t = rayQueryGetIntersectionTEXT(query, false);
+        if (t < bestSurfaceT) {
+            bestSurfaceT = t;
+            blasRevision = luminaNonOpaqueAttrs[attr + 15u];
+        }
         float lightLevel;
         vec4 texel;
         luminaFetchTriangleHit(
             attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
         );
-        if (!luminaHasBrightness(lightLevel)) {
-            continue;
-        }
-        float t = rayQueryGetIntersectionTEXT(query, false);
+        if (!luminaHasBrightness(lightLevel)) continue;
         if (t < bestT) {
             bestT = t;
             radiance = luminaDirectBrightness(texel, lightLevel, blockLightIntensity);
@@ -619,8 +630,11 @@ bool luminaSurfaceDirectBrightness(
     }
     if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
         float t = rayQueryGetIntersectionTEXT(query, true);
+        uint attr = luminaTriangleAttrIndex(query, true);
+        if (t < bestSurfaceT) {
+            blasRevision = luminaNonOpaqueAttrs[attr + 15u];
+        }
         if (t < bestT) {
-            uint attr = luminaTriangleAttrIndex(query, true);
             float lightLevel;
             vec4 texel;
             luminaFetchTriangleHit(
@@ -630,6 +644,15 @@ bool luminaSurfaceDirectBrightness(
         }
     }
     return dot(radiance, radiance) > 1.0e-8;
+}
+
+bool luminaSurfaceDirectBrightness(
+    vec3 surfacePos, vec3 worldNormal, float blockLightIntensity, out vec3 radiance
+) {
+    float unusedBlasRevision;
+    return luminaSurfaceDirectBrightness(
+        surfacePos, worldNormal, blockLightIntensity, radiance, unusedBlasRevision
+    );
 }
 
 #endif
