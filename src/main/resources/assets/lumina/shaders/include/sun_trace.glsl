@@ -209,7 +209,7 @@ vec3 luminaSunLight(vec3 visibility, float nDotL, float sunIntensity) {
 
 vec3 luminaShadeSun(vec3 albedo, vec3 visibility, float nDotL, float sunIntensity) {
     vec3 sunLight = luminaSunLight(visibility, nDotL, sunIntensity);
-    return albedo + albedo * sunLight;
+    return albedo * sunLight;
 }
 
 #endif

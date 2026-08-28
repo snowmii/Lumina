@@ -1,0 +1,36 @@
+#ifndef LUMINA_TERRAIN_SURFACE_GLSL
+#define LUMINA_TERRAIN_SURFACE_GLSL
+
+void luminaWriteTerrainSurface(
+    vec4 texel,
+    vec4 tint,
+    LuminaMaterial material,
+    vec3 viewPosition,
+    vec2 uv
+) {
+    vec3 dpdx = dFdx(viewPosition);
+    vec3 dpdy = dFdy(viewPosition);
+    vec2 duvdx = dFdx(uv);
+    vec2 duvdy = dFdy(uv);
+    vec3 geometricNormal = normalize(cross(dpdx, dpdy));
+    geometricNormal = gl_FrontFacing ? geometricNormal : -geometricNormal;
+    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    float orientation = determinant < 0.0 ? -1.0 : 1.0;
+    vec3 tangentRaw = dpdx * duvdy.y - dpdy * duvdx.y;
+    vec3 bitangentRaw = -dpdx * duvdy.x + dpdy * duvdx.x;
+    vec3 tangent = tangentRaw * inversesqrt(max(dot(tangentRaw, tangentRaw), 1.0e-30)) * orientation;
+    vec3 bitangent = -bitangentRaw * inversesqrt(max(dot(bitangentRaw, bitangentRaw), 1.0e-30)) * orientation;
+    vec3 normal = normalize(
+        tangent * material.tangentNormal.x
+            + bitangent * material.tangentNormal.y
+            + geometricNormal * material.tangentNormal.z
+    );
+    vec3 baseColor = luminaSrgbToLinear((texel * tint).rgb);
+    luminaNormal = vec4(normal, material.linearRoughness);
+    luminaPosition = vec4(viewPosition, 1.0);
+    luminaDiffuseAlbedo = vec4(baseColor * material.diffuseWeight, 1.0);
+    luminaSpecularAlbedo = vec4(material.specularF0, 1.0);
+    luminaPrimaryMaterial = vec4(baseColor, material.diffuseWeight);
+}
+
+#endif

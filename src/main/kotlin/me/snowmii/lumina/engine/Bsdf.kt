@@ -56,7 +56,7 @@ object Bsdf {
     }
 
     fun smithG1(nDotX: Float, alpha: Float): Float {
-        val n = max(nDotX, 1e-8f)
+        val n = nDotX.coerceIn(1e-8f, 1f)
         val a2 = alpha * alpha
         val tan2 = (1f - n * n) / (n * n)
         return 2f / (1f + sqrt(1f + a2 * tan2))
@@ -66,6 +66,12 @@ object Bsdf {
         val nDotV = normal.dot(outgoing)
         val nDotL = normal.dot(incoming)
         if (nDotV <= 0f || nDotL <= 0f) return Vec3(0f, 0f, 0f)
+        if (
+            material.linearRoughness <= 1f / 255f &&
+            material.diffuseAlbedo.luminance() * material.diffuseWeight <= 1e-8f
+        ) {
+            return Vec3(0f, 0f, 0f)
+        }
 
         var h = outgoing + incoming
         if (h.dot(h) < 1e-12f) return Vec3(0f, 0f, 0f)
@@ -167,6 +173,16 @@ object Bsdf {
     fun sample(material: Surface, normal: Vec3, outgoing: Vec3, seed: UIntArray): Sample {
         val nDotV = normal.dot(outgoing)
         if (nDotV <= 0f) return Sample(Vec3(0f, 0f, 0f), Vec3(0f, 0f, 0f), 0f, false)
+
+        if (
+            material.linearRoughness <= 1f / 255f &&
+            material.diffuseAlbedo.luminance() * material.diffuseWeight <= 1e-8f
+        ) {
+            val direction = reflect(outgoing * -1f, normal)
+            val nDotL = max(normal.dot(direction), 0f)
+            if (nDotL <= 1e-8f) return Sample(direction, Vec3(0f, 0f, 0f), 0f, true)
+            return Sample(direction, schlickFresnel(material.specularF0, nDotV) * (1f / nDotL), 1f, true)
+        }
 
         val alpha = clampRoughness(material.linearRoughness)
         val pDiffuse = diffuseSpecularMix(material)

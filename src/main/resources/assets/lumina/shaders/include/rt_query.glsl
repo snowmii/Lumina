@@ -22,9 +22,14 @@ vec3 luminaOffsetRayOrigin(vec3 surfacePos, vec3 worldNormal, vec3 direction) {
     return surfacePos + worldNormal * side * LUMINA_RAY_ORIGIN_EPSILON;
 }
 
+/** Texture-aware glass/cutout transmission: RGB is what gets through. */
 vec3 luminaTranslucentTransmission(vec4 surface) {
-    float weight = clamp(surface.a, 0.0, 1.0) * 0.5;
-    return mix(vec3(1.0), clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0)), weight) * 0.98;
+    float alpha = clamp(surface.a, 0.0, 1.0);
+    vec3 color = luminaAtlasSrgbToLinear(
+        clamp(surface.rgb, vec3(1.0 / 255.0), vec3(1.0))
+    );
+    // More opaque → stronger texture tint / energy loss; clear → nearly lossless.
+    return mix(vec3(1.0), color, alpha);
 }
 
 void luminaFetchTriangleHit(
@@ -43,7 +48,7 @@ void luminaFetchTriangleHit(
 void luminaFetchTriangleShading(
     uint attr, vec2 barycentric,
     out float lightLevel, out vec4 texel, out vec2 uv,
-    out vec3 geometricNormal, out vec3 tangent, out float handedness
+    out vec3 geometricNormal, out vec3 tangent, out float handedness, out vec3 tint
 ) {
     lightLevel = luminaNonOpaqueAttrs[attr + 1u];
     vec3 w = vec3(1.0 - barycentric.x - barycentric.y, barycentric);
@@ -63,6 +68,11 @@ void luminaFetchTriangleShading(
         luminaNonOpaqueAttrs[attr + 13u]
     );
     handedness = luminaNonOpaqueAttrs[attr + 14u];
+    tint = vec3(
+        luminaNonOpaqueAttrs[attr + 15u],
+        luminaNonOpaqueAttrs[attr + 16u],
+        luminaNonOpaqueAttrs[attr + 17u]
+    );
 }
 
 bool luminaAttrTranslucentLayer(uint attr) {
@@ -77,6 +87,7 @@ struct LuminaBounceHit {
     vec3 tangent;
     float tangentHandedness;
     vec2 uv;
+    vec3 tint;
     vec4 texel;
     float lightLevel;
     float blasRevision;
@@ -99,6 +110,7 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.tangent = vec3(0.0);
     hit.tangentHandedness = 1.0;
     hit.uv = vec2(0.0);
+    hit.tint = vec3(1.0);
     hit.texel = vec4(0.0);
     hit.lightLevel = 0.0;
     hit.blasRevision = 0.0;
@@ -122,9 +134,9 @@ LuminaBounceHit luminaMakeBounceHit(
     luminaFetchTriangleShading(
         attr, barycentric,
         hit.lightLevel, hit.texel, hit.uv,
-        hit.geometricNormal, hit.tangent, hit.tangentHandedness
+        hit.geometricNormal, hit.tangent, hit.tangentHandedness, hit.tint
     );
-    hit.blasRevision = luminaNonOpaqueAttrs[attr + 15u];
+    hit.blasRevision = luminaNonOpaqueAttrs[attr + 18u];
     return hit;
 }
 
@@ -152,8 +164,70 @@ uint luminaTriangleAttrIndex(rayQueryEXT query, bool committed) {
         prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
     }
     uint tri = (geom == 0u) ? prim : (opaqueTris + prim);
-    return (attrBase + tri) * 16u;
+    return (attrBase + tri) * 19u;
 }
+
+#ifdef LUMINA_BSDF_GLSL
+bool luminaPrimarySurfaceFromBlas(
+    vec3 surfacePos,
+    vec3 geometricNormal,
+    out LuminaHitSurface surface
+) {
+    vec3 direction = -normalize(geometricNormal);
+    vec3 origin = surfacePos - direction * 0.01;
+    rayQueryEXT query;
+    rayQueryInitializeEXT(
+        query,
+        sceneTlas,
+        gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFFu,
+        origin,
+        0.001,
+        direction,
+        0.02
+    );
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint attr = luminaTriangleAttrIndex(query, false);
+        float lightLevel;
+        vec4 texel;
+        luminaFetchTriangleHit(
+            attr, rayQueryGetIntersectionBarycentricsEXT(query, false), lightLevel, texel
+        );
+        bool opaque;
+        bool transmits;
+        luminaHitOpacity(texel, luminaAttrTranslucentLayer(attr), opaque, transmits);
+        if (opaque) rayQueryConfirmIntersectionEXT(query);
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+
+    float hitT = rayQueryGetIntersectionTEXT(query, true);
+    uint attr = luminaTriangleAttrIndex(query, true);
+    LuminaBounceHit hit = luminaMakeBounceHit(
+        origin,
+        direction,
+        hitT,
+        attr,
+        rayQueryGetIntersectionBarycentricsEXT(query, true),
+        vec3(1.0)
+    );
+    vec3 hitNormal = hit.geometricNormal;
+    float handedness = hit.tangentHandedness;
+    if (dot(hitNormal, direction) > 0.0) {
+        hitNormal = -hitNormal;
+        handedness = -handedness;
+    }
+    surface = luminaSurfaceFromHit(
+        hit.texel,
+        hit.tint,
+        hit.uv,
+        hitNormal,
+        hit.tangent,
+        handedness
+    );
+    return true;
+}
+#endif
 
 #define LUMINA_ANY_HIT_VISIBILITY(query, transmission, earlyOut) \
     if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT) { \
@@ -615,7 +689,7 @@ bool luminaSurfaceDirectBrightness(
         float t = rayQueryGetIntersectionTEXT(query, false);
         if (t < bestSurfaceT) {
             bestSurfaceT = t;
-            blasRevision = luminaNonOpaqueAttrs[attr + 15u];
+            blasRevision = luminaNonOpaqueAttrs[attr + 18u];
         }
         float lightLevel;
         vec4 texel;
@@ -632,7 +706,7 @@ bool luminaSurfaceDirectBrightness(
         float t = rayQueryGetIntersectionTEXT(query, true);
         uint attr = luminaTriangleAttrIndex(query, true);
         if (t < bestSurfaceT) {
-            blasRevision = luminaNonOpaqueAttrs[attr + 15u];
+            blasRevision = luminaNonOpaqueAttrs[attr + 18u];
         }
         if (t < bestT) {
             float lightLevel;

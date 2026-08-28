@@ -87,7 +87,7 @@ data class Triangle(
  * Compact CPU storage for HW section geometry — avoids per-triangle object graphs
  * (Triangle/Vertex/Vector3f) that were blowing host RAM across render distance.
  *
- * Layout per tri in [posUvLight]: 9×pos + 6×uv + light (16 floats).
+ * Layout per tri in [posUvLight]: 9×pos + 6×uv + normalized light + RGB tint + source area (20 floats).
  * [meta]: cellIndex in low 12 bits, opaque flag in bit 12.
  */
 class PackedTriangles(
@@ -99,7 +99,7 @@ class PackedTriangles(
     fun isNotEmpty(): Boolean = count != 0
 
     companion object {
-        const val FLOATS_PER_TRI = 16
+        const val FLOATS_PER_TRI = 20
         const val META_OPAQUE = 1 shl 12
         const val META_TRANSLUCENT = 1 shl 13
         val EMPTY = PackedTriangles(0, FloatArray(0), IntArray(0))
@@ -108,6 +108,22 @@ class PackedTriangles(
         fun translucent(meta: Int): Boolean = meta and META_TRANSLUCENT != 0
         fun cellIndex(meta: Int): Int = meta and 0xFFF
     }
+}
+
+internal fun normalizedLightLevel(pbrLevel: Float, vanillaLevel: Float): Float =
+    (if (pbrLevel > 0f) pbrLevel else vanillaLevel / 15f).coerceIn(0f, 1f)
+
+internal fun triangleArea(data: FloatArray, base: Int): Float {
+    val abx = data[base + 3] - data[base]
+    val aby = data[base + 4] - data[base + 1]
+    val abz = data[base + 5] - data[base + 2]
+    val acx = data[base + 6] - data[base]
+    val acy = data[base + 7] - data[base + 1]
+    val acz = data[base + 8] - data[base + 2]
+    val cx = aby * acz - abz * acy
+    val cy = abz * acx - abx * acz
+    val cz = abx * acy - aby * acx
+    return 0.5f * sqrt(cx * cx + cy * cy + cz * cz)
 }
 
 /** Single-pass mesh capture without ArrayList → array copies. */
@@ -136,6 +152,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     fun appendTri(
         vertices: FloatArray,
         uvs: FloatArray,
+        colors: FloatArray,
         a: Int,
         b: Int,
         c: Int,
@@ -163,6 +180,12 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         posUvLight[base + 13] = uvs[c * 2]
         posUvLight[base + 14] = uvs[c * 2 + 1]
         posUvLight[base + 15] = lightLevel
+        // ponytail: triangle-average tint; add per-vertex tint only if one-quad biome gradients matter.
+        for (channel in 0 until 3) {
+            posUvLight[base + 16 + channel] =
+                (colors[a * 3 + channel] + colors[b * 3 + channel] + colors[c * 3 + channel]) / 3f
+        }
+        posUvLight[base + 19] = 0f
         meta[count] = cellIndex or
                 (if (opaque) PackedTriangles.META_OPAQUE else 0) or
                 (if (translucent) PackedTriangles.META_TRANSLUCENT else 0)
@@ -187,11 +210,17 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
 
     fun buildEmissive(): PackedTriangles {
         if (emissiveCount == 0) return PackedTriangles.EMPTY
-        return PackedTriangles(
-            emissiveCount,
-            emissivePosUvLight.copyOf(emissiveCount * PackedTriangles.FLOATS_PER_TRI),
-            emissiveMeta.copyOf(emissiveCount),
-        )
+        val data = emissivePosUvLight.copyOf(emissiveCount * PackedTriangles.FLOATS_PER_TRI)
+        val areaByCell = FloatArray(SECTION_CELL_SIZE * SECTION_CELL_SIZE * SECTION_CELL_SIZE)
+        for (triangle in 0 until emissiveCount) {
+            val base = triangle * PackedTriangles.FLOATS_PER_TRI
+            areaByCell[PackedTriangles.cellIndex(emissiveMeta[triangle])] += triangleArea(data, base)
+        }
+        for (triangle in 0 until emissiveCount) {
+            val base = triangle * PackedTriangles.FLOATS_PER_TRI
+            data[base + 19] = areaByCell[PackedTriangles.cellIndex(emissiveMeta[triangle])]
+        }
+        return PackedTriangles(emissiveCount, data, emissiveMeta.copyOf(emissiveCount))
     }
 
     private fun ensure(needed: Int) {

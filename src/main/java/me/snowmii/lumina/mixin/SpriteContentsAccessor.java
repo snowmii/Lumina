@@ -9,4 +9,7 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface SpriteContentsAccessor {
     @Accessor("originalImage")
     NativeImage lumina$getOriginalImage();
+
+    @Accessor("byMipLevel")
+    void lumina$setMipLevels(NativeImage[] mipLevels);
 }

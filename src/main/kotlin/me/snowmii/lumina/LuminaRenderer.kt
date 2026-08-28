@@ -23,6 +23,7 @@ import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.data.AtlasIds
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
+import net.minecraft.util.ARGB
 import net.minecraft.util.Mth
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -32,7 +33,10 @@ import org.lwjgl.system.MemoryStack
 import java.util.IdentityHashMap
 import java.util.Optional
 
-private const val PT_SETTINGS_SIZE = 144
+private const val PT_SETTINGS_SIZE = 128
+
+internal fun effectiveEyeInView(baseProjection: Matrix4f, renderedProjection: Matrix4f): Vector3f =
+    Matrix4f(baseProjection).invert().mul(renderedProjection).invert().transformPosition(Vector3f())
 
 class LuminaRenderer {
     private val mc get() = Minecraft.getInstance()
@@ -50,6 +54,8 @@ class LuminaRenderer {
     // --- Lumina-only (not RR guide slots) ---
     private var sceneColor: Target? = null
     private var surfacePosition: Target? = null
+    /** Unlit linear base color + canonical diffuse weight for primary BSDF evaluation. */
+    private var primaryMaterial: Target? = null
     /** HW emissive / ambient intermediate before additive combine into [noisyColor]. */
     private var lightingScratch: Target? = null
     private var frameIndex = 0
@@ -84,9 +90,13 @@ class LuminaRenderer {
         blitSceneColor(color)
 
         val encoder = RenderSystem.getDevice().createCommandEncoder()
-        encoder.clearColorTexture(specularHitDistance!!.texture, Vector4f(0f, 0f, 0f, 0f))
+        val clear = Vector4f(0f, 0f, 0f, 0f)
+        encoder.clearColorTexture(noisyColor!!.texture, clear)
+        encoder.clearColorTexture(lightingScratch!!.texture, clear)
+        encoder.clearColorTexture(specularHitDistance!!.texture, clear)
 
-        rayScene.upload()
+        val softwareRays = Lumina.wantsSoftwareRays()
+        if (softwareRays) rayScene.upload()
         if (Lumina.wantsHardwareRays()) {
             hwRayScene.upload()
             HardwareRayTracer.beginFrame()
@@ -102,7 +112,11 @@ class LuminaRenderer {
             sunHeight,
             sunHorizontal * Mth.sin(sunAzimuth)
         )
+        val skyColorVec = ARGB.vector4fFromARGB32(skyState.skyColor)
+        val skyColor = Vector3f(skyColorVec.x, skyColorVec.y, skyColorVec.z)
         val viewToWorld = mc.gameRenderer.mainCamera().getViewRotationMatrix(Matrix4f()).invert()
+        val baseProjection = Matrix4f(mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.projectionMatrix)
+        val viewEyeOffset = effectiveEyeInView(baseProjection, levelProjectionMatrix)
         val cameraPosition = mc.gameRenderer.mainCamera().position()
         val cameraBlockPosition = BlockPos.containing(cameraPosition)
         val cameraSection = SectionPos.of(
@@ -117,7 +131,8 @@ class LuminaRenderer {
             (cameraPosition.z - hwRayOrigin.z).toFloat(),
         )
         val currentFrameIndex = frameIndex++
-        MemoryStack.stackPush().use {
+        // PtSettings is read only by the software DDA shaders.
+        if (softwareRays) MemoryStack.stackPush().use {
             val settings = Std140Builder.onStack(it, PT_SETTINGS_SIZE)
                 .putVec4(
                     sunDirection.x,
@@ -144,7 +159,6 @@ class LuminaRenderer {
                     rayScene.trianglePageHeight,
                     LuminaConfig.raysPerPixel.coerceIn(1, 16),
                 )
-                .putIVec4(LuminaConfig.ambientMaxBlocks.coerceIn(1, 256), 0, 0, 0)
                 .get()
             encoder.writeToBuffer(ptSettings.slice(), settings)
         }
@@ -166,7 +180,7 @@ class LuminaRenderer {
 
         HardwareRaySupport.lastSunHardware = false
         when (LuminaConfig.sunRayMode) {
-            RayPassMode.OFF -> blitAlbedo(noisy)
+            RayPassMode.OFF -> Unit
             RayPassMode.HARDWARE -> {
                 val sunHardware = if (
                     materialNormalAo != null && materialSpecularRoughness != null && materialProperties != null
@@ -179,6 +193,10 @@ class LuminaRenderer {
                         output = noisy,
                         blockAtlas = blockAtlas,
                         specularAlbedo = specularAlbedo!!.view,
+                        primaryMaterial = primaryMaterial!!.view,
+                        materialNormalAo = materialNormalAo,
+                        materialSpecularRoughness = materialSpecularRoughness,
+                        materialProperties = materialProperties,
                         width = width,
                         height = height,
                         sunDirection = sunDirection,
@@ -187,11 +205,14 @@ class LuminaRenderer {
                         projection = levelProjectionMatrix,
                         cameraBlockPosition = hwRayOrigin,
                         cameraOffset = hwCameraOffset,
+                        viewEyeOffset = viewEyeOffset,
                         blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
+                        frameIndex = currentFrameIndex,
+                        maxBounces = LuminaConfig.sunMaxBounces.coerceIn(1, 8),
                     )
                 ) else false
+                // No software fallback: an unavailable TLAS leaves this pass unlit for the frame.
                 HardwareRaySupport.lastSunHardware = sunHardware
-                if (!sunHardware) renderSunRay(noisy, depth, blockAtlas)
             }
             RayPassMode.SOFTWARE -> renderSunRay(noisy, depth, blockAtlas)
         }
@@ -200,7 +221,7 @@ class LuminaRenderer {
         when (LuminaConfig.emissiveRayMode) {
             RayPassMode.OFF -> Unit
             RayPassMode.HARDWARE -> {
-                val hardwareEmissive = HardwareRayTracer.traceEmissive(
+                val hardwareEmissive = if (materialProperties != null) HardwareRayTracer.traceEmissive(
                     EmissiveRayFrame(
                         hwScene = hwRayScene,
                         albedo = diffuseAlbedo!!.view,
@@ -209,6 +230,7 @@ class LuminaRenderer {
                         depth = depth,
                         output = lightingScratch!!.view,
                         blockAtlas = blockAtlas,
+                        materialProperties = materialProperties,
                         width = width,
                         height = height,
                         viewToWorld = viewToWorld,
@@ -220,13 +242,9 @@ class LuminaRenderer {
                         frameIndex = currentFrameIndex,
                         raysPerPixel = LuminaConfig.raysPerPixel.coerceIn(1, 16),
                     )
-                )
+                ) else false
                 HardwareRaySupport.lastEmissiveHardware = hardwareEmissive
-                if (hardwareEmissive) {
-                    renderEmissiveCombine(noisy, lightingScratch!!.view)
-                } else {
-                    renderEmissiveRay(noisy, depth, blockAtlas)
-                }
+                if (hardwareEmissive) renderEmissiveCombine(noisy, lightingScratch!!.view)
             }
             RayPassMode.SOFTWARE -> renderEmissiveRay(noisy, depth, blockAtlas)
         }
@@ -250,21 +268,24 @@ class LuminaRenderer {
                         depth = depth,
                         output = if (ambientDebug) noisy else lightingScratch!!.view,
                         blockAtlas = blockAtlas,
-                        litScene = noisy,
                         specularAlbedo = specularAlbedo!!.view,
+                        primaryMaterial = primaryMaterial!!.view,
+                        materialNormalAo = materialNormalAo,
+                        materialSpecularRoughness = materialSpecularRoughness,
+                        materialProperties = materialProperties,
                         width = width,
                         height = height,
                         viewToWorld = viewToWorld,
                         projection = levelProjectionMatrix,
                         cameraBlockPosition = hwRayOrigin,
                         cameraOffset = hwCameraOffset,
+                        viewEyeOffset = viewEyeOffset,
                         blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
                         frameIndex = currentFrameIndex,
                         raysPerPixel = LuminaConfig.raysPerPixel.coerceIn(1, 16),
-                        maxBlocks = minOf(
-                            LuminaConfig.ambientMaxBlocks.coerceIn(1, 256),
-                            LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16) * 16,
-                        ),
+                        maxBlocks = LuminaConfig.accelBlockRadius,
+                        maxBounces = LuminaConfig.ambientMaxBounces.coerceIn(1, 8),
+                        skyColor = skyColor,
                     )
                 ) else false
                 HardwareRaySupport.lastAmbientHardware = hardwareAmbient
@@ -281,11 +302,10 @@ class LuminaRenderer {
             return
         }
 
-        val rrInput = prepareRrInput(noisy)
         val guideFrame = LuminaGuideFrame(
             width = width,
             height = height,
-            noisyColor = rrInput,
+            noisyColor = noisy,
             diffuseAlbedo = diffuseAlbedo!!.view,
             specularAlbedo = specularAlbedo!!.view,
             normalRoughness = normalRoughness!!.view,
@@ -298,14 +318,23 @@ class LuminaRenderer {
     }
 
     fun captureSection(sectionPos: SectionPos, region: RenderSectionRegion, results: SectionCompiler.Results) {
-        rayScene.capture(sectionPos, region, results)
-        if (Lumina.wantsHardwareRays()) {
-            hwRayScene.capture(sectionPos, region, results)
-        }
+        val wantsSoftware = Lumina.wantsSoftwareRays() && rayScene.wantsSection(sectionPos)
+        val wantsHardware = Lumina.wantsHardwareRays() && hwRayScene.wantsSection(sectionPos)
+        if (!wantsSoftware && !wantsHardware) return
+        // One block scan and quad walk feeds both scenes; each repacks for its own consumer.
+        val capture = captureSectionMeshes(region, sectionPos.origin(), results)
+        if (wantsSoftware) rayScene.capture(sectionPos, capture)
+        if (wantsHardware) hwRayScene.capture(sectionPos, capture)
     }
 
     fun refreshAccelRadius() {
         hwRayScene.refreshAccelRadius()
+    }
+
+    /** A pass switched mode; repopulate whichever scene was idle and has no captures. */
+    fun refreshRayModes() {
+        if (Lumina.wantsSoftwareRays()) rayScene.refreshKeepRange()
+        if (Lumina.wantsHardwareRays()) hwRayScene.refreshAccelRadius()
     }
 
     fun attachNormalTarget(descriptor: RenderPassDescriptor): RenderPassDescriptor {
@@ -322,6 +351,7 @@ class LuminaRenderer {
         attachments += RenderPassDescriptor.Attachment(surfacePosition!!.view, Optional.of<Vector4fc>(Vector4f()))
         attachments += RenderPassDescriptor.Attachment(diffuseAlbedo!!.view, Optional.of<Vector4fc>(Vector4f()))
         attachments += RenderPassDescriptor.Attachment(specularAlbedo!!.view, Optional.of<Vector4fc>(Vector4f()))
+        attachments += RenderPassDescriptor.Attachment(primaryMaterial!!.view, Optional.of<Vector4fc>(Vector4f()))
         return RenderPassDescriptor(
             descriptor.label(), attachments, descriptor.depthAttachment(), descriptor.renderArea()
         )
@@ -334,7 +364,8 @@ class LuminaRenderer {
         val normalAo = PbrMaterialAtlases.normalAoView ?: return
         val specularRoughness = PbrMaterialAtlases.specularRoughnessView ?: return
         val properties = PbrMaterialAtlases.propertiesView ?: return
-        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+        // terrain_surface.glsl uses explicit textureLod to match Minecraft's RGSS footprint.
+        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true)
         pass.setUniform("LuminaNormalAo", normalAo, sampler)
         pass.setUniform("LuminaSpecularRoughness", specularRoughness, sampler)
         pass.setUniform("LuminaMaterialProperties", properties, sampler)
@@ -363,6 +394,7 @@ class LuminaRenderer {
             ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
+            ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
         )
         val snippet = RenderPipeline.Snippet(
             shaders,
@@ -387,18 +419,6 @@ class LuminaRenderer {
         }
         return builder.build()
     }
-
-	private fun blitAlbedo(noisy: GpuTextureView) {
-		val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
-		RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-			{ "Lumina albedo blit" }, noisy, java.util.Optional.empty()
-		).use {
-			it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.SURFACE))
-			RenderSystem.bindDefaultUniforms(it)
-			it.setUniform("ColorTexture", diffuseAlbedo!!.view, sampler)
-			it.draw(3, 1, 0, 0)
-		}
-	}
 
 	private fun renderSunRay(color: GpuTextureView, depth: GpuTextureView, blockAtlas: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
@@ -452,7 +472,7 @@ class LuminaRenderer {
 	}
 
     private fun blitSceneColor(color: GpuTextureView) {
-        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
         RenderSystem.getDevice().createCommandEncoder().createRenderPass(
             { "Lumina scene-color preservation" }, sceneColor!!.view, Optional.empty()
         ).use {
@@ -461,23 +481,6 @@ class LuminaRenderer {
             it.setUniform("ColorTexture", color, sampler)
             it.draw(3, 1, 0, 0)
         }
-    }
-
-    private fun prepareRrInput(noisy: GpuTextureView): GpuTextureView {
-        val output = lightingScratch!!.view
-        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
-        RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-            { "Lumina RR input composition" }, output, Optional.empty()
-        ).use {
-            it.setPipeline(RenderSystem.getCompiledPipeline(LuminaPipeline.RR_INPUT))
-            RenderSystem.bindDefaultUniforms(it)
-            it.setUniform("ColorTexture", noisy, sampler)
-            it.setUniform("SceneTexture", sceneColor!!.view, sampler)
-            it.setUniform("DiffuseTexture", diffuseAlbedo!!.view, sampler)
-            it.setUniform("SpecularTexture", specularAlbedo!!.view, sampler)
-            it.draw(3, 1, 0, 0)
-        }
-        return output
     }
 
     private fun blitNormalDebug(color: GpuTextureView, normalDebug: GpuTextureView) {
@@ -493,7 +496,7 @@ class LuminaRenderer {
     }
 
     private fun compositeToMain(color: GpuTextureView, noisy: GpuTextureView) {
-        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
         RenderSystem.getDevice().createCommandEncoder().createRenderPass(
             { "Lumina guide preview" }, color, java.util.Optional.empty()
         ).use {
@@ -521,6 +524,7 @@ class LuminaRenderer {
         // Lumina-only
         sceneColor = Target("SceneColor", GpuFormat.RGBA16_FLOAT, width, height)
         surfacePosition = Target("SurfacePosition", GpuFormat.RGBA32_FLOAT, width, height)
+        primaryMaterial = Target("PrimaryMaterial", GpuFormat.RGBA16_FLOAT, width, height)
         lightingScratch = Target("LightingScratch", GpuFormat.RGBA16_FLOAT, width, height)
         val clear = Vector4f(0f, 0f, 0f, 0f)
         RenderSystem.getDevice().createCommandEncoder().apply {
@@ -538,6 +542,7 @@ class LuminaRenderer {
         specularHitDistance?.close()
         sceneColor?.close()
         surfacePosition?.close()
+        primaryMaterial?.close()
         lightingScratch?.close()
         noisyColor = null
         diffuseAlbedo = null
@@ -546,6 +551,7 @@ class LuminaRenderer {
         specularHitDistance = null
         sceneColor = null
         surfacePosition = null
+        primaryMaterial = null
         lightingScratch = null
     }
 }

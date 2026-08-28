@@ -23,7 +23,7 @@ internal class HardwareRayPipeline(
 ) : AutoCloseable {
 	companion object {
 		const val SETTINGS_RING = 3
-		const val SETTINGS_SIZE = 192
+		const val SETTINGS_SIZE = 224
 	}
 	private val device: VkDevice = context.requireVkDevice()
 	private val shaderModule: Long

@@ -38,7 +38,7 @@ import kotlin.math.max
  */
 internal class SceneAcceleration(private val context: VulkanContext) : AutoCloseable {
 	companion object {
-		const val NON_OPAQUE_ATTR_FLOATS = 16
+		const val NON_OPAQUE_ATTR_FLOATS = 19
 		private const val SECTION_BLOCK_SIZE = 16
 		/** Spread BLAS uploads across frames so first-load / move spikes do not OOM VRAM. */
 		private const val MAX_BLAS_BUILDS_PER_FRAME = 8

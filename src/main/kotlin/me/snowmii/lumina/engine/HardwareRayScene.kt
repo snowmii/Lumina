@@ -2,25 +2,18 @@ package me.snowmii.lumina.engine
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
-import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.LuminaConfig
 import net.minecraft.client.Minecraft
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer
-import net.minecraft.client.renderer.chunk.RenderSectionRegion
-import net.minecraft.client.renderer.chunk.SectionCompiler
-import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val SECTION_SIZE = 16
-private const val SECTION_VOLUME = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE
 private const val SCENE_SECTION_DIAMETER = 8
 private const val SECTION_PAGE_SLOTS =
     SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER
@@ -72,10 +65,12 @@ class HardwareRayScene : AutoCloseable {
     private val queuedRecaptures = ConcurrentHashMap.newKeySet<Long>()
     private val nextRevision = AtomicInteger()
     private val inputScratch = ArrayList<SectionAccelInput>(512)
-    private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
 
     @Volatile private var revision = 0L
     @Volatile private var invalidate = false
+    /** Emissive atlas contents are camera-relative; only repack when inputs or range change. */
+    @Volatile private var emissivesDirty = true
+    private var uploadedEmissiveRadius = -1
 
     private var level: Any? = null
     private var cameraSection = Long.MIN_VALUE
@@ -97,38 +92,40 @@ class HardwareRayScene : AutoCloseable {
         return true
     }
 
-    fun capture(sectionPos: SectionPos, region: RenderSectionRegion, results: SectionCompiler.Results) {
+    /** Whether this section is inside the BLAS keep cube and worth scanning. */
+    fun wantsSection(sectionPos: SectionPos): Boolean {
         val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraY = SectionPos.blockToSectionCoord(camera.y)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        if (!inKeepRange(sectionPos.x(), sectionPos.y(), sectionPos.z(), cameraX, cameraY, cameraZ, radius)) {
-            return
-        }
+        return inKeepRange(
+            sectionPos.x(), sectionPos.y(), sectionPos.z(),
+            SectionPos.blockToSectionCoord(camera.x),
+            SectionPos.blockToSectionCoord(camera.y),
+            SectionPos.blockToSectionCoord(camera.z),
+            keepRadius(),
+        )
+    }
+
+    internal fun capture(sectionPos: SectionPos, capture: SectionCapture) {
         val captureRevision = nextRevision.incrementAndGet()
-        val scratch = captureScratch.get()
-        scanSection(scratch, region, sectionPos.origin())
-        val (packed, emissivePacked) = capturePackedMeshes(scratch, results)
-        val accel = packHwSectionAccel(packed, sectionPos)
-        for (index in 15 until accel.attrs.size step 16) {
-            accel.attrs[index] = captureRevision.toFloat()
-        }
+        val accel = packHwSectionAccel(capture.packed, sectionPos)
+        stampTriangleRevisions(accel.attrs, captureRevision)
         val key = sectionPos.asLong()
         val update = HwSectionUpdate(
             Minecraft.getInstance().level,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            accel, emissivePacked, captureRevision,
+            accel, capture.emissives, captureRevision,
         )
         var published = false
+        var emissiveChanged = false
         cachedSections.compute(key) { _, current ->
             if (current == null || current.revision < update.revision) {
                 published = true
+                emissiveChanged = update.emissives.isNotEmpty() || current?.emissives?.isNotEmpty() == true
                 update
             } else current
         }
         if (!published) return
         queuedRecaptures.remove(key)
+        if (emissiveChanged) emissivesDirty = true
         revision++
     }
 
@@ -142,6 +139,7 @@ class HardwareRayScene : AutoCloseable {
             recaptureQueue.clear()
             queuedRecaptures.clear()
             invalidate = true
+            emissivesDirty = true
             revision++
         }
         ensureTextures()
@@ -158,7 +156,10 @@ class HardwareRayScene : AutoCloseable {
         val evicted = cachedSections.entries.removeIf { (_, update) ->
             !inKeepRange(update.x, update.y, update.z, cameraX, cameraY, cameraZ, radius)
         }
-        if (evicted) revision++
+        if (evicted) {
+            revision++
+            emissivesDirty = true
+        }
 
         if (cameraMoved) {
             val previous = cameraSection
@@ -182,13 +183,17 @@ class HardwareRayScene : AutoCloseable {
             }
         }
 
-        if (cameraMoved || cachedSections.values.any { it.emissives.isNotEmpty() }) {
+        // Range selection is camera- and radius-relative, so either moving invalidates the atlas.
+        if (cameraMoved || uploadedEmissiveRadius != radius) emissivesDirty = true
+        if (emissivesDirty) {
             uploadEmissiveList(cameraX, cameraY, cameraZ)
+            uploadedEmissiveRadius = radius
+            emissivesDirty = false
         }
     }
 
     fun pendingUploads(cameraX: Int, cameraY: Int, cameraZ: Int): List<SectionAccelInput> {
-        val radius = LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16)
+        val radius = LuminaConfig.accelSectionRadius
         inputScratch.clear()
         for (update in cachedSections.values) {
             if (!update.uploadPending) continue
@@ -260,13 +265,15 @@ class HardwareRayScene : AutoCloseable {
         level = null
         emissiveCount = 0
         invalidate = true
+        emissivesDirty = true
+        uploadedEmissiveRadius = -1
         revision++
         emissiveUploadFloats = null
         emissiveUploadBuffer?.let { MemoryUtil.memFree(it) }; emissiveUploadBuffer = null
         emissiveRangeBuffer?.let { MemoryUtil.memFree(it) }; emissiveRangeBuffer = null
     }
 
-    private fun keepRadius(): Int = LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16)
+    private fun keepRadius(): Int = LuminaConfig.accelSectionRadius
 
     private fun inKeepRange(
         x: Int, y: Int, z: Int,
@@ -295,78 +302,6 @@ class HardwareRayScene : AutoCloseable {
             if (!inKeepRange(x, y, z, cameraX, cameraY, cameraZ, radius)) continue
             level.setSectionRangeDirty(x, y, z, x, y, z)
             submitted++
-        }
-    }
-
-    private fun scanSection(scratch: CaptureScratch, region: RenderSectionRegion, origin: BlockPos) {
-        val cells = scratch.cells
-        val occupied = scratch.occupied
-        val emissionLevels = scratch.emission
-        cells.fill(0)
-        occupied.fill(0)
-        emissionLevels.fill(0f)
-        val pos = BlockPos.MutableBlockPos()
-        for (z in 0 until SECTION_SIZE) {
-            for (y in 0 until SECTION_SIZE) {
-                for (x in 0 until SECTION_SIZE) {
-                    pos.setWithOffset(origin, x, y, z)
-                    val state = region.getBlockState(pos)
-                    val cell = x + y * SECTION_SIZE + z * SECTION_SIZE * SECTION_SIZE
-                    if (state.isSolidRender) cells[cell] = 1
-                    if (!state.isAir) occupied[cell] = 1
-                    emissionLevels[cell] = state.lightEmission.toFloat()
-                }
-            }
-        }
-    }
-
-    private fun capturePackedMeshes(
-        scratch: CaptureScratch,
-        results: SectionCompiler.Results,
-    ): Pair<PackedTriangles, PackedTriangles> {
-        val builder = scratch.builder
-        builder.reset()
-        walkMeshQuads(scratch, results) { opaque, translucent, vertices, uvs ->
-            val cellIndex = Triangle.emissiveCellIndex(
-                vertices, opaque, translucent, scratch.cells, scratch.occupied, scratch.emission,
-            )
-            val lightLevel = scratch.emission[cellIndex]
-            builder.appendTri(vertices, uvs, 0, 1, 2, opaque, translucent, lightLevel, cellIndex)
-            builder.appendTri(vertices, uvs, 2, 3, 0, opaque, translucent, lightLevel, cellIndex)
-        }
-        return builder.buildHw() to builder.buildEmissive()
-    }
-
-    private inline fun walkMeshQuads(
-        scratch: CaptureScratch,
-        results: SectionCompiler.Results,
-        block: (opaque: Boolean, translucent: Boolean, vertices: FloatArray, uvs: FloatArray) -> Unit,
-    ) {
-        for (layer in arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)) {
-            val mesh = results.renderedLayers[layer] ?: continue
-            val draw = mesh.drawState()
-            if (draw.primitiveTopology() != PrimitiveTopology.QUADS) continue
-            val position = draw.format().getElement("Position") ?: continue
-            val uv = draw.format().getElement("UV0") ?: continue
-            val buffer = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
-            val stride = draw.format().vertexSize
-            val vertices = scratch.quadVertices
-            val uvs = scratch.quadUvs
-            val opaque = layer == ChunkSectionLayer.SOLID
-            val translucent = layer == ChunkSectionLayer.TRANSLUCENT
-            for (quad in 0 until draw.vertexCount() / 4) {
-                for (vertex in 0 until 4) {
-                    val vertexOffset = (quad * 4 + vertex) * stride
-                    val positionOffset = buffer.position() + position.offset() + vertexOffset
-                    vertices[vertex * 3] = buffer.getFloat(positionOffset)
-                    vertices[vertex * 3 + 1] = buffer.getFloat(positionOffset + 4)
-                    vertices[vertex * 3 + 2] = buffer.getFloat(positionOffset + 8)
-                    val uvOffset = buffer.position() + uv.offset() + vertexOffset
-                    uvs[vertex * 2] = buffer.getFloat(uvOffset)
-                    uvs[vertex * 2 + 1] = buffer.getFloat(uvOffset + 4)
-                }
-                block(opaque, translucent, vertices, uvs)
-            }
         }
     }
 
@@ -453,7 +388,7 @@ class HardwareRayScene : AutoCloseable {
             dest[o + 7] = writeLight
         }
         corner(0, 0, 9, opaque, light)
-        corner(1, 3, 11, false, 0f)
+        corner(1, 3, 11, false, d[base + 19])
         corner(2, 6, 13, false, 0f)
     }
 
@@ -496,15 +431,6 @@ class HardwareRayScene : AutoCloseable {
         return MemoryUtil.memAlloc(bytes).also { emissiveRangeBuffer = it }
     }
 
-    private class CaptureScratch {
-        val builder = PackedTrianglesBuilder()
-        val cells = ByteArray(SECTION_VOLUME)
-        val occupied = ByteArray(SECTION_VOLUME)
-        val emission = FloatArray(SECTION_VOLUME)
-        val quadVertices = FloatArray(12)
-        val quadUvs = FloatArray(8)
-    }
-
     private class HwSectionUpdate(
         val level: Any?,
         val x: Int,
@@ -536,6 +462,12 @@ class HardwareRayScene : AutoCloseable {
             view.close()
             texture.close()
         }
+    }
+}
+
+internal fun stampTriangleRevisions(attrs: FloatArray, revision: Int) {
+    for (index in 18 until attrs.size step SceneAcceleration.NON_OPAQUE_ATTR_FLOATS) {
+        attrs[index] = revision.toFloat()
     }
 }
 
@@ -589,14 +521,15 @@ internal fun packHwSectionAccel(packed: PackedTriangles, sectionPos: SectionPos)
             p0x, p0y, p0z,
             p1x, p1y, p1z,
             p2x, p2y, p2z,
+            d[base + 16], d[base + 17], d[base + 18],
         )
     }
     return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)
 }
 
 /**
- * Attr layout (16 floats): translucent, light, UV0..UV2, geometric normal,
- * tangent, handedness, BLAS capture revision.
+ * Attr layout (19 floats): translucent, light, UV0..UV2, geometric normal,
+ * tangent, handedness, RGB vertex tint, BLAS capture revision.
  */
 internal fun writeTriangleAttrs(
     attrs: FloatArray,
@@ -609,6 +542,7 @@ internal fun writeTriangleAttrs(
     p0x: Float, p0y: Float, p0z: Float,
     p1x: Float, p1y: Float, p1z: Float,
     p2x: Float, p2y: Float, p2z: Float,
+    tintR: Float, tintG: Float, tintB: Float,
 ) {
     attrs[a] = translucent
     attrs[a + 1] = lightLevel
@@ -689,7 +623,10 @@ internal fun writeTriangleAttrs(
     attrs[a + 12] = ty
     attrs[a + 13] = tz
     attrs[a + 14] = handedness
-    attrs[a + 15] = 0f
+    attrs[a + 15] = tintR
+    attrs[a + 16] = tintG
+    attrs[a + 17] = tintB
+    attrs[a + 18] = 0f
 }
 
 private fun orphanTangent(nx: Float, ny: Float, nz: Float): FloatArray {

@@ -9,9 +9,16 @@ bool luminaHasBrightness(float lightLevel) {
     return lightLevel > 0.001;
 }
 
+vec3 luminaAtlasSrgbToLinear(vec3 color) {
+    bvec3 cutoff = lessThanEqual(color, vec3(0.04045));
+    vec3 low = color / 12.92;
+    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
 vec3 luminaDirectBrightness(vec4 texel, float lightLevel, float intensityScale) {
     if (!luminaHasBrightness(lightLevel)) return vec3(0.0);
-    return texel.rgb * texel.a * (lightLevel / 15.0) * intensityScale;
+    return luminaAtlasSrgbToLinear(texel.rgb) * texel.a * lightLevel * intensityScale;
 }
 
 void luminaHitOpacity(vec4 texel, bool translucentLayer, out bool opaque, out bool transmits) {

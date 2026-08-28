@@ -45,6 +45,22 @@ class LabPbr13AdapterTest {
     }
 
     @Test
+    fun materialMipsAverageDataWithoutSrgbOrAlphaCutoutRules() {
+        val linear = materialMipPixel(
+            intArrayOf(argb(0, 0, 0, 0), argb(255, 255, 255, 255), argb(0, 0, 0, 0), argb(255, 255, 255, 255)),
+            MaterialMip.LINEAR,
+        )
+        val normal = materialMipPixel(
+            intArrayOf(argb(64, 255, 128, 255), argb(192, 0, 128, 255), argb(64, 128, 255, 255), argb(192, 128, 0, 255)),
+            MaterialMip.NORMAL_AO,
+        )
+
+        assertEquals(argb(128, 128, 128, 128), linear)
+        assertEquals(128, normal ushr 24)
+        assertEquals(255, normal and 255)
+    }
+
+    @Test
     fun predefinedMetalsUseLabPbrOpticalConstants() {
         val gold = translate(white, null, Rgba8(255, 231, 0, 255))
 
@@ -52,6 +68,8 @@ class LabPbr13AdapterTest {
         assertTrue(gold.specularF0.r > gold.specularF0.g)
         assertTrue(gold.specularF0.g > gold.specularF0.b)
     }
+
+    private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
 
     private fun translate(baseColor: Rgb, normal: Rgba8?, specular: Rgba8?) =
         LabPbr13Adapter.translate(LabPbr13Sample(baseColor, normal, specular))

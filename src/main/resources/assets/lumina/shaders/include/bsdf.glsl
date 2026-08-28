@@ -36,6 +36,16 @@ struct LuminaBsdfSample {
     bool specular;
 };
 
+layout(set = 0, binding = 10) uniform sampler2D luminaNormalAoAtlas;
+layout(set = 0, binding = 11) uniform sampler2D luminaSpecularRoughnessAtlas;
+layout(set = 0, binding = 12) uniform sampler2D luminaPropertiesAtlas;
+
+struct LuminaHitSurface {
+    LuminaSurface material;
+    vec3 shadingNormal;
+    vec3 emissionRadiance;
+};
+
 float luminaLuminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -62,7 +72,7 @@ float luminaGgxD(float nDotH, float alpha) {
 }
 
 float luminaSmithG1(float nDotX, float alpha) {
-    float nDotXClamped = max(nDotX, 1.0e-8);
+    float nDotXClamped = clamp(nDotX, 1.0e-8, 1.0);
     float a2 = alpha * alpha;
     float tan2 = (1.0 - nDotXClamped * nDotXClamped) / (nDotXClamped * nDotXClamped);
     return 2.0 / (1.0 + sqrt(1.0 + a2 * tan2));
@@ -134,6 +144,13 @@ vec3 luminaEvaluateBsdf(
     if (nDotV <= 0.0 || nDotL <= 0.0) {
         return vec3(0.0);
     }
+    // Ideal mirrors are delta distributions; finite-direction NEE cannot evaluate them.
+    if (
+        material.linearRoughness <= 1.0 / 255.0 &&
+        luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8
+    ) {
+        return vec3(0.0);
+    }
 
     vec3 h = outgoing + incoming;
     float hLen2 = dot(h, h);
@@ -197,6 +214,19 @@ LuminaBsdfSample luminaSampleBsdf(
         return sampleValue;
     }
 
+    if (
+        material.linearRoughness <= 1.0 / 255.0 &&
+        luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8
+    ) {
+        sampleValue.direction = reflect(-outgoing, normal);
+        float nDotL = max(dot(normal, sampleValue.direction), 0.0);
+        if (nDotL <= 1.0e-8) return sampleValue;
+        sampleValue.specular = true;
+        sampleValue.pdf = 1.0;
+        sampleValue.f = luminaSchlickFresnel(material.specularF0, nDotV) / nDotL;
+        return sampleValue;
+    }
+
     float alpha = luminaClampRoughness(material.linearRoughness);
     float pDiffuse = luminaDiffuseSpecularMix(material);
     float lobeSelect = luminaNextFloat(seed);
@@ -253,6 +283,55 @@ LuminaSurface luminaSurfaceFromPrimary(
     surface.linearRoughness = linearRoughness;
     surface.diffuseWeight = diffuseWeight;
     return surface;
+}
+
+vec3 luminaSrgbToLinear(vec3 color) {
+    bvec3 cutoff = lessThanEqual(color, vec3(0.04045));
+    vec3 low = color / 12.92;
+    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
+LuminaHitSurface luminaSurfaceFromHit(
+    vec4 baseTexel,
+    vec3 tint,
+    vec2 uv,
+    vec3 geometricNormal,
+    vec3 tangent,
+    float tangentHandedness
+) {
+    vec4 normalAo = textureLod(luminaNormalAoAtlas, uv, 0.0);
+    vec4 specularRoughness = textureLod(luminaSpecularRoughnessAtlas, uv, 0.0);
+    vec4 properties = textureLod(luminaPropertiesAtlas, uv, 0.0);
+
+    vec3 n = normalize(geometricNormal);
+    vec3 t = tangent - n * dot(n, tangent);
+    float tLength2 = dot(t, t);
+    if (tLength2 <= 1.0e-12) {
+        vec3 unusedBitangent;
+        luminaOrthonormalBasis(n, t, unusedBitangent);
+    } else {
+        t *= inversesqrt(tLength2);
+    }
+    vec3 b = -normalize(cross(n, t)) * tangentHandedness;
+    vec3 tangentNormal = normalize(normalAo.rgb * 2.0 - 1.0);
+
+    LuminaHitSurface hit;
+    vec3 baseColor = luminaSrgbToLinear(
+        clamp(baseTexel.rgb * tint, vec3(0.0), vec3(1.0))
+    );
+    hit.shadingNormal = normalize(
+        t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z
+    );
+    if (dot(hit.shadingNormal, n) <= 0.0) hit.shadingNormal = n;
+    hit.material = luminaSurfaceFromPrimary(
+        baseColor,
+        clamp(specularRoughness.rgb, vec3(0.0), vec3(1.0)),
+        specularRoughness.a,
+        properties.r
+    );
+    hit.emissionRadiance = baseColor * properties.g;
+    return hit;
 }
 
 #endif

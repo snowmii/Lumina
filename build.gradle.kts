@@ -83,7 +83,6 @@ val compileHwAmbientShader = tasks.register<Exec>("compileHwAmbientShader") {
 		input,
 		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/radiance_cache.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
 	)
 	outputs.file(output)

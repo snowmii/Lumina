@@ -1,17 +1,24 @@
 #version 460
 #extension GL_EXT_ray_query : require
 
-// Sun: ambient directed-path walker duplicate, fixed sunDir, no emissive.
-// Escape throughput → direct sun via luminaSunLight.
+// Sun: per-pixel gather.
+// 1) Direct: shadow ray to sun; if clear, shade primary.
+// 2) Indirect: camera-path BSDF bounces; at each opaque hit, NEE to sun.
+//    Shadowed pixels light up when a bounce hits a surface that sees the sun.
+//    (Pushing light into other pixels would need a splat/atomic pass — this dual
+//    gathers that same energy into each pixel's own output.)
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform SunRaySettings {
-    vec4 sunDirection;
+    vec4 sunDirection; // xyz: direction, w: intensity
     mat4 viewToWorld;
     mat4 projection;
-    ivec4 cameraBlockPosition;
+    ivec4 cameraBlockPosition; // w: max sun distance (blocks)
     vec4 cameraOffset;
+    ivec4 samplingInfo; // y: frame
+    vec4 bounceParams; // x: max bounces (1 = direct only)
+    vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space
 };
 
 layout(set = 0, binding = 1) uniform sampler2D albedoTex;
@@ -21,6 +28,8 @@ layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 8) uniform sampler2D positionTex;
 layout(set = 0, binding = 9) uniform sampler2D specularTex;
+// Bindings 10..12 are canonical material atlases declared by bsdf.glsl.
+layout(set = 0, binding = 13) uniform sampler2D primaryMaterialTex;
 
 #include "include/sun_shade.glsl"
 #include "include/bsdf.glsl"
@@ -44,6 +53,25 @@ vec3 viewNormalFromDepth(vec2 uv, mat4 inverseProjection) {
     return normalize(cross(right - left, up - down));
 }
 
+vec3 sunNee(
+    vec3 position,
+    vec3 geometricNormal,
+    vec3 shadingNormal,
+    vec3 outgoing,
+    LuminaSurface material,
+    vec3 sunDir,
+    float sunIntensity,
+    float maxDistance
+) {
+    float nDotL = max(dot(shadingNormal, sunDir), 0.0);
+    if (nDotL <= 1.0e-8 || sunIntensity <= 0.0) return vec3(0.0);
+    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, sunDir);
+    vec3 visibility = luminaRayQuerySun(origin, sunDir, maxDistance);
+    if (dot(visibility, visibility) <= 1.0e-12) return vec3(0.0);
+    return luminaEvaluateBsdf(material, shadingNormal, outgoing, sunDir)
+        * visibility * LUMINA_SUN_IRRADIANCE * sunIntensity * nDotL;
+}
+
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(albedoTex, 0);
@@ -53,7 +81,8 @@ void main() {
 
     mat4 inverseProjection = inverse(projection);
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    vec3 albedo = texture(albedoTex, uv).rgb;
+    vec4 primaryMaterialTexel = texture(primaryMaterialTex, uv);
+    vec3 albedo = primaryMaterialTexel.rgb;
     vec3 specularF0 = texture(specularTex, uv).rgb;
     float depth = texture(depthTex, uv).r;
     if (depth <= 0.0) {
@@ -73,24 +102,109 @@ void main() {
     vec3 worldNormal = normalize(mat3(viewToWorld) * normal);
     vec3 worldGeometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
     vec3 sunDir = normalize(sunDirection.xyz);
+    float sunIntensity = sunDirection.w;
+    float maxDistance = min(LUMINA_SUN_MAX_DISTANCE, float(cameraBlockPosition.w));
+    int maxBounces = clamp(int(bounceParams.x + 0.5), 1, 8);
 
     vec3 surfacePos = cameraOffset.xyz
         + mat3(viewToWorld) * viewPositionAt(uv, inverseProjection);
-    float nDotL = max(dot(worldNormal, sunDir), 0.0);
-
-    vec3 visibility = vec3(0.0);
-    if (nDotL > 0.0 && sunDirection.w > 0.0) {
-        vec3 origin = luminaOffsetRayOrigin(surfacePos, worldGeometricNormal, sunDir);
-        float maxDistance = min(LUMINA_SUN_MAX_DISTANCE, float(cameraBlockPosition.w));
-        visibility = luminaRayQuerySun(origin, sunDir, maxDistance);
+    vec3 eyePos = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
+    vec3 outgoing = normalize(eyePos - surfacePos);
+    LuminaSurface primaryMaterial = luminaSurfaceFromPrimary(
+        albedo, specularF0, normalRoughness.a, primaryMaterialTexel.a
+    );
+    LuminaHitSurface blasSurface;
+    if (luminaPrimarySurfaceFromBlas(surfacePos, worldGeometricNormal, blasSurface)) {
+        primaryMaterial = blasSurface.material;
+        worldNormal = blasSurface.shadingNormal;
     }
 
-    vec3 outgoing = normalize(cameraOffset.xyz - surfacePos);
-    LuminaSurface material = luminaSurfaceFromPrimary(
-        albedo, specularF0, normalRoughness.a, 1.0
+    // Direct sun on this pixel only — never mix in other surfaces' albedos.
+    vec3 lighting = sunNee(
+        surfacePos,
+        worldGeometricNormal,
+        worldNormal,
+        outgoing,
+        primaryMaterial,
+        sunDir,
+        sunIntensity,
+        maxDistance
     );
-    vec3 incomingSun = visibility * LUMINA_SUN_IRRADIANCE * sunDirection.w;
-    vec3 lighting = luminaEvaluateBsdf(material, worldNormal, outgoing, sunDir)
-        * incomingSun * nDotL;
-    imageStore(outputColor, pixel, vec4(albedo + lighting, 1.0));
+
+    // Indirect: every pixel gathers. Bounce into the scene; if a hit sees the sun,
+    // this pixel receives that sun energy. Intensity lives only in sunNee — bounce
+    // hops apply texture reflectance only (no per-hop intensity compounding).
+    if (maxBounces > 1 && sunIntensity > 0.0) {
+        uint seed = luminaWangHash(
+            uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u
+                ^ uint(samplingInfo.y) * 26699u ^ 0x51u
+        );
+        vec3 throughput = vec3(1.0);
+        vec3 bouncePos = surfacePos;
+        vec3 bounceGeoNormal = worldGeometricNormal;
+        vec3 bounceNormal = worldNormal;
+        vec3 bounceOutgoing = outgoing;
+        LuminaSurface bounceMaterial = primaryMaterial;
+        float remainingDistance = maxDistance;
+
+        for (int depth = 1; depth < 8; ++depth) {
+            if (depth >= maxBounces || remainingDistance <= 1.0e-4) break;
+
+            LuminaBsdfSample sampleValue = luminaSampleBsdf(
+                bounceMaterial, bounceNormal, bounceOutgoing, seed
+            );
+            if (!(sampleValue.pdf > 1.0e-8)) break;
+            float bounceNDotL = max(dot(bounceNormal, sampleValue.direction), 0.0);
+            if (bounceNDotL <= 1.0e-8) break;
+
+            throughput *= sampleValue.f * bounceNDotL / sampleValue.pdf;
+            if (dot(throughput, throughput) <= 1.0e-12) break;
+
+            vec3 bounceOrigin = luminaOffsetRayOrigin(
+                bouncePos, bounceGeoNormal, sampleValue.direction
+            );
+            LuminaDirectedPathResult path = luminaRayQueryDirectedPathEx(
+                bounceOrigin, sampleValue.direction, remainingDistance, 0.0
+            );
+            if (!path.opaqueHit.hit) break;
+            remainingDistance -= path.opaqueHit.distance;
+            if (remainingDistance <= 1.0e-4) break;
+
+            vec3 hitNormal = path.opaqueHit.geometricNormal;
+            float hitHandedness = path.opaqueHit.tangentHandedness;
+            if (dot(hitNormal, sampleValue.direction) > 0.0) {
+                hitNormal = -hitNormal;
+                hitHandedness = -hitHandedness;
+            }
+            LuminaHitSurface hitSurface = luminaSurfaceFromHit(
+                path.opaqueHit.texel,
+                path.opaqueHit.tint,
+                path.opaqueHit.uv,
+                hitNormal,
+                path.opaqueHit.tangent,
+                hitHandedness
+            );
+            bouncePos = path.opaqueHit.position;
+            bounceGeoNormal = hitNormal;
+            bounceNormal = hitSurface.shadingNormal;
+            bounceOutgoing = normalize(-sampleValue.direction);
+            bounceMaterial = hitSurface.material;
+            throughput *= path.opaqueHit.transmission;
+            if (dot(throughput, throughput) <= 1.0e-12) break;
+
+            // Sun NEE at this bounce hit — lights this pixel if the hit sees the sun.
+            lighting += throughput * sunNee(
+                bouncePos,
+                bounceGeoNormal,
+                bounceNormal,
+                bounceOutgoing,
+                bounceMaterial,
+                sunDir,
+                sunIntensity,
+                remainingDistance
+            );
+        }
+    }
+
+    imageStore(outputColor, pixel, vec4(lighting, 1.0));
 }

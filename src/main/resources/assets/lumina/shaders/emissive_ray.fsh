@@ -149,34 +149,13 @@ ivec2 emissiveRangeAt(ivec3 section) {
     return texelFetch(EmissiveRanges, ivec2(page % 32, page / 32), 0).xy;
 }
 
-// Sample only lights in the surface's ±1 section neighborhood (block light ≤15).
-int pickLocalEmissive(vec3 absSurface, inout uint seed, out int poolCount) {
-    ivec3 centerSection = sectionAt(ivec3(floor(absSurface)));
-    int starts[27];
-    int counts[27];
-    int buckets = 0;
-    poolCount = 0;
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                ivec2 range = emissiveRangeAt(centerSection + ivec3(dx, dy, dz));
-                if (range.y > 0) {
-                    starts[buckets] = range.x;
-                    counts[buckets] = range.y;
-                    poolCount += range.y;
-                    buckets++;
-                }
-            }
-        }
-    }
-    if (poolCount <= 0) return -1;
-    int pick = min(int(nextFloat(seed) * float(poolCount)), poolCount - 1);
-    for (int i = 0; i < 27; ++i) {
-        if (i >= buckets) break;
-        if (pick < counts[i]) return starts[i] + pick;
-        pick -= counts[i];
-    }
-    return starts[0];
+float emissiveSourceArea(int triangle) {
+    return texelFetch(EmissiveLights, emissiveTexelPos(triangle, 3), 0).w;
+}
+
+int pickEmissive(inout uint seed, int count) {
+    if (count <= 0) return -1;
+    return min(int(nextFloat(seed) * float(count)), count - 1);
 }
 
 vec3 trianglePosition(int page, int tri, int vert) {
@@ -208,7 +187,7 @@ bool luminaHasBrightness(float lightLevel) {
 
 vec3 luminaDirectBrightness(vec4 texel, float lightLevel, float intensityScale) {
     if (!luminaHasBrightness(lightLevel)) return vec3(0.0);
-    return texel.rgb * texel.a * (lightLevel / 15.0) * intensityScale;
+    return texel.rgb * texel.a * lightLevel * intensityScale;
 }
 
 void luminaHitOpacity(vec4 texel, out bool opaque, out bool transmits) {
@@ -384,7 +363,7 @@ void main() {
 
     vec3 selfRadiance;
     if (surfaceEmissiveRadiance(surfacePos, worldNormal, selfRadiance)) {
-        fragColor = vec4(albedo * selfRadiance / PI, 1.0);
+        fragColor = vec4(selfRadiance, 1.0);
         return;
     }
 
@@ -403,9 +382,8 @@ void main() {
         // Retry until a candidate survives visibility (or attempts run out).
         int lightAttempts = clamp(CameraBlockPosition.w, 1, 8);
         for (int attempt = 0; attempt < lightAttempts; ++attempt) {
-            int poolCount;
-            int chosenTriangle = pickLocalEmissive(absSurface, seed, poolCount);
-            if (chosenTriangle < 0 || poolCount <= 0) break;
+            int chosenTriangle = pickEmissive(seed, count);
+            if (chosenTriangle < 0) break;
             vec3 a = emissivePosition(chosenTriangle, 0);
             vec3 b = emissivePosition(chosenTriangle, 1);
             vec3 c = emissivePosition(chosenTriangle, 2);
@@ -427,8 +405,7 @@ void main() {
             float dist = length(toLight);
             float level = emissiveLevel(chosenTriangle);
             bool frontFacing = area > 0.000001 && dot(normalVector, absSurface - center) > 0.0;
-            bool inRange = length(center - absSurface) <= level + radius && dist <= level;
-            if (!(frontFacing && inRange && emitter.a > 0.001 && dist > 0.001)) continue;
+            if (!(frontFacing && level > 0.0 && emitter.a > 0.001 && dist > 0.001)) continue;
 
             vec3 direction = toLight / dist;
             float nDotLSigned = dot(worldNormal, direction);
@@ -446,12 +423,14 @@ void main() {
             vec3 visibility = traceToLight(origin, direction, dist, chosenCell);
             if (dot(visibility, visibility) <= 1.0e-8) continue;
 
-            vec3 radiance = emitter.rgb * emitter.a * (level / 15.0) * EMISSIVE_RADIANCE * CameraOffset.w;
-            emissiveLight += visibility * radiance * nDotL * nDotEmit * (float(poolCount) * area / max(dist * dist, 0.0001));
-            break;
+            vec3 radiance = emitter.rgb * emitter.a * level * EMISSIVE_RADIANCE * CameraOffset.w;
+            float areaWeight = area / max(emissiveSourceArea(chosenTriangle), 1.0e-8);
+            emissiveLight += visibility * radiance * nDotL * nDotEmit
+                * (float(count) * areaWeight / max(dist * dist, 0.0001));
         }
     }
 
-    emissiveLight /= float(rays);
+    int attempts = clamp(CameraBlockPosition.w, 1, 8);
+    emissiveLight /= float(rays * attempts);
     fragColor = vec4(albedo * emissiveLight / PI, 1.0);
 }

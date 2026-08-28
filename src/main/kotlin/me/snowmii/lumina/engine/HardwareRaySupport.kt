@@ -60,7 +60,8 @@ object HardwareRaySupport {
 
 	private fun label(mode: RayPassMode, hardware: Boolean): String = when (mode) {
 		RayPassMode.OFF -> "off"
-		RayPassMode.HARDWARE -> if (hardware) "HW" else "SW"
+		// HARDWARE has no software fallback: the pass is simply unlit when HW is unavailable.
+		RayPassMode.HARDWARE -> if (hardware) "HW" else "unavailable"
 		RayPassMode.SOFTWARE -> "SW"
 	}
 
@@ -71,7 +72,7 @@ object HardwareRaySupport {
 		}
 		if (!contextReady) return "Lumina RT: waiting for Vulkan"
 		if (disabledAfterFailure) {
-			return "Lumina RT: software fallback (${failureReason ?: "error"})"
+			return "Lumina RT: hardware disabled (${failureReason ?: "error"})"
 		}
 		val sun = label(LuminaConfig.sunRayMode, lastSunHardware)
 		val emissive = when {
@@ -83,11 +84,11 @@ object HardwareRaySupport {
 			RayPassMode.HARDWARE -> if (lastAmbientHardware) "HW" else "unavailable"
 			RayPassMode.SOFTWARE -> "unavailable"
 		}
-		val anySw = (LuminaConfig.sunRayMode == RayPassMode.HARDWARE && !lastSunHardware) ||
+		val anyUnavailable = (LuminaConfig.sunRayMode == RayPassMode.HARDWARE && !lastSunHardware) ||
 			(LuminaConfig.emissiveRayMode == RayPassMode.HARDWARE && !lastEmissiveHardware) ||
 			(LuminaConfig.ambientRayMode == RayPassMode.HARDWARE && !lastAmbientHardware)
-		return if (anySw) {
-			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient (software fallback)"
+		return if (anyUnavailable) {
+			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient (accel not ready)"
 		} else {
 			"Lumina RT: sun=$sun emissive=$emissive ambient=$ambient"
 		}

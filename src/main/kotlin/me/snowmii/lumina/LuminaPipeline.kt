@@ -54,17 +54,6 @@ object LuminaPipeline {
 			.build()
 	)
 
-	val RR_INPUT: RenderPipeline = RenderPipelines.register(
-		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-			.withLocation(Lumina.id("pipeline/rr_input"))
-			.withVertexShader("core/screenquad")
-			.withFragmentShader(Lumina.id("rr_input"))
-			.withBindGroupLayout(PREVIEW_INPUTS)
-			.withColorTargetState(0, FLOAT_COLOR)
-			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-			.build()
-	)
-
 	val NORMAL_DEBUG: RenderPipeline = RenderPipelines.register(
 		RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
 			.withLocation(Lumina.id("pipeline/normal_debug"))

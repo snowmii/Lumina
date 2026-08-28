@@ -53,10 +53,29 @@ class TriangleTest {
     }
 
     @Test
+    fun `pbr emission overrides normalized vanilla light`() {
+        assertEquals(14f / 15f, normalizedLightLevel(0f, 14f), 1e-6f)
+        assertEquals(0.35f, normalizedLightLevel(0.35f, 15f), 1e-6f)
+    }
+
+    @Test
+    fun `emissive triangles store total source area per block`() {
+        val builder = PackedTrianglesBuilder()
+        val colors = FloatArray(12) { 1f }
+        val uvs = FloatArray(8)
+        builder.appendTri(boundaryQuad, uvs, colors, 0, 1, 2, true, false, 1f, 0)
+        builder.appendTri(boundaryQuad, uvs, colors, 2, 3, 0, true, false, 1f, 0)
+
+        val emissive = builder.buildEmissive()
+        assertEquals(1f, emissive.posUvLight[19], 1e-6f)
+        assertEquals(1f, emissive.posUvLight[PackedTriangles.FLOATS_PER_TRI + 19], 1e-6f)
+    }
+
+    @Test
     fun `builder preserves translucent metadata`() {
         val builder = PackedTrianglesBuilder()
 
-        builder.appendTri(boundaryQuad, FloatArray(8), 0, 1, 2, false, true, 0f, 0)
+        builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, false, true, 0f, 0)
 
         assertTrue(PackedTriangles.translucent(builder.buildHw().meta[0]))
     }
@@ -66,8 +85,9 @@ class TriangleTest {
         val builder = PackedTrianglesBuilder()
         val uvs = FloatArray(8)
 
-        builder.appendTri(boundaryQuad, uvs, 0, 1, 2, true, false, 0f, 0)
-        builder.appendTri(boundaryQuad, uvs, 2, 1, 0, false, true, 0f, 0)
+        val colors = FloatArray(12) { 1f }
+        builder.appendTri(boundaryQuad, uvs, colors, 0, 1, 2, true, false, 0f, 0)
+        builder.appendTri(boundaryQuad, uvs, colors, 2, 1, 0, false, true, 0f, 0)
 
         assertEquals(1, builder.buildHw().count)
     }

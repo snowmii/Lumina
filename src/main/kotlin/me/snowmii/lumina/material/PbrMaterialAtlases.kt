@@ -18,6 +18,35 @@ import org.slf4j.LoggerFactory
 import java.util.concurrent.CompletableFuture
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+internal enum class MaterialMip { LINEAR, NORMAL_AO }
+
+internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
+    fun average(shift: Int) = pixels.sumOf { it ushr shift and 255 }.div(pixels.size.toFloat()).roundToInt()
+    fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
+    fun byte(value: Float) = (value.coerceIn(0f, 1f) * 255f).roundToInt()
+    if (kind == MaterialMip.LINEAR) {
+        return argb(average(24), average(16), average(8), average(0))
+    }
+    var x = 0f
+    var y = 0f
+    var z = 0f
+    for (pixel in pixels) {
+        x += (pixel ushr 16 and 255) / 127.5f - 1f
+        y += (pixel ushr 8 and 255) / 127.5f - 1f
+        z += (pixel and 255) / 127.5f - 1f
+    }
+    val length = sqrt(x * x + y * y + z * z)
+    if (length > 1e-8f) {
+        x /= length
+        y /= length
+        z /= length
+    } else {
+        z = 1f
+    }
+    return argb(average(24), byte(x * 0.5f + 0.5f), byte(y * 0.5f + 0.5f), byte(z * 0.5f + 0.5f))
+}
 
 /** Owns engine-format atlases. LabPBR channel layouts stop at reload-time translation here. */
 object PbrMaterialAtlases {
@@ -25,6 +54,7 @@ object PbrMaterialAtlases {
     private val normalAo = TextureAtlas(Lumina.id("textures/atlas/material_normal_ao.png"))
     private val specularRoughness = TextureAtlas(Lumina.id("textures/atlas/material_specular_roughness.png"))
     private val properties = TextureAtlas(Lumina.id("textures/atlas/material_properties.png"))
+    @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
 
     val normalAoView: GpuTextureView? get() = normalAo.textureView
     val specularRoughnessView: GpuTextureView? get() = specularRoughness.textureView
@@ -35,6 +65,7 @@ object PbrMaterialAtlases {
         val normalRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val specularRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val propertyRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
+        val emissionPixels = ByteArray(blocks.width() * blocks.height())
         val loader = SpriteResourceLoader.create(emptySet())
 
         for ((id, baseSprite) in blocks.regions()) {
@@ -45,11 +76,13 @@ object PbrMaterialAtlases {
             normalRegions[id] = sprite(normalAo.location(), translated.normalAo, blocks, baseSprite, padding)
             specularRegions[id] = sprite(specularRoughness.location(), translated.specularRoughness, blocks, baseSprite, padding)
             propertyRegions[id] = sprite(properties.location(), translated.properties, blocks, baseSprite, padding)
+            copyEmission(translated, baseSprite, blocks.width(), blocks.height(), emissionPixels)
         }
 
-        upload(normalAo, blocks, normalRegions)
-        upload(specularRoughness, blocks, specularRegions)
-        upload(properties, blocks, propertyRegions)
+        upload(normalAo, blocks, normalRegions, MaterialMip.NORMAL_AO)
+        upload(specularRoughness, blocks, specularRegions, MaterialMip.LINEAR)
+        upload(properties, blocks, propertyRegions, MaterialMip.LINEAR)
+        emissionAtlas = EmissionAtlas(blocks.width(), blocks.height(), emissionPixels)
         logger.info("Translated {} block sprites from LabPBR 1.3 into Lumina material atlases", blocks.regions().size)
     }
 
@@ -65,6 +98,26 @@ object PbrMaterialAtlases {
         normalAo.close()
         specularRoughness.close()
         properties.close()
+        emissionAtlas = EmissionAtlas.EMPTY
+    }
+
+    /** Maximum PBR emission under one rendered triangle/quad UV set. */
+    fun emissionStrength(uvs: FloatArray): Float {
+        val atlas = emissionAtlas
+        var result = 0
+        for (vertex in 0 until uvs.size / 2) {
+            result = maxOf(result, atlas.sample(uvs[vertex * 2], uvs[vertex * 2 + 1]))
+        }
+        if (uvs.size >= 6) {
+            result = maxOf(
+                result,
+                atlas.sample(
+                    (uvs[0] + uvs[2] + uvs[4]) / 3f,
+                    (uvs[1] + uvs[3] + uvs[5]) / 3f,
+                ),
+            )
+        }
+        return result / 255f
     }
 
     private fun translateSprite(
@@ -75,6 +128,7 @@ object PbrMaterialAtlases {
     ): TranslatedSprite {
         val outputs = Array(3) { loadBaseContents(resources, loader, id, baseSprite) }
         val images = outputs.map { (it as SpriteContentsAccessor).`lumina$getOriginalImage`() }
+        var maxEmission = 0
         val width = images[0].width
         val height = images[0].height
         val basePixels = IntArray(width * height) { index -> images[0].getPixel(index % width, index / width) }
@@ -97,12 +151,13 @@ object PbrMaterialAtlases {
                 images[0].setPixel(x, y, normalAoPixel(sample))
                 images[1].setPixel(x, y, specularRoughnessPixel(sample))
                 images[2].setPixel(x, y, propertiesPixel(sample))
+                maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
             }
         } finally {
             normalSource?.close()
             specularSource?.close()
         }
-        return TranslatedSprite(outputs[0], outputs[1], outputs[2])
+        return TranslatedSprite(outputs[0], outputs[1], outputs[2], maxEmission)
     }
 
     private fun loadBaseContents(
@@ -165,6 +220,7 @@ object PbrMaterialAtlases {
             SpriteContents(id, FrameSize(width, height), image(argb(255, 128, 128, 255))),
             SpriteContents(id, FrameSize(width, height), image(argb(255, 0, 0, 255))),
             SpriteContents(id, FrameSize(width, height), image(argb(255, 255, 0, 0))),
+            0,
         )
     }
 
@@ -182,8 +238,9 @@ object PbrMaterialAtlases {
         atlas: TextureAtlas,
         blocks: SpriteLoader.Preparations,
         regions: Map<Identifier, TextureAtlasSprite>,
+        mip: MaterialMip,
     ) {
-        regions.values.forEach { it.contents().increaseMipLevel(blocks.mipLevel()) }
+        regions.values.forEach { generateMaterialMips(it.contents(), blocks.mipLevel(), mip) }
         atlas.upload(
             SpriteLoader.Preparations(
                 blocks.width(),
@@ -194,6 +251,23 @@ object PbrMaterialAtlases {
                 CompletableFuture.completedFuture(null),
             )
         )
+    }
+
+    private fun generateMaterialMips(contents: SpriteContents, maxLevel: Int, kind: MaterialMip) {
+        val levels = arrayOfNulls<NativeImage>(maxLevel + 1)
+        levels[0] = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
+        for (level in 1..maxLevel) {
+            val source = requireNotNull(levels[level - 1])
+            val output = NativeImage(source.width shr 1, source.height shr 1, true)
+            for (y in 0 until output.height) for (x in 0 until output.width) {
+                val pixels = IntArray(4) { sample ->
+                    source.getPixel(x * 2 + sample.and(1), y * 2 + sample.shr(1))
+                }
+                output.setPixel(x, y, materialMipPixel(pixels, kind))
+            }
+            levels[level] = output
+        }
+        contents.`lumina$setMipLevels`(levels.requireNoNulls())
     }
 
     private fun NativeImage.rgba8(x: Int, y: Int): Rgba8 {
@@ -233,6 +307,27 @@ object PbrMaterialAtlases {
         0,
     )
 
+    private fun copyEmission(
+        translated: TranslatedSprite,
+        base: TextureAtlasSprite,
+        atlasWidth: Int,
+        atlasHeight: Int,
+        destination: ByteArray,
+    ) {
+        if (translated.maxEmission == 0) return
+        val frameWidth = base.contents().width()
+        val frameHeight = base.contents().height()
+        val x0 = (base.u0 * atlasWidth).roundToInt()
+        val y0 = (base.v0 * atlasHeight).roundToInt()
+        for (y in 0 until frameHeight) for (x in 0 until frameWidth) {
+            val destinationX = x0 + x
+            val destinationY = y0 + y
+            if (destinationX in 0 until atlasWidth && destinationY in 0 until atlasHeight) {
+                destination[destinationX + destinationY * atlasWidth] = translated.maxEmission.toByte()
+            }
+        }
+    }
+
     private fun byte(value: Float) = (value.coerceIn(0f, 1f) * 255f).roundToInt()
     private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
 
@@ -240,5 +335,17 @@ object PbrMaterialAtlases {
         val normalAo: SpriteContents,
         val specularRoughness: SpriteContents,
         val properties: SpriteContents,
+        val maxEmission: Int,
     )
+
+    private data class EmissionAtlas(val width: Int, val height: Int, val pixels: ByteArray) {
+        fun sample(u: Float, v: Float): Int {
+            if (width == 0 || height == 0) return 0
+            val x = (u * width).toInt().coerceIn(0, width - 1)
+            val y = (v * height).toInt().coerceIn(0, height - 1)
+            return pixels[x + y * width].toInt() and 0xFF
+        }
+
+        companion object { val EMPTY = EmissionAtlas(0, 0, ByteArray(0)) }
+    }
 }

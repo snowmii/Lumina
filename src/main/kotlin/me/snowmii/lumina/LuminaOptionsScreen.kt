@@ -14,6 +14,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     Minecraft.getInstance().options,
     Component.translatable("options.lumina.title")
 ) {
+    private val enabled = OptionInstance.createBoolean(
+        "options.lumina.enabled",
+        OptionInstance.noTooltip(),
+        LuminaConfig.enabled,
+    ) {
+        LuminaConfig.enabled = it
+        applyModeChange()
+    }
     private val sunAzimuth = OptionInstance(
         "options.lumina.sun_azimuth",
         OptionInstance.noTooltip(),
@@ -58,11 +66,19 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     )
     private val sunRayMode = rayModeOption("options.lumina.sun_ray_mode", { LuminaConfig.sunRayMode }) {
         LuminaConfig.sunRayMode = it
-        HardwareRaySupport.refreshEnabled()
+        applyModeChange()
     }
+    private val sunMaxBounces = OptionInstance(
+        "options.lumina.sun_max_bounces",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.sun_max_bounces.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(1, 8),
+        LuminaConfig.sunMaxBounces.coerceIn(1, 8),
+        { LuminaConfig.sunMaxBounces = it }
+    )
     private val emissiveRayMode = rayModeOption("options.lumina.emissive_ray_mode", { LuminaConfig.emissiveRayMode }) {
         LuminaConfig.emissiveRayMode = it
-        HardwareRaySupport.refreshEnabled()
+        applyModeChange()
     }
     private val ambientRayMode = OptionInstance.createBoolean(
         "options.lumina.ambient_ray_mode",
@@ -70,22 +86,22 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.ambientRayMode == RayPassMode.HARDWARE,
     ) { enabled ->
         LuminaConfig.ambientRayMode = if (enabled) RayPassMode.HARDWARE else RayPassMode.OFF
-        HardwareRaySupport.refreshEnabled()
+        applyModeChange()
     }
-    private val ambientMaxBlocks = OptionInstance(
-        "options.lumina.ambient_max_blocks",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.ambient_max_blocks.tooltip")),
+    private val ambientMaxBounces = OptionInstance(
+        "options.lumina.ambient_max_bounces",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.ambient_max_bounces.tooltip")),
         { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(1, 256),
-        LuminaConfig.ambientMaxBlocks.coerceIn(1, 256),
-        { LuminaConfig.ambientMaxBlocks = it }
+        OptionInstance.IntRange(1, 8),
+        LuminaConfig.ambientMaxBounces.coerceIn(1, 8),
+        { LuminaConfig.ambientMaxBounces = it }
     )
     private val hwAccelSectionRadius = OptionInstance(
         "options.lumina.hw_accel_section_radius",
         OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.hw_accel_section_radius.tooltip")),
         { caption, value -> Component.translatable("options.generic_value", caption, value) },
         OptionInstance.IntRange(1, 16),
-        LuminaConfig.hwAccelSectionRadius.coerceIn(1, 16),
+        LuminaConfig.accelSectionRadius,
         {
             LuminaConfig.hwAccelSectionRadius = it
             Lumina.luminaRenderer.refreshAccelRadius()
@@ -107,32 +123,31 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.lightReguess.coerceIn(0, 8),
         { LuminaConfig.lightReguess = it }
     )
-    private val radianceCacheMaxAge = OptionInstance(
-        "options.lumina.radiance_cache_max_age",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.radiance_cache_max_age.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(2, 600),
-        LuminaConfig.radianceCacheMaxAgeFrames.coerceIn(2, 600),
-        { LuminaConfig.radianceCacheMaxAgeFrames = it }
-    )
 
     override fun addOptions() {
+        list!!.addBig(enabled)
         list!!.addBig(sunAzimuth)
         list!!.addBig(sunIntensity)
         list!!.addBig(blockLightIntensity)
         list!!.addBig(sunRayMode)
+        list!!.addBig(sunMaxBounces)
         list!!.addBig(emissiveRayMode)
         list!!.addBig(ambientRayMode)
-        list!!.addBig(ambientMaxBlocks)
+        list!!.addBig(ambientMaxBounces)
         list!!.addBig(hwAccelSectionRadius)
         list!!.addBig(raysPerPixel)
         list!!.addBig(lightReguess)
-        list!!.addBig(radianceCacheMaxAge)
     }
 
     override fun removed() {
         LuminaConfig.saveConfig()
         super.removed()
+    }
+
+    /** A scene that was idle holds no captures, so re-arm HW support and repopulate. */
+    private fun applyModeChange() {
+        HardwareRaySupport.refreshEnabled()
+        Lumina.luminaRenderer.refreshRayModes()
     }
 
     private fun rayModeOption(

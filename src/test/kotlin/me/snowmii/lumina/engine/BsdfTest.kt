@@ -48,6 +48,30 @@ class BsdfTest {
     }
 
     @Test
+    fun zeroRoughnessMirrorIsDeterministic() {
+        val material = Bsdf.Surface(
+            diffuseAlbedo = Bsdf.Vec3(0f, 0f, 0f),
+            specularF0 = Bsdf.Vec3(1f, 1f, 1f),
+            linearRoughness = 0f,
+            // Primary G-buffer already applies metallic diffuse weight to albedo.
+            diffuseWeight = 1f,
+        )
+        val view = Bsdf.Vec3(0.4f, 0.8f, 0.2f).normalized()
+        val expected = Bsdf.Vec3(-view.x, view.y, -view.z)
+        val seed = uintArrayOf(7u)
+        repeat(32) {
+            val sample = Bsdf.sample(material, normal, view, seed)
+            assertEquals(expected.x, sample.direction.x, 1e-6f)
+            assertEquals(expected.y, sample.direction.y, 1e-6f)
+            assertEquals(expected.z, sample.direction.z, 1e-6f)
+            val weight = Bsdf.throughputWeight(sample, normal)
+            assertEquals(1f, weight.x, 1e-6f)
+            assertEquals(1f, weight.y, 1e-6f)
+            assertEquals(1f, weight.z, 1e-6f)
+        }
+    }
+
+    @Test
     fun acceptedSamplesHavePositivePdfAndFiniteF() {
         val material = Bsdf.Surface(
             diffuseAlbedo = Bsdf.Vec3(0.4f, 0.3f, 0.2f),
@@ -128,8 +152,19 @@ class BsdfTest {
     }
 
     @Test
+    fun captureRevisionUsesCurrentAttributeStride() {
+        val stride = SceneAcceleration.NON_OPAQUE_ATTR_FLOATS
+        val attrs = FloatArray(stride * 2) { it.toFloat() }
+        stampTriangleRevisions(attrs, 42)
+        assertEquals(42f, attrs[18])
+        assertEquals(42f, attrs[stride + 18])
+        assertEquals(15f, attrs[15])
+        assertEquals((stride + 15).toFloat(), attrs[stride + 15])
+    }
+
+    @Test
     fun triangleAttrsPackNormalAndTangent() {
-        val attrs = FloatArray(16)
+        val attrs = FloatArray(SceneAcceleration.NON_OPAQUE_ATTR_FLOATS)
         writeTriangleAttrs(
             attrs, 0,
             translucent = 0f,
@@ -140,13 +175,17 @@ class BsdfTest {
             p0x = 0f, p0y = 0f, p0z = 0f,
             p1x = 1f, p1y = 0f, p1z = 0f,
             p2x = 0f, p2y = 0f, p2z = 1f,
+            tintR = 0.2f, tintG = 0.7f, tintB = 0.1f,
         )
         assertEquals(7f, attrs[1])
         assertEquals(0f, attrs[8], 1e-5f)
-        assertEquals(1f, attrs[9], 1e-5f)
+        assertEquals(-1f, attrs[9], 1e-5f)
         assertEquals(0f, attrs[10], 1e-5f)
         val tLen = sqrt(attrs[11] * attrs[11] + attrs[12] * attrs[12] + attrs[13] * attrs[13])
         assertEquals(1f, tLen, 1e-4f)
         assertTrue(abs(attrs[14]) == 1f)
+        assertEquals(0.2f, attrs[15])
+        assertEquals(0.7f, attrs[16])
+        assertEquals(0.1f, attrs[17])
     }
 }

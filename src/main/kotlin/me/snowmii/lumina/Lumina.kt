@@ -82,9 +82,18 @@ object Lumina : ClientModInitializer {
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
     fun wantsHardwareRays(): Boolean =
-        LuminaConfig.sunRayMode == RayPassMode.HARDWARE ||
+        LuminaConfig.enabled && (LuminaConfig.sunRayMode == RayPassMode.HARDWARE ||
                 LuminaConfig.emissiveRayMode == RayPassMode.HARDWARE ||
-                LuminaConfig.ambientRayMode == RayPassMode.HARDWARE
+                LuminaConfig.ambientRayMode == RayPassMode.HARDWARE)
+
+    /**
+     * Whether the software DDA scene is needed at all. HARDWARE passes never fall back to
+     * software, so nothing captures or uploads [me.snowmii.lumina.engine.RayScene] unless a
+     * pass is explicitly SOFTWARE. Ambient has no software path.
+     */
+    fun wantsSoftwareRays(): Boolean =
+        LuminaConfig.enabled && (LuminaConfig.sunRayMode == RayPassMode.SOFTWARE ||
+                LuminaConfig.emissiveRayMode == RayPassMode.SOFTWARE)
 
 
     @Volatile
@@ -108,6 +117,6 @@ object Lumina : ClientModInitializer {
     fun renderWorldIfNeeded() {
         if (worldRendered || Minecraft.getInstance().level == null) return
         worldRendered = true
-        luminaRenderer.render()
+        if (LuminaConfig.enabled) luminaRenderer.render()
     }
 }

@@ -20,6 +20,7 @@ layout(set = 0, binding = 6) uniform sampler2D emissiveLights;
 layout(set = 0, binding = 7) uniform isampler2D emissiveRanges;
 layout(set = 0, binding = 8) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 10) uniform sampler2D positionTex;
+layout(set = 0, binding = 11) uniform sampler2D materialPropertiesAtlas;
 
 #define LUMINA_NON_OPAQUE_ATTR_BINDING 9
 #include "include/rt_query.glsl"
@@ -108,38 +109,18 @@ float emissiveLevel(int triangle) {
     return emissiveData(triangle, 0, 1).w;
 }
 
+float emissiveSourceArea(int triangle) {
+    return emissiveData(triangle, 1, 1).w;
+}
+
 ivec2 emissiveRangeAt(ivec3 section) {
     int page = luminaSectionPage(section);
     return texelFetch(emissiveRanges, ivec2(page % 32, page / 32), 0).xy;
 }
 
-int pickLocalEmissive(vec3 absSurface, inout uint seed, out int poolCount) {
-    ivec3 centerSection = luminaSectionAt(ivec3(floor(absSurface)));
-    int starts[27];
-    int counts[27];
-    int buckets = 0;
-    poolCount = 0;
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                ivec2 range = emissiveRangeAt(centerSection + ivec3(dx, dy, dz));
-                if (range.y > 0) {
-                    starts[buckets] = range.x;
-                    counts[buckets] = range.y;
-                    poolCount += range.y;
-                    buckets++;
-                }
-            }
-        }
-    }
-    if (poolCount <= 0) return -1;
-    int pick = min(int(nextFloat(seed) * float(poolCount)), poolCount - 1);
-    for (int i = 0; i < 27; ++i) {
-        if (i >= buckets) break;
-        if (pick < counts[i]) return starts[i] + pick;
-        pick -= counts[i];
-    }
-    return starts[0];
+int pickEmissive(inout uint seed, int count) {
+    if (count <= 0) return -1;
+    return min(int(nextFloat(seed) * float(count)), count - 1);
 }
 
 void main() {
@@ -169,7 +150,7 @@ void main() {
 
     vec3 selfBrightness = vec3(0.0);
     if (luminaSurfaceDirectBrightness(surfacePos, worldNormal, cameraOffset.w, selfBrightness)) {
-        imageStore(outputColor, pixel, vec4(albedo * selfBrightness, 1.0));
+        imageStore(outputColor, pixel, vec4(selfBrightness, 1.0));
         return;
     }
 
@@ -186,9 +167,8 @@ void main() {
         if (ray >= rays || count <= 0) break;
         int lightAttempts = clamp(emissiveInfo.z, 1, 8);
         for (int attempt = 0; attempt < lightAttempts; ++attempt) {
-            int poolCount;
-            int triangle = pickLocalEmissive(absSurface, seed, poolCount);
-            if (triangle < 0 || poolCount <= 0) break;
+            int triangle = pickEmissive(seed, count);
+            if (triangle < 0) break;
             vec3 a = emissivePosition(triangle, 0);
             vec3 b = emissivePosition(triangle, 1);
             vec3 c = emissivePosition(triangle, 2);
@@ -208,10 +188,10 @@ void main() {
             vec3 sampleRelative = sampleWorld - vec3(cameraBlockPosition.xyz);
             vec3 toLight = sampleRelative - surfacePos;
             float distanceToLight = length(toLight);
-            float level = emissiveLevel(triangle);
+            float pbrLevel = textureLod(materialPropertiesAtlas, sampleUv, 0.0).g;
+            float level = pbrLevel > 0.0 ? pbrLevel : emissiveLevel(triangle);
             bool frontFacing = area > 0.000001 && dot(normalVector, absSurface - center) > 0.0;
-            bool inRange = length(center - absSurface) <= level + radius && distanceToLight <= level;
-            if (!(frontFacing && inRange && emitter.a > 0.001 && distanceToLight > 0.001)) continue;
+            if (!(frontFacing && level > 0.0 && emitter.a > 0.001 && distanceToLight > 0.001)) continue;
 
             vec3 direction = toLight / distanceToLight;
             float nDotLSigned = dot(worldNormal, direction);
@@ -226,13 +206,14 @@ void main() {
             vec3 visibility = luminaRayQueryToLight(origin, direction, distanceToLight);
             if (dot(visibility, visibility) <= 1.0e-8) continue;
 
-            vec3 radiance = emitter.rgb * emitter.a * (level / 15.0) * PI * cameraOffset.w;
+            vec3 radiance = luminaAtlasSrgbToLinear(emitter.rgb)
+                * emitter.a * level * PI * cameraOffset.w;
+            float areaWeight = area / max(emissiveSourceArea(triangle), 1.0e-8);
             contribution += albedo * visibility * radiance * nDotL * nDotEmit
-                * (float(poolCount) * area / max(distanceToLight * distanceToLight, 0.0001)) / PI;
-            break;
+                * (float(count) * areaWeight / max(distanceToLight * distanceToLight, 0.0001)) / PI;
         }
     }
 
-    contribution /= float(rays);
+    contribution /= float(rays * clamp(emissiveInfo.z, 1, 8));
     imageStore(outputColor, pixel, vec4(contribution, 1.0));
 }

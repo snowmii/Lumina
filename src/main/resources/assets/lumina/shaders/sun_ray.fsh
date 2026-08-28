@@ -130,7 +130,7 @@ bool luminaHasBrightness(float lightLevel) {
 
 vec3 luminaDirectBrightness(vec4 texel, float lightLevel, float intensityScale) {
     if (!luminaHasBrightness(lightLevel)) return vec3(0.0);
-    return texel.rgb * texel.a * (lightLevel / 15.0) * intensityScale;
+    return texel.rgb * texel.a * lightLevel * intensityScale;
 }
 
 void luminaHitOpacity(vec4 texel, out bool opaque, out bool transmits) {
@@ -270,5 +270,5 @@ void main() {
         sunLight = visibility * SUN_IRRADIANCE * SunDirection.w * nDotL / PI;
     }
 
-    fragColor = vec4(albedo + albedo * sunLight, 1.0);
+    fragColor = vec4(albedo * sunLight, 1.0);
 }

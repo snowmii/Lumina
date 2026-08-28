@@ -4,19 +4,13 @@ import me.snowmii.lumina.*
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.commands.RenderPass
-import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import net.minecraft.client.Minecraft
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer
-import net.minecraft.client.renderer.chunk.RenderSectionRegion
-import net.minecraft.client.renderer.chunk.SectionCompiler
-import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -79,19 +73,9 @@ class RayScene : AutoCloseable {
     private var emissiveUploadBuffer: java.nio.ByteBuffer? = null
     private var emissiveRangeBuffer: java.nio.ByteBuffer? = null
     private var triangleUploadPage: java.nio.ByteBuffer? = null
-    /** Per-worker scratch — SectionCompiler captures on ForkJoin threads. */
-    private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
     val trianglePageHeight: Int
         get() = maxSectionTriangles * TRIANGLE_TEXELS / TRIANGLE_PAGE_WIDTH
 
-    private class CaptureScratch {
-        val builder = PackedTrianglesBuilder()
-        val cells = ByteArray(SECTION_VOLUME)
-        val occupied = ByteArray(SECTION_VOLUME)
-        val emission = FloatArray(SECTION_VOLUME)
-        val quadVertices = FloatArray(12)
-        val quadUvs = FloatArray(8)
-    }
     private fun triangleAtlasHeight(): Int =
         trianglePageHeight * SECTION_PAGE_SLOTS / TRIANGLE_PAGES_PER_ROW
 
@@ -108,27 +92,29 @@ class RayScene : AutoCloseable {
         }
     }
 
-    fun capture(sectionPos: SectionPos, region: RenderSectionRegion, results: SectionCompiler.Results) {
+    /**
+     * Whether this section is inside the software keep cube and worth scanning.
+     * Do not retain full-RD mesh copies — that was multi-GB host RAM.
+     */
+    fun wantsSection(sectionPos: SectionPos): Boolean {
         val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraY = SectionPos.blockToSectionCoord(camera.y)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        // Do not retain full-RD mesh copies — that was multi-GB host RAM.
-        if (!inKeepRange(sectionPos.x(), sectionPos.y(), sectionPos.z(), cameraX, cameraY, cameraZ, radius)) {
-            return
-        }
+        return inKeepRange(
+            sectionPos.x(), sectionPos.y(), sectionPos.z(),
+            SectionPos.blockToSectionCoord(camera.x),
+            SectionPos.blockToSectionCoord(camera.y),
+            SectionPos.blockToSectionCoord(camera.z),
+            keepRadius(),
+        )
+    }
+
+    internal fun capture(sectionPos: SectionPos, capture: SectionCapture) {
         val captureRevision = nextRevision.incrementAndGet()
-        val origin = sectionPos.origin()
-        val scratch = captureScratch.get()
-        val cells = scanSection(scratch, region, origin)
-        val (packed, emissives) = capturePackedMeshes(scratch, results)
-        val sw = packSwScene(packed, cells)
+        val sw = packSwScene(capture.packed, capture.cells)
         val key = sectionPos.asLong()
         val update = SectionUpdate(
             Minecraft.getInstance().level,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            emissives, sw,
+            capture.emissives, sw,
             captureRevision,
         )
         var published = false
@@ -141,6 +127,22 @@ class RayScene : AutoCloseable {
         if (!published) return
         queuedRecaptures.remove(key)
         dirtySections += key
+    }
+
+    /**
+     * Re-queue every in-range section. Needed after a pass is switched to SOFTWARE mid-game,
+     * because nothing was captured while the software scene was idle.
+     */
+    fun refreshKeepRange() {
+        if (Minecraft.getInstance().level == null) return
+        val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
+        val cameraX = SectionPos.blockToSectionCoord(camera.x)
+        val cameraY = SectionPos.blockToSectionCoord(camera.y)
+        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
+        val radius = keepRadius()
+        for (dx in -radius..radius) for (dy in -radius..radius) for (dz in -radius..radius) {
+            queueRecapture(SectionPos.asLong(cameraX + dx, cameraY + dy, cameraZ + dz))
+        }
     }
 
     private fun queueRecapture(key: Long) {
@@ -346,19 +348,6 @@ class RayScene : AutoCloseable {
         pass.setUniform("SceneTriangleRanges", triangleRanges!!.view, sampler)
     }
 
-    fun sceneBindings(): RaySceneBindings? {
-        if (level == null) return null
-        ensureTextures()
-        return RaySceneBindings(
-            voxels = voxels!!.view,
-            sectionTags = sectionTags!!.view,
-            triangles = triangles!!.view,
-            triangleRanges = triangleRanges!!.view,
-            emissives = emissives!!.view,
-            emissiveRanges = emissiveRanges!!.view,
-        )
-    }
-
     fun bindEmissives(pass: RenderPass) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
         pass.setUniform("EmissiveLights", emissives!!.view, sampler)
@@ -532,55 +521,6 @@ class RayScene : AutoCloseable {
         uploadedAtlasGeneration = -1
     }
 
-    private fun scanSection(
-        scratch: CaptureScratch,
-        region: RenderSectionRegion,
-        origin: BlockPos,
-    ): ByteArray {
-        val cells = scratch.cells
-        val occupied = scratch.occupied
-        val emissionLevels = scratch.emission
-        cells.fill(0)
-        occupied.fill(0)
-        emissionLevels.fill(0f)
-        val pos = BlockPos.MutableBlockPos()
-        for (z in 0 until SECTION_SIZE) {
-            for (y in 0 until SECTION_SIZE) {
-                for (x in 0 until SECTION_SIZE) {
-                    pos.setWithOffset(origin, x, y, z)
-                    val state = region.getBlockState(pos)
-                    val cell = x + y * SECTION_SIZE + z * SECTION_SIZE * SECTION_SIZE
-                    if (state.isSolidRender) {
-                        cells[cell] = 1
-                    }
-                    if (!state.isAir) occupied[cell] = 1
-                    emissionLevels[cell] = state.lightEmission.toFloat()
-                }
-            }
-        }
-        return cells
-    }
-
-    private fun capturePackedMeshes(
-        scratch: CaptureScratch,
-        results: SectionCompiler.Results,
-    ): Pair<PackedTriangles, PackedTriangles> {
-        val builder = scratch.builder
-        val solid = scratch.cells
-        val occupied = scratch.occupied
-        val emissionLevels = scratch.emission
-        builder.reset()
-        walkMeshQuads(scratch, results) { opaque, translucent, vertices, uvs ->
-            val cellIndex = Triangle.emissiveCellIndex(
-                vertices, opaque, translucent, solid, occupied, emissionLevels,
-            )
-            val lightLevel = emissionLevels[cellIndex]
-            builder.appendTri(vertices, uvs, 0, 1, 2, opaque, translucent, lightLevel, cellIndex)
-            builder.appendTri(vertices, uvs, 2, 3, 0, opaque, translucent, lightLevel, cellIndex)
-        }
-        return builder.buildHw() to builder.buildEmissive()
-    }
-
     private fun packSwScene(hwTriangles: PackedTriangles, cells: ByteArray): SwSectionCapture {
         // Own a copy — capture scratch is reused on this worker thread.
         val cellsCopy = cells.copyOf()
@@ -650,43 +590,10 @@ class RayScene : AutoCloseable {
             dest[o + 7] = writeLight
         }
         corner(0, 0, 9, opaque, light)
-        corner(1, 3, 11, false, 0f)
+        corner(1, 3, 11, false, d[base + 19])
         corner(2, 6, 13, false, 0f)
     }
 
-    private inline fun walkMeshQuads(
-        scratch: CaptureScratch,
-        results: SectionCompiler.Results,
-        block: (opaque: Boolean, translucent: Boolean, vertices: FloatArray, uvs: FloatArray) -> Unit,
-    ) {
-        for (layer in arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)) {
-            val mesh = results.renderedLayers[layer] ?: continue
-            val draw = mesh.drawState()
-            if (draw.primitiveTopology() != PrimitiveTopology.QUADS) continue
-            val position = draw.format().getElement("Position") ?: continue
-            val uv = draw.format().getElement("UV0") ?: continue
-            val buffer = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
-            val stride = draw.format().vertexSize
-            val vertices = scratch.quadVertices
-            val uvs = scratch.quadUvs
-            val opaque = layer == ChunkSectionLayer.SOLID
-            val translucent = layer == ChunkSectionLayer.TRANSLUCENT
-
-            for (quad in 0 until draw.vertexCount() / 4) {
-                for (vertex in 0 until 4) {
-                    val vertexOffset = (quad * 4 + vertex) * stride
-                    val positionOffset = buffer.position() + position.offset() + vertexOffset
-                    vertices[vertex * 3] = buffer.getFloat(positionOffset)
-                    vertices[vertex * 3 + 1] = buffer.getFloat(positionOffset + 4)
-                    vertices[vertex * 3 + 2] = buffer.getFloat(positionOffset + 8)
-                    val uvOffset = buffer.position() + uv.offset() + vertexOffset
-                    uvs[vertex * 2] = buffer.getFloat(uvOffset)
-                    uvs[vertex * 2 + 1] = buffer.getFloat(uvOffset + 4)
-                }
-                block(opaque, translucent, vertices, uvs)
-            }
-        }
-    }
 }
 
 /** Software-only section data: voxel bits + cell-sorted triangle atlas. */

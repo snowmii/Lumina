@@ -24,6 +24,8 @@ layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
 layout(location = 3) out vec4 luminaDiffuseAlbedo;
 layout(location = 4) out vec4 luminaSpecularAlbedo;
+layout(location = 5) out vec4 luminaPrimaryMaterial;
+#include <lumina:terrain_surface.glsl>
 #endif
 #endif
 
@@ -39,7 +41,8 @@ vec4 calculateFinalColor(vec4 color) {
 }
 
 void main() {
-    vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
+    vec4 texel = texture(Sampler0, texCoord0);
+    vec4 color = texel * vertexColor * ColorModulator;
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
@@ -52,24 +55,7 @@ void main() {
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
     LuminaMaterial material = luminaMaterialAt(texCoord0);
-    vec3 dpdx = dFdx(luminaViewPosition);
-    vec3 dpdy = dFdy(luminaViewPosition);
-    vec2 duvdx = dFdx(texCoord0);
-    vec2 duvdy = dFdy(texCoord0);
-    vec3 geometricNormal = normalize(cross(dpdx, dpdy));
-    geometricNormal = gl_FrontFacing ? geometricNormal : -geometricNormal;
-    float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-    float orientation = determinant < 0.0 ? -1.0 : 1.0;
-    vec3 tangentRaw = dpdx * duvdy.y - dpdy * duvdx.y;
-    vec3 bitangentRaw = -dpdx * duvdy.x + dpdy * duvdx.x;
-    vec3 tangent = tangentRaw * inversesqrt(max(dot(tangentRaw, tangentRaw), 1.0e-30)) * orientation;
-    vec3 bitangent = -bitangentRaw * inversesqrt(max(dot(bitangentRaw, bitangentRaw), 1.0e-30)) * orientation;
-    vec3 normal = normalize(tangent * material.tangentNormal.x + bitangent * material.tangentNormal.y + geometricNormal * material.tangentNormal.z);
-    vec3 baseColor = luminaSrgbToLinear((texture(Sampler0, texCoord0) * luminaTint * ColorModulator).rgb);
-    luminaNormal = vec4(normal, material.linearRoughness);
-    luminaPosition = vec4(luminaViewPosition, 1.0);
-    luminaDiffuseAlbedo = vec4(baseColor * material.diffuseWeight, 1.0);
-    luminaSpecularAlbedo = vec4(material.specularF0, 1.0);
+    luminaWriteTerrainSurface(texel, luminaTint * ColorModulator, material, luminaViewPosition, texCoord0);
     #endif
     #endif
 }
