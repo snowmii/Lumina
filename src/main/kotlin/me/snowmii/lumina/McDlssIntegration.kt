@@ -8,7 +8,10 @@ import me.snowmii.dlss.client.ClientRuntime
 /** Loaded only when Fabric reports mc-dlss present. */
 internal object McDlssIntegration {
     fun install() {
-        BeforeDlssEvaluation.EVENT.register { Lumina.renderWorldIfNeeded() }
+        BeforeDlssEvaluation.EVENT.register {
+            LuminaFrameProfiler.endWorld()
+            Lumina.renderWorldIfNeeded()
+        }
         // Bind at consumption time so vk-lib reports each image's final frame layout.
         RayReconstruction.guides = { Lumina.guides?.let(::guidesOf) }
     }

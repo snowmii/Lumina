@@ -1,0 +1,325 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_realtime_clock : require
+
+// Fresh screen-side transport only; cache radiance is not part of taker transport.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform TakerGiSettings {
+    vec4 traceParams; // x: max distance, y: taker max bounces
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 sceneData; // xyz: current section coordinates
+    vec4 cameraOffset; // xyz: current section-local camera position
+    ivec4 samplingInfo; // x: dimension epoch, y: frame, z: perf probe, w: hollow glass
+    vec4 skyColor; // rgb: environment on miss
+    vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space
+    vec4 sunDirection;
+    vec4 celestialParams; // x: sun, y: moon, z: disk radius
+    ivec4 probeInfo; // x: enable sampled taker clock probes
+};
+
+layout(set = 0, binding = 2) uniform sampler2D normalTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
+layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+layout(set = 0, binding = 8) uniform sampler2D positionTex;
+// Alpha carries primary emission strength; RGB remains legacy specular F0.
+layout(set = 0, binding = 9) uniform sampler2D specularTex;
+// Bindings 10..12 are canonical material atlases declared by bsdf.glsl.
+layout(set = 0, binding = 13) uniform sampler2D primaryMaterialTex;
+layout(set = 0, binding = 21) uniform sampler2D primaryOpticalTex;
+
+#include "include/bsdf.glsl"
+#include "include/skylight.glsl"
+#define LUMINA_GEOMETRY_TABLE_BINDING 7
+// ponytail: nearest four events cap per-invocation state; raise only if deeply layered transparency needs it.
+#define LUMINA_PATH_MAX_EVENTS 4
+#include "include/rt_query.glsl"
+#include "include/giver_taker_gi.glsl"
+
+vec3 adjacentViewPosition(vec2 uv, vec3 center) {
+    vec4 position = texture(positionTex, uv);
+    return position.w > 0.0 ? position.xyz : center;
+}
+
+vec3 viewNormalFromPosition(vec2 uv, vec3 center) {
+    vec2 texel = 1.0 / vec2(textureSize(positionTex, 0));
+    vec3 right = adjacentViewPosition(uv + vec2(texel.x, 0.0), center);
+    vec3 left = adjacentViewPosition(uv - vec2(texel.x, 0.0), center);
+    vec3 up = adjacentViewPosition(uv + vec2(0.0, texel.y), center);
+    vec3 down = adjacentViewPosition(uv - vec2(0.0, texel.y), center);
+    return normalize(cross(right - left, up - down));
+}
+
+uint takerRevision(float revision) {
+    return luminaFinite(revision) && revision >= 0.0 ? uint(revision + 0.5) : 0u;
+}
+
+uint takerProbeClock(bool enabled) {
+    return enabled ? clockRealtime2x32EXT().x : 0u;
+}
+
+void recordTakerProbe(uint stage, bool enabled, uint start) {
+    if (!enabled) return;
+    uint elapsed = clockRealtime2x32EXT().x - start;
+    if (stage == 0u) atomicMax(controlDebug.takerProbe0.x, elapsed);
+    else if (stage == 1u) atomicMax(controlDebug.takerProbe0.y, elapsed);
+    else if (stage == 2u) atomicMax(controlDebug.takerProbe0.z, elapsed);
+    else if (stage == 3u) atomicMax(controlDebug.takerProbe0.w, elapsed);
+    else if (stage == 4u) atomicMax(controlDebug.takerProbe1.x, elapsed);
+    else if (stage == 5u) atomicMax(controlDebug.takerProbe1.y, elapsed);
+    else if (stage == 6u) atomicMax(controlDebug.takerProbe1.z, elapsed);
+    else if (stage == 7u) atomicMax(controlDebug.takerProbe1.w, elapsed);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(positionTex, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    uint pixelIndex = uint(pixel.y * size.x + pixel.x);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec4 rasterPosition = texture(positionTex, uv);
+    if (rasterPosition.w <= 0.0 || !luminaFinite(rasterPosition.xyz)) {
+        imageStore(outputColor, pixel, vec4(0.0));
+        return;
+    }
+
+    bool probeInvocation = probeInfo.x != 0 && (pixelIndex & 0xffu) == 0u;
+    if (probeInvocation) atomicAdd(controlDebug.takerProbe2.x, 1u);
+    uint setupStart = takerProbeClock(probeInvocation);
+    vec4 specularTexel = texture(specularTex, uv);
+    vec4 primaryMaterialTexel = texture(primaryMaterialTex, uv);
+    vec3 albedo = primaryMaterialTexel.rgb;
+    vec4 normalRoughness = texture(normalTex, uv);
+    vec3 shadingNormal = normalRoughness.xyz;
+    if (dot(shadingNormal, shadingNormal) < 0.01) shadingNormal = viewNormalFromPosition(uv, rasterPosition.xyz);
+    shadingNormal = normalize(shadingNormal);
+    // Neighbor positions cross face/depth boundaries at block edges and offset rays through walls.
+    vec3 geometricNormal = shadingNormal;
+    shadingNormal = normalize(mat3(viewToWorld) * shadingNormal);
+    geometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
+    vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * rasterPosition.xyz;
+    vec3 eyePos = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
+    vec3 outgoing = normalize(eyePos - surfacePos);
+    vec4 primaryOpticalTexel = texture(primaryOpticalTex, uv);
+    bool primaryDielectric = primaryOpticalTexel.x > 0.5;
+    LuminaSurface primaryMaterial = luminaSurfaceFromPrimary(
+        albedo, specularTexel.rgb, normalRoughness.a, primaryMaterialTexel.a
+    );
+    primaryMaterial.transmissionWeight = primaryDielectric ? primaryOpticalTexel.y : 0.0;
+    primaryMaterial.ior = primaryDielectric ? primaryOpticalTexel.z : 1.5;
+    recordTakerProbe(0u, probeInvocation, setupStart);
+
+    float blockLightIntensity = max(cameraOffset.w, 0.0);
+    // Primary MRTs already contain the visible surface's material and emission data.
+    uint directStart = takerProbeClock(probeInvocation);
+    vec3 directEmission = primaryMaterialTexel.rgb * specularTexel.a * blockLightIntensity;
+    recordTakerProbe(1u, probeInvocation, directStart);
+    if (dot(directEmission, directEmission) > 1.0e-12) {
+        atomicAdd(controlDebug.dispatch.y, 1u);
+        imageStore(outputColor, pixel, vec4(directEmission, 1.0));
+        return;
+    }
+    atomicAdd(controlDebug.dispatch.x, 1u);
+
+    int maxBounces = clamp(int(traceParams.y + 0.5), 1, 8);
+    float maxDistance = max(traceParams.x, 0.001);
+    uint seed = luminaWangHash(
+        uint(pixel.x) * 1973u ^ uint(pixel.y) * 9277u ^ uint(samplingInfo.y) * 26699u ^ 0xB41u
+    );
+
+    // Concrete path state. Index is edge leaving corresponding vertex.
+    vec3 pathEdgeThroughput[8];
+    int pathLength = 0;
+
+    uint primaryBsdfStart = takerProbeClock(probeInvocation);
+    vec3 direction;
+    LuminaSurface sampledPrimaryMaterial = primaryMaterial;
+    bool inMedium = false;
+    float mediumIor = 1.0;
+    vec3 mediumColor = vec3(1.0);
+    bool hollowGlass = samplingInfo.w != 0;
+    if (primaryDielectric) {
+        vec3 interfaceNormal = dot(outgoing, geometricNormal) > 0.0 ? geometricNormal : -geometricNormal;
+        LuminaDielectricSample dielectric = hollowGlass
+            ? luminaSampleThinDielectric(
+                -outgoing, interfaceNormal, primaryMaterial.ior,
+                primaryMaterial.transmissionWeight, seed
+            )
+            : luminaSampleDielectric(
+                -outgoing, interfaceNormal, 1.0, primaryMaterial.ior,
+                primaryMaterial.transmissionWeight, seed
+            );
+        if (!dielectric.valid) {
+            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
+            imageStore(outputColor, pixel, vec4(0.0));
+            return;
+        }
+        direction = dielectric.direction;
+        if (dielectric.refracted && !hollowGlass) {
+            inMedium = true;
+            mediumIor = primaryMaterial.ior;
+            mediumColor = luminaTranslucentTransmittance(albedo, primaryOpticalTexel.w);
+        }
+        pathEdgeThroughput[0] = dielectric.refracted && hollowGlass
+            ? luminaTranslucentTransmittance(albedo, primaryOpticalTexel.w)
+            : vec3(1.0);
+    } else {
+        LuminaBsdfSample primarySample = luminaSampleBsdf(sampledPrimaryMaterial, shadingNormal, outgoing, seed);
+        if (!(primarySample.pdf > 1.0e-8)) {
+            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
+            imageStore(outputColor, pixel, vec4(0.0));
+            return;
+        }
+        direction = primarySample.direction;
+        vec3 origin = luminaOffsetRayOrigin(surfacePos, geometricNormal, direction);
+        float nDotL = max(dot(shadingNormal, direction), 0.0);
+        if (nDotL <= 1.0e-8) {
+            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
+            imageStore(outputColor, pixel, vec4(0.0));
+            return;
+        }
+        pathEdgeThroughput[0] = primarySample.f * nDotL / primarySample.pdf;
+    }
+    vec3 origin = luminaOffsetRayOrigin(surfacePos, geometricNormal, direction);
+    pathLength = 1;
+    recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
+
+    vec3 result = vec3(0.0);
+    float remainingDistance = maxDistance;
+    bool resolved = false;
+    // Dielectric interfaces do not consume scattering depth; cap raw queries separately.
+    for (int queryStep = 0; queryStep < 16; ++queryStep) {
+        if (remainingDistance <= 1.0e-4 || !luminaFinite(pathEdgeThroughput[pathLength - 1])) break;
+        uint queryStart = takerProbeClock(probeInvocation);
+        LuminaBounceHit path;
+        bool hit = luminaRayQueryNearestMaterial(origin, direction, remainingDistance, path);
+        recordTakerProbe(3u, probeInvocation, queryStart);
+
+        if (!hit) {
+            vec3 segment = inMedium ? luminaBeerLambert(mediumColor, remainingDistance) : vec3(1.0);
+            pathEdgeThroughput[pathLength - 1] *= segment;
+            vec3 terminal = luminaSkylight(
+                direction, sunDirection.xyz, celestialParams.x
+            );
+            uint resolutionStart = takerProbeClock(probeInvocation);
+            for (int edge = pathLength - 1; edge >= 0; --edge) terminal *= pathEdgeThroughput[edge];
+            result = terminal;
+            resolved = true;
+            recordTakerProbe(7u, probeInvocation, resolutionStart);
+            break;
+        }
+
+        pathEdgeThroughput[pathLength - 1] *=
+            inMedium ? luminaBeerLambert(mediumColor, path.distance) : vec3(1.0);
+        remainingDistance -= path.distance;
+        if (remainingDistance <= 1.0e-4) break;
+
+        LuminaHitSurface pathSurface = luminaSurfaceFromHit(
+            path.texel, path.tint, path.uv,
+            dot(path.geometricNormal, direction) > 0.0 ? -path.geometricNormal : path.geometricNormal,
+            path.tangent,
+            dot(path.geometricNormal, direction) > 0.0 ? -path.tangentHandedness : path.tangentHandedness
+        );
+        vec3 emitted = pathSurface.emissionRadiance * blockLightIntensity;
+        if (dot(emitted, emitted) <= 1.0e-12) {
+            emitted = luminaDirectBrightness(path.texel, path.lightLevel, blockLightIntensity);
+        }
+        if (dot(emitted, emitted) > 1.0e-12) {
+            ivec3 sourceSection = sceneData.xyz + ivec3(floor(path.position / 16.0));
+            LuminaSourceKey sourceKey = luminaMakeSourceKey(
+                uint(samplingInfo.x), sourceSection,
+                path.attr.x % LUMINA_MAX_SECTION_GEOMETRIES, path.attr.y
+            );
+            uint sourceRegistrationStart = takerProbeClock(probeInvocation);
+            luminaRegisterPrimarySource(
+                sourceKey, path.attr.x, path.physicalPrimitive, takerRevision(path.blasRevision),
+                emitted, takerRevision(path.blasRevision), uint(samplingInfo.y)
+            );
+            recordTakerProbe(4u, probeInvocation, sourceRegistrationStart);
+            uint resolutionStart = takerProbeClock(probeInvocation);
+            // Legacy directed path used terminal = path.emissiveRadiance; nearest material resolves it here.
+            for (int edge = pathLength - 1; edge >= 0; --edge) emitted *= pathEdgeThroughput[edge];
+            result = emitted;
+            resolved = true;
+            recordTakerProbe(7u, probeInvocation, resolutionStart);
+            break;
+        }
+
+        if (path.translucentLayer) {
+            vec3 interfaceNormal = dot(direction, path.geometricNormal) < 0.0
+                ? normalize(path.geometricNormal) : -normalize(path.geometricNormal);
+            bool entering = dot(direction, path.geometricNormal) < 0.0;
+            float nextIor = entering ? path.ior : 1.0;
+            LuminaDielectricSample dielectric = hollowGlass
+                ? luminaSampleThinDielectric(
+                    direction, interfaceNormal, path.ior, path.transmissionWeight, seed
+                )
+                : luminaSampleDielectric(
+                    direction, interfaceNormal, inMedium ? mediumIor : 1.0,
+                    nextIor, path.transmissionWeight, seed
+                );
+            if (!dielectric.valid) break;
+            vec3 boundaryColor = luminaTranslucentTransmittance(
+                luminaSrgbToLinear(clamp(path.texel.rgb * path.tint, vec3(0.0), vec3(1.0))),
+                path.texel.a
+            );
+            if (dielectric.refracted && hollowGlass) {
+                pathEdgeThroughput[pathLength - 1] *= boundaryColor;
+            } else if (dielectric.refracted) {
+                if (entering) {
+                    inMedium = true;
+                    mediumIor = path.ior;
+                    mediumColor = boundaryColor;
+                } else {
+                    inMedium = false;
+                    mediumIor = 1.0;
+                    mediumColor = vec3(1.0);
+                }
+            }
+            direction = dielectric.direction;
+            origin = luminaOffsetRayOrigin(
+                path.position, normalize(path.geometricNormal), dielectric.direction
+            );
+            continue;
+        }
+
+        uint bounceStart = takerProbeClock(probeInvocation);
+        vec3 hitGeometricNormal = path.geometricNormal;
+        float hitHandedness = path.tangentHandedness;
+        if (dot(hitGeometricNormal, direction) > 0.0) {
+            hitGeometricNormal = -hitGeometricNormal;
+            hitHandedness = -hitHandedness;
+        }
+        LuminaHitSurface hitSurface = luminaSurfaceFromHit(
+            path.texel, path.tint, path.uv, hitGeometricNormal, path.tangent, hitHandedness
+        );
+        if (pathLength >= maxBounces || pathLength >= 8) break;
+
+        LuminaBsdfSample bounceSample = luminaSampleBsdf(
+            hitSurface.material, hitSurface.shadingNormal, normalize(-direction), seed
+        );
+        if (!(bounceSample.pdf > 1.0e-8)) {
+            recordTakerProbe(6u, probeInvocation, bounceStart);
+            break;
+        }
+        float bounceNDotL = max(dot(hitSurface.shadingNormal, bounceSample.direction), 0.0);
+        if (bounceNDotL <= 1.0e-8) {
+            recordTakerProbe(6u, probeInvocation, bounceStart);
+            break;
+        }
+        origin = luminaOffsetRayOrigin(path.position, hitGeometricNormal, bounceSample.direction);
+        direction = bounceSample.direction;
+        pathEdgeThroughput[pathLength] = bounceSample.f * bounceNDotL / bounceSample.pdf;
+        pathLength++;
+        recordTakerProbe(6u, probeInvocation, bounceStart);
+    }
+
+    // No terminal within budget stays exactly zero.
+    if (!resolved || !luminaFinite(result)) {
+        imageStore(outputColor, pixel, vec4(0.0));
+    } else {
+        imageStore(outputColor, pixel, vec4(result, 1.0));
+    }
+}

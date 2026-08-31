@@ -21,7 +21,7 @@ dependencies {
 	implementation("net.fabricmc:fabric-loader:${providers.gradleProperty("loader_version").get()}")
 	implementation("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}")
 	"localRuntime"("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}") { isTransitive = false }
-	implementation("me.snowmii:mc-dlss:1.0.0")
+	compileOnly("me.snowmii:mc-dlss:1.0.0")
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
@@ -98,6 +98,83 @@ val compileHwAmbientShader = tasks.register<Exec>("compileHwAmbientShader") {
 	)
 }
 
+val compileHwGiverShader = tasks.register<Exec>("compileHwGiverShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/giver_gi_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/giver_gi_hw.spv")
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/skylight.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+	)
+	outputs.file(output)
+	commandLine(file("$vulkanSdk/bin/glslc.exe"), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
+val compileHwSunVisibilityShader = tasks.register<Exec>("compileHwSunVisibilityShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/sun_visibility_gi_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/sun_visibility_gi_hw.spv")
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/sun_shade.glsl"),
+	)
+	outputs.file(output)
+	commandLine(file("$vulkanSdk/bin/glslc.exe"), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
+val compileHwMaintenanceShader = tasks.register<Exec>("compileHwMaintenanceShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/maintain_gi_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/maintain_gi_hw.spv")
+	inputs.files(input, file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"))
+	outputs.file(output)
+	commandLine(file("$vulkanSdk/bin/glslc.exe"), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
+val compileHwResolveShader = tasks.register<Exec>("compileHwResolveShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.spv")
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+	)
+	outputs.file(output)
+	commandLine(file("$vulkanSdk/bin/glslc.exe"), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
+val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
+	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
+	val shaderDir = file("src/main/resources/assets/lumina/shaders")
+	val input = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.spv")
+	inputs.files(
+		input,
+		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/skylight.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
+		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
+	)
+	outputs.file(output)
+	commandLine(file("$vulkanSdk/bin/glslc.exe"), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
 val compileHwDebugShader = tasks.register<Exec>("compileHwDebugShader") {
 	val vulkanSdk = System.getenv("VULKAN_SDK") ?: "C:\\VulkanSDK\\1.4.357.0"
 	val shaderDir = file("src/main/resources/assets/lumina/shaders")
@@ -111,7 +188,17 @@ val compileHwDebugShader = tasks.register<Exec>("compileHwDebugShader") {
 tasks.processResources {
 	val version = version
 	inputs.property("version", version)
-	dependsOn(compileHwShaders, compileHwEmissiveShader, compileHwAmbientShader, compileHwDebugShader)
+	dependsOn(
+		compileHwShaders,
+		compileHwEmissiveShader,
+		compileHwAmbientShader,
+		compileHwDebugShader,
+		compileHwGiverShader,
+		compileHwSunVisibilityShader,
+		compileHwTakerShader,
+		compileHwMaintenanceShader,
+		compileHwResolveShader,
+	)
 
 	filesMatching("fabric.mod.json") {
 		expand("version" to version)
@@ -127,8 +214,20 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") }.configur
 	dependsOn(gradle.includedBuild("mc-dlss").task(":streamline:provisionStreamlineSdk"))
 	jvmArgs("--enable-native-access=ALL-UNNAMED")
 	args("--graphicsBackend", "vulkan")
+	args("--quickPlaySingleplayer", "ray-tracing-test-place")
 	args("-DMC_DEBUG_ENABLED")
 	args("-DMC_DEBUG_HOTKEYS")
+	// Temporary device-loss probes; enable each independently with a Gradle property.
+	if (providers.gradleProperty("disableHwGiDispatch").orNull == "true") {
+		environment("LUMINA_DISABLE_HW_GI_DISPATCH", "1")
+	}
+	if (providers.gradleProperty("skipHwTlasBuild").orNull == "true") {
+		environment("LUMINA_SKIP_HW_TLAS_BUILD", "1")
+	}
+	if (providers.gradleProperty("vkValidation").orNull == "true") {
+		environment("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation")
+		systemProperty("mc.dlss.disable-vulkan-proxies", "true")
+	}
 	systemProperty("mc.dlss.sdk-path", dlssData.absolutePath)
 	systemProperty("mc.dlss.data-path", dlssData.absolutePath)
 	for (name in listOf("enabled", "mode", "preset", "output-width", "output-height", "debug-log")) {
@@ -152,7 +251,18 @@ java {
 	targetCompatibility = JavaVersion.VERSION_25
 }
 
-tasks.named("sourcesJar") { dependsOn(compileHwShaders, compileHwEmissiveShader, compileHwAmbientShader, compileHwDebugShader) }
+tasks.named("sourcesJar") {
+	dependsOn(
+		compileHwShaders,
+		compileHwEmissiveShader,
+		compileHwAmbientShader,
+		compileHwDebugShader,
+		compileHwGiverShader,
+		compileHwTakerShader,
+		compileHwMaintenanceShader,
+		compileHwResolveShader,
+	)
+}
 
 tasks.jar {
 	val projectName = project.name

@@ -18,7 +18,7 @@ layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 8) uniform sampler2D positionTex;
 
-#define LUMINA_NON_OPAQUE_ATTR_BINDING 7
+#define LUMINA_GEOMETRY_TABLE_BINDING 7
 #include "include/rt_query.glsl"
 
 uint wangHash(uint seed) {
@@ -68,7 +68,7 @@ vec3 currentInstanceTrianglesDebug(
     );
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
-            && int(rayQueryGetIntersectionInstanceIdEXT(query, false)) == targetInstance) {
+            && int(rayQueryGetIntersectionInstanceCustomIndexEXT(query, false)) == targetInstance) {
             rayQueryConfirmIntersectionEXT(query);
         }
     }

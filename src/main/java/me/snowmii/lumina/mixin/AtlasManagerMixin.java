@@ -1,5 +1,7 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.Lumina;
+import me.snowmii.lumina.engine.HardwareGiverTakerGi;
 import me.snowmii.lumina.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
@@ -26,6 +28,7 @@ public abstract class AtlasManagerMixin {
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<java.util.concurrent.CompletableFuture<Void>> cir
     ) {
         lumina$resourceManager = state.resourceManager();
+        Lumina.luminaRenderer.invalidateGeometryEpoch();
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("TAIL"))
@@ -34,11 +37,14 @@ public abstract class AtlasManagerMixin {
         if (resources == null) return;
         SpriteLoader.Preparations blocks = pending.get(AtlasIds.BLOCKS).join();
         PbrMaterialAtlases.reload(resources, blocks);
+        HardwareGiverTakerGi.INSTANCE.invalidate();
     }
 
     @Inject(method = "close", at = @At("HEAD"))
     private void lumina$closePbrAtlases(CallbackInfo ci) {
+        Lumina.luminaRenderer.waitForGpuIdle();
         PbrMaterialAtlases.close();
+        HardwareGiverTakerGi.INSTANCE.invalidate();
         lumina$resourceManager = null;
     }
 }

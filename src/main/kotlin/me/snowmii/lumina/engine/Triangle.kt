@@ -110,8 +110,9 @@ class PackedTriangles(
     }
 }
 
+/** Negative values select per-texel PBR emission; positive values are uniform vanilla emission. */
 internal fun normalizedLightLevel(pbrLevel: Float, vanillaLevel: Float): Float =
-    (if (pbrLevel > 0f) pbrLevel else vanillaLevel / 15f).coerceIn(0f, 1f)
+    if (pbrLevel > 0f) -pbrLevel.coerceIn(0f, 1f) else (vanillaLevel / 15f).coerceIn(0f, 1f)
 
 internal fun triangleArea(data: FloatArray, base: Int): Float {
     val abx = data[base + 3] - data[base]
@@ -189,7 +190,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         meta[count] = cellIndex or
                 (if (opaque) PackedTriangles.META_OPAQUE else 0) or
                 (if (translucent) PackedTriangles.META_TRANSLUCENT else 0)
-        if (lightLevel > 0f) {
+        if (lightLevel != 0f) {
             ensureEmissive(emissiveCount + 1)
             val eBase = emissiveCount * PackedTriangles.FLOATS_PER_TRI
             System.arraycopy(posUvLight, base, emissivePosUvLight, eBase, PackedTriangles.FLOATS_PER_TRI)

@@ -22,6 +22,13 @@ import kotlin.math.sqrt
 
 internal enum class MaterialMip { LINEAR, NORMAL_AO }
 
+/** Eight-bit optical packing shared by raster and hardware material decoders. */
+internal const val CANONICAL_IOR_MIN = 1f
+internal const val CANONICAL_IOR_MAX = 3f
+internal fun encodeCanonicalIor(ior: Float): Float =
+    ((ior.coerceIn(CANONICAL_IOR_MIN, CANONICAL_IOR_MAX) - CANONICAL_IOR_MIN) /
+        (CANONICAL_IOR_MAX - CANONICAL_IOR_MIN))
+
 internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     fun average(shift: Int) = pixels.sumOf { it ushr shift and 255 }.div(pixels.size.toFloat()).roundToInt()
     fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
@@ -101,8 +108,8 @@ object PbrMaterialAtlases {
         emissionAtlas = EmissionAtlas.EMPTY
     }
 
-    /** Maximum PBR emission under one rendered triangle/quad UV set. */
-    fun emissionStrength(uvs: FloatArray): Float {
+    /** Sprite-level maximum used only to admit triangles; shaders resolve actual emission per texel. */
+    fun emissionCandidateStrength(uvs: FloatArray): Float {
         val atlas = emissionAtlas
         var result = 0
         for (vertex in 0 until uvs.size / 2) {
@@ -219,7 +226,11 @@ object PbrMaterialAtlases {
         return TranslatedSprite(
             SpriteContents(id, FrameSize(width, height), image(argb(255, 128, 128, 255))),
             SpriteContents(id, FrameSize(width, height), image(argb(255, 0, 0, 255))),
-            SpriteContents(id, FrameSize(width, height), image(argb(255, 255, 0, 0))),
+            SpriteContents(
+                id,
+                FrameSize(width, height),
+                image(argb(byte(encodeCanonicalIor(1.5f)), 255, 0, 255)),
+            ),
             0,
         )
     }
@@ -301,12 +312,13 @@ object PbrMaterialAtlases {
     )
 
     private fun propertiesPixel(sample: CanonicalMaterialSample) = argb(
-        255,
+        byte(encodeCanonicalIor(sample.ior)),
         byte(sample.diffuseWeight),
         byte(sample.emissionStrength),
-        0,
+        byte(sample.transmissionWeight),
     )
 
+    /** Mark whole sprite as a candidate; this atlas must never drive final radiance. */
     private fun copyEmission(
         translated: TranslatedSprite,
         base: TextureAtlasSprite,

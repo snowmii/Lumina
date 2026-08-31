@@ -19,6 +19,15 @@ class BsdfTest {
     )
 
     @Test
+    fun translucentColorUsesTextureAlphaWithoutWashingOut() {
+        val color = Bsdf.Vec3(0.2f, 0.6f, 1f)
+
+        assertEquals(Bsdf.Vec3(1f, 1f, 1f), Bsdf.translucentTransmittance(color, 0f))
+        assertEquals(Bsdf.Vec3(0.6f, 0.8f, 1f), Bsdf.translucentTransmittance(color, 0.25f))
+        assertEquals(color, Bsdf.translucentTransmittance(color, 1f))
+    }
+
+    @Test
     fun f0ZeroReducesToLambert() {
         val material = diffuseOnly()
         val incoming = Bsdf.Vec3(0.3f, 0.8f, 0.2f).normalized()

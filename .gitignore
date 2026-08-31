@@ -41,4 +41,9 @@ replay_*.log
 /docs/*
 !/docs/pbr-support-plan.md
 !/docs/radiance-cache-plan.md
+!/docs/giver-taker-gi-spec.md
+!/docs/cpu-acceleration-plan.md
 /.codegraph/
+/tools/
+/.cursor/
+/scripts/

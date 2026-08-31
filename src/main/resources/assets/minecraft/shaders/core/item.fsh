@@ -83,12 +83,11 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
-    LuminaMaterial material = luminaUnmaterialled();
-    vec3 normal = normalize(luminaViewNormal);
-    luminaNormal = vec4(gl_FrontFacing ? normal : -normal, material.linearRoughness);
-    luminaPosition = vec4(luminaViewPosition, 1.0);
-    luminaDiffuseAlbedo = vec4(luminaSrgbToLinear(color.rgb), 1.0);
-    luminaSpecularAlbedo = vec4(material.specularF0, 1.0);
+    // Items stay raster layers outside terrain GI scope.
+    luminaNormal = vec4(0.0);
+    luminaPosition = vec4(0.0);
+    luminaDiffuseAlbedo = vec4(0.0);
+    luminaSpecularAlbedo = vec4(0.0);
     #endif
     #endif
 }

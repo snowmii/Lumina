@@ -23,7 +23,6 @@ object HardwareRayTracer {
 	private var emissiveOutput: HardwareRayOutput? = null
 	private var ambientOutput: HardwareRayOutput? = null
 	private var ambientDebugOutput: HardwareRayOutput? = null
-	private var sceneAcceleration: SceneAcceleration? = null
 	private var loggedTraceFailure = false
 	private var loggedEmissiveFailure = false
 	private var loggedAmbientFailure = false
@@ -41,57 +40,17 @@ object HardwareRayTracer {
 		loggedAmbientFailure = false
 	}
 
-	fun beginFrame() {
-		sceneAcceleration?.beginFrame()
-	}
+	fun beginFrame() = HardwareRayAcceleration.beginFrame()
 
-	/** Sync BLAS/TLAS once per frame before any HW trace pass. */
-	fun prepareSceneAcceleration(hwScene: HardwareRayScene, cameraBlock: BlockPos): Boolean {
-		if (!HardwareRaySupport.available()) return false
-		val acceleration = sceneAcceleration ?: return false
-		val context = HardwareRaySupport.context() ?: return false
-		if (hwScene.consumeInvalidate()) {
-			acceleration.invalidateAll()
-		}
-		val sectionX = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.x)
-		val sectionY = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.y)
-		val sectionZ = net.minecraft.core.SectionPos.blockToSectionCoord(cameraBlock.z)
-		val sectionRadius = LuminaConfig.accelSectionRadius
-		val pending = hwScene.pendingUploads(sectionX, sectionY, sectionZ)
-		if (!acceleration.needsSync(sectionX, sectionY, sectionZ, sectionRadius, pending.isNotEmpty())) {
-			return acceleration.ready
-		}
-		return runCatching {
-			val commandBuffer = context.allocateRecordingCommandBuffer()
-			acceleration.sync(pending, sectionX, sectionY, sectionZ, sectionRadius, commandBuffer)
-			context.enqueueOnEngineEncoder(commandBuffer)
-			acceleration.commitUploads()
-			hwScene.releaseCpuAfterAccel(acceleration.takeRebuiltKeys())
-			hwScene.requestRecapture(acceleration.takeCulledKeys())
-			acceleration.ready
-		}.onFailure { error ->
-			acceleration.abandonUploads()
-			val oom = error.message?.contains("VkResult -2") == true ||
-				error.message?.contains("OUT_OF_DEVICE_MEMORY", ignoreCase = true) == true
-			if (oom) {
-				logger.warn("Hardware accel VRAM pressure (will retry): {}", error.message)
-			} else {
-				logger.warn("Hardware accel sync failed; disabling HW rays for this session", error)
-				HardwareRaySupport.disableAfterFailure(error.message ?: "accel sync failed")
-			}
-		}.getOrDefault(false)
-	}
+	/** Compatibility seam while renderer migrates to the separate giver/taker orchestrator. */
+	fun prepareSceneAcceleration(hwScene: HardwareRayScene, cameraBlock: BlockPos): Boolean =
+		HardwareRayAcceleration.prepare(hwScene, cameraBlock)
 
-	private fun currentTlas(): Long {
-		val acceleration = sceneAcceleration ?: return 0L
-		return if (acceleration.ready) acceleration.tlasHandle() else 0L
-	}
+	private fun currentTlas(): Long = HardwareRayAcceleration.tlasHandle()
 
-	fun accelDebugSnapshot(): AccelDebugSnapshot? = sceneAcceleration?.debugSnapshot()
+	fun accelDebugSnapshot(): AccelDebugSnapshot? = HardwareRayAcceleration.debugSnapshot()
 
 	private fun closeResources() {
-		// Scene wait-idles its device before any resource used by pending frames is destroyed.
-		sceneAcceleration?.close(); sceneAcceleration = null
 		sunPipeline?.close(); sunPipeline = null
 		emissivePipeline?.close(); emissivePipeline = null
 		ambientPipeline?.close(); ambientPipeline = null
@@ -110,34 +69,33 @@ object HardwareRayTracer {
 						context,
 						descriptorCount = 14,
 						tlasBinding = 5,
-						attrBinding = 7,
+						geometryTableBinding = 7,
 					)
 					emissivePipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/emissive_ray_hw.spv",
 						descriptorCount = 12,
 						tlasBinding = 5,
-						attrBinding = 9,
+						geometryTableBinding = 9,
 					)
 					ambientPipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/ambient_ray_hw.spv",
 						descriptorCount = 14,
 						tlasBinding = 5,
-						attrBinding = 7,
+						geometryTableBinding = 7,
 					)
 					ambientDebugPipeline = HardwareRayPipeline(
 						context,
 						"assets/lumina/shaders/ray_debug_hw.spv",
 						descriptorCount = 9,
 						tlasBinding = 5,
-						attrBinding = 7,
+						geometryTableBinding = 7,
 					)
 					sunOutput = HardwareRayOutput(context)
 					emissiveOutput = HardwareRayOutput(context)
 					ambientOutput = HardwareRayOutput(context)
 					ambientDebugOutput = HardwareRayOutput(context)
-					sceneAcceleration = SceneAcceleration(context)
 					logger.info("Hardware sun, emissive, and ambient compute initialized")
 				}.onFailure {
 					logger.warn("Hardware ray compute init failed; using software rays", it)
@@ -170,7 +128,7 @@ object HardwareRayTracer {
 				requireBinding(frame.depth),
 				storageOutput,
 				tlas,
-				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+				HardwareRayAcceleration.geometryTableHandle(),
 				extraTextures = listOf(
 					requireBinding(frame.blockAtlas),
 					requireBinding(frame.position),
@@ -220,7 +178,7 @@ object HardwareRayTracer {
 				requireBinding(frame.depth),
 				storageOutput,
 				tlas,
-				sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+				HardwareRayAcceleration.geometryTableHandle(),
 				extraTextures = listOf(
 					requireBinding(scene.emissives),
 					requireBinding(scene.emissiveRanges),
@@ -269,7 +227,7 @@ object HardwareRayTracer {
 					requireBinding(frame.depth),
 					storageOutput,
 					tlas,
-					sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+					HardwareRayAcceleration.geometryTableHandle(),
 					extraTextures = listOf(
 						requireBinding(frame.blockAtlas),
 						requireBinding(frame.position),
@@ -282,7 +240,7 @@ object HardwareRayTracer {
 					requireBinding(frame.depth),
 					storageOutput,
 					tlas,
-					sceneAcceleration?.nonOpaqueAttrsHandle() ?: 0L,
+					HardwareRayAcceleration.geometryTableHandle(),
 					extraTextures = listOf(
 						requireBinding(frame.blockAtlas),
 						requireBinding(frame.position),
@@ -381,7 +339,7 @@ object HardwareRayTracer {
 				.putIVec4(
 					frame.emissiveCount,
 					frame.frameIndex,
-					LuminaConfig.lightReguess.coerceIn(0, 8),
+					0,
 					frame.raysPerPixel,
 				)
 				.putVec4(0f, 0f, 0f, 0f)
@@ -409,7 +367,7 @@ object HardwareRayTracer {
 		buildAmbientSettings(frame, 0, -1)
 
 	private fun buildRayDebugSettings(frame: AmbientRayFrame, debugMode: Int): java.nio.ByteBuffer =
-		buildAmbientSettings(frame, debugMode, sceneAcceleration?.currentSectionInstanceId() ?: -1)
+		buildAmbientSettings(frame, debugMode, HardwareRayAcceleration.currentSectionInstanceId())
 
 	private fun buildAmbientSettings(
 		frame: AmbientRayFrame,
@@ -437,7 +395,7 @@ object HardwareRayTracer {
 				.putIVec4(
 					mode,
 					frame.frameIndex,
-					LuminaConfig.lightReguess.coerceIn(0, 8),
+					0,
 					frame.raysPerPixel,
 				)
 				.putVec4(frame.skyColor.x, frame.skyColor.y, frame.skyColor.z, 0f)

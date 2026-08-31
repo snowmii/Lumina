@@ -21,7 +21,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
 		frustum: Frustum,
 		partialTicks: Float,
 	) {
-		val snapshot = HardwareRayTracer.accelDebugSnapshot() ?: return
+		val snapshot = HardwareRayAcceleration.debugSnapshot() ?: return
 		if (!snapshot.ready || snapshot.blases.isEmpty()) return
 
 		val origin = AABB(

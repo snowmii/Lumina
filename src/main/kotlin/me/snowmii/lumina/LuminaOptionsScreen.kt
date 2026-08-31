@@ -1,6 +1,6 @@
 package me.snowmii.lumina
-import me.snowmii.lumina.engine.*
 
+import me.snowmii.lumina.engine.HardwareRaySupport
 import net.minecraft.client.Minecraft
 import net.minecraft.client.OptionInstance
 import net.minecraft.client.gui.screens.Screen
@@ -15,128 +15,74 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     Component.translatable("options.lumina.title")
 ) {
     private val enabled = OptionInstance.createBoolean(
-        "options.lumina.enabled",
-        OptionInstance.noTooltip(),
-        LuminaConfig.enabled,
+        "options.lumina.enabled", OptionInstance.noTooltip(), LuminaConfig.enabled,
     ) {
         LuminaConfig.enabled = it
-        applyModeChange()
+        HardwareRaySupport.refreshEnabled()
+        if (it) Lumina.luminaRenderer.refreshAccelRadius()
     }
     private val sunAzimuth = OptionInstance(
-        "options.lumina.sun_azimuth",
-        OptionInstance.noTooltip(),
-        { caption, value ->
-            Component.translatable(
-                "options.generic_value",
-                caption,
-                Component.literal("${((value - 0.5) * 360.0).roundToInt()}\u00b0")
-            )
-        },
+        "options.lumina.sun_azimuth", OptionInstance.noTooltip(),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value - 0.5) * 360.0).roundToInt()}°")) },
         OptionInstance.UnitDouble.INSTANCE,
         LuminaConfig.sunAzimuthOffsetDegrees / 360.0 + 0.5,
-        { LuminaConfig.sunAzimuthOffsetDegrees = (it - 0.5) * 360.0 }
+        { LuminaConfig.sunAzimuthOffsetDegrees = (it - 0.5) * 360.0 },
     )
     private val sunIntensity = OptionInstance(
-        "options.lumina.sun_intensity",
-        OptionInstance.noTooltip(),
-        { caption, value ->
-            Component.translatable(
-                "options.generic_value",
-                caption,
-                Component.literal("${((value * 19.9 + 0.1) * 20.0).roundToInt() / 10.0}")
-            )
-        },
+        "options.lumina.sun_intensity", OptionInstance.noTooltip(),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${(value * 200.0).roundToInt() / 10.0}")) },
         OptionInstance.UnitDouble.INSTANCE,
-        (LuminaConfig.sunIntensityMultiplier - 0.1) / 19.9,
-        { LuminaConfig.sunIntensityMultiplier = it * 19.9 + 0.1 }
+        LuminaConfig.sunIntensityMultiplier / 20.0,
+        { LuminaConfig.sunIntensityMultiplier = it * 20.0 },
     )
-    private val blockLightIntensity = OptionInstance(
-        "options.lumina.block_light_intensity",
-        OptionInstance.noTooltip(),
-        { caption, value ->
-            Component.translatable(
-                "options.generic_value",
-                caption,
-                Component.literal("${((value * 19.9 + 0.1) * 20.0).roundToInt() / 10.0}")
-            )
-        },
+    private val sunDiskSize = OptionInstance(
+        "options.lumina.sun_disk_size", OptionInstance.noTooltip(),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 9.9 + 0.1) * 10.0).roundToInt() / 10.0}°")) },
         OptionInstance.UnitDouble.INSTANCE,
-        (LuminaConfig.blockLightIntensityMultiplier - 0.1) / 19.9,
-        { LuminaConfig.blockLightIntensityMultiplier = it * 19.9 + 0.1 }
+        (LuminaConfig.sunDiskSizeDegrees - 0.1) / 9.9,
+        { LuminaConfig.sunDiskSizeDegrees = it * 9.9 + 0.1 },
     )
-    private val sunRayMode = rayModeOption("options.lumina.sun_ray_mode", { LuminaConfig.sunRayMode }) {
-        LuminaConfig.sunRayMode = it
-        applyModeChange()
-    }
-    private val sunMaxBounces = OptionInstance(
-        "options.lumina.sun_max_bounces",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.sun_max_bounces.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(1, 8),
-        LuminaConfig.sunMaxBounces.coerceIn(1, 8),
-        { LuminaConfig.sunMaxBounces = it }
-    )
-    private val emissiveRayMode = rayModeOption("options.lumina.emissive_ray_mode", { LuminaConfig.emissiveRayMode }) {
-        LuminaConfig.emissiveRayMode = it
-        applyModeChange()
-    }
-    private val ambientRayMode = OptionInstance.createBoolean(
-        "options.lumina.ambient_ray_mode",
-        OptionInstance.noTooltip(),
-        LuminaConfig.ambientRayMode == RayPassMode.HARDWARE,
-    ) { enabled ->
-        LuminaConfig.ambientRayMode = if (enabled) RayPassMode.HARDWARE else RayPassMode.OFF
-        applyModeChange()
-    }
-    private val ambientMaxBounces = OptionInstance(
-        "options.lumina.ambient_max_bounces",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.ambient_max_bounces.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(1, 8),
-        LuminaConfig.ambientMaxBounces.coerceIn(1, 8),
-        { LuminaConfig.ambientMaxBounces = it }
-    )
-    private val hwAccelSectionRadius = OptionInstance(
-        "options.lumina.hw_accel_section_radius",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.hw_accel_section_radius.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(1, 16),
+    private val blockLightIntensity = intensityOption("options.lumina.block_light_intensity", LuminaConfig.blockLightIntensityMultiplier) { LuminaConfig.blockLightIntensityMultiplier = it }
+    private val giverEnabled = OptionInstance.createBoolean(
+        "options.lumina.giver_enabled", OptionInstance.noTooltip(), LuminaConfig.giverEnabled,
+    ) { LuminaConfig.giverEnabled = it }
+    private val takerMaxBounces = intOption(
+        "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip", 1, 8,
+        LuminaConfig.takerMaxBounces,
+    ) { LuminaConfig.takerMaxBounces = it }
+    private val giverMaxBounces = intOption(
+        "options.lumina.giver_max_bounces", "options.lumina.giver_max_bounces.tooltip", 1, 8,
+        LuminaConfig.giverMaxBounces,
+    ) { LuminaConfig.giverMaxBounces = it }
+    private val giverSourcesPerFrame = intOption(
+        "options.lumina.giver_sources_per_frame", "options.lumina.giver_sources_per_frame.tooltip", 1, 4096,
+        LuminaConfig.giverSourcesPerFrame,
+    ) { LuminaConfig.giverSourcesPerFrame = it }
+    private val hollowGlass = OptionInstance.createBoolean(
+        "options.lumina.hollow_glass", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.hollow_glass.tooltip")
+        ), LuminaConfig.hollowGlass,
+    ) { LuminaConfig.hollowGlass = it }
+    private val hwAccelSectionRadius = intOption(
+        "options.lumina.hw_accel_section_radius", "options.lumina.hw_accel_section_radius.tooltip", 1, 16,
         LuminaConfig.accelSectionRadius,
-        {
-            LuminaConfig.hwAccelSectionRadius = it
-            Lumina.luminaRenderer.refreshAccelRadius()
-        }
-    )
-    private val raysPerPixel = OptionInstance(
-        "options.lumina.rays_per_pixel",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.rays_per_pixel.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(1, 16),
-        LuminaConfig.raysPerPixel.coerceIn(1, 16),
-        { LuminaConfig.raysPerPixel = it }
-    )
-    private val lightReguess = OptionInstance(
-        "options.lumina.light_reguess",
-        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.light_reguess.tooltip")),
-        { caption, value -> Component.translatable("options.generic_value", caption, value) },
-        OptionInstance.IntRange(0, 8),
-        LuminaConfig.lightReguess.coerceIn(0, 8),
-        { LuminaConfig.lightReguess = it }
-    )
+    ) {
+        LuminaConfig.hwAccelSectionRadius = it
+        Lumina.luminaRenderer.refreshAccelRadius()
+    }
 
     override fun addOptions() {
         list!!.addBig(enabled)
         list!!.addBig(sunAzimuth)
         list!!.addBig(sunIntensity)
+        list!!.addBig(sunDiskSize)
         list!!.addBig(blockLightIntensity)
-        list!!.addBig(sunRayMode)
-        list!!.addBig(sunMaxBounces)
-        list!!.addBig(emissiveRayMode)
-        list!!.addBig(ambientRayMode)
-        list!!.addBig(ambientMaxBounces)
+        list!!.addBig(giverEnabled)
+        list!!.addBig(takerMaxBounces)
+        list!!.addBig(giverMaxBounces)
+        list!!.addBig(giverSourcesPerFrame)
+        list!!.addBig(hollowGlass)
         list!!.addBig(hwAccelSectionRadius)
-        list!!.addBig(raysPerPixel)
-        list!!.addBig(lightReguess)
     }
 
     override fun removed() {
@@ -144,29 +90,28 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         super.removed()
     }
 
-    /** A scene that was idle holds no captures, so re-arm HW support and repopulate. */
-    private fun applyModeChange() {
-        HardwareRaySupport.refreshEnabled()
-        Lumina.luminaRenderer.refreshRayModes()
-    }
-
-    private fun rayModeOption(
+    private fun intOption(
         key: String,
-        getter: () -> RayPassMode,
-        setter: (RayPassMode) -> Unit,
-    ): OptionInstance<Int> = OptionInstance(
+        tooltip: String,
+        min: Int,
+        max: Int,
+        initial: Int,
+        setter: (Int) -> Unit,
+    ) = OptionInstance(
+        key,
+        OptionInstance.cachedConstantTooltip(Component.translatable(tooltip)),
+        { caption, value -> Component.translatable("options.generic_value", caption, value) },
+        OptionInstance.IntRange(min, max),
+        initial.coerceIn(min, max),
+        setter,
+    )
+
+    private fun intensityOption(key: String, initial: Double, setter: (Double) -> Unit) = OptionInstance(
         key,
         OptionInstance.noTooltip(),
-        { caption, value ->
-            val mode = RayPassMode.fromOrdinal(value)
-            Component.translatable(
-                "options.generic_value",
-                caption,
-                Component.translatable("options.lumina.ray_mode.${mode.name.lowercase()}")
-            )
-        },
-        OptionInstance.IntRange(0, 2),
-        getter().ordinal,
-        { setter(RayPassMode.fromOrdinal(it)) }
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 19.9 + 0.1) * 20.0).roundToInt() / 10.0}")) },
+        OptionInstance.UnitDouble.INSTANCE,
+        (initial - 0.1) / 19.9,
+        { setter(it * 19.9 + 0.1) },
     )
 }

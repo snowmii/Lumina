@@ -31,14 +31,10 @@ object Lumina : ClientModInitializer {
     @JvmField
     val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
 
-    @JvmField
-    val AMBIENT_NORMAL_DEBUG: Identifier = id("ambient_normals")
-
-    @JvmField
-    val CURRENT_BLAS_WIREFRAME_DEBUG: Identifier = id("current_blas_wireframe")
-
-    @JvmField
-    val CURRENT_BLAS_DEPTH_DEBUG: Identifier = id("current_blas_depth")
+    // Legacy debug IDs remain for source compatibility; no longer registered at runtime.
+    @JvmField val AMBIENT_NORMAL_DEBUG: Identifier = id("ambient_normals")
+    @JvmField val CURRENT_BLAS_WIREFRAME_DEBUG: Identifier = id("current_blas_wireframe")
+    @JvmField val CURRENT_BLAS_DEPTH_DEBUG: Identifier = id("current_blas_depth")
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -53,21 +49,12 @@ object Lumina : ClientModInitializer {
         LuminaVkBootstrap.install()
         LuminaConfig.loadConfig()
         HardwareRaySupport.refreshEnabled()
+        HardwareRayAcceleration.install()
+        HardwareGiverTakerGi.install()
+        LuminaFrameProfiler.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
+        DebugScreenEntriesInvoker.luminaRegister(id("taker_probe"), LuminaTakerProbeDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
-        DebugScreenEntriesInvoker.luminaRegister(
-            AMBIENT_NORMAL_DEBUG,
-            LuminaMaterialDebugEntry,
-        )
-        DebugScreenEntriesInvoker.luminaRegister(
-            CURRENT_BLAS_WIREFRAME_DEBUG,
-            LuminaMaterialDebugEntry,
-        )
-        DebugScreenEntriesInvoker.luminaRegister(
-            CURRENT_BLAS_DEPTH_DEBUG,
-            LuminaMaterialDebugEntry,
-        )
-
         if (mcDlssLoaded) McDlssIntegration.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
@@ -81,19 +68,12 @@ object Lumina : ClientModInitializer {
 
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
-    fun wantsHardwareRays(): Boolean =
-        LuminaConfig.enabled && (LuminaConfig.sunRayMode == RayPassMode.HARDWARE ||
-                LuminaConfig.emissiveRayMode == RayPassMode.HARDWARE ||
-                LuminaConfig.ambientRayMode == RayPassMode.HARDWARE)
+    /** Hardware giver/taker GI is Lumina's only final lighting path. */
+    @JvmStatic
+    fun wantsHardwareRays(): Boolean = LuminaConfig.enabled
 
-    /**
-     * Whether the software DDA scene is needed at all. HARDWARE passes never fall back to
-     * software, so nothing captures or uploads [me.snowmii.lumina.engine.RayScene] unless a
-     * pass is explicitly SOFTWARE. Ambient has no software path.
-     */
-    fun wantsSoftwareRays(): Boolean =
-        LuminaConfig.enabled && (LuminaConfig.sunRayMode == RayPassMode.SOFTWARE ||
-                LuminaConfig.emissiveRayMode == RayPassMode.SOFTWARE)
+    /** Legacy software ray scene is never captured or uploaded after cutover. */
+    fun wantsSoftwareRays(): Boolean = false
 
 
     @Volatile

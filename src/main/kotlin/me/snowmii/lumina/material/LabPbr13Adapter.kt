@@ -15,7 +15,11 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
         val normal = normalTexel?.let(::decodeNormal) ?: CanonicalMaterialSample.UNMATERIALLED.tangentNormal
         val ao = normalTexel?.b?.div(255f) ?: 1f
         if (specularTexel == null) {
-            return CanonicalMaterialSample.UNMATERIALLED.copy(tangentNormal = normal, ambientOcclusion = ao)
+            return CanonicalMaterialSample.UNMATERIALLED.copy(
+                tangentNormal = normal,
+                normalAvailable = normalTexel != null,
+                ambientOcclusion = ao,
+            )
         }
 
         val smoothness = specularTexel.r / 255f
@@ -29,6 +33,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
 
         return CanonicalMaterialSample(
             tangentNormal = normal,
+            normalAvailable = normalTexel != null,
             ambientOcclusion = ao,
             specularF0 = f0,
             linearRoughness = roughness,

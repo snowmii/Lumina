@@ -39,6 +39,11 @@ object Bsdf {
         fun luminance() = dot(Vec3(0.2126f, 0.7152f, 0.0722f))
     }
 
+    fun translucentTransmittance(linearColor: Vec3, alpha: Float): Vec3 {
+        val weight = sqrt(alpha.coerceIn(0f, 1f))
+        return Vec3(1f, 1f, 1f) * (1f - weight) + linearColor * weight
+    }
+
     private fun safeDiv(n: Float, d: Float) = n / max(d, 1e-8f)
     private fun clampRoughness(r: Float) = r.coerceIn(0.045f, 1f)
 
@@ -73,6 +78,11 @@ object Bsdf {
             return Vec3(0f, 0f, 0f)
         }
 
+        val weight = material.diffuseWeight.coerceIn(0f, 1f)
+        if (material.specularF0.luminance() <= 1e-8f) {
+            return material.diffuseAlbedo * (1f / PI.toFloat()) * weight
+        }
+
         var h = outgoing + incoming
         if (h.dot(h) < 1e-12f) return Vec3(0f, 0f, 0f)
         h = h.normalized()
@@ -83,14 +93,8 @@ object Bsdf {
         val f = schlickFresnel(material.specularF0, vDotH)
         val d = ggxD(nDotH, alpha)
         val g = smithG1(nDotL, alpha) * smithG1(nDotV, alpha)
-        val diffuseOnly = material.specularF0.luminance() <= 1e-8f
-        val specular = if (diffuseOnly) Vec3(0f, 0f, 0f) else f * safeDiv(d * g, 4f * nDotV * nDotL)
-        val weight = material.diffuseWeight.coerceIn(0f, 1f)
-        val diffuse = if (diffuseOnly) {
-            material.diffuseAlbedo * (1f / PI.toFloat()) * weight
-        } else {
-            material.diffuseAlbedo * (1f / PI.toFloat()) * (Vec3(1f, 1f, 1f) - f) * weight
-        }
+        val specular = f * safeDiv(d * g, 4f * nDotV * nDotL)
+        val diffuse = material.diffuseAlbedo * (1f / PI.toFloat()) * (Vec3(1f, 1f, 1f) - f) * weight
         return diffuse + specular
     }
 
@@ -184,10 +188,17 @@ object Bsdf {
             return Sample(direction, schlickFresnel(material.specularF0, nDotV) * (1f / nDotL), 1f, true)
         }
 
+        if (material.specularF0.luminance() <= 1e-8f) {
+            val direction = toWorld(sampleCosine(seed), normal)
+            val nDotL = max(normal.dot(direction), 0f)
+            if (nDotL <= 1e-8f) return Sample(direction, Vec3(0f, 0f, 0f), 0f, false)
+            val f = material.diffuseAlbedo * (1f / PI.toFloat()) * material.diffuseWeight.coerceIn(0f, 1f)
+            return Sample(direction, f, nDotL / PI.toFloat(), false)
+        }
+
         val alpha = clampRoughness(material.linearRoughness)
         val pDiffuse = diffuseSpecularMix(material)
         val lobeSelect = nextFloat(seed)
-        val woLocal = toLocal(outgoing, normal)
 
         val direction: Vec3
         val specular: Boolean
@@ -195,6 +206,7 @@ object Bsdf {
             direction = toWorld(sampleCosine(seed), normal)
             specular = false
         } else {
+            val woLocal = toLocal(outgoing, normal)
             val h = toWorld(sampleGgxVndf(woLocal, alpha, seed), normal)
             direction = reflect(outgoing * -1f, h)
             specular = true

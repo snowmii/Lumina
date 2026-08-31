@@ -30,7 +30,7 @@ layout(set = 0, binding = 13) uniform sampler2D primaryMaterialTex;
 // Bindings 10..12 are canonical material atlases declared by bsdf.glsl.
 
 #include "include/bsdf.glsl"
-#define LUMINA_NON_OPAQUE_ATTR_BINDING 7
+#define LUMINA_GEOMETRY_TABLE_BINDING 7
 #include "include/rt_query.glsl"
 
 vec3 viewPositionAt(vec2 uv, mat4 inverseProjection) {

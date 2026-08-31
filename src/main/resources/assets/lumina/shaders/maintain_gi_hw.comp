@@ -1,0 +1,55 @@
+#version 460
+
+// Targeted source invalidation before frame-start transport.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform MaintenanceGiSettings {
+    vec4 traceParams;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 sceneData;
+    vec4 cameraOffset;
+    ivec4 samplingInfo; // x: current dimension epoch
+    vec4 skyColor;
+    vec4 viewEyeOffset;
+};
+
+#include "include/giver_taker_gi.glsl"
+
+bool changedSection(ivec3 section) {
+    uint count = min(sourceChangeHeader.x, LUMINA_SOURCE_CHANGE_CAPACITY);
+    for (uint index = 0u; index < count; ++index) {
+        if (sourceChanges[index].xyz == section) return true;
+    }
+    return false;
+}
+
+bool stalePrimary(LuminaPrimarySource source) {
+    return source.sectionKey.x != samplingInfo.x || changedSection(source.sectionKey.yzw);
+}
+
+void invalidatePrimary(uint slot) {
+    uint state = atomicAdd(primaryRead[slot].triangleKey.w, 0u);
+    if (state != LUMINA_STATE_VALID || !stalePrimary(primaryRead[slot])) return;
+    if (atomicCompSwap(primaryRead[slot].triangleKey.w, LUMINA_STATE_VALID, LUMINA_STATE_WRITING)
+        != LUMINA_STATE_VALID) return;
+    atomicExchange(primaryRead[slot].triangleKey.w, LUMINA_STATE_EMPTY);
+}
+
+void invalidatePrimaryWrite(uint slot) {
+    uint state = atomicAdd(primaryWrite[slot].triangleKey.w, 0u);
+    if (state != LUMINA_STATE_VALID || !stalePrimary(primaryWrite[slot])) return;
+    if (atomicCompSwap(primaryWrite[slot].triangleKey.w, LUMINA_STATE_VALID, LUMINA_STATE_WRITING)
+        != LUMINA_STATE_VALID) return;
+    atomicExchange(primaryWrite[slot].triangleKey.w, LUMINA_STATE_EMPTY);
+}
+
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= LUMINA_PRIMARY_CAPACITY) return;
+    invalidatePrimary(slot);
+    if (atomicAdd(primaryRead[slot].triangleKey.w, 0u) == LUMINA_STATE_VALID) {
+        atomicAdd(controlDebug.discoveries.w, 1u);
+    }
+    invalidatePrimaryWrite(slot);
+}

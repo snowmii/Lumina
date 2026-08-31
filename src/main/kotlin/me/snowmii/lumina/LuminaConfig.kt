@@ -4,43 +4,28 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import me.snowmii.lumina.engine.HardwareRaySupport
-import me.snowmii.lumina.engine.RayPassMode
 import net.fabricmc.loader.api.FabricLoader
 import java.nio.file.Files
 
 object LuminaConfig {
-
     private val configFile get() = FabricLoader.getInstance().configDir.resolve("lumina.json")
 
     var enabled = true
     var sunAzimuthOffsetDegrees = 0.0
     var sunIntensityMultiplier = 1.0
+    var sunDiskSizeDegrees = 2.0
     var blockLightIntensityMultiplier = 1.0
-    var sunRayMode = RayPassMode.HARDWARE
-    var emissiveRayMode = RayPassMode.HARDWARE
-    var ambientRayMode = RayPassMode.HARDWARE
-    /** Opaque bounces allowed while searching for emissive or sky (1 = no bounce). */
-    var ambientMaxBounces = 2
-    /** Sun path depth: 1 = direct only; >1 BSDF-bounces only after an unblocked sun ray. */
-    var sunMaxBounces = 1
-    /**
-     * HW BLAS/TLAS radius in sections (Chebyshev, XYZ).
-     * Full render-distance coverage blows host/device memory; keep this small.
-     */
+    /** Screen-side path depth. Migrated from legacy ambientMaxBounces. */
+    var takerMaxBounces = 2
+    var giverEnabled = true
+    var giverMaxBounces = 4
+    var giverSourcesPerFrame = 128
+    var hollowGlass = false
+
+    /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
-
     val accelSectionRadius: Int get() = hwAccelSectionRadius.coerceIn(1, 16)
-
-    /**
-     * Accel radius in blocks, and therefore the ray budget for every HW pass:
-     * past this the TLAS holds no geometry, so a longer ray can only report a
-     * false miss.
-     */
     val accelBlockRadius: Int get() = accelSectionRadius * 16
-    /** Samples per pixel per frame for emissive + ambient (1–16). */
-    var raysPerPixel = 1
-    /** Extra tries when a sample misses (0 = no retries / single attempt, max 8) for emissive + ambient. */
-    var lightReguess = 8
 
     fun loadConfig() {
         val path = configFile
@@ -48,32 +33,19 @@ object LuminaConfig {
         runCatching {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
-            json.get("sunAzimuthOffsetDegrees")?.asDouble?.let { sunAzimuthOffsetDegrees = it }
-            json.get("sunIntensityMultiplier")?.asDouble?.let { sunIntensityMultiplier = it }
+            json.get("sunAzimuthOffsetDegrees")?.asDouble?.let { sunAzimuthOffsetDegrees = it.coerceIn(-180.0, 180.0) }
+            json.get("sunIntensityMultiplier")?.asDouble?.let { sunIntensityMultiplier = it.coerceIn(0.0, 20.0) }
+            json.get("sunDiskSizeDegrees")?.asDouble?.let { sunDiskSizeDegrees = it.coerceIn(0.1, 10.0) }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
-            json.get("raysPerPixel")?.asInt?.let { raysPerPixel = it.coerceIn(1, 16) }
-            json.get("lightReguess")?.let { el ->
-                when {
-                    el.isJsonPrimitive && el.asJsonPrimitive.isNumber ->
-                        lightReguess = el.asInt.coerceIn(0, 8)
-                    el.isJsonPrimitive && el.asJsonPrimitive.isBoolean ->
-                        lightReguess = if (el.asBoolean) 8 else 0
-                }
-            }
-            json.get("ambientMaxBounces")?.asInt?.let { ambientMaxBounces = it.coerceIn(1, 8) }
-            json.get("sunMaxBounces")?.asInt?.let { sunMaxBounces = it.coerceIn(1, 8) }
-            json.get("hwAccelSectionRadius")?.asInt?.let { hwAccelSectionRadius = it.coerceIn(1, 16) }
 
-            val legacyHw = json.get("hardwareRayTracing")?.asBoolean
-            val fallback = when (legacyHw) {
-                false -> RayPassMode.SOFTWARE
-                else -> RayPassMode.HARDWARE
-            }
-            sunRayMode = RayPassMode.fromName(json.get("sunRayMode")?.asString, fallback)
-            emissiveRayMode = RayPassMode.fromName(json.get("emissiveRayMode")?.asString, fallback)
-            ambientRayMode = RayPassMode.fromName(json.get("ambientRayMode")?.asString, fallback)
-            // Ambient is hardware-only; migrate legacy software config.
-            if (ambientRayMode == RayPassMode.SOFTWARE) ambientRayMode = RayPassMode.HARDWARE
+            val legacyTaker = json.get("ambientMaxBounces")?.asInt
+            json.get("takerMaxBounces")?.asInt?.let { takerMaxBounces = it.coerceIn(1, 8) }
+                ?: legacyTaker?.let { takerMaxBounces = it.coerceIn(1, 8) }
+            json.get("giverEnabled")?.asBoolean?.let { giverEnabled = it }
+            json.get("giverMaxBounces")?.asInt?.let { giverMaxBounces = it.coerceIn(1, 8) }
+            json.get("giverSourcesPerFrame")?.asInt?.let { giverSourcesPerFrame = it.coerceIn(1, 4096) }
+            json.get("hollowGlass")?.asBoolean?.let { hollowGlass = it }
+            json.get("hwAccelSectionRadius")?.asInt?.let { hwAccelSectionRadius = it.coerceIn(1, 16) }
         }
         HardwareRaySupport.refreshEnabled()
     }
@@ -81,17 +53,16 @@ object LuminaConfig {
     fun saveConfig() {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
-            addProperty("sunAzimuthOffsetDegrees", sunAzimuthOffsetDegrees)
-            addProperty("sunIntensityMultiplier", sunIntensityMultiplier)
+            addProperty("sunAzimuthOffsetDegrees", sunAzimuthOffsetDegrees.coerceIn(-180.0, 180.0))
+            addProperty("sunIntensityMultiplier", sunIntensityMultiplier.coerceIn(0.0, 20.0))
+            addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees.coerceIn(0.1, 10.0))
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
-            addProperty("sunRayMode", sunRayMode.name)
-            addProperty("emissiveRayMode", emissiveRayMode.name)
-            addProperty("ambientRayMode", ambientRayMode.name)
-            addProperty("ambientMaxBounces", ambientMaxBounces)
-            addProperty("sunMaxBounces", sunMaxBounces)
-            addProperty("hwAccelSectionRadius", hwAccelSectionRadius)
-            addProperty("raysPerPixel", raysPerPixel)
-            addProperty("lightReguess", lightReguess)
+            addProperty("takerMaxBounces", takerMaxBounces.coerceIn(1, 8))
+            addProperty("giverEnabled", giverEnabled)
+            addProperty("giverMaxBounces", giverMaxBounces.coerceIn(1, 8))
+            addProperty("giverSourcesPerFrame", giverSourcesPerFrame.coerceIn(1, 4096))
+            addProperty("hollowGlass", hollowGlass)
+            addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(1, 16))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))
     }

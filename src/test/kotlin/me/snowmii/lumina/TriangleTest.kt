@@ -53,9 +53,14 @@ class TriangleTest {
     }
 
     @Test
-    fun `pbr emission overrides normalized vanilla light`() {
+    fun `pbr emission is encoded separately from vanilla fallback`() {
         assertEquals(14f / 15f, normalizedLightLevel(0f, 14f), 1e-6f)
-        assertEquals(0.35f, normalizedLightLevel(0.35f, 15f), 1e-6f)
+        val encodedPbr = normalizedLightLevel(0.35f, 15f)
+        assertEquals(-0.35f, encodedPbr, 1e-6f)
+
+        val builder = PackedTrianglesBuilder()
+        builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, true, false, encodedPbr, 0)
+        assertEquals(1, builder.buildEmissive().count)
     }
 
     @Test

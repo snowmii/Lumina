@@ -18,15 +18,16 @@ internal class HardwareRayPipeline(
 	/** Binding index of the TLAS; -1 if unused (DDA sun path). */
 	private val tlasBinding: Int = -1,
 	/** Binding index of the non-opaque attr SSBO; -1 if unused. */
-	private val attrBinding: Int = -1,
+	private val geometryTableBinding: Int = -1,
 	private val extraStorageBufferBindings: Set<Int> = emptySet(),
 ) : AutoCloseable {
 	companion object {
 		const val SETTINGS_RING = 3
-		const val SETTINGS_SIZE = 224
+		const val SETTINGS_SIZE = 272
 	}
 	private val device: VkDevice = context.requireVkDevice()
 	private val shaderModule: Long
+	private val descriptorSetLayout: Long
 	private val pipelineLayout: Long
 	private val pipeline: Long
 	private val descriptorPool: Long
@@ -36,12 +37,12 @@ internal class HardwareRayPipeline(
 	private var frameSlot = 0
 	private val physicalDevice = context.requireVkPhysicalDevice()
 	private val storageBufferBindings = buildSet {
-		if (attrBinding >= 0) add(attrBinding)
+		if (geometryTableBinding >= 0) add(geometryTableBinding)
 		addAll(extraStorageBufferBindings)
 	}
 
 	init {
-		require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == attrBinding })
+		require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == geometryTableBinding })
 		val spirv = loadSpirv()
 		shaderModule = createShaderModule(spirv)
 		val layoutBindings = VkDescriptorSetLayoutBinding.calloc(descriptorCount)
@@ -63,12 +64,11 @@ internal class HardwareRayPipeline(
 				layoutBindings[binding].binding(binding).descriptorType(type)
 					.descriptorCount(1).stageFlags(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
 			}
-			val setLayout = createDescriptorSetLayout(layoutBindings)
-			pipelineLayout = createPipelineLayout(setLayout)
+			descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
+			pipelineLayout = createPipelineLayout(descriptorSetLayout)
 			pipeline = createComputePipeline(shaderModule, pipelineLayout)
 			descriptorPool = createDescriptorPool()
-			descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(setLayout) }
-			VK10.vkDestroyDescriptorSetLayout(device, setLayout, null)
+			descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(descriptorSetLayout) }
 		} finally {
 			layoutBindings.free()
 		}
@@ -96,7 +96,7 @@ internal class HardwareRayPipeline(
 		depth: ImageBinding,
 		output: ImageBinding,
 		tlas: Long = 0L,
-		nonOpaqueAttrs: Long = 0L,
+		geometryTable: Long = 0L,
 		extraTextures: List<ImageBinding> = emptyList(),
 		extraStorageBuffers: Map<Int, Long> = emptyMap(),
 	) {
@@ -119,7 +119,7 @@ internal class HardwareRayPipeline(
 			for (binding in 5 until descriptorCount) {
 				when (binding) {
 					tlasBinding -> writeAccelerationStructure(stack, writes, set, binding, tlas)
-					attrBinding -> writeStorageBuffer(stack, writes, set, binding, nonOpaqueAttrs)
+					geometryTableBinding -> writeStorageBuffer(stack, writes, set, binding, geometryTable)
 					in extraStorageBufferBindings -> writeStorageBuffer(
 						stack, writes, set, binding, extraStorageBuffers.getValue(binding)
 					)
@@ -169,6 +169,12 @@ internal class HardwareRayPipeline(
 	}
 
 	fun dispatch(commandBuffer: org.lwjgl.vulkan.VkCommandBuffer, width: Int, height: Int) {
+		dispatchGroups(commandBuffer, (width + 7) / 8, (height + 7) / 8, 1)
+	}
+
+	/** Dispatch explicit workgroup counts for non-image compute passes. */
+	fun dispatchGroups(commandBuffer: org.lwjgl.vulkan.VkCommandBuffer, groupsX: Int, groupsY: Int, groupsZ: Int) {
+		require(groupsX >= 0 && groupsY >= 0 && groupsZ >= 0) { "dispatch groups must be non-negative" }
 		VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
 		VK10.vkCmdBindDescriptorSets(
 			commandBuffer,
@@ -178,7 +184,7 @@ internal class HardwareRayPipeline(
 			longArrayOf(descriptorSets[frameSlot]),
 			intArrayOf(),
 		)
-		VK10.vkCmdDispatch(commandBuffer, (width + 7) / 8, (height + 7) / 8, 1)
+		VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, groupsZ)
 	}
 
 	private fun writeUniformBuffer(
@@ -373,6 +379,7 @@ internal class HardwareRayPipeline(
 		VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
 		VK10.vkDestroyPipeline(device, pipeline, null)
 		VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
+		VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
 		VK10.vkDestroyShaderModule(device, shaderModule, null)
 	}
 }

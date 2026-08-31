@@ -14,11 +14,13 @@
     "GameRendererMixin",
     "LevelExtractorAccesor",
     "LightmapMixin",
+    "MinecraftMixin",
     "ProjectionMatrixBufferMixin",
     "RenderSystemMixin",
     "SectionCompilerMixin",
     "SpriteContentsAccessor",
     "TextureAtlasMixin",
+    "VertexConsumerMixin",
     "TextureAtlasSpriteInvoker"
   ],
   "injectors": {

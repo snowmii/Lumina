@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine
 
+import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.vklib.api.ImageBinding
 import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanMemory
@@ -16,7 +17,7 @@ import org.lwjgl.vulkan.VkPhysicalDevice
 
 /** RGBA16F storage target for hardware ray passes, copied into a RenderPearl target each frame. */
 internal class HardwareRayOutput(
-	context: VulkanContext,
+	private val context: VulkanContext,
 ) : AutoCloseable {
 	private val device: VkDevice = context.requireVkDevice()
 	private val physicalDevice: VkPhysicalDevice = context.requireVkPhysicalDevice()
@@ -30,6 +31,9 @@ internal class HardwareRayOutput(
 
 	fun ensure(newWidth: Int, newHeight: Int): ImageBinding {
 		if (newWidth != width || newHeight != height) {
+			if (image != 0L) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.IDLE).use {
+				context.waitForDeviceIdle()
+			}
 			destroyImage()
 			width = newWidth
 			height = newHeight

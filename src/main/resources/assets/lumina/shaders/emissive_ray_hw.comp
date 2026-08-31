@@ -22,7 +22,8 @@ layout(set = 0, binding = 8) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 10) uniform sampler2D positionTex;
 layout(set = 0, binding = 11) uniform sampler2D materialPropertiesAtlas;
 
-#define LUMINA_NON_OPAQUE_ATTR_BINDING 9
+#define LUMINA_GEOMETRY_TABLE_BINDING 9
+#define LUMINA_PBR_EMISSION_ATLAS materialPropertiesAtlas
 #include "include/rt_query.glsl"
 
 ivec3 luminaSectionAt(ivec3 cell) {
@@ -35,11 +36,11 @@ ivec3 luminaSectionAt(ivec3 cell) {
 
 int luminaSectionPage(ivec3 section) {
     ivec3 slot = ivec3(
-        (section.x % 8 + 8) % 8,
-        (section.y % 8 + 8) % 8,
-        (section.z % 8 + 8) % 8
+        (section.x % 33 + 33) % 33,
+        (section.y % 33 + 33) % 33,
+        (section.z % 33 + 33) % 33
     );
-    return slot.x + slot.y * 8 + slot.z * 64;
+    return slot.x + slot.y * 33 + slot.z * 1089;
 }
 
 vec4 luminaUnpackStoredRgba(float packed, float alpha) {
@@ -188,8 +189,10 @@ void main() {
             vec3 sampleRelative = sampleWorld - vec3(cameraBlockPosition.xyz);
             vec3 toLight = sampleRelative - surfacePos;
             float distanceToLight = length(toLight);
-            float pbrLevel = textureLod(materialPropertiesAtlas, sampleUv, 0.0).g;
-            float level = pbrLevel > 0.0 ? pbrLevel : emissiveLevel(triangle);
+            float encodedLevel = emissiveLevel(triangle);
+            float level = encodedLevel < 0.0
+                ? textureLod(materialPropertiesAtlas, sampleUv, 0.0).g
+                : encodedLevel;
             bool frontFacing = area > 0.000001 && dot(normalVector, absSurface - center) > 0.0;
             if (!(frontFacing && level > 0.0 && emitter.a > 0.001 && distanceToLight > 0.001)) continue;
 

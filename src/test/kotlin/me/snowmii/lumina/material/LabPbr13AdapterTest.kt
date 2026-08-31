@@ -10,7 +10,17 @@ class LabPbr13AdapterTest {
 
     @Test
     fun missingMapsStayUnmaterialled() {
-        assertEquals(CanonicalMaterialSample.UNMATERIALLED, translate(white, null, null))
+        val material = translate(white, null, null)
+        assertEquals(CanonicalMaterialSample.UNMATERIALLED, material)
+        assertEquals(1f, material.transmissionWeight)
+        assertEquals(1.5f, material.ior)
+    }
+
+    @Test
+    fun normalMapRemainsAvailableWithoutSpecularMap() {
+        val material = translate(white, Rgba8(128, 128, 255, 255), null)
+
+        assertTrue(material.normalAvailable)
     }
 
     @Test
@@ -21,6 +31,7 @@ class LabPbr13AdapterTest {
             Rgba8(128, 51, 0, 127),
         )
 
+        assertTrue(material.normalAvailable)
         assertTrue(material.tangentNormal.r > 0f)
         assertTrue(material.tangentNormal.g > 0f) // DirectX Y- converted to Lumina +Y.
         assertEquals(1f, length(material.tangentNormal), 1e-5f)
@@ -29,6 +40,8 @@ class LabPbr13AdapterTest {
         assertEquals(51f / 255f, material.specularF0.r, 1e-6f)
         assertEquals(1f, material.diffuseWeight)
         assertEquals(127f / 254f, material.emissionStrength, 1e-6f)
+        assertEquals(1f, material.transmissionWeight)
+        assertEquals(1.5f, material.ior)
     }
 
     @Test
@@ -39,9 +52,17 @@ class LabPbr13AdapterTest {
         val glowstone = translate(white, null, Rgba8(128, 0, 0, 213))
 
         assertEquals(0f, gold.diffuseWeight)
+        assertEquals(false, gold.normalAvailable)
         assertEquals(goldBaseLinear, gold.specularF0)
         assertEquals(0f, gold.emissionStrength)
         assertEquals(213f / 254f, glowstone.emissionStrength, 1e-6f)
+    }
+
+    @Test
+    fun canonicalOpticsUseStablePackedIorDefaults() {
+        assertEquals(1f, CanonicalMaterialSample.UNMATERIALLED.transmissionWeight)
+        assertEquals(1.5f, CanonicalMaterialSample.UNMATERIALLED.ior)
+        assertEquals(0.25f, encodeCanonicalIor(1.5f), 1e-6f)
     }
 
     @Test

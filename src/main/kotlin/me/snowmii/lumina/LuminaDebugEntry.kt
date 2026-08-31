@@ -6,7 +6,7 @@ import net.minecraft.client.gui.components.debug.DebugScreenEntry
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.chunk.LevelChunk
 
-/** F3 readout for whether sun/emissive ran on hardware or software this frame. */
+/** F3 readout for final giver/taker hardware GI. */
 object LuminaDebugEntry : DebugScreenEntry {
 	override fun display(
 		displayer: DebugScreenDisplayer,
@@ -15,5 +15,6 @@ object LuminaDebugEntry : DebugScreenEntry {
 		serverChunk: LevelChunk?,
 	) {
 		displayer.addLine(HardwareRaySupport.debugLine())
+		LuminaFrameProfiler.debugLines().forEach(displayer::addLine)
 	}
 }
