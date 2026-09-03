@@ -1,9 +1,13 @@
 package me.snowmii.lumina.engine
 
 import com.mojang.blaze3d.buffers.Std140Builder
+import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.SkylightFrame
 import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanContextListeners
+import org.joml.Matrix4f
+import org.joml.Vector3f
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.slf4j.LoggerFactory
@@ -20,8 +24,8 @@ object HardwareGiverTakerGi : AutoCloseable {
 	private val logger = LoggerFactory.getLogger("lumina-giver-taker-gi")
 	@Volatile private var context: VulkanContext? = null
 	@Volatile private var state: HardwareGiverTakerGiState? = null
-	private var sunVisibilityPipeline: HardwareRayPipeline? = null
 	private var giverPipeline: HardwareRayPipeline? = null
+	private var sunGiverPipeline: HardwareRayPipeline? = null
 	private var takerPipeline: HardwareRayPipeline? = null
 	private var resolvePipeline: HardwareRayPipeline? = null
 	private var maintenancePipeline: HardwareRayPipeline? = null
@@ -29,6 +33,7 @@ object HardwareGiverTakerGi : AutoCloseable {
 	private var observedAccelerationEpoch = -1L
 	private val dimensionEpoch = AtomicInteger()
 	private var settingsScratch: java.nio.ByteBuffer? = null
+	private var descriptorRing = CompletionRing(HardwareRayPipeline.SETTINGS_RING)
 
 	init {
 		VulkanContextListeners.onRegistered { registered ->
@@ -36,9 +41,10 @@ object HardwareGiverTakerGi : AutoCloseable {
 				closeResources()
 				dimensionEpoch.incrementAndGet()
 				context = registered
+				descriptorRing = CompletionRing(HardwareRayPipeline.SETTINGS_RING)
 				state = HardwareGiverTakerGiState(registered)
-				sunVisibilityPipeline = createPipeline(registered, "assets/lumina/shaders/sun_visibility_gi_hw.spv")
 				giverPipeline = createPipeline(registered, "assets/lumina/shaders/giver_gi_hw.spv")
+				sunGiverPipeline = createPipeline(registered, "assets/lumina/shaders/sun_giver_gi_hw.spv")
 				takerPipeline = createPipeline(registered, "assets/lumina/shaders/taker_gi_hw.spv")
 				resolvePipeline = createPipeline(registered, "assets/lumina/shaders/resolve_gi_hw.spv")
 				maintenancePipeline = createPipeline(registered, "assets/lumina/shaders/maintain_gi_hw.spv")
@@ -57,18 +63,14 @@ object HardwareGiverTakerGi : AutoCloseable {
 		state?.invalidate()
 	}
 
-	/** F3 readback blocks on device idle; shared profiling makes that stall visible. */
-	fun debugSnapshot(): HardwareGiverTakerGiDebugSnapshot? =
-		LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.READBACK).use { state?.debugSnapshot() }
-
 	/** One command buffer: snapshot, targeted maintenance, giver, taker, resolve, copy. */
 	fun render(frame: GiverTakerFrame): Boolean {
 		if (System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1") return false
 		if (!HardwareRaySupport.available() || frame.width <= 0 || frame.height <= 0) return false
 		val activeContext = context ?: return false
 		val activeState = state ?: return false
-		val sunVisibility = sunVisibilityPipeline ?: return false
 		val giver = giverPipeline ?: return false
+		val sunGiver = sunGiverPipeline ?: return false
 		val taker = takerPipeline ?: return false
 		val resolve = resolvePipeline ?: return false
 		val maintenance = maintenancePipeline ?: return false
@@ -78,21 +80,26 @@ object HardwareGiverTakerGi : AutoCloseable {
 			observedAccelerationEpoch = accelerationEpoch
 			invalidate()
 		}
+		val descriptorSlot = descriptorRing.acquire(activeContext.completedToken()) ?: return false
+		val accelerationBindings = HardwareRayAcceleration.bindingsFor(activeContext) ?: return false
 		// Drain before beginFrame: snapshot copy and targeted maintenance share one frame boundary.
 		val sourceChanges = frame.hwScene.drainGiverTakerSourceChanges()
 		if (sourceChanges.overflow) invalidate()
-		return runCatching {
+		return try {
+			runCatching {
 			val commandBuffer = activeContext.allocateRecordingCommandBuffer()
 			activeState.beginFrame(commandBuffer)
 			activeState.clearAccumulation(commandBuffer, frame.width, frame.height)
 			val storageOutput = output.ensure(frame.width, frame.height)
 			output.transitionLayoutIfNeeded(commandBuffer)
 			recordRenderInputBarrier(commandBuffer)
-			val tlas = HardwareRayAcceleration.tlasHandle()
+			val tlas = accelerationBindings.tlasHandle
 			if (tlas == 0L) {
 				// Do not lose a targeted batch while acceleration is unavailable.
 				if (!sourceChanges.overflow && sourceChanges.sectionKeys.isNotEmpty()) invalidate()
-				activeContext.enqueueOnEngineEncoder(commandBuffer)
+				val token = activeContext.enqueueOnEngineEncoder(commandBuffer)
+				descriptorRing.markUsed(descriptorSlot, token)
+				accelerationBindings.markSubmitted(token)
 				return@runCatching false
 			}
 
@@ -102,61 +109,68 @@ object HardwareGiverTakerGi : AutoCloseable {
 			)
 			activeState.barrierSourceChanges(commandBuffer)
 			LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_MAINTAIN).use {
-				maintenance.writeSettings(settings)
-				updateBindings(maintenance, frame, storageOutput, tlas, activeState)
+				maintenance.writeSettings(settings, descriptorSlot)
+				updateBindings(maintenance, frame, storageOutput, accelerationBindings, activeState)
 				maintenance.dispatchGroups(commandBuffer, (PRIMARY_CAPACITY + 63) / 64, 1, 1)
 				recordComputeBarrier(commandBuffer)
 			}
 
-			LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_SUN).use {
-				sunVisibility.writeSettings(settings)
-				updateBindings(sunVisibility, frame, storageOutput, tlas, activeState)
-				sunVisibility.dispatch(commandBuffer, frame.width, frame.height)
-				recordComputeBarrier(commandBuffer)
-			}
-
 			if (frame.giverEnabled) LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GIVER).use {
-				giver.writeSettings(settings)
-				updateBindings(giver, frame, storageOutput, tlas, activeState)
+				giver.writeSettings(settings, descriptorSlot)
+				updateBindings(giver, frame, storageOutput, accelerationBindings, activeState)
 				giver.dispatchGroups(commandBuffer, (PRIMARY_CAPACITY + 63) / 64, 1, 1)
 				recordComputeBarrier(commandBuffer)
 			}
 
+			if (frame.giverEnabled && frame.skylight.sunIntensity > 1.0e-6f) LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GIVER).use {
+				sunGiver.writeSettings(settings, descriptorSlot)
+				updateBindings(sunGiver, frame, storageOutput, accelerationBindings, activeState)
+				sunGiver.dispatch(commandBuffer, frame.width, frame.height)
+				recordComputeBarrier(commandBuffer)
+			}
+
 			LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
-				taker.writeSettings(settings)
-				updateBindings(taker, frame, storageOutput, tlas, activeState)
+				taker.writeSettings(settings, descriptorSlot)
+				updateBindings(taker, frame, storageOutput, accelerationBindings, activeState)
 				taker.dispatch(commandBuffer, frame.width, frame.height)
 				recordComputeBarrier(commandBuffer)
 			}
 
 			LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_RESOLVE).use {
-				resolve.writeSettings(settings)
-				updateBindings(resolve, frame, storageOutput, tlas, activeState)
+				resolve.writeSettings(settings, descriptorSlot)
+				updateBindings(resolve, frame, storageOutput, accelerationBindings, activeState)
 				resolve.dispatch(commandBuffer, frame.width, frame.height)
 			}
 			LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_COPY).use {
 				output.copyTo(commandBuffer, requireBinding(frame.output))
 			}
-			activeContext.enqueueOnEngineEncoder(commandBuffer)
+			val token = activeContext.enqueueOnEngineEncoder(commandBuffer)
+			descriptorRing.markUsed(descriptorSlot, token)
+			accelerationBindings.markSubmitted(token)
 			activeState.swap()
-			activeState.recordTakerDispatch(frame.width * frame.height)
 			true
-		}.onFailure { error ->
-			activeState.invalidate()
-			logger.warn("Hardware giver/taker transport failed", error)
-		}.getOrDefault(false)
+			}.onFailure { error ->
+				activeState.invalidate()
+				logger.warn("Hardware giver/taker transport failed", error)
+			}.getOrDefault(false)
+		} finally {
+			accelerationBindings.close()
+		}
 	}
 
 	private fun updateBindings(
 		pipeline: HardwareRayPipeline,
 		frame: GiverTakerFrame,
 		storageOutput: me.snowmii.vklib.api.ImageBinding,
-		tlas: Long,
+		accelerationBindings: HardwareRayAcceleration.Bindings,
 		activeState: HardwareGiverTakerGiState,
 	) {
 		pipeline.updateFrameBindings(
 			requireBinding(frame.albedo), requireBinding(frame.normal), requireBinding(frame.depth), storageOutput,
-			tlas, HardwareRayAcceleration.geometryTableHandle(),
+			accelerationBindings.tlasHandle,
+			accelerationBindings.geometryTableHandle,
+			accelerationBindings.geometryTableOffset,
+			accelerationBindings.geometryTableSize,
 			extraTextures = listOf(
 				requireBinding(frame.blockAtlas), requireBinding(frame.position), requireBinding(frame.specularAlbedo),
 				requireBinding(frame.materialNormalAo), requireBinding(frame.materialSpecularRoughness),
@@ -164,13 +178,18 @@ object HardwareGiverTakerGi : AutoCloseable {
 				requireBinding(frame.primaryOptical),
 			),
 			extraStorageBuffers = mapOf(
-				HardwareGiverTakerGiLayout.PRIMARY_READ_BINDING to activeState.primaryReadHandle(),
-				HardwareGiverTakerGiLayout.PRIMARY_WRITE_BINDING to activeState.primaryWriteHandle(),
-				HardwareGiverTakerGiLayout.RESERVED_STORAGE_BINDING_0 to activeState.primaryReadHandle(),
-				HardwareGiverTakerGiLayout.RESERVED_STORAGE_BINDING_1 to activeState.primaryWriteHandle(),
-				HardwareGiverTakerGiLayout.CONTROL_DEBUG_BINDING to activeState.controlDebugHandle(),
-				HardwareGiverTakerGiLayout.ACCUMULATION_BINDING to activeState.accumulationHandle(frame.width, frame.height),
-				HardwareGiverTakerGiLayout.SOURCE_CHANGES_BINDING to activeState.sourceChangesHandle(),
+				HardwareGiverTakerGiLayout.PRIMARY_READ_BINDING to StorageBufferBinding(activeState.primaryReadHandle()),
+				HardwareGiverTakerGiLayout.PRIMARY_WRITE_BINDING to StorageBufferBinding(activeState.primaryWriteHandle()),
+				HardwareGiverTakerGiLayout.RESERVED_STORAGE_BINDING_0 to StorageBufferBinding(activeState.primaryReadHandle()),
+				HardwareGiverTakerGiLayout.RESERVED_STORAGE_BINDING_1 to StorageBufferBinding(activeState.primaryWriteHandle()),
+				HardwareGiverTakerGiLayout.CONTROL_DEBUG_BINDING to StorageBufferBinding(activeState.controlDebugHandle()),
+				HardwareGiverTakerGiLayout.ACCUMULATION_BINDING to StorageBufferBinding(activeState.accumulationHandle(frame.width, frame.height)),
+				HardwareGiverTakerGiLayout.SOURCE_CHANGES_BINDING to StorageBufferBinding(activeState.sourceChangesHandle()),
+				HardwareGiverTakerGiLayout.SECTION_HASH_BINDING to StorageBufferBinding(
+					accelerationBindings.sectionHashHandle,
+					accelerationBindings.sectionHashOffset,
+					accelerationBindings.sectionHashSize,
+				),
 			),
 		)
 	}
@@ -204,7 +223,7 @@ object HardwareGiverTakerGi : AutoCloseable {
 					frame.skylight.sunIntensity,
 					frame.skylight.moonIntensity,
 					frame.skylight.diskAngularRadiusRadians,
-					0f,
+					frame.sunSkylightThreshold.toFloat(),
 				)
 				.putIVec4(1, 0, 0, 0)
 				.get()
@@ -241,22 +260,6 @@ object HardwareGiverTakerGi : AutoCloseable {
 	}
 
 
-	fun takerProbeLine(): String {
-		val snapshot = debugSnapshot()
-		if (snapshot == null) return "Lumina Taker probe unavailable"
-		val probe = snapshot.takerProbe
-		if (probe.samples == 0L) return "Lumina Taker probe no samples in last 3s"
-		return "Lumina Taker probe max/3s samples=${probe.samples}/256 " +
-			"setup=${probe.setupTicks} direct=${probe.directTicks} bsdf=${probe.primaryBsdfTicks} " +
-			"query=${probe.rayQueryTicks} register=${probe.sourceRegistrationTicks} " +
-			"bounce=${probe.bounceTicks} resolve=${probe.resolutionTicks}"
-	}
-
-	fun debugLine(): String {
-		val snapshot = debugSnapshot() ?: return "Lumina GI: unavailable"
-		return "Lumina GI: sources=${snapshot.activeSources}/${snapshot.primaryCapacity} takers=${snapshot.takersDispatched} giver=${snapshot.giverAttempted}/${snapshot.giverValid} hits=${snapshot.giverHits} visible=${snapshot.giverVisible} writes=${snapshot.giverWrites} sourceHits=${snapshot.giverSourceHits} skyMisses=${snapshot.giverSkyMisses} bounces=${snapshot.giverBounces} cas=${snapshot.casRetries} collisions=${snapshot.primaryCollisions} discoveries=${snapshot.discoveries}"
-	}
-
 	override fun close() = closeResources()
 
 	private fun createPipeline(context: VulkanContext, shader: String) = HardwareRayPipeline(
@@ -270,8 +273,8 @@ object HardwareGiverTakerGi : AutoCloseable {
 
 	private fun closeResources() {
 		context?.waitForDeviceIdle()
-		sunVisibilityPipeline?.close(); sunVisibilityPipeline = null
 		giverPipeline?.close(); giverPipeline = null
+		sunGiverPipeline?.close(); sunGiverPipeline = null
 		takerPipeline?.close(); takerPipeline = null
 		resolvePipeline?.close(); resolvePipeline = null
 		maintenancePipeline?.close(); maintenancePipeline = null
@@ -281,5 +284,49 @@ object HardwareGiverTakerGi : AutoCloseable {
 		state?.close(); state = null
 		context = null
 		observedAccelerationEpoch = -1L
+	}
+}
+
+/** std430 layout shared by giver/taker storage and shaders. */
+internal object HardwareGiverTakerGiLayout {
+	const val PRIMARY_CAPACITY = 4_096
+	const val SOURCE_STRIDE_BYTES = 64
+	const val CONTROL_DEBUG_BYTES = 128
+	const val PRIMARY_PROBE_COUNT = 8
+	const val ACCUMULATION_STRIDE_BYTES = 16
+	const val ACCUMULATION_BINDING = 19
+	const val SOURCE_CHANGES_BINDING = 20
+	const val PRIMARY_OPTICAL_BINDING = 21
+	const val SECTION_HASH_BINDING = 22
+	const val DESCRIPTOR_COUNT = SECTION_HASH_BINDING + 1
+	const val SOURCE_CHANGE_STRIDE_BYTES = 16
+	const val SOURCE_CHANGE_HEADER_BYTES = 16
+	const val PRIMARY_TABLE_BYTES: Long = PRIMARY_CAPACITY.toLong() * SOURCE_STRIDE_BYTES
+	const val SOURCE_CHANGE_BUFFER_BYTES: Long = SOURCE_CHANGE_HEADER_BYTES.toLong() +
+		GIVER_TAKER_SOURCE_CHANGE_CAPACITY.toLong() * SOURCE_CHANGE_STRIDE_BYTES
+
+	const val SOURCE_SECTION_KEY_OFFSET = 0
+	const val SOURCE_TRIANGLE_KEY_OFFSET = 16
+	const val SOURCE_GEOMETRY_INFO_OFFSET = 32
+	const val SOURCE_RADIANCE_OFFSET = 48
+
+	const val PRIMARY_READ_BINDING = 14
+	const val PRIMARY_WRITE_BINDING = 15
+	const val RESERVED_STORAGE_BINDING_0 = 16
+	const val RESERVED_STORAGE_BINDING_1 = 17
+	const val CONTROL_DEBUG_BINDING = 18
+	val STORAGE_BINDINGS = setOf(
+		PRIMARY_READ_BINDING, PRIMARY_WRITE_BINDING,
+		RESERVED_STORAGE_BINDING_0, RESERVED_STORAGE_BINDING_1,
+		CONTROL_DEBUG_BINDING, ACCUMULATION_BINDING, SOURCE_CHANGES_BINDING, SECTION_HASH_BINDING,
+	)
+
+	const val STATE_EMPTY = 0
+	const val STATE_WRITING = 1
+	const val STATE_VALID = 2
+
+	fun accumulationBytes(width: Int, height: Int): Long {
+		require(width > 0 && height > 0) { "accumulation dimensions must be positive" }
+		return width.toLong() * height.toLong() * ACCUMULATION_STRIDE_BYTES
 	}
 }

@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
@@ -26,5 +27,14 @@ public class BlockRenderMixin {
         BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
     ) {
         ambientOcclusion = false;
+        LuminaRenderState.setLightEmission(blockState.getLightEmission());
+    }
+
+    @Inject(method = "tesselateBlock", at = @At("RETURN"))
+    private void lumina$clearLightEmission(
+        BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
+        BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
+    ) {
+        LuminaRenderState.clearLightEmission();
     }
 }

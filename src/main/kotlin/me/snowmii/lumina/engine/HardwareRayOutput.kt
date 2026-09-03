@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine
 
-import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.vklib.api.ImageBinding
 import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanMemory
@@ -31,10 +30,7 @@ internal class HardwareRayOutput(
 
 	fun ensure(newWidth: Int, newHeight: Int): ImageBinding {
 		if (newWidth != width || newHeight != height) {
-			if (image != 0L) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.IDLE).use {
-				context.waitForDeviceIdle()
-			}
-			destroyImage()
+			retireImage()
 			width = newWidth
 			height = newHeight
 			createImage()
@@ -261,24 +257,32 @@ internal class HardwareRayOutput(
 		}
 	}
 
-	private fun destroyImage() {
-		if (imageView != 0L) {
-			VK10.vkDestroyImageView(device, imageView, null)
-			imageView = 0L
-		}
-		if (image != 0L) {
-			VK10.vkDestroyImage(device, image, null)
-			image = 0L
-		}
-		if (memory != 0L) {
-			VK10.vkFreeMemory(device, memory, null)
-			memory = 0L
-		}
+	private fun retireImage() {
+		val retiredView = imageView
+		val retiredImage = image
+		val retiredMemory = memory
+		imageView = 0L
+		image = 0L
+		memory = 0L
 		width = 0
 		height = 0
+		if (retiredImage != 0L) context.retire(context.lastSubmittedToken()) {
+			destroyImage(retiredView, retiredImage, retiredMemory)
+		}
 	}
 
-	override fun close() = destroyImage()
+	private fun destroyImage(view: Long, target: Long, allocation: Long) {
+		if (view != 0L) VK10.vkDestroyImageView(device, view, null)
+		if (target != 0L) VK10.vkDestroyImage(device, target, null)
+		if (allocation != 0L) VK10.vkFreeMemory(device, allocation, null)
+	}
+
+	override fun close() {
+		destroyImage(imageView, image, memory)
+		imageView = 0L
+		image = 0L
+		memory = 0L
+	}
 
 	companion object {
 		private const val FORMAT = VK10.VK_FORMAT_R16G16B16A16_SFLOAT

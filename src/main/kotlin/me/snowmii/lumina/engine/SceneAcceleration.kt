@@ -2,9 +2,11 @@ package me.snowmii.lumina.engine
 import me.snowmii.lumina.*
 
 import me.snowmii.vklib.api.AccelerationStructure
-import me.snowmii.vklib.api.DeviceBuffer
+import me.snowmii.vklib.api.BufferRange
 import me.snowmii.vklib.api.GpuBarriers
-import me.snowmii.vklib.api.GpuBufferUploader
+import me.snowmii.vklib.api.GpuCompletionToken
+import me.snowmii.vklib.api.GpuUploadArena
+import me.snowmii.vklib.api.VulkanAlignments
 import me.snowmii.vklib.api.VulkanContext
 import me.snowmii.vklib.api.VulkanMemory
 import net.minecraft.core.SectionPos
@@ -29,41 +31,36 @@ import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import kotlin.math.max
 
-internal fun geometryTableIndex(sectionSlot: Int, geometryIndex: Int): Int =
-	sectionSlot * SceneAcceleration.MAX_SECTION_GEOMETRIES + geometryIndex
+internal fun geometryTableIndex(denseSectionIndex: Int, geometryIndex: Int): Int =
+	denseSectionIndex * SceneAcceleration.MAX_SECTION_GEOMETRIES + geometryIndex
+
+internal fun sectionHashCapacity(sectionCount: Int): Int {
+	var capacity = 2
+	while (capacity < sectionCount * 2) capacity = capacity shl 1
+	return capacity
+}
 
 internal fun transientBuildDeviceAddress(baseAddress: Long, offset: Long): Long = baseAddress + offset
 
-internal fun geometrySlotCapacity(sectionRadius: Int): Int {
-	val diameter = sectionRadius * 2 + 1
-	return diameter * diameter * diameter + SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME * 3
-}
+internal fun shouldCullSection(
+    key: Long,
+    cameraSectionX: Int,
+    cameraSectionY: Int,
+    cameraSectionZ: Int,
+    sectionRadius: Int,
+    reachableSections: Set<Long>?,
+): Boolean =
+    reachableSections?.contains(key) == false ||
+        kotlin.math.abs(SectionPos.x(key) - cameraSectionX) > sectionRadius ||
+        kotlin.math.abs(SectionPos.y(key) - cameraSectionY) > sectionRadius ||
+        kotlin.math.abs(SectionPos.z(key) - cameraSectionZ) > sectionRadius
 
-internal fun shouldClusterCanonical(placementCount: Int, fallbackGeometries: Int): Boolean =
-	false
+internal inline fun sealUploadsIfAny(uploadCount: Int, seal: () -> Unit) {
+	if (uploadCount > 0) seal()
+}
 
 internal fun canonicalLayerIsOpaque(layer: net.minecraft.client.renderer.chunk.ChunkSectionLayer): Boolean =
 	layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID
-
-internal class GeometrySlots {
-	private var capacity = 0
-	private var next = 0
-	private val free = java.util.ArrayDeque<Int>()
-
-	fun ensureCapacity(required: Int) {
-		capacity = max(capacity, required)
-	}
-
-	fun acquire(): Int {
-		free.pollLast()?.let { return it }
-		check(next < capacity) { "geometry table exhausted ($capacity slots)" }
-		return next++
-	}
-	fun release(slot: Int) {
-		require(slot in 0 until next) { "invalid geometry slot $slot" }
-		free.addLast(slot)
-	}
-}
 
 /**
  * Per-section BLASes + scene TLAS for sections inside [LuminaConfig.hwAccelSectionRadius].
@@ -78,12 +75,12 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		private const val SECTION_BLOCK_SIZE = 16
 		/** Spread BLAS uploads across frames so first-load / move spikes do not OOM VRAM. */
 		internal const val MAX_BLAS_BUILDS_PER_FRAME = 8
-		// ponytail: bound destruction bursts; use fence-backed retirement if one BLAS still exceeds frame budget.
-		internal const val MAX_BLAS_RETIREMENTS_PER_FRAME = 8
+		internal const val TLAS_RING_SIZE = 3
+		private const val SECTION_HASH_ENTRY_BYTES = 32L
 		private const val MAX_BLAS_TRIANGLES_PER_FRAME = 100_000
 		private const val MAX_SCRATCH_BYTES = 64L * 1024L * 1024L
-		/** Six device addresses plus four uints; must match LuminaGeometryInfo in rt_query.glsl. */
-		private const val GEOMETRY_INFO_BYTES = 64L
+		/** Seven device addresses plus eight uints; must match LuminaGeometryInfo in rt_query.glsl. */
+		private const val GEOMETRY_INFO_BYTES = 88L
 		private const val CANONICAL_MESH_INFO_BYTES = 24L
 		private const val PLACEMENT_INFO_BYTES = 16L
 		/** Opaque and non-opaque are the only normal section BLAS geometries. */
@@ -93,53 +90,78 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		private const val MAX_CANONICAL_PLACEMENT_REF = 0x8000
 		internal const val CANONICAL_PRIMITIVE_MASK = 0xFFFF
 		private const val CANONICAL_MESH_CHUNK_BYTES = 4L * 1024L * 1024L
-		private const val TRANSIENT_BUILD_PAGE_BYTES = 32L * 1024L * 1024L
-		private const val SKIP_TLAS_BUILD_ENV = "LUMINA_SKIP_HW_TLAS_BUILD"
+		private const val UPLOAD_ARENA_BYTES = 64L * 1024L * 1024L
+		private const val PERSISTENT_ARENA_CHUNK_BYTES = 64L * 1024L * 1024L
+		private const val PERSISTENT_ARENA_BYTES = 512L * 1024L * 1024L
+		private const val TRANSIENT_ARENA_BYTES = 96L * 1024L * 1024L
 		private const val TLAS_INSTANCE_LIMIT_ENV = "LUMINA_HW_TLAS_INSTANCE_LIMIT"
 		private const val TRACE_TLAS_ENV = "LUMINA_TRACE_HW_TLAS"
+		private const val TRACE_AS_PHASE_ENV = "LUMINA_TRACE_HW_AS_PHASE"
 	}
 	private val logger = LoggerFactory.getLogger("lumina-hwrt")
 	private val device: VkDevice = context.requireVkDevice()
 	private val physicalDevice: VkPhysicalDevice = context.requireVkPhysicalDevice()
-	private val uploader = GpuBufferUploader(device, physicalDevice)
-	private val scratchAlign = VulkanMemory.minAccelerationStructureScratchOffsetAlignment(physicalDevice).toLong()
-	private val committedBlas = HashMap<Long, BlasEntry>()
-	private val stateBlas: HashMap<Long, BlasEntry> get() = txBlas ?: committedBlas
+	private val uploadArena = GpuUploadArena(context, UPLOAD_ARENA_BYTES)
+	private val alignments = VulkanAlignments.query(device, physicalDevice)
+	private val scratchAlign = alignments.scratch()
+
+	init {
+		BlasSizer.setContext(device, physicalDevice, alignments)
+	}
+	private val arenaUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
+		VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
+		VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or
+		KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or
+		KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+	private val persistentArena = GpuBufferArena(
+		device, physicalDevice, PERSISTENT_ARENA_CHUNK_BYTES, arenaUsage, true, PERSISTENT_ARENA_BYTES,
+	)
+	private val transientArena = GpuBufferArena(
+		device, physicalDevice, TRANSIENT_ARENA_BYTES, arenaUsage, true, TRANSIENT_ARENA_BYTES,
+	)
+	private val freeList = TokenFreeList()
+	private val transientPlanner = TransientArenaPlanner(TRANSIENT_ARENA_BYTES)
+	private val completionRing = CompletionRing(TLAS_RING_SIZE)
+	private val frameSlots = arrayOfNulls<FrameSlot>(TLAS_RING_SIZE)
+	private var committedFrameSlot = -1
+	@Volatile var ringDeferrals = 0L; private set
+	/** Immutable scene value; sync mutates only a successor copy. */
+	private var committedScene = SceneSnapshot<CachedBlas>(emptyMap())
+	private val committedBlas: Map<Long, CachedBlas> get() = committedScene.sections
+	private val stateBlas: HashMap<Long, CachedBlas> get() = requireNotNull(txBlas) { "no acceleration transaction" }
 	private var committedTlas: TlasEntry? = null
-	private var committedInstances: DeviceBuffer? = null
-	private val stateInstances: DeviceBuffer? get() = if (txBlas != null) txInstances else committedInstances
-	private var committedScratch: DeviceBuffer? = null
-	private val stateScratch: DeviceBuffer? get() = if (txBlas != null) txScratch else committedScratch
-	private var committedScratchBytes = 0L
-	private val stateScratchBytes: Long get() = if (txBlas != null) txScratchBytes else committedScratchBytes
-	private var committedGeometryTable: DeviceBuffer? = null
-	private var committedGeometryTableSlots = 0
-	private val stateGeometryTable: DeviceBuffer? get() = if (txBlas != null) txGeometryTable else committedGeometryTable
-	private val stateCanonicalMeshTable: DeviceBuffer? get() =
+	private val stateInstances: GpuBufferArena.Slice? get() = txInstances
+	private var committedGeometryTable: GpuBufferArena.Slice? = null
+	private var committedSectionHash: GpuBufferArena.Slice? = null
+	private val stateCanonicalMeshTable: GpuBufferArena.Slice? get() =
 		if (txBlas != null) txCanonicalMeshTable else canonicalMeshTable
-	private val geometrySlots = GeometrySlots()
 	// Prepare transaction. Committed fields above stay untouched until commitUploads.
-	private var txBlas: HashMap<Long, BlasEntry>? = null
+	private var txBlas: HashMap<Long, CachedBlas>? = null
 	private var txTlas: TlasEntry? = null
-	private var txInstances: DeviceBuffer? = null
-	private var txGeometryTable: DeviceBuffer? = null
-	private var txGeometryTableSlots = 0
-	private var txScratch: DeviceBuffer? = null
+	private var txInstances: GpuBufferArena.Slice? = null
+	private var txGeometryTable: GpuBufferArena.Slice? = null
+	private var txSectionHash: GpuBufferArena.Slice? = null
+	private var txCanonicalPointer: GpuBufferArena.Slice? = null
+	private var txRingSlot = -1
+	private var txScratch: GpuBufferArena.Slice? = null
 	private var txScratchBytes = 0L
 	private var txCameraSectionX = Int.MIN_VALUE
 	private var txCameraSectionY = Int.MIN_VALUE
 	private var txCameraSectionZ = Int.MIN_VALUE
 	private var txQuickStamp = Long.MIN_VALUE
-	private var txSkipTlas = false
+	private var txEnqueued = false
+	private var txCompletionToken: GpuCompletionToken? = null
+	private var txUploadCount = 0
+	private var txPlannedTransientBytes = 0L
 	private var txRebuilt = ArrayList<SectionAccelBuild>(64)
 	private var txCulled = ArrayList<Long>(64)
-	private val txAllocatedGeometrySlots = ArrayList<Int>(64)
 	private val txCreatedCanonicalMeshes = ArrayList<MeshId>(64)
 	private var cameraSectionX = Int.MIN_VALUE
 	private var cameraSectionY = Int.MIN_VALUE
 	private var cameraSectionZ = Int.MIN_VALUE
 	private var lastQuickStamp = Long.MIN_VALUE
-	private val sortedInstanceScratch = ArrayList<BlasEntry>(256)
+	private var commandPhaseSerial = 0L
+	private val sortedInstanceScratch = ArrayList<CachedBlas>(256)
 	private val rebuiltKeysScratch = ArrayList<SectionAccelBuild>(64)
 	private val culledKeysScratch = ArrayList<Long>(64)
 	/** Canonical source buffers live for one resource epoch and are shared by section BLASes. */
@@ -147,20 +169,22 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 	private val canonicalAttrChunks = ArrayList<CanonicalAttrChunk>()
 	private val txCreatedCanonicalAttrChunks = ArrayList<CanonicalAttrChunk>()
 	private val txCanonicalChunkUsedStarts = IdentityHashMap<CanonicalAttrChunk, Long>()
-	private var canonicalMeshTable: DeviceBuffer? = null
+	private var canonicalMeshTable: GpuBufferArena.Slice? = null
 	private var canonicalMeshTableSlots = 0
-	private var txCanonicalMeshTable: DeviceBuffer? = null
+	private val retainedCanonicalMeshTables = ArrayList<GpuBufferArena.Slice>()
+	private var txCanonicalMeshTable: GpuBufferArena.Slice? = null
 	private var txCanonicalMeshTableSlots = 0
-	private val txSupersededCanonicalMeshTables = ArrayList<DeviceBuffer>()
+	private val txSupersededScratchBuffers = ArrayList<GpuBufferArena.Slice>()
+	private val txSupersededCanonicalMeshTables = ArrayList<GpuBufferArena.Slice>()
 
 	@Volatile var ready: Boolean = false; private set
 	fun tlasHandle(): Long = committedTlas?.handle ?: 0L
 	fun geometryTableHandle(): Long = committedGeometryTable?.handle() ?: 0L
-
-	fun currentSectionInstanceId(): Int {
-		val target = SectionPos.asLong(cameraSectionX, cameraSectionY, cameraSectionZ)
-		return committedBlas[target]?.geometrySlot ?: -1
-	}
+	fun geometryTableOffset(): Long = committedGeometryTable?.offset ?: 0L
+	fun geometryTableSize(): Long = committedGeometryTable?.size ?: 0L
+	fun sectionHashHandle(): Long = committedSectionHash?.handle() ?: 0L
+	fun sectionHashOffset(): Long = committedSectionHash?.offset ?: 0L
+	fun sectionHashSize(): Long = committedSectionHash?.size ?: 0L
 
 	fun debugSnapshot(): AccelDebugSnapshot {
 		val blases = ArrayList<AccelDebugBlas>(committedBlas.size)
@@ -174,38 +198,55 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			blases = blases,
 		)
 	}
-	fun beginFrame() = Unit
+	fun beginFrame() {
+		freeList.collect(context.completedToken())
+		transientPlanner.reclaim(context.completedToken())
+	}
+
+	fun pinCommittedScene(): SceneUse {
+		val slot = frameSlots.getOrNull(committedFrameSlot) ?: error("no committed TLAS ring slot")
+		slot.acquire()
+		return SceneUse(slot::markSubmitted, slot::release)
+	}
+
+	internal class SceneUse internal constructor(
+		private val submit: (GpuCompletionToken) -> Unit,
+		private val release: () -> Unit,
+	) : AutoCloseable {
+		fun markSubmitted(token: GpuCompletionToken) = submit(token)
+		override fun close() = release()
+	}
 
 	/** Publish recorded build only after queue submission was accepted. */
 	fun commitUploads() {
-		val next = txBlas ?: run { uploader.retireStagings(context); return }
-		if (txSkipTlas) {
-			rebuiltKeysScratch.clear()
-			rebuiltKeysScratch.addAll(txRebuilt)
-			culledKeysScratch.clear()
-			logger.warn(
-				"[DEBUG-TLAS] skipped TLAS publication; discardedBlas={} retainedInstances={} retainedTlas={}",
-				next.count { committedBlas[it.key] !== it.value },
-				committedBlas.size,
-				committedTlas?.handle ?: 0L,
-			)
-			discardSkippedTlasTransaction(next)
-			uploader.retireStagings(context)
-			ready = committedTlas != null && committedBlas.isNotEmpty()
-			clearTx()
-			return
-		}
-		for ((key, old) in committedBlas) if (next[key] !== old) retireBlas(old, recycleSlot = true)
-		if (committedTlas !== txTlas) retire(committedTlas)
-		if (committedInstances !== txInstances) retireBuffer(committedInstances)
-		if (committedGeometryTable !== txGeometryTable) retireBuffer(committedGeometryTable)
-		if (committedScratch !== txScratch) retireBuffer(committedScratch)
-		if (canonicalMeshTable !== txCanonicalMeshTable) retireBuffer(canonicalMeshTable)
+		val next = txBlas ?: return
+		val completionToken = requireNotNull(txCompletionToken) { "acceleration transaction was not enqueued" }
+		val previousScene = committedScene
+		val successorScene = SceneSnapshot(next)
+		successorScene.markUsed(completionToken)
+		retireBuffer(txScratch)
+		if (canonicalMeshTable !== txCanonicalMeshTable) canonicalMeshTable?.let(retainedCanonicalMeshTables::add)
+		for (scratch in txSupersededScratchBuffers) retireBuffer(scratch)
 		for (table in txSupersededCanonicalMeshTables) retireBuffer(table)
-		committedBlas.clear(); committedBlas.putAll(next)
-		committedTlas = txTlas; committedInstances = txInstances
-		committedGeometryTable = txGeometryTable; committedGeometryTableSlots = txGeometryTableSlots
-		committedScratch = txScratch; committedScratchBytes = txScratchBytes
+		committedScene = successorScene
+		previousScene.release(freeList)
+		if (txTlas == null) {
+			committedFrameSlot = -1
+			committedTlas = null
+			committedGeometryTable = null; committedSectionHash = null
+		} else {
+			val ringSlot = txRingSlot
+			check(ringSlot >= 0) { "TLAS build has no ring slot" }
+			frameSlots[ringSlot]?.close()
+			frameSlots[ringSlot] = FrameSlot(
+				ringSlot, requireNotNull(txTlas), requireNotNull(txInstances), requireNotNull(txGeometryTable),
+				requireNotNull(txSectionHash), requireNotNull(txCanonicalPointer), successorScene.pin(), completionToken,
+			)
+			completionRing.markUsed(ringSlot, completionToken)
+			committedFrameSlot = ringSlot
+			committedTlas = txTlas
+			committedGeometryTable = txGeometryTable; committedSectionHash = txSectionHash
+		}
 		canonicalMeshTable = txCanonicalMeshTable
 		canonicalMeshTableSlots = txCanonicalMeshTableSlots
 		cameraSectionX = txCameraSectionX; cameraSectionY = txCameraSectionY; cameraSectionZ = txCameraSectionZ
@@ -213,16 +254,57 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		rebuiltKeysScratch.clear(); rebuiltKeysScratch.addAll(txRebuilt)
 		culledKeysScratch.clear(); culledKeysScratch.addAll(txCulled)
 		ready = committedTlas != null && committedBlas.isNotEmpty()
-		uploader.retireStagings(context)
 		clearTx()
 	}
 
-	private fun discardSkippedTlasTransaction(next: Map<Long, BlasEntry>) {
-		for ((key, value) in next) {
-			if (committedBlas[key] !== value) retireBlas(value, recycleSlot = true)
+	/** Roll back a transaction without destroying resources already referenced by an enqueued command. */
+	fun abandonUploads() {
+		val next = txBlas ?: run {
+			uploadArena.abortPending()
+			transientPlanner.abort()
+			return
 		}
-		if (txGeometryTable !== committedGeometryTable) retireBuffer(txGeometryTable)
-		if (txScratch !== committedScratch) retireBuffer(txScratch)
+		transientPlanner.abort()
+		if (txEnqueued) {
+			retireEnqueuedTransaction(next)
+			clearTx()
+			rebuiltKeysScratch.clear(); culledKeysScratch.clear()
+			ready = committedTlas != null && committedBlas.isNotEmpty()
+			lastQuickStamp = Long.MIN_VALUE
+			return
+		}
+		uploadArena.abortPending()
+		for ((key, value) in next) if (committedBlas[key] !== value) value.close()
+		txTlas?.close()
+		txInstances?.destroy(device)
+		txGeometryTable?.close()
+		txSectionHash?.close()
+		txCanonicalPointer?.close()
+		txScratch?.close()
+		for (scratch in txSupersededScratchBuffers) scratch.destroy(device)
+		if (txCanonicalMeshTable !== canonicalMeshTable) txCanonicalMeshTable?.destroy(device)
+		for (table in txSupersededCanonicalMeshTables) table.destroy(device)
+		for (id in txCreatedCanonicalMeshes) canonicalGpu.remove(id)
+		for ((chunk, used) in txCanonicalChunkUsedStarts) chunk.used = used
+		for (chunk in txCreatedCanonicalAttrChunks) {
+			canonicalAttrChunks.remove(chunk)
+			chunk.buffer.destroy(device)
+		}
+		clearTx()
+		rebuiltKeysScratch.clear(); culledKeysScratch.clear()
+		ready = committedTlas != null && committedBlas.isNotEmpty()
+		lastQuickStamp = Long.MIN_VALUE
+	}
+
+	private fun retireEnqueuedTransaction(next: Map<Long, CachedBlas>) {
+		for ((key, value) in next) if (committedBlas[key] !== value) retireBlas(value)
+		retire(txTlas)
+		retireBuffer(txInstances)
+		retireBuffer(txGeometryTable)
+		retireBuffer(txSectionHash)
+		retireBuffer(txCanonicalPointer)
+		retireBuffer(txScratch)
+		for (scratch in txSupersededScratchBuffers) retireBuffer(scratch)
 		if (txCanonicalMeshTable !== canonicalMeshTable) retireBuffer(txCanonicalMeshTable)
 		for (table in txSupersededCanonicalMeshTables) retireBuffer(table)
 		for (id in txCreatedCanonicalMeshes) canonicalGpu.remove(id)
@@ -233,37 +315,29 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		}
 	}
 
-	/** Roll back unsubmitted resources; committed acceleration remains valid. */
-	fun abandonUploads() {
-		uploader.destroyStagingsNow()
-		val next = txBlas ?: return
-		for ((key, value) in next) if (committedBlas[key] !== value) value.close()
-		if (txTlas !== committedTlas) txTlas?.close()
-		if (txInstances !== committedInstances) txInstances?.destroy(device)
-		if (txGeometryTable !== committedGeometryTable) txGeometryTable?.destroy(device)
-		if (txScratch !== committedScratch) txScratch?.destroy(device)
-		if (txCanonicalMeshTable !== canonicalMeshTable) txCanonicalMeshTable?.destroy(device)
-		for (table in txSupersededCanonicalMeshTables) table.destroy(device)
-		for (id in txCreatedCanonicalMeshes) canonicalGpu.remove(id)
-		for ((chunk, used) in txCanonicalChunkUsedStarts) chunk.used = used
-		for (chunk in txCreatedCanonicalAttrChunks) {
-			canonicalAttrChunks.remove(chunk)
-			chunk.buffer.destroy(device)
+	fun markTransactionEnqueued(token: GpuCompletionToken) {
+		check(txBlas != null) { "cannot mark an empty acceleration transaction as enqueued" }
+		sealUploadsIfAny(txUploadCount) { uploadArena.seal(token) }
+		if (txPlannedTransientBytes > 0L) {
+			transientPlanner.reserve(TransientClass.SCRATCH, txPlannedTransientBytes, 1L)
+			transientPlanner.seal(token)
 		}
-		for (slot in txAllocatedGeometrySlots) geometrySlots.release(slot)
-		clearTx()
-		rebuiltKeysScratch.clear(); culledKeysScratch.clear()
-		ready = committedTlas != null && committedBlas.isNotEmpty()
-		lastQuickStamp = Long.MIN_VALUE
+		txEnqueued = true
+		txCompletionToken = token
 	}
 
 	private fun clearTx() {
-		txBlas = null; txTlas = null; txInstances = null; txGeometryTable = null; txScratch = null
+		txBlas = null; txTlas = null; txInstances = null; txGeometryTable = null
+		txSectionHash = null; txCanonicalPointer = null; txScratch = null; txRingSlot = -1
 		txCanonicalMeshTable = null
-		txGeometryTableSlots = 0; txCanonicalMeshTableSlots = 0; txScratchBytes = 0L; txQuickStamp = Long.MIN_VALUE
-		txSkipTlas = false
-		txRebuilt.clear(); txCulled.clear(); txAllocatedGeometrySlots.clear(); txCreatedCanonicalMeshes.clear()
+		txCanonicalMeshTableSlots = 0; txScratchBytes = 0L; txQuickStamp = Long.MIN_VALUE
+		txEnqueued = false
+		txCompletionToken = null
+		txUploadCount = 0
+		txPlannedTransientBytes = 0L
+		txRebuilt.clear(); txCulled.clear(); txCreatedCanonicalMeshes.clear()
 		txCreatedCanonicalAttrChunks.clear(); txCanonicalChunkUsedStarts.clear()
+		txSupersededScratchBuffers.clear()
 		txSupersededCanonicalMeshTables.clear()
 	}
 
@@ -272,16 +346,25 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 	 *   Already-resident BLASes are not listed — GPU owns those until revision changes or cull.
 	 */
 	fun sync(
-		pendingUploads: List<SectionAccelInput>,
+		pendingUploads: List<SectionBuildPacket>,
+		pendingRetires: List<Long> = emptyList(),
 		cameraSectionX: Int,
 		cameraSectionY: Int,
 		cameraSectionZ: Int,
 		sectionRadius: Int,
+		reachableSections: Set<Long>?,
 		cmd: VkCommandBuffer,
-	) {
-		if (!needsSync(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius, pendingUploads.isNotEmpty())) {
-			return
+	): Boolean {
+		if (!needsSync(
+			cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius,
+			pendingUploads.isNotEmpty() || pendingRetires.isNotEmpty(), reachableSections,
+		)) return false
+		val ringSlot = completionRing.acquire(context.completedToken(), committedFrameSlot)
+		if (ringSlot == null || frameSlots[ringSlot]?.inUse() == true) {
+			ringDeferrals++
+			return false
 		}
+		txRingSlot = ringSlot
 		val originChanged =
 			cameraSectionX != this.cameraSectionX ||
 				cameraSectionY != this.cameraSectionY ||
@@ -289,46 +372,46 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 
 		// Build against copy; committed state remains visible until commitUploads.
 		txBlas = HashMap(committedBlas)
-		txTlas = committedTlas
-		txInstances = committedInstances
-		txGeometryTable = committedGeometryTable
-		txGeometryTableSlots = committedGeometryTableSlots
-		txScratch = committedScratch
-		txScratchBytes = committedScratchBytes
+		txTlas = null
+		txInstances = null
+		txGeometryTable = null
+		txSectionHash = null
+		txCanonicalPointer = null
+		txScratch = null
+		txScratchBytes = 0L
 		txCanonicalMeshTable = canonicalMeshTable
 		txCanonicalMeshTableSlots = canonicalMeshTableSlots
 		txRebuilt.clear(); txCulled.clear()
 
 		var dirty = false
-		var cullsRemain = false
-		var retiredBlases = 0
-		// Bound retirement work: destroying a whole radius plane caused 100+ ms driver stalls.
-		val cullIt = stateBlas.entries.iterator()
-		while (cullIt.hasNext()) {
-			val (key, _) = cullIt.next()
-			val sx = SectionPos.x(key)
-			val sy = SectionPos.y(key)
-			val sz = SectionPos.z(key)
-			if (
-				kotlin.math.abs(sx - cameraSectionX) > sectionRadius ||
-				kotlin.math.abs(sy - cameraSectionY) > sectionRadius ||
-				kotlin.math.abs(sz - cameraSectionZ) > sectionRadius
-			) {
-				if (retiredBlases >= MAX_BLAS_RETIREMENTS_PER_FRAME) {
-					cullsRemain = true
-					break
-				}
-				cullIt.remove()
+		for (key in pendingRetires) {
+			if (stateBlas.remove(key) != null) {
 				txCulled += key
-				retiredBlases++
 				dirty = true
 			}
 		}
 
-		var maxScratch = stateScratchBytes
+		var maxScratch = 0L
 		val pendingRebuilds = ArrayList<BlasRebuild>(minOf(pendingUploads.size, MAX_BLAS_BUILDS_PER_FRAME))
-		var pendingTriangles = 0
-		var pendingBuildBytes = 0L
+		val buildPlanner = AccelerationBuildPlanner(
+			MAX_BLAS_BUILDS_PER_FRAME,
+			MAX_BLAS_TRIANGLES_PER_FRAME,
+			(TRANSIENT_ARENA_BYTES - transientPlanner.liveBytes()).coerceAtLeast(0L),
+		)
+		val maximumNewInstances = minOf(pendingUploads.size, MAX_BLAS_BUILDS_PER_FRAME)
+		val plannedInstanceCount = max(stateBlas.size + maximumNewInstances, 1)
+		val plannedInstanceBytes = budgetAligned(plannedInstanceCount * 64L, alignments.instanceData())
+		val plannedTlas = queryTlasSizing(plannedInstanceCount)
+		val plannedTableBytes = budgetAligned(
+			plannedInstanceCount * MAX_SECTION_GEOMETRIES * GEOMETRY_INFO_BYTES +
+				sectionHashCapacity(plannedInstanceCount) * SECTION_HASH_ENTRY_BYTES + Long.SIZE_BYTES,
+			alignments.bufferDeviceAddress(),
+		)
+		check(buildPlanner.reserveTransient(
+			plannedInstanceBytes * 2L +
+				budgetAligned(plannedTlas.storageBytes, alignments.accelerationStructureStorage()) +
+				budgetAligned(plannedTlas.scratchBytes, scratchAlign) + plannedTableBytes * 2L,
+		)) { "transient frame budget cannot fit TLAS, instances, and section table" }
 		try {
 			for (originalInput in pendingUploads) {
 				// Always admit nearest item; skip later oversized items rather than starving it.
@@ -338,43 +421,37 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 					originalInput
 				} ?: continue
 				val inputTriangles = input.prepared.triangleCount
-				val inputBuildBytes = inputTriangles.toLong() * 9L * Float.SIZE_BYTES + 16L
-				if (inputBuildBytes > TRANSIENT_BUILD_PAGE_BYTES) continue
-				if (pendingRebuilds.isNotEmpty() && pendingTriangles + inputTriangles > MAX_BLAS_TRIANGLES_PER_FRAME) continue
-				if (pendingRebuilds.isNotEmpty() && pendingBuildBytes + inputBuildBytes > TRANSIENT_BUILD_PAGE_BYTES) continue
 				val old = stateBlas[input.key]
 				if (old != null && old.revision == input.revision) continue
 				if (inputTriangles == 0) {
-						if (old != null) {
-							stateBlas.remove(input.key)
-							txCulled += input.key
-							dirty = true
-						}
-						txRebuilt += SectionAccelBuild(input.key, input.revision, input.epoch)
-						continue
+					if (old != null) {
+						stateBlas.remove(input.key)
+						txCulled += input.key
+						dirty = true
 					}
-					val blasScratch = queryBlasScratch(input)
-					if (blasScratch > MAX_SCRATCH_BYTES) continue
-					maxScratch = max(maxScratch, blasScratch)
-					pendingRebuilds += BlasRebuild(
-						key = input.key,
-						input = input,
-						revision = input.revision,
-						debugBounds = sectionDebugBounds(input, inputTriangles),
-					)
-				pendingTriangles += inputTriangles
-				pendingBuildBytes += inputBuildBytes
+					txRebuilt += SectionAccelBuild(input.key, input.revision, input.epoch)
+					continue
+				}
+				if (input.sizing.scratchBytes > MAX_SCRATCH_BYTES) continue
+				if (!buildPlanner.admit(input.cost)) continue
+				val scratchOffset = VulkanMemory.alignUp(maxScratch, scratchAlign)
+				maxScratch = scratchOffset + input.sizing.scratchBytes
+				pendingRebuilds += BlasRebuild(
+					key = input.key,
+					input = input,
+					revision = input.revision,
+					debugBounds = input.debugBounds,
+					scratchOffset = scratchOffset,
+				)
 			}
 			val instanceCount = stateBlas.size + pendingRebuilds.size
 			if (pendingRebuilds.isNotEmpty() || dirty || txTlas == null) {
-				maxScratch = max(maxScratch, queryTlasScratch(max(instanceCount, 1)))
+				maxScratch = max(maxScratch, queryTlasSizing(max(instanceCount, 1)).scratchBytes)
 				ensureScratch(maxScratch)
 			}
 		} catch (failure: Throwable) {
 			throw failure
 		}
-
-		if (pendingRebuilds.isNotEmpty()) ensureGeometryTable(cmd, geometrySlotCapacity(sectionRadius))
 
 		LuminaFrameProfiler.gpu(cmd, LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS).use {
 		LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
@@ -382,10 +459,9 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			try {
 				while (rebuildIndex < pendingRebuilds.size) {
 					val rebuild = pendingRebuilds[rebuildIndex++]
-					// Never rewrite a slot visible to an in-flight TLAS; old slots recycle after retirement.
-					val slot = geometrySlots.acquire().also { txAllocatedGeometrySlots += it }
 					val built = buildBlas(
-						rebuild.input, rebuild.revision, rebuild.debugBounds, slot, cmd,
+						rebuild.input, rebuild.revision, rebuild.debugBounds,
+						scratchAddress(rebuild.scratchOffset), cmd,
 					)
 					stateBlas[rebuild.key] = built
 					txRebuilt += SectionAccelBuild(rebuild.key, rebuild.revision, rebuild.input.epoch)
@@ -404,48 +480,44 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 					// completed BLAS writes before the dependent TLAS build.
 					GpuBarriers.afterAccelerationStructureBuild(cmd)
 				}
-				if (System.getenv(SKIP_TLAS_BUILD_ENV) == "1" && committedTlas != null) {
-					txSkipTlas = true
-					logger.warn(
-						"[DEBUG-TLAS] recording BLAS changes without TLAS build: pending={} dirty={} originChanged={} oldTlas={}",
-						pendingRebuilds.size,
-						dirty,
-						originChanged,
-						committedTlas?.handle ?: 0L,
-					)
-				} else {
-					buildTlas(cmd, cameraSectionX, cameraSectionY, cameraSectionZ)
-				}
+				buildTlas(cmd, cameraSectionX, cameraSectionY, cameraSectionZ)
 			}
 		}
 		txCameraSectionX = cameraSectionX
 		txCameraSectionY = cameraSectionY
 		txCameraSectionZ = cameraSectionZ
-		txQuickStamp = if (cullsRemain) Long.MIN_VALUE else
-			quickStamp(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius)
+		txQuickStamp = quickStamp(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius)
+		txPlannedTransientBytes = buildPlanner.transientBytes
+		return true
 	}
-
 
 	/** Drop every GPU BLAS/TLAS (level change). Resources are retired, not freed mid-frame. */
 	fun invalidateAll() {
-		for (entry in stateBlas.values) retireBlas(entry, recycleSlot = true)
-		stateBlas.clear()
-		retire(committedTlas); committedTlas = null
-		retireBuffer(committedInstances); committedInstances = null
-		uploader.retireStagings(context)
+		check(txBlas == null) { "cannot invalidate during acceleration transaction" }
+		val previousScene = committedScene
+		committedScene = SceneSnapshot(emptyMap())
+		previousScene.release(freeList)
+		committedTlas = null
+		committedGeometryTable = null
+		committedSectionHash = null
+		committedFrameSlot = -1
 		rebuiltKeysScratch.clear()
 		culledKeysScratch.clear()
 		lastQuickStamp = Long.MIN_VALUE
 		ready = false
 	}
 
-	/** Clear canonical GPU source buffers at model/atlas reload; old addresses cannot cross epoch. */
-	fun invalidateCanonicalEpoch() {
+	/** Atlas/model reload: drop in-flight build, retire canonical GPU sources on token. */
+	fun prepareResourceReload() {
+		if (txBlas != null) abandonUploads()
+		freeList.collect(context.completedToken())
 		invalidateAll()
 		for (chunk in canonicalAttrChunks) retireBuffer(chunk.buffer)
 		retireBuffer(canonicalMeshTable)
+		retainedCanonicalMeshTables.forEach(::retireBuffer)
 		canonicalGpu.clear()
 		canonicalAttrChunks.clear()
+		retainedCanonicalMeshTables.clear()
 		canonicalMeshTable = null
 		canonicalMeshTableSlots = 0
 	}
@@ -466,14 +538,34 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		return out
 	}
 
+	fun residentKeys(): Set<Long> = committedBlas.keys
+	fun isResidentUpToDate(key: Long, revision: Int): Boolean = committedBlas[key]?.revision == revision
+
+	fun availableTransientBytes(): Long {
+		val plannedInstanceCount = max(committedBlas.size + MAX_BLAS_BUILDS_PER_FRAME, 1)
+		val plannedInstanceBytes = budgetAligned(plannedInstanceCount * 64L, alignments.instanceData())
+		val plannedTlas = queryTlasSizing(plannedInstanceCount)
+		val plannedTableBytes = budgetAligned(
+			plannedInstanceCount * MAX_SECTION_GEOMETRIES * GEOMETRY_INFO_BYTES +
+				sectionHashCapacity(plannedInstanceCount) * SECTION_HASH_ENTRY_BYTES + Long.SIZE_BYTES,
+			alignments.bufferDeviceAddress(),
+		)
+		val reserved = plannedInstanceBytes * 2L +
+			budgetAligned(plannedTlas.storageBytes, alignments.accelerationStructureStorage()) +
+			budgetAligned(plannedTlas.scratchBytes, scratchAlign) + plannedTableBytes * 2L
+		return (TRANSIENT_ARENA_BYTES - transientPlanner.liveBytes() - reserved).coerceAtLeast(0L)
+	}
+
 	fun needsSync(
 		cameraSectionX: Int,
 		cameraSectionY: Int,
 		cameraSectionZ: Int,
 		sectionRadius: Int,
 		hasPendingUploads: Boolean,
+		reachableSections: Set<Long>?,
 	): Boolean {
 		if (hasPendingUploads) return true
+		if (reachableSections != null && committedBlas.keys.any { it !in reachableSections }) return true
 		if (committedBlas.isNotEmpty() && committedTlas == null) return true
 		return quickStamp(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius) != lastQuickStamp
 	}
@@ -506,6 +598,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			txInstances = null
 			return
 		}
+		buildPerFrameTables(cmd, instanceKeys, instanceEntries)
 		if (System.getenv(TRACE_TLAS_ENV) == "1") {
 			logger.warn(
 				"[DEBUG-TLAS] inputs allInstances={} selectedInstances={} instanceBytes={}",
@@ -518,7 +611,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 					"[DEBUG-TLAS] instance={} key={} slot={} blasHandle={} blasAddress={} triangles={} geometries={}",
 					i,
 					instanceKeys[i],
-					instanceEntries[i].geometrySlot,
+					i,
 					instanceEntries[i].handle,
 					instanceEntries[i].address,
 					instanceEntries[i].triangleCount,
@@ -527,9 +620,14 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			}
 		}
 
+		traceCommandPhase(
+			"TLAS_INSTANCE_UPLOAD",
+			"instances=${instanceEntries.size} bytes=${instanceEntries.size * 64L} " +
+				"origin=${cameraSectionX},${cameraSectionY},${cameraSectionZ}",
+		)
 		LuminaFrameProfiler.gpu(cmd, LuminaFrameProfiler.Zone.GPU_ACCEL_METADATA).use {
 		val bytes = instanceEntries.size * 64L
-		txInstances = uploadToDevice(
+		txInstances = uploadToTransient(
 			cmd,
 			bytes,
 			VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or
@@ -549,7 +647,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 					SectionPos.sectionToBlockCoord(SectionPos.y(sectionKey)).toFloat() - originY,
 					SectionPos.sectionToBlockCoord(SectionPos.z(sectionKey)).toFloat() - originZ,
 				)
-				host.putInt((0xFF shl 24) or (blas.geometrySlot and 0xFFFFFF))
+				host.putInt((0xFF shl 24) or (i and 0xFFFFFF))
 				host.putInt(KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR shl 24)
 				host.putLong(blas.address)
 			}
@@ -564,10 +662,12 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			geom[0].geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_INSTANCES_KHR)
 			// Opacity comes from BLAS geometry flags (cutout/glass must stay non-opaque).
 			geom[0].flags(0)
+			val instanceAddress = stateInstances!!.deviceAddress(device)
+			alignments.requireInstanceDataAddress(instanceAddress)
 			geom[0].geometry().instances()
 				.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR)
 				.arrayOfPointers(false)
-				.data(VkDeviceOrHostAddressConstKHR.calloc(stack).deviceAddress(stateInstances!!.deviceAddress(device)))
+				.data(VkDeviceOrHostAddressConstKHR.calloc(stack).deviceAddress(instanceAddress))
 
 			val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack)
 			info[0].sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
@@ -578,27 +678,42 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 
 			val sizes = sizes(stack, info[0], instanceEntries.size)
 			ensureScratch(sizes.buildScratchSize())
-			val created = AccelerationStructure.create(
-				device, physicalDevice, sizes.accelerationStructureSize(),
-				KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+			val storage = allocTransient(
+				sizes.accelerationStructureSize(),
+				alignments.accelerationStructureStorage(),
 			)
+			val created = try {
+				AccelerationStructure.createOnRange(
+					device, physicalDevice, storage.range,
+					KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+				)
+			} catch (failure: Throwable) {
+				storage.close()
+				throw failure
+			}
 			try {
 				info[0].dstAccelerationStructure(created.handle())
 				info[0].scratchData(VkDeviceOrHostAddressKHR.calloc(stack).deviceAddress(scratchAddress()))
 				val range = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack)
 				range[0].primitiveCount(instanceEntries.size).primitiveOffset(0).firstVertex(0).transformOffset(0)
+				traceCommandPhase(
+					"TLAS_BUILD",
+					"instances=${instanceEntries.size} tlas=${created.handle()} " +
+						"scratch=${scratchAddress()} scratchBytes=$txScratchBytes",
+				)
 				KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(cmd, info, stack.pointers(range.address()))
 				GpuBarriers.afterAccelerationStructureBuild(cmd)
-				txTlas = TlasEntry(created, instanceKeys)
+				txTlas = TlasEntry(created, storage, instanceKeys)
 			} catch (failure: Throwable) {
 				created.destroy()
+				storage.close()
 				throw failure
 			}
 		}
 		}
 	}
 
-	private fun sortedBlasInstances(keys: LongArray): List<BlasEntry> {
+	private fun sortedBlasInstances(keys: LongArray): List<CachedBlas> {
 		sortedInstanceScratch.clear()
 		for (key in keys) sortedInstanceScratch += stateBlas.getValue(key)
 		return sortedInstanceScratch
@@ -608,63 +723,69 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		input: SectionAccelInput,
 		revision: Int,
 		debugBounds: AccelDebugBlas,
-		geometrySlot: Int,
+		buildScratchAddress: Long,
 		cmd: VkCommandBuffer,
-	): BlasEntry {
+	): CachedBlas {
 		check(GeometryStore.epoch() == input.epoch) { "geometry epoch changed before building section ${input.key}" }
-		return buildBlasCurrent(input, revision, debugBounds, geometrySlot, cmd)
+		return buildBlasCurrent(input, revision, debugBounds, buildScratchAddress, cmd)
 	}
 
 	private fun buildBlasCurrent(
 		input: SectionAccelInput,
 		revision: Int,
 		debugBounds: AccelDebugBlas,
-		geometrySlot: Int,
+		buildScratchAddress: Long,
 		cmd: VkCommandBuffer,
-	): BlasEntry {
-		var fallbackAttrs: DeviceBuffer? = null
-		var shadingDevice: DeviceBuffer? = null
-		var placementsDevice: DeviceBuffer? = null
-		var primitiveRefsDevice: DeviceBuffer? = null
-		var positionsDevice: DeviceBuffer? = null
+	): CachedBlas {
+		var fallbackAttrs: GpuBufferArena.Slice? = null
+		var shadingDevice: GpuBufferArena.Slice? = null
+		var placementsDevice: GpuBufferArena.Slice? = null
+		var primitiveRefsDevice: GpuBufferArena.Slice? = null
+		var positionsDevice: GpuBufferArena.Slice? = null
+		var lightCellsDevice: GpuBufferArena.Slice? = null
+		var accelerationStorage: GpuBufferArena.Slice? = null
 		var acceleration: AccelerationStructure? = null
 		try {
 			val placements = input.geometry.placements
 			check(placements.size < MAX_CANONICAL_PLACEMENT_REF) {
 				"section has ${placements.size} placements; canonical reference limit is ${MAX_CANONICAL_PLACEMENT_REF - 1}"
 			}
-			LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_MESH).use {
-				placements.forEach { ensureCanonicalMesh(it.meshId, input.prepared.meshes.getValue(it.meshId), cmd) }
-			}
+			placements.forEach { ensureCanonicalMesh(it.meshId, input.prepared.meshes.getValue(it.meshId), cmd) }
 			val flattened = input.prepared
-			LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_UPLOAD).use {
-				if (input.geometry.shading.isNotEmpty()) {
-					shadingDevice = uploadFloatArray(cmd, input.geometry.shading, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
-				}
-				if (input.accel.triangleCount > 0) {
-					fallbackAttrs = uploadFloatArray(
-						cmd,
-						input.accel.attrs,
-						VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-					)
-				}
-				positionsDevice = uploadFloatArray(
+			traceCommandPhase(
+				"BLAS_UPLOAD",
+				"section=${input.key} revision=$revision triangles=${flattened.triangleCount} " +
+					"geometries=${flattened.geometryCounts.contentToString()}",
+			)
+			if (input.geometry.shading.isNotEmpty()) {
+				shadingDevice = uploadFloatArray(cmd, input.geometry.shading, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+			}
+			lightCellsDevice = uploadByteArray(
+				cmd, input.lightCells,
+				VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+			)
+			if (input.accel.triangleCount > 0) {
+				fallbackAttrs = uploadFloatArray(
 					cmd,
-					flattened.vertices,
-					VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-						VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or
-						KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-				)
-				primitiveRefsDevice = uploadIntArray(
-					cmd,
-					flattened.primitiveRefs,
+					input.accel.attrs,
 					VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
 				)
-				placementsDevice = uploadPlacements(cmd, placements)
-				GpuBarriers.afterTransfer(cmd)
 			}
-			val result = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECORD).use {
-				MemoryStack.stackPush().use { stack ->
+			positionsDevice = uploadFloatArray(
+				cmd,
+				flattened.vertices,
+				VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
+					VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or
+					KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+			)
+			primitiveRefsDevice = uploadIntArray(
+				cmd,
+				flattened.primitiveRefs,
+				VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+			)
+			placementsDevice = uploadPlacements(cmd, placements)
+			GpuBarriers.afterTransfer(cmd)
+			val result = MemoryStack.stackPush().use { stack ->
 				val geometryCount = flattened.geometryCounts.size
 				val geom = VkAccelerationStructureGeometryKHR.calloc(geometryCount, stack)
 				val ranges = VkAccelerationStructureBuildRangeInfoKHR.calloc(geometryCount, stack)
@@ -672,9 +793,9 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 				val positionAddress = requireNotNull(positionsDevice).deviceAddress(device)
 				val refsAddress = requireNotNull(primitiveRefsDevice).deviceAddress(device)
 				val placementsAddress = requireNotNull(placementsDevice).deviceAddress(device)
-				val meshTableAddress = stateCanonicalMeshTable?.deviceAddress(device) ?: 0L
 				val fallbackAddress = fallbackAttrs?.deviceAddress(device) ?: 0L
 				val shadingAddress = shadingDevice?.deviceAddress(device) ?: 0L
+				val lightCellsAddress = lightCellsDevice.deviceAddress(device)
 				var vertexBase = 0
 				var refBase = 0
 				for (i in flattened.geometryCounts.indices) {
@@ -691,114 +812,90 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 					tableRecords += GeometryTableRecord(
 						refsAddress,
 						placementsAddress,
-						meshTableAddress,
 						fallbackAddress,
 						shadingAddress,
 						positionAddress,
+						lightCellsAddress,
 						refBase,
 						count,
 						0,
 						revision,
+						input.sectionX,
+						input.sectionY,
+						input.sectionZ,
 					)
 					vertexBase += count * 3
 					refBase += count
 				}
-				updateGeometryTable(cmd, geometrySlot, tableRecords)
 				val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack)
 			info[0].sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
 				.type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
 				.flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
 				.mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
 				.geometryCount(geometryCount).pGeometries(geom)
-				val sizes = sizes(stack, info[0], stack.ints(*flattened.geometryCounts))
-			ensureScratch(sizes.buildScratchSize())
-			acceleration = AccelerationStructure.create(device, physicalDevice, sizes.accelerationStructureSize(), KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+			accelerationStorage = persistentArena.allocate(
+				input.sizing.storageBytes,
+				alignments.accelerationStructureStorage(),
+			)
+			acceleration = AccelerationStructure.createOnRange(
+				device,
+				physicalDevice,
+				accelerationStorage.range,
+				KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+			)
 			info[0].dstAccelerationStructure(acceleration.handle())
-			info[0].scratchData(VkDeviceOrHostAddressKHR.calloc(stack).deviceAddress(scratchAddress()))
+			info[0].scratchData(VkDeviceOrHostAddressKHR.calloc(stack).deviceAddress(buildScratchAddress))
 				val pRanges = stack.mallocPointer(geometryCount)
 				for (i in 0 until geometryCount) pRanges.put(i, ranges.address(i))
+				traceCommandPhase(
+					"BLAS_BUILD",
+					"section=${input.key} revision=$revision blas=${acceleration.handle()} " +
+						"address=${acceleration.deviceAddress()} geometries=${flattened.geometryCounts.contentToString()} " +
+						"scratch=${scratchAddress()} scratchBytes=$txScratchBytes",
+				)
 				KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR(cmd, info, pRanges)
-				GpuBarriers.afterAccelerationStructureBuild(cmd)
-					BlasEntry(
+					CachedBlas(
 						acceleration,
+						requireNotNull(accelerationStorage),
 						revision,
 						fallbackAttrs,
 						shadingDevice,
 						placementsDevice,
 						primitiveRefsDevice,
 						positionsDevice,
-						geometrySlot,
+						lightCellsDevice,
+						tableRecords,
 						flattened.opaqueTriCount,
 						flattened.geometryCounts.sum(),
 						flattened.geometryCounts.size,
 						debugBounds,
 					)
-				}
 			}
 			acceleration = null
+			accelerationStorage = null
 			fallbackAttrs = null
 			shadingDevice = null
 			placementsDevice = null
 			primitiveRefsDevice = null
 			positionsDevice = null
+			lightCellsDevice = null
 			return result
 		} finally {
 			acceleration?.destroy()
-			fallbackAttrs?.destroy(device)
+			accelerationStorage?.close()
+			fallbackAttrs?.close()
 			shadingDevice?.destroy(device)
 			placementsDevice?.destroy(device)
 			primitiveRefsDevice?.destroy(device)
-		positionsDevice?.destroy(device)
+			positionsDevice?.destroy(device)
+			lightCellsDevice?.destroy(device)
 		}
 	}
 
-	private fun fillTriangleGeom(
-		stack: MemoryStack,
-		geom: VkAccelerationStructureGeometryKHR,
-		vertexAddress: Long,
-		maxVertex: Int,
-		opaque: Boolean,
-	) {
-		val tris = VkAccelerationStructureGeometryTrianglesDataKHR.calloc(stack)
-			.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR)
-			.vertexFormat(VK10.VK_FORMAT_R32G32B32_SFLOAT)
-			.vertexData(VkDeviceOrHostAddressConstKHR.calloc(stack).deviceAddress(vertexAddress))
-			.vertexStride(12).maxVertex(max(maxVertex, 0))
-			.indexType(KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR)
-		geom.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
-		geom.geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_TRIANGLES_KHR)
-		geom.flags(if (opaque) KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR else 0)
-		geom.geometry().triangles(tris)
-	}
+	private fun budgetAligned(size: Long, alignment: Long): Long =
+		if (size == 0L) 0L else VulkanMemory.alignUp(max(size, Int.SIZE_BYTES.toLong()), alignment)
 
-	private fun queryBlasScratch(input: SectionAccelInput): Long {
-		check(GeometryStore.epoch() == input.epoch) { "geometry epoch changed before sizing section ${input.key}" }
-		return queryBlasScratchCurrent(input)
-	}
-
-	private fun queryBlasScratchCurrent(input: SectionAccelInput): Long = MemoryStack.stackPush().use { stack ->
-		val flattened = input.prepared
-		val counts = flattened.geometryCounts
-		val geom = VkAccelerationStructureGeometryKHR.calloc(counts.size, stack)
-		for (i in counts.indices) {
-			fillTriangleGeom(
-				stack,
-				geom[i],
-				0L,
-				max(counts.sum() * 3 - 1, 0),
-				opaque = i == 0 && flattened.opaqueTriCount > 0,
-			)
-		}
-		val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
-			.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
-			.type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-			.flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
-			.mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
-			.geometryCount(counts.size).pGeometries(geom)
-		sizes(stack, info, stack.ints(*counts)).buildScratchSize()
-	}
-
-	private fun queryTlasScratch(instanceCount: Int): Long = MemoryStack.stackPush().use { stack ->
+	private fun queryTlasSizing(instanceCount: Int): BlasSizing = MemoryStack.stackPush().use { stack ->
 		val geom = VkAccelerationStructureGeometryKHR.calloc(1, stack)
 		geom[0].sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
 		geom[0].geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_INSTANCES_KHR)
@@ -809,14 +906,11 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
 			.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
 			.type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-			.flags(
-				KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR or
-					KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR,
-			)
+			.flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
 			.mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
 			.geometryCount(1).pGeometries(geom)
 		val result = sizes(stack, info, instanceCount)
-		max(result.buildScratchSize(), result.updateScratchSize())
+		BlasSizing(result.buildScratchSize(), result.accelerationStructureSize())
 	}
 
 	private fun sizes(stack: MemoryStack, info: VkAccelerationStructureBuildGeometryInfoKHR, count: Int) =
@@ -835,22 +929,6 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 				)
 			}
 
-	private fun sectionDebugBounds(input: SectionAccelInput, triangleCount: Int): AccelDebugBlas {
-		val minX = input.sectionX * SECTION_BLOCK_SIZE
-		val minY = input.sectionY * SECTION_BLOCK_SIZE
-		val minZ = input.sectionZ * SECTION_BLOCK_SIZE
-		return AccelDebugBlas(
-			minBlockX = minX,
-			minBlockY = minY,
-			minBlockZ = minZ,
-			maxBlockX = minX + SECTION_BLOCK_SIZE,
-			maxBlockY = minY + SECTION_BLOCK_SIZE,
-			maxBlockZ = minZ + SECTION_BLOCK_SIZE,
-			cluster = false,
-			triangleCount = triangleCount,
-		)
-	}
-
 
 	private fun translate(b: ByteBuffer, tx: Float, ty: Float, tz: Float) {
 		b.putFloat(1f); b.putFloat(0f); b.putFloat(0f); b.putFloat(tx)
@@ -863,18 +941,13 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		canonicalGpu[id]?.let { return it }
 		val mesh = snapshot.mesh
 		val bytes = max(Float.SIZE_BYTES.toLong(), snapshot.attributes.size * Float.SIZE_BYTES.toLong())
-		val chunk = canonicalAttrChunks.lastOrNull()?.takeIf { it.remaining >= bytes } ?: run {
+		// Never append transaction data to a committed chunk: a post-enqueue rollback
+		// cannot safely undo the write while an earlier submission may still read it.
+		val chunk = txCreatedCanonicalAttrChunks.lastOrNull()?.takeIf { it.remaining >= bytes } ?: run {
+			val capacity = max(CANONICAL_MESH_CHUNK_BYTES, bytes)
 			val created = CanonicalAttrChunk(
-				DeviceBuffer.createDeviceLocal(
-					device,
-					physicalDevice,
-					max(CANONICAL_MESH_CHUNK_BYTES, bytes),
-					VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-						VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
-						VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-					true,
-				),
-				max(CANONICAL_MESH_CHUNK_BYTES, bytes),
+				persistentArena.allocate(capacity, alignments.bufferDeviceAddress()),
+				capacity,
 			)
 			canonicalAttrChunks += created
 			txCreatedCanonicalAttrChunks += created
@@ -883,7 +956,7 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		txCanonicalChunkUsedStarts.putIfAbsent(chunk, chunk.used)
 		val offset = chunk.used
 		chunk.used += bytes
-		uploader.uploadInto(cmd, chunk.buffer, offset, bytes) { dst ->
+		uploadInto(cmd, chunk.buffer, offset, bytes) { dst ->
 			dst.asFloatBuffer().put(snapshot.attributes)
 			dst.position(bytes.toInt())
 		}
@@ -900,22 +973,21 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 	}
 
 	private fun ensureCanonicalMeshTable(cmd: VkCommandBuffer, requiredMeshes: Int) {
-		if (stateCanonicalMeshTable != null && txCanonicalMeshTableSlots >= requiredMeshes) return
+		if (
+			stateCanonicalMeshTable != null &&
+			txCanonicalMeshTable !== canonicalMeshTable &&
+			txCanonicalMeshTableSlots >= requiredMeshes
+		) return
 		val slots = max(requiredMeshes, max(256, txCanonicalMeshTableSlots * 2))
-		val replacement = DeviceBuffer.createDeviceLocal(
-			device,
-			physicalDevice,
+		val replacement = persistentArena.allocate(
 			slots * CANONICAL_MESH_INFO_BYTES,
-			VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-				VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
-				VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-			true,
+			alignments.bufferDeviceAddress(),
 		)
 		stateCanonicalMeshTable?.let { old ->
 			MemoryStack.stackPush().use { stack ->
 				GpuBarriers.afterTransfer(cmd)
 				val region = VkBufferCopy.calloc(1, stack)
-				region[0].srcOffset(0).dstOffset(0)
+				region[0].srcOffset(old.offset).dstOffset(replacement.offset)
 					.size(txCanonicalMeshTableSlots * CANONICAL_MESH_INFO_BYTES)
 				VK10.vkCmdCopyBuffer(cmd, old.handle(), replacement.handle(), region)
 			}
@@ -923,12 +995,11 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		}
 		txCanonicalMeshTable = replacement
 		txCanonicalMeshTableSlots = slots
-		rewriteCanonicalMeshTablePointers(cmd, replacement.deviceAddress(device))
 	}
 
 	private fun updateCanonicalMeshTable(cmd: VkCommandBuffer, id: Int, mesh: CanonicalGpuMesh) {
 		val table = requireNotNull(stateCanonicalMeshTable) { "canonical mesh table not allocated" }
-		uploader.uploadInto(cmd, table, id * CANONICAL_MESH_INFO_BYTES, CANONICAL_MESH_INFO_BYTES) { host ->
+		uploadInto(cmd, table, id * CANONICAL_MESH_INFO_BYTES, CANONICAL_MESH_INFO_BYTES) { host ->
 			host.putLong(mesh.attributeAddress)
 				.putInt(0)
 				.putInt(mesh.primitiveCount)
@@ -937,31 +1008,22 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		}
 	}
 
-	private fun rewriteCanonicalMeshTablePointers(cmd: VkCommandBuffer, meshTableAddress: Long) {
-		val table = stateGeometryTable ?: return
-		for (blas in stateBlas.values) {
-			repeat(blas.geometryCount) { geometry ->
-				val offset = geometryTableIndex(blas.geometrySlot, geometry) * GEOMETRY_INFO_BYTES + 16L
-				uploader.uploadInto(cmd, table, offset, Long.SIZE_BYTES.toLong()) { host ->
-					host.putLong(meshTableAddress)
-				}
-			}
-		}
-	}
-
-	private fun uploadFloatArray(cmd: VkCommandBuffer, data: FloatArray, usage: Int): DeviceBuffer =
+	private fun uploadFloatArray(cmd: VkCommandBuffer, data: FloatArray, usage: Int): GpuBufferArena.Slice =
 		uploadToDevice(cmd, (data.size * 4).coerceAtLeast(4).toLong(), usage) { dst ->
 			dst.asFloatBuffer().put(data)
 			dst.position(data.size * 4)
 		}
 
-	private fun uploadIntArray(cmd: VkCommandBuffer, data: IntArray, usage: Int): DeviceBuffer =
+	private fun uploadIntArray(cmd: VkCommandBuffer, data: IntArray, usage: Int): GpuBufferArena.Slice =
 		uploadToDevice(cmd, (data.size * Int.SIZE_BYTES).coerceAtLeast(Int.SIZE_BYTES).toLong(), usage) { dst ->
 			dst.asIntBuffer().put(data)
 			dst.position(data.size * Int.SIZE_BYTES)
 		}
 
-	private fun uploadPlacements(cmd: VkCommandBuffer, placements: Array<Placement>): DeviceBuffer =
+	private fun uploadByteArray(cmd: VkCommandBuffer, data: ByteArray, usage: Int): GpuBufferArena.Slice =
+		uploadToDevice(cmd, data.size.coerceAtLeast(Int.SIZE_BYTES).toLong(), usage) { dst -> dst.put(data) }
+
+	private fun uploadPlacements(cmd: VkCommandBuffer, placements: Array<Placement>): GpuBufferArena.Slice =
 		uploadToDevice(
 			cmd,
 			(placements.size * PLACEMENT_INFO_BYTES.toInt()).coerceAtLeast(PLACEMENT_INFO_BYTES.toInt()).toLong(),
@@ -975,13 +1037,38 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 			}
 		}
 
-	/** Host staging → device-local VRAM. Each call gets its own staging buffer for this CB. */
+	private fun uploadInto(
+		cmd: VkCommandBuffer,
+		buffer: GpuBufferArena.Slice,
+		offset: Long,
+		size: Long,
+		fill: (ByteBuffer) -> Unit,
+	) {
+		uploadArena.upload(
+			cmd,
+			BufferRange(buffer.buffer, buffer.offset + offset, size),
+			Int.SIZE_BYTES.toLong(),
+			fill,
+		)
+		txUploadCount++
+	}
+
+	private fun uploadToTransient(
+		cmd: VkCommandBuffer,
+		size: Long,
+		@Suppress("UNUSED_PARAMETER") deviceUsage: Int,
+		fill: (ByteBuffer) -> Unit,
+	): GpuBufferArena.Slice = allocTransient(size, alignments.instanceData()).also {
+		uploadInto(cmd, it, 0L, size, fill)
+	}
+
+	/** Persistent upload ring replaces one staging allocation per upload. */
 	private fun uploadToDevice(
 		cmd: VkCommandBuffer,
 		size: Long,
 		deviceUsage: Int,
 		fill: (ByteBuffer) -> Unit,
-	): DeviceBuffer = uploader.upload(cmd, size, deviceUsage, true, fill)
+	): GpuBufferArena.Slice = allocDevice(size, deviceUsage).also { uploadInto(cmd, it, 0L, size, fill) }
 
 	private fun ensureScratch(needed: Long) {
 		// Padding lets scratchAddress align inside allocation.
@@ -989,155 +1076,255 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 		if (neededWithAlign > MAX_SCRATCH_BYTES) {
 			error("AS scratch needed ${neededWithAlign}B exceeds cap ${MAX_SCRATCH_BYTES}B")
 		}
-		if (stateScratch != null && stateScratchBytes >= neededWithAlign) return
-		val grown = max(neededWithAlign, max(stateScratchBytes, 256L * 1024L))
+		if (txScratch != null && txScratchBytes >= neededWithAlign) return
+		val grown = max(neededWithAlign, max(txScratchBytes, 256L * 1024L))
 		txScratchBytes = grown.coerceAtMost(MAX_SCRATCH_BYTES)
 		val previousTxScratch = txScratch
-		val replacement = allocDevice(
-			txScratchBytes,
-			VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-		)
+		val replacement = allocTransient(txScratchBytes, scratchAlign)
 		txScratch = replacement
-		if (previousTxScratch !== committedScratch) previousTxScratch?.destroy(device)
+		if (previousTxScratch != null) {
+			// Earlier commands in this transaction may still reference this scratch
+			// allocation. Keep it alive until the transaction's submission completes.
+			txSupersededScratchBuffers += previousTxScratch
+		}
 	}
 
 	/** Scratch BDA aligned to minAccelerationStructureScratchOffsetAlignment. */
-	private fun scratchAddress(): Long {
-		val buf = stateScratch ?: error("AS stateScratch buffer missing")
-		val base = buf.deviceAddress(device)
-		return VulkanMemory.alignUp(base, scratchAlign)
+	private fun scratchAddress(offset: Long = 0L): Long {
+		val buf = txScratch ?: error("AS scratch buffer missing")
+		return (buf.deviceAddress(device) + offset).also(alignments::requireScratchAddress)
 	}
 
-	private fun allocDevice(size: Long, usage: Int): DeviceBuffer =
-		DeviceBuffer.createDeviceLocal(device, physicalDevice, size, usage, true)
+	private fun allocDevice(size: Long, @Suppress("UNUSED_PARAMETER") usage: Int): GpuBufferArena.Slice =
+		persistentArena.allocate(size, alignments.bufferDeviceAddress())
 
-	private fun ensureGeometryTable(cmd: VkCommandBuffer, requiredSlots: Int) {
-		geometrySlots.ensureCapacity(requiredSlots)
-		if (stateGeometryTable != null && txGeometryTableSlots >= requiredSlots) return
-		val replacement = DeviceBuffer.createDeviceLocal(
-			device,
-			physicalDevice,
-			requiredSlots * MAX_SECTION_GEOMETRIES * GEOMETRY_INFO_BYTES,
-			VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-				VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-			false,
-		)
-		stateGeometryTable?.let { old ->
-			MemoryStack.stackPush().use { stack ->
-				GpuBarriers.afterTransfer(cmd)
-				val region = VkBufferCopy.calloc(1, stack)
-				region[0].srcOffset(0).dstOffset(0).size(txGeometryTableSlots * MAX_SECTION_GEOMETRIES * GEOMETRY_INFO_BYTES)
-				VK10.vkCmdCopyBuffer(cmd, old.handle(), replacement.handle(), region)
+	private fun allocTransient(size: Long, alignment: Long): GpuBufferArena.Slice =
+		transientArena.allocate(size, alignment)
+
+	private fun traceCommandPhase(phase: String, details: String) {
+		if (System.getenv(TRACE_AS_PHASE_ENV) != "1") return
+		commandPhaseSerial++
+		logger.warn("[DEBUG-AS-PHASE] serial={} phase={} {}", commandPhaseSerial, phase, details)
+	}
+
+	private fun buildPerFrameTables(cmd: VkCommandBuffer, keys: LongArray, entries: List<CachedBlas>) {
+		val canonicalAddress = stateCanonicalMeshTable?.deviceAddress(device) ?: 0L
+		txCanonicalPointer = allocTransient(Long.SIZE_BYTES.toLong(), alignments.bufferDeviceAddress())
+		uploadInto(cmd, requireNotNull(txCanonicalPointer), 0L, Long.SIZE_BYTES.toLong()) {
+			it.putLong(canonicalAddress)
+		}
+		val pointerAddress = requireNotNull(txCanonicalPointer).deviceAddress(device)
+		val recordCount = entries.size * MAX_SECTION_GEOMETRIES
+		txGeometryTable = allocTransient(recordCount * GEOMETRY_INFO_BYTES, alignments.bufferDeviceAddress())
+		uploadInto(cmd, requireNotNull(txGeometryTable), 0L, recordCount * GEOMETRY_INFO_BYTES) { host ->
+			for (entry in entries) {
+				for (geometry in 0 until MAX_SECTION_GEOMETRIES) {
+					val record = entry.tableRecords.getOrNull(geometry)
+					if (record == null) {
+						repeat((GEOMETRY_INFO_BYTES / Long.SIZE_BYTES).toInt()) { host.putLong(0L) }
+						continue
+					}
+					host.putLong(record.primitiveRefsAddress)
+						.putLong(record.placementsAddress)
+						.putLong(pointerAddress)
+						.putLong(record.fallbackAttrsAddress)
+						.putLong(record.shadingAddress)
+						.putLong(record.positionAddress)
+						.putLong(record.lightCellsAddress)
+					host.putInt(record.primitiveRefBase).putInt(record.primitiveCount)
+						.putInt(record.flags).putInt(record.revision)
+						.putInt(record.sectionX).putInt(record.sectionY).putInt(record.sectionZ).putInt(0)
+				}
 			}
 		}
-		txGeometryTable = replacement
-		txGeometryTableSlots = requiredSlots
-	}
-
-	private fun updateGeometryTable(cmd: VkCommandBuffer, slot: Int, records: List<GeometryTableRecord>) {
-		if (records.isEmpty()) return
-		val table = requireNotNull(stateGeometryTable) { "geometry table not allocated" }
-		val bytes = records.size * GEOMETRY_INFO_BYTES
-		uploader.uploadInto(cmd, table, geometryTableIndex(slot, 0) * GEOMETRY_INFO_BYTES, bytes) { host ->
-			for (record in records) {
-				host.putLong(record.primitiveRefsAddress)
-					.putLong(record.placementsAddress)
-					.putLong(record.meshTableAddress)
-					.putLong(record.fallbackAttrsAddress)
-					.putLong(record.shadingAddress)
-					.putLong(record.positionAddress)
-				host.putInt(record.primitiveRefBase)
-					.putInt(record.primitiveCount)
-					.putInt(record.flags)
-					.putInt(record.revision)
+		val hashCapacity = sectionHashCapacity(keys.size)
+		txSectionHash = allocTransient(hashCapacity * SECTION_HASH_ENTRY_BYTES, alignments.bufferDeviceAddress())
+		uploadInto(cmd, requireNotNull(txSectionHash), 0L, hashCapacity * SECTION_HASH_ENTRY_BYTES) { host ->
+			repeat(hashCapacity) { repeat(8) { host.putInt(-1) } }
+			for (denseIndex in keys.indices) {
+				val key = keys[denseIndex]
+				var slot = sectionHash(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key)) and (hashCapacity - 1)
+				while (host.getInt(slot * SECTION_HASH_ENTRY_BYTES.toInt() + 12) != -1) slot = (slot + 1) and (hashCapacity - 1)
+				host.putInt(slot * SECTION_HASH_ENTRY_BYTES.toInt(), SectionPos.x(key))
+				host.putInt(slot * SECTION_HASH_ENTRY_BYTES.toInt() + 4, SectionPos.y(key))
+				host.putInt(slot * SECTION_HASH_ENTRY_BYTES.toInt() + 8, SectionPos.z(key))
+				host.putInt(slot * SECTION_HASH_ENTRY_BYTES.toInt() + 12, denseIndex)
 			}
+			host.position(hashCapacity * SECTION_HASH_ENTRY_BYTES.toInt())
 		}
 	}
 
-	private fun retireBlas(blas: BlasEntry, recycleSlot: Boolean) {
-		context.retireAfterCompletion {
-			blas.close()
-			if (recycleSlot) geometrySlots.release(blas.geometrySlot)
-		}
+	private fun sectionHash(x: Int, y: Int, z: Int): Int {
+		var hash = x * 0x1f1f1f1f
+		hash = (hash xor y) * 0x5bd1e995
+		return (hash xor z) * 0x27d4eb2d
+	}
+
+	private fun retirementToken(): GpuCompletionToken = txCompletionToken ?: context.lastSubmittedToken()
+
+	private fun retireBlas(blas: CachedBlas) {
+		freeList.retire(retirementToken()) { blas.close() }
 	}
 
 	private fun retire(obj: AutoCloseable?) {
-		if (obj != null) context.retireAfterCompletion { obj.close() }
+		if (obj != null) freeList.retire(retirementToken()) { obj.close() }
 	}
 
-	private fun retireBuffer(buf: DeviceBuffer?) {
-		if (buf != null) context.retireAfterCompletion { buf.destroy(device) }
+	private fun retireBuffer(buf: GpuBufferArena.Slice?) {
+		if (buf != null) freeList.retire(retirementToken()) { buf.close() }
 	}
 
 	override fun close() {
+		// ponytail: shutdown-only idle; gameplay paths retire on completion tokens.
+		if (txEnqueued) {
+			context.waitForDeviceIdle()
+			context.completeAfterDeviceIdle()
+		}
 		abandonUploads()
 		context.waitForDeviceIdle()
-		committedBlas.values.forEach { it.close() }; committedBlas.clear()
-		committedTlas?.close(); committedTlas = null
-		committedInstances?.destroy(device); committedInstances = null
-		committedGeometryTable?.destroy(device); committedGeometryTable = null
-		committedScratch?.destroy(device); committedScratch = null
+		context.completeAfterDeviceIdle()
+		val previousScene = committedScene
+		committedScene = SceneSnapshot(emptyMap())
+		previousScene.release(freeList)
+		freeList.collect(context.completedToken())
+		frameSlots.forEach { it?.close() }
+		committedTlas = null
+		committedGeometryTable = null
+		committedSectionHash = null
 		canonicalMeshTable?.destroy(device); canonicalMeshTable = null
+		retainedCanonicalMeshTables.forEach { it.destroy(device) }
+		retainedCanonicalMeshTables.clear()
 		canonicalAttrChunks.forEach { it.buffer.destroy(device) }
 		canonicalGpu.clear(); canonicalAttrChunks.clear()
-		uploader.close()
+		uploadArena.close()
+		transientArena.close()
+		persistentArena.close()
 		lastQuickStamp = Long.MIN_VALUE
+		BlasSizer.clear()
 		ready = false
 	}
 
-	private inner class BlasEntry(
+	internal inner class CachedBlas(
 		acceleration: AccelerationStructure,
+		storage: GpuBufferArena.Slice,
 		val revision: Int,
-		private val fallbackAttrs: DeviceBuffer?,
-		private val shading: DeviceBuffer?,
-		private val placements: DeviceBuffer?,
-		private val primitiveRefs: DeviceBuffer?,
-		private val positions: DeviceBuffer?,
-		val geometrySlot: Int,
+		private val fallbackAttrs: GpuBufferArena.Slice?,
+		private val shading: GpuBufferArena.Slice?,
+		private val placements: GpuBufferArena.Slice?,
+		private val primitiveRefs: GpuBufferArena.Slice?,
+		private val positions: GpuBufferArena.Slice?,
+		private val lightCells: GpuBufferArena.Slice?,
+		val tableRecords: List<GeometryTableRecord>,
 		val opaqueTriCount: Int,
 		val triangleCount: Int,
 		val geometryCount: Int,
 		val debugBounds: AccelDebugBlas,
-	) : AsEntry(acceleration) {
+	) : SnapshotResource(context.lastSubmittedToken()), AutoCloseable {
+		private var acceleration: AccelerationStructure? = acceleration
+		private var storage: GpuBufferArena.Slice? = storage
+		val handle: Long get() = requireNotNull(acceleration).handle()
+		val address: Long get() = requireNotNull(acceleration).deviceAddress()
+
+		override fun destroyResource() = close()
+
 		override fun close() {
-			super.close()
+			val ownedAcceleration = acceleration ?: return
+			acceleration = null
+			ownedAcceleration.destroy()
+			storage?.close(); storage = null
 			fallbackAttrs?.destroy(device)
 			shading?.destroy(device)
 			placements?.destroy(device)
 			primitiveRefs?.destroy(device)
 			positions?.destroy(device)
+			lightCells?.destroy(device)
+		}
+	}
+
+	private inner class FrameSlot(
+		private val index: Int,
+		private val tlas: TlasEntry,
+		private val instances: GpuBufferArena.Slice,
+		private val geometryTable: GpuBufferArena.Slice,
+		private val sectionHash: GpuBufferArena.Slice,
+		private val canonicalPointer: GpuBufferArena.Slice,
+		private val snapshot: SceneSnapshot.Pin<CachedBlas>,
+		initialToken: GpuCompletionToken,
+	) : AutoCloseable {
+		private var leases = 0
+		private var closed = false
+
+		@Synchronized fun acquire() {
+			check(!closed) { "TLAS ring slot is closed" }
+			leases++
+		}
+		@Synchronized fun release() {
+			check(leases > 0) { "TLAS ring slot has no lease" }
+			leases--
+		}
+		@Synchronized fun inUse(): Boolean = leases != 0
+		@Synchronized fun markSubmitted(token: GpuCompletionToken) {
+			check(!closed && leases > 0) { "TLAS ring slot is not pinned" }
+			completionRing.markUsed(index, token)
+			snapshot.markSubmitted(token)
+		}
+		@Synchronized override fun close() {
+			check(leases == 0) { "cannot recycle pinned TLAS ring slot" }
+			if (closed) return
+			closed = true
+			snapshot.close(freeList)
+			tlas.close()
+			instances.close()
+			geometryTable.close()
+			sectionHash.close()
+			canonicalPointer.close()
+		}
+		init {
+			completionRing.markUsed(index, initialToken)
+			snapshot.markSubmitted(initialToken)
 		}
 	}
 
 	private inner class TlasEntry(
 		acceleration: AccelerationStructure,
+		storage: GpuBufferArena.Slice,
 		val instanceKeys: LongArray,
-	) : AsEntry(acceleration)
+	) : AsEntry(acceleration, storage)
 
-	private open inner class AsEntry(private val acceleration: AccelerationStructure) : AutoCloseable {
+	private open inner class AsEntry(
+		private val acceleration: AccelerationStructure,
+		private val storage: GpuBufferArena.Slice,
+	) : AutoCloseable {
 		val handle: Long get() = acceleration.handle()
 		val address: Long get() = acceleration.deviceAddress()
-		override fun close() = acceleration.destroy()
+		override fun close() {
+			acceleration.destroy()
+			storage.close()
+		}
 	}
 
 	private class BlasRebuild(
 		val key: Long,
-		val input: SectionAccelInput,
+		val input: SectionBuildPacket,
 		val revision: Int,
 		val debugBounds: AccelDebugBlas,
+		val scratchOffset: Long,
 	)
 
-	private data class GeometryTableRecord(
+	internal data class GeometryTableRecord(
 		val primitiveRefsAddress: Long,
 		val placementsAddress: Long,
-		val meshTableAddress: Long,
 		val fallbackAttrsAddress: Long,
 		val shadingAddress: Long,
 		val positionAddress: Long,
+		val lightCellsAddress: Long,
 		val primitiveRefBase: Int,
 		val primitiveCount: Int,
 		val flags: Int,
 		val revision: Int,
+		val sectionX: Int,
+		val sectionY: Int,
+		val sectionZ: Int,
 	)
 
 	private data class CanonicalGpuMesh(
@@ -1147,10 +1334,100 @@ internal class SceneAcceleration(private val context: VulkanContext) : AutoClose
 	)
 
 	private class CanonicalAttrChunk(
-		val buffer: DeviceBuffer,
+		val buffer: GpuBufferArena.Slice,
 		val capacity: Long,
 		var used: Long = 0L,
 	) {
 		val remaining: Long get() = capacity - used
 	}
+}
+
+internal fun fillTriangleGeom(
+	stack: MemoryStack,
+	geom: VkAccelerationStructureGeometryKHR,
+	vertexAddress: Long,
+	maxVertex: Int,
+	opaque: Boolean,
+) {
+	val tris = VkAccelerationStructureGeometryTrianglesDataKHR.calloc(stack)
+		.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR)
+		.vertexFormat(VK10.VK_FORMAT_R32G32B32_SFLOAT)
+		.vertexData(VkDeviceOrHostAddressConstKHR.calloc(stack).deviceAddress(vertexAddress))
+		.vertexStride(12).maxVertex(max(maxVertex, 0))
+		.indexType(KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR)
+	geom.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
+	geom.geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_TRIANGLES_KHR)
+	geom.flags(if (opaque) KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR else 0)
+	geom.geometry().triangles(tris)
+}
+
+internal object BlasSizer {
+	@Volatile var activeDevice: VkDevice? = null
+		private set
+	@Volatile var activePhysicalDevice: VkPhysicalDevice? = null
+		private set
+	@Volatile var activeAlignments: VulkanAlignments? = null
+		private set
+
+	fun setContext(device: VkDevice, physicalDevice: VkPhysicalDevice, alignments: VulkanAlignments) {
+		activeDevice = device
+		activePhysicalDevice = physicalDevice
+		activeAlignments = alignments
+	}
+
+	fun clear() {
+		activeDevice = null
+		activePhysicalDevice = null
+		activeAlignments = null
+	}
+
+	fun querySizing(counts: IntArray, opaqueTriCount: Int): BlasSizing {
+		val dev = activeDevice ?: return BlasSizing(counts.sum() * 64L, counts.sum() * 64L)
+		return MemoryStack.stackPush().use { stack ->
+			val geom = VkAccelerationStructureGeometryKHR.calloc(counts.size, stack)
+			val sum = counts.sum()
+			for (i in counts.indices) {
+				fillTriangleGeom(
+					stack,
+					geom[i],
+					0L,
+					max(sum * 3 - 1, 0),
+					opaque = i == 0 && opaqueTriCount > 0,
+				)
+			}
+			val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
+				.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
+				.type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+				.flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+				.mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+				.geometryCount(counts.size).pGeometries(geom)
+			val sizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack)
+				.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR)
+			KHRAccelerationStructure.vkGetAccelerationStructureBuildSizesKHR(
+				dev,
+				KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+				info,
+				stack.ints(*counts),
+				sizes,
+			)
+			BlasSizing(sizes.buildScratchSize(), sizes.accelerationStructureSize())
+		}
+	}
+
+	fun computeCost(
+		prepared: PreparedBlas,
+		geometry: SectionGeometry,
+		fallbackAttrsFloats: Int,
+		lightCellsBytes: Int,
+		sizing: BlasSizing,
+		newCanonicalBytes: Long = 0L,
+	): AccelerationBuildCost = computeBuildCost(
+		activeAlignments,
+		prepared,
+		geometry,
+		fallbackAttrsFloats,
+		lightCellsBytes,
+		sizing,
+		newCanonicalBytes,
+	)
 }

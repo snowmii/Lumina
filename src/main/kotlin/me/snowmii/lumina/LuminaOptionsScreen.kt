@@ -70,6 +70,10 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.hwAccelSectionRadius = it
         Lumina.luminaRenderer.refreshAccelRadius()
     }
+    private val sunSkylightThreshold = intOption(
+        "options.lumina.sun_skylight_threshold", "options.lumina.sun_skylight_threshold.tooltip", 0, 15,
+        LuminaConfig.sunSkylightThreshold,
+    ) { LuminaConfig.sunSkylightThreshold = it }
 
     override fun addOptions() {
         list!!.addBig(enabled)
@@ -82,6 +86,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         list!!.addBig(giverMaxBounces)
         list!!.addBig(giverSourcesPerFrame)
         list!!.addBig(hollowGlass)
+        list!!.addBig(sunSkylightThreshold)
         list!!.addBig(hwAccelSectionRadius)
     }
 

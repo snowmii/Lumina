@@ -177,7 +177,7 @@ class BsdfTest {
         writeTriangleAttrs(
             attrs, 0,
             translucent = 0f,
-            lightLevel = 7f,
+            emissionLevel = 7f,
             u0 = 0f, v0 = 0f,
             u1 = 1f, v1 = 0f,
             u2 = 0f, v2 = 1f,

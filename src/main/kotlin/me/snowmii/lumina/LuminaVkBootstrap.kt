@@ -11,7 +11,6 @@ import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR
 import org.slf4j.LoggerFactory
 
 /** Registers rayQuery / acceleration-structure device needs, then enables the HW path. */
@@ -25,7 +24,6 @@ object LuminaVkBootstrap {
                 .deviceExtension("VK_KHR_acceleration_structure")
                 .deviceExtension("VK_KHR_ray_query")
                 .deviceExtension("VK_KHR_deferred_host_operations")
-                .deviceExtension("VK_KHR_shader_clock")
                 .build(),
         )
         VulkanFeatureContributions.register(
@@ -46,10 +44,6 @@ object LuminaVkBootstrap {
                 VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceVulkan12Features::class.java),
                     "bufferDeviceAddress"
-                ),
-                VulkanFeature(
-                    VulkanPNextStruct(VkPhysicalDeviceShaderClockFeaturesKHR::class.java),
-                    "shaderDeviceClock"
                 ),
             ),
         )

@@ -2,11 +2,11 @@
 #define LUMINA_ATLAS_HIT_GLSL
 
 // Hit flags:
-//   brightness (lightLevel) — independent; direct radiance when > 0
+//   brightness (emissionLevel) — independent; direct radiance when > 0
 //   opaque / transmits     — mutually exclusive opacity
 
-bool luminaHasBrightness(float lightLevel) {
-    return lightLevel > 0.001;
+bool luminaHasBrightness(float emissionLevel) {
+    return emissionLevel > 0.001;
 }
 
 vec3 luminaAtlasSrgbToLinear(vec3 color) {
@@ -16,9 +16,9 @@ vec3 luminaAtlasSrgbToLinear(vec3 color) {
     return mix(high, low, cutoff);
 }
 
-vec3 luminaDirectBrightness(vec4 texel, float lightLevel, float intensityScale) {
-    if (!luminaHasBrightness(lightLevel)) return vec3(0.0);
-    return luminaAtlasSrgbToLinear(texel.rgb) * texel.a * lightLevel * intensityScale;
+vec3 luminaDirectBrightness(vec4 texel, float emissionLevel, float intensityScale) {
+    if (!luminaHasBrightness(emissionLevel)) return vec3(0.0);
+    return luminaAtlasSrgbToLinear(texel.rgb) * texel.a * emissionLevel * intensityScale;
 }
 
 void luminaHitOpacity(vec4 texel, bool translucentLayer, out bool opaque, out bool transmits) {

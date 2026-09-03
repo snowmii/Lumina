@@ -8,16 +8,17 @@
 #define LUMINA_ACCUMULATION_BINDING 19
 #define LUMINA_SOURCE_CHANGE_CAPACITY 256u
 #define LUMINA_SOURCE_CHANGES_BINDING 20
+#define LUMINA_SECTION_HASH_BINDING 22
 #define LUMINA_STATE_EMPTY 0u
 #define LUMINA_STATE_WRITING 1u
 #define LUMINA_STATE_VALID 2u
 
 // 64 bytes. Key = dimension epoch + section + section geometry + packed primitive ref.
-// geometryInfo.x/y retain table index and physical primitive index for exact sampling.
+// Dense table indices are frame-local and never persist in source records.
 struct LuminaPrimarySource {
     ivec4 sectionKey;   // dimension epoch, section x, section y, section z
     uvec4 triangleKey;  // geometry index, packed primitive ref, section revision, state
-    uvec4 geometryInfo; // table index, physical primitive index, BLAS revision, reserved
+    uvec4 geometryInfo; // reserved, physical primitive index, BLAS revision, last update frame
     vec4 radiance;      // emitted RGB, reserved
 };
 
@@ -30,10 +31,6 @@ struct LuminaGiverTakerControlDebug {
     uvec4 projection;
     uvec4 transport;
     uvec4 accumulation; // w: per-frame giver source admission tickets
-    uvec4 takerProbe0; // setup, direct, primary BSDF, ray query max ticks
-    uvec4 takerProbe1; // source registration, reserved, bounce, resolution max ticks
-    uvec4 takerProbe2; // x: sampled invocation count
-    uvec4 takerProbe3;
 };
 
 // Maintenance may invalidate this table before transport; transport treats it as read-only afterwards.
@@ -57,6 +54,35 @@ layout(std430, set = 0, binding = LUMINA_SOURCE_CHANGES_BINDING) readonly buffer
     uvec4 sourceChangeHeader; // x: valid record count
     ivec4 sourceChanges[LUMINA_SOURCE_CHANGE_CAPACITY]; // xyz: section coordinates
 };
+struct LuminaSectionHashEntry {
+    ivec4 sectionAndDenseIndex;
+    uvec4 reserved;
+};
+layout(std430, set = 0, binding = LUMINA_SECTION_HASH_BINDING) readonly buffer LuminaSectionHash {
+    LuminaSectionHashEntry sectionHashEntries[];
+};
+
+uint luminaSectionHash(ivec3 section) {
+    uint hash = uint(section.x) * 0x1f1f1f1fu;
+    hash = (hash ^ uint(section.y)) * 0x5bd1e995u;
+    return (hash ^ uint(section.z)) * 0x27d4eb2du;
+}
+
+bool luminaSectionDenseIndex(ivec3 section, out uint denseIndex) {
+    uint capacity = uint(sectionHashEntries.length());
+    if (capacity == 0u) return false;
+    uint slot = luminaSectionHash(section) & (capacity - 1u);
+    for (uint probe = 0u; probe < capacity; ++probe) {
+        ivec4 entry = sectionHashEntries[slot].sectionAndDenseIndex;
+        if (entry.w < 0) return false;
+        if (all(equal(entry.xyz, section))) {
+            denseIndex = uint(entry.w);
+            return true;
+        }
+        slot = (slot + 1u) & (capacity - 1u);
+    }
+    return false;
+}
 
 const float LUMINA_ACCUMULATION_SCALE = 256.0;
 
@@ -142,7 +168,7 @@ void luminaPublishPrimarySource(
 ) {
     primaryWrite[slot].sectionKey = ivec4(int(key.dimensionEpoch), key.section);
     primaryWrite[slot].triangleKey = uvec4(key.geometryIndex, key.packedPrimitiveRef, sectionRevision, LUMINA_STATE_WRITING);
-    primaryWrite[slot].geometryInfo = uvec4(tableIndex, physicalPrimitiveIndex, blasRevision, lastUpdateFrame);
+    primaryWrite[slot].geometryInfo = uvec4(0u, physicalPrimitiveIndex, blasRevision, lastUpdateFrame);
     primaryWrite[slot].radiance = vec4(radiance, 0.0);
     memoryBarrierBuffer();
     atomicExchange(primaryWrite[slot].triangleKey.w, LUMINA_STATE_VALID);
@@ -270,5 +296,140 @@ bool luminaProjectGiverHit(
     atomicAdd(controlDebug.projection.y, 1u);
     return true;
 }
+
+#ifdef LUMINA_GIVER_ACCUMULATION
+vec3 receiverScenePosition(ivec2 pixel) {
+    vec4 position = texelFetch(positionTex, pixel, 0);
+    return cameraOffset.xyz + mat3(viewToWorld) * position.xyz;
+}
+
+void accumulateVisibleHit(vec3 incident, vec3 direction, vec3 hitPosition) {
+    ivec2 pixel;
+    if (!luminaProjectGiverHit(
+        hitPosition, cameraOffset.xyz, mat3(viewToWorld), projection,
+        positionTex, normalTex, pixel
+    )) return;
+    ivec2 outputSize = textureSize(positionTex, 0);
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, outputSize))) return;
+    atomicAdd(controlDebug.transport.y, 1u);
+    vec4 normalTexel = texelFetch(normalTex, pixel, 0);
+    vec4 materialTexel = texelFetch(primaryMaterialTex, pixel, 0);
+    vec4 specularTexel = texelFetch(specularTex, pixel, 0);
+    vec3 receiverPosition = receiverScenePosition(pixel);
+    vec3 receiverNormal = normalize(mat3(viewToWorld) * normalTexel.xyz);
+    vec3 eyePosition = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
+    vec3 outgoing = normalize(eyePosition - receiverPosition);
+    LuminaSurface material = luminaSurfaceFromPrimary(
+        materialTexel.rgb, specularTexel.rgb, normalTexel.w, materialTexel.a
+    );
+    vec3 incoming = normalize(-direction);
+    vec3 visible = incident * luminaEvaluateBsdf(material, receiverNormal, outgoing, incoming)
+        * max(dot(receiverNormal, incoming), 0.0);
+    if (luminaFinite(visible) && dot(visible, visible) > 1.0e-16) {
+        uint pixelIndex = uint(pixel.y * outputSize.x + pixel.x);
+        luminaAccumulate(pixelIndex, visible);
+    }
+}
+
+void luminaTraceGiverRay(
+    vec3 origin,
+    vec3 direction,
+    vec3 throughput,
+    int maxBounces,
+    float maxDistance,
+    float blockLightIntensity,
+    bool inMedium,
+    float mediumIor,
+    vec3 mediumColor,
+    bool hollowGlass,
+    inout uint seed
+) {
+    int scatterDepth = 0;
+    for (int queryStep = 0; queryStep < 16; ++queryStep) {
+        if (!luminaFinite(throughput) || dot(throughput, throughput) <= 1.0e-16) break;
+        LuminaBounceHit path;
+        if (!luminaRayQueryNearestMaterial(origin, direction, maxDistance, path)) {
+            throughput *= inMedium ? luminaBeerLambert(mediumColor, maxDistance) : vec3(1.0);
+            atomicAdd(controlDebug.transport.w, 1u);
+            break;
+        }
+        throughput *= inMedium ? luminaBeerLambert(mediumColor, path.distance) : vec3(1.0);
+        if (!luminaFinite(throughput) || dot(throughput, throughput) <= 1.0e-16) break;
+
+        LuminaHitSurface hitSurface = luminaSurfaceFromHit(
+            path.texel, path.tint, path.uv,
+            dot(path.geometricNormal, direction) > 0.0 ? -path.geometricNormal : path.geometricNormal,
+            path.tangent,
+            dot(path.geometricNormal, direction) > 0.0 ? -path.tangentHandedness : path.tangentHandedness
+        );
+        vec3 emitted = hitSurface.emissionRadiance * blockLightIntensity;
+        if (dot(emitted, emitted) <= 1.0e-12) {
+            emitted = luminaDirectBrightness(path.texel, path.emissionLevel, blockLightIntensity);
+        }
+        if (dot(emitted, emitted) > 1.0e-12) {
+            atomicAdd(controlDebug.transport.z, 1u);
+            break;
+        }
+        if (path.translucentLayer) {
+            bool entering = dot(direction, path.geometricNormal) < 0.0;
+            vec3 interfaceNormal = entering ? normalize(path.geometricNormal) : -normalize(path.geometricNormal);
+            LuminaDielectricSample dielectric = hollowGlass
+                ? luminaSampleThinDielectric(
+                    direction, interfaceNormal, path.ior, path.transmissionWeight, seed
+                )
+                : luminaSampleDielectric(
+                    direction, interfaceNormal, inMedium ? mediumIor : 1.0,
+                    entering ? path.ior : 1.0, path.transmissionWeight, seed
+                );
+            if (!dielectric.valid) break;
+            vec3 boundaryColor = luminaTranslucentTransmittance(
+                luminaSrgbToLinear(clamp(path.texel.rgb * path.tint, vec3(0.0), vec3(1.0))),
+                path.texel.a
+            );
+            if (dielectric.refracted && hollowGlass) {
+                throughput *= boundaryColor;
+            } else if (dielectric.refracted) {
+                if (entering) {
+                    inMedium = true;
+                    mediumIor = path.ior;
+                    mediumColor = boundaryColor;
+                } else {
+                    inMedium = false;
+                    mediumIor = 1.0;
+                    mediumColor = vec3(1.0);
+                }
+            }
+            direction = dielectric.direction;
+            origin = luminaOffsetRayOrigin(
+                path.position, normalize(path.geometricNormal), dielectric.direction
+            );
+            atomicAdd(controlDebug.accumulation.z, 1u);
+            continue;
+        }
+
+        atomicAdd(controlDebug.transport.x, 1u);
+        vec3 hitNormal = path.geometricNormal;
+        float handedness = path.tangentHandedness;
+        if (dot(hitNormal, direction) > 0.0) {
+            hitNormal = -hitNormal;
+            handedness = -handedness;
+        }
+        accumulateVisibleHit(throughput, direction, path.position);
+        if (scatterDepth >= maxBounces) break;
+
+        LuminaBsdfSample bsdfSample = luminaSampleBsdf(
+            hitSurface.material, hitSurface.shadingNormal, normalize(-direction), seed
+        );
+        float nDotL = max(dot(hitSurface.shadingNormal, bsdfSample.direction), 0.0);
+        if (!(bsdfSample.pdf > 1.0e-8) || nDotL <= 1.0e-8) break;
+        throughput *= bsdfSample.f * nDotL / bsdfSample.pdf;
+        if (!luminaFinite(throughput)) break;
+        direction = bsdfSample.direction;
+        origin = luminaOffsetRayOrigin(path.position, hitNormal, direction);
+        scatterDepth++;
+        atomicAdd(controlDebug.accumulation.z, 1u);
+    }
+}
+#endif
 
 #endif

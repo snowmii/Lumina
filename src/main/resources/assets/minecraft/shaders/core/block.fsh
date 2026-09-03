@@ -15,6 +15,8 @@ layout(location = 3) in vec2 texCoord0;
 #include <lumina:material.glsl>
 layout(location = 8) in vec3 luminaViewPosition;
 layout(location = 9) in vec4 luminaTint;
+layout(location = 10) in float luminaVanillaEmission;
+layout(location = 11) in float luminaVanillaSkylight;
 #endif
 
 #ifndef OIT_ALPHA_ONLY
@@ -56,7 +58,9 @@ void main() {
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
     LuminaMaterial material = luminaMaterialAt(texCoord0);
-    luminaWriteTerrainSurface(texel, luminaTint * ColorModulator, material, luminaViewPosition, texCoord0);
+    luminaWriteTerrainSurface(
+        texel, luminaTint * ColorModulator, material, luminaViewPosition, texCoord0, luminaVanillaEmission, luminaVanillaSkylight
+    );
     #endif
     #endif
 }

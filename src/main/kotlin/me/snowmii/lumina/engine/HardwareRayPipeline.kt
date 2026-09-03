@@ -11,15 +11,15 @@ import org.lwjgl.vulkan.*
 import java.nio.ByteBuffer
 import kotlin.math.max
 
+internal data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
+
 internal class HardwareRayPipeline(
 	context: VulkanContext,
-	private val shaderResource: String = "assets/lumina/shaders/sun_ray_hw.spv",
-	private val descriptorCount: Int = 10,
-	/** Binding index of the TLAS; -1 if unused (DDA sun path). */
-	private val tlasBinding: Int = -1,
-	/** Binding index of the non-opaque attr SSBO; -1 if unused. */
-	private val geometryTableBinding: Int = -1,
-	private val extraStorageBufferBindings: Set<Int> = emptySet(),
+	private val shaderResource: String,
+	private val descriptorCount: Int,
+	private val tlasBinding: Int,
+	private val geometryTableBinding: Int,
+	private val extraStorageBufferBindings: Set<Int>,
 ) : AutoCloseable {
 	companion object {
 		const val SETTINGS_RING = 3
@@ -85,8 +85,9 @@ internal class HardwareRayPipeline(
 		}
 	}
 
-	fun writeSettings(data: ByteBuffer) {
-		frameSlot = (frameSlot + 1) % SETTINGS_RING
+	fun writeSettings(data: ByteBuffer, slot: Int) {
+		require(slot in 0 until SETTINGS_RING) { "invalid descriptor ring slot $slot" }
+		frameSlot = slot
 		settingsRing[frameSlot].write(device, data)
 	}
 
@@ -97,8 +98,10 @@ internal class HardwareRayPipeline(
 		output: ImageBinding,
 		tlas: Long = 0L,
 		geometryTable: Long = 0L,
+		geometryTableOffset: Long = 0L,
+		geometryTableSize: Long = VK10.VK_WHOLE_SIZE,
 		extraTextures: List<ImageBinding> = emptyList(),
-		extraStorageBuffers: Map<Int, Long> = emptyMap(),
+		extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
 	) {
 		MemoryStack.stackPush().use { stack ->
 			val textureSlots = (5 until descriptorCount).count { it !in storageBufferBindings && it != tlasBinding }
@@ -119,10 +122,12 @@ internal class HardwareRayPipeline(
 			for (binding in 5 until descriptorCount) {
 				when (binding) {
 					tlasBinding -> writeAccelerationStructure(stack, writes, set, binding, tlas)
-					geometryTableBinding -> writeStorageBuffer(stack, writes, set, binding, geometryTable)
-					in extraStorageBufferBindings -> writeStorageBuffer(
-						stack, writes, set, binding, extraStorageBuffers.getValue(binding)
+					geometryTableBinding -> writeStorageBuffer(
+						stack, writes, set, binding, geometryTable, geometryTableOffset, geometryTableSize,
 					)
+					in extraStorageBufferBindings -> extraStorageBuffers.getValue(binding).let { buffer ->
+						writeStorageBuffer(stack, writes, set, binding, buffer.handle, buffer.offset, buffer.size)
+					}
 					else -> {
 						writeCombinedImage(stack, writes, set, binding, extraTextures[texIndex].view, sampler)
 						texIndex++
@@ -139,9 +144,11 @@ internal class HardwareRayPipeline(
 		set: Long,
 		binding: Int,
 		buffer: Long,
+		offset: Long = 0L,
+		range: Long = VK10.VK_WHOLE_SIZE,
 	) {
 		val info = org.lwjgl.vulkan.VkDescriptorBufferInfo.calloc(1, stack)
-		info.get(0).buffer(buffer).offset(0).range(VK10.VK_WHOLE_SIZE)
+		info.get(0).buffer(buffer).offset(offset).range(range)
 		writes[binding].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
 		writes[binding].dstSet(set)
 		writes[binding].dstBinding(binding)

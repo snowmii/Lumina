@@ -6,6 +6,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class TriangleTest {
+    @Test
+    fun `captured block light clamps to vanilla range`() {
+        assertEquals(0, packBlockLight(-1).toInt())
+        assertEquals(12, packBlockLight(12).toInt())
+        assertEquals(15, packBlockLight(99).toInt())
+    }
+
     private val boundaryQuad = floatArrayOf(
         1f, 0f, 0f,
         1f, 1f, 0f,
@@ -53,6 +60,12 @@ class TriangleTest {
     }
 
     @Test
+    fun `canonical geometry gets emission from owning placement`() {
+        assertEquals(0, canonicalCellIndex(0f, 0f, 0f))
+        assertEquals(1, canonicalCellIndex(1f, 0f, 0f))
+    }
+
+    @Test
     fun `pbr emission is encoded separately from vanilla fallback`() {
         assertEquals(14f / 15f, normalizedLightLevel(0f, 14f), 1e-6f)
         val encodedPbr = normalizedLightLevel(0.35f, 15f)
@@ -60,20 +73,7 @@ class TriangleTest {
 
         val builder = PackedTrianglesBuilder()
         builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, true, false, encodedPbr, 0)
-        assertEquals(1, builder.buildEmissive().count)
-    }
-
-    @Test
-    fun `emissive triangles store total source area per block`() {
-        val builder = PackedTrianglesBuilder()
-        val colors = FloatArray(12) { 1f }
-        val uvs = FloatArray(8)
-        builder.appendTri(boundaryQuad, uvs, colors, 0, 1, 2, true, false, 1f, 0)
-        builder.appendTri(boundaryQuad, uvs, colors, 2, 3, 0, true, false, 1f, 0)
-
-        val emissive = builder.buildEmissive()
-        assertEquals(1f, emissive.posUvLight[19], 1e-6f)
-        assertEquals(1f, emissive.posUvLight[PackedTriangles.FLOATS_PER_TRI + 19], 1e-6f)
+        assertEquals(encodedPbr, builder.buildHw().posUvLight[15])
     }
 
     @Test

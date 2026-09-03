@@ -22,6 +22,8 @@ layout(location = 3) out vec2 texCoord0;
 #ifdef LUMINA_NORMALS
 layout(location = 8) out vec3 luminaViewPosition;
 layout(location = 9) out vec4 luminaTint;
+layout(location = 10) out float luminaVanillaEmission;
+layout(location = 11) out float luminaVanillaSkylight;
 #endif
 
 void main() {
@@ -31,11 +33,13 @@ void main() {
 #ifdef LUMINA_NORMALS
     luminaViewPosition = (ModelViewMat * vec4(pos, 1.0)).xyz;
     luminaTint = Color;
+    luminaVanillaEmission = float(UV2.x & 15) / 15.0;
+    luminaVanillaSkylight = clamp(float(UV2.y) / 16.0, 0.0, 15.0);
 #endif
     sphericalVertexDistance = fog_spherical_distance(pos);
     cylindricalVertexDistance = fog_cylindrical_distance(pos);
     #ifndef OIT_ALPHA_ONLY
-    vertexColor = Color * sample_lightmap(Sampler2, UV2);
+    vertexColor = Color * sample_lightmap(Sampler2, ivec2(UV2.x & ~15, UV2.y));
     #else
     vertexColor = Color;
     #endif

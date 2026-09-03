@@ -1,11 +1,9 @@
 package me.snowmii.lumina
 
-import me.snowmii.vklib.api.ProfileHistory
 import me.snowmii.vklib.api.ProfileLabel
 import me.snowmii.vklib.api.ProfileSpan
 import me.snowmii.vklib.api.Profiler
 import me.snowmii.vklib.api.VulkanContextListeners
-import java.time.Duration
 import java.util.Locale
 import org.slf4j.LoggerFactory
 
@@ -13,21 +11,20 @@ import org.slf4j.LoggerFactory
 object LuminaFrameProfiler {
 	enum class Zone(val text: String) {
 		FRAME("frame"), UPDATE("update"), EXTRACT("extract"), RENDER("render"),
-		WORLD("world"), LUMINA("lumina"), TARGETS("targets"), BLIT("blit"),
-		UPLOAD("upload"), ACCEL_RETIRE("accel-retire"), SETUP("setup"), DLSS("dlss"),
-		IDLE("idle"), ACCEL("accel"), ACCEL_SELECT("accel-select"),
-		ACCEL_WAIT("accel-wait"), ACCEL_SYNC("accel-sync"), ACCEL_BLAS("accel-blas"), ACCEL_MESH("accel-mesh"),
-		ACCEL_UPLOAD("accel-upload"),
-		ACCEL_RECORD("accel-record"), ACCEL_TLAS("accel-tlas"),
-		ACCEL_COMMIT("accel-commit"), GI("gi"), COMPOSITE("composite"), READBACK("readback"),
+		WORLD("world"), LUMINA("lumina"), BLIT("blit"), UPLOAD("upload"),
+		ACCEL("accel"), ACCEL_SELECT("accel-select"), ACCEL_SYNC("accel-sync"),
+		ACCEL_BLAS("accel-blas"), ACCEL_TLAS("accel-tlas"),
+		GI("gi"), COMPOSITE("composite"),
 		GPU_ACCEL_BLAS("g-accel-blas"), GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
-		GPU_MAINTAIN("g-maintain"), GPU_SUN("g-sun"), GPU_GIVER("g-giver"), GPU_TAKER("g-taker"),
+		GPU_MAINTAIN("g-maintain"), GPU_GIVER("g-giver"), GPU_TAKER("g-taker"),
 		GPU_RESOLVE("g-resolve"), GPU_COPY("g-copy"),
 	}
 
 	private val logger = LoggerFactory.getLogger("lumina-profiler")
-	private val history = ProfileHistory(Duration.ofSeconds(3))
-	private val cpuFrames = java.util.ArrayDeque<CpuFrameEntry>()
+	private val cpuFrames = java.util.ArrayDeque<FrameEntry>()
+	private val gpuFrames = java.util.ArrayDeque<FrameEntry>()
+	private val wallIntervals = java.util.ArrayDeque<Long>()
+	private var lastFrameNanos = 0L
 	@Volatile private var state: State? = null
 	private var frame = 0L
 	private var frameCpu: Profiler.Scope? = null
@@ -42,7 +39,8 @@ object LuminaFrameProfiler {
 			state = null
 			frameCpu = null; worldCpu = null
 			updateCpu = null; extractCpu = null; renderCpu = null
-			cpuFrames.clear()
+			cpuFrames.clear(); gpuFrames.clear()
+			wallIntervals.clear(); lastFrameNanos = 0L
 			runCatching { previous?.profiler?.close() }
 			runCatching {
 				val profiler = Profiler.create(context, Profiler.Config(256))
@@ -53,11 +51,20 @@ object LuminaFrameProfiler {
 
 	@JvmStatic
 	fun beginFrame() {
+		val now = System.nanoTime()
+		if (lastFrameNanos > 0L) {
+			val delta = now - lastFrameNanos
+			if (delta in 500_000L..2_000_000_000L) {
+				wallIntervals.addLast(delta)
+				while (wallIntervals.size > 180) wallIntervals.removeFirst()
+			}
+		}
+		lastFrameNanos = now
+
 		val active = state ?: return
 		active.profiler.beginFrame(frame++)
 		val snapshot = active.profiler.snapshot()
-		history.add(snapshot)
-		recordCpuFrames(snapshot.spans())
+		recordFrames(snapshot.spans())
 		frameCpu = active.profiler.cpu(active.label(Zone.FRAME))
 	}
 
@@ -91,56 +98,118 @@ object LuminaFrameProfiler {
 
 	fun debugLines(): List<String> {
 		trimCpuFrames(System.nanoTime())
-		val cpu = summarizeCpuFrames(cpuFrames.map { it.spans })
-		val gpu = summaries(ProfileSpan.Domain.GPU)
+		val completeCpuFrames = cpuFrames.map { it.spans }.filter { spans -> spans.any { it.label().name() == Zone.FRAME.text } }
+		val cpuValuesList = completeCpuFrames.map(::frameValues)
+		val cpu = summarizeFrames(completeCpuFrames)
+
+		val nonZeroGpuFrames = gpuFrames.map { it.spans }.filter(List<*>::isNotEmpty)
+		val gpuValuesList = nonZeroGpuFrames.map(::frameValues)
+		val gpu = summarizeFrames(nonZeroGpuFrames)
+
+		val avgWallNanos = if (wallIntervals.isNotEmpty()) wallIntervals.average().toLong() else 0L
+		val peakWallNanos = if (wallIntervals.isNotEmpty()) wallIntervals.maxOrNull() ?: 0L else 0L
+		val realFps = runCatching { net.minecraft.client.Minecraft.getInstance().fps }.getOrDefault(0)
+
+		val totalCpuMeanNanos = if (cpuValuesList.isNotEmpty()) cpuValuesList.sumOf { it[Zone.FRAME.text] ?: 0L } / cpuValuesList.size else 0L
+		val totalCpuPeakNanos = cpuValuesList.maxOfOrNull { it[Zone.FRAME.text] ?: 0L } ?: 0L
+		val luminaCpuMeanNanos = if (cpuValuesList.isNotEmpty()) cpuValuesList.sumOf { it[Zone.LUMINA.text] ?: 0L } / cpuValuesList.size else 0L
+		val luminaCpuPeakNanos = cpuValuesList.maxOfOrNull { it[Zone.LUMINA.text] ?: 0L } ?: 0L
+
+		val displayFrameAvgMs = when {
+			avgWallNanos > 0L -> avgWallNanos / 1_000_000.0
+			realFps > 0 -> 1000.0 / realFps
+			else -> totalCpuMeanNanos / 1_000_000.0
+		}
+		val displayFramePeakMs = when {
+			peakWallNanos > 0L -> peakWallNanos / 1_000_000.0
+			else -> maxOf(displayFrameAvgMs, totalCpuPeakNanos / 1_000_000.0)
+		}
+		val fpsText = when {
+			realFps > 0 -> "$realFps FPS"
+			displayFrameAvgMs > 0.0 -> String.format(Locale.ROOT, "%.1f FPS", 1000.0 / displayFrameAvgMs)
+			else -> "- FPS"
+		}
+
+		val cpuPercent = if (totalCpuMeanNanos > 0L) ((luminaCpuMeanNanos.toDouble() / totalCpuMeanNanos) * 100.0).toInt().coerceIn(0, 100) else 0
+
+		val gpuGiZones = listOf(Zone.GPU_MAINTAIN, Zone.GPU_GIVER, Zone.GPU_TAKER, Zone.GPU_RESOLVE, Zone.GPU_COPY)
+		val gpuGiTexts = gpuGiZones.map { it.text }
+		val totalGpuMeanNanos = if (gpuValuesList.isNotEmpty()) gpuValuesList.sumOf { gv -> gpuGiTexts.sumOf { gv[it] ?: 0L } } / gpuValuesList.size else 0L
+		val singleFrameGpuPeakNanos = gpuValuesList.maxOfOrNull { gv -> gpuGiTexts.sumOf { gv[it] ?: 0L } } ?: 0L
+
+		val update = cpu[Zone.UPDATE.text]
+		val extract = cpu[Zone.EXTRACT.text]
+		val world = cpu[Zone.WORLD.text]
+		val mcMeanNanos = maxOf(0L, totalCpuMeanNanos - luminaCpuMeanNanos)
+		val mcPeakNanos = cpuValuesList.maxOfOrNull { maxOf(0L, (it[Zone.FRAME.text] ?: 0L) - (it[Zone.LUMINA.text] ?: 0L)) } ?: 0L
+
+		val accel = cpu[Zone.ACCEL.text]
+		val select = cpu[Zone.ACCEL_SELECT.text]
+		val sync = cpu[Zone.ACCEL_SYNC.text]
+		val gi = cpu[Zone.GI.text]
+		val composite = cpu[Zone.COMPOSITE.text]
+
+		val prepDetail = if (sync != null && sync.maxFrameNanos >= 50_000L) {
+			"  (select ${ms(select?.meanNanos ?: 0L)}, sync ${ms(sync.meanNanos)})"
+		} else {
+			"  (select ${ms(select?.meanNanos ?: 0L)})"
+		}
+
+		val asTexts = listOf(Zone.GPU_ACCEL_BLAS.text, Zone.GPU_ACCEL_TLAS.text)
+		val asMeanNanos = if (gpuValuesList.isNotEmpty()) gpuValuesList.sumOf { gv -> asTexts.sumOf { gv[it] ?: 0L } } / gpuValuesList.size else 0L
+		val singleFrameAsPeakNanos = gpuValuesList.maxOfOrNull { gv -> asTexts.sumOf { gv[it] ?: 0L } } ?: 0L
+		val cpuBlas = cpu[Zone.ACCEL_BLAS.text]
+		val hasAsBuild = singleFrameAsPeakNanos >= 50_000L || (cpuBlas != null && cpuBlas.maxFrameNanos >= 50_000L)
+
+		val asBuildLine = if (hasAsBuild) {
+			"    AS Build    : ${ms(asMeanNanos)} / ${ms(singleFrameAsPeakNanos)} ms  (BLAS ${ms(gpu[Zone.GPU_ACCEL_BLAS.text]?.meanNanos ?: 0L)}, TLAS ${ms(gpu[Zone.GPU_ACCEL_TLAS.text]?.meanNanos ?: 0L)})"
+		} else {
+			"    AS Build    : idle"
+		}
+
 		return listOf(
-			formatCpuGroup("L CPU root avg/max-frame", cpu, Zone.FRAME, Zone.UPDATE, Zone.EXTRACT, Zone.RENDER, Zone.WORLD, Zone.LUMINA),
-			formatCpuGroup("L CPU render avg/max-frame", cpu, Zone.TARGETS, Zone.BLIT, Zone.UPLOAD, Zone.ACCEL_RETIRE, Zone.SETUP, Zone.GI, Zone.DLSS, Zone.COMPOSITE, Zone.READBACK),
-			formatCpuGroup("L CPU accel avg/max-frame", cpu, Zone.ACCEL, Zone.ACCEL_WAIT, Zone.ACCEL_SELECT, Zone.ACCEL_SYNC, Zone.ACCEL_BLAS, Zone.ACCEL_TLAS, Zone.ACCEL_COMMIT),
-			formatCpuGroup("L CPU BLAS avg/max-frame", cpu, Zone.ACCEL_MESH, Zone.ACCEL_UPLOAD, Zone.ACCEL_RECORD),
-			formatGpuGroup("L GPU accel avg/max", gpu, Zone.GPU_ACCEL_BLAS, Zone.GPU_ACCEL_METADATA, Zone.GPU_ACCEL_TLAS),
-			formatGpuGroup("L GPU GI avg/max", gpu, Zone.GPU_MAINTAIN, Zone.GPU_SUN, Zone.GPU_GIVER, Zone.GPU_TAKER, Zone.GPU_RESOLVE, Zone.GPU_COPY),
+			String.format(Locale.ROOT, "[Frame] %.1f / %.1f ms (%s) | Total CPU: %.1f / %.1f ms", displayFrameAvgMs, displayFramePeakMs, fpsText, totalCpuMeanNanos / 1_000_000.0, totalCpuPeakNanos / 1_000_000.0),
+			String.format(Locale.ROOT, "  Lumina Cost : CPU %.1f / %.1f ms (%d%%) | GPU %.1f / %.1f ms", luminaCpuMeanNanos / 1_000_000.0, luminaCpuPeakNanos / 1_000_000.0, cpuPercent, totalGpuMeanNanos / 1_000_000.0, singleFrameGpuPeakNanos / 1_000_000.0),
+			"  CPU (avg / max ms)",
+			"    Minecraft   : ${ms(mcMeanNanos)} / ${ms(mcPeakNanos)} ms  (update ${ms(update?.meanNanos ?: 0L)}, extract ${ms(extract?.meanNanos ?: 0L)}, world ${ms(world?.meanNanos ?: 0L)})",
+			"    Lumina RT   : ${cpuValue(cpu[Zone.LUMINA.text])} ms",
+			"      Prep & AS : ${cpuValue(accel)} ms$prepDetail",
+			"      GI Record : ${cpuValue(gi)} ms",
+			"      Composite : ${cpuValue(composite)} ms",
+			"  GPU (avg / max ms)",
+			"    Total GI    : ${ms(totalGpuMeanNanos)} / ${ms(singleFrameGpuPeakNanos)} ms",
+			"      Maintain  : ${cpuValue(gpu[Zone.GPU_MAINTAIN.text])} ms",
+			"      Giver     : ${cpuValue(gpu[Zone.GPU_GIVER.text])} ms",
+			"      Taker     : ${cpuValue(gpu[Zone.GPU_TAKER.text])} ms",
+			"      Resolve   : ${cpuValue(gpu[Zone.GPU_RESOLVE.text])} ms",
+			"      Copy      : ${cpuValue(gpu[Zone.GPU_COPY.text])} ms",
+			asBuildLine,
 		)
 	}
 
-	private fun recordCpuFrames(spans: List<ProfileSpan>) {
+	private fun recordFrames(spans: List<ProfileSpan>) {
 		val now = System.nanoTime()
-		spans.asSequence().filter { it.domain() == ProfileSpan.Domain.CPU }.groupBy { it.frame() }
-			.values.forEach { cpuFrames.addLast(CpuFrameEntry(now, it)) }
-		trimCpuFrames(now)
+		spans.groupBy { it.domain() to it.frame() }.forEach { (key, frame) ->
+			val target = if (key.first == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
+			target.addLast(FrameEntry(now, frame))
+		}
+		trimFrames(now)
 	}
 
-	private fun trimCpuFrames(now: Long) {
+	private fun trimCpuFrames(now: Long) = trimFrames(now)
+
+	private fun trimFrames(now: Long) {
 		val cutoff = now - 3_000_000_000L
 		while (cpuFrames.peekFirst()?.timestampNanos ?: Long.MAX_VALUE < cutoff) cpuFrames.removeFirst()
-	}
-
-
-	private fun summaries(domain: ProfileSpan.Domain): Map<Zone, ProfileHistory.Summary> {
-		val byName = history.summaries(domain, Zone.entries.size).associateBy { it.label().name() }
-		return Zone.entries.mapNotNull { zone -> byName[zone.text]?.let { zone to it } }.toMap()
-	}
-
-	private fun formatCpuGroup(
-		prefix: String,
-		values: Map<String, CpuZoneSummary>,
-		vararg zones: Zone,
-	): String = zones.joinToString(" ", "$prefix: ") { "${it.text} ${cpuValue(values[it.text])}" }
-
-	private fun formatGpuGroup(
-		prefix: String,
-		values: Map<Zone, ProfileHistory.Summary>,
-		vararg zones: Zone,
-	): String = zones.joinToString(" ", "$prefix: ") { zone ->
-		"${zone.text} ${values[zone]?.let { "${ms(it.meanNanos())}/${ms(it.maxNanos())}" } ?: "-"}"
+		while (gpuFrames.peekFirst()?.timestampNanos ?: Long.MAX_VALUE < cutoff) gpuFrames.removeFirst()
 	}
 
 	private fun cpuValue(summary: CpuZoneSummary?): String =
-		summary?.let { "${ms(it.meanNanos)}/${ms(it.maxFrameNanos)}" } ?: "-"
+		summary?.let { "${ms(it.meanNanos)} / ${ms(it.maxFrameNanos)}" } ?: "0.0 / 0.0"
 
 	private fun ms(nanos: Long): String = String.format(Locale.ROOT, "%.1f", nanos / 1_000_000.0)
 
-	private data class CpuFrameEntry(val timestampNanos: Long, val spans: List<ProfileSpan>)
+	private data class FrameEntry(val timestampNanos: Long, val spans: List<ProfileSpan>)
 
 	private data class State(
 		val profiler: Profiler,
@@ -150,3 +219,28 @@ object LuminaFrameProfiler {
 	}
 
 }
+
+internal data class CpuZoneSummary(val meanNanos: Long, val maxFrameNanos: Long)
+
+private fun frameValues(frame: List<ProfileSpan>): Map<String, Long> =
+	frame.groupBy { it.label().name() }.mapValues { (_, spans) -> spans.sumOf(ProfileSpan::durationNanos) }
+
+private fun summarizeFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> {
+	if (frames.isEmpty()) return emptyMap()
+	val values = frames.map(::frameValues)
+	val names = values.asSequence().flatMap { it.keys.asSequence() }.toSet()
+	return names.associateWith { name ->
+		val mean = values.sumOf { it[name] ?: 0L } / values.size
+		val peak = values.maxOfOrNull { it[name] ?: 0L } ?: 0L
+		CpuZoneSummary(mean, peak)
+	}
+}
+
+/** Average includes zero for optional scopes; max is true peak across the sliding window. */
+internal fun summarizeCpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> {
+	val complete = frames.filter { frame -> frame.any { it.label().name() == LuminaFrameProfiler.Zone.FRAME.text } }
+	return summarizeFrames(complete)
+}
+
+internal fun summarizeGpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> =
+	summarizeFrames(frames.filter(List<*>::isNotEmpty))

@@ -26,16 +26,18 @@ layout(set = 0, binding = 13) uniform sampler2D primaryMaterialTex;
 #include "include/bsdf.glsl"
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
 #include "include/rt_query.glsl"
+#define LUMINA_GIVER_ACCUMULATION
 #include "include/giver_taker_gi.glsl"
 
-bool validSource(uint index, out LuminaPrimarySource source) {
+bool validSource(uint index, out LuminaPrimarySource source, out uint tableIndex) {
     source = primaryRead[index];
     if (source.triangleKey.w != LUMINA_STATE_VALID) return false;
     if (uint(source.sectionKey.x) != uint(samplingInfo.x)) return false;
     if (source.triangleKey.x >= LUMINA_MAX_SECTION_GEOMETRIES) return false;
-    uint tableIndex = source.geometryInfo.x;
-    if (tableIndex >= uint(geometry.length())
-        || tableIndex % LUMINA_MAX_SECTION_GEOMETRIES != source.triangleKey.x) return false;
+    uint denseIndex;
+    if (!luminaSectionDenseIndex(source.sectionKey.yzw, denseIndex)) return false;
+    tableIndex = denseIndex * LUMINA_MAX_SECTION_GEOMETRIES + source.triangleKey.x;
+    if (tableIndex >= uint(geometry.length())) return false;
     LuminaGeometryInfo info = geometry[tableIndex];
     uint physicalPrimitive = source.geometryInfo.y;
     if (info.revision != source.geometryInfo.z
@@ -52,8 +54,8 @@ uint sourceSeed(uint index, LuminaPrimarySource source) {
     return luminaWangHash(seed ^ uint(samplingInfo.y) * 3266489917u);
 }
 
-vec3 sourceTrianglePoint(LuminaPrimarySource source, vec2 random, out vec3 normal) {
-    LuminaGeometryInfo info = geometry[source.geometryInfo.x];
+vec3 sourceTrianglePoint(LuminaPrimarySource source, uint tableIndex, vec2 random, out vec3 normal) {
+    LuminaGeometryInfo info = geometry[tableIndex];
     uint base = source.geometryInfo.y * 9u;
     vec3 p0 = vec3(info.positions.values[base], info.positions.values[base + 1u], info.positions.values[base + 2u]);
     vec3 p1 = vec3(info.positions.values[base + 3u], info.positions.values[base + 4u], info.positions.values[base + 5u]);
@@ -66,44 +68,11 @@ vec3 sourceTrianglePoint(LuminaPrimarySource source, vec2 random, out vec3 norma
     return vec3((source.sectionKey.yzw - sceneData.xyz) * 16) + local;
 }
 
-vec3 receiverScenePosition(ivec2 pixel) {
-    vec4 position = texelFetch(positionTex, pixel, 0);
-    return cameraOffset.xyz + mat3(viewToWorld) * position.xyz;
-}
-
-void accumulateVisibleHit(vec3 incident, vec3 direction, vec3 hitPosition) {
-    ivec2 pixel;
-    if (!luminaProjectGiverHit(
-        hitPosition, cameraOffset.xyz, mat3(viewToWorld), projection,
-        positionTex, normalTex, pixel
-    )) return;
-    ivec2 outputSize = imageSize(outputColor);
-    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, outputSize))) return;
-    atomicAdd(controlDebug.transport.y, 1u);
-    vec4 normalTexel = texelFetch(normalTex, pixel, 0);
-    vec4 materialTexel = texelFetch(primaryMaterialTex, pixel, 0);
-    vec4 specularTexel = texelFetch(specularTex, pixel, 0);
-    vec3 receiverPosition = receiverScenePosition(pixel);
-    vec3 receiverNormal = normalize(mat3(viewToWorld) * normalTexel.xyz);
-    vec3 eyePosition = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-    vec3 outgoing = normalize(eyePosition - receiverPosition);
-    LuminaSurface material = luminaSurfaceFromPrimary(
-        materialTexel.rgb, specularTexel.rgb, normalTexel.w, materialTexel.a
-    );
-    vec3 incoming = normalize(-direction);
-    vec3 visible = incident * luminaEvaluateBsdf(material, receiverNormal, outgoing, incoming)
-        * max(dot(receiverNormal, incoming), 0.0);
-    if (luminaFinite(visible) && dot(visible, visible) > 1.0e-16) {
-        uint pixelIndex = uint(pixel.y * outputSize.x + pixel.x);
-        luminaAccumulate(pixelIndex, visible);
-    }
-}
-
-void traceSource(uint index, LuminaPrimarySource source) {
+void traceSource(uint index, LuminaPrimarySource source, uint tableIndex) {
     uint seed = sourceSeed(index, source);
     vec3 sourceNormal;
     vec3 sourcePosition = sourceTrianglePoint(
-        source, vec2(luminaNextFloat(seed), luminaNextFloat(seed)), sourceNormal
+        source, tableIndex, vec2(luminaNextFloat(seed), luminaNextFloat(seed)), sourceNormal
     );
     if (!luminaFinite(sourcePosition) || !luminaFinite(sourceNormal)
         || dot(sourceNormal, sourceNormal) <= 1.0e-12) return;
@@ -117,93 +86,10 @@ void traceSource(uint index, LuminaPrimarySource source) {
     float mediumIor = 1.0;
     vec3 mediumColor = vec3(1.0);
     bool hollowGlass = samplingInfo.w != 0;
-    int scatterDepth = 0;
-
-    // Dielectric interfaces do not consume scattering depth; cap raw queries separately.
-    for (int queryStep = 0; queryStep < 16; ++queryStep) {
-        if (!luminaFinite(throughput) || dot(throughput, throughput) <= 1.0e-16) break;
-        LuminaBounceHit path;
-        if (!luminaRayQueryNearestMaterial(origin, direction, maxDistance, path)) {
-            throughput *= inMedium ? luminaBeerLambert(mediumColor, maxDistance) : vec3(1.0);
-            atomicAdd(controlDebug.transport.w, 1u);
-            break;
-        }
-        throughput *= inMedium ? luminaBeerLambert(mediumColor, path.distance) : vec3(1.0);
-        if (!luminaFinite(throughput) || dot(throughput, throughput) <= 1.0e-16) break;
-
-        LuminaHitSurface hitSurface = luminaSurfaceFromHit(
-            path.texel, path.tint, path.uv,
-            dot(path.geometricNormal, direction) > 0.0 ? -path.geometricNormal : path.geometricNormal,
-            path.tangent,
-            dot(path.geometricNormal, direction) > 0.0 ? -path.tangentHandedness : path.tangentHandedness
-        );
-        vec3 emitted = hitSurface.emissionRadiance * blockLightIntensity;
-        if (dot(emitted, emitted) <= 1.0e-12) {
-            emitted = luminaDirectBrightness(path.texel, path.lightLevel, blockLightIntensity);
-        }
-        if (dot(emitted, emitted) > 1.0e-12) {
-            atomicAdd(controlDebug.transport.z, 1u);
-            break;
-        }
-        if (path.translucentLayer) {
-            bool entering = dot(direction, path.geometricNormal) < 0.0;
-            vec3 interfaceNormal = entering ? normalize(path.geometricNormal) : -normalize(path.geometricNormal);
-            LuminaDielectricSample dielectric = hollowGlass
-                ? luminaSampleThinDielectric(
-                    direction, interfaceNormal, path.ior, path.transmissionWeight, seed
-                )
-                : luminaSampleDielectric(
-                    direction, interfaceNormal, inMedium ? mediumIor : 1.0,
-                    entering ? path.ior : 1.0, path.transmissionWeight, seed
-                );
-            if (!dielectric.valid) break;
-            vec3 boundaryColor = luminaTranslucentTransmittance(
-                luminaSrgbToLinear(clamp(path.texel.rgb * path.tint, vec3(0.0), vec3(1.0))),
-                path.texel.a
-            );
-            if (dielectric.refracted && hollowGlass) {
-                throughput *= boundaryColor;
-            } else if (dielectric.refracted) {
-                if (entering) {
-                    inMedium = true;
-                    mediumIor = path.ior;
-                    mediumColor = boundaryColor;
-                } else {
-                    inMedium = false;
-                    mediumIor = 1.0;
-                    mediumColor = vec3(1.0);
-                }
-            }
-            direction = dielectric.direction;
-            origin = luminaOffsetRayOrigin(
-                path.position, normalize(path.geometricNormal), dielectric.direction
-            );
-            atomicAdd(controlDebug.accumulation.z, 1u);
-            continue;
-        }
-
-        atomicAdd(controlDebug.transport.x, 1u);
-        vec3 hitNormal = path.geometricNormal;
-        float handedness = path.tangentHandedness;
-        if (dot(hitNormal, direction) > 0.0) {
-            hitNormal = -hitNormal;
-            handedness = -handedness;
-        }
-        accumulateVisibleHit(throughput, direction, path.position);
-        if (scatterDepth >= maxBounces) break;
-
-        LuminaBsdfSample bsdfSample = luminaSampleBsdf(
-            hitSurface.material, hitSurface.shadingNormal, normalize(-direction), seed
-        );
-        float nDotL = max(dot(hitSurface.shadingNormal, bsdfSample.direction), 0.0);
-        if (!(bsdfSample.pdf > 1.0e-8) || nDotL <= 1.0e-8) break;
-        throughput *= bsdfSample.f * nDotL / bsdfSample.pdf;
-        if (!luminaFinite(throughput)) break;
-        direction = bsdfSample.direction;
-        origin = luminaOffsetRayOrigin(path.position, hitNormal, direction);
-        scatterDepth++;
-        atomicAdd(controlDebug.accumulation.z, 1u);
-    }
+    luminaTraceGiverRay(
+        origin, direction, throughput, maxBounces, maxDistance, blockLightIntensity,
+        inMedium, mediumIor, mediumColor, hollowGlass, seed
+    );
 }
 
 void main() {
@@ -212,11 +98,12 @@ void main() {
     atomicAdd(controlDebug.dispatch.z, 1u);
 
     LuminaPrimarySource source;
-    if (!validSource(index, source)) return;
+    uint tableIndex;
+    if (!validSource(index, source, tableIndex)) return;
     atomicAdd(controlDebug.dispatch.w, 1u);
 
     uint sourceTicket = atomicAdd(controlDebug.accumulation.w, 1u);
     uint sourceBudget = uint(clamp(traceParams.w, 1.0, 4096.0));
     if (sourceTicket >= sourceBudget) return;
-    traceSource(index, source);
+    traceSource(index, source, tableIndex);
 }

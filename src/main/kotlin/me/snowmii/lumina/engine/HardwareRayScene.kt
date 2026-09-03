@@ -1,32 +1,16 @@
 package me.snowmii.lumina.engine
 
-import com.mojang.blaze3d.systems.RenderSystem
-import com.mojang.renderpearl.api.GpuFormat
-import com.mojang.renderpearl.api.textures.GpuTexture
-import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.LuminaFrameProfiler
 import net.minecraft.client.Minecraft
+import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer
-import org.lwjgl.system.MemoryUtil
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.atomic.AtomicInteger
-
-private const val SECTION_SIZE = 16
-// Radius is configurable up to 16, so modulo atlas needs 33 slots per axis to avoid aliases.
-private const val SCENE_SECTION_DIAMETER = 33
-private const val SECTION_PAGE_SLOTS =
-    SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER
-private const val SECTION_PAGES_PER_ROW = 32
-private const val SECTION_PAGE_ROWS = (SECTION_PAGE_SLOTS + SECTION_PAGES_PER_ROW - 1) / SECTION_PAGES_PER_ROW
-private const val MAX_EMISSIVE_TRIANGLES = 8192
-private const val TRIANGLE_TEXELS = 6
-private const val EMISSIVE_ATLAS_WIDTH = 1024
-private const val EMISSIVE_ATLAS_HEIGHT = MAX_EMISSIVE_TRIANGLES * TRIANGLE_TEXELS / EMISSIVE_ATLAS_WIDTH
-private const val EMISSIVE_RANGE_BYTES = 16
-private const val EMISSIVE_RANGE_TEXTURE_BYTES = SECTION_PAGES_PER_ROW * SECTION_PAGE_ROWS * EMISSIVE_RANGE_BYTES
 
 /** Maximum targeted source invalidation records consumed by one GI frame. */
 internal const val GIVER_TAKER_SOURCE_CHANGE_CAPACITY = 256
@@ -35,10 +19,7 @@ internal const val GIVER_TAKER_SOURCE_CHANGE_CAPACITY = 256
 data class GiverTakerSourceChanges(
     val sectionKeys: LongArray,
     val overflow: Boolean = false,
-) {
-    val sections: LongArray get() = sectionKeys
-    val isEmpty: Boolean get() = sectionKeys.isEmpty() && !overflow
-}
+)
 
 internal class GiverTakerSourceChangeQueue {
     private val pending = ConcurrentLinkedQueue<Long>()
@@ -150,20 +131,6 @@ internal fun prepareBlas(
     return PreparedBlas(vertices, primitiveRefs, opaqueCount, geometryCounts, meshes)
 }
 
-data class SectionAccelInput(
-    val key: Long,
-    val epoch: Long,
-    val sectionX: Int,
-    val sectionY: Int,
-    val sectionZ: Int,
-    /** Expanded fallback payload for fluids and unsupported meshes. */
-    val accel: SectionAccelArrays,
-    val prepared: PreparedBlas,
-    val sourceRevision: Long,
-    val geometry: SectionGeometry = SectionGeometry(emptyArray(), FloatArray(0)),
-    val revision: Int,
-)
-
 internal fun supersedes(
     currentSourceRevision: Long,
     currentRevision: Int,
@@ -172,23 +139,161 @@ internal fun supersedes(
 ): Boolean = currentSourceRevision > incomingSourceRevision ||
     currentSourceRevision == incomingSourceRevision && currentRevision >= incomingRevision
 
-data class HardwareEmissiveBindings(
-    val emissives: GpuTextureView,
-    val emissiveRanges: GpuTextureView,
+private const val CAMERA_ENTRY_FACE = -1
+private const val UNKNOWN_CONNECTIVITY = -1L
+private const val FULL_FACE_CONNECTIVITY = (1L shl 36) - 1L
+internal const val ALL_SECTION_FACES = 63
+private const val AIR_SECTION_SIZE = 16
+private const val AIR_SECTION_VOLUME = AIR_SECTION_SIZE * AIR_SECTION_SIZE * AIR_SECTION_SIZE
+
+internal fun cameraAirFaceMask(solidCells: ByteArray, startX: Int, startY: Int, startZ: Int): Int {
+    require(solidCells.size == AIR_SECTION_VOLUME) { "section solid mask must have 4096 cells" }
+    fun index(x: Int, y: Int, z: Int) = x + y * AIR_SECTION_SIZE + z * AIR_SECTION_SIZE * AIR_SECTION_SIZE
+    val start = index(startX, startY, startZ)
+    if (solidCells[start].toInt() != 0) return ALL_SECTION_FACES
+
+    val visited = BooleanArray(AIR_SECTION_VOLUME)
+    val queue = IntArray(AIR_SECTION_VOLUME)
+    var read = 0
+    var write = 0
+    var faces = 0
+    visited[start] = true
+    queue[write++] = start
+    while (read < write) {
+        val cell = queue[read++]
+        val x = cell % AIR_SECTION_SIZE
+        val y = cell / AIR_SECTION_SIZE % AIR_SECTION_SIZE
+        val z = cell / (AIR_SECTION_SIZE * AIR_SECTION_SIZE)
+        for (direction in Direction.entries) {
+            val nx = x + direction.stepX
+            val ny = y + direction.stepY
+            val nz = z + direction.stepZ
+            if (nx !in 0 until AIR_SECTION_SIZE || ny !in 0 until AIR_SECTION_SIZE || nz !in 0 until AIR_SECTION_SIZE) {
+                faces = faces or (1 shl direction.ordinal)
+                continue
+            }
+            val neighbor = index(nx, ny, nz)
+            if (!visited[neighbor] && solidCells[neighbor].toInt() == 0) {
+                visited[neighbor] = true
+                queue[write++] = neighbor
+            }
+        }
+    }
+    return faces
+}
+
+internal fun reachableSectionKeys(
+    cameraX: Int,
+    cameraY: Int,
+    cameraZ: Int,
+    radius: Int,
+    cameraExitMask: Int = ALL_SECTION_FACES,
+    connectivity: (Long) -> Long?,
+): Set<Long> {
+    data class State(val key: Long, val incomingFace: Int)
+
+    val cameraKey = SectionPos.asLong(cameraX, cameraY, cameraZ)
+    val reachable = HashSet<Long>()
+    val openVisited = HashSet<Long>()
+    val faceVisited = HashSet<State>()
+    val queue = ArrayDeque<State>()
+    val connectivityCache = HashMap<Long, Long>()
+    fun facePairs(key: Long): Long? {
+        val packed = connectivityCache.getOrPut(key) { connectivity(key) ?: UNKNOWN_CONNECTIVITY }
+        return packed.takeUnless { it == UNKNOWN_CONNECTIVITY }
+    }
+    queue += State(cameraKey, CAMERA_ENTRY_FACE)
+    openVisited += cameraKey
+    reachable += cameraKey
+
+    while (queue.isNotEmpty()) {
+        val state = queue.removeFirst()
+        val x = SectionPos.x(state.key)
+        val y = SectionPos.y(state.key)
+        val z = SectionPos.z(state.key)
+        val facePairs = facePairs(state.key)
+        for (outgoing in Direction.entries) {
+            if (state.incomingFace == CAMERA_ENTRY_FACE && state.key == cameraKey &&
+                cameraExitMask and (1 shl outgoing.ordinal) == 0
+            ) continue
+            if (state.incomingFace != CAMERA_ENTRY_FACE && facePairs != null) {
+                val bit = state.incomingFace * Direction.entries.size + outgoing.ordinal
+                if (facePairs and (1L shl bit) == 0L) continue
+            }
+            val nx = x + outgoing.stepX
+            val ny = y + outgoing.stepY
+            val nz = z + outgoing.stepZ
+            if (
+                kotlin.math.abs(nx - cameraX) > radius ||
+                kotlin.math.abs(ny - cameraY) > radius ||
+                kotlin.math.abs(nz - cameraZ) > radius
+            ) continue
+            val neighbor = SectionPos.asLong(nx, ny, nz)
+            reachable += neighbor
+            if (neighbor in openVisited) continue
+            val neighborConnectivity = facePairs(neighbor)
+            if (neighborConnectivity == null || neighborConnectivity == FULL_FACE_CONNECTIVITY) {
+                if (openVisited.add(neighbor)) queue += State(neighbor, CAMERA_ENTRY_FACE)
+            } else {
+                val next = State(neighbor, outgoing.opposite.ordinal)
+                if (faceVisited.add(next)) queue += next
+            }
+        }
+    }
+    return reachable
+}
+
+internal class ReachabilityCache(private val executor: Executor = ForkJoinPool.commonPool()) {
+    private data class Key(val cameraKey: Long, val cameraCell: Int, val radius: Int, val connectivityRevision: Long)
+    private data class Result(val key: Key, val reachable: Set<Long>)
+
+    private var current: Result? = null
+    private var pending: CompletableFuture<Result>? = null
+
+    /** Returns matching published topology, or null while one worker computation is in flight. */
+    @Synchronized
+    fun getOrSchedule(
+        cameraKey: Long,
+        cameraCell: Int,
+        radius: Int,
+        connectivityRevision: Long,
+        compute: () -> Set<Long>,
+    ): Set<Long>? {
+        val key = Key(cameraKey, cameraCell, radius, connectivityRevision)
+        pending?.takeIf(CompletableFuture<Result>::isDone)?.let { completed ->
+            runCatching { completed.getNow(null) }.getOrNull()?.let { current = it }
+            pending = null
+        }
+        current?.takeIf { it.key == key }?.let { return it.reachable }
+        if (pending == null) {
+            pending = CompletableFuture.supplyAsync({ Result(key, compute()) }, executor)
+        }
+        return null
+    }
+
+    @Synchronized
+    fun clear() {
+        current = null
+        pending = null
+    }
+}
+
+internal data class AccelerationSelection(
+    val pendingUploads: List<SectionBuildPacket>,
+    val pendingRetires: List<Long>,
+    val hasPendingWork: Boolean,
+    /** Null keeps the last GPU snapshot while replacement topology computes. */
+    val reachableSections: Set<Long>?,
 )
 
-/**
- * Host-side HW ray scene: section mesh capture → BLAS inputs + emissive NEE atlases.
- * Fully separate from [RayScene] (software texture-atlas path).
- */
+/** Host-side HW ray scene: section mesh capture → BLAS inputs. */
 class HardwareRayScene : AutoCloseable {
     private val cachedSections = ConcurrentHashMap<Long, HwSectionUpdate>()
+    private val latestCaptureStarts = ConcurrentHashMap<Long, Long>()
     private val publicationLock = Any()
 
     internal fun <T> withStableUpdates(block: () -> T): T {
-        val wait = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_WAIT)
         synchronized(publicationLock) {
-            wait.close()
             return block()
         }
     }
@@ -196,27 +301,15 @@ class HardwareRayScene : AutoCloseable {
     private val queuedRecaptures = ConcurrentHashMap.newKeySet<Long>()
     private val giverTakerSourceChanges = GiverTakerSourceChangeQueue()
     private val nextRevision = AtomicInteger()
-    private val inputScratch = ArrayList<SectionAccelInput>(512)
+    internal val buildScheduler = AccelerationBuildScheduler()
+    private val reachabilityCache = ReachabilityCache()
+    private var connectivityRevision = 0L
 
     @Volatile private var revision = 0L
     @Volatile private var invalidate = false
-    /** Emissive atlas contents are camera-relative; only repack when inputs or range change. */
-    @Volatile private var emissivesDirty = true
-    private var uploadedEmissiveRadius = -1
 
     private var level: Any? = null
     private var cameraSection = Long.MIN_VALUE
-    private var emissives: SceneTexture? = null
-    private var emissiveRanges: SceneTexture? = null
-    private var emissiveUploadFloats: FloatArray? = null
-    private var emissiveRangeScratch: IntArray? = null
-    private var emissiveUploadBuffer: java.nio.ByteBuffer? = null
-    private var emissiveRangeBuffer: java.nio.ByteBuffer? = null
-
-    var emissiveCount: Int = 0
-        private set
-
-    fun revision(): Long = revision
 
     fun consumeInvalidate(): Boolean {
         if (!invalidate) return false
@@ -236,20 +329,48 @@ class HardwareRayScene : AutoCloseable {
         )
     }
 
+    internal fun markUncompiled(sectionKey: Long) {
+        synchronized(publicationLock) {
+            val update = cachedSections[sectionKey] ?: return
+            latestCaptureStarts[sectionKey] = Long.MAX_VALUE
+            if (update.connectivity != null) connectivityRevision++
+            update.connectivity = null
+            buildScheduler.offerRetire(sectionKey)
+        }
+    }
+
+    internal fun markCaptureStarted(sectionKey: Long, sourceRevision: Long) {
+        synchronized(publicationLock) {
+            latestCaptureStarts.compute(sectionKey) { _, current ->
+                if (current == Long.MAX_VALUE) sourceRevision else maxOf(current ?: Long.MIN_VALUE, sourceRevision)
+            }
+            cachedSections[sectionKey]?.let {
+                if (it.connectivity != null) connectivityRevision++
+                it.connectivity = null
+            }
+        }
+    }
+
     internal fun capture(sectionPos: SectionPos, capture: SectionCapture) {
         val key = sectionPos.asLong()
         val fallbackSignature = packedTrianglesSignature(capture.fallback)
         val geometry = capture.canonical.geometry
         val alreadyCurrent = synchronized(publicationLock) {
+            val sourceRevision = capture.canonical.sourceRevision
+            if (sourceRevision != Long.MIN_VALUE && latestCaptureStarts[key]?.let { it > sourceRevision } == true) {
+                return@synchronized true
+            }
             val observed = cachedSections[key] ?: return@synchronized false
-            if (capture.canonical.sourceRevision != Long.MIN_VALUE && observed.sourceRevision >= capture.canonical.sourceRevision) {
+            if (sourceRevision != Long.MIN_VALUE && observed.sourceRevision >= sourceRevision) {
                 return@synchronized true
             }
             val identical = observed.epoch == capture.epoch &&
                 observed.fallbackSignature == fallbackSignature &&
                 observed.geometry.placements.contentEquals(geometry.placements) &&
                 observed.geometry.shading.contentEquals(geometry.shading) &&
-                observed.geometry.emissives.contentEquals(geometry.emissives)
+                observed.solidCells.contentEquals(capture.cells) &&
+                observed.lightCells.contentEquals(capture.lightCells) &&
+                observed.connectivity == capture.connectivity
             if (identical) observed.sourceRevision = maxOf(observed.sourceRevision, capture.canonical.sourceRevision)
             identical
         }
@@ -260,13 +381,33 @@ class HardwareRayScene : AutoCloseable {
         val accel = packHwSectionAccel(capture.fallback)
         stampTriangleRevisions(accel.attrs, captureRevision)
         val prepared = prepareBlas(accel, geometry, meshes)
+        val sizing = if (prepared.triangleCount == 0) BlasSizing.EMPTY else BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount)
+        val cost = if (prepared.triangleCount == 0) AccelerationBuildCost.EMPTY else BlasSizer.computeCost(prepared, geometry, accel.attrs.size, capture.lightCells.size, sizing)
+        val debugBounds = computeSectionDebugBounds(sectionPos.x(), sectionPos.y(), sectionPos.z(), prepared.triangleCount)
+        val packet = SectionBuildPacket(
+            key = key,
+            epoch = capture.epoch,
+            sectionX = sectionPos.x(),
+            sectionY = sectionPos.y(),
+            sectionZ = sectionPos.z(),
+            accel = accel,
+            prepared = prepared,
+            sourceRevision = capture.canonical.sourceRevision,
+            geometry = geometry,
+            lightCells = capture.lightCells,
+            revision = captureRevision,
+            sizing = sizing,
+            cost = cost,
+            debugBounds = debugBounds,
+        )
         val update = HwSectionUpdate(
             capture.epoch,
             Minecraft.getInstance().level,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            accel, prepared, geometry, capture.emissives, fallbackSignature, capture.canonical.sourceRevision, captureRevision,
+            accel, prepared, geometry, capture.cells.copyOf(), capture.lightCells, capture.connectivity, fallbackSignature,
+            capture.canonical.sourceRevision, captureRevision,
+            packet = packet,
         )
-        var emissiveChanged = false
         val published = synchronized(publicationLock) {
             val accepted = GeometryStore.withCurrentEpoch(capture.epoch) {
                 var changed = false
@@ -275,14 +416,14 @@ class HardwareRayScene : AutoCloseable {
                         current.sourceRevision, current.revision, update.sourceRevision, captureRevision,
                     )) return@compute current
                     changed = true
-                    emissiveChanged = emissiveGeometryChanged(current?.geometry, current?.emissives, update.geometry, update.emissives)
                     update
                 }
                 changed
             } ?: false
             if (accepted) {
                 queuedRecaptures.remove(key)
-                if (emissiveChanged) emissivesDirty = true
+                buildScheduler.offerBuild(packet)
+                connectivityRevision++
                 revision++
             }
             accepted
@@ -290,21 +431,17 @@ class HardwareRayScene : AutoCloseable {
         if (!published) return
     }
 
-    fun upload() {
-        val currentLevel = Minecraft.getInstance().level ?: return
-        if (level !== currentLevel) {
-            closeTextures()
-            level = currentLevel
-            cameraSection = Long.MIN_VALUE
-            cachedSections.entries.removeIf { it.value.level !== currentLevel }
-            recaptureQueue.clear()
-            queuedRecaptures.clear()
-            giverTakerSourceChanges.drain()
-            invalidate = true
-            emissivesDirty = true
-            revision++
+    fun upload(): Boolean {
+        val currentLevel = Minecraft.getInstance().level
+        if (currentLevel == null) {
+            return clearSceneState()
         }
-        ensureTextures()
+        if (level !== currentLevel) {
+            clearSceneState()
+            level = currentLevel
+            drainRecaptures(currentLevel)
+            return true
+        }
         drainRecaptures(currentLevel)
 
         val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
@@ -316,11 +453,16 @@ class HardwareRayScene : AutoCloseable {
         val cameraMoved = cameraSection != newCameraSection
 
         val evicted = cachedSections.entries.removeIf { (_, update) ->
-            !inKeepRange(update.x, update.y, update.z, cameraX, cameraY, cameraZ, radius)
+            val out = !inKeepRange(update.x, update.y, update.z, cameraX, cameraY, cameraZ, radius)
+            if (out) buildScheduler.offerRetire(update.key)
+            out
+        }
+        latestCaptureStarts.keys.removeIf { key ->
+            !inKeepRange(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), cameraX, cameraY, cameraZ, radius)
         }
         if (evicted) {
+            connectivityRevision++
             revision++
-            emissivesDirty = true
         }
 
         if (cameraMoved) {
@@ -345,58 +487,86 @@ class HardwareRayScene : AutoCloseable {
             }
         }
 
-        // Range selection is camera- and radius-relative, so either moving invalidates the atlas.
-        if (cameraMoved || uploadedEmissiveRadius != radius) emissivesDirty = true
-        if (emissivesDirty) {
-            uploadEmissiveList(cameraX, cameraY, cameraZ)
-            uploadedEmissiveRadius = radius
-            emissivesDirty = false
-        }
+        return false
     }
 
-    fun pendingUploads(cameraX: Int, cameraY: Int, cameraZ: Int): List<SectionAccelInput> {
+    /** Clears CPU-side scene state and requests GPU acceleration invalidation. Returns true when state was live. */
+    private fun clearSceneState(): Boolean {
+        val hadWorld = level != null || cachedSections.isNotEmpty()
+        level = null
+        cameraSection = Long.MIN_VALUE
+        cachedSections.clear()
+        latestCaptureStarts.clear()
+        recaptureQueue.clear()
+        queuedRecaptures.clear()
+        giverTakerSourceChanges.drain()
+        reachabilityCache.clear()
+        buildScheduler.clear()
+        invalidate = true
+        connectivityRevision++
+        revision++
+        return hadWorld
+    }
+
+    internal fun hadActiveWorld(): Boolean = level != null
+
+    internal fun accelerationSelection(
+        cameraX: Int,
+        cameraY: Int,
+        cameraZ: Int,
+        currentResidentKeys: Set<Long> = emptySet(),
+        isResidentUpToDate: (key: Long, revision: Int) -> Boolean = { _, _ -> false },
+        availableTransientBytes: Long = Long.MAX_VALUE,
+        currentEpoch: Long = GeometryStore.epoch(),
+    ): AccelerationSelection {
         val radius = LuminaConfig.accelSectionRadius
-        inputScratch.clear()
-        for (update in cachedSections.values) {
-            if (!update.uploadPending) continue
-            if (update.epoch != GeometryStore.epoch()) continue
-            if (!update.isInHwAccelRange(cameraX, cameraY, cameraZ, radius)) continue
-            inputScratch += SectionAccelInput(
-                key = SectionPos.asLong(update.x, update.y, update.z),
-                epoch = update.epoch,
-                sectionX = update.x,
-                sectionY = update.y,
-                sectionZ = update.z,
-                accel = update.accel,
-                prepared = update.prepared,
-                sourceRevision = update.sourceRevision,
-                geometry = update.geometry,
-                revision = update.revision,
-            )
+        val cameraKey = SectionPos.asLong(cameraX, cameraY, cameraZ)
+        val cameraPosition = Minecraft.getInstance().gameRenderer.mainCamera().position()
+        val localX = Math.floorMod(kotlin.math.floor(cameraPosition.x).toInt(), AIR_SECTION_SIZE)
+        val localY = Math.floorMod(kotlin.math.floor(cameraPosition.y).toInt(), AIR_SECTION_SIZE)
+        val localZ = Math.floorMod(kotlin.math.floor(cameraPosition.z).toInt(), AIR_SECTION_SIZE)
+        val cameraCell = localX + localY * AIR_SECTION_SIZE + localZ * AIR_SECTION_SIZE * AIR_SECTION_SIZE
+        val cameraExitMask = cachedSections[cameraKey]?.let {
+            cameraAirFaceMask(it.solidCells, localX, localY, localZ)
+        } ?: ALL_SECTION_FACES
+        val reachable = reachabilityCache.getOrSchedule(cameraKey, cameraCell, radius, connectivityRevision) {
+            reachableSectionKeys(cameraX, cameraY, cameraZ, radius, cameraExitMask) { key ->
+                cachedSections[key]?.connectivity
+            }
         }
-        inputScratch.sortWith(
-            compareBy(
-                {
-                    val x = it.sectionX - cameraX
-                    val y = it.sectionY - cameraY
-                    val z = it.sectionZ - cameraZ
-                    x.toLong() * x + y.toLong() * y + z.toLong() * z
-                },
-                { it.key },
-            ),
+        if (reachable == null) {
+            return AccelerationSelection(emptyList(), emptyList(), buildScheduler.hasPendingWork(), null)
+        }
+        val schedule = buildScheduler.schedule(
+            cameraSectionX = cameraX,
+            cameraSectionY = cameraY,
+            cameraSectionZ = cameraZ,
+            sectionRadius = radius,
+            reachableSections = reachable,
+            currentResidentKeys = currentResidentKeys,
+            isResidentUpToDate = isResidentUpToDate,
+            availableTransientBytes = availableTransientBytes,
+            currentEpoch = currentEpoch,
         )
-        return inputScratch
+        return AccelerationSelection(
+            pendingUploads = schedule.builds,
+            pendingRetires = schedule.retires,
+            hasPendingWork = buildScheduler.hasPendingWork(),
+            reachableSections = reachable,
+        )
     }
 
     /** Drop captures when model/atlas epoch changes; old MeshIds must never cross epochs. */
     fun invalidateGeometryEpoch() {
         cachedSections.clear()
+        latestCaptureStarts.clear()
         recaptureQueue.clear()
         queuedRecaptures.clear()
         giverTakerSourceChanges.drain()
-        emissiveCount = 0
-        emissivesDirty = true
+        reachabilityCache.clear()
+        buildScheduler.clear()
         invalidate = true
+        connectivityRevision++
         revision++
     }
 
@@ -417,6 +587,7 @@ class HardwareRayScene : AutoCloseable {
         for (key in culledKeys) {
             // Culls become visible to giver maintenance only after acceleration commit.
             giverTakerSourceChanges.offer(key)
+            buildScheduler.offerRetire(key)
             val update = cachedSections[key] ?: continue
             if (!update.uploadPending) queueRecapture(key)
         }
@@ -438,27 +609,18 @@ class HardwareRayScene : AutoCloseable {
         }
     }
 
-    fun emissiveBindings(): HardwareEmissiveBindings? {
-        if (level == null) return null
-        ensureTextures()
-        return HardwareEmissiveBindings(emissives!!.view, emissiveRanges!!.view)
-    }
-
     override fun close() {
-        closeTextures()
         cachedSections.clear()
+        latestCaptureStarts.clear()
         recaptureQueue.clear()
         queuedRecaptures.clear()
         giverTakerSourceChanges.drain()
+        buildScheduler.clear()
         level = null
-        emissiveCount = 0
+        cameraSection = Long.MIN_VALUE
         invalidate = true
-        emissivesDirty = true
-        uploadedEmissiveRadius = -1
+        connectivityRevision++
         revision++
-        emissiveUploadFloats = null
-        emissiveUploadBuffer?.let { MemoryUtil.memFree(it) }; emissiveUploadBuffer = null
-        emissiveRangeBuffer?.let { MemoryUtil.memFree(it) }; emissiveRangeBuffer = null
     }
 
     private fun keepRadius(): Int = LuminaConfig.accelSectionRadius
@@ -472,8 +634,9 @@ class HardwareRayScene : AutoCloseable {
             kotlin.math.abs(y - cameraY) <= radius &&
             kotlin.math.abs(z - cameraZ) <= radius
 
-    private fun queueRecapture(key: Long) {
-        if (queuedRecaptures.add(key)) recaptureQueue += key
+    private fun queueRecapture(sectionKey: Long) {
+        if (!queuedRecaptures.add(sectionKey)) return
+        recaptureQueue += sectionKey
     }
 
     private fun drainRecaptures(level: net.minecraft.client.multiplayer.ClientLevel) {
@@ -484,176 +647,15 @@ class HardwareRayScene : AutoCloseable {
         val radius = keepRadius()
         var submitted = 0
         while (submitted < 8) {
-            val key = recaptureQueue.poll() ?: return
-            if (!queuedRecaptures.remove(key)) continue
-            val x = SectionPos.x(key); val y = SectionPos.y(key); val z = SectionPos.z(key)
+            val key = recaptureQueue.poll() ?: break
+            queuedRecaptures.remove(key)
+            val x = SectionPos.x(key)
+            val y = SectionPos.y(key)
+            val z = SectionPos.z(key)
             if (!inKeepRange(x, y, z, cameraX, cameraY, cameraZ, radius)) continue
             level.setSectionRangeDirty(x, y, z, x, y, z)
             submitted++
         }
-    }
-
-    private fun uploadEmissiveList(cameraX: Int, cameraY: Int, cameraZ: Int) {
-        ensureTextures()
-        val floatCount = MAX_EMISSIVE_TRIANGLES * GPU_FLOATS
-        val packed = emissiveUploadFloats?.takeIf { it.size == floatCount } ?: FloatArray(floatCount).also {
-            emissiveUploadFloats = it
-        }
-        packed.fill(0f)
-        val rangeInts = EMISSIVE_RANGE_TEXTURE_BYTES / Int.SIZE_BYTES
-        val ranges = emissiveRangeScratch?.takeIf { it.size == rangeInts }
-            ?: IntArray(rangeInts).also { emissiveRangeScratch = it }
-        ranges.fill(0)
-        var count = 0
-        val radius = keepRadius()
-        for (update in cachedSections.values) {
-            if (!update.isInHwAccelRange(cameraX, cameraY, cameraZ, radius)) continue
-            if (update.emissives.isEmpty() && update.geometry.emissives.isEmpty()) continue
-            val page = Math.floorMod(update.x, SCENE_SECTION_DIAMETER) +
-                Math.floorMod(update.y, SCENE_SECTION_DIAMETER) * SCENE_SECTION_DIAMETER +
-                Math.floorMod(update.z, SCENE_SECTION_DIAMETER) * SCENE_SECTION_DIAMETER * SCENE_SECTION_DIAMETER
-            val start = count
-            val worldX = update.x * SECTION_SIZE
-            val worldY = update.y * SECTION_SIZE
-            val worldZ = update.z * SECTION_SIZE
-            for (ref in update.geometry.emissives) {
-                if (count >= MAX_EMISSIVE_TRIANGLES) break
-                writeCanonicalWorldGpu(update.geometry, update.prepared.meshes, ref, packed, count * GPU_FLOATS, worldX, worldY, worldZ)
-                count++
-            }
-            val packedTris = update.emissives
-            for (i in 0 until packedTris.count) {
-                if (count >= MAX_EMISSIVE_TRIANGLES) break
-                writePackedWorldGpu(packedTris, i, packed, count * GPU_FLOATS, worldX, worldY, worldZ)
-                count++
-            }
-            if (count > start) {
-                ranges[page * 4] = start
-                ranges[page * 4 + 1] = count - start
-            }
-            if (count >= MAX_EMISSIVE_TRIANGLES) break
-        }
-        emissiveCount = count
-        val encoder = RenderSystem.getDevice().createCommandEncoder()
-        val bytes = floatCount * 4
-        val buffer = ensureEmissiveUploadBuffer(bytes)
-        val rangeBytes = EMISSIVE_RANGE_TEXTURE_BYTES
-        val rangeBuffer = ensureEmissiveRangeBuffer(rangeBytes)
-        buffer.asFloatBuffer().put(packed).flip()
-        buffer.limit(bytes)
-        encoder.writeToTexture(
-            emissives!!.texture, buffer, 0, 0, 0, 0,
-            EMISSIVE_ATLAS_WIDTH, EMISSIVE_ATLAS_HEIGHT,
-        )
-        rangeBuffer.asIntBuffer().put(ranges).flip()
-        rangeBuffer.limit(rangeBytes)
-        encoder.writeToTexture(
-            emissiveRanges!!.texture, rangeBuffer, 0, 0, 0, 0,
-            SECTION_PAGES_PER_ROW, SECTION_PAGE_ROWS,
-        )
-    }
-
-    private fun writeCanonicalWorldGpu(
-        geometry: SectionGeometry,
-        meshes: Map<MeshId, CanonicalMeshSnapshot>,
-        ref: EmissivePrimitive,
-        dest: FloatArray,
-        destOffset: Int,
-        worldX: Int,
-        worldY: Int,
-        worldZ: Int,
-    ) {
-        val placement = geometry.placements[ref.placementIndex]
-        val snapshot = meshes.getValue(placement.meshId)
-        val vertices = snapshot.vertices
-        val attrs = snapshot.attributes
-        val primitive = ref.primitiveIndex
-        val vp = primitive * 9
-        val ap = primitive * CANONICAL_ATTRIBUTE_FLOATS
-        val light = geometry.shading[placement.shadingOffset + (primitive shr 1) * CANONICAL_SHADING_FLOATS]
-        val opaque = placement.outputLayer == ChunkSectionLayer.SOLID
-        fun corner(corner: Int, position: Int, uv: Int, writeLight: Boolean) {
-            val o = destOffset + corner * CORNER_FLOATS
-            dest[o] = vertices[vp + position * 3] + worldX + placement.localX
-            dest[o + 1] = vertices[vp + position * 3 + 1] + worldY + placement.localY
-            dest[o + 2] = vertices[vp + position * 3 + 2] + worldZ + placement.localZ
-            dest[o + 3] = attrs[ap + 2 + uv * 2]
-            dest[o + 4] = attrs[ap + 3 + uv * 2]
-            dest[o + 5] = if (opaque) 1f else 0f
-            dest[o + 6] = LuminaAtlas.BLOCKS.ordinal.toFloat()
-            dest[o + 7] = if (writeLight) light else if (corner == 1) ref.sourceArea else 0f
-        }
-        corner(0, 0, 0, true); corner(1, 1, 1, false); corner(2, 2, 2, false)
-    }
-
-    private fun writePackedWorldGpu(
-        src: PackedTriangles,
-        tri: Int,
-        dest: FloatArray,
-        destOffset: Int,
-        worldX: Int,
-        worldY: Int,
-        worldZ: Int,
-    ) {
-        val base = tri * PackedTriangles.FLOATS_PER_TRI
-        val d = src.posUvLight
-        val opaque = PackedTriangles.opaque(src.meta[tri])
-        val light = d[base + 15]
-        val atlas = LuminaAtlas.BLOCKS.ordinal.toFloat()
-        fun corner(destCorner: Int, posOff: Int, uvOff: Int, writeOpaque: Boolean, writeLight: Float) {
-            val o = destOffset + destCorner * CORNER_FLOATS
-            dest[o] = d[base + posOff] + worldX
-            dest[o + 1] = d[base + posOff + 1] + worldY
-            dest[o + 2] = d[base + posOff + 2] + worldZ
-            dest[o + 3] = d[base + uvOff]
-            dest[o + 4] = d[base + uvOff + 1]
-            dest[o + 5] = if (writeOpaque) 1f else 0f
-            dest[o + 6] = atlas
-            dest[o + 7] = writeLight
-        }
-        corner(0, 0, 9, opaque, light)
-        corner(1, 3, 11, false, d[base + 19])
-        corner(2, 6, 13, false, 0f)
-    }
-
-    private fun ensureTextures() {
-        if (emissives != null) return
-        emissives = SceneTexture(
-            "HW emissive triangles", GpuFormat.RGBA32_FLOAT,
-            EMISSIVE_ATLAS_WIDTH, EMISSIVE_ATLAS_HEIGHT,
-        )
-        emissiveRanges = SceneTexture(
-            "HW emissive ranges", GpuFormat.RGBA32_SINT,
-            SECTION_PAGES_PER_ROW, SECTION_PAGE_ROWS,
-        )
-        val encoder = RenderSystem.getDevice().createCommandEncoder()
-        val bytes = EMISSIVE_RANGE_TEXTURE_BYTES
-        val emptyTags = ensureEmissiveRangeBuffer(bytes)
-        MemoryUtil.memSet(MemoryUtil.memAddress(emptyTags), 0, bytes.toLong())
-        emptyTags.limit(bytes)
-        encoder.writeToTexture(
-            emissiveRanges!!.texture, emptyTags, 0, 0, 0, 0,
-            SECTION_PAGES_PER_ROW, SECTION_PAGE_ROWS,
-        )
-    }
-
-    private fun closeTextures() {
-        emissives?.close(); emissives = null
-        emissiveRanges?.close(); emissiveRanges = null
-    }
-
-    private fun ensureEmissiveUploadBuffer(bytes: Int): java.nio.ByteBuffer {
-        val existing = emissiveUploadBuffer
-        if (existing != null && existing.capacity() >= bytes) return existing.clear()
-        existing?.let { MemoryUtil.memFree(it) }
-        return MemoryUtil.memAlloc(bytes).also { emissiveUploadBuffer = it }
-    }
-
-    private fun ensureEmissiveRangeBuffer(bytes: Int): java.nio.ByteBuffer {
-        val existing = emissiveRangeBuffer
-        if (existing != null && existing.capacity() >= bytes) return existing.clear()
-        existing?.let { MemoryUtil.memFree(it) }
-        return MemoryUtil.memAlloc(bytes).also { emissiveRangeBuffer = it }
     }
 
     private class HwSectionUpdate(
@@ -665,33 +667,20 @@ class HardwareRayScene : AutoCloseable {
         var accel: SectionAccelArrays,
         var prepared: PreparedBlas,
         val geometry: SectionGeometry,
-        val emissives: PackedTriangles,
+        val solidCells: ByteArray,
+        val lightCells: ByteArray,
+        @Volatile var connectivity: Long?,
         val fallbackSignature: PackedTrianglesSignature,
         var sourceRevision: Long,
         val revision: Int,
         var uploadPending: Boolean = true,
+        var packet: SectionBuildPacket? = null,
     ) {
+        val key: Long get() = SectionPos.asLong(x, y, z)
         fun isInHwAccelRange(cameraX: Int, cameraY: Int, cameraZ: Int, radius: Int): Boolean =
             kotlin.math.abs(x - cameraX) <= radius &&
                 kotlin.math.abs(y - cameraY) <= radius &&
                 kotlin.math.abs(z - cameraZ) <= radius
-    }
-
-    private class SceneTexture(label: String, format: GpuFormat, width: Int, height: Int) : AutoCloseable {
-        val texture: GpuTexture = RenderSystem.getDevice().createTexture(
-            "Lumina $label",
-            GpuTexture.USAGE_TEXTURE_BINDING or GpuTexture.USAGE_COPY_DST,
-            format,
-            width,
-            height,
-            1,
-            1,
-        )
-        val view: GpuTextureView = RenderSystem.getDevice().createTextureView(texture)
-        override fun close() {
-            view.close()
-            texture.close()
-        }
     }
 }
 
@@ -703,31 +692,6 @@ internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTriang
     triangles.posUvLight.contentHashCode(),
     triangles.meta.contentHashCode(),
 )
-
-/** Compare only published emissive payload; recapture revision alone is not a source change. */
-internal fun emissiveGeometryChanged(
-    previousGeometry: SectionGeometry?, previous: PackedTriangles?,
-    currentGeometry: SectionGeometry, current: PackedTriangles,
-): Boolean {
-    if (previousGeometry == null ||
-        !previousGeometry.placements.contentEquals(currentGeometry.placements) ||
-        !previousGeometry.shading.contentEquals(currentGeometry.shading) ||
-        !previousGeometry.emissives.contentEquals(currentGeometry.emissives)) return true
-    return emissiveGeometryChanged(previous, current)
-}
-
-internal fun emissiveGeometryChanged(previous: PackedTriangles?, current: PackedTriangles): Boolean {
-    if (previous == null) return current.isNotEmpty()
-    if (previous.count != current.count) return true
-    for (index in 0 until current.count) {
-        if (previous.meta[index] != current.meta[index]) return true
-    }
-    val floatCount = current.count * PackedTriangles.FLOATS_PER_TRI
-    for (index in 0 until floatCount) {
-        if (previous.posUvLight[index] != current.posUvLight[index]) return true
-    }
-    return false
-}
 
 internal fun stampTriangleRevisions(attrs: FloatArray, revision: Int) {
     for (index in 18 until attrs.size step SceneAcceleration.NON_OPAQUE_ATTR_FLOATS) {
@@ -789,14 +753,14 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
 }
 
 /**
- * Attr layout (19 floats): translucent, light, UV0..UV2, geometric normal,
+ * Attr layout (19 floats): translucent, emission, UV0..UV2, geometric normal,
  * tangent, handedness, RGB vertex tint, BLAS capture revision.
  */
 internal fun writeTriangleAttrs(
     attrs: FloatArray,
     a: Int,
     translucent: Float,
-    lightLevel: Float,
+    emissionLevel: Float,
     u0: Float, v0: Float,
     u1: Float, v1: Float,
     u2: Float, v2: Float,
@@ -806,7 +770,7 @@ internal fun writeTriangleAttrs(
     tintR: Float, tintG: Float, tintB: Float,
 ) {
     attrs[a] = translucent
-    attrs[a + 1] = lightLevel
+    attrs[a + 1] = emissionLevel
     attrs[a + 2] = u0
     attrs[a + 3] = v0
     attrs[a + 4] = u1

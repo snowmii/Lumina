@@ -1,6 +1,5 @@
 #version 460
 #extension GL_EXT_ray_query : require
-#extension GL_EXT_shader_realtime_clock : require
 
 // Fresh screen-side transport only; cache radiance is not part of taker transport.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -16,7 +15,6 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space
     vec4 sunDirection;
     vec4 celestialParams; // x: sun, y: moon, z: disk radius
-    ivec4 probeInfo; // x: enable sampled taker clock probes
 };
 
 layout(set = 0, binding = 2) uniform sampler2D normalTex;
@@ -32,8 +30,6 @@ layout(set = 0, binding = 21) uniform sampler2D primaryOpticalTex;
 #include "include/bsdf.glsl"
 #include "include/skylight.glsl"
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
-// ponytail: nearest four events cap per-invocation state; raise only if deeply layered transparency needs it.
-#define LUMINA_PATH_MAX_EVENTS 4
 #include "include/rt_query.glsl"
 #include "include/giver_taker_gi.glsl"
 
@@ -55,23 +51,6 @@ uint takerRevision(float revision) {
     return luminaFinite(revision) && revision >= 0.0 ? uint(revision + 0.5) : 0u;
 }
 
-uint takerProbeClock(bool enabled) {
-    return enabled ? clockRealtime2x32EXT().x : 0u;
-}
-
-void recordTakerProbe(uint stage, bool enabled, uint start) {
-    if (!enabled) return;
-    uint elapsed = clockRealtime2x32EXT().x - start;
-    if (stage == 0u) atomicMax(controlDebug.takerProbe0.x, elapsed);
-    else if (stage == 1u) atomicMax(controlDebug.takerProbe0.y, elapsed);
-    else if (stage == 2u) atomicMax(controlDebug.takerProbe0.z, elapsed);
-    else if (stage == 3u) atomicMax(controlDebug.takerProbe0.w, elapsed);
-    else if (stage == 4u) atomicMax(controlDebug.takerProbe1.x, elapsed);
-    else if (stage == 5u) atomicMax(controlDebug.takerProbe1.y, elapsed);
-    else if (stage == 6u) atomicMax(controlDebug.takerProbe1.z, elapsed);
-    else if (stage == 7u) atomicMax(controlDebug.takerProbe1.w, elapsed);
-}
-
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(positionTex, 0);
@@ -85,9 +64,6 @@ void main() {
         return;
     }
 
-    bool probeInvocation = probeInfo.x != 0 && (pixelIndex & 0xffu) == 0u;
-    if (probeInvocation) atomicAdd(controlDebug.takerProbe2.x, 1u);
-    uint setupStart = takerProbeClock(probeInvocation);
     vec4 specularTexel = texture(specularTex, uv);
     vec4 primaryMaterialTexel = texture(primaryMaterialTex, uv);
     vec3 albedo = primaryMaterialTexel.rgb;
@@ -109,13 +85,11 @@ void main() {
     );
     primaryMaterial.transmissionWeight = primaryDielectric ? primaryOpticalTexel.y : 0.0;
     primaryMaterial.ior = primaryDielectric ? primaryOpticalTexel.z : 1.5;
-    recordTakerProbe(0u, probeInvocation, setupStart);
 
     float blockLightIntensity = max(cameraOffset.w, 0.0);
-    // Primary MRTs already contain the visible surface's material and emission data.
-    uint directStart = takerProbeClock(probeInvocation);
-    vec3 directEmission = primaryMaterialTexel.rgb * specularTexel.a * blockLightIntensity;
-    recordTakerProbe(1u, probeInvocation, directStart);
+    // Keep Lumina-only emission out of RR guide alpha; translucent optical.w remains raster alpha.
+    float primaryEmission = primaryDielectric ? specularTexel.a : primaryOpticalTexel.w;
+    vec3 directEmission = primaryMaterialTexel.rgb * primaryEmission * blockLightIntensity;
     if (dot(directEmission, directEmission) > 1.0e-12) {
         atomicAdd(controlDebug.dispatch.y, 1u);
         imageStore(outputColor, pixel, vec4(directEmission, 1.0));
@@ -133,7 +107,6 @@ void main() {
     vec3 pathEdgeThroughput[8];
     int pathLength = 0;
 
-    uint primaryBsdfStart = takerProbeClock(probeInvocation);
     vec3 direction;
     LuminaSurface sampledPrimaryMaterial = primaryMaterial;
     bool inMedium = false;
@@ -152,7 +125,6 @@ void main() {
                 primaryMaterial.transmissionWeight, seed
             );
         if (!dielectric.valid) {
-            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
             imageStore(outputColor, pixel, vec4(0.0));
             return;
         }
@@ -168,7 +140,6 @@ void main() {
     } else {
         LuminaBsdfSample primarySample = luminaSampleBsdf(sampledPrimaryMaterial, shadingNormal, outgoing, seed);
         if (!(primarySample.pdf > 1.0e-8)) {
-            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
             imageStore(outputColor, pixel, vec4(0.0));
             return;
         }
@@ -176,7 +147,6 @@ void main() {
         vec3 origin = luminaOffsetRayOrigin(surfacePos, geometricNormal, direction);
         float nDotL = max(dot(shadingNormal, direction), 0.0);
         if (nDotL <= 1.0e-8) {
-            recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
             imageStore(outputColor, pixel, vec4(0.0));
             return;
         }
@@ -184,30 +154,24 @@ void main() {
     }
     vec3 origin = luminaOffsetRayOrigin(surfacePos, geometricNormal, direction);
     pathLength = 1;
-    recordTakerProbe(2u, probeInvocation, primaryBsdfStart);
 
+    // Screen-side path tracing
     vec3 result = vec3(0.0);
-    float remainingDistance = maxDistance;
     bool resolved = false;
+    float remainingDistance = maxDistance;
     // Dielectric interfaces do not consume scattering depth; cap raw queries separately.
     for (int queryStep = 0; queryStep < 16; ++queryStep) {
         if (remainingDistance <= 1.0e-4 || !luminaFinite(pathEdgeThroughput[pathLength - 1])) break;
-        uint queryStart = takerProbeClock(probeInvocation);
         LuminaBounceHit path;
         bool hit = luminaRayQueryNearestMaterial(origin, direction, remainingDistance, path);
-        recordTakerProbe(3u, probeInvocation, queryStart);
 
         if (!hit) {
             vec3 segment = inMedium ? luminaBeerLambert(mediumColor, remainingDistance) : vec3(1.0);
             pathEdgeThroughput[pathLength - 1] *= segment;
-            vec3 terminal = luminaSkylight(
-                direction, sunDirection.xyz, celestialParams.x
-            );
-            uint resolutionStart = takerProbeClock(probeInvocation);
+            vec3 terminal = luminaSkyDomeRadiance(direction, skyColor.rgb);
             for (int edge = pathLength - 1; edge >= 0; --edge) terminal *= pathEdgeThroughput[edge];
-            result = terminal;
+            result += terminal;
             resolved = true;
-            recordTakerProbe(7u, probeInvocation, resolutionStart);
             break;
         }
 
@@ -224,7 +188,7 @@ void main() {
         );
         vec3 emitted = pathSurface.emissionRadiance * blockLightIntensity;
         if (dot(emitted, emitted) <= 1.0e-12) {
-            emitted = luminaDirectBrightness(path.texel, path.lightLevel, blockLightIntensity);
+            emitted = luminaDirectBrightness(path.texel, path.emissionLevel, blockLightIntensity);
         }
         if (dot(emitted, emitted) > 1.0e-12) {
             ivec3 sourceSection = sceneData.xyz + ivec3(floor(path.position / 16.0));
@@ -232,18 +196,14 @@ void main() {
                 uint(samplingInfo.x), sourceSection,
                 path.attr.x % LUMINA_MAX_SECTION_GEOMETRIES, path.attr.y
             );
-            uint sourceRegistrationStart = takerProbeClock(probeInvocation);
             luminaRegisterPrimarySource(
                 sourceKey, path.attr.x, path.physicalPrimitive, takerRevision(path.blasRevision),
                 emitted, takerRevision(path.blasRevision), uint(samplingInfo.y)
             );
-            recordTakerProbe(4u, probeInvocation, sourceRegistrationStart);
-            uint resolutionStart = takerProbeClock(probeInvocation);
             // Legacy directed path used terminal = path.emissiveRadiance; nearest material resolves it here.
             for (int edge = pathLength - 1; edge >= 0; --edge) emitted *= pathEdgeThroughput[edge];
-            result = emitted;
+            result += emitted;
             resolved = true;
-            recordTakerProbe(7u, probeInvocation, resolutionStart);
             break;
         }
 
@@ -285,7 +245,6 @@ void main() {
             continue;
         }
 
-        uint bounceStart = takerProbeClock(probeInvocation);
         vec3 hitGeometricNormal = path.geometricNormal;
         float hitHandedness = path.tangentHandedness;
         if (dot(hitGeometricNormal, direction) > 0.0) {
@@ -301,22 +260,18 @@ void main() {
             hitSurface.material, hitSurface.shadingNormal, normalize(-direction), seed
         );
         if (!(bounceSample.pdf > 1.0e-8)) {
-            recordTakerProbe(6u, probeInvocation, bounceStart);
             break;
         }
         float bounceNDotL = max(dot(hitSurface.shadingNormal, bounceSample.direction), 0.0);
         if (bounceNDotL <= 1.0e-8) {
-            recordTakerProbe(6u, probeInvocation, bounceStart);
             break;
         }
         origin = luminaOffsetRayOrigin(path.position, hitGeometricNormal, bounceSample.direction);
         direction = bounceSample.direction;
         pathEdgeThroughput[pathLength] = bounceSample.f * bounceNDotL / bounceSample.pdf;
         pathLength++;
-        recordTakerProbe(6u, probeInvocation, bounceStart);
     }
 
-    // No terminal within budget stays exactly zero.
     if (!resolved || !luminaFinite(result)) {
         imageStore(outputColor, pixel, vec4(0.0));
     } else {

@@ -17,6 +17,7 @@
     "MinecraftMixin",
     "ProjectionMatrixBufferMixin",
     "RenderSystemMixin",
+    "RenderSectionMixin",
     "SectionCompilerMixin",
     "SpriteContentsAccessor",
     "TextureAtlasMixin",

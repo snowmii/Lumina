@@ -38,4 +38,5 @@ data class GiverTakerFrame(
 	val hollowGlass: Boolean = false,
 	val blockLightIntensity: Float = 1f,
 	val accelMaxDistance: Float = 64f,
+	val sunSkylightThreshold: Int = 0,
 )

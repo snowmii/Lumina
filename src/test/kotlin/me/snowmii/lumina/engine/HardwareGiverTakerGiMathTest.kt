@@ -121,34 +121,6 @@ class HardwareGiverTakerGiMathTest {
 	}
 
 	@Test
-	fun packedTriangleSignatureRejectsChangedRecapturePayload() {
-		val original = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI), intArrayOf(0))
-		val same = PackedTriangles(1, original.posUvLight.copyOf(), original.meta.copyOf())
-		val changed = PackedTriangles(1, original.posUvLight.copyOf().also { it[0] = 1f }, original.meta.copyOf())
-		assertEquals(packedTrianglesSignature(original), packedTrianglesSignature(same))
-		assertNotEquals(packedTrianglesSignature(original), packedTrianglesSignature(changed))
-	}
-
-	@Test
-	fun unchangedAndNonEmissiveRecapturesEmitNoSourceChange() {
-		val empty = PackedTriangles.EMPTY
-		val emissive = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI), intArrayOf(0))
-		assertFalse(emissiveGeometryChanged(empty, empty))
-		assertFalse(emissiveGeometryChanged(emissive, PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI), intArrayOf(0))))
-		val queue = GiverTakerSourceChangeQueue()
-		assertTrue(queue.drain().isEmpty)
-	}
-
-	@Test
-	fun changedOrRemovedEmissiveGeometryEmitsSectionChange() {
-		val emissive = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI), intArrayOf(0))
-		val changed = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI).also { it[0] = 1f }, intArrayOf(0))
-		assertTrue(emissiveGeometryChanged(null, emissive))
-		assertTrue(emissiveGeometryChanged(emissive, changed))
-		assertTrue(emissiveGeometryChanged(emissive, PackedTriangles.EMPTY))
-	}
-
-	@Test
 	fun sourceChangeOverflowRequestsHardClearInsteadOfDroppingRecords() {
 		val queue = GiverTakerSourceChangeQueue()
 		repeat(GIVER_TAKER_SOURCE_CHANGE_CAPACITY + 1) { queue.offer(it.toLong()) }

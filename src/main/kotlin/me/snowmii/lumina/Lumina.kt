@@ -1,25 +1,21 @@
 package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.*
-
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.mojang.blaze3d.platform.InputConstants
 import me.snowmii.lumina.mixin.DebugScreenEntriesInvoker
-import net.minecraft.client.Minecraft
 import net.fabricmc.api.ClientModInitializer
-import net.fabricmc.loader.api.FabricLoader
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
-import net.minecraft.client.KeyMapping
+import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.Button
+import net.minecraft.client.gui.components.debug.DebugEntryCategory
+import net.minecraft.client.gui.components.debug.DebugScreenDisplayer
+import net.minecraft.client.gui.components.debug.DebugScreenEntry
 import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
-import java.nio.file.Files
+import net.minecraft.world.level.Level
+import net.minecraft.world.level.chunk.LevelChunk
 
 @Suppress("MagicNumber")
 object Lumina : ClientModInitializer {
@@ -30,11 +26,6 @@ object Lumina : ClientModInitializer {
 
     @JvmField
     val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
-
-    // Legacy debug IDs remain for source compatibility; no longer registered at runtime.
-    @JvmField val AMBIENT_NORMAL_DEBUG: Identifier = id("ambient_normals")
-    @JvmField val CURRENT_BLAS_WIREFRAME_DEBUG: Identifier = id("current_blas_wireframe")
-    @JvmField val CURRENT_BLAS_DEPTH_DEBUG: Identifier = id("current_blas_depth")
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -53,7 +44,6 @@ object Lumina : ClientModInitializer {
         HardwareGiverTakerGi.install()
         LuminaFrameProfiler.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
-        DebugScreenEntriesInvoker.luminaRegister(id("taker_probe"), LuminaTakerProbeDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
         if (mcDlssLoaded) McDlssIntegration.install()
 
@@ -71,9 +61,6 @@ object Lumina : ClientModInitializer {
     /** Hardware giver/taker GI is Lumina's only final lighting path. */
     @JvmStatic
     fun wantsHardwareRays(): Boolean = LuminaConfig.enabled
-
-    /** Legacy software ray scene is never captured or uploaded after cutover. */
-    fun wantsSoftwareRays(): Boolean = false
 
 
     @Volatile
@@ -99,4 +86,27 @@ object Lumina : ClientModInitializer {
         worldRendered = true
         if (LuminaConfig.enabled) luminaRenderer.render()
     }
+}
+
+private object LuminaDebugEntry : DebugScreenEntry {
+    override fun display(
+        displayer: DebugScreenDisplayer,
+        serverOrClientLevel: Level?,
+        clientChunk: LevelChunk?,
+        serverChunk: LevelChunk?,
+    ) {
+        displayer.addLine(HardwareRaySupport.debugLine())
+        LuminaFrameProfiler.debugLines().forEach(displayer::addLine)
+    }
+}
+
+private object LuminaAccelDebugEntry : DebugScreenEntry {
+    override fun display(
+        displayer: DebugScreenDisplayer,
+        serverOrClientLevel: Level?,
+        clientChunk: LevelChunk?,
+        serverChunk: LevelChunk?,
+    ) = Unit
+
+    override fun category(): DebugEntryCategory = DebugEntryCategory.RENDERER
 }

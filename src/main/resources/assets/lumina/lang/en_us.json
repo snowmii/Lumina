@@ -19,6 +19,7 @@
   "options.lumina.perf_probe.tooltip": "0: full; 1: force Lambert BSDF with full transport; 2: skip cache publication; 3: skip all transport queries.",
   "options.lumina.hw_accel_section_radius": "HW accel section radius",
   "options.lumina.hw_accel_section_radius.tooltip": "Sections around camera retaining hardware BLAS. Higher uses more VRAM.",
-  "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",
-  "debug.options.lumina.taker_probe": "Lumina Taker Probe"
+  "options.lumina.sun_skylight_threshold": "Sun visibility skylight threshold",
+  "options.lumina.sun_skylight_threshold.tooltip": "Vanilla skylight level threshold (0–15) to cast sun visibility rays and launch sunlight giver rays.",
+  "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS"
 }

@@ -27,13 +27,10 @@ data class Placement(
     val outputLayer: ChunkSectionLayer,
 )
 
-data class EmissivePrimitive(val placementIndex: Int, val primitiveIndex: Int, val sourceArea: Float)
-
 data class SectionGeometry(
     val placements: Array<Placement>,
     /** Four floats per source quad: light level followed by average RGB tint. */
     val shading: FloatArray,
-    val emissives: Array<EmissivePrimitive> = emptyArray(),
     val revision: Int = 0,
 )
 
@@ -194,8 +191,10 @@ object GeometryCapture {
     private val active = ThreadLocal<State?>()
     private val nextSourceRevision = AtomicLong()
 
-    @JvmStatic fun begin() {
-        active.set(State(GeometryStore.epoch(), nextSourceRevision.incrementAndGet(), ArrayList(), IdentityHashMap()))
+    @JvmStatic fun begin(): Long {
+        val revision = nextSourceRevision.incrementAndGet()
+        active.set(State(GeometryStore.epoch(), revision, ArrayList(), IdentityHashMap()))
+        return revision
     }
     @JvmStatic fun abort() { active.remove() }
     @JvmStatic fun associate(builder: Any, layer: ChunkSectionLayer) {
@@ -216,17 +215,6 @@ object GeometryCapture {
         val records = state.records
         if (records.isEmpty()) return CanonicalCapture(SectionGeometry(emptyArray(), FloatArray(0)), emptySet(), state.epoch, state.sourceRevision)
         return GeometryStore.withCurrentEpoch(state.epoch) {
-        val areaByCell = FloatArray(SECTION_CELL_COUNT)
-        for (record in records) {
-            val uv = quadUvs(record.quad)
-            val light = normalizedLightLevel(
-                me.snowmii.lumina.material.PbrMaterialAtlases.emissionCandidateStrength(uv),
-                record.quad.materialInfo().lightEmission.toFloat(),
-            )
-            if (light == 0f) continue
-            val cell = Triangle.cellIndexFromQuad(recordVertices(record))
-            areaByCell[cell] += triangleArea(record, 0, 1, 2) + triangleArea(record, 2, 3, 0)
-        }
         val groups = LinkedHashMap<GroupKey, MutableList<CapturedBakedQuad>>()
         for (record in records) {
             val key = GroupKey(record.x.toBits(), record.y.toBits(), record.z.toBits(), record.outputLayer)
@@ -234,7 +222,6 @@ object GeometryCapture {
         }
         val placements = ArrayList<Placement>(groups.size)
         val shading = ArrayList<Float>()
-        val emissives = ArrayList<EmissivePrimitive>()
         val triangleKeys = HashSet<String>()
         for (group in groups.values) {
             val mesh = GeometryStore.intern(group)
@@ -247,25 +234,18 @@ object GeometryCapture {
                     (0 until 4).fold(0f) { total, vertex -> total + ((record.colors[vertex] ushr (16 - channel * 8)) and 0xFF) } / (4f * 255f)
                 }
                 shading += light; shading += tint[0]; shading += tint[1]; shading += tint[2]
-                if (light != 0f) {
-                    val primitive = (shading.size - shadingOffset) / CANONICAL_SHADING_FLOATS * 2 - 2
-                    val cell = Triangle.cellIndexFromQuad(recordVertices(record))
-                    emissives += EmissivePrimitive(placements.size, primitive, areaByCell[cell])
-                    emissives += EmissivePrimitive(placements.size, primitive + 1, areaByCell[cell])
-                }
                 triangleKeys += triangleKey(record, 0, 1, 2, record.outputLayer)
                 triangleKeys += triangleKey(record, 2, 3, 0, record.outputLayer)
             }
             placements += Placement(mesh, group.first().x, group.first().y, group.first().z, shadingOffset, group.first().outputLayer)
         }
         CanonicalCapture(
-            SectionGeometry(placements.toTypedArray(), shading.toFloatArray(), emissives.toTypedArray()),
+            SectionGeometry(placements.toTypedArray(), shading.toFloatArray()),
             triangleKeys, state.epoch, state.sourceRevision,
         )
         } ?: CanonicalCapture(SectionGeometry(emptyArray(), FloatArray(0)), emptySet(), state.epoch, state.sourceRevision)
     }
     private data class GroupKey(val xBits: Int, val yBits: Int, val zBits: Int, val layer: ChunkSectionLayer)
-    private const val SECTION_CELL_COUNT = 16 * 16 * 16
     private fun quadUvs(quad: BakedQuad): FloatArray = FloatArray(8) { i ->
         val packed = quad.packedUV(i / 2)
         if (i and 1 == 0) UVPair.unpackU(packed) else UVPair.unpackV(packed)
@@ -277,13 +257,6 @@ object GeometryCapture {
             v[i * 3] = p.x() + record.x; v[i * 3 + 1] = p.y() + record.y; v[i * 3 + 2] = p.z() + record.z
         }
         return v
-    }
-    private fun triangleArea(record: CapturedBakedQuad, a: Int, b: Int, c: Int): Float = triangleArea(recordVertices(record), a, b, c)
-    private fun triangleArea(vertices: FloatArray, a: Int, b: Int, c: Int): Float {
-        val abx = vertices[b * 3] - vertices[a * 3]; val aby = vertices[b * 3 + 1] - vertices[a * 3 + 1]; val abz = vertices[b * 3 + 2] - vertices[a * 3 + 2]
-        val acx = vertices[c * 3] - vertices[a * 3]; val acy = vertices[c * 3 + 1] - vertices[a * 3 + 1]; val acz = vertices[c * 3 + 2] - vertices[a * 3 + 2]
-        val cx = aby * acz - abz * acy; val cy = abz * acx - abx * acz; val cz = abx * acy - aby * acx
-        return 0.5f * sqrt(cx * cx + cy * cy + cz * cz)
     }
     internal fun triangleKey(vertices: FloatArray, a: Int, b: Int, c: Int): String = triangleKey(vertices, null, a, b, c, null)
     internal fun triangleKey(vertices: FloatArray, a: Int, b: Int, c: Int, layer: ChunkSectionLayer): String =

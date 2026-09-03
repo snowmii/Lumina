@@ -6,35 +6,42 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
+import net.minecraft.world.level.LightLayer
 import java.nio.ByteOrder
 import kotlin.math.floor
 
 private const val SECTION_SIZE = 16
 private const val SECTION_VOLUME = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE
 
+internal fun packCellLight(block: Int, sky: Int): Byte =
+    ((block.coerceIn(0, 15)) or (sky.coerceIn(0, 15) shl 4)).toByte()
+
+internal fun packBlockLight(block: Int): Byte = packCellLight(block, 0)
+
 /**
- * One mesh scan of a compiled section, shared by [RayScene] and [HardwareRayScene].
+ * One mesh scan of a compiled section for [HardwareRayScene].
  *
- * [packed] and [emissives] are freshly allocated and may be retained. [cells] is borrowed
- * from per-thread scratch and is only valid until the next [captureSectionMeshes] call on
- * the same thread — consumers that keep it must copy.
+ * [lightCells] is freshly allocated and may be retained. [cells] is borrowed from
+ * per-thread scratch until the next capture on the same thread.
  */
 internal class SectionCapture(
     val epoch: Long,
     val cells: ByteArray,
-    /** Full expanded payload retained for software renderer. */
-    val packed: PackedTriangles,
+    /** Vanilla BLOCK light per cell. */
+    val lightCells: ByteArray,
+    /** Copied face-pair visibility; never retain Minecraft's compiled mesh state. */
+    val connectivity: Long,
     /** Expanded only for fluids/unsupported meshes; normal baked quads use [canonical]. */
     val fallback: PackedTriangles,
-    val emissives: PackedTriangles,
     val canonical: CanonicalCapture,
 )
 
 private class CaptureScratch {
-    val builder = PackedTrianglesBuilder()
     val cells = ByteArray(SECTION_VOLUME)
     val occupied = ByteArray(SECTION_VOLUME)
     val emission = FloatArray(SECTION_VOLUME)
+    val lightCells = ByteArray(SECTION_VOLUME)
     val quadVertices = FloatArray(12)
     val quadUvs = FloatArray(8)
     val quadColors = FloatArray(12)
@@ -44,7 +51,7 @@ private class CaptureScratch {
 /** Per-worker scratch — SectionCompiler captures on ForkJoin threads. */
 private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
 
-/** Scan block states and walk the compiled quads once; both ray scenes repack from this. */
+/** Scan block states and walk compiled quads once for hardware ray capture. */
 internal fun captureSectionMeshes(
     region: RenderSectionRegion,
     origin: BlockPos,
@@ -53,8 +60,6 @@ internal fun captureSectionMeshes(
 ): SectionCapture {
     val scratch = captureScratch.get()
     scanSection(scratch, region, origin)
-    val builder = scratch.builder
-    builder.reset()
     val sourceCanonical = if (canonical.epoch == Long.MIN_VALUE) canonical.copy(epoch = GeometryStore.epoch()) else canonical
     val effectiveCanonical = GeometryStore.withCurrentEpoch(sourceCanonical.epoch) {
         normalizeCanonicalLighting(sourceCanonical, scratch.emission)
@@ -69,87 +74,60 @@ internal fun captureSectionMeshes(
             vertices, opaque, translucent, scratch.cells, scratch.occupied, scratch.emission,
         )
         val pbrCandidate = PbrMaterialAtlases.emissionCandidateStrength(uvs)
-        val lightLevel = normalizedLightLevel(pbrCandidate, scratch.emission[cellIndex])
-        builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, lightLevel, cellIndex)
-        builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, lightLevel, cellIndex)
+        val emissionLevel = normalizedLightLevel(pbrCandidate, scratch.emission[cellIndex])
         if (GeometryCapture.triangleKey(vertices, uvs, 0, 1, 2, layer) !in scratch.fallbackKeys) {
-            fallbackBuilder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, lightLevel, cellIndex)
+            fallbackBuilder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex)
         }
         if (GeometryCapture.triangleKey(vertices, uvs, 2, 3, 0, layer) !in scratch.fallbackKeys) {
-            fallbackBuilder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, lightLevel, cellIndex)
+            fallbackBuilder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex)
         }
     }
     return SectionCapture(
-        effectiveCanonical.epoch, scratch.cells, builder.buildHw(), fallbackBuilder.buildHw(), fallbackBuilder.buildEmissive(), effectiveCanonical,
+        effectiveCanonical.epoch, scratch.cells, scratch.lightCells.copyOf(), copyConnectivity(results),
+        fallbackBuilder.buildHw(), effectiveCanonical,
     )
+}
+
+private fun copyConnectivity(results: SectionCompiler.Results): Long {
+    var bits = 0L
+    for (from in Direction.entries) for (to in Direction.entries) {
+        if (results.visibilitySet.visibilityBetween(from, to)) {
+            bits = bits or (1L shl (from.ordinal * Direction.entries.size + to.ordinal))
+        }
+    }
+    return bits
 }
 
 private fun normalizeCanonicalLighting(capture: CanonicalCapture, emissionLevels: FloatArray): CanonicalCapture {
     if (capture.geometry.placements.isEmpty()) return capture
     val shading = capture.geometry.shading.copyOf()
-    val areaByCell = FloatArray(SECTION_VOLUME)
-    val primitiveCells = ArrayList<Int>()
     for (placement in capture.geometry.placements) {
-        val snapshot = GeometryStore.snapshot(placement.meshId)
-        for (primitive in 0 until snapshot.mesh.primitiveCount) {
-            val vp = primitive * 9
-            val vertices = FloatArray(9) { i ->
-                snapshot.vertices[vp + i] + when (i % 3) {
-                    0 -> placement.localX
-                    1 -> placement.localY
-                    else -> placement.localZ
-                }
-            }
-            val cell = canonicalCellIndex(vertices)
-            val shade = placement.shadingOffset + (primitive shr 1) * CANONICAL_SHADING_FLOATS
-            if (shading[shade] >= 0f) shading[shade] = (emissionLevels[cell] / 15f).coerceIn(0f, 1f)
-            val area = triangleArea(vertices)
-            primitiveCells += cell
-            if (shading[shade] != 0f) areaByCell[cell] += area
-        }
-    }
-    val emissives = ArrayList<EmissivePrimitive>()
-    var primitiveIndex = 0
-    for ((placementIndex, placement) in capture.geometry.placements.withIndex()) {
-        val primitiveCount = GeometryStore.mesh(placement.meshId).primitiveCount
+        val cell = canonicalCellIndex(placement.localX, placement.localY, placement.localZ)
+        val primitiveCount = GeometryStore.snapshot(placement.meshId).mesh.primitiveCount
         for (primitive in 0 until primitiveCount) {
             val shade = placement.shadingOffset + (primitive shr 1) * CANONICAL_SHADING_FLOATS
-            if (shading[shade] != 0f) {
-                val cell = primitiveCells[primitiveIndex]
-                emissives += EmissivePrimitive(placementIndex, primitive, areaByCell[cell])
-            }
-            primitiveIndex++
+            if (shading[shade] >= 0f) shading[shade] = (emissionLevels[cell] / 15f).coerceIn(0f, 1f)
         }
     }
-    return capture.copy(geometry = capture.geometry.copy(shading = shading, emissives = emissives.toTypedArray()))
+    return capture.copy(geometry = capture.geometry.copy(shading = shading))
 }
 
-private fun canonicalCellIndex(vertices: FloatArray): Int {
-    val e1x = vertices[3] - vertices[0]; val e1y = vertices[4] - vertices[1]; val e1z = vertices[5] - vertices[2]
-    val e2x = vertices[6] - vertices[0]; val e2y = vertices[7] - vertices[1]; val e2z = vertices[8] - vertices[2]
-    val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
-    val length = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
-    val offset = if (length > 1e-6f) -0.01f / length else 0f
-    val x = floor((vertices[0] + vertices[3] + vertices[6]) / 3f + nx * offset).toInt().coerceIn(0, SECTION_SIZE - 1)
-    val y = floor((vertices[1] + vertices[4] + vertices[7]) / 3f + ny * offset).toInt().coerceIn(0, SECTION_SIZE - 1)
-    val z = floor((vertices[2] + vertices[5] + vertices[8]) / 3f + nz * offset).toInt().coerceIn(0, SECTION_SIZE - 1)
+internal fun canonicalCellIndex(placementX: Float, placementY: Float, placementZ: Float): Int {
+    val x = floor(placementX).toInt().coerceIn(0, SECTION_SIZE - 1)
+    val y = floor(placementY).toInt().coerceIn(0, SECTION_SIZE - 1)
+    val z = floor(placementZ).toInt().coerceIn(0, SECTION_SIZE - 1)
     return x + y * SECTION_SIZE + z * SECTION_SIZE * SECTION_SIZE
-}
-
-private fun triangleArea(vertices: FloatArray): Float {
-    val abx = vertices[3] - vertices[0]; val aby = vertices[4] - vertices[1]; val abz = vertices[5] - vertices[2]
-    val acx = vertices[6] - vertices[0]; val acy = vertices[7] - vertices[1]; val acz = vertices[8] - vertices[2]
-    val cx = aby * acz - abz * acy; val cy = abz * acx - abx * acz; val cz = abx * acy - aby * acx
-    return 0.5f * kotlin.math.sqrt(cx * cx + cy * cy + cz * cz)
 }
 
 private fun scanSection(scratch: CaptureScratch, region: RenderSectionRegion, origin: BlockPos) {
     val cells = scratch.cells
     val occupied = scratch.occupied
     val emissionLevels = scratch.emission
+    val lightCells = scratch.lightCells
     cells.fill(0)
     occupied.fill(0)
     emissionLevels.fill(0f)
+    lightCells.fill(0)
     val pos = BlockPos.MutableBlockPos()
     for (z in 0 until SECTION_SIZE) {
         for (y in 0 until SECTION_SIZE) {
@@ -160,6 +138,10 @@ private fun scanSection(scratch: CaptureScratch, region: RenderSectionRegion, or
                 if (state.isSolidRender) cells[cell] = 1
                 if (!state.isAir) occupied[cell] = 1
                 emissionLevels[cell] = state.lightEmission.toFloat()
+                lightCells[cell] = packCellLight(
+                    region.getBrightness(LightLayer.BLOCK, pos),
+                    region.getBrightness(LightLayer.SKY, pos)
+                )
             }
         }
     }

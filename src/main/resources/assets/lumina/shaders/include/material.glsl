@@ -12,6 +12,7 @@ struct LuminaMaterial {
     float linearRoughness;
     float diffuseWeight;
     float emissionStrength;
+    bool emissionMapped;
     float transmissionWeight;
     float ior;
 };
@@ -32,10 +33,13 @@ LuminaMaterial luminaDecodeMaterial(vec4 normalAo, vec4 specularRoughness, vec4 
     material.ambientOcclusion = normalAo.a;
     material.specularF0 = specularRoughness.rgb;
     material.linearRoughness = specularRoughness.a;
+    uint packedProperties = uint(round(properties.a * 255.0));
     material.diffuseWeight = properties.r;
     material.emissionStrength = properties.g;
+    material.emissionMapped = packedProperties >= 128u;
     material.transmissionWeight = properties.b;
-    material.ior = mix(LUMINA_CANONICAL_IOR_MIN, LUMINA_CANONICAL_IOR_MAX, properties.a);
+    float encodedIor = float(packedProperties & 127u) / 127.0;
+    material.ior = mix(LUMINA_CANONICAL_IOR_MIN, LUMINA_CANONICAL_IOR_MAX, encodedIor);
     return material;
 }
 
@@ -65,6 +69,7 @@ LuminaMaterial luminaUnmaterialled() {
     material.linearRoughness = 1.0;
     material.diffuseWeight = 1.0;
     material.emissionStrength = 0.0;
+    material.emissionMapped = false;
     material.transmissionWeight = 1.0;
     material.ior = 1.5;
     return material;

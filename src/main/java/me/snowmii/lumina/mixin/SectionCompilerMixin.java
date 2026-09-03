@@ -35,7 +35,8 @@ public abstract class SectionCompilerMixin {
         SectionBufferBuilderPack builders,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        GeometryCapture.begin();
+        long sourceRevision = GeometryCapture.begin();
+        Lumina.luminaRenderer.markSectionCaptureStarted(sectionPos, sourceRevision);
     }
 
     @Inject(method = "compile", at = @At("RETURN"))

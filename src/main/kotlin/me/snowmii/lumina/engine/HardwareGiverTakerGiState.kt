@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine
 
-import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.vklib.api.DeviceBuffer
 import me.snowmii.vklib.api.VulkanContext
 import org.lwjgl.system.MemoryStack
@@ -31,10 +30,12 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 			false,
 		)
 	}
-	private val controlDebug = LuminaHostVisibleStorageBuffer(
+	private val controlDebug = DeviceBuffer.createDeviceLocal(
 		device,
 		contextPhysicalDevice,
 		HardwareGiverTakerGiLayout.CONTROL_DEBUG_BYTES.toLong(),
+		VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+		false,
 	)
 	/** Three host-visible slots prevent a new frame's upload from overwriting in-flight work. */
 	private val sourceChangeBuffers = Array(3) {
@@ -52,7 +53,6 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 	private var writeIndex = 0
 	private var initialized = false
 	private var invalidated = true
-	private val hostCounters = HardwareGiverTakerGiHostCounters()
 
 	fun primaryReadHandle(): Long = buffers[1 - writeIndex].handle()
 	fun primaryWriteHandle(): Long = buffers[writeIndex].handle()
@@ -98,10 +98,7 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 
 	fun accumulationHandle(width: Int, height: Int): Long {
 		if (width != accumulationWidth || height != accumulationHeight) {
-			if (accumulation != null) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.IDLE).use {
-				context.waitForDeviceIdle()
-			}
-			accumulation?.destroy(device)
+			accumulation?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
 			accumulation = DeviceBuffer.createDeviceLocal(
 				device,
 				contextPhysicalDevice,
@@ -115,20 +112,7 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 		return requireNotNull(accumulation).handle()
 	}
 
-	/** F3-only readback: device idle wait is deliberate; normal render never maps or waits. */
-	fun debugSnapshot(): HardwareGiverTakerGiDebugSnapshot {
-		if (initialized && !invalidated) {
-			context.waitForDeviceIdle()
-			hostCounters.read(controlDebug.mapRead())
-		}
-		return hostCounters.snapshot()
-	}
-
-	fun recordTakerDispatch(count: Int) = hostCounters.recordTakerDispatch(count)
-
-	/** Reset host counters before recording GPU work, so debug never exposes stale discoveries. */
 	fun invalidate() {
-		hostCounters.invalidate()
 		writeIndex = 0
 		invalidated = true
 	}
@@ -160,7 +144,7 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 			if (initialized) {
 				barrierControl(commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 					VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-					VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0L, controlDebug.size())
+					VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0L, HardwareGiverTakerGiLayout.CONTROL_DEBUG_BYTES.toLong())
 				barrierTables(
 					commandBuffer,
 					VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -173,7 +157,9 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 				VK10.vkCmdFillBuffer(commandBuffer, buffer.handle(), 0L, buffer.size(), 0)
 			}
 			// Hard invalidation drops table state, so reset persistent counters too.
-			VK10.vkCmdFillBuffer(commandBuffer, controlDebug.handle(), 0L, controlDebug.size(), 0)
+			VK10.vkCmdFillBuffer(
+			commandBuffer, controlDebug.handle(), 0L, HardwareGiverTakerGiLayout.CONTROL_DEBUG_BYTES.toLong(), 0,
+		)
 			barrierTables(
 				commandBuffer,
 				VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -183,7 +169,8 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 			)
 			barrierControl(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
 				VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-				VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, 0L, controlDebug.size())
+				VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+			0L, HardwareGiverTakerGiLayout.CONTROL_DEBUG_BYTES.toLong())
 			initialized = true
 			invalidated = false
 		} else {
@@ -283,7 +270,7 @@ internal class HardwareGiverTakerGiState(private val context: VulkanContext) : A
 		buffers.forEach { it.destroy(device) }
 		accumulation?.destroy(device)
 		accumulation = null
-		controlDebug.destroy()
+		controlDebug.destroy(device)
 		sourceChangeBuffers.forEach { it.destroy(device) }
 		MemoryUtil.memFree(sourceChangeUpload)
 	}

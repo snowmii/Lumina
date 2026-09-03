@@ -21,6 +21,8 @@ object LuminaConfig {
     var giverMaxBounces = 4
     var giverSourcesPerFrame = 128
     var hollowGlass = false
+    /** Vanilla skylight threshold (0-15) for casting sun visibility rays and sunlight giver rays. */
+    var sunSkylightThreshold = 0
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -45,6 +47,7 @@ object LuminaConfig {
             json.get("giverMaxBounces")?.asInt?.let { giverMaxBounces = it.coerceIn(1, 8) }
             json.get("giverSourcesPerFrame")?.asInt?.let { giverSourcesPerFrame = it.coerceIn(1, 4096) }
             json.get("hollowGlass")?.asBoolean?.let { hollowGlass = it }
+            json.get("sunSkylightThreshold")?.asInt?.let { sunSkylightThreshold = it.coerceIn(0, 15) }
             json.get("hwAccelSectionRadius")?.asInt?.let { hwAccelSectionRadius = it.coerceIn(1, 16) }
         }
         HardwareRaySupport.refreshEnabled()
@@ -62,6 +65,7 @@ object LuminaConfig {
             addProperty("giverMaxBounces", giverMaxBounces.coerceIn(1, 8))
             addProperty("giverSourcesPerFrame", giverSourcesPerFrame.coerceIn(1, 4096))
             addProperty("hollowGlass", hollowGlass)
+            addProperty("sunSkylightThreshold", sunSkylightThreshold.coerceIn(0, 15))
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(1, 16))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

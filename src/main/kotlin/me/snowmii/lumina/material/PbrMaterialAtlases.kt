@@ -29,6 +29,9 @@ internal fun encodeCanonicalIor(ior: Float): Float =
     ((ior.coerceIn(CANONICAL_IOR_MIN, CANONICAL_IOR_MAX) - CANONICAL_IOR_MIN) /
         (CANONICAL_IOR_MAX - CANONICAL_IOR_MIN))
 
+internal fun packMaterialIor(ior: Float, emissionMapped: Boolean): Int =
+    (encodeCanonicalIor(ior) * 127f).roundToInt() or if (emissionMapped) 128 else 0
+
 internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     fun average(shift: Int) = pixels.sumOf { it ushr shift and 255 }.div(pixels.size.toFloat()).roundToInt()
     fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
@@ -160,6 +163,7 @@ object PbrMaterialAtlases {
                 images[2].setPixel(x, y, propertiesPixel(sample))
                 maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
             }
+            if (maxEmission > 0) markEmissionMapped(images[2])
         } finally {
             normalSource?.close()
             specularSource?.close()
@@ -229,7 +233,7 @@ object PbrMaterialAtlases {
             SpriteContents(
                 id,
                 FrameSize(width, height),
-                image(argb(byte(encodeCanonicalIor(1.5f)), 255, 0, 255)),
+                image(argb(packMaterialIor(1.5f, false), 255, 0, 255)),
             ),
             0,
         )
@@ -312,7 +316,7 @@ object PbrMaterialAtlases {
     )
 
     private fun propertiesPixel(sample: CanonicalMaterialSample) = argb(
-        byte(encodeCanonicalIor(sample.ior)),
+        packMaterialIor(sample.ior, false),
         byte(sample.diffuseWeight),
         byte(sample.emissionStrength),
         byte(sample.transmissionWeight),
@@ -337,6 +341,12 @@ object PbrMaterialAtlases {
             if (destinationX in 0 until atlasWidth && destinationY in 0 until atlasHeight) {
                 destination[destinationX + destinationY * atlasWidth] = translated.maxEmission.toByte()
             }
+        }
+    }
+
+    private fun markEmissionMapped(image: NativeImage) {
+        for (y in 0 until image.height) for (x in 0 until image.width) {
+            image.setPixel(x, y, image.getPixel(x, y) or (128 shl 24))
         }
     }
 

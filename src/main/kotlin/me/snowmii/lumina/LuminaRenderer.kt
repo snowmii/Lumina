@@ -1,32 +1,29 @@
 package me.snowmii.lumina
-import me.snowmii.lumina.engine.*
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.commands.RenderPass
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor
-import com.mojang.renderpearl.api.pipeline.ColorTargetState
-import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline
-import com.mojang.renderpearl.api.pipeline.RenderPipeline
-import com.mojang.renderpearl.api.pipeline.ShaderType
-import com.mojang.renderpearl.frontend.FrontendRenderPipeline
+import com.mojang.renderpearl.api.pipeline.*
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import com.mojang.renderpearl.frontend.FrontendRenderPipeline
+import me.snowmii.lumina.engine.*
 import me.snowmii.lumina.material.PbrMaterialAtlases
 import me.snowmii.lumina.mixin.LevelExtractorAccesor
 import net.minecraft.client.Minecraft
+import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
-import net.minecraft.data.AtlasIds
 import net.minecraft.core.SectionPos
+import net.minecraft.data.AtlasIds
 import net.minecraft.util.ARGB
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
 import org.joml.Vector4fc
-import java.util.IdentityHashMap
-import java.util.Optional
+import java.util.*
 
 internal fun effectiveEyeInView(baseProjection: Matrix4f, renderedProjection: Matrix4f): Vector3f =
     Matrix4f(baseProjection).invert().mul(renderedProjection).invert().transformPosition(Vector3f())
@@ -73,9 +70,7 @@ class LuminaRenderer {
         val target = mc.gameRenderer.mainRenderTarget()
         val color = target.colorTextureView ?: return
         val depth = target.depthTextureView ?: return
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.TARGETS).use {
-            ensureTargets(color.getWidth(0), color.getHeight(0))
-        }
+        ensureTargets(color.getWidth(0), color.getHeight(0))
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLIT).use {
             blitSceneColor(color)
             val encoder = RenderSystem.getDevice().createCommandEncoder()
@@ -85,11 +80,8 @@ class LuminaRenderer {
         }
 
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { hwRayScene.upload() }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RETIRE).use {
-            HardwareRayAcceleration.beginFrame()
-        }
+        HardwareRayAcceleration.beginFrame()
 
-        val setupScope = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.SETUP)
         val skyState = ((mc.levelExtractor) as LevelExtractorAccesor).levelRenderState.skyRenderState
         val skyColorVec = ARGB.vector4fFromARGB32(skyState.skyColor)
         val skyColor = Vector3f(skyColorVec.x, skyColorVec.y, skyColorVec.z)
@@ -115,7 +107,6 @@ class LuminaRenderer {
         val materialNormalAo = PbrMaterialAtlases.normalAoView
         val materialSpecularRoughness = PbrMaterialAtlases.specularRoughnessView
         val materialProperties = PbrMaterialAtlases.propertiesView
-        setupScope.close()
         // Shared TLAS is prepared once, then consumed only by giver/taker GI.
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             HardwareRayAcceleration.prepare(hwRayScene, hwRayOrigin)
@@ -157,7 +148,8 @@ class LuminaRenderer {
                     giverMaxBounces = LuminaConfig.giverMaxBounces,
                     hollowGlass = LuminaConfig.hollowGlass,
                     blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
-                        accelMaxDistance = LuminaConfig.accelBlockRadius.toFloat(),
+                    accelMaxDistance = LuminaConfig.accelBlockRadius.toFloat(),
+                    sunSkylightThreshold = LuminaConfig.sunSkylightThreshold,
                     )
                 )
             }
@@ -173,12 +165,26 @@ class LuminaRenderer {
             normalRoughness = normalRoughness!!.view,
             specularHitDistance = specularHitDistance!!.view,
         )
-        Lumina.guides = guideFrame
-        val compositePreview = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS).use {
-            !Lumina.mcDlssLoaded || McDlssIntegration.shouldCompositePreview(guideFrame)
+        // Minecraft emits debug gizmos before this post-process. Terrain coverage would replace
+        // their pixels, so debug mode keeps the original scene and disables RR guide consumption.
+        if (mc.debugEntries.isCurrentlyEnabled(Lumina.BLAS_TLAS_DEBUG)) {
+            Lumina.guides = null
+            return
         }
+        Lumina.guides = guideFrame
+        val compositePreview = !Lumina.mcDlssLoaded || McDlssIntegration.shouldCompositePreview(guideFrame)
         if (compositePreview) {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use { compositeToMain(color, noisy) }
+        }
+    }
+
+    fun markSectionUncompiled(sectionKey: Long) {
+        hwRayScene.markUncompiled(sectionKey)
+    }
+
+    fun markSectionCaptureStarted(sectionPos: SectionPos, sourceRevision: Long) {
+        if (LuminaConfig.enabled && hwRayScene.wantsSection(sectionPos)) {
+            hwRayScene.markCaptureStarted(sectionPos.asLong(), sourceRevision)
         }
     }
 
@@ -200,20 +206,13 @@ class LuminaRenderer {
     }
 
     fun invalidateGeometryEpoch() {
-        // Fence GPU users before atlas reload can destroy their sampled resources.
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.IDLE).use {
-            HardwareRayAcceleration.waitForDeviceIdle()
-        }
-        // Advance source epoch after the fence; in-flight compiler captures then fail atomic publication.
-        me.snowmii.lumina.engine.GeometryStore.clear()
+        HardwareRayAcceleration.invalidateForResourceReload()
+        GeometryStore.clear()
         hwRayScene.invalidateGeometryEpoch()
-        me.snowmii.lumina.engine.HardwareRayAcceleration.invalidateCanonicalEpoch()
     }
 
     fun waitForGpuIdle() {
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.IDLE).use {
-            HardwareRayAcceleration.waitForDeviceIdle()
-        }
+        HardwareRayAcceleration.waitForDeviceIdle()
     }
 
     fun attachNormalTarget(descriptor: RenderPassDescriptor): RenderPassDescriptor {
@@ -393,4 +392,54 @@ private class Target(label: String, format: GpuFormat, width: Int, height: Int) 
         view.close()
         texture.close()
     }
+}
+
+/** Lighting targets consumed by optional DLSS ray reconstruction. */
+data class LuminaGuideFrame(
+    val width: Int,
+    val height: Int,
+    val noisyColor: GpuTextureView,
+    val diffuseAlbedo: GpuTextureView,
+    val specularAlbedo: GpuTextureView,
+    val normalRoughness: GpuTextureView,
+    val specularHitDistance: GpuTextureView,
+)
+
+object LuminaPipeline {
+    private val inputs = BindGroupLayout.builder()
+        .withUniform("ColorTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+        .build()
+    private val previewInputs = BindGroupLayout.builder()
+        .withUniform("ColorTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("SceneTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("DiffuseTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("SpecularTexture", UniformType.COMBINED_IMAGE_SAMPLER)
+        .build()
+    private val floatColor = ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL)
+
+    val MATERIAL_SAMPLERS: BindGroupLayout = BindGroupLayout.builder()
+        .withUniform("LuminaNormalAo", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LuminaSpecularRoughness", UniformType.COMBINED_IMAGE_SAMPLER)
+        .withUniform("LuminaMaterialProperties", UniformType.COMBINED_IMAGE_SAMPLER)
+        .build()
+    val SURFACE: RenderPipeline = RenderPipelines.register(
+        RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+            .withLocation(Lumina.id("pipeline/pt_surface"))
+            .withVertexShader("core/screenquad")
+            .withFragmentShader(Lumina.id("pt_surface"))
+            .withBindGroupLayout(inputs)
+            .withColorTargetState(0, floatColor)
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .build()
+    )
+    val PREVIEW: RenderPipeline = RenderPipelines.register(
+        RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+            .withLocation(Lumina.id("pipeline/pt_preview"))
+            .withVertexShader("core/screenquad")
+            .withFragmentShader(Lumina.id("pt_preview"))
+            .withBindGroupLayout(previewInputs)
+            .withColorTargetState(0, ColorTargetState.DEFAULT)
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+            .build()
+    )
 }

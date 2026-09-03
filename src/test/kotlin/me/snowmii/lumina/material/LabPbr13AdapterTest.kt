@@ -63,6 +63,8 @@ class LabPbr13AdapterTest {
         assertEquals(1f, CanonicalMaterialSample.UNMATERIALLED.transmissionWeight)
         assertEquals(1.5f, CanonicalMaterialSample.UNMATERIALLED.ior)
         assertEquals(0.25f, encodeCanonicalIor(1.5f), 1e-6f)
+        assertEquals(32, packMaterialIor(1.5f, false))
+        assertEquals(160, packMaterialIor(1.5f, true))
     }
 
     @Test

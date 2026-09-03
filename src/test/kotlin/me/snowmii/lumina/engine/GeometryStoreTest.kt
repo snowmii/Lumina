@@ -48,15 +48,6 @@ class GeometryStoreTest {
     }
 
     @Test
-    fun sourceAreaSumsPrimitivePairs() {
-        val data = floatArrayOf(
-            0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f,
-            0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f,
-        )
-        assertEquals(1f, triangleArea(data, 0) + triangleArea(data, 9), 1e-6f)
-    }
-
-    @Test
     fun reloadEpochStartsEmptyAppendOnlyStore() {
         val before = GeometryStore.epoch()
         GeometryStore.clear()

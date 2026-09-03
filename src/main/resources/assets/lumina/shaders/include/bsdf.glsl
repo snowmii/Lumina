@@ -424,7 +424,8 @@ LuminaHitSurface luminaSurfaceFromHit(
         properties.r
     );
     hit.material.transmissionWeight = properties.b;
-    hit.material.ior = mix(1.0, 3.0, properties.a);
+    uint packedProperties = uint(round(properties.a * 255.0));
+    hit.material.ior = mix(1.0, 3.0, float(packedProperties & 127u) / 127.0);
     hit.emissionRadiance = baseColor * properties.g;
     return hit;
 }

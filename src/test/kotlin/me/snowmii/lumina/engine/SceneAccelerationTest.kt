@@ -3,10 +3,10 @@ package me.snowmii.lumina.engine
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
+import net.minecraft.core.SectionPos
 
 class SceneAccelerationTest {
     @Test
@@ -34,8 +34,26 @@ class SceneAccelerationTest {
     }
 
     @Test
+    fun unreachableResidentBlasIsCulledInsideRadius() {
+        val camera = SectionPos.asLong(0, 0, 0)
+        val underground = SectionPos.asLong(0, -1, 0)
+
+        assertTrue(shouldCullSection(underground, 0, 0, 0, 16, setOf(camera)))
+        assertFalse(shouldCullSection(camera, 0, 0, 0, 16, setOf(camera)))
+    }
+
+    @Test
     fun transientBuildSlicesUseTheirAllocatedOffset() {
         assertEquals(0x1200L, transientBuildDeviceAddress(0x1000L, 0x200L))
+    }
+
+    @Test
+    fun emptyUploadBatchDoesNotSealRing() {
+        var seals = 0
+        sealUploadsIfAny(0) { seals++ }
+        assertEquals(0, seals)
+        sealUploadsIfAny(1) { seals++ }
+        assertEquals(1, seals)
     }
 
     @Test
@@ -46,26 +64,15 @@ class SceneAccelerationTest {
     }
 
     @Test
-    fun sectionGeometryNeverFallsBackToPerPlacementGeometries() {
+    fun sectionGeometryUsesFixedOpaqueAndFallbackGeometries() {
         assertEquals(2, SceneAcceleration.MAX_SECTION_GEOMETRIES)
-        assertFalse(shouldClusterCanonical(4096, 2))
-        assertFalse(shouldClusterCanonical(4098, 0))
-        assertFalse(shouldClusterCanonical(4097, 2))
-        assertFalse(shouldClusterCanonical(4099, 0))
     }
 
     @Test
-    fun geometrySlotsFollowAccelerationRadiusAndKeepHolesUntilReleased() {
-        assertEquals(8, SceneAcceleration.MAX_BLAS_RETIREMENTS_PER_FRAME)
-        assertEquals(27 + 24, geometrySlotCapacity(1))
-        assertEquals(729 + 24, geometrySlotCapacity(4))
-
-        val slots = GeometrySlots()
-        slots.ensureCapacity(2)
-        assertEquals(0, slots.acquire())
-        assertEquals(1, slots.acquire())
-        assertFailsWith<IllegalStateException> { slots.acquire() }
-        slots.release(0)
-        assertEquals(0, slots.acquire())
+    fun denseTablesUseInstanceOrderAndPowerOfTwoHashCapacity() {
+        assertEquals(0, geometryTableIndex(0, 0))
+        assertEquals(3, geometryTableIndex(1, 1))
+        assertEquals(2, sectionHashCapacity(1))
+        assertEquals(8, sectionHashCapacity(3))
     }
 }
