@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.GeometryCapture;
+import me.snowmii.lumina.engine.geometry.GeometryCapture;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;

@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import me.snowmii.lumina.engine.GeometryCapture;
+import me.snowmii.lumina.engine.geometry.GeometryCapture;
 
 @Mixin(VertexConsumer.class)
 public interface VertexConsumerMixin {
@@ -23,7 +23,7 @@ public interface VertexConsumerMixin {
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packedLight = instance.getLightCoordsWithEmission(vertex, emissionLevel);
         int vanillaEmission = Math.max(emissionLevel, LuminaRenderState.lightEmission());
-        return packedLight | vanillaEmission & 15;
+        return LuminaRenderState.packEmission(packedLight, vanillaEmission);
     }
 
     @Inject(method = "putBlockBakedQuad", at = @At("HEAD"))

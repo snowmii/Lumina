@@ -28,6 +28,7 @@ layout(location = 3) out vec4 luminaDiffuseAlbedo;
 layout(location = 4) out vec4 luminaSpecularAlbedo;
 layout(location = 5) out vec4 luminaPrimaryMaterial;
 layout(location = 6) out vec4 luminaPrimaryOptical;
+layout(location = 7) out vec4 luminaGeometricNormal;
 #include <lumina:terrain_surface.glsl>
 #endif
 #endif

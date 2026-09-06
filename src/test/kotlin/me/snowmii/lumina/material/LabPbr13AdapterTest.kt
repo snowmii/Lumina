@@ -1,5 +1,14 @@
 package me.snowmii.lumina.material
 
+import me.snowmii.lumina.engine.material.CanonicalMaterialSample
+import me.snowmii.lumina.engine.material.LabPbr13Adapter
+import me.snowmii.lumina.engine.material.LabPbr13Sample
+import me.snowmii.lumina.engine.material.MaterialMip
+import me.snowmii.lumina.engine.material.Rgb
+import me.snowmii.lumina.engine.material.Rgba8
+import me.snowmii.lumina.engine.material.encodeCanonicalIor
+import me.snowmii.lumina.engine.material.materialMipPixel
+import me.snowmii.lumina.engine.material.packMaterialIor
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -74,7 +83,12 @@ class LabPbr13AdapterTest {
             MaterialMip.LINEAR,
         )
         val normal = materialMipPixel(
-            intArrayOf(argb(64, 255, 128, 255), argb(192, 0, 128, 255), argb(64, 128, 255, 255), argb(192, 128, 0, 255)),
+            intArrayOf(
+                argb(64, 255, 128, 255),
+                argb(192, 0, 128, 255),
+                argb(64, 128, 255, 255),
+                argb(192, 128, 0, 255)
+            ),
             MaterialMip.NORMAL_AO,
         )
 

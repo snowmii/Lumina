@@ -12,7 +12,7 @@ dependencies {
 	implementation("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}")
 	"localRuntime"("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}") { isTransitive = false }
 	"localRuntime"("net.litetex.mcm:dev-auth-neo:${providers.gradleProperty("dev_auth_neo_version").get()}")
-	compileOnly("me.snowmii:mc-dlss:1.0.0")
+    implementation("me.snowmii:mc-dlss:1.0.0")
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
@@ -31,46 +31,6 @@ fun resolveGlslc(): File {
 		file("C:\\VulkanSDK\\1.4.357.0\\bin\\glslc.exe"),
 	)
 	return candidates.firstOrNull { it.exists() } ?: file("glslc")
-}
-
-val compileHwGiverShader = tasks.register<Exec>("compileHwGiverShader") {
-	val shaderDir = file("src/main/resources/assets/lumina/shaders")
-	val input = file("src/main/resources/assets/lumina/shaders/giver_gi_hw.comp")
-	val output = file("src/main/resources/assets/lumina/shaders/giver_gi_hw.spv")
-	inputs.files(
-		input,
-		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/skylight.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
-	)
-	outputs.file(output)
-	commandLine(resolveGlslc(), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
-}
-
-val compileHwMaintenanceShader = tasks.register<Exec>("compileHwMaintenanceShader") {
-	val shaderDir = file("src/main/resources/assets/lumina/shaders")
-	val input = file("src/main/resources/assets/lumina/shaders/maintain_gi_hw.comp")
-	val output = file("src/main/resources/assets/lumina/shaders/maintain_gi_hw.spv")
-	inputs.files(input, file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"))
-	outputs.file(output)
-	commandLine(resolveGlslc(), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
-}
-
-val compileHwResolveShader = tasks.register<Exec>("compileHwResolveShader") {
-	val shaderDir = file("src/main/resources/assets/lumina/shaders")
-	val input = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.comp")
-	val output = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.spv")
-	inputs.files(
-		input,
-		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
-	)
-	outputs.file(output)
-	commandLine(resolveGlslc(), "--target-env=vulkan1.2", "--target-spv=spv1.4", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
 val compileHwSunGiverShader = tasks.register<Exec>("compileHwSunGiverShader") {
@@ -108,11 +68,8 @@ tasks.processResources {
 	val version = version
 	inputs.property("version", version)
 	dependsOn(
-		compileHwGiverShader,
 		compileHwSunGiverShader,
 		compileHwTakerShader,
-		compileHwMaintenanceShader,
-		compileHwResolveShader,
 	)
 
 	filesMatching("fabric.mod.json") {

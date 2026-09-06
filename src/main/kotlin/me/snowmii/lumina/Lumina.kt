@@ -1,6 +1,8 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.*
+import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
+import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.engine.gi.HardwareGiverTakerGi
 import me.snowmii.lumina.mixin.DebugScreenEntriesInvoker
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
@@ -33,7 +35,7 @@ object Lumina : ClientModInitializer {
     /** Latest RR guide pack; see docs/rr-guides.md. Null until first frame / after resize. */
     @JvmField
     @Volatile
-    var guides: LuminaGuideFrame? = null
+    var guides: GuideFrame? = null
 
 
     override fun onInitializeClient() {
@@ -45,7 +47,7 @@ object Lumina : ClientModInitializer {
         LuminaFrameProfiler.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
-        if (mcDlssLoaded) McDlssIntegration.install()
+        if (mcDlssLoaded) DLSSIntegration.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
             if (screen is PauseScreen && screen.showsPauseMenu()) {

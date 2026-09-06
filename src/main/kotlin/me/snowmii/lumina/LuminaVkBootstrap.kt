@@ -2,7 +2,7 @@ package me.snowmii.lumina
 
 import com.mojang.renderpearl.backend.vulkan.init.VulkanFeature
 import com.mojang.renderpearl.backend.vulkan.init.VulkanPNextStruct
-import me.snowmii.lumina.engine.HardwareRaySupport
+import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.vklib.VulkanFeatureContributions
 import me.snowmii.vklib.api.DeviceRequirements
 import me.snowmii.vklib.api.DeviceRequirementsRegistry

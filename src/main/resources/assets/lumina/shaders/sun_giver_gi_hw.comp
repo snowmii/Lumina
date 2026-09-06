@@ -21,12 +21,13 @@ layout(set = 0, binding = 0) uniform SunGiverGiSettings {
 };
 
 layout(set = 0, binding = 2) uniform sampler2D normalTex;
-layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 8) uniform sampler2D positionTex;
 layout(set = 0, binding = 9) uniform sampler2D specularTex;
 layout(set = 0, binding = 13) uniform sampler2D primaryMaterialTex;
-layout(set = 0, binding = 21) uniform sampler2D primaryOpticalTex;
+layout(set = 0, binding = 14) uniform sampler2D primaryOpticalTex;
+layout(set = 0, binding = 16) uniform sampler2D geometricNormalTex;
+layout(set = 0, binding = 18) uniform sampler2D sceneDepthTex;
 
 #include "include/bsdf.glsl"
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
@@ -40,37 +41,50 @@ void evaluateScreenDirectSun(
 ) {
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     vec4 rasterPosition = texture(positionTex, uv);
-    if (rasterPosition.w <= 0.0 || !luminaFinite(rasterPosition.xyz)) return;
+    if (!luminaPrimaryDepthMatches(rasterPosition.w, texelFetch(sceneDepthTex, pixel, 0).r)
+        || !luminaFinite(rasterPosition.xyz)) return;
 
     // Dielectric direct light is handled by refraction paths
     if (texture(primaryOpticalTex, uv).x > 0.5) return;
 
     // Check vanilla skylight threshold
-    float vanillaSkylight = max(rasterPosition.w - 1.0, 0.0);
+    float vanillaSkylight = texture(geometricNormalTex, uv).w;
     float skylightThreshold = celestialParams.w;
     if (vanillaSkylight <= skylightThreshold) return;
 
     vec4 normalRoughness = texture(normalTex, uv);
     vec3 shadingNormal = normalize(mat3(viewToWorld) * normalRoughness.xyz);
-    vec3 geometricNormal = shadingNormal;
 
-    float nDotSun = max(dot(shadingNormal, sunDir), 0.0);
-    float geoDotSun = dot(geometricNormal, sunDir);
-    if (nDotSun <= 1.0e-8 || geoDotSun <= 1.0e-8) return;
+    vec4 geoTexel = texture(geometricNormalTex, uv);
+    vec3 geometricNormal = dot(geoTexel.xyz, geoTexel.xyz) > 0.01
+        ? normalize(mat3(viewToWorld) * geoTexel.xyz)
+        : shadingNormal;
 
     vec3 surfacePos = cameraOffset.xyz + mat3(viewToWorld) * rasterPosition.xyz;
     vec3 eyePos = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
     vec3 outgoing = normalize(eyePos - surfacePos);
 
+    if (dot(geometricNormal, outgoing) < 0.0) {
+        geometricNormal = -geometricNormal;
+        shadingNormal = -shadingNormal;
+    }
+
+    float nDotSun = max(dot(shadingNormal, sunDir), 0.0);
+    float geoDotSun = dot(geometricNormal, sunDir);
+    if (nDotSun <= 1.0e-8 || geoDotSun <= 1.0e-8) return;
+
     vec4 primaryMaterialTexel = texture(primaryMaterialTex, uv);
-    vec4 specularTexel = texture(specularTex, uv);
+    vec4 opticalTexel = texture(primaryOpticalTex, uv);
+    vec3 rawF0 = opticalTexel.yzw;
+    float primaryAlpha = normalRoughness.w * normalRoughness.w;
     LuminaSurface material = luminaSurfaceFromPrimary(
-        primaryMaterialTexel.rgb, specularTexel.rgb, normalRoughness.w, primaryMaterialTexel.a
+        primaryMaterialTexel.rgb, rawF0, primaryAlpha, primaryMaterialTexel.a
     );
 
     vec3 sunRayOrigin = luminaOffsetRayOrigin(surfacePos, geometricNormal, sunDir);
     vec3 sunTransmission;
-    if (luminaTraceSunVisibility(sunRayOrigin, sunDir, maxDistance, hollowGlass, seed, sunTransmission)) {
+    bool sunVis = luminaTraceSunVisibility(sunRayOrigin, sunDir, maxDistance, hollowGlass, seed, sunTransmission);
+    if (sunVis) {
         vec3 sunRadiance = vec3(sunIntensity) * sunTransmission;
         vec3 directSun = sunRadiance * luminaEvaluateBsdf(material, shadingNormal, outgoing, sunDir) * nDotSun;
         if (luminaFinite(directSun) && dot(directSun, directSun) > 1.0e-16) {
@@ -89,9 +103,25 @@ void evaluateWorldSkyGivers(
     sunUp = cross(sunRight, sunDir);
 
     vec2 jitter = vec2(luminaNextFloat(seed), luminaNextFloat(seed));
-    vec2 uv = (vec2(gridCoord) + jitter) / vec2(gridSize);
-    vec2 diskCoord = (uv * 2.0 - 1.0) * accelRadius;
-    if (dot(diskCoord, diskCoord) > accelRadius * accelRadius) return;
+    vec2 diskCoord;
+    float areaPerRay;
+    int tierSplit = int(float(gridSize.y) * 0.80);
+    if (gridCoord.y < tierSplit) {
+        float tierRadius = min(accelRadius, 24.0);
+        vec2 subUv = (vec2(gridCoord.x, gridCoord.y) + jitter) / vec2(float(gridSize.x), float(tierSplit));
+        vec2 d = subUv * 2.0 - 1.0;
+        if (dot(d, d) > 1.0) return;
+        diskCoord = d * tierRadius;
+        areaPerRay = (4.0 * tierRadius * tierRadius) / float(gridSize.x * tierSplit);
+    } else {
+        float tierRadius = accelRadius;
+        int tierHeight = gridSize.y - tierSplit;
+        vec2 subUv = (vec2(gridCoord.x, gridCoord.y - tierSplit) + jitter) / vec2(float(gridSize.x), float(tierHeight));
+        vec2 d = subUv * 2.0 - 1.0;
+        if (dot(d, d) > 1.0) return;
+        diskCoord = d * tierRadius;
+        areaPerRay = (4.0 * tierRadius * tierRadius) / float(gridSize.x * tierHeight);
+    }
 
     vec3 diskPoint = cameraOffset.xyz + sunRight * diskCoord.x + sunUp * diskCoord.y;
     float rayStartOffset = accelRadius * 1.5;
@@ -166,7 +196,8 @@ void evaluateWorldSkyGivers(
         hitHandedness = -hitHandedness;
     }
     LuminaHitSurface hitSurface = luminaSurfaceFromHit(
-        path.texel, path.tint, path.uv, hitGeometricNormal, path.tangent, hitHandedness
+        path.texel, path.tint, path.uv, hitGeometricNormal, path.tangent, hitHandedness,
+        sunDir
     );
 
     float nDotSun = max(dot(hitSurface.shadingNormal, sunDir), 0.0);
@@ -176,7 +207,6 @@ void evaluateWorldSkyGivers(
     float skylightThreshold = celestialParams.w;
     if (path.skyLight <= skylightThreshold) return;
 
-    float areaPerRay = (4.0 * accelRadius * accelRadius) / float(gridSize.x * gridSize.y);
     vec3 sunRadiance = vec3(sunIntensity) * sunTransmission;
     vec3 incidentFlux = sunRadiance * nDotSun * areaPerRay;
 
@@ -185,6 +215,7 @@ void evaluateWorldSkyGivers(
     );
     float nDotL = max(dot(hitSurface.shadingNormal, giverSample.direction), 0.0);
     if (giverSample.pdf <= 1.0e-8 || nDotL <= 1.0e-8) return;
+    if (dot(hitGeometricNormal, giverSample.direction) <= 1.0e-4) return;
 
     vec3 giverDir = giverSample.direction;
     vec3 giverOrigin = luminaOffsetRayOrigin(path.position, hitGeometricNormal, giverDir);
@@ -223,8 +254,10 @@ void main() {
     }
 
     // 2. World Sky Givers across Acceleration Radius ("bounce into my screen")
-    ivec2 skyGridSize = ivec2(64, 64);
-    if (pixel.x < skyGridSize.x && pixel.y < skyGridSize.y) {
-        evaluateWorldSkyGivers(pixel, skyGridSize, sunIntensity, sunDir, accelRadius, hollowGlass, seed);
+    if (samplingInfo.z != 0) {
+        ivec2 skyGridSize = ivec2(384, 256);
+        if (pixel.x < skyGridSize.x && pixel.y < skyGridSize.y) {
+            evaluateWorldSkyGivers(pixel, skyGridSize, sunIntensity, sunDir, accelRadius, hollowGlass, seed);
+        }
     }
 }

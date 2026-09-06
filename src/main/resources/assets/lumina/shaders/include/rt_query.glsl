@@ -92,13 +92,6 @@ float luminaShadingValue(uvec2 attr, uint component) {
     LuminaPlacementInfo placement = info.placements.values[placementIndex];
     return info.shading.values[placement.shadingOffset + (primitive >> 1u) * 4u + component];
 }
-bool luminaGeometryFallback(uvec2 attr) { return (attr.y & 0x80000000u) != 0u; }
-float luminaTriangleRevision(uvec2 attr) {
-    LuminaGeometryInfo info = geometry[attr.x];
-    return luminaGeometryFallback(attr)
-        ? info.fallbackAttrs.values[(attr.y & 0x7FFFFFFFu) * 19u + 18u]
-        : float(info.revision);
-}
 
 float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
     if (encodedLevel >= 0.0) return encodedLevel;
@@ -156,14 +149,6 @@ void luminaFetchTriangleCandidate(
     texel = textureLod(blockAtlas, uv, 0.0);
 }
 
-float luminaBlockLight(LuminaGeometryInfo info, vec3 worldPosition, vec3 geometricNormal) {
-    vec3 sectionOrigin = vec3(ivec3(info.sectionX, info.sectionY, info.sectionZ) - sceneData.xyz) * 16.0;
-    ivec3 cell = clamp(ivec3(floor(worldPosition - sectionOrigin - geometricNormal * 0.01)), ivec3(0), ivec3(15));
-    uint index = uint(cell.x + cell.y * 16 + cell.z * 256);
-    uint level = (info.lightCells.values[index >> 2u] >> ((index & 3u) * 8u)) & 0xFFu;
-    return float(level & 0xFu) / 15.0;
-}
-
 float luminaSkyLight(LuminaGeometryInfo info, vec3 worldPosition, vec3 geometricNormal) {
     vec3 sectionOrigin = vec3(ivec3(info.sectionX, info.sectionY, info.sectionZ) - sceneData.xyz) * 16.0;
     ivec3 cell = clamp(ivec3(floor(worldPosition - sectionOrigin + geometricNormal * 0.1)), ivec3(0), ivec3(15));
@@ -174,7 +159,7 @@ float luminaSkyLight(LuminaGeometryInfo info, vec3 worldPosition, vec3 geometric
 
 void luminaFetchTriangleShading(
     uvec2 attr, vec2 barycentric, vec3 worldPosition,
-    out float emissionLevel, out float blockLight, out float skyLight,
+    out float emissionLevel, out float skyLight,
     out vec4 texel, out vec2 uv,
     out vec3 geometricNormal, out vec3 tangent, out float handedness, out vec3 tint
 ) {
@@ -201,7 +186,6 @@ void luminaFetchTriangleShading(
         luminaShadingValue(attr, 2u),
         luminaShadingValue(attr, 3u)
     );
-    blockLight = luminaBlockLight(geometry[attr.x], worldPosition, geometricNormal);
     skyLight = luminaSkyLight(geometry[attr.x], worldPosition, geometricNormal);
 }
 
@@ -220,15 +204,10 @@ struct LuminaBounceHit {
     vec3 tint;
     vec4 texel;
     float emissionLevel;
-    float blockLight;
     float skyLight;
-    float blasRevision;
-    vec3 transmission;
     bool translucentLayer;
     float transmissionWeight;
     float ior;
-    uint physicalPrimitive;
-    uvec2 attr;
 };
 
 LuminaBounceHit luminaEmptyBounceHit() {
@@ -243,15 +222,10 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.tint = vec3(1.0);
     hit.texel = vec4(0.0);
     hit.emissionLevel = 0.0;
-    hit.blockLight = 0.0;
     hit.skyLight = 0.0;
-    hit.blasRevision = 0.0;
-    hit.transmission = vec3(1.0);
     hit.translucentLayer = false;
     hit.transmissionWeight = 1.0;
     hit.ior = 1.5;
-    hit.physicalPrimitive = 0u;
-    hit.attr = uvec2(0u);
     return hit;
 }
 
@@ -260,26 +234,21 @@ LuminaBounceHit luminaMakeBounceHit(
     vec3 direction,
     float hitT,
     uvec2 attr,
-    vec2 barycentric,
-    vec3 transmission
+    vec2 barycentric
 ) {
     LuminaBounceHit hit = luminaEmptyBounceHit();
     hit.hit = true;
     hit.distance = hitT;
     hit.position = worldOrigin + direction * hitT;
-    hit.transmission = transmission;
-    hit.attr = attr;
     luminaFetchTriangleShading(
         attr, barycentric, hit.position,
-        hit.emissionLevel, hit.blockLight, hit.skyLight, hit.texel, hit.uv,
+        hit.emissionLevel, hit.skyLight, hit.texel, hit.uv,
         hit.geometricNormal, hit.tangent, hit.tangentHandedness, hit.tint
     );
-    hit.blasRevision = luminaTriangleRevision(attr);
     return hit;
 }
 
 #ifdef LUMINA_BSDF_GLSL
-uint luminaTrianglePhysicalPrimitive(rayQueryEXT query, bool committed);
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed);
 // Giver/taker boundary query. Unlike legacy visibility/path walkers, it confirms
 // the nearest accepted translucent hit so transport can choose reflection/refraction.
@@ -321,8 +290,7 @@ bool luminaRayQueryNearestMaterial(
     float hitT = rayQueryGetIntersectionTEXT(query, true);
     uvec2 attr = luminaTriangleAttrIndex(query, true);
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    result = luminaMakeBounceHit(worldOrigin, direction, hitT, attr, bary, vec3(1.0));
-    result.physicalPrimitive = luminaTrianglePhysicalPrimitive(query, true);
+    result = luminaMakeBounceHit(worldOrigin, direction, hitT, attr, bary);
     result.translucentLayer = luminaAttrTranslucentLayer(attr);
     if (result.translucentLayer) {
         vec4 properties = textureLod(luminaPropertiesAtlas, result.uv, 0.0);
@@ -330,34 +298,6 @@ bool luminaRayQueryNearestMaterial(
         result.ior = mix(1.0, 3.0, clamp(properties.a, 0.0, 1.0));
     }
     return true;
-}
-
-bool luminaRayQuerySunVisible(
-    vec3 worldOrigin,
-    vec3 direction,
-    float maxDistance
-) {
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query, sceneTlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT, 0xFFu,
-        worldOrigin, LUMINA_RAY_T_MIN, direction, maxDistance
-    );
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-        uvec2 attr = luminaTriangleAttrIndex(query, false);
-        vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
-        vec2 uv;
-        vec4 texel;
-        bool translucentLayer;
-        luminaFetchTriangleCandidate(attr, bary, uv, texel, translucentLayer);
-        bool opaque;
-        bool transmits;
-        luminaHitOpacity(texel, translucentLayer, opaque, transmits);
-        if (opaque) {
-            rayQueryConfirmIntersectionEXT(query);
-        }
-    }
-    return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
 bool luminaTraceSunVisibility(
@@ -439,23 +379,6 @@ bool luminaTraceSunVisibility(
     return false;
 }
 #endif
-
-uint luminaTrianglePhysicalPrimitive(rayQueryEXT query, bool committed) {
-    uint geometrySlot;
-    uint geom;
-    uint prim;
-    if (committed) {
-        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
-        geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
-        prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
-    } else {
-        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
-        geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
-        prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
-    }
-    uint tableIndex = geometrySlot * LUMINA_MAX_SECTION_GEOMETRIES + geom;
-    return geometry[tableIndex].primitiveRefBase + prim;
-}
 
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed) {
     uint geometrySlot;

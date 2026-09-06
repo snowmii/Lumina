@@ -390,7 +390,8 @@ LuminaHitSurface luminaSurfaceFromHit(
     vec2 uv,
     vec3 geometricNormal,
     vec3 tangent,
-    float tangentHandedness
+    float tangentHandedness,
+    vec3 outgoingDirection
 ) {
     vec4 normalAo = textureLod(luminaNormalAoAtlas, uv, 0.0);
     vec4 specularRoughness = textureLod(luminaSpecularRoughnessAtlas, uv, 0.0);
@@ -416,7 +417,8 @@ LuminaHitSurface luminaSurfaceFromHit(
     hit.shadingNormal = normalize(
         t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z
     );
-    if (dot(hit.shadingNormal, n) <= 0.0) hit.shadingNormal = n;
+    // ponytail: geometric fallback only for back-facing mapped normals; smoother normal adaptation only if transition becomes visible.
+    if (dot(hit.shadingNormal, n) <= 0.0 || dot(hit.shadingNormal, outgoingDirection) <= 0.0) hit.shadingNormal = n;
     hit.material = luminaSurfaceFromPrimary(
         baseColor,
         clamp(specularRoughness.rgb, vec3(0.0), vec3(1.0)),

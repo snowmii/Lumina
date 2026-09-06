@@ -16,4 +16,9 @@ public final class LuminaRenderState {
     public static void clearLightEmission() {
         LIGHT_EMISSION.remove();
     }
+
+    public static int packEmission(int packedLight, int emission) {
+        int clampedEmission = Math.max(0, Math.min(15, emission));
+        return (packedLight & ~0xF) | clampedEmission;
+    }
 }

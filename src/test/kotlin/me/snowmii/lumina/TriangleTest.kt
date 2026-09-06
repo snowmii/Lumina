@@ -1,5 +1,11 @@
 package me.snowmii.lumina
-import me.snowmii.lumina.engine.*
+
+import me.snowmii.lumina.engine.geometry.PackedTriangles
+import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
+import me.snowmii.lumina.engine.geometry.Triangle
+import me.snowmii.lumina.engine.geometry.canonicalCellIndex
+import me.snowmii.lumina.engine.geometry.normalizedLightLevel
+import me.snowmii.lumina.engine.geometry.packBlockLight
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

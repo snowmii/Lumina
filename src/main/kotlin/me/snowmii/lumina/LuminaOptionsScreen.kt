@@ -1,6 +1,6 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.HardwareRaySupport
+import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import net.minecraft.client.Minecraft
 import net.minecraft.client.OptionInstance
 import net.minecraft.client.gui.screens.Screen
@@ -47,47 +47,48 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         "options.lumina.giver_enabled", OptionInstance.noTooltip(), LuminaConfig.giverEnabled,
     ) { LuminaConfig.giverEnabled = it }
     private val takerMaxBounces = intOption(
-        "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip", 1, 8,
+        "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip",
+        LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES,
         LuminaConfig.takerMaxBounces,
     ) { LuminaConfig.takerMaxBounces = it }
     private val giverMaxBounces = intOption(
-        "options.lumina.giver_max_bounces", "options.lumina.giver_max_bounces.tooltip", 1, 8,
+        "options.lumina.giver_max_bounces", "options.lumina.giver_max_bounces.tooltip",
+        LuminaConfig.MIN_GIVER_MAX_BOUNCES, LuminaConfig.MAX_GIVER_MAX_BOUNCES,
         LuminaConfig.giverMaxBounces,
     ) { LuminaConfig.giverMaxBounces = it }
-    private val giverSourcesPerFrame = intOption(
-        "options.lumina.giver_sources_per_frame", "options.lumina.giver_sources_per_frame.tooltip", 1, 4096,
-        LuminaConfig.giverSourcesPerFrame,
-    ) { LuminaConfig.giverSourcesPerFrame = it }
     private val hollowGlass = OptionInstance.createBoolean(
         "options.lumina.hollow_glass", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.hollow_glass.tooltip")
         ), LuminaConfig.hollowGlass,
     ) { LuminaConfig.hollowGlass = it }
     private val hwAccelSectionRadius = intOption(
-        "options.lumina.hw_accel_section_radius", "options.lumina.hw_accel_section_radius.tooltip", 1, 16,
+        "options.lumina.hw_accel_section_radius", "options.lumina.hw_accel_section_radius.tooltip",
+        LuminaConfig.MIN_ACCEL_SECTION_RADIUS, LuminaConfig.MAX_ACCEL_SECTION_RADIUS,
         LuminaConfig.accelSectionRadius,
     ) {
         LuminaConfig.hwAccelSectionRadius = it
         Lumina.luminaRenderer.refreshAccelRadius()
     }
     private val sunSkylightThreshold = intOption(
-        "options.lumina.sun_skylight_threshold", "options.lumina.sun_skylight_threshold.tooltip", 0, 15,
+        "options.lumina.sun_skylight_threshold", "options.lumina.sun_skylight_threshold.tooltip",
+        LuminaConfig.MIN_SUN_SKYLIGHT_THRESHOLD, LuminaConfig.MAX_SUN_SKYLIGHT_THRESHOLD,
         LuminaConfig.sunSkylightThreshold,
     ) { LuminaConfig.sunSkylightThreshold = it }
 
     override fun addOptions() {
-        list!!.addBig(enabled)
-        list!!.addBig(sunAzimuth)
-        list!!.addBig(sunIntensity)
-        list!!.addBig(sunDiskSize)
-        list!!.addBig(blockLightIntensity)
-        list!!.addBig(giverEnabled)
-        list!!.addBig(takerMaxBounces)
-        list!!.addBig(giverMaxBounces)
-        list!!.addBig(giverSourcesPerFrame)
-        list!!.addBig(hollowGlass)
-        list!!.addBig(sunSkylightThreshold)
-        list!!.addBig(hwAccelSectionRadius)
+        checkNotNull(list).apply {
+            addBig(enabled)
+            addBig(sunAzimuth)
+            addBig(sunIntensity)
+            addBig(sunDiskSize)
+            addBig(blockLightIntensity)
+            addBig(giverEnabled)
+            addBig(takerMaxBounces)
+            addBig(giverMaxBounces)
+            addBig(hollowGlass)
+            addBig(sunSkylightThreshold)
+            addBig(hwAccelSectionRadius)
+        }
     }
 
     override fun removed() {

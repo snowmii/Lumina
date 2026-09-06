@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin;
 
-import me.snowmii.lumina.material.PbrMaterialAtlases;
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

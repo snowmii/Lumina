@@ -1,8 +1,8 @@
 package me.snowmii.lumina.mixin;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.HardwareGiverTakerGi;
-import me.snowmii.lumina.material.PbrMaterialAtlases;
+import me.snowmii.lumina.engine.gi.HardwareGiverTakerGi;
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
 import net.minecraft.data.AtlasIds;
