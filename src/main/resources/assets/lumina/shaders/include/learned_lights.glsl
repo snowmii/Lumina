@@ -3,7 +3,9 @@
 
 // Learned light sampling for block emitters (testbed step 5b, docs: path-tracing-architecture.md section 12).
 // Primary hits pick lights from their screen tile's learned list, later vertices from their (block, face) cell's,
-// each mixed LL_BETA : 1 - LL_BETA with a power-proportional global pick, so every emitter keeps a nonzero pdf.
+// each mixed LL_BETA : 1 - LL_BETA with a global pick, so every emitter keeps a nonzero pdf. The sun is one more
+// light (LL_SUN_LIGHT) in the same lists and the global pick (LL_GLOBAL_SUN while it is up): every vertex traces
+// exactly one NEE shadow ray, to the sun or to one block light.
 //
 // A light is an emissive block cell. NEE samples a direction uniformly inside the cone around the cell's emissive
 // bounds, traces it like a BSDF ray, and keeps the hit's emission only when the hit belongs to that cell
@@ -17,9 +19,12 @@
 #include "learned_lights_data.glsl"
 
 const float LL_BETA = 0.8;
+const float LL_GLOBAL_SUN = 0.5; // global pick: sun share while it is up, the rest by block light level
 const float LL_BOUNDS_MARGIN = 0.01;
 const uint LL_TRAIN_THRESHOLD = 214748365u; // 5% of pixels train the world-space cells
 const uint LL_FLAG_ENABLED = 1u;
+const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then stop) or the BSDF continuation
+const float LL_ONE_RAY_BSDF = 0.5;   // one-ray mode: probability of continuing instead of NEE
 
 bool luminaLearnedLightsEnabled() {
     return (uint(lightParams.x) & LL_FLAG_ENABLED) != 0u && lightWords[LL_HDR_TOTAL_POWER] > 0u;
@@ -64,13 +69,21 @@ uint luminaFindBlockLight(ivec3 cell) {
     return LL_NO_LIGHT;
 }
 
-float luminaGlobalLightPdf(uint light) {
-    LuminaBlockLight l = luminaLoadBlockLight(light);
-    return l.level / float(lightWords[LL_HDR_TOTAL_POWER]);
+float luminaGlobalSunPdf() {
+    return luminaSunActive() ? LL_GLOBAL_SUN : 0.0;
 }
 
-// First light whose inclusive prefix exceeds the target: probability level / total.
+float luminaGlobalLightPdf(uint light) {
+    if (light == LL_SUN_LIGHT) return luminaGlobalSunPdf();
+    LuminaBlockLight l = luminaLoadBlockLight(light);
+    return (1.0 - luminaGlobalSunPdf()) * l.level / float(lightWords[LL_HDR_TOTAL_POWER]);
+}
+
+// Sun with luminaGlobalSunPdf, else the first light whose inclusive prefix exceeds the target (level / total).
 uint luminaGlobalLightSample(float u) {
+    float sun = luminaGlobalSunPdf();
+    if (u < sun) return LL_SUN_LIGHT;
+    u = (u - sun) / (1.0 - sun);
     uint total = lightWords[LL_HDR_TOTAL_POWER];
     uint target = min(uint(u * float(total)), total - 1u);
     uint prefix = lightWords[LL_HDR_PREFIX];
@@ -125,6 +138,10 @@ int luminaTileEntry(ivec2 pixel) {
     return int(lightWords[LL_HDR_TILES] + tile * LL_ENTRY_STRIDE);
 }
 
+bool luminaOneRayBounces() {
+    return (uint(lightParams.x) & LL_FLAG_ONE_RAY) != 0u;
+}
+
 bool luminaTrainsCells(ivec2 pixel) {
     return luminaLightHash(uint(pixel.x) * 0x9E3779B9u ^ uint(pixel.y) * 0x85EBCA6Bu ^ uint(samplingInfo.y))
         < LL_TRAIN_THRESHOLD;
@@ -169,7 +186,8 @@ struct LuminaLightNee {
 LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 shadingNormal,
     vec3 geometricNormal, vec3 outgoing, LuminaSurface material, bool inMedium, bool mediumIsWater, vec3 mediumColor,
     float maxDistance,
-    float coneWidth, float coneSpread, float bsdfSampleCount, float blockLightIntensity, inout uint seed) {
+    float coneWidth, float coneSpread, float bsdfSampleCount, float neeChoice, float blockLightIntensity,
+    inout uint seed) {
     LuminaLightNee result;
     result.radiance = vec3(0.0);
     result.light = LL_NO_LIGHT;
@@ -179,10 +197,18 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
 
     uint light = luminaNextFloat(seed) < beta
         ? luminaListSample(entry, luminaNextFloat(seed)) : luminaGlobalLightSample(luminaNextFloat(seed));
+    if (light == LL_SUN_LIGHT) {
+        // Inside a medium the sun keeps its own visibility model (luminaTraceSunVisibility), as before.
+        result.light = light;
+        result.radiance = luminaSunNee(position, shadingNormal, geometricNormal, outgoing, material, maxDistance,
+            bsdfSampleCount, neeChoice * luminaLightSelectPdf(entry, beta, light), result.score, seed);
+        return result;
+    }
     if (light >= lightWords[LL_HDR_LIGHT_COUNT]) return result;
     result.light = light;
     LuminaBlockLight l = luminaLoadBlockLight(light);
-    float select = luminaLightSelectPdf(entry, beta, light);
+    // neeChoice: probability this vertex ran NEE at all (one-ray mode), part of the strategy's pdf.
+    float select = neeChoice * luminaLightSelectPdf(entry, beta, light);
     if (!(l.level > 0.0) || !(select > 0.0)) return result;
 
     vec3 axis;
@@ -232,18 +258,21 @@ float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint 
     vec3 axis;
     float oneMinusCos;
     luminaLightCone(l, path.lightVertex, axis, oneMinusCos);
-    float lightPdf = luminaLightSelectPdf(path.lightEntry, path.lightBeta, light)
+    float lightPdf = path.neeChoice * luminaLightSelectPdf(path.lightEntry, path.lightBeta, light)
         * luminaLightConePdf(axis, oneMinusCos, path.direction);
     return luminaPowerHeuristic(path.previousBsdfPdf, lightPdf);
 }
 
 // The strategy this vertex's NEE used; a BSDF hit from here is weighted against it.
-void luminaRememberLightVertex(inout PathState path, int entry, vec3 position, int trainEntry, float trainWeight) {
+void luminaRememberLightVertex(inout PathState path, int entry, vec3 position, int trainEntry, float trainWeight,
+    float neeChoice) {
+    path.neeChoice = neeChoice;
     path.lightEntry = entry;
     path.lightBeta = entry >= 0 ? LL_BETA : 0.0;
     path.lightVertex = position;
     path.lightTrainEntry = trainEntry;
     path.lightTrainWeight = trainWeight;
+    path.sunSelect = neeChoice * luminaLightSelectPdf(entry, path.lightBeta, LL_SUN_LIGHT);
 }
 
 #endif

@@ -46,6 +46,7 @@ data class GiverTakerFrame(
     val rrHistoryReset: Boolean = false,
     /** Learned block-light NEE (screen tiles + world cells); null keeps BSDF-only emitters. */
     val learnedLightScene: HardwareRayScene? = null,
+    val oneRayBounces: Boolean = false,
 ) {
     // Both modes reconstruct in resolve; half resolution already keeps every first query, so it wins.
     val useCheckerboard: Boolean get() = checkerboardGi && !halfResolutionBounces

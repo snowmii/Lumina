@@ -190,6 +190,7 @@ class LuminaRenderer {
                         } else null,
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
                         learnedLightScene = if (LuminaConfig.learnedLightSampling) hwRayScene else null,
+                        oneRayBounces = LuminaConfig.oneRayBounces,
                     )
                 )
             }

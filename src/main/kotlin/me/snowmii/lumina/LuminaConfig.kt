@@ -79,6 +79,8 @@ object LuminaConfig {
     var russianRoulette = true
     /** Learned block-light NEE (screen tiles at primary hits, block-face lists after); off = BSDF-only emitters. */
     var learnedLightSampling = false
+    /** With learned lights: later vertices trace one ray, light NEE (path ends) or the BSDF continuation. */
+    var oneRayBounces = false
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -121,6 +123,7 @@ object LuminaConfig {
             json.get("halfResolutionBounces")?.asBoolean?.let { halfResolutionBounces = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
+            json.get("oneRayBounces")?.asBoolean?.let { oneRayBounces = it }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
@@ -159,6 +162,7 @@ object LuminaConfig {
             addProperty("halfResolutionBounces", halfResolutionBounces)
             addProperty("russianRoulette", russianRoulette)
             addProperty("learnedLightSampling", learnedLightSampling)
+            addProperty("oneRayBounces", oneRayBounces)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

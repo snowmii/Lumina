@@ -197,10 +197,13 @@ loom {
 		create("profilePipeline") {
 			client()
 		}
+		create("reference") {
+			client()
+		}
 	}
 }
 
-tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" }.configureEach {
+tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" || it.name == "runReference" }.configureEach {
 	workingDir = file("run")
 	val dlssData = file("../mc-dlss/build/dlss-data")
 	dependsOn(gradle.includedBuild("mc-dlss").task(":streamline:provisionStreamlineSdk"))
@@ -234,6 +237,15 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 		systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").orNull ?: "0")
 		for (name in listOf("frames", "taker")) {
 			providers.gradleProperty("profile.$name").orNull?.let { systemProperty("lumina.profile.$name", it) }
+		}
+	}
+	// Converged reference + learned-light scoring, see ReferenceScenario. -Preference.views="x,y,z,yaw,pitch;..."
+	if (name == "runReference") {
+		val world = providers.gradleProperty("reference.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
+		args("--quickPlaySingleplayer", world)
+		systemProperty("lumina.reference.directory", file("build/reports/reference").absolutePath)
+		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "time", "views")) {
+			providers.gradleProperty("reference.$name").orNull?.let { systemProperty("lumina.reference.$name", it) }
 		}
 	}
 }

@@ -117,6 +117,7 @@ object LuminaFrameProfiler {
     @JvmStatic
     fun beginFrame() {
         val now = System.nanoTime()
+        ReferenceScenario.tick(now)
         if (streamingScenario && StreamingProfileScenario.tick(now)) {
             capture?.finish("Timed streaming verification finished")
             net.minecraft.client.Minecraft.getInstance().stop()
@@ -488,6 +489,9 @@ object LuminaFrameProfiler {
         for (span in spans) {
             if (span.domain() == ProfileSpan.Domain.GPU && span.label().name() == Zone.GPU_ACCEL_TERRAIN.text) {
                 me.snowmii.lumina.engine.accel.HardwareRayAcceleration.recordGpuBuild(span.frame(), span.durationNanos())
+            }
+            if (span.domain() == ProfileSpan.Domain.GPU && span.label().name() == Zone.GPU_GI.text) {
+                ReferenceScenario.recordGpuGi(span.durationNanos())
             }
             val target = if (span.domain() == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
             target.add(span, now)

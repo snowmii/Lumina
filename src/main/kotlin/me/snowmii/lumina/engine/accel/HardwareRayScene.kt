@@ -818,7 +818,6 @@ internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTriang
     triangles.meta.contentHashCode(),
 )
 
-/** Expand packed section tris into section-local BLAS verts + non-opaque attrs. */
 /**
  * Emissive cells of a section for learned light sampling: two ints per cell,
  * `cell | level << 12` (cell = x + 16 y + 256 z, level 1..15) and the emissive bounds inside the cell in
@@ -835,13 +834,9 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
         val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
         val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
         val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
-        val length = sqrt(nx * nx + ny * ny + nz * nz)
-        if (!(length > 1.0e-6f)) continue
-        val cx = floor((v[b] + v[b + 3] + v[b + 6]) / 3f - nx / length * 0.01f).toInt()
-        val cy = floor((v[b + 1] + v[b + 4] + v[b + 7]) / 3f - ny / length * 0.01f).toInt()
-        val cz = floor((v[b + 2] + v[b + 5] + v[b + 8]) / 3f - nz / length * 0.01f).toInt()
-        if (cx !in 0..15 || cy !in 0..15 || cz !in 0..15) continue
-        val cell = cx + cy * 16 + cz * 256
+        val cell = emitterCell(v, b)
+        if (cell < 0) continue
+        val cx = cell and 15; val cy = (cell shr 4) and 15; val cz = cell shr 8
         val levelArray = levels ?: IntArray(4096).also { levels = it }
         val boundsArray = bounds ?: IntArray(4096 * 6).also { bounds = it }
         if (levelArray[cell] == 0) {
@@ -873,6 +868,73 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
 
 private val EMPTY_EMITTERS = IntArray(0)
 
+/** Section-local cell just behind triangle `b / 9`'s face (the block it belongs to), or -1 outside the section. */
+private fun emitterCell(v: FloatArray, b: Int): Int {
+    val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
+    val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
+    val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
+    val length = sqrt(nx * nx + ny * ny + nz * nz)
+    if (!(length > 1.0e-6f)) return -1
+    val cx = floor((v[b] + v[b + 3] + v[b + 6]) / 3f - nx / length * 0.01f).toInt()
+    val cy = floor((v[b + 1] + v[b + 4] + v[b + 7]) / 3f - ny / length * 0.01f).toInt()
+    val cz = floor((v[b + 2] + v[b + 5] + v[b + 8]) / 3f - nz / length * 0.01f).toInt()
+    if (cx !in 0..15 || cy !in 0..15 || cz !in 0..15) return -1
+    return cx + cy * 16 + cz * 256
+}
+
+/** A full cube's surface in blocks^2: the flux reference for [compensateSmallEmitters]. */
+private const val FULL_BLOCK_AREA = 6f
+internal const val MAX_EMITTER_BOOST = 16f
+
+/**
+ * Radiance is per area, so a torch or lantern (a few % of a block's surface) lit the world far less than a
+ * glowstone of nearly the same light level. Emitters that are not full cubes get their ray-hit emission scaled
+ * by full-cube area / their emissive bounding-box area (capped), so a light level carries roughly the same
+ * flux whatever the model. Full cubes (every emissive face on the cell boundary, culled faces or not) keep 1.
+ * PBR-atlas emission (negative level: the shader reads the texel) is left as is.
+ */
+internal fun compensateSmallEmitters(vertices: FloatArray, attrs: IntArray, triangleCount: Int) {
+    var bounds: FloatArray? = null // per cell: min xyz, max xyz (block units), +inf when unused
+    var partial: java.util.BitSet? = null
+    val cells = IntArray(triangleCount) { -1 }
+    for (t in 0..<triangleCount) {
+        val emission = Float.fromBits(attrs[t * TriangleRecord.UINTS + 7])
+        if (!(emission > 0f)) continue
+        val b = t * 9
+        val cell = emitterCell(vertices, b)
+        if (cell < 0) continue
+        cells[t] = cell
+        val box = bounds ?: FloatArray(4096 * 6) { if (it % 6 < 3) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY }
+            .also { bounds = it }
+        val flags = partial ?: java.util.BitSet(4096).also { partial = it }
+        var onBoundary = false
+        for (axis in 0..2) {
+            val a = vertices[b + axis]
+            if (vertices[b + 3 + axis] == a && vertices[b + 6 + axis] == a && abs(a - a.roundToInt()) < 1.0e-3f) onBoundary = true
+        }
+        if (!onBoundary) flags.set(cell)
+        for (vertex in 0..2) for (axis in 0..2) {
+            val value = vertices[b + vertex * 3 + axis]
+            box[cell * 6 + axis] = minOf(box[cell * 6 + axis], value)
+            box[cell * 6 + 3 + axis] = maxOf(box[cell * 6 + 3 + axis], value)
+        }
+    }
+    val flags = partial ?: return
+    val box = checkNotNull(bounds)
+    for (t in 0..<triangleCount) {
+        val cell = cells[t]
+        if (cell < 0 || !flags[cell]) continue
+        val w = box[cell * 6 + 3] - box[cell * 6]
+        val h = box[cell * 6 + 4] - box[cell * 6 + 1]
+        val d = box[cell * 6 + 5] - box[cell * 6 + 2]
+        val area = 2f * (w * h + h * d + w * d)
+        val boost = (FULL_BLOCK_AREA / maxOf(area, 1.0e-3f)).coerceIn(1f, MAX_EMITTER_BOOST)
+        val index = t * TriangleRecord.UINTS + 7
+        attrs[index] = (Float.fromBits(attrs[index]) * boost).toRawBits()
+    }
+}
+
+/** Expand packed section tris into section-local BLAS verts + non-opaque attrs. */
 internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
     if (packed.isEmpty()) return SectionAccelArrays.EMPTY
     var opaqueCount = 0
@@ -910,5 +972,6 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
         )
     }
+    compensateSmallEmitters(vertices, attrs, opaqueCount + nonOpaqueCount)
     return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)
 }

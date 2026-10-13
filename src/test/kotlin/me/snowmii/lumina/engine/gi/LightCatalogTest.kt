@@ -1,6 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.engine.accel.MAX_EMITTER_BOOST
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
+import me.snowmii.lumina.engine.accel.compensateSmallEmitters
 import me.snowmii.lumina.engine.accel.sectionEmitters
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import kotlin.test.Test
@@ -41,6 +43,24 @@ class LightCatalogTest {
         // Glowstone top: x 0..16, y 16..16, z 0..16 sixteenths of its cell.
         assertEquals(bounds(0, 16, 0, 16, 16, 16), emitters[3])
         assertEquals(bounds(9, 0, 7, 9, 10, 9), emitters[1])
+    }
+
+    @Test
+    fun smallEmittersCarryAFullBlocksFluxAndFullCubesStayAsTheyAre() {
+        val arrays = accel(
+            Triple(glowstoneTop, 1f, 0),
+            Triple(torchSide, 14f / 15f, 0),
+            // Lantern-sized box face: 6/16 x 7/16 x 6/16, side at x = 5/16.
+            Triple(floatArrayOf(10.3125f, 0f, 3.3125f, 10.3125f, 0.4375f, 3.3125f, 10.3125f, 0.4375f, 3.6875f), 1f, 0),
+            Triple(floatArrayOf(10.6875f, 0f, 3.3125f, 10.6875f, 0.4375f, 3.6875f, 10.6875f, 0.4375f, 3.3125f), 1f, 0),
+        )
+        compensateSmallEmitters(arrays.vertices, arrays.attrs, arrays.triangleCount)
+        fun level(t: Int) = Float.fromBits(arrays.attrs[t * TriangleRecord.UINTS + 7])
+        assertEquals(1f, level(0)) // glowstone: on the cell boundary
+        assertEquals(14f / 15f * MAX_EMITTER_BOOST, level(1)) // a single sliver: tiny box, capped
+        // Lantern: box 0.375 x 0.4375 x 0.375 -> area 0.9375, boost 6.4.
+        assertEquals(6.4f, level(2), 1.0e-3f)
+        assertEquals(level(2), level(3))
     }
 
     private fun bounds(minX: Int, minY: Int, minZ: Int, maxX: Int, maxY: Int, maxZ: Int) =

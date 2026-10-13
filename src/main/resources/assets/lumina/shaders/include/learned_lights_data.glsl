@@ -37,6 +37,7 @@ const uint LL_ENTRY_STRIDE = 36u;
 const float LL_FIXED = 1024.0;
 const float LL_SCORE_CAP = 16.0;
 const uint LL_NO_LIGHT = 0xFFFFFFFFu;
+const uint LL_SUN_LIGHT = 0xFFFFFFFEu; // the sun as a list member (stored as LL_SUN_LIGHT + 1)
 
 uint luminaLightHash(uint x) {
     x ^= x >> 16u; x *= 0x7FEB352Du;

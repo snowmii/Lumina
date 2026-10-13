@@ -27,6 +27,8 @@ struct PathState {
     vec3 lightVertex;
     int lightTrainEntry;
     float lightTrainWeight;
+    float neeChoice; // probability the vertex this ray left ran NEE at all (one-ray mode; else 1)
+    float sunSelect; // probability the vertex this ray left picked the sun for NEE (1: sun always sampled)
 };
 
 // Existing finite transport domain; endpoint emission and atmosphere remain eligible.
@@ -38,6 +40,8 @@ void luminaResetMis(inout PathState path) {
     path.previousBsdfPdf = 0.0;
     path.lightBeta = -1.0;
     path.lightTrainEntry = -1;
+    path.sunSelect = 1.0;
+    path.neeChoice = 1.0;
 }
 
 float primaryDielectricWeight(float reflectance, float transmission, bool transmit) {
@@ -106,7 +110,7 @@ vec3 evaluateSkyTerminalRadiance(vec3 direction, vec3 sky, vec3 sunDir, vec4 cel
 
 float luminaSunEmissionWeight(PathState path) {
     if (!(path.previousBsdfPdf > 0.0)) return 1.0;
-    float qLight = luminaSunPdfSolidAngle(path.direction);
+    float qLight = path.sunSelect * luminaSunPdfSolidAngle(path.direction);
     return luminaPowerHeuristic(path.previousBsdfPdf, qLight);
 }
 

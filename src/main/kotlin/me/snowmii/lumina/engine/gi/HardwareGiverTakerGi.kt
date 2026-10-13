@@ -46,6 +46,7 @@ object HardwareGiverTakerGi : AutoCloseable {
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var takerProfiler: TakerProfiler? = null
     private var exposureMeter: ExposureMeter? = null
+    private var radianceReadback: RadianceReadback? = null
     private var takerOutput: HardwareRayOutput? = null
     private var takerHitDistanceOutput: HardwareRayOutput? = null
     private var guideOutputs: Map<Int, HardwareRayOutput> = emptyMap()
@@ -93,6 +94,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 } else null
                 takerProfiler = TakerProfiler(registered)
                 exposureMeter = ExposureMeter(registered)
+                radianceReadback = RadianceReadback(registered)
                 LuminaExposure.reset()
                 takerOutput = HardwareRayOutput(registered)
                 takerHitDistanceOutput = null
@@ -113,6 +115,12 @@ object HardwareGiverTakerGi : AutoCloseable {
     fun install() = Unit
 
     fun pollExposure() { exposureMeter?.poll() }
+
+    /** Latest resolved radiance (reference tool), see [RadianceReadback.poll]. */
+    internal fun pollRadiance(): Pair<FloatArray, Pair<Int, Int>>? {
+        val readback = radianceReadback ?: return null
+        return readback.poll()?.let { it to readback.size() }
+    }
 
     fun invalidate() {
         dimensionEpoch.incrementAndGet()
@@ -254,6 +262,10 @@ object HardwareGiverTakerGi : AutoCloseable {
                         recordComputeBarrier(commandBuffer)
                     }
 
+                    if (me.snowmii.lumina.ReferenceScenario.wantsRadiance()) {
+                        radianceReadback?.record(commandBuffer, storageOutput, frame.width, frame.height)
+                    }
+
                     // Meter only after all lighting/reconstruction passes have finished.
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_EXPOSURE).use {
                         exposureMeter?.record(commandBuffer, albedoBinding, normalBinding,
@@ -301,6 +313,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 activeState.rrDisocclusion.submitted(token)
                 takerProfiler?.submitted(token)
                 exposureMeter?.submitted(token)
+                radianceReadback?.submitted(token)
                 true
             }.onFailure { error ->
                 activeState.invalidate()
@@ -406,7 +419,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(
-                    if (frame.learnedLightScene != null) 1 else 0,
+                    if (frame.learnedLightScene != null) 1 or (if (frame.oneRayBounces) 2 else 0) else 0,
                     (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE, 0, 0,
                 )
                 .get()
@@ -493,6 +506,8 @@ object HardwareGiverTakerGi : AutoCloseable {
         takerProfiler = null
         exposureMeter?.close()
         exposureMeter = null
+        radianceReadback?.close()
+        radianceReadback = null
         takerOutput?.close()
         takerOutput = null
         takerHitDistanceOutput?.close()

@@ -375,10 +375,11 @@ void main() {
     if (shouldTrace) mirrorGuide = beginMirrorGuide(primary);
     LUMINA_PROFILE_END(1, primarySetup);
 
-    vec3 primaryDirect = hasPrimary && !primary.isDielectric
+    bool learnedLights = luminaLearnedLightsEnabled();
+    // Learned lights pick the sun stochastically among the block lights: one NEE ray per vertex instead of two.
+    vec3 primaryDirect = hasPrimary && !primary.isDielectric && !learnedLights
         ? luminaDirectSunAtVertex(primary.surfacePos, primary.shadingNormal, primary.geometricNormal,
             primary.outgoingDirection, primary.material, maxDistance, float(sampleCount), seed) : vec3(0.0);
-    bool learnedLights = luminaLearnedLightsEnabled();
     int tileEntry = -1;
     int tileListEntry = -1;
     if (learnedLights && hasPrimary && !primary.isDielectric) {
@@ -390,7 +391,7 @@ void main() {
         LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, LL_BETA, primary.surfacePos,
             primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
             false, false, vec3(1.0), maxDistance, distance(eye, primary.surfacePos) * coneSpread, coneSpread,
-            float(sampleCount), blockLightIntensity, seed);
+            float(sampleCount), 1.0, blockLightIntensity, seed);
         primaryDirect += nee.radiance;
         luminaTrainLight(tileEntry, nee.light, nee.score, !luminaExactDelta(primary.material));
     }
@@ -418,7 +419,7 @@ void main() {
             bool validRay = generatePrimaryRay(primary, false, transmitPrimary, seed, path);
             if (!validRay) anyResolved = true;
             if (validRay && learnedLights && !primary.isDielectric) {
-                luminaRememberLightVertex(path, tileListEntry, primary.surfacePos, tileEntry, luminaLuminance(path.throughput));
+                luminaRememberLightVertex(path, tileListEntry, primary.surfacePos, tileEntry, luminaLuminance(path.throughput), 1.0);
             }
             LUMINA_PROFILE_END(2, rayGeneration);
 
@@ -611,12 +612,22 @@ void main() {
                 if (!survived) break;
 
                 bool continuationAvailable = queryStep + 1 < maxQueries;
-                vec3 direct = path.throughput * luminaDirectSunAtVertex(hit.position,
+                vec3 direct = learnedLights ? vec3(0.0) : path.throughput * luminaDirectSunAtVertex(hit.position,
                     lightSurface.shadingNormal, lightNormal, -path.direction,
                     lightSurface.material, remainingDistance, continuationAvailable ? 1.0 : 0.0, seed);
                 int cellEntry = -1;
                 int cellTrainEntry = -1;
-                if (learnedLights) {
+                // One-ray mode: this vertex either runs NEE and ends the path, or continues (probability continueChoice).
+                float continueChoice = continuationAvailable ? 1.0 : 0.0;
+                float neeChoice = 1.0;
+                bool runNee = true;
+                if (learnedLights && luminaOneRayBounces() && continuationAvailable
+                    && !luminaExactDelta(lightSurface.material)) {
+                    continueChoice = LL_ONE_RAY_BSDF;
+                    neeChoice = 1.0 - continueChoice;
+                    runNee = luminaNextFloat(seed) >= continueChoice;
+                }
+                if (learnedLights && runNee) {
                     // World-space (block, face) list at later vertices; 5% of pixels train it.
                     bool trains = luminaTrainsCells(pixel);
                     cellEntry = luminaCellEntry(hit.position, lightNormal, trains);
@@ -625,25 +636,31 @@ void main() {
                     LuminaLightNee nee = luminaLearnedLightNee(cellEntry, LL_BETA, hit.position,
                         lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
                         path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
-                        continuationAvailable ? 1.0 : 0.0, blockLightIntensity, seed);
+                        continueChoice, neeChoice, blockLightIntensity, seed);
                     direct += path.throughput * nee.radiance;
                     luminaTrainLight(cellTrainEntry, nee.light, nee.score, !luminaExactDelta(lightSurface.material));
                 }
                 if (halfResolution && queryStep > 0) sampleLaterRadiance += direct;
                 else sampleRadiance += direct;
                 sampleResolved = true;
-                if (!continuationAvailable) break;
+                if (!continuationAvailable || (neeChoice < 1.0 && runNee)) break;
 
                 LuminaBsdfSample event = luminaSampleBsdf(lightSurface.material,
                     lightSurface.shadingNormal, -path.direction, seed);
                 if (learnedLights) {
                     luminaRememberLightVertex(path, cellEntry, hit.position, cellTrainEntry, luminaLuminance(event.f)
-                        * max(dot(lightSurface.shadingNormal, event.direction), 0.0) / max(event.pdf, 1.0e-8));
+                        * max(dot(lightSurface.shadingNormal, event.direction), 0.0) / max(event.pdf, 1.0e-8),
+                        neeChoice);
                 }
                 LUMINA_PROFILE_BEGIN(scattering);
                 bool scattered = sampleSurfaceScattering(hit, lightSurface, event, maxBounces, path, seed);
                 LUMINA_PROFILE_END(10, scattering);
                 if (!scattered) break;
+                if (neeChoice < 1.0) {
+                    // Continuing was one of two choices: its estimate divides by that probability, MIS sees it too.
+                    path.throughput /= continueChoice;
+                    path.previousBsdfPdf *= continueChoice;
+                }
             }
 
             if (luminaFinite(sampleRadiance)) totalRadiance += sampleRadiance * invSampleCount;
