@@ -52,6 +52,7 @@ internal object ReferenceScenario {
         "cells" to ({ LuminaConfig.learnedCellLists } to { v -> LuminaConfig.learnedCellLists = v.flag() }),
         "neeFirst" to ({ LuminaConfig.neeFirstContinuation } to { v -> LuminaConfig.neeFirstContinuation = v.flag() }),
         "sharedPick" to ({ LuminaConfig.sharedLightPick } to { v -> LuminaConfig.sharedLightPick = v.toInt() }),
+        "firefly" to ({ LuminaConfig.fireflyFilter } to { v -> LuminaConfig.fireflyFilter = v.toInt() }),
         "worldPrimary" to ({ LuminaConfig.worldPrimaryLists } to { v -> LuminaConfig.worldPrimaryLists = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),

@@ -440,7 +440,8 @@ object HardwareGiverTakerGi : AutoCloseable {
                     frame.skylight.sunIntensity,
                     frame.skylight.moonIntensity,
                     frame.skylight.diskAngularRadiusRadians,
-                    0f, // Reserved former discovery probability.
+                    // Firefly cap (luminaFireflyFilter): strength x metered scene luminance; 0 = off.
+                    LuminaConfig.fireflyFilter * me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance,
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(

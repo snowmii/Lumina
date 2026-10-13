@@ -179,6 +179,13 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.worldPrimaryLists = it
     }
 
+    private val fireflyFilter = intOption(
+        "options.lumina.firefly_filter", "options.lumina.firefly_filter.tooltip", 0, 10000, LuminaConfig.fireflyFilter,
+    ) {
+        LuminaConfig.fireflyFilter = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+
     private fun toggle(key: String, initial: Boolean, setter: (Boolean) -> Unit) = OptionInstance.createBoolean(
         key, OptionInstance.cachedConstantTooltip(Component.translatable("$key.tooltip")), initial,
     ) {
@@ -223,6 +230,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(checkerboardGi)
             addBig(halfResolutionBounces)
             addBig(russianRoulette)
+            addBig(fireflyFilter)
             addBig(learnedLightSampling)
             addBig(learnedListShare)
             addBig(learnedSunShare)

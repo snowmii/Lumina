@@ -176,6 +176,7 @@ bool generatePrimaryRay(
     out PathState path
 ) {
     path.pathLength = 0;
+    path.fireflyK = 1.0;
     path.inMedium = false;
     path.mediumIsWater = false;
     path.mediumIor = 1.0;
@@ -219,6 +220,7 @@ bool generatePrimaryRay(
         );
         if (!(primarySample.pdf > 1.0e-8)) return false;
         luminaRememberMis(path, primarySample);
+        path.fireflyK = luminaFireflyK(path.fireflyK, primarySample.pdf);
         path.previousBsdfPdf *= float(clamp(int(sunDirection.w + 0.5), 1, 16));
         path.direction = primarySample.direction;
         float nDotL = max(dot(surface.shadingNormal, path.direction), 0.0);
@@ -554,8 +556,9 @@ void main() {
                     vec3 terminal = evaluateSkyTerminalRadiance(path.direction, effectiveSky, sunDirection.xyz,
                         celestialParams, luminaSunEmissionWeight(path));
 
-                    if (halfResolution && queryStep > 0) sampleLaterRadiance += terminal * path.throughput;
-                    else sampleRadiance += terminal * path.throughput;
+                    vec3 skyContribution = luminaFireflyFilter(terminal * path.throughput, path.fireflyK);
+                    if (halfResolution && queryStep > 0) sampleLaterRadiance += skyContribution;
+                    else sampleRadiance += skyContribution;
                     sampleResolved = true;
                     LUMINA_PROFILE_END(5, skyMiss);
                     break;
@@ -592,8 +595,9 @@ void main() {
                 }
                 LUMINA_PROFILE_END(7, hitEmission);
                 if (dot(emitted, emitted) > 1.0e-12) {
-                    if (halfResolution && queryStep > 0) sampleLaterRadiance += emitted * path.throughput;
-                    else sampleRadiance += emitted * path.throughput;
+                    vec3 emittedContribution = luminaFireflyFilter(emitted * path.throughput, path.fireflyK);
+                    if (halfResolution && queryStep > 0) sampleLaterRadiance += emittedContribution;
+                    else sampleRadiance += emittedContribution;
                     sampleResolved = true;
                 }
                 // Endpoint-only ray stops after emission/miss, never scatters beyond truncation.
@@ -680,6 +684,7 @@ void main() {
                     }
                 }
                 LUMINA_PROFILE_END(36, bounceNee);
+                direct = luminaFireflyFilter(direct, path.fireflyK);
                 if (halfResolution && queryStep > 0) sampleLaterRadiance += direct;
                 else sampleRadiance += direct;
                 sampleResolved = true;

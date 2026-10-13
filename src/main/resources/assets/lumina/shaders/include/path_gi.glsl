@@ -28,6 +28,7 @@ struct PathState {
     int lightTrainEntry;
     float lightTrainWeight;
     float neeChoice; // probability the vertex this ray left ran NEE at all (one-ray mode; else 1)
+    float fireflyK;  // firefly filter scale: 1 at the camera, shrinks with each scatter's spread (luminaFireflyK)
     float sunSelect; // probability the vertex this ray left picked the sun for NEE (1: sun always sampled)
 };
 
@@ -61,6 +62,21 @@ vec3 evaluateHitEmission(LuminaBounceHit hit, vec3 rayDirection, float blockLigh
 
 #include "light_sampling.glsl"
 
+// RTXPT's realtime firefly filter (PathTracerHelpers.hlsli): a biased cap on what one path contributes, scaled by
+// how much the path's ray cone has spread, so rare huge samples deep in a path never reach Ray Reconstruction.
+// Threshold: celestialParams.w = strength x metered scene luminance (0 = off).
+float luminaFireflyK(float k, float pdf) {
+    if (!(pdf > 0.0)) return k;
+    float angle = 0.6 * acos(max(-1.0, 1.0 - (1.0 / pdf) / (2.0 * LUMINA_BSDF_PI)));
+    return max(1.0e-5, k * 32.0 / (32.0 + angle * angle));
+}
+
+vec3 luminaFireflyFilter(vec3 contribution, float k) {
+    float threshold = celestialParams.w * k;
+    float average = (contribution.r + contribution.g + contribution.b) / 3.0;
+    return threshold > 0.0 && average > threshold ? contribution * (threshold / average) : contribution;
+}
+
 void luminaRememberMis(inout PathState path, LuminaBsdfSample event) {
     path.previousBsdfPdf = event.exactDelta ? 0.0 : event.pdf;
 }
@@ -90,6 +106,7 @@ bool sampleSurfaceScattering(
     path.origin = luminaOffsetRayOrigin(hit.position, hitGeometricNormal, bounceSample.direction);
     path.direction = bounceSample.direction;
     path.throughput *= bounceSample.f * bounceNDotL / bounceSample.pdf;
+    path.fireflyK = luminaFireflyK(path.fireflyK, bounceSample.pdf);
     luminaRememberMis(path, bounceSample);
     path.isSpecular = bounceSample.specular || (hitSurface.material.linearRoughness < 0.2);
     path.pathLength++;
