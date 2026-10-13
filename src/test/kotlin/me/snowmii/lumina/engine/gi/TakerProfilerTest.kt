@@ -60,7 +60,7 @@ class TakerProfilerTest {
                 assertEquals(sum, sample.stages[stage].calls)
             }
             assertEquals("Primary G-buffer decode", sample.stages.first().name)
-            assertEquals("Query step 16 (inclusive)", sample.stages.last().name)
+            assertEquals("Learned light NEE, bounces", sample.stages.last().name)
             assertEquals(7, bytes.position())
         }
     }

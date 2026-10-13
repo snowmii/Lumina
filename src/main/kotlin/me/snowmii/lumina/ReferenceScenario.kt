@@ -112,6 +112,7 @@ internal object ReferenceScenario {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                     }
                 }
+                setConfig(configs[0].second) // settle in the reference config (a taker profile captures this phase)
                 startView(now)
             }
             Phase.SETTLE -> {

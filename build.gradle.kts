@@ -247,6 +247,12 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "time", "views", "configs", "motion")) {
 			providers.gradleProperty("reference.$name").orNull?.let { systemProperty("lumina.reference.$name", it) }
 		}
+		// Shader-clock taker stages (TakerProfiler) alongside: -Pprofile.taker=true writes build/reports/gpu.
+		if (providers.gradleProperty("profile.taker").orNull == "true") {
+			systemProperty("lumina.profile.taker", "true")
+			systemProperty("lumina.profile.directory", file("build/reports/gpu").absolutePath)
+			systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").orNull ?: "300")
+		}
 	}
 }
 

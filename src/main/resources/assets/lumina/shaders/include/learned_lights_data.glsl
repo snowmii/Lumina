@@ -6,6 +6,8 @@
 //   header[16] | screen tiles (8x8 px) | world cells (block, face) hash table | emitter catalog (lights, alias, hash)
 // Every list entry is LL_ENTRY_STRIDE words: K = 8 learned lights with a u16 CDF, plus the training
 // accumulators the next resolve folds in. A list only changes sampling probabilities, never what is estimated.
+// Everything sampling reads (CDF, lights, count, cell key) shares the entry's first 64-byte line: one miss per
+// lookup instead of three dependent ones; entries are 64-byte aligned (header 16 words, stride 48).
 layout(std430, set = 0, binding = 25) buffer LuminaLearnedLights {
     uint lightWords[];
 };
@@ -22,17 +24,17 @@ const uint LL_HDR_HASH_MASK = 8u;
 const uint LL_HDR_TOTAL_POWER = 9u;
 
 const uint LL_SLOTS = 8u;
-const uint LL_E_KEY = 0u;            // cells: key fingerprint (0 = free)
-const uint LL_E_STAMP = 1u;          // cells: frame of the last training write
-const uint LL_E_COUNT = 2u;          // resolves so far (0 = not usable yet)
+const uint LL_E_CDF = 0u;            // [4] u16 CDF pairs
 const uint LL_E_LIGHT = 4u;          // [8] light index + 1, 0 = empty
-const uint LL_E_SCORE = 12u;         // [8] f32 EMA score
-const uint LL_E_CDF = 20u;           // [4] u16 CDF pairs
+const uint LL_E_COUNT = 12u;         // resolves so far (0 = not usable yet; > 0 implies a complete CDF)
+const uint LL_E_KEY = 13u;           // cells: key fingerprint (0 = free)
+const uint LL_E_STAMP = 14u;         // cells: frame of the last training write
+const uint LL_E_SCORE = 16u;         // [8] f32 EMA score
 const uint LL_E_ACC = 24u;           // [8] fixed-point score sums since the last resolve
 const uint LL_E_TOTAL = 32u;         // NEE samples since the last resolve
 const uint LL_E_NEW_LIGHT = 33u;     // best newcomer light + 1 (racy by design: any strong newcomer will do)
 const uint LL_E_NEW_SCORE = 34u;     // its fixed-point score
-const uint LL_ENTRY_STRIDE = 36u;
+const uint LL_ENTRY_STRIDE = 48u;
 
 const float LL_FIXED = 1024.0;
 const float LL_SCORE_CAP = 16.0;
@@ -57,8 +59,7 @@ uint luminaListCdf(int entry, int slot) {
 }
 
 bool luminaListUsable(int entry) {
-    return entry >= 0 && lightWords[uint(entry) + LL_E_COUNT] > 0u
-        && (lightWords[uint(entry) + LL_E_CDF + LL_SLOTS / 2u - 1u] >> 16u) == 65535u;
+    return entry >= 0 && lightWords[uint(entry) + LL_E_COUNT] > 0u;
 }
 
 float luminaListPdf(int entry, uint light) {
@@ -86,6 +87,8 @@ const uint LL_DEBUG_NO_NEE_TRACE = 8u;
 const uint LL_DEBUG_NO_CELLS = 16u;
 const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
 const uint LL_DEBUG_FIRST_BOUNCE_CELLS = 64u;
+const uint LL_DEBUG_LEARNED_DEPTH_1 = 256u;  // learned NEE at the first bounce only; deeper: sun-only NEE
+const uint LL_DEBUG_LEARNED_DEPTH_2 = 512u;  // ... at the first two bounces
 
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
     if (entry < 0 || (uint(lightParams.x) & LL_DEBUG_NO_TRAIN) != 0u) return;

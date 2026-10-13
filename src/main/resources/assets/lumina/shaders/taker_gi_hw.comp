@@ -377,6 +377,7 @@ void main() {
 
     bool learnedLights = luminaLearnedLightsEnabled();
     // Learned lights pick the sun stochastically among the block lights: one NEE ray per vertex instead of two.
+    LUMINA_PROFILE_BEGIN(primarySunNee);
     vec3 primaryDirect = hasPrimary && !primary.isDielectric && !learnedLights
         ? luminaDirectSunAtVertex(primary.surfacePos, primary.shadingNormal, primary.geometricNormal,
             primary.outgoingDirection, primary.material, maxDistance, float(sampleCount), seed) : vec3(0.0);
@@ -395,6 +396,7 @@ void main() {
         primaryDirect += nee.radiance;
         luminaTrainLight(tileEntry, nee.light, nee.score, !luminaExactDelta(primary.material));
     }
+    LUMINA_PROFILE_END(35, primarySunNee);
     if (checkerboardEnabled) primarySunRadiance[uint(pixel.y * size.x + pixel.x)] = vec4(primaryDirect, 0.0);
     vec3 totalRadiance = primaryDirect;
     vec3 totalLaterRadiance = vec3(0.0);
@@ -611,8 +613,13 @@ void main() {
                 LUMINA_PROFILE_END(11, roulette);
                 if (!survived) break;
 
+                LUMINA_PROFILE_BEGIN(bounceNee); // light NEE at this vertex: sun-only or learned, with the cell lookup
                 bool continuationAvailable = queryStep + 1 < maxQueries;
-                vec3 direct = learnedLights ? vec3(0.0) : path.throughput * luminaDirectSunAtVertex(hit.position,
+                uint depthFlags = uint(lightParams.x);
+                bool learnedHere = learnedLights
+                    && !((depthFlags & LL_DEBUG_LEARNED_DEPTH_1) != 0u && queryStep >= 1)
+                    && !((depthFlags & LL_DEBUG_LEARNED_DEPTH_2) != 0u && queryStep >= 2);
+                vec3 direct = learnedHere ? vec3(0.0) : path.throughput * luminaDirectSunAtVertex(hit.position,
                     lightSurface.shadingNormal, lightNormal, -path.direction,
                     lightSurface.material, remainingDistance, continuationAvailable ? 1.0 : 0.0, seed);
                 int cellEntry = -1;
@@ -621,13 +628,13 @@ void main() {
                 float continueChoice = continuationAvailable ? 1.0 : 0.0;
                 float neeChoice = 1.0;
                 bool runNee = true;
-                if (learnedLights && luminaOneRayBounces() && continuationAvailable
+                if (learnedHere && luminaOneRayBounces() && continuationAvailable
                     && !luminaExactDelta(lightSurface.material)) {
                     continueChoice = LL_ONE_RAY_BSDF;
                     neeChoice = 1.0 - continueChoice;
                     runNee = luminaNextFloat(seed) >= continueChoice;
                 }
-                if (learnedLights && (uint(lightParams.x) & LL_DEBUG_NO_CELLS) == 0u
+                if (learnedHere && (uint(lightParams.x) & LL_DEBUG_NO_CELLS) == 0u
                     && (queryStep == 0 || (uint(lightParams.x) & LL_DEBUG_FIRST_BOUNCE_CELLS) == 0u)) {
                     // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
                     // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
@@ -636,7 +643,7 @@ void main() {
                     cellTrainEntry = trains ? cellEntry : -1;
                     cellEntry = luminaListUsable(cellEntry) ? cellEntry : -1;
                 }
-                if (learnedLights && runNee) {
+                if (learnedHere && runNee) {
                     LuminaLightNee nee = luminaLearnedLightNee(cellEntry, LL_BETA, hit.position,
                         lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
                         path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
@@ -651,6 +658,7 @@ void main() {
                         }
                     }
                 }
+                LUMINA_PROFILE_END(36, bounceNee);
                 if (halfResolution && queryStep > 0) sampleLaterRadiance += direct;
                 else sampleRadiance += direct;
                 sampleResolved = true;
@@ -658,10 +666,16 @@ void main() {
 
                 LuminaBsdfSample event = luminaSampleBsdf(lightSurface.material,
                     lightSurface.shadingNormal, -path.direction, seed);
-                if (learnedLights) {
+                if (learnedHere) {
                     luminaRememberLightVertex(path, cellEntry, hit.position, cellTrainEntry, luminaLuminance(event.f)
                         * max(dot(lightSurface.shadingNormal, event.direction), 0.0) / max(event.pdf, 1.0e-8),
                         neeChoice);
+                } else if (learnedLights) {
+                    // Sun-only NEE here (as with learned lights off): block emission found next is not MIS-weighted.
+                    path.lightBeta = -1.0;
+                    path.lightTrainEntry = -1;
+                    path.sunSelect = 1.0;
+                    path.neeChoice = 1.0;
                 }
                 LUMINA_PROFILE_BEGIN(scattering);
                 bool scattered = sampleSurfaceScattering(hit, lightSurface, event, maxBounces, path, seed);

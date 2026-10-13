@@ -131,8 +131,8 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
     companion object {
         const val TILE_SIZE = 8
         const val HEADER_WORDS = 16
-        const val ENTRY_STRIDE = 36
-        /** World (block, face) cells; 2^17 x 144 B = 18 MiB. */
+        const val ENTRY_STRIDE = 48
+        /** World (block, face) cells; 2^17 x 192 B = 24 MiB. */
         const val CELL_CAPACITY = 1 shl 17
         /** Cell lists fold their training in every this many frames. */
         const val CELL_RESOLVE_INTERVAL = 4

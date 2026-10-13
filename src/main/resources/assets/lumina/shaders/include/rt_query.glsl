@@ -502,10 +502,12 @@ vec3 luminaDielectricInterfaceNormal(LuminaBounceHit hit, vec3 direction) {
     return dot(normal, -direction) > 0.0 ? normal : n;
 }
 
-bool luminaTraceSunVisibility(
+// dielectricsBlock: glass/water occlude instead of tinting (block-light NEE, whose BSDF counterpart refracts).
+bool luminaTraceVisibility(
     vec3 origin,
     vec3 sunDir,
     float maxDistance,
+    bool dielectricsBlock,
     out vec3 accumulatedTransmission
 ) {
     accumulatedTransmission = vec3(1.0);
@@ -558,7 +560,7 @@ bool luminaTraceSunVisibility(
         luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layerType, opaque, transmits);
         if (!opaque && !transmits) continue;
 
-        if (opaque) {
+        if (opaque || dielectricsBlock) {
             // Visibility needs any blocker, not the nearest blocker.
             rayQueryTerminateEXT(query);
             return false;
@@ -595,6 +597,10 @@ bool luminaTraceSunVisibility(
         return false;
     }
     return dot(accumulatedTransmission, accumulatedTransmission) > 1.0e-6;
+}
+
+bool luminaTraceSunVisibility(vec3 origin, vec3 sunDir, float maxDistance, out vec3 accumulatedTransmission) {
+    return luminaTraceVisibility(origin, sunDir, maxDistance, false, accumulatedTransmission);
 }
 
 #endif

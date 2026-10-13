@@ -185,44 +185,15 @@ int luminaCellEntry(vec3 position, vec3 geometricNormal, bool insert) {
     return -1;
 }
 
-// Any surface in [0, tMax): opaque, alpha-tested cutout texel or dielectric (a BSDF path through glass resets MIS
-// and carries that light itself). First-hit termination, as luminaTraceSunVisibility.
-bool luminaBlockLightOccluded(vec3 origin, vec3 direction, float tMax) {
-    if (!(tMax > 0.0)) return false;
-    rayQueryEXT query;
-    rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0xFFu, origin, LUMINA_RAY_T_MIN, direction, tMax);
-    while (rayQueryProceedEXT(query)) {
-        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-        uint tableIndex = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu)
-            + rayQueryGetIntersectionGeometryIndexEXT(query, false);
-        uint flags = geometry[tableIndex].flags;
-        uint index = geometry[tableIndex].primitiveRefBase + rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
-        LuminaResolvedRecordBuffer resolvedRecords = geometry[tableIndex].resolvedRecords;
-        LuminaTriangleRecordBuffer fallbackRecords = geometry[tableIndex].fallbackRecords;
-        uint64_t packed = luminaRecordReference(flags, resolvedRecords, fallbackRecords, index);
-        LuminaTriangleRecord record = LuminaTriangleRecordBuffer(packed & ~uint64_t(0xFu)).records[0];
-        vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, rayQueryGetIntersectionBarycentricsEXT(query, false));
-        float alpha = luminaCandidateAlpha(geometry[tableIndex], uv);
-        if ((flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
-        bool opaque;
-        bool transmits;
-        luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), luminaRecordLayer(record.uv2Meta), opaque, transmits);
-        if (opaque || transmits) {
-            rayQueryTerminateEXT(query);
-            return true;
-        }
-    }
-    return rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-}
-
 struct LuminaLightNee {
     vec3 radiance;
     uint light;   // picked light (LL_NO_LIGHT: NEE did not run)
     float score;  // luminance of f * cos * Le / pdf_cone, the visibility-aware value of that light here
 };
 
-// One emitter NEE sample at a non-delta vertex. entry/beta: the list to mix in (entry < 0: global only).
+// One NEE sample at a non-delta vertex: the sun or one block light. entry/beta: the list to mix in (entry < 0:
+// global only). Both kinds share one visibility query call, so a warp whose lanes picked different kinds traverses
+// once, not once per kind; only block lights add a short nearest-hit query across their emissive bounds.
 LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 shadingNormal,
     vec3 geometricNormal, vec3 outgoing, LuminaSurface material, bool inMedium, bool mediumIsWater, vec3 mediumColor,
     float maxDistance,
@@ -237,63 +208,80 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
 
     uint light = luminaNextFloat(seed) < beta
         ? luminaListSample(entry, luminaNextFloat(seed)) : luminaGlobalLightSample(luminaNextFloat(seed));
-    if (light == LL_SUN_LIGHT) {
-        // Inside a medium the sun keeps its own visibility model (luminaTraceSunVisibility), as before.
-        result.light = light;
-        result.radiance = luminaSunNee(position, shadingNormal, geometricNormal, outgoing, material, maxDistance,
-            bsdfSampleCount, neeChoice * luminaLightSelectPdf(entry, beta, light), result.score, seed);
-        return result;
-    }
-    if (light >= lightWords[LL_HDR_LIGHT_COUNT]) return result;
+    bool sun = light == LL_SUN_LIGHT;
+    if (!sun && light >= lightWords[LL_HDR_LIGHT_COUNT]) return result;
     result.light = light;
-    LuminaBlockLight l = luminaLoadBlockLight(light);
     // neeChoice: probability this vertex ran NEE at all (one-ray mode), part of the strategy's pdf.
     float select = neeChoice * luminaLightSelectPdf(entry, beta, light);
-    if (!(l.level > 0.0) || !(select > 0.0)) return result;
+    if (!(select > 0.0)) return result;
 
-    vec3 axis;
-    float oneMinusCos;
-    luminaLightCone(l, position, axis, oneMinusCos);
-    vec3 direction = luminaSampleLightCone(axis, oneMinusCos, seed);
-    float conePdf = luminaLightConePdf(axis, oneMinusCos, direction);
+    vec3 direction;
+    float lightPdf;   // solid-angle pdf of the direction, given this light
+    float traceTo;    // visibility range: the sun's whole range, a block light's range up to its bounds
+    float boxExit = 0.0;
+    LuminaBlockLight l;
+    if (sun) {
+        if (!luminaSunActive()) return result;
+        float radius = celestialParams.z > 1.0e-5 ? celestialParams.z : 0.00465;
+        direction = luminaSampleSunDirection(normalize(sunDirection.xyz), radius, seed);
+        lightPdf = luminaSunPdfSolidAngle(direction);
+        traceTo = maxDistance;
+    } else {
+        l = luminaLoadBlockLight(light);
+        if (!(l.level > 0.0)) return result;
+        vec3 axis;
+        float oneMinusCos;
+        luminaLightCone(l, position, axis, oneMinusCos);
+        direction = luminaSampleLightCone(axis, oneMinusCos, seed);
+        lightPdf = luminaLightConePdf(axis, oneMinusCos, direction);
+        traceTo = 0.0;
+    }
     float cosine = dot(shadingNormal, direction);
     // Same domain as BSDF continuation, which rejects these directions.
-    if (!(conePdf > 0.0) || cosine <= 1.0e-8 || dot(geometricNormal, direction) <= 1.0e-4) return result;
+    if (!(lightPdf > 0.0) || cosine <= 1.0e-8 || dot(geometricNormal, direction) <= 1.0e-4) return result;
     vec3 bsdf = luminaEvaluateBsdf(material, shadingNormal, outgoing, direction);
     if (!luminaFinite(bsdf) || dot(bsdf, bsdf) <= 1.0e-16) return result;
 
-    // Same answer as "the BSDF ray's nearest hit belongs to the light cell", in two cheap queries: any surface
-    // before the emissive bounds blocks it (first-hit occlusion, like sun shadows), then a nearest-hit query
-    // only across the bounds finds the emitting surface.
     vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
-    vec3 boxMin = vec3(l.cell - sceneData.xyz * 16) + l.boundsMin - LL_BOUNDS_MARGIN;
-    vec3 boxMax = vec3(l.cell - sceneData.xyz * 16) + l.boundsMax + LL_BOUNDS_MARGIN;
-    vec3 inverse = 1.0 / direction;
-    vec3 t0 = (boxMin - origin) * inverse;
-    vec3 t1 = (boxMax - origin) * inverse;
-    vec3 near = min(t0, t1);
-    vec3 far = max(t0, t1);
-    float enter = max(max(near.x, near.y), max(near.z, 0.0));
-    float exit = min(min(far.x, far.y), min(far.z, maxDistance));
-    if (!(exit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
-    float start = max(enter - LL_BOUNDS_MARGIN, 0.0);
-    if (luminaBlockLightOccluded(origin, direction, start)) return result;
-    LuminaBounceHit hit;
-    if (!luminaRayQueryNearestMaterial(origin + direction * start, direction, exit - start + LL_BOUNDS_MARGIN,
-        coneWidth + start * coneSpread, coneSpread, hit)) return result;
-    hit.distance += start;
-    if (hit.translucentLayer) {
-        luminaResolveDielectricContact(direction, coneWidth + hit.distance * coneSpread, coneSpread, hit);
+    if (!sun) {
+        // Same answer as "the BSDF ray's nearest hit belongs to the light cell": nothing before the emissive
+        // bounds (first-hit occlusion), then a nearest-hit query only across the bounds finds the emitter.
+        vec3 cellOrigin = vec3(l.cell - sceneData.xyz * 16);
+        vec3 inverse = 1.0 / direction;
+        vec3 t0 = (cellOrigin + l.boundsMin - LL_BOUNDS_MARGIN - origin) * inverse;
+        vec3 t1 = (cellOrigin + l.boundsMax + LL_BOUNDS_MARGIN - origin) * inverse;
+        vec3 near = min(t0, t1);
+        vec3 far = max(t0, t1);
+        float enter = max(max(near.x, near.y), max(near.z, 0.0));
+        boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
+        if (!(boxExit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
+        traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
     }
-    if (!(maxDistance - hit.distance > 1.0e-4) || luminaHitCell(hit) != l.cell) return result;
-    vec3 emitted = evaluateHitEmission(hit, direction, blockLightIntensity);
-    if (dot(emitted, emitted) <= 1.0e-12) return result;
-    if (inMedium) {
-        emitted *= mediumIsWater ? luminaWaterBeerLambert(hit.distance) : luminaBeerLambert(mediumColor, hit.distance);
-    }
+    vec3 transmission = vec3(1.0);
+    if (traceTo > 0.0 && !luminaTraceVisibility(origin, direction, traceTo, !sun, transmission)) return result;
 
-    vec3 unweighted = bsdf * cosine * emitted / conePdf;
-    float weight = luminaPowerHeuristic(select * conePdf,
+    vec3 emitted;
+    if (sun) {
+        float radius = celestialParams.z > 1.0e-5 ? celestialParams.z : 0.00465;
+        emitted = luminaSunDiskRadiance(direction, sunDirection.xyz, celestialParams.x, radius) * transmission;
+    } else {
+        LuminaBounceHit hit;
+        if (!luminaRayQueryNearestMaterial(origin + direction * traceTo, direction, boxExit - traceTo + LL_BOUNDS_MARGIN,
+            coneWidth + traceTo * coneSpread, coneSpread, hit)) return result;
+        hit.distance += traceTo;
+        if (hit.translucentLayer) {
+            luminaResolveDielectricContact(direction, coneWidth + hit.distance * coneSpread, coneSpread, hit);
+        }
+        if (!(maxDistance - hit.distance > 1.0e-4) || luminaHitCell(hit) != l.cell) return result;
+        emitted = evaluateHitEmission(hit, direction, blockLightIntensity);
+        if (inMedium) {
+            emitted *= mediumIsWater ? luminaWaterBeerLambert(hit.distance) : luminaBeerLambert(mediumColor, hit.distance);
+        }
+    }
+    if (dot(emitted, emitted) <= 1.0e-12) return result;
+
+    vec3 unweighted = bsdf * cosine * emitted / lightPdf;
+    float weight = luminaPowerHeuristic(select * lightPdf,
         bsdfSampleCount * luminaBsdfPdf(material, shadingNormal, outgoing, direction));
     result.score = luminaLuminance(unweighted);
     vec3 estimate = unweighted * (weight / select);
