@@ -4,7 +4,8 @@ import net.minecraft.core.BlockPos
 
 /**
  * Emissive block cells for learned light sampling, as GPU words (layout in `learned_lights_data.glsl`):
- * 4 words per light, an inclusive prefix of light levels (global power pick), and a block -> light hash.
+ * 4 words per light, an alias table over light levels (global power pick, 2 words per light), and a
+ * block -> light hash.
  *
  * Light indices stay stable while a block stays emissive, so learned lists keep pointing at the same lights
  * across rebuilds; a removed light keeps its slot with level 0 (never picked) until a new light reuses it.
@@ -79,17 +80,13 @@ internal class LightCatalog {
 
     fun hashSize(): Int = Integer.highestOneBit(maxOf(indexOf.size * 2, 16) - 1) shl 1
 
-    /** Words after the header: lights, prefix, hash. [into] must hold [wordCount]. */
-    fun wordCount(): Int = count * 5 + hashSize()
+    /** Words after the header: lights, alias table, hash. [into] must hold [wordCount]. */
+    fun wordCount(): Int = count * 6 + hashSize()
 
     fun write(into: IntArray, offset: Int) {
         System.arraycopy(records, 0, into, offset, count * 4)
-        var prefix = 0
-        for (index in 0..<count) {
-            prefix += records[index * 4 + 1] ushr 16
-            into[offset + count * 4 + index] = prefix
-        }
-        val hashOffset = offset + count * 5
+        writeAliasTable(into, offset + count * 4)
+        val hashOffset = offset + count * 6
         val mask = hashSize() - 1
         into.fill(0, hashOffset, hashOffset + mask + 1)
         for ((_, index) in indexOf) {
@@ -97,6 +94,30 @@ internal class LightCatalog {
             var slot = blockHash(records[base], records[base + 1].toShort().toInt(), records[base + 2]) and mask
             while (into[hashOffset + slot] != 0) slot = (slot + 1) and mask
             into[hashOffset + slot] = index + 1
+        }
+    }
+
+    /** Vose alias table: light i keeps x - i < threshold[i], else alias[i]; light probability = level / total. */
+    private fun writeAliasTable(into: IntArray, offset: Int) {
+        if (count == 0 || totalPower <= 0L) {
+            into.fill(0, offset, offset + count * 2)
+            return
+        }
+        val scaled = DoubleArray(count) { (records[it * 4 + 1] ushr 16) * count.toDouble() / totalPower }
+        val small = ArrayDeque<Int>()
+        val large = ArrayDeque<Int>()
+        for (i in 0..<count) (if (scaled[i] < 1.0) small else large).addLast(i)
+        while (small.isNotEmpty() && large.isNotEmpty()) {
+            val s = small.removeLast()
+            val l = large.removeLast()
+            into[offset + s * 2] = scaled[s].toFloat().toRawBits()
+            into[offset + s * 2 + 1] = l
+            scaled[l] -= 1.0 - scaled[s]
+            (if (scaled[l] < 1.0) small else large).addLast(l)
+        }
+        for (i in small + large) {
+            into[offset + i * 2] = 1f.toRawBits()
+            into[offset + i * 2 + 1] = i
         }
     }
 

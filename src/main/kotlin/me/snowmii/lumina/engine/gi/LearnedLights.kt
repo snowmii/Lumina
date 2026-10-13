@@ -79,7 +79,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
         scratch[4] = catalogOffset
         scratch[5] = catalog.count
         scratch[6] = catalogOffset + catalog.count * 4
-        scratch[7] = catalogOffset + catalog.count * 5
+        scratch[7] = catalogOffset + catalog.count * 6
         scratch[8] = catalog.hashSize() - 1
         scratch[9] = catalog.totalPower.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         scratch.fill(0, 10, HEADER_WORDS)

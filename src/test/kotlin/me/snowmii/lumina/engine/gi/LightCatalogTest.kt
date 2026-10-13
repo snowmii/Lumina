@@ -83,7 +83,7 @@ class LightCatalogTest {
         assertEquals(15L + 14, catalog.totalPower)
         assertLookups(catalog, mapOf(Triple(0, 0, 0) to 0, Triple(-11, -64, 32) to 2))
         val words = IntArray(catalog.wordCount()).also { catalog.write(it, 0) }
-        assertContentEquals(intArrayOf(15, 15, 29), words.copyOfRange(catalog.count * 4, catalog.count * 5))
+        assertContentEquals(doubleArrayOf(15.0 / 29, 0.0, 14.0 / 29), aliasProbabilities(words, catalog.count), 1.0e-6)
 
         // A new light reuses the freed index; an unchanged scene changes nothing.
         catalog.rebuild { visit -> visit(0, 0, 0, intArrayOf(0 or (15 shl 12), 1, 2 or (3 shl 12), 4)); visit(-1, -4, 2, sectionB) }
@@ -93,10 +93,26 @@ class LightCatalogTest {
         assertEquals(settled, catalog.version)
     }
 
+    /** Exact per-light probability of luminaGlobalLightSample's alias lookup (uniform slot, then threshold). */
+    private fun aliasProbabilities(words: IntArray, count: Int): DoubleArray {
+        val p = DoubleArray(count)
+        for (i in 0..<count) {
+            val threshold = Float.fromBits(words[count * 4 + i * 2]).toDouble().coerceIn(0.0, 1.0)
+            p[i] += threshold / count
+            p[words[count * 4 + i * 2 + 1]] += (1 - threshold) / count
+        }
+        return p
+    }
+
+    private fun assertContentEquals(expected: DoubleArray, actual: DoubleArray, tolerance: Double) {
+        assertEquals(expected.size, actual.size)
+        for (i in expected.indices) assertEquals(expected[i], actual[i], tolerance)
+    }
+
     /** Mirrors luminaFindBlockLight and luminaLoadBlockLight. */
     private fun assertLookups(catalog: LightCatalog, expected: Map<Triple<Int, Int, Int>, Int>) {
         val words = IntArray(catalog.wordCount()).also { catalog.write(it, 0) }
-        val hash = catalog.count * 5
+        val hash = catalog.count * 6
         val mask = catalog.hashSize() - 1
         for ((cell, index) in expected) {
             var slot = LightCatalog.blockHash(cell.first, cell.second, cell.third) and mask

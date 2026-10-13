@@ -3,7 +3,7 @@
 
 // Learned light lists shared by the taker (sampling, training) and light_learn_hw.comp (resolve).
 // One storage buffer; layout must match LearnedLights.kt:
-//   header[16] | screen tiles (8x8 px) | world cells (block, face) hash table | emitter catalog
+//   header[16] | screen tiles (8x8 px) | world cells (block, face) hash table | emitter catalog (lights, alias, hash)
 // Every list entry is LL_ENTRY_STRIDE words: K = 8 learned lights with a u16 CDF, plus the training
 // accumulators the next resolve folds in. A list only changes sampling probabilities, never what is estimated.
 layout(std430, set = 0, binding = 25) buffer LuminaLearnedLights {
@@ -16,7 +16,7 @@ const uint LL_HDR_CELLS = 2u;        // word offset of cell entries
 const uint LL_HDR_CELL_MASK = 3u;    // cell capacity - 1 (power of two)
 const uint LL_HDR_LIGHTS = 4u;       // 4 words per light: x, y & 0xFFFF | level << 16, z, emissive bounds
 const uint LL_HDR_LIGHT_COUNT = 5u;
-const uint LL_HDR_PREFIX = 6u;       // inclusive prefix sum of light levels (global power distribution)
+const uint LL_HDR_ALIAS = 6u;        // alias table over light levels (global power pick): f32 threshold, alias index
 const uint LL_HDR_HASH = 7u;         // block -> light index + 1, open addressing
 const uint LL_HDR_HASH_MASK = 8u;
 const uint LL_HDR_TOTAL_POWER = 9u;

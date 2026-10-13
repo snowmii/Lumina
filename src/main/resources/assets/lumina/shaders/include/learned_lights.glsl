@@ -81,20 +81,15 @@ float luminaGlobalLightPdf(uint light) {
     return (1.0 - luminaGlobalSunPdf()) * l.level / float(lightWords[LL_HDR_TOTAL_POWER]);
 }
 
-// Sun with luminaGlobalSunPdf, else the first light whose inclusive prefix exceeds the target (level / total).
+// Sun with luminaGlobalSunPdf, else a light with probability level / total: one alias-table lookup (Vose).
 uint luminaGlobalLightSample(float u) {
     float sun = luminaGlobalSunPdf();
     if (u < sun) return LL_SUN_LIGHT;
-    u = (u - sun) / (1.0 - sun);
-    uint total = lightWords[LL_HDR_TOTAL_POWER];
-    uint target = min(uint(u * float(total)), total - 1u);
-    uint prefix = lightWords[LL_HDR_PREFIX];
-    uint lo = 0u, hi = lightWords[LL_HDR_LIGHT_COUNT] - 1u;
-    while (lo < hi) {
-        uint mid = (lo + hi) >> 1u;
-        if (lightWords[prefix + mid] > target) hi = mid; else lo = mid + 1u;
-    }
-    return lo;
+    uint count = lightWords[LL_HDR_LIGHT_COUNT];
+    float x = clamp((u - sun) / (1.0 - sun), 0.0, 0.99999994) * float(count);
+    uint i = min(uint(x), count - 1u);
+    uint entry = lightWords[LL_HDR_ALIAS] + i * 2u;
+    return x - float(i) < uintBitsToFloat(lightWords[entry]) ? i : lightWords[entry + 1u];
 }
 
 float luminaLightSelectPdf(int entry, float beta, uint light) {

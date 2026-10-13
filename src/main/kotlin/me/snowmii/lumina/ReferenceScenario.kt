@@ -32,16 +32,17 @@ internal object ReferenceScenario {
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
     private val GPU_LIGHT_LEARN = LuminaFrameProfiler.Zone.GPU_LIGHT_LEARN.text
     /**
-     * `-Dlumina.reference.configs=name:learned:oneRay:debugFlags[:bounces];...` (flags: learned_lights_data.glsl LL_DEBUG_*),
+     * `-Dlumina.reference.configs=name:learned:oneRay:debugFlags[:bounces[:halfResBounces]];...` (flags: learned_lights_data.glsl LL_DEBUG_*),
      * default off / learned / learned + one ray. Index 0 is also the config the reference is rendered with.
      */
     private val configs = (System.getProperty("lumina.reference.configs") ?: "off:0:0:0;learned:1:0:0;learned-1ray:1:1:0")
         .split(';').filter { it.isNotBlank() }.map { spec ->
             val p = spec.split(':')
-            p[0] to Config(p[1] == "1", p[2] == "1", p[3].toInt(), p.getOrNull(4)?.toInt())
+            p[0] to Config(p[1] == "1", p[2] == "1", p[3].toInt(), p.getOrNull(4)?.toIntOrNull(), p.getOrNull(5)?.let { it == "1" })
         }
 
-    private data class Config(val learned: Boolean, val oneRay: Boolean, val debugFlags: Int, val bounces: Int?)
+    private data class Config(val learned: Boolean, val oneRay: Boolean, val debugFlags: Int, val bounces: Int?,
+        val halfResBounces: Boolean? = null)
 
     /** Extra lightParams.x bits for cost experiments; 0 outside them. */
     @Volatile var lightDebugFlags = 0
@@ -79,7 +80,8 @@ internal object ReferenceScenario {
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
     @Volatile private var shotWidth = 0
-    private val original = Config(LuminaConfig.learnedLightSampling, LuminaConfig.oneRayBounces, 0, LuminaConfig.takerMaxBounces)
+    private val original = Config(LuminaConfig.learnedLightSampling, LuminaConfig.oneRayBounces, 0, LuminaConfig.takerMaxBounces,
+        LuminaConfig.halfResolutionBounces)
 
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
@@ -262,6 +264,7 @@ internal object ReferenceScenario {
         LuminaConfig.oneRayBounces = config.oneRay
         lightDebugFlags = config.debugFlags
         LuminaConfig.takerMaxBounces = config.bounces ?: original.bounces ?: LuminaConfig.takerMaxBounces
+        LuminaConfig.halfResolutionBounces = config.halfResBounces ?: original.halfResBounces ?: LuminaConfig.halfResolutionBounces
         Lumina.luminaRenderer.requestHistoryReset()
     }
 
