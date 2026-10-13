@@ -89,6 +89,7 @@ object LuminaConfig {
     var oneRayContinue = 50          // one-ray mode: % chance a bounce continues instead of sampling a light
     var neeFirstContinuation = false // after NEE, continue with chance indirect / (indirect + direct)
     var sharedLightPick = 0          // pixels per 2^n x 2^n tile share the light pick (0 = off)
+    var worldPrimaryLists = true     // primary hits use screen-tile-sized lists kept in world space (else screen tiles)
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -139,6 +140,7 @@ object LuminaConfig {
             json.get("oneRayContinue")?.asInt?.let { oneRayContinue = it.coerceIn(5, 95) }
             json.get("neeFirstContinuation")?.asBoolean?.let { neeFirstContinuation = it }
             json.get("sharedLightPick")?.asInt?.let { sharedLightPick = it.coerceIn(0, 3) }
+            json.get("worldPrimaryLists")?.asBoolean?.let { worldPrimaryLists = it }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
@@ -185,6 +187,7 @@ object LuminaConfig {
             addProperty("oneRayContinue", oneRayContinue)
             addProperty("neeFirstContinuation", neeFirstContinuation)
             addProperty("sharedLightPick", sharedLightPick)
+            addProperty("worldPrimaryLists", worldPrimaryLists)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

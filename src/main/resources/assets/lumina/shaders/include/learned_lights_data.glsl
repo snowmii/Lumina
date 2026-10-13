@@ -88,6 +88,7 @@ const uint LL_DEBUG_NO_TRAIN = 4u;
 const uint LL_DEBUG_NO_NEE_TRACE = 8u;
 const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
 const uint LL_DEBUG_FIXED_TILES = 4096u;   // old fixed 8x8 tile lookup (A/B)
+const uint LL_DEBUG_NO_CELL_JITTER = 16384u; // world lists: look up the exact block face (A/B)
 const uint LL_DEBUG_NO_REPROJECTION = 8192u; // sample the tile at the current pixel, not where the surface was (A/B)
 const uint LL_DEBUG_MARK_INVALID = 2048u; // store NaN where a sample was dropped as non-finite (reference tool counts it)
 

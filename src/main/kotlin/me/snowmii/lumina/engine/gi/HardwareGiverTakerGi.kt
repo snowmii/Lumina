@@ -243,7 +243,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                             lightLearn.useSettingsOf(reflection)
                             updateBindings(lightLearn, albedoBinding, normalBinding, storageOutput, storageReflection, accelerationBindings, storageGuides)
                             lightLearn.dispatch(commandBuffer, lights.tilesX(frame.width), lights.tilesY(frame.height))
-                            if (frame.frameIndex % LearnedLights.CELL_RESOLVE_INTERVAL == 0) {
+                            if (frame.frameIndex % LearnedLights.CELL_RESOLVE_INTERVAL == 0 || LuminaConfig.worldPrimaryLists) {
                                 lightLearn.dispatchGroups(commandBuffer, LearnedLights.CELL_CAPACITY / 64, 1, phase = 1)
                             }
                         }
@@ -336,6 +336,7 @@ object HardwareGiverTakerGi : AutoCloseable {
         (if (frame.oneRayBounces) 2 else 0) or
         (if (LuminaConfig.learnedCellLists) 0 else 16) or
         (if (LuminaConfig.neeFirstContinuation) 128 else 0) or
+        (if (LuminaConfig.worldPrimaryLists) 32768 else 0) or
         me.snowmii.lumina.ReferenceScenario.lightDebugFlags
 
     /** lightParams.w knob fields, layout in learned_lights.glsl. */

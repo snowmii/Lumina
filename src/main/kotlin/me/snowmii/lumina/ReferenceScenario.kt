@@ -52,6 +52,7 @@ internal object ReferenceScenario {
         "cells" to ({ LuminaConfig.learnedCellLists } to { v -> LuminaConfig.learnedCellLists = v.flag() }),
         "neeFirst" to ({ LuminaConfig.neeFirstContinuation } to { v -> LuminaConfig.neeFirstContinuation = v.flag() }),
         "sharedPick" to ({ LuminaConfig.sharedLightPick } to { v -> LuminaConfig.sharedLightPick = v.toInt() }),
+        "worldPrimary" to ({ LuminaConfig.worldPrimaryLists } to { v -> LuminaConfig.worldPrimaryLists = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
         "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
@@ -312,6 +313,8 @@ internal object ReferenceScenario {
             server.commands.performPrefixedCommand(server.createCommandSourceStack(),
                 "tp @a ${v[0]} ${v[1]} ${v[2]} ${v[3]} ${v[4]}")
         }
+        // The strafe test moves the player client-side; snap there too or later views render from the old spot.
+        Minecraft.getInstance().player?.let { place(it, 1.0) }
         logger.info("Reference view {} at {}", view, v.joinToString())
         begin(Phase.SETTLE, now)
     }

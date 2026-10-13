@@ -32,6 +32,7 @@ const uint LL_TRAIN_THRESHOLD = 214748365u; // 5% of pixels train the world-spac
 const uint LL_FLAG_ENABLED = 1u;
 const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then stop) or the BSDF continuation
 const uint LL_FLAG_NO_CELLS = 16u;   // later vertices pick from the global distribution only (no block-face lists)
+const uint LL_FLAG_WORLD_PRIMARY = 32768u; // primary hits use world-space cells sized like screen tiles (luminaScreenCellEntry)
 const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
 const float LL_NEE_FIRST_MIN = 0.25;
 
@@ -181,12 +182,47 @@ bool luminaTrainsCells(ivec2 pixel) {
 }
 
 // (block, face) of a surface vertex: the block the face belongs to and the face's dominant axis.
+// A random offset of up to half a block in the surface plane: a point reads (and trains) the list of a
+// neighbouring face as often as its own near face edges, so lists blend across blocks instead of stepping at
+// every block edge. Unbiased: the chosen list is one more random choice and MIS uses the same list.
+vec3 luminaCellJitter(vec3 geometricNormal, inout uint seed) {
+    if ((uint(lightParams.x) & LL_DEBUG_NO_CELL_JITTER) != 0u) return vec3(0.0);
+    vec3 tangent, bitangent;
+    luminaOrthonormalBasis(normalize(geometricNormal), tangent, bitangent);
+    return tangent * (luminaNextFloat(seed) - 0.5) + bitangent * (luminaNextFloat(seed) - 0.5);
+}
+
+uint luminaFaceIndex(vec3 n) {
+    vec3 a = abs(n);
+    return a.x >= a.y && a.x >= a.z ? (n.x >= 0.0 ? 0u : 1u) : (a.y >= a.z ? (n.y >= 0.0 ? 2u : 3u) : (n.z >= 0.0 ? 4u : 5u));
+}
+
+int luminaCellEntryHashed(uint h, bool insert);
+
 int luminaCellEntry(vec3 position, vec3 geometricNormal, bool insert) {
     vec3 n = normalize(geometricNormal);
-    vec3 a = abs(n);
-    uint face = a.x >= a.y && a.x >= a.z ? (n.x >= 0.0 ? 0u : 1u) : (a.y >= a.z ? (n.y >= 0.0 ? 2u : 3u) : (n.z >= 0.0 ? 4u : 5u));
     ivec3 block = ivec3(floor(position - n * 0.01)) + sceneData.xyz * 16;
-    uint h = luminaBlockHash(block) ^ luminaLightHash(face + 1u);
+    return luminaCellEntryHashed(luminaBlockHash(block) ^ luminaLightHash(luminaFaceIndex(n) + 1u), insert);
+}
+
+// NEE-AT's screen tiles, kept in world space: a cell is sized to cover about 8x8 pixels at the surface's
+// distance (power-of-two sizes from 1/8 to 16 blocks), keyed by its world position, size and facing. Lists stay
+// attached to surfaces, so moving or turning the camera needs no reprojection. Shares the cell hash table.
+int luminaScreenCellEntry(vec3 position, vec3 geometricNormal, float pixelFootprint, inout uint seed, bool insert) {
+    vec3 n = normalize(geometricNormal);
+    int level = clamp(int(round(log2(max(pixelFootprint * 8.0, 1.0e-6)))), -3, 4);
+    float size = exp2(float(level));
+    vec3 tangent, bitangent;
+    luminaOrthonormalBasis(n, tangent, bitangent);
+    vec3 jitter = (uint(lightParams.x) & LL_DEBUG_NO_CELL_JITTER) != 0u ? vec3(0.0)
+        : (tangent * (luminaNextFloat(seed) - 0.5) + bitangent * (luminaNextFloat(seed) - 0.5)) * size;
+    ivec3 anchor = level >= 0 ? (sceneData.xyz * 16) >> level : (sceneData.xyz * 16) << (-level);
+    ivec3 cell = ivec3(floor((position + jitter - n * 0.01) / size)) + anchor;
+    uint h = luminaBlockHash(cell) ^ luminaLightHash(luminaFaceIndex(n) + 1u + uint(level + 8) * 8u + 0x100u);
+    return luminaCellEntryHashed(h, insert);
+}
+
+int luminaCellEntryHashed(uint h, bool insert) {
     uint key = luminaLightHash(h ^ 0x5BD1E995u) | 1u; // fingerprint: a collision only shares a list
     uint mask = lightWords[LL_HDR_CELL_MASK];
     uint cells = lightWords[LL_HDR_CELLS];

@@ -175,6 +175,10 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.sharedLightPick,
     ) { LuminaConfig.sharedLightPick = it }
 
+    private val worldPrimaryLists = toggle("options.lumina.world_primary_lists", LuminaConfig.worldPrimaryLists) {
+        LuminaConfig.worldPrimaryLists = it
+    }
+
     private fun toggle(key: String, initial: Boolean, setter: (Boolean) -> Unit) = OptionInstance.createBoolean(
         key, OptionInstance.cachedConstantTooltip(Component.translatable("$key.tooltip")), initial,
     ) {
@@ -224,6 +228,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(learnedSunShare)
             addBig(learnedLightDepth)
             addBig(learnedCellLists)
+            addBig(worldPrimaryLists)
             addBig(sharedLightPick)
             addBig(neeFirstContinuation)
             addBig(oneRayBounces)

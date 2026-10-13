@@ -48,5 +48,7 @@
   "options.lumina.nee_first_continuation": "Light-first bounce skipping",
   "options.lumina.nee_first_continuation.tooltip": "After light sampling, skip the next bounce more often where direct light dominates. Brightness stays correct; noise moves.",
   "options.lumina.shared_light_pick": "Shared light pick",
-  "options.lumina.shared_light_pick.tooltip": "Neighbouring pixels pick the same light: 0 off, 1 = 2x2, 2 = 4x4, 3 = 8x8. Faster rays, more correlated noise."
+  "options.lumina.shared_light_pick.tooltip": "Neighbouring pixels pick the same light: 0 off, 1 = 2x2, 2 = 4x4, 3 = 8x8. Faster rays, more correlated noise.",
+  "options.lumina.world_primary_lists": "World-space screen light lists",
+  "options.lumina.world_primary_lists.tooltip": "Screen-tile-sized light lists (about 8x8 pixels) kept in world space, so they stay on their surfaces when you move or turn. Off: screen tiles with reprojection."
 }

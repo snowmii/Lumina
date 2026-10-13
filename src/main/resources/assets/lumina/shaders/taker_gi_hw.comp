@@ -387,6 +387,12 @@ void main() {
         // Screen-space list at the primary hit; every pixel trains its tile.
         vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
         float coneSpread = luminaPixelConeSpread(projection, vec2(size));
+        if ((uint(lightParams.x) & LL_FLAG_WORLD_PRIMARY) != 0u) {
+            // Screen-tile-sized lists kept in world space (luminaScreenCellEntry); every pixel trains, like tiles.
+            tileEntry = luminaScreenCellEntry(primary.surfacePos, primary.geometricNormal,
+                distance(eye, primary.surfacePos) * coneSpread, seed, true);
+            tileListEntry = luminaListUsable(tileEntry) ? tileEntry : -1;
+        } else {
         // Lists were trained last frame at last frame's pixel positions: sample the tile where this surface was
         // then (camera motion reprojection), train the tile where it is now. Off-screen history falls back to now.
         ivec2 offset = luminaTileOffset(seed);
@@ -404,6 +410,7 @@ void main() {
         tileListEntry = luminaListUsable(historyEntry) ? historyEntry : -1;
         // Racy by design: any of the tile's pixels may name where its surfaces came from.
         if (tileEntry >= 0 && historyTile >= 0) lightWords[uint(tileEntry) + LL_E_HISTORY] = uint(historyTile) + 1u;
+        }
         luminaSetPickSeed(pixel, -1);
         LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), primary.surfacePos,
             primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
@@ -652,7 +659,7 @@ void main() {
                     // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
                     // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
                     bool trains = runNee && luminaTrainsCells(pixel);
-                    cellEntry = luminaCellEntry(hit.position, lightNormal, trains);
+                    cellEntry = luminaCellEntry(hit.position + luminaCellJitter(lightNormal, seed), lightNormal, trains);
                     cellTrainEntry = trains ? cellEntry : -1;
                     cellEntry = luminaListUsable(cellEntry) ? cellEntry : -1;
                 }
