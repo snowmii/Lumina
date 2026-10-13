@@ -29,37 +29,56 @@ const float LL_REPLACE_HYSTERESIS = 2.0;  // a newcomer must score this many tim
 const float LL_SCORE_FLOOR = 0.05;        // listed lights keep this share of the mean score (shadowed now, maybe not later)
 const uint LL_EVICT_AFTER_FRAMES = 240u;
 
-void resolveEntry(uint e, float alpha) {
+// Folds e's training (lights in LL_E_TRAIN with LL_E_ACC sums) into the list held by src (e itself for cells; for
+// tiles, last frame's list of the tile the surfaces came from) and writes the merged list to e.
+void resolveEntry(uint e, uint src, float alpha) {
     uint total = lightWords[e + LL_E_TOTAL];
-    uint newLight = lightWords[e + LL_E_NEW_LIGHT];
-    if (total == 0u && newLight == 0u) return;
     float inverseTotal = 1.0 / float(max(total, 1u));
-    uint count = lightWords[e + LL_E_COUNT];
+    uint count = lightWords[src + LL_E_COUNT];
     float a = count == 0u ? 1.0 : alpha;
 
     uint lights[8];
     float scores[8];
-    bool listed = false;
     for (uint s = 0u; s < LL_SLOTS; ++s) {
-        lights[s] = lightWords[e + LL_E_LIGHT + s];
-        float estimate = float(lightWords[e + LL_E_ACC + s]) / LL_FIXED * inverseTotal;
-        scores[s] = lights[s] == 0u ? 0.0 : mix(uintBitsToFloat(lightWords[e + LL_E_SCORE + s]), estimate, a);
-        lightWords[e + LL_E_ACC + s] = 0u;
-        listed = listed || (newLight != 0u && lights[s] == newLight);
+        lights[s] = lightWords[src + LL_E_LIGHT + s];
+        scores[s] = uintBitsToFloat(lightWords[src + LL_E_SCORE + s]);
     }
-    if (newLight != 0u && !listed) {
+    bool trained = total > 0u;
+    // Listed lights: blend in this round's estimate (0 when sampled but never scored).
+    if (trained) {
+        for (uint s = 0u; s < LL_SLOTS; ++s) {
+            if (lights[s] == 0u) continue;
+            float estimate = 0.0;
+            for (uint t = 0u; t < LL_SLOTS; ++t) {
+                if (lightWords[e + LL_E_TRAIN + t] == lights[s]) estimate = float(lightWords[e + LL_E_ACC + t]) / LL_FIXED * inverseTotal;
+            }
+            scores[s] = mix(scores[s], estimate, a);
+        }
+    }
+    // Newcomers: trained lights not listed replace the weakest slot when clearly stronger.
+    for (uint t = 0u; t < LL_SLOTS; ++t) {
+        uint candidate = lightWords[e + LL_E_TRAIN + t];
+        if (candidate == 0u) continue;
+        bool listed = false;
+        for (uint s = 0u; s < LL_SLOTS; ++s) listed = listed || lights[s] == candidate;
+        if (listed) continue;
+        float newScore = float(lightWords[e + LL_E_ACC + t]) / LL_FIXED * inverseTotal;
         uint weakest = 0u;
         for (uint s = 1u; s < LL_SLOTS; ++s) {
-            float candidate = lights[s] == 0u ? -1.0 : scores[s];
-            float current = lights[weakest] == 0u ? -1.0 : scores[weakest];
-            if (candidate < current) weakest = s;
+            float c = lights[s] == 0u ? -1.0 : scores[s];
+            float w = lights[weakest] == 0u ? -1.0 : scores[weakest];
+            if (c < w) weakest = s;
         }
-        float newScore = float(lightWords[e + LL_E_NEW_SCORE]) / LL_FIXED * inverseTotal;
         if (lights[weakest] == 0u || newScore > LL_REPLACE_HYSTERESIS * scores[weakest]) {
-            lights[weakest] = newLight;
+            lights[weakest] = candidate;
             scores[weakest] = newScore;
         }
     }
+    for (uint t = 0u; t < LL_SLOTS; ++t) {
+        lightWords[e + LL_E_TRAIN + t] = 0u;
+        lightWords[e + LL_E_ACC + t] = 0u;
+    }
+    lightWords[e + LL_E_TOTAL] = 0u;
 
     float sum = 0.0;
     for (uint s = 0u; s < LL_SLOTS; ++s) sum += scores[s];
@@ -70,7 +89,7 @@ void resolveEntry(uint e, float alpha) {
         weights[s] = lights[s] == 0u ? 0.0 : scores[s] + floorScore;
         weightSum += weights[s];
     }
-    // Monotone u16 CDF ending at 65535; an all-zero CDF marks the list unusable.
+    // Monotone u16 CDF ending at 65535; count 0 marks the list unusable.
     float cumulative = 0.0;
     uint previous = 0u;
     for (uint pair = 0u; pair < LL_SLOTS / 2u; ++pair) {
@@ -92,18 +111,23 @@ void resolveEntry(uint e, float alpha) {
         lightWords[e + LL_E_LIGHT + s] = lights[s];
         lightWords[e + LL_E_SCORE + s] = floatBitsToUint(scores[s]);
     }
-    lightWords[e + LL_E_COUNT] = weightSum > 0.0 ? min(count + 1u, 1000u) : 0u;
-    lightWords[e + LL_E_TOTAL] = 0u;
-    lightWords[e + LL_E_NEW_LIGHT] = 0u;
-    lightWords[e + LL_E_NEW_SCORE] = 0u;
+    lightWords[e + LL_E_COUNT] = weightSum > 0.0 ? min(count + (trained ? 1u : 0u), 1000u) : 0u;
 }
 
 void main() {
     if (phase == 0) {
         uvec2 tile = gl_GlobalInvocationID.xy;
         uint index = tile.y * uint(lightParams.y) + tile.x;
-        if (tile.x >= uint(lightParams.y) || index >= lightWords[LL_HDR_TILE_COUNT]) return;
-        resolveEntry(lightWords[LL_HDR_TILES] + index * LL_ENTRY_STRIDE, LL_TILE_ALPHA);
+        uint tiles = lightWords[LL_HDR_TILE_COUNT];
+        if (tile.x >= uint(lightParams.y) || index >= tiles) return;
+        // Write set = this frame's training; read set = last frame's lists, reprojected per tile.
+        uint writeSet = (uint(samplingInfo.y) + 1u) & 1u;
+        uint e = lightWords[LL_HDR_TILES] + (writeSet * tiles + index) * LL_ENTRY_STRIDE;
+        uint history = lightWords[e + LL_E_HISTORY];
+        uint sourceTile = history != 0u && history - 1u < tiles ? history - 1u : index;
+        uint src = lightWords[LL_HDR_TILES] + ((1u - writeSet) * tiles + sourceTile) * LL_ENTRY_STRIDE;
+        lightWords[e + LL_E_HISTORY] = 0u;
+        resolveEntry(e, src, LL_TILE_ALPHA);
         return;
     }
     uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
@@ -115,5 +139,5 @@ void main() {
         return;
     }
     uint count = lightWords[e + LL_E_COUNT];
-    resolveEntry(e, max(1.0 / float(count + 1u), LL_CELL_MIN_ALPHA));
+    resolveEntry(e, e, max(1.0 / float(count + 1u), LL_CELL_MIN_ALPHA));
 }

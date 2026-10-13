@@ -74,7 +74,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
         val catalogOffset = catalogOffset(tiles)
         scratch[0] = HEADER_WORDS
         scratch[1] = tiles
-        scratch[2] = HEADER_WORDS + tiles * ENTRY_STRIDE
+        scratch[2] = HEADER_WORDS + 2 * tiles * ENTRY_STRIDE
         scratch[3] = CELL_CAPACITY - 1
         scratch[4] = catalogOffset
         scratch[5] = catalog.count
@@ -138,6 +138,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
         const val CELL_RESOLVE_INTERVAL = 4
         const val REBUILD_FRAMES = 8
 
-        fun catalogOffset(tiles: Int): Int = HEADER_WORDS + (tiles + CELL_CAPACITY) * ENTRY_STRIDE
+        /** Two tile sets (double-buffered by frame parity), the cell table, then the catalog. */
+        fun catalogOffset(tiles: Int): Int = HEADER_WORDS + (2 * tiles + CELL_CAPACITY) * ENTRY_STRIDE
     }
 }

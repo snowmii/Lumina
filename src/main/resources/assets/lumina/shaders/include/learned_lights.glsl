@@ -140,14 +140,23 @@ vec3 luminaSampleLightCone(vec3 axis, float oneMinusCos, inout uint seed) {
 // uniform in [-4, 3]^2, so the tile a pixel samples from blends smoothly into its neighbours' instead of
 // switching at hard 8-pixel edges (blocky gradients under Ray Reconstruction). Unbiased: the chosen list is just
 // one more random choice, and the BSDF-hit MIS weight uses the same list (PathState.lightEntry).
-int luminaTileEntry(ivec2 pixel, inout uint seed) {
-    if ((uint(lightParams.x) & LL_DEBUG_FIXED_TILES) == 0u) {
-        pixel += ivec2(int(luminaNextFloat(seed) * 8.0) - 4, int(luminaNextFloat(seed) * 8.0) - 4);
-        pixel = max(pixel, ivec2(0));
-    }
+ivec2 luminaTileOffset(inout uint seed) {
+    if ((uint(lightParams.x) & LL_DEBUG_FIXED_TILES) != 0u) return ivec2(0);
+    return ivec2(int(luminaNextFloat(seed) * 8.0) - 4, int(luminaNextFloat(seed) * 8.0) - 4);
+}
+
+// Tile index of a pixel, or -1 outside the tile grid.
+int luminaTileIndex(ivec2 pixel) {
+    pixel = max(pixel, ivec2(0));
     uint tile = uint(pixel.y >> 3) * uint(lightParams.y) + uint(pixel.x >> 3);
-    if (tile >= lightWords[LL_HDR_TILE_COUNT]) return -1;
-    return int(lightWords[LL_HDR_TILES] + tile * LL_ENTRY_STRIDE);
+    return tile < lightWords[LL_HDR_TILE_COUNT] ? int(tile) : -1;
+}
+
+// Entry of a tile in the read set (last frame's lists) or the write set (this frame's training).
+int luminaTileEntry(int tile, bool writeSet) {
+    if (tile < 0) return -1;
+    uint set = (uint(samplingInfo.y) + (writeSet ? 1u : 0u)) & 1u;
+    return int(lightWords[LL_HDR_TILES] + (set * lightWords[LL_HDR_TILE_COUNT] + uint(tile)) * LL_ENTRY_STRIDE);
 }
 
 bool luminaOneRayBounces() {

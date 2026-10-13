@@ -3,7 +3,9 @@
 
 // Learned light lists shared by the taker (sampling, training) and light_learn_hw.comp (resolve).
 // One storage buffer; layout must match LearnedLights.kt:
-//   header[16] | screen tiles (8x8 px) | world cells (block, face) hash table | emitter catalog (lights, alias, hash)
+//   header[16] | screen tiles (8x8 px) x 2 | world cells (block, face) hash table | emitter catalog (lights, alias, hash)
+// Screen tiles are double-buffered by frame parity: a frame samples last frame's lists (read set) at the tile
+// where each surface was then, and trains / resolves the other set (write set) at the tile where it is now.
 // Every list entry is LL_ENTRY_STRIDE words: K = 8 learned lights with a u16 CDF, plus the training
 // accumulators the next resolve folds in. A list only changes sampling probabilities, never what is estimated.
 // Everything sampling reads (CDF, lights, count, cell key) shares the entry's first 64-byte line: one miss per
@@ -12,8 +14,8 @@ layout(std430, set = 0, binding = 25) buffer LuminaLearnedLights {
     uint lightWords[];
 };
 
-const uint LL_HDR_TILES = 0u;        // word offset of tile entries
-const uint LL_HDR_TILE_COUNT = 1u;
+const uint LL_HDR_TILES = 0u;        // word offset of tile set 0; set 1 follows it
+const uint LL_HDR_TILE_COUNT = 1u;   // tiles per set
 const uint LL_HDR_CELLS = 2u;        // word offset of cell entries
 const uint LL_HDR_CELL_MASK = 3u;    // cell capacity - 1 (power of two)
 const uint LL_HDR_LIGHTS = 4u;       // 4 words per light: x, y & 0xFFFF | level << 16, z, emissive bounds
@@ -29,11 +31,11 @@ const uint LL_E_LIGHT = 4u;          // [8] light index + 1, 0 = empty
 const uint LL_E_COUNT = 12u;         // resolves so far (0 = not usable yet; > 0 implies a complete CDF)
 const uint LL_E_KEY = 13u;           // cells: key fingerprint (0 = free)
 const uint LL_E_STAMP = 14u;         // cells: frame of the last training write
+const uint LL_E_HISTORY = 15u;       // tiles: read-set tile index + 1 this tile's surfaces came from (0: itself)
 const uint LL_E_SCORE = 16u;         // [8] f32 EMA score
-const uint LL_E_ACC = 24u;           // [8] fixed-point score sums since the last resolve
+const uint LL_E_ACC = 24u;           // [8] fixed-point score sums since the last resolve, per LL_E_TRAIN slot
 const uint LL_E_TOTAL = 32u;         // NEE samples since the last resolve
-const uint LL_E_NEW_LIGHT = 33u;     // best newcomer light + 1 (racy by design: any strong newcomer will do)
-const uint LL_E_NEW_SCORE = 34u;     // its fixed-point score
+const uint LL_E_TRAIN = 33u;         // [8] light + 1 each LL_E_ACC slot trains (claimed by CAS; 0 = free)
 const uint LL_ENTRY_STRIDE = 48u;
 
 const float LL_FIXED = 1024.0;
@@ -86,6 +88,7 @@ const uint LL_DEBUG_NO_TRAIN = 4u;
 const uint LL_DEBUG_NO_NEE_TRACE = 8u;
 const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
 const uint LL_DEBUG_FIXED_TILES = 4096u;   // old fixed 8x8 tile lookup (A/B)
+const uint LL_DEBUG_NO_REPROJECTION = 8192u; // sample the tile at the current pixel, not where the surface was (A/B)
 const uint LL_DEBUG_MARK_INVALID = 2048u; // store NaN where a sample was dropped as non-finite (reference tool counts it)
 
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
@@ -95,14 +98,18 @@ void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
     if (light == LL_NO_LIGHT || !(score > 0.0)) return;
     uint q = uint(min(score, LL_SCORE_CAP) * LL_FIXED + 0.5);
     if (q == 0u) return;
-    for (uint s = 0u; s < LL_SLOTS; ++s) {
-        if (lightWords[e + LL_E_LIGHT + s] == light + 1u) {
+    // Training slots are keyed by light, independent of the sampled list's layout (tiles sample last frame's
+    // list of another tile). A full table drops the sample: training only shapes the pdf, never the estimate.
+    uint start = luminaLightHash(light) & (LL_SLOTS - 1u);
+    for (uint probe = 0u; probe < LL_SLOTS; ++probe) {
+        uint s = (start + probe) & (LL_SLOTS - 1u);
+        uint current = lightWords[e + LL_E_TRAIN + s];
+        if (current == 0u) current = atomicCompSwap(lightWords[e + LL_E_TRAIN + s], 0u, light + 1u);
+        if (current == 0u || current == light + 1u) {
             atomicAdd(lightWords[e + LL_E_ACC + s], q);
             return;
         }
     }
-    uint previous = atomicMax(lightWords[e + LL_E_NEW_SCORE], q);
-    if (q > previous) lightWords[e + LL_E_NEW_LIGHT] = light + 1u;
 }
 
 #endif

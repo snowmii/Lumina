@@ -387,8 +387,23 @@ void main() {
         // Screen-space list at the primary hit; every pixel trains its tile.
         vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
         float coneSpread = luminaPixelConeSpread(projection, vec2(size));
-        tileEntry = luminaTileEntry(pixel, seed);
-        tileListEntry = luminaListUsable(tileEntry) ? tileEntry : -1;
+        // Lists were trained last frame at last frame's pixel positions: sample the tile where this surface was
+        // then (camera motion reprojection), train the tile where it is now. Off-screen history falls back to now.
+        ivec2 offset = luminaTileOffset(seed);
+        ivec2 historyPixel = pixel;
+        if ((uint(lightParams.x) & LL_DEBUG_NO_REPROJECTION) == 0u) {
+            vec2 previous = vec2(pixel) + 0.5 + reflectionMotion(primary.surfacePos, 0.0) * 0.5 * vec2(size);
+            if (all(greaterThanEqual(previous, vec2(0.0))) && all(lessThan(previous, vec2(size)))) {
+                historyPixel = ivec2(previous);
+            }
+        }
+        int tile = luminaTileIndex(pixel + offset);
+        int historyTile = luminaTileIndex(historyPixel + offset);
+        tileEntry = luminaTileEntry(tile, true);
+        int historyEntry = luminaTileEntry(historyTile, false);
+        tileListEntry = luminaListUsable(historyEntry) ? historyEntry : -1;
+        // Racy by design: any of the tile's pixels may name where its surfaces came from.
+        if (tileEntry >= 0 && historyTile >= 0) lightWords[uint(tileEntry) + LL_E_HISTORY] = uint(historyTile) + 1u;
         luminaSetPickSeed(pixel, -1);
         LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), primary.surfacePos,
             primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
