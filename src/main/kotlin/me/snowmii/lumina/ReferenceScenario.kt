@@ -69,8 +69,10 @@ internal object ReferenceScenario {
 
     private val motion = System.getProperty("lumina.reference.motion", "true").toBoolean()
     private const val MOTION_SETTLE = 150
-    private const val MOTION_FRAMES = 60
-    private const val MOTION_STRAFE = 3.0
+    /** Strafe: `-Preference.strafe` blocks over `-Preference.strafeFrames` frames (default 3 over 60). */
+    private val MOTION_FRAMES = Integer.getInteger("lumina.reference.strafeFrames", 60).coerceAtLeast(2)
+    private val MOTION_STRAFE = System.getProperty("lumina.reference.strafe", "3").toDouble()
+    private var saveMovingRaw = false
     private const val AFTER_FRAMES = 256
     private val GHOST_FRAMES = intArrayOf(1, 2, 4, 8, 16, 32, 64, 128)
     private const val FLICKER_FROM = 192
@@ -92,6 +94,11 @@ internal object ReferenceScenario {
     private var last: FloatArray? = null
     private val errors = ArrayList<Double>()
     private val brightness = ArrayList<Double>()
+    /** Invalid (NaN/Inf) pixels seen by the RR input readback: color, normal, diffuse, specular; frames with any. */
+    private val invalid = LongArray(4)
+    private var invalidFrames = 0
+    /** Per-pixel count of invalid RR color while measuring (saved as `*_invalid.png` when any). */
+    private var invalidHits = IntArray(0)
     /** GPU zone durations (ms) while measuring; wall time would include this tool's own readback. */
     private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_LIGHT_LEARN to ArrayList())
     private val rows = ArrayList<String>()
@@ -105,7 +112,7 @@ internal object ReferenceScenario {
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
     @JvmStatic
-    fun wantsRadiance(): Boolean = active && (phase == Phase.REFERENCE || phase == Phase.MEASURE)
+    fun wantsRadiance(): Boolean = active && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP
 
     fun recordGpu(zone: String, nanos: Long) {
         if (phase == Phase.MEASURE) gpuMs[zone]?.add(nanos / 1e6)
@@ -175,17 +182,25 @@ internal object ReferenceScenario {
             // Ray Reconstruction after a lateral strafe: settle at A, glide to the view pose B, then score the
             // final image's convergence to its own settled state (ghosting) and frame-to-frame change (boiling).
             Phase.MOTION_A -> {
+                checkValidity()
                 place(player, 0.0)
                 if (++count >= MOTION_SETTLE) begin(Phase.MOTION_MOVE, now)
             }
             Phase.MOTION_MOVE -> {
+                checkValidity()
                 place(player, ++count / MOTION_FRAMES.toDouble())
+                if (count == MOTION_FRAMES / 2) {
+                    // Mid-strafe: the RR output and the next raw RR input, as images.
+                    shoot(mc, -1)
+                    saveMovingRaw = true
+                }
                 if (count >= MOTION_FRAMES) {
                     shots.clear()
                     begin(Phase.MOTION_AFTER, now)
                 }
             }
             Phase.MOTION_AFTER -> {
+                checkValidity()
                 place(player, 1.0)
                 if (count < AFTER_FRAMES) {
                     val frame = ++count
@@ -255,6 +270,7 @@ internal object ReferenceScenario {
         val name = configs[config].first
         writeLuma("v${view}_${name}_after1", shots[1])
         writeLuma("v${view}_${name}_settled", settled)
+        writeLuma("v${view}_${name}_moving", shots[-1])
         val ghosts = GHOST_FRAMES.map { k -> shots[k]?.let { mae(it, settled) } ?: Double.NaN }
         val flicker = (FLICKER_FROM + 1..AFTER_FRAMES).mapNotNull { t ->
             val a = shots[t] ?: return@mapNotNull null
@@ -292,6 +308,7 @@ internal object ReferenceScenario {
     private fun startConfig(now: Long) {
         setConfig(configs[config].second)
         errors.clear(); brightness.clear(); gpuMs.values.forEach { it.clear() }
+        invalid.fill(0L); invalidFrames = 0; invalidHits.fill(0)
         begin(Phase.WARMUP, now)
     }
 
@@ -313,8 +330,30 @@ internal object ReferenceScenario {
         mc.player?.let { it.yRot = v[3].toFloat(); it.xRot = v[4].toFloat() }
     }
 
+    /** Motion phases: only the validity check, no image scoring. */
+    private fun checkValidity() {
+        HardwareGiverTakerGi.pollRadiance()?.let { (frame, _) ->
+            countInvalid(frame.nonFinite)
+            if (saveMovingRaw && frame.rgb.size == width * height * 3) {
+                saveMovingRaw = false
+                write("v${view}_${configs[config].first}_moving_raw", frame.rgb)
+            }
+        }
+    }
+
+    private fun countInvalid(nonFinite: IntArray) {
+        if (nonFinite.any { it > 0 }) invalidFrames++
+        for (i in nonFinite.indices.take(invalid.size)) invalid[i] += nonFinite[i].toLong()
+    }
+
     private fun poll(): FloatArray? {
-        val (frame, size) = HardwareGiverTakerGi.pollRadiance() ?: return null
+        val (readback, size) = HardwareGiverTakerGi.pollRadiance() ?: return null
+        if (phase == Phase.MEASURE) {
+            countInvalid(readback.nonFinite)
+            if (invalidHits.size != readback.rgb.size / 3) invalidHits = IntArray(readback.rgb.size / 3)
+            readback.invalidColor.stream().forEach { invalidHits[it]++ }
+        }
+        val frame = readback.rgb
         if (size.first != width || size.second != height) {
             check(phase == Phase.REFERENCE && count == 0) { "Resolution changed during the reference run" }
             width = size.first
@@ -338,13 +377,20 @@ internal object ReferenceScenario {
     private fun finishConfig() {
         val name = configs[config].first
         last?.let { write("v${view}_$name", it) }
+        if (invalidHits.any { it > 0 }) {
+            val image = BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY)
+            for (y in 0..<height) for (x in 0..<width) {
+                image.raster.setSample(x, y, 0, if (invalidHits[y * width + x] > 0) 255 else 0)
+            }
+            ImageIO.write(image, "png", checkNotNull(directory).resolve("v${view}_${name}_invalid.png").toFile())
+        }
         fun List<Double>.mean() = if (isEmpty()) Double.NaN else average()
         fun List<Double>.p95() = if (isEmpty()) Double.NaN else sorted()[((size - 1) * 0.95).toInt()]
         val frame = gpuMs.getValue(GPU_FRAME)
         val gi = gpuMs.getValue(GPU_GI)
         val row = listOf(view, name, errors.mean(), brightness.mean(), frame.mean(), frame.p95(), gi.mean(), gi.p95(),
             gpuMs.getValue(GPU_LIGHT_LEARN).mean().let { if (it.isNaN()) 0.0 else it }, errors.size, LuminaConfig.takerSamplesPerPixel, LuminaConfig.takerMaxBounces, width, height).joinToString(",") +
-            (if (motion) ",$motionColumns" else "")
+            (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
         rows += row
         logger.info("Reference result {}", row)
     }
@@ -364,6 +410,7 @@ internal object ReferenceScenario {
         Files.writeString(out.resolve("summary.csv"), buildString {
             append("view,config,relmse,brightness_ratio,gpu_frame_ms,gpu_frame_ms_p95,gi_ms,gi_ms_p95,light_learn_ms,frames,spp,bounces,width,height")
             if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker,flicker_p99_levels")
+            append(",invalid_frames,invalid_color_px,invalid_normal_px,invalid_diffuse_px,invalid_specular_px")
             appendLine()
             rows.forEach(::appendLine)
         })

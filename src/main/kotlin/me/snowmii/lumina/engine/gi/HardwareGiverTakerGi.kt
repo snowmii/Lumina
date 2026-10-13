@@ -117,8 +117,8 @@ object HardwareGiverTakerGi : AutoCloseable {
 
     fun pollExposure() { exposureMeter?.poll() }
 
-    /** Latest resolved radiance (reference tool), see [RadianceReadback.poll]. */
-    internal fun pollRadiance(): Pair<FloatArray, Pair<Int, Int>>? {
+    /** Latest resolved radiance and guide validity (reference tool), see [RadianceReadback.poll]. */
+    internal fun pollRadiance(): Pair<RadianceReadback.Frame, Pair<Int, Int>>? {
         val readback = radianceReadback ?: return null
         return readback.poll()?.let { it to readback.size() }
     }
@@ -264,7 +264,13 @@ object HardwareGiverTakerGi : AutoCloseable {
                     }
 
                     if (me.snowmii.lumina.ReferenceScenario.wantsRadiance()) {
-                        radianceReadback?.record(commandBuffer, storageOutput, frame.width, frame.height)
+                        // Color first, then the RGBA16F RR guides when they are written this frame.
+                        val guides = if (frame.specularReprojection != null) listOfNotNull(
+                            storageGuides[HardwareGiverTakerGiLayout.NORMAL_OUTPUT_BINDING],
+                            storageGuides[HardwareGiverTakerGiLayout.DIFFUSE_OUTPUT_BINDING],
+                            storageGuides[HardwareGiverTakerGiLayout.SPECULAR_OUTPUT_BINDING],
+                        ) else emptyList()
+                        radianceReadback?.record(commandBuffer, listOf(storageOutput) + guides, frame.width, frame.height)
                     }
 
                     // Meter only after all lighting/reconstruction passes have finished.
@@ -437,7 +443,8 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(
-                    if (frame.learnedLightScene != null) learnedLightFlags(frame) else 0,
+                    (if (frame.learnedLightScene != null) learnedLightFlags(frame) else 0) or
+                        (me.snowmii.lumina.ReferenceScenario.lightDebugFlags and 2048), // LL_DEBUG_MARK_INVALID also with learned lights off
                     (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE,
                     me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance.toRawBits(),
                     learnedLightKnobs(),
