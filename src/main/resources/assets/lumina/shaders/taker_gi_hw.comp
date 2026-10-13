@@ -627,18 +627,29 @@ void main() {
                     neeChoice = 1.0 - continueChoice;
                     runNee = luminaNextFloat(seed) >= continueChoice;
                 }
-                if (learnedLights && runNee) {
-                    // World-space (block, face) list at later vertices; 5% of pixels train it.
-                    bool trains = luminaTrainsCells(pixel);
+                if (learnedLights && (uint(lightParams.x) & LL_DEBUG_NO_CELLS) == 0u
+                    && (queryStep == 0 || (uint(lightParams.x) & LL_DEBUG_FIRST_BOUNCE_CELLS) == 0u)) {
+                    // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
+                    // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
+                    bool trains = runNee && luminaTrainsCells(pixel);
                     cellEntry = luminaCellEntry(hit.position, lightNormal, trains);
                     cellTrainEntry = trains ? cellEntry : -1;
                     cellEntry = luminaListUsable(cellEntry) ? cellEntry : -1;
+                }
+                if (learnedLights && runNee) {
                     LuminaLightNee nee = luminaLearnedLightNee(cellEntry, LL_BETA, hit.position,
                         lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
                         path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
                         continueChoice, neeChoice, blockLightIntensity, seed);
                     direct += path.throughput * nee.radiance;
                     luminaTrainLight(cellTrainEntry, nee.light, nee.score, !luminaExactDelta(lightSurface.material));
+                    if (neeChoice >= 1.0 && continuationAvailable) {
+                        float keep = luminaNeeFirstContinue(lightSurface.material, nee.radiance);
+                        if (keep < 1.0) {
+                            if (luminaNextFloat(seed) >= keep) continuationAvailable = false;
+                            else path.throughput /= keep;
+                        }
+                    }
                 }
                 if (halfResolution && queryStep > 0) sampleLaterRadiance += direct;
                 else sampleRadiance += direct;

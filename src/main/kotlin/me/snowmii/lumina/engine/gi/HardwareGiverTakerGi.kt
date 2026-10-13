@@ -419,8 +419,11 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(
-                    if (frame.learnedLightScene != null) 1 or (if (frame.oneRayBounces) 2 else 0) else 0,
-                    (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE, 0, 0,
+                    if (frame.learnedLightScene != null) {
+                        1 or (if (frame.oneRayBounces) 2 else 0) or me.snowmii.lumina.ReferenceScenario.lightDebugFlags
+                    } else 0,
+                    (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE,
+                    me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance.toRawBits(), 0,
                 )
                 .get()
             buffer.put(settings).flip()

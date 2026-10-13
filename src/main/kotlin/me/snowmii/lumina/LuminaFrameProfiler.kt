@@ -490,9 +490,7 @@ object LuminaFrameProfiler {
             if (span.domain() == ProfileSpan.Domain.GPU && span.label().name() == Zone.GPU_ACCEL_TERRAIN.text) {
                 me.snowmii.lumina.engine.accel.HardwareRayAcceleration.recordGpuBuild(span.frame(), span.durationNanos())
             }
-            if (span.domain() == ProfileSpan.Domain.GPU && span.label().name() == Zone.GPU_GI.text) {
-                ReferenceScenario.recordGpuGi(span.durationNanos())
-            }
+            if (span.domain() == ProfileSpan.Domain.GPU) ReferenceScenario.recordGpu(span.label().name(), span.durationNanos())
             val target = if (span.domain() == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
             target.add(span, now)
         }

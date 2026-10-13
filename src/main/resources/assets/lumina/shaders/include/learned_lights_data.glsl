@@ -80,8 +80,15 @@ uint luminaListSample(int entry, float u) {
     return LL_NO_LIGHT;
 }
 
+// Cost experiments (ReferenceScenario configs only): lightParams.x bits above the mode flags.
+const uint LL_DEBUG_NO_TRAIN = 4u;
+const uint LL_DEBUG_NO_NEE_TRACE = 8u;
+const uint LL_DEBUG_NO_CELLS = 16u;
+const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
+const uint LL_DEBUG_FIRST_BOUNCE_CELLS = 64u;
+
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
-    if (entry < 0) return;
+    if (entry < 0 || (uint(lightParams.x) & LL_DEBUG_NO_TRAIN) != 0u) return;
     uint e = uint(entry);
     if (neeSample) atomicAdd(lightWords[e + LL_E_TOTAL], 1u);
     if (light == LL_NO_LIGHT || !(score > 0.0)) return;

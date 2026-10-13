@@ -25,6 +25,8 @@ const uint LL_TRAIN_THRESHOLD = 214748365u; // 5% of pixels train the world-spac
 const uint LL_FLAG_ENABLED = 1u;
 const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then stop) or the BSDF continuation
 const float LL_ONE_RAY_BSDF = 0.5;   // one-ray mode: probability of continuing instead of NEE
+const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
+const float LL_NEE_FIRST_MIN = 0.25;
 
 bool luminaLearnedLightsEnabled() {
     return (uint(lightParams.x) & LL_FLAG_ENABLED) != 0u && lightWords[LL_HDR_TOTAL_POWER] > 0u;
@@ -142,6 +144,18 @@ bool luminaOneRayBounces() {
     return (uint(lightParams.x) & LL_FLAG_ONE_RAY) != 0u;
 }
 
+// NEE-aware roulette: D is what NEE just returned here, I a rough estimate of the indirect light this vertex would
+// gather (its albedo times the metered scene luminance in lightParams.z). Continuation is kept with probability
+// q = I / (I + D), at least LL_NEE_FIRST_MIN, and divided by q: unbiased, and bounces are dropped mostly where
+// direct light already dominates. Returns 1 when the flag is off.
+float luminaNeeFirstContinue(LuminaSurface material, vec3 direct) {
+    if ((uint(lightParams.x) & LL_FLAG_NEE_FIRST) == 0u) return 1.0;
+    float indirect = (luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight + 0.04)
+        * intBitsToFloat(lightParams.z);
+    float d = luminaLuminance(direct);
+    return clamp(indirect / max(indirect + d, 1.0e-12), LL_NEE_FIRST_MIN, 1.0);
+}
+
 bool luminaTrainsCells(ivec2 pixel) {
     return luminaLightHash(uint(pixel.x) * 0x9E3779B9u ^ uint(pixel.y) * 0x85EBCA6Bu ^ uint(samplingInfo.y))
         < LL_TRAIN_THRESHOLD;
@@ -174,6 +188,37 @@ int luminaCellEntry(vec3 position, vec3 geometricNormal, bool insert) {
         }
     }
     return -1;
+}
+
+// Any surface in [0, tMax): opaque, alpha-tested cutout texel or dielectric (a BSDF path through glass resets MIS
+// and carries that light itself). First-hit termination, as luminaTraceSunVisibility.
+bool luminaBlockLightOccluded(vec3 origin, vec3 direction, float tMax) {
+    if (!(tMax > 0.0)) return false;
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        0xFFu, origin, LUMINA_RAY_T_MIN, direction, tMax);
+    while (rayQueryProceedEXT(query)) {
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint tableIndex = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu)
+            + rayQueryGetIntersectionGeometryIndexEXT(query, false);
+        uint flags = geometry[tableIndex].flags;
+        uint index = geometry[tableIndex].primitiveRefBase + rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
+        LuminaResolvedRecordBuffer resolvedRecords = geometry[tableIndex].resolvedRecords;
+        LuminaTriangleRecordBuffer fallbackRecords = geometry[tableIndex].fallbackRecords;
+        uint64_t packed = luminaRecordReference(flags, resolvedRecords, fallbackRecords, index);
+        LuminaTriangleRecord record = LuminaTriangleRecordBuffer(packed & ~uint64_t(0xFu)).records[0];
+        vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, rayQueryGetIntersectionBarycentricsEXT(query, false));
+        float alpha = luminaCandidateAlpha(geometry[tableIndex], uv);
+        if ((flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
+        bool opaque;
+        bool transmits;
+        luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), luminaRecordLayer(record.uv2Meta), opaque, transmits);
+        if (opaque || transmits) {
+            rayQueryTerminateEXT(query);
+            return true;
+        }
+    }
+    return rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
 struct LuminaLightNee {
@@ -222,12 +267,26 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
     vec3 bsdf = luminaEvaluateBsdf(material, shadingNormal, outgoing, direction);
     if (!luminaFinite(bsdf) || dot(bsdf, bsdf) <= 1.0e-16) return result;
 
-    // Nothing past the cell can belong to it; the nearest hit inside this range is the BSDF ray's nearest hit.
-    vec3 centre = vec3(l.cell - sceneData.xyz * 16) + 0.5;
-    float range = min(maxDistance, distance(position, centre) + 1.0);
+    // Same answer as "the BSDF ray's nearest hit belongs to the light cell", in two cheap queries: any surface
+    // before the emissive bounds blocks it (first-hit occlusion, like sun shadows), then a nearest-hit query
+    // only across the bounds finds the emitting surface.
+    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
+    vec3 boxMin = vec3(l.cell - sceneData.xyz * 16) + l.boundsMin - LL_BOUNDS_MARGIN;
+    vec3 boxMax = vec3(l.cell - sceneData.xyz * 16) + l.boundsMax + LL_BOUNDS_MARGIN;
+    vec3 inverse = 1.0 / direction;
+    vec3 t0 = (boxMin - origin) * inverse;
+    vec3 t1 = (boxMax - origin) * inverse;
+    vec3 near = min(t0, t1);
+    vec3 far = max(t0, t1);
+    float enter = max(max(near.x, near.y), max(near.z, 0.0));
+    float exit = min(min(far.x, far.y), min(far.z, maxDistance));
+    if (!(exit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
+    float start = max(enter - LL_BOUNDS_MARGIN, 0.0);
+    if (luminaBlockLightOccluded(origin, direction, start)) return result;
     LuminaBounceHit hit;
-    if (!luminaRayQueryNearestMaterial(luminaOffsetRayOrigin(position, geometricNormal, direction),
-        direction, range, coneWidth, coneSpread, hit)) return result;
+    if (!luminaRayQueryNearestMaterial(origin + direction * start, direction, exit - start + LL_BOUNDS_MARGIN,
+        coneWidth + start * coneSpread, coneSpread, hit)) return result;
+    hit.distance += start;
     if (hit.translucentLayer) {
         luminaResolveDielectricContact(direction, coneWidth + hit.distance * coneSpread, coneSpread, hit);
     }
@@ -250,7 +309,7 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
 // MIS weight for emission a BSDF continuation found: against the light strategy of the vertex it left.
 float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint light) {
     light = LL_NO_LIGHT;
-    if (path.lightBeta < 0.0) return 1.0;
+    if (path.lightBeta < 0.0 || (uint(lightParams.x) & LL_DEBUG_NO_HIT_WEIGHT) != 0u) return 1.0;
     light = luminaFindBlockLight(luminaHitCell(hit));
     if (light == LL_NO_LIGHT || !(path.previousBsdfPdf > 0.0)) return 1.0;
     LuminaBlockLight l = luminaLoadBlockLight(light);
