@@ -28,6 +28,16 @@ internal object ReferenceScenario {
     private val dayTime = System.getProperty("lumina.reference.time")
     /** "x,y,z,yaw,pitch;..."; empty: the player's position when the world loads. */
     private val viewSpec = System.getProperty("lumina.reference.views").orEmpty()
+    /**
+     * Named test views in ray-tracing-test-place ("x,y,z,yaw,pitch"); `-Preference.views=` takes names or coordinates.
+     * The strafe test moves sideways from each, so these are also the RR ghosting scenarios.
+     */
+    private val namedViews = mapOf(
+        "lantern" to "103.9469,-57.9375,-135.1685,-74.4355,7.2349",   // lantern-lit room (block light)
+        "sunroom" to "23.5376,-59.0,23.7,122.534,1.005",              // sunlit room
+        "wall" to "22.78,-59.0,33.897,-90.7,-0.4",                     // bounce-lit wall: black squares, blocky strips
+        "corridor" to "18.859,-59.0,-6.355,0.5,3.1",                   // facing south down the corridor: RR ghosts when strafing
+    )
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
     private val GPU_LIGHT_LEARN = LuminaFrameProfiler.Zone.GPU_LIGHT_LEARN.text
@@ -127,7 +137,8 @@ internal object ReferenceScenario {
         mc.framerateLimitTracker.onInputReceived()
         when (phase) {
             Phase.START -> {
-                views = viewSpec.split(';').filter { it.isNotBlank() }
+                views = viewSpec.split(';').map { it.trim() }.filter { it.isNotBlank() }
+                    .flatMap { if (it == "all") namedViews.values.toList() else listOf(namedViews[it] ?: it) }
                     .map { v -> v.split(',').map { it.trim().toDouble() }.toDoubleArray() }
                     .ifEmpty { listOf(doubleArrayOf(player.x, player.y, player.z, player.yRot.toDouble(), player.xRot.toDouble())) }
                 mc.options.enableVsync().set(false)

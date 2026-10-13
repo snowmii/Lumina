@@ -136,7 +136,15 @@ vec3 luminaSampleLightCone(vec3 axis, float oneMinusCos, inout uint seed) {
     return normalize(tangent * (cos(phi) * sinTheta) + bitangent * (sin(phi) * sinTheta) + axis * cosTheta);
 }
 
-int luminaTileEntry(ivec2 pixel) {
+// Each pixel reads (and trains) the list of a tile picked around it at random every frame: the pixel offset is
+// uniform in [-4, 3]^2, so the tile a pixel samples from blends smoothly into its neighbours' instead of
+// switching at hard 8-pixel edges (blocky gradients under Ray Reconstruction). Unbiased: the chosen list is just
+// one more random choice, and the BSDF-hit MIS weight uses the same list (PathState.lightEntry).
+int luminaTileEntry(ivec2 pixel, inout uint seed) {
+    if ((uint(lightParams.x) & LL_DEBUG_FIXED_TILES) == 0u) {
+        pixel += ivec2(int(luminaNextFloat(seed) * 8.0) - 4, int(luminaNextFloat(seed) * 8.0) - 4);
+        pixel = max(pixel, ivec2(0));
+    }
     uint tile = uint(pixel.y >> 3) * uint(lightParams.y) + uint(pixel.x >> 3);
     if (tile >= lightWords[LL_HDR_TILE_COUNT]) return -1;
     return int(lightWords[LL_HDR_TILES] + tile * LL_ENTRY_STRIDE);

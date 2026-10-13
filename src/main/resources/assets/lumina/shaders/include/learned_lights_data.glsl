@@ -85,6 +85,7 @@ uint luminaListSample(int entry, float u) {
 const uint LL_DEBUG_NO_TRAIN = 4u;
 const uint LL_DEBUG_NO_NEE_TRACE = 8u;
 const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
+const uint LL_DEBUG_FIXED_TILES = 4096u;   // old fixed 8x8 tile lookup (A/B)
 const uint LL_DEBUG_MARK_INVALID = 2048u; // store NaN where a sample was dropped as non-finite (reference tool counts it)
 
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {

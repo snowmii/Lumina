@@ -387,7 +387,7 @@ void main() {
         // Screen-space list at the primary hit; every pixel trains its tile.
         vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
         float coneSpread = luminaPixelConeSpread(projection, vec2(size));
-        tileEntry = luminaTileEntry(pixel);
+        tileEntry = luminaTileEntry(pixel, seed);
         tileListEntry = luminaListUsable(tileEntry) ? tileEntry : -1;
         luminaSetPickSeed(pixel, -1);
         LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), primary.surfacePos,
