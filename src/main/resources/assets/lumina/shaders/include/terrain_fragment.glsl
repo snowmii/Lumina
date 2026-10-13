@@ -2,6 +2,7 @@
 #define LUMINA_TERRAIN_FRAGMENT_GLSL
 
 #include <lumina:terrain_surface.glsl>
+#include <lumina:raster_sampling.glsl>
 
 // Renderer adapters supply only atlas, UV footprint, tint and view geometry.
 // Sampling, alpha rejection and surface payloads must stay identical.
@@ -13,9 +14,7 @@ void luminaShadeTerrain(
 #ifndef LUMINA_TRANSLUCENT_LAYER
     materialUv = luminaRasterParallaxUv(atlas, uv, viewPosition);
 #endif
-    vec4 texel = useRgss
-        ? sampleRGSS(atlas, materialUv, texelSize)
-        : sampleNearest(atlas, materialUv, texelSize);
+    vec4 texel = luminaSampleTerrain(atlas, materialUv, texelSize, useRgss);
     vec4 color = texel * tint;
 #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) discard;

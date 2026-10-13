@@ -77,6 +77,7 @@ object LuminaConfig {
     var checkerboardGi = false
     var halfResolutionBounces = false
     var russianRoulette = true
+    var mipBias = true
     /** Learned block-light NEE (screen tiles at primary hits, block-face lists after); off = BSDF-only emitters. */
     var learnedLightSampling = false
     /** With learned lights: later vertices trace one ray, light NEE (path ends) or the BSDF continuation. */
@@ -132,6 +133,7 @@ object LuminaConfig {
             json.get("checkerboardGi")?.asBoolean?.let { checkerboardGi = it }
             json.get("halfResolutionBounces")?.asBoolean?.let { halfResolutionBounces = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
+            json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
             json.get("oneRayBounces")?.asBoolean?.let { oneRayBounces = it }
             json.get("learnedListShare")?.asInt?.let { learnedListShare = it.coerceIn(0, 100) }
@@ -180,6 +182,7 @@ object LuminaConfig {
             addProperty("checkerboardGi", checkerboardGi)
             addProperty("halfResolutionBounces", halfResolutionBounces)
             addProperty("russianRoulette", russianRoulette)
+            addProperty("mipBias", mipBias)
             addProperty("learnedLightSampling", learnedLightSampling)
             addProperty("oneRayBounces", oneRayBounces)
             addProperty("learnedListShare", learnedListShare)

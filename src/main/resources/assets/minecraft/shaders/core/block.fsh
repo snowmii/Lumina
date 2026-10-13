@@ -49,7 +49,11 @@ void main() {
 #if defined(LUMINA_NORMALS) && !defined(LUMINA_TRANSLUCENT_LAYER) && !defined(OIT_ALPHA_ONLY)
     materialUv = luminaRasterParallaxUv(Sampler0, texCoord0, luminaViewPosition);
 #endif
+#ifdef LUMINA_NORMALS
+    vec4 texel = texture(Sampler0, materialUv, LuminaRelief.w);
+#else
     vec4 texel = texture(Sampler0, materialUv);
+#endif
     vec4 color = texel * vertexColor * ColorModulator;
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {

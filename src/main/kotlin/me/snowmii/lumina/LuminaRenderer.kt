@@ -310,12 +310,17 @@ class LuminaRenderer {
         val existingAttachments = descriptor.colorAttachments()
         if (existingAttachments.size != 1) return descriptor
         val first = existingAttachments[0] ?: return descriptor
+        val color = first.textureView()
         PbrMaterialAtlases.updateSettings(
             LuminaConfig.effectivePbrDepthMultiplier,
             LuminaConfig.transparentIor.toFloat(),
             LuminaConfig.dynamicGeometryTracing,
+            rasterMipBias(
+                LuminaConfig.mipBias,
+                Lumina.mcDlssLoaded && DLSSIntegration.isUpscalingActive(),
+                color.getWidth(0), Minecraft.getInstance().window.width,
+            ),
         )
-        val color = first.textureView()
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
 
         val attachments = ArrayList<RenderPassDescriptor.Attachment<Optional<Vector4fc>>>(7)

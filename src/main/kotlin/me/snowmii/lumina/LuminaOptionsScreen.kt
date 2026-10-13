@@ -132,6 +132,9 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.russianRoulette = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
+        LuminaConfig.mipBias = it
+    }
     private val learnedLightSampling = OptionInstance.createBoolean(
         "options.lumina.learned_light_sampling", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.learned_light_sampling.tooltip")
@@ -231,6 +234,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(halfResolutionBounces)
             addBig(russianRoulette)
             addBig(fireflyFilter)
+            addBig(mipBias)
             addBig(learnedLightSampling)
             addBig(learnedListShare)
             addBig(learnedSunShare)

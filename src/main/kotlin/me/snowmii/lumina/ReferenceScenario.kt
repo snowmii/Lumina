@@ -56,6 +56,7 @@ internal object ReferenceScenario {
         "worldPrimary" to ({ LuminaConfig.worldPrimaryLists } to { v -> LuminaConfig.worldPrimaryLists = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
+        "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
     )
     private fun String.flag() = this == "1" || this == "true"

@@ -6,7 +6,7 @@
 // 0: normal/height/AO, 1: specular/roughness, 2: diffuse/emission/transmission/IOR.
 uniform sampler2DArray LuminaMaterials;
 layout(std140) uniform LuminaMaterialSettings {
-    vec4 LuminaRelief; // x: depth multiplier, y: transparentIor, z: dynamicTracing (1.0 or 0.0)
+    vec4 LuminaRelief; // x: depth multiplier, y: transparentIor, z: dynamicTracing, w: raster mip bias
 };
 
 vec2 luminaRasterParallaxUv(sampler2D colorAtlas, vec2 uv, vec3 viewPosition) {
@@ -68,9 +68,9 @@ LuminaMaterial luminaDecodeMaterial(vec4 normalAo, vec4 specularRoughness, vec4 
 
 LuminaMaterial luminaMaterialAt(vec2 uv) {
     return luminaDecodeMaterial(
-        texture(LuminaMaterials, vec3(uv, 0.0)),
-        texture(LuminaMaterials, vec3(uv, 1.0)),
-        texture(LuminaMaterials, vec3(uv, 2.0))
+        texture(LuminaMaterials, vec3(uv, 0.0), LuminaRelief.w),
+        texture(LuminaMaterials, vec3(uv, 1.0), LuminaRelief.w),
+        texture(LuminaMaterials, vec3(uv, 2.0), LuminaRelief.w)
     );
 }
 

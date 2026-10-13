@@ -52,5 +52,7 @@
   "options.lumina.world_primary_lists": "World-space screen light lists",
   "options.lumina.world_primary_lists.tooltip": "Screen-tile-sized light lists (about 8x8 pixels) kept in world space, so they stay on their surfaces when you move or turn. Off: screen tiles with reprojection.",
   "options.lumina.firefly_filter": "Firefly filter",
-  "options.lumina.firefly_filter.tooltip": "Caps how bright one light path may be, as a multiple of the scene's average brightness, tightening after each bounce (as RTXPT does). 0 = off. Lower = calmer image but darker highlights from rare paths."
+  "options.lumina.firefly_filter.tooltip": "Caps how bright one light path may be, as a multiple of the scene's average brightness, tightening after each bounce (as RTXPT does). 0 = off. Lower = calmer image but darker highlights from rare paths.",
+  "options.lumina.mip_bias": "Upscaling texture mip bias",
+  "options.lumina.mip_bias.tooltip": "Preserve texture detail when DLSS upscales by sampling sharper texture mips. Applies to raster color and material guides. Disable to compare or reduce fine-texture flicker."
 }

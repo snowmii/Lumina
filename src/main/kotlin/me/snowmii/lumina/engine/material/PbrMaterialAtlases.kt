@@ -81,6 +81,7 @@ object PbrMaterialAtlases {
     private var uploadedDepthMultiplier = Float.NaN
     private var uploadedTransparentIor = Float.NaN
     private var uploadedDynamicTracing = Float.NaN
+    private var uploadedMipBias = Float.NaN
 
     fun isWater(u: Float, v: Float): Boolean {
         for (i in 0..<waterBounds.size) {
@@ -91,19 +92,24 @@ object PbrMaterialAtlases {
     }
 
     /** Called before opening the raster pass; GPU copies preserve ordering with earlier draws. */
-    fun updateSettings(depthMultiplier: Float, transparentIor: Float, dynamicTracing: Boolean = LuminaConfig.dynamicGeometryTracing) {
+    fun updateSettings(
+        depthMultiplier: Float, transparentIor: Float,
+        dynamicTracing: Boolean = LuminaConfig.dynamicGeometryTracing, mipBias: Float = 0f,
+    ) {
         val buffer = settingsBuffer ?: RenderSystem.getDevice().createBuffer(
             { "Lumina material settings" }, GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST, SETTINGS_BYTES.toLong()
         ).also { settingsBuffer = it }
         val dynamicFlag = if (dynamicTracing) 1f else 0f
-        if (uploadedDepthMultiplier == depthMultiplier && uploadedTransparentIor == transparentIor && uploadedDynamicTracing == dynamicFlag) return
+        if (uploadedDepthMultiplier == depthMultiplier && uploadedTransparentIor == transparentIor &&
+            uploadedDynamicTracing == dynamicFlag && uploadedMipBias == mipBias) return
         MemoryStack.stackPush().use { stack ->
-            val data = Std140Builder.onStack(stack, SETTINGS_BYTES).putVec4(depthMultiplier, transparentIor, dynamicFlag, 0f).get()
+            val data = Std140Builder.onStack(stack, SETTINGS_BYTES).putVec4(depthMultiplier, transparentIor, dynamicFlag, mipBias).get()
             RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buffer.slice(), data)
         }
         uploadedDepthMultiplier = depthMultiplier
         uploadedTransparentIor = transparentIor
         uploadedDynamicTracing = dynamicFlag
+        uploadedMipBias = mipBias
     }
 
     val textureView: GpuTextureView? get() = materials.textureView

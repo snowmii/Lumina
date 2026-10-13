@@ -88,3 +88,15 @@ with zipfile.ZipFile(args.minecraft) as minecraft, zipfile.ZipFile(args.sodium) 
                     "-o", str(scratch / f"{index}-{extension}.spv"),
                 ], check=True)
         print(f"Compiled {len(variants) * 2} terrain shader variants")
+        for backend in ("block", "entity", "item"):
+            for alpha_only in (False, True):
+                source = (assets / f"minecraft/shaders/core/{backend}.fsh").read_text(encoding="utf-8")
+                expanded = scratch / f"{backend}-{alpha_only}.fsh"
+                expanded.write_text(expand(source).replace("#version 330", "#version 450", 1), encoding="utf-8")
+                subprocess.run([
+                    args.glslc, "--target-env=opengl", "-fauto-map-locations", "-fauto-bind-uniforms",
+                    "-fshader-stage=fragment", "-DLUMINA_NORMALS", "-DALPHA_CUTOUT=0.1",
+                    *(["-DOIT_ALPHA_ONLY"] if alpha_only else []), str(expanded),
+                    "-o", str(scratch / f"{backend}-{alpha_only}.spv"),
+                ], check=True)
+        print("Compiled 6 dynamic raster guide/alpha-only shader variants")

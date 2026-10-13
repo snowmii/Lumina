@@ -74,7 +74,11 @@ vec4 calculateFinalColor(vec4 color) {
 }
 
 void main() {
+#ifdef LUMINA_NORMALS
+    vec4 color = texture(Sampler0, texCoord0, LuminaRelief.w);
+#else
     vec4 color = texture(Sampler0, texCoord0);
+#endif
 
     #ifdef OIT_ADDITIVE
     color.a = min(0.99, color.a);

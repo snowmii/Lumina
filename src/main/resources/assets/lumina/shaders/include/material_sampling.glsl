@@ -20,18 +20,22 @@ void luminaSampleMaterialLayers(
     vec2 texelCenter = round(uvTexelCoords) - 0.5;
     vec2 texelOffset = clamp((uvTexelCoords - texelCenter - 0.5) * pixelSize / texelScreenSize + 0.5, 0.0, 1.0);
     vec2 nearestUv = (texelCenter + texelOffset) * pixelSize;
+    // Bias the mip footprint only; preserve atlas-safe texel reconstruction and RGSS offsets.
+    float mipScale = exp2(LuminaRelief.w);
+    vec2 mipDu = du * mipScale;
+    vec2 mipDv = dv * mipScale;
 
     if (!useRgss) {
-        layer0 = textureGrad(source, vec3(nearestUv, 0.0), du, dv);
-        layer1 = textureGrad(source, vec3(nearestUv, 1.0), du, dv);
-        layer2 = textureGrad(source, vec3(nearestUv, 2.0), du, dv);
+        layer0 = textureGrad(source, vec3(nearestUv, 0.0), mipDu, mipDv);
+        layer1 = textureGrad(source, vec3(nearestUv, 1.0), mipDu, mipDv);
+        layer2 = textureGrad(source, vec3(nearestUv, 2.0), mipDu, mipDv);
         return;
     }
 
     float minPixelSize = min(pixelSize.x, pixelSize.y);
     float blendFactor = smoothstep(minPixelSize, minPixelSize * 2.0, max(texelScreenSize.x, texelScreenSize.y));
     float effectiveDerivative = sqrt(min(length(du), length(dv)) * max(length(du), length(dv)));
-    float mipLevelExact = max(0.0, log2(effectiveDerivative / minPixelSize));
+    float mipLevelExact = max(0.0, log2(effectiveDerivative / minPixelSize) + LuminaRelief.w);
     float mipLevelLow = floor(mipLevelExact);
     float mipLevelHigh = mipLevelLow + 1.0;
 
@@ -59,9 +63,9 @@ void luminaSampleMaterialLayers(
     vec4 rgss1 = mix(rgss1Low * 0.25, rgss1High * 0.25, fracMip);
     vec4 rgss2 = mix(rgss2Low * 0.25, rgss2High * 0.25, fracMip);
 
-    layer0 = mix(textureGrad(source, vec3(nearestUv, 0.0), du, dv), rgss0, blendFactor);
-    layer1 = mix(textureGrad(source, vec3(nearestUv, 1.0), du, dv), rgss1, blendFactor);
-    layer2 = mix(textureGrad(source, vec3(nearestUv, 2.0), du, dv), rgss2, blendFactor);
+    layer0 = mix(textureGrad(source, vec3(nearestUv, 0.0), mipDu, mipDv), rgss0, blendFactor);
+    layer1 = mix(textureGrad(source, vec3(nearestUv, 1.0), mipDu, mipDv), rgss1, blendFactor);
+    layer2 = mix(textureGrad(source, vec3(nearestUv, 2.0), mipDu, mipDv), rgss2, blendFactor);
 }
 
 #endif

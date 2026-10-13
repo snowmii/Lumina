@@ -30,6 +30,11 @@ internal object DLSSIntegration {
         return controls != null && controls.enabled && runtime.activeWorldPhase() != null
     }
 
+    fun isUpscalingActive(): Boolean {
+        val runtime = ClientRuntime.active()
+        return runtime.activeControls()?.enabled == true && runtime.activeWorldPhase()?.activeMotion != null
+    }
+
     fun shouldCompositePreview(frame: GuideFrame): Boolean {
         if (guidesOf(frame) == null) return true
         return !isRayReconstructionActive()

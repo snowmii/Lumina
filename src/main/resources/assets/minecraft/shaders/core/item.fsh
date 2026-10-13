@@ -62,7 +62,11 @@ vec4 calculateFinalColor(vec4 color) {
 #endif
 
 void main() {
+#ifdef LUMINA_NORMALS
+    vec4 color = texture(Sampler0, texCoord0, LuminaRelief.w);
+#else
     vec4 color = texture(Sampler0, texCoord0);
+#endif
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
