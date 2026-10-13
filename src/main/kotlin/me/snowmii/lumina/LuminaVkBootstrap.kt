@@ -10,6 +10,7 @@ import me.snowmii.vklib.api.VulkanContextListeners
 import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import org.slf4j.LoggerFactory
 
@@ -19,11 +20,18 @@ object LuminaVkBootstrap {
 
     @JvmStatic
     fun install() {
+        if (java.lang.Boolean.getBoolean("lumina.profile.taker")) {
+            DeviceRequirementsRegistry.register(DeviceRequirements.builder("lumina-taker-profile")
+                .deviceExtension("VK_KHR_shader_clock").build())
+            VulkanFeatureContributions.register("lumina-taker-profile", listOf(VulkanFeature(
+                VulkanPNextStruct(org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR::class.java), "shaderDeviceClock")))
+        }
         DeviceRequirementsRegistry.register(
             DeviceRequirements.builder("lumina-rt")
                 .deviceExtension("VK_KHR_acceleration_structure")
                 .deviceExtension("VK_KHR_ray_query")
                 .deviceExtension("VK_KHR_deferred_host_operations")
+                .deviceExtension("VK_EXT_opacity_micromap")
                 .build(),
         )
         VulkanFeatureContributions.register(
@@ -34,12 +42,20 @@ object LuminaVkBootstrap {
                     "independentBlend"
                 ),
                 VulkanFeature(
+                    VulkanPNextStruct(VkPhysicalDeviceFeatures2::class.java),
+                    "shaderInt64"
+                ),
+                VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceAccelerationStructureFeaturesKHR::class.java),
                     "accelerationStructure"
                 ),
                 VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceRayQueryFeaturesKHR::class.java),
                     "rayQuery"
+                ),
+                VulkanFeature(
+                    VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesEXT::class.java),
+                    "micromap"
                 ),
                 VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceVulkan12Features::class.java),

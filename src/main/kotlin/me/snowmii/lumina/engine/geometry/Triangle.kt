@@ -50,9 +50,6 @@ object EmissiveCellResolver {
     }
 }
 
-/** Backward-compatibility alias for [EmissiveCellResolver]. */
-typealias Triangle = EmissiveCellResolver
-
 /** Negative values select per-texel PBR emission; positive values are uniform vanilla emission. */
 fun normalizedLightLevel(pbrLevel: Float, vanillaLevel: Float): Float =
     if (pbrLevel > 0f) -pbrLevel.coerceIn(0f, 1f) else (vanillaLevel / 15f).coerceIn(0f, 1f)

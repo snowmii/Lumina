@@ -2,22 +2,14 @@ package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.Triangle
-import me.snowmii.lumina.engine.geometry.canonicalCellIndex
+import me.snowmii.lumina.engine.geometry.EmissiveCellResolver
 import me.snowmii.lumina.engine.geometry.normalizedLightLevel
-import me.snowmii.lumina.engine.geometry.packBlockLight
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class TriangleTest {
-    @Test
-    fun `captured block light clamps to vanilla range`() {
-        assertEquals(0, packBlockLight(-1).toInt())
-        assertEquals(12, packBlockLight(12).toInt())
-        assertEquals(15, packBlockLight(99).toInt())
-    }
 
     private val boundaryQuad = floatArrayOf(
         1f, 0f, 0f,
@@ -32,7 +24,7 @@ class TriangleTest {
         val occupied = ByteArray(4096).also { it[0] = 1; it[1] = 1 }
         val emission = FloatArray(4096).also { it[1] = 7f }
 
-        assertEquals(1, Triangle.emissiveCellIndex(boundaryQuad, false, false, solid, occupied, emission))
+        assertEquals(1, EmissiveCellResolver.emissiveCellIndex(boundaryQuad, false, false, solid, occupied, emission))
     }
 
     @Test
@@ -41,7 +33,7 @@ class TriangleTest {
         val occupied = ByteArray(4096).also { it[1] = 1 }
         val emission = FloatArray(4096).also { it[1] = 15f }
 
-        assertEquals(1, Triangle.emissiveCellIndex(boundaryQuad, false, false, solid, occupied, emission))
+        assertEquals(1, EmissiveCellResolver.emissiveCellIndex(boundaryQuad, false, false, solid, occupied, emission))
     }
 
     @Test
@@ -50,7 +42,7 @@ class TriangleTest {
         val occupied = ByteArray(4096).also { it[0] = 1; it[1] = 1 }
         val emission = FloatArray(4096).also { it[1] = 15f }
 
-        assertEquals(0, Triangle.emissiveCellIndex(boundaryQuad, true, false, solid, occupied, emission))
+        assertEquals(0, EmissiveCellResolver.emissiveCellIndex(boundaryQuad, true, false, solid, occupied, emission))
     }
 
     @Test
@@ -61,15 +53,10 @@ class TriangleTest {
 
         assertEquals(
             0,
-            Triangle.emissiveCellIndex(boundaryQuad, false, true, solid, occupied, emission),
+            EmissiveCellResolver.emissiveCellIndex(boundaryQuad, false, true, solid, occupied, emission),
         )
     }
 
-    @Test
-    fun `canonical geometry gets emission from owning placement`() {
-        assertEquals(0, canonicalCellIndex(0f, 0f, 0f))
-        assertEquals(1, canonicalCellIndex(1f, 0f, 0f))
-    }
 
     @Test
     fun `pbr emission is encoded separately from vanilla fallback`() {

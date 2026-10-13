@@ -21,8 +21,17 @@ vec3 luminaInverseAces(vec3 y) {
     return mix(vec3(0.0), x, greaterThan(y, vec3(0.0)));
 }
 
-// Converts preserved SDR scene color into HDR radiance for missing primary pixels.
-// Reuses luminaSrgbToLinear from include/bsdf.glsl.
+#ifndef LUMINA_SRGB_TO_LINEAR_DEFINED
+#define LUMINA_SRGB_TO_LINEAR_DEFINED
+vec3 luminaSrgbToLinear(vec3 color) {
+    bvec3 cutoff = lessThanEqual(color, vec3(0.04045));
+    vec3 low = color / 12.92;
+    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+#endif
+
+// Converts SDR raster color into HDR radiance during scene preservation.
 vec3 luminaSceneRadiance(vec3 srgb) {
     vec3 clampedSrgb = clamp(srgb, vec3(0.0), vec3(1.0));
     vec3 linearColor = luminaSrgbToLinear(clampedSrgb);

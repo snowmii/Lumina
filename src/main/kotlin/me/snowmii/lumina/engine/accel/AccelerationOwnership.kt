@@ -6,62 +6,87 @@ import me.snowmii.vklib.api.GpuCompletionToken
 import me.snowmii.vklib.api.VulkanMemory
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.TreeMap
+import java.util.TreeSet
 
-/** CPU-side first-fit planner used by persistent and epoch GPU arenas. */
-internal class FirstFitSuballocator(val capacity: Long) {
+/** Size-indexed best-fit planner used by persistent and epoch GPU arenas. */
+internal class BestFitSuballocator(val capacity: Long) {
     @ConsistentCopyVisibility
     data class Allocation internal constructor(val offset: Long, val size: Long)
 
-    private val free = TreeMap<Long, Long>().apply { put(0L, capacity) }
-    private val live = HashSet<Allocation>()
+    private val free = TreeMap<Long, Long>()
+    private val freeBySize = TreeMap<Long, TreeSet<Long>>()
+    // Aligned offsets and repeated sizes collide badly under Allocation's value hash.
+    // Identity also prevents a stale or foreign allocation from freeing a reused range.
+    private val live = Collections.newSetFromMap(IdentityHashMap<Allocation, Boolean>())
+    private var allocatedBytes = 0L
 
     init {
         require(capacity > 0L) { "capacity must be positive" }
+        addFreeRange(0L, capacity)
     }
 
     fun allocate(size: Long, alignment: Long = 1L): Allocation? {
         require(size > 0L) { "size must be positive" }
         require(alignment > 0L && alignment and (alignment - 1L) == 0L) { "alignment must be a power of two" }
-        for ((start, available) in free) {
-            val aligned = alignUp(start, alignment)
-            val padding = aligned - start
-            if (padding > available - size) continue
-            free.remove(start)
-            if (padding > 0L) free[start] = padding
-            val end = aligned + size
-            val tail = start + available - end
-            if (tail > 0L) free[end] = tail
-            return Allocation(aligned, size).also(live::add)
+        // Skip every undersized hole rather than walking the address tree from zero.
+        for ((available, starts) in freeBySize.tailMap(size, true)) {
+            for (start in starts) {
+                val aligned = alignUp(start, alignment)
+                val padding = aligned - start
+                if (aligned < start || padding > available - size) continue
+                removeFreeRange(start, available)
+                if (padding > 0L) addFreeRange(start, padding)
+                val end = aligned + size
+                val tail = start + available - end
+                if (tail > 0L) addFreeRange(end, tail)
+                allocatedBytes += size
+                return Allocation(aligned, size).also(live::add)
+            }
         }
         return null
     }
 
     fun free(allocation: Allocation) {
         check(live.remove(allocation)) { "allocation is not live" }
+        allocatedBytes -= allocation.size
         var start = allocation.offset
         var size = allocation.size
         val lower = free.floorEntry(start)
         if (lower != null && lower.key + lower.value == start) {
             start = lower.key
             size += lower.value
-            free.remove(lower.key)
+            removeFreeRange(lower.key, lower.value)
         }
         val upper = free.ceilingEntry(start)
         if (upper != null && start + size == upper.key) {
             size += upper.value
-            free.remove(upper.key)
+            removeFreeRange(upper.key, upper.value)
         }
-        free[start] = size
+        addFreeRange(start, size)
     }
 
-    fun liveBytes(): Long = live.sumOf(Allocation::size)
+    private fun addFreeRange(start: Long, size: Long) {
+        free[start] = size
+        freeBySize.getOrPut(size) { TreeSet() }.add(start)
+    }
+
+    private fun removeFreeRange(start: Long, size: Long) {
+        free.remove(start)
+        val starts = freeBySize.getValue(size)
+        starts.remove(start)
+        if (starts.isEmpty()) freeBySize.remove(size)
+    }
+
+    fun liveBytes(): Long = allocatedBytes
     fun freeBytes(): Long = capacity - liveBytes()
 
     private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and -alignment
 }
 
-/** Lazily-grown device-buffer chunks with first-fit logical ranges. */
+/** Lazily-grown device-buffer chunks with best-fit logical ranges. */
 internal class GpuBufferArena(
     private val device: VkDevice,
     private val physicalDevice: VkPhysicalDevice,
@@ -88,7 +113,7 @@ internal class GpuBufferArena(
         }
         val chunk = Chunk(
             DeviceBuffer.createDeviceLocal(device, physicalDevice, capacity, usage, deviceAddress),
-            FirstFitSuballocator(capacity),
+            BestFitSuballocator(capacity),
         )
         chunks += chunk
         return Slice(chunk, requireNotNull(chunk.allocator.allocate(size, alignment)))
@@ -105,7 +130,7 @@ internal class GpuBufferArena(
 
     internal inner class Slice internal constructor(
         private val chunk: Chunk,
-        private val allocation: FirstFitSuballocator.Allocation,
+        private val allocation: BestFitSuballocator.Allocation,
     ) : AutoCloseable {
         private var live = true
         val size: Long get() = allocation.size
@@ -134,7 +159,7 @@ internal class GpuBufferArena(
 
     internal class Chunk(
         val buffer: DeviceBuffer,
-        val allocator: FirstFitSuballocator,
+        val allocator: BestFitSuballocator,
     )
 }
 
@@ -168,41 +193,94 @@ class CompletionRing(private val size: Int) {
     }
 }
 
-/** Full-accounting planner. One allocation cannot silently escape frame budget. */
+/** Full-accounting planner with linear bump cursor and token completion ring. Zero TreeMap heap allocations. */
 internal class TransientArenaPlanner(private val capacity: Long) {
     data class Reservation(val kind: TransientClass, val offset: Long, val size: Long)
     data class Batch(val reservations: List<Reservation>, val bytes: Long)
 
-    private val allocator = FirstFitSuballocator(capacity)
-    private val pending = ArrayList<Pair<Reservation, FirstFitSuballocator.Allocation>>()
-    private val inFlight = ArrayDeque<Pair<GpuCompletionToken, List<FirstFitSuballocator.Allocation>>>()
+    private class InFlightBatch(
+        val token: GpuCompletionToken,
+        val reservations: List<Reservation>,
+        val bytes: Long,
+    )
+
+    private var bumpCursor = 0L
+    private var pendingStartCursor = 0L
+    private var liveBytes = 0L
+    private val pending = ArrayList<Reservation>()
+    private val inFlight = ArrayDeque<InFlightBatch>()
 
     fun reserve(kind: TransientClass, size: Long, alignment: Long = 1L): Reservation {
-        val allocation = allocator.allocate(size, alignment)
-            ?: error("transient arena exhausted: requested=$size live=${allocator.liveBytes()} capacity=$capacity")
-        return Reservation(kind, allocation.offset, allocation.size).also { pending += it to allocation }
+        require(size > 0L) { "size must be positive" }
+        val alignedOffset = alignUp(bumpCursor, alignment)
+        if (alignedOffset + size > capacity) {
+            val wrappedAligned = 0L
+            if (wrappedAligned + size > capacity || liveBytes + size > capacity) {
+                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
+            }
+            if (inFlight.any { batch -> batch.reservations.any { it.offset < wrappedAligned + size } }) {
+                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
+            }
+            bumpCursor = wrappedAligned + size
+            liveBytes += size
+            val reservation = Reservation(kind, wrappedAligned, size)
+            pending += reservation
+            return reservation
+        }
+        if (liveBytes + size > capacity) {
+            error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
+        }
+        if (bumpCursor < (inFlight.lastOrNull()?.reservations?.lastOrNull()?.let { it.offset + it.size } ?: 0L)) {
+            val end = alignedOffset + size
+            if (inFlight.any { batch -> batch.reservations.any { res -> res.offset < end && res.offset + res.size > alignedOffset } }) {
+                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
+            }
+        }
+        bumpCursor = alignedOffset + size
+        liveBytes += size
+        val reservation = Reservation(kind, alignedOffset, size)
+        pending += reservation
+        return reservation
     }
 
     fun seal(token: GpuCompletionToken): Batch {
-        val reservations = pending.map(Pair<Reservation, *>::first)
-        val allocations = pending.map(Pair<*, FirstFitSuballocator.Allocation>::second)
+        val reservations = ArrayList(pending)
+        val bytes = reservations.sumOf(Reservation::size)
         pending.clear()
-        if (allocations.isNotEmpty()) inFlight += token to allocations
-        return Batch(reservations, reservations.sumOf(Reservation::size))
+        pendingStartCursor = bumpCursor
+        if (reservations.isNotEmpty()) {
+            inFlight += InFlightBatch(token, reservations, bytes)
+        }
+        return Batch(reservations, bytes)
     }
 
     fun abort() {
-        pending.forEach { allocator.free(it.second) }
+        liveBytes -= pending.sumOf(Reservation::size)
+        bumpCursor = pendingStartCursor
         pending.clear()
-    }
-
-    fun reclaim(completed: GpuCompletionToken) {
-        while (inFlight.firstOrNull()?.first?.let { it <= completed } == true) {
-            inFlight.removeFirst().second.forEach(allocator::free)
+        if (inFlight.isEmpty() && pending.isEmpty()) {
+            bumpCursor = 0L
+            pendingStartCursor = 0L
+            liveBytes = 0L
         }
     }
 
-    fun liveBytes(): Long = allocator.liveBytes()
+    fun reclaim(completed: GpuCompletionToken) {
+        while (inFlight.firstOrNull()?.token?.let { it <= completed } == true) {
+            val batch = inFlight.removeFirst()
+            liveBytes -= batch.bytes
+        }
+        if (inFlight.isEmpty() && pending.isEmpty()) {
+            bumpCursor = 0L
+            pendingStartCursor = 0L
+            liveBytes = 0L
+        }
+    }
+
+    fun liveBytes(): Long = liveBytes
+
+    private fun alignUp(value: Long, alignment: Long): Long =
+        if (alignment <= 1L) value else ((value + alignment - 1L) / alignment) * alignment
 }
 
 /** CPU-testable token-keyed free list mirroring VulkanContext retirement. */
@@ -221,9 +299,12 @@ internal class TokenFreeList {
     fun collect(completed: GpuCompletionToken) {
         requireContext(completed)
         completedValue = maxOf(completedValue, completed.value())
-        val ready = pending.headMap(completedValue, true).values.flatten()
-        pending.headMap(completedValue, true).clear()
-        ready.forEach { it() }
+        val completedEntries = pending.headMap(completedValue, true)
+        val ready = completedEntries.values.toList()
+        completedEntries.clear()
+        for (callbacks in ready) {
+            for (callback in callbacks) callback()
+        }
     }
 
     private fun requireContext(token: GpuCompletionToken) {
@@ -267,44 +348,112 @@ internal abstract class SnapshotResource(initialToken: GpuCompletionToken) {
 }
 
 /** Immutable section-key to resource value. Owner and pins hold independent CPU references. */
-internal class SceneSnapshot<R : SnapshotResource>(sections: Map<Long, R>) {
-    val sections: Map<Long, R> = HashMap(sections)
+internal class SceneSnapshot<R : SnapshotResource> private constructor(
+    val sections: Map<Long, R>,
+    private val groups: Map<Int, ResourceGroup<R>>,
+) {
+    constructor(sections: Map<Long, R>, copy: Boolean = true) : this(
+        if (copy) HashMap(sections) else sections,
+        sections.entries.groupBy { groupIndex(it.key) }.mapValues { (_, entries) ->
+            ResourceGroup(entries.associate { it.key to it.value })
+        },
+    )
     private var ownerLive = true
+    private var references = 1
+    private var lastUse: GpuCompletionToken? = null
 
     init {
-        for (res in this.sections.values) res.retain()
+        for (group in groups.values) group.retain()
     }
 
+    /** Unchanged groups retain their resources once across successive scene versions. */
+    @Synchronized
+    fun successor(sections: Map<Long, R>, changedKeys: Set<Long>): SceneSnapshot<R> {
+        check(ownerLive) { "snapshot owner was released" }
+        val nextGroups = HashMap(groups)
+        for ((index, keys) in changedKeys.groupBy(::groupIndex)) {
+            val resources = it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap(
+                groups[index]?.resources ?: emptyMap(),
+            )
+            for (key in keys) {
+                val replacement = sections[key]
+                if (replacement == null) resources.remove(key) else resources[key] = replacement
+            }
+            if (resources.isEmpty()) nextGroups.remove(index)
+            else nextGroups[index] = ResourceGroup(resources)
+        }
+        return SceneSnapshot(sections, nextGroups)
+    }
+
+    @Synchronized
     fun markUsed(token: GpuCompletionToken) {
-        for (res in sections.values) res.markUsed(token)
+        check(references > 0) { "snapshot is released" }
+        if (lastUse?.let { it < token } != false) lastUse = token
     }
 
+    @Synchronized
     fun pin(): Pin<R> {
         check(ownerLive) { "snapshot owner was released" }
-        for (res in sections.values) res.retain()
-        return Pin(sections)
+        references++
+        return Pin(this)
     }
 
+    @Synchronized
     fun release(freeList: TokenFreeList) {
         check(ownerLive) { "snapshot owner was already released" }
         ownerLive = false
-        for (res in sections.values) res.release(freeList)
+        releaseReference(freeList)
     }
 
-    class Pin<R : SnapshotResource> internal constructor(private val sections: Map<Long, R>) {
+    @Synchronized
+    private fun releaseReference(freeList: TokenFreeList) {
+        check(references > 0) { "snapshot is released" }
+        if (--references != 0) return
+        // Pins retain the immutable snapshot, not each terrain BLAS on every frame.
+        // Publish the latest use before dropping its single resource reference.
+        for (group in groups.values) group.release(freeList, lastUse)
+    }
+
+    private class ResourceGroup<R : SnapshotResource>(val resources: Map<Long, R>) {
+        private var references = 0
+        private var lastUse: GpuCompletionToken? = null
+
+        init { for (resource in resources.values) resource.retain() }
+
+        @Synchronized
+        fun retain() { references++ }
+
+        @Synchronized
+        fun release(freeList: TokenFreeList, token: GpuCompletionToken?) {
+            if (token != null && lastUse?.let { it < token } != false) lastUse = token
+            check(references > 0) { "resource group is released" }
+            if (--references != 0) return
+            for (resource in resources.values) {
+                lastUse?.let(resource::markUsed)
+                resource.release(freeList)
+            }
+        }
+    }
+
+    companion object {
+        private fun groupIndex(key: Long): Int = it.unimi.dsi.fastutil.HashCommon.mix(key).toInt() and 255
+    }
+
+    class Pin<R : SnapshotResource> internal constructor(private val snapshot: SceneSnapshot<R>) {
+        internal val sections: Map<Long, R> get() = snapshot.sections
         private var live = true
 
         @Synchronized
         fun markSubmitted(token: GpuCompletionToken) {
             check(live) { "snapshot pin is closed" }
-            for (res in sections.values) res.markUsed(token)
+            snapshot.markUsed(token)
         }
 
         @Synchronized
         fun close(freeList: TokenFreeList) {
             if (!live) return
             live = false
-            for (res in sections.values) res.release(freeList)
+            snapshot.releaseReference(freeList)
         }
     }
 }

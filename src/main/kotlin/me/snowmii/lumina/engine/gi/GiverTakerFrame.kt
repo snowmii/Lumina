@@ -2,13 +2,11 @@ package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.SkylightFrame
-import me.snowmii.lumina.engine.accel.HardwareRayScene
 import org.joml.Matrix4f
 import org.joml.Vector3f
 
 /** Existing raster targets and camera state consumed by fresh taker transport. */
 data class GiverTakerFrame(
-    val hwScene: HardwareRayScene,
     val albedo: GpuTextureView,
     val normal: GpuTextureView,
     val position: GpuTextureView,
@@ -16,14 +14,11 @@ data class GiverTakerFrame(
     val primaryMaterial: GpuTextureView,
     val primaryOptical: GpuTextureView,
     val geometricNormal: GpuTextureView,
-    val materialNormalAo: GpuTextureView,
-    val materialSpecularRoughness: GpuTextureView,
-    val materialProperties: GpuTextureView,
+    val materialAtlas: GpuTextureView,
     val blockAtlas: GpuTextureView,
     val sceneColor: GpuTextureView,
     val sceneDepth: GpuTextureView,
     val output: GpuTextureView,
-    val hitDistanceOutput: GpuTextureView? = null,
     val width: Int,
     val height: Int,
     val viewToWorld: Matrix4f,
@@ -37,10 +32,19 @@ data class GiverTakerFrame(
     val skylight: SkylightFrame,
     val frameIndex: Int,
     val takerMaxBounces: Int,
-    val giverEnabled: Boolean = true,
-    val giverMaxBounces: Int = 4,
-    val hollowGlass: Boolean = false,
     val blockLightIntensity: Float = 1f,
     val accelMaxDistance: Float = 64f,
-    val sunSkylightThreshold: Int = 0,
-)
+    val pbrDepthMultiplier: Float = 1f,
+    val transparentIor: Float = 1.5f,
+    val takerSamplesPerPixel: Int = 1,
+    val checkerboardGi: Boolean = false,
+    val halfResolutionBounces: Boolean = false,
+    val russianRoulette: Boolean = true,
+    val specularReprojection: Matrix4f? = null,
+    val anchorVersion: Long = 0L,
+    val rrHistoryReset: Boolean = false,
+) {
+    // Both modes reconstruct in resolve; half resolution already keeps every first query, so it wins.
+    val useCheckerboard: Boolean get() = checkerboardGi && !halfResolutionBounces
+    val takerMaxRetries: Int get() = takerSamplesPerPixel
+}

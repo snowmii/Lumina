@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
+import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.debug.DebugEntryCategory
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer
@@ -27,7 +28,13 @@ object Lumina : ClientModInitializer {
     val mcDlssLoaded: Boolean = FabricLoader.getInstance().isModLoaded("mc-dlss")
 
     @JvmField
+    val sodiumLoaded: Boolean = FabricLoader.getInstance().isModLoaded("sodium")
+
+    @JvmField
     val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
+
+    @JvmField
+    val BLAS_TRIANGLES_DEBUG: Identifier = id("blas_triangles")
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -47,6 +54,7 @@ object Lumina : ClientModInitializer {
         LuminaFrameProfiler.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
+        DebugScreenEntriesInvoker.luminaRegister(BLAS_TRIANGLES_DEBUG, LuminaBlasTrianglesDebugEntry)
         if (mcDlssLoaded) DLSSIntegration.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
@@ -74,7 +82,16 @@ object Lumina : ClientModInitializer {
     fun resetWorldRender() {
         worldRendered = false
         guides = null
+        me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.clearFrame()
         luminaRenderer.beginWorldFrame()
+    }
+
+    @JvmStatic
+    fun onLevelChange(newLevel: ClientLevel?) {
+        if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
+        worldRendered = false
+        guides = null
+        luminaRenderer.onLevelChange(newLevel)
     }
 
     /**
@@ -103,6 +120,17 @@ private object LuminaDebugEntry : DebugScreenEntry {
 }
 
 private object LuminaAccelDebugEntry : DebugScreenEntry {
+    override fun display(
+        displayer: DebugScreenDisplayer,
+        serverOrClientLevel: Level?,
+        clientChunk: LevelChunk?,
+        serverChunk: LevelChunk?,
+    ) = Unit
+
+    override fun category(): DebugEntryCategory = DebugEntryCategory.RENDERER
+}
+
+private object LuminaBlasTrianglesDebugEntry : DebugScreenEntry {
     override fun display(
         displayer: DebugScreenDisplayer,
         serverOrClientLevel: Level?,

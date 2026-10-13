@@ -40,6 +40,7 @@ class HardwareRayPipeline(
     private val tlasBinding: Int,
     private val geometryTableBinding: Int,
     private val extraStorageBufferBindings: Set<Int>,
+    private val extraStorageImageBindings: Set<Int> = HardwareGiverTakerGiLayout.STORAGE_IMAGE_BINDINGS,
 ) : AutoCloseable {
     private val device: VkDevice = context.requireVkDevice()
     private val shaderModule: Long
@@ -51,8 +52,9 @@ class HardwareRayPipeline(
     private val sampler: Long
     private val settingsRing: Array<DeviceBuffer>
     private var frameSlot = 0
+    private var settingsBinding = 0L
+    private val cachedBindings = arrayOfNulls<FrameBindings>(SETTINGS_RING)
     private val physicalDevice = context.requireVkPhysicalDevice()
-    private val extraStorageImageBindings = HardwareGiverTakerGiLayout.STORAGE_IMAGE_BINDINGS
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
@@ -109,6 +111,14 @@ class HardwareRayPipeline(
         require(slot in 0..<SETTINGS_RING) { "invalid descriptor ring slot $slot" }
         frameSlot = slot
         settingsRing[frameSlot].write(device, data)
+        settingsBinding = settingsRing[frameSlot].handle()
+    }
+
+    /** GI stages consume identical settings; upload once and share the completed slot's buffer. */
+    fun useSettingsOf(source: HardwareRayPipeline) {
+        check(source.settingsBinding != 0L) { "source settings must be uploaded before sharing" }
+        frameSlot = source.frameSlot
+        settingsBinding = source.settingsBinding
     }
 
     fun updateFrameBindings(
@@ -124,6 +134,17 @@ class HardwareRayPipeline(
         extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
     ) {
+        // Descriptor sets belong to completed ring slots. Settings contents can change
+        // without rewriting descriptors whose image/buffer handles are unchanged.
+        val previous = cachedBindings[frameSlot]
+        val uniformBuffer = settingsBinding.takeIf { it != 0L } ?: settingsRing[frameSlot].handle()
+        if (previous != null && previous.uniformBuffer == uniformBuffer
+            && previous.albedo == albedo && previous.normal == normal
+            && previous.output == output && previous.hitDistanceOutput == hitDistanceOutput
+            && previous.tlas == tlas && previous.geometryTable == geometryTable
+            && previous.geometryTableOffset == geometryTableOffset && previous.geometryTableSize == geometryTableSize
+            && previous.extraTextures == extraTextures && previous.extraStorageBuffers == extraStorageBuffers
+            && previous.extraStorageImages == extraStorageImages) return
         MemoryStack.stackPush().use { stack ->
             val textureSlots = (5..<descriptorCount).count {
                 it !in storageBufferBindings && it !in extraStorageImageBindings && it != tlasBinding
@@ -137,7 +158,7 @@ class HardwareRayPipeline(
             check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
             val set = descriptorSets[frameSlot]
             val writes = VkWriteDescriptorSet.calloc(descriptorCount, stack)
-            writeUniformBuffer(stack, writes, set, settingsRing[frameSlot].handle())
+            writeUniformBuffer(stack, writes, set, uniformBuffer)
             writeCombinedImage(stack, writes, set, 1, albedo.view, sampler)
             writeCombinedImage(stack, writes, set, 2, normal.view, sampler)
             writeStorageImage(stack, writes, set, 3, (hitDistanceOutput ?: output).view)
@@ -163,7 +184,26 @@ class HardwareRayPipeline(
             }
             VK10.vkUpdateDescriptorSets(device, writes, null)
         }
+        // Callers reuse mutable lists/maps; keep independent copies for future comparisons.
+        cachedBindings[frameSlot] = FrameBindings(uniformBuffer, albedo, normal, output, hitDistanceOutput, tlas,
+            geometryTable, geometryTableOffset, geometryTableSize, extraTextures.toList(),
+            extraStorageBuffers.toMap(), extraStorageImages.toMap())
     }
+
+    private data class FrameBindings(
+        val uniformBuffer: Long,
+        val albedo: ImageBinding,
+        val normal: ImageBinding,
+        val output: ImageBinding,
+        val hitDistanceOutput: ImageBinding?,
+        val tlas: Long,
+        val geometryTable: Long,
+        val geometryTableOffset: Long,
+        val geometryTableSize: Long,
+        val extraTextures: List<ImageBinding>,
+        val extraStorageBuffers: Map<Int, StorageBufferBinding>,
+        val extraStorageImages: Map<Int, ImageBinding>,
+    )
 
     private fun writeStorageBuffer(
         stack: MemoryStack,
@@ -202,23 +242,37 @@ class HardwareRayPipeline(
         writes[binding].pNext(asInfo.address())
     }
 
-    fun dispatch(commandBuffer: VkCommandBuffer, width: Int, height: Int) {
-        dispatchGroups(commandBuffer, (width + 7) / 8, (height + 7) / 8, 1)
+    fun dispatch(commandBuffer: VkCommandBuffer, width: Int, height: Int, phase: Int = 0) {
+        require(width >= 0 && height >= 0) { "dispatch dimensions must be non-negative" }
+        dispatchGroups(commandBuffer, (width + 7) / 8, (height + 7) / 8, phase)
     }
 
-    /** Dispatch explicit workgroup counts for non-image compute passes. */
-    fun dispatchGroups(commandBuffer: VkCommandBuffer, groupsX: Int, groupsY: Int, groupsZ: Int) {
-        require(groupsX >= 0 && groupsY >= 0 && groupsZ >= 0) { "dispatch groups must be non-negative" }
-        VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
-        VK10.vkCmdBindDescriptorSets(
-            commandBuffer,
-            VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
-            pipelineLayout,
-            0,
-            longArrayOf(descriptorSets[frameSlot]),
-            intArrayOf(),
-        )
-        VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, groupsZ)
+    fun dispatchGroups(commandBuffer: VkCommandBuffer, groupsX: Int, groupsY: Int, phase: Int = 0) {
+        require(groupsX >= 0 && groupsY >= 0) { "dispatch group counts must be non-negative" }
+        bindDispatch(commandBuffer, phase)
+        VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, 1)
+    }
+
+
+    private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int) {
+        MemoryStack.stackPush().use { stack ->
+            VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
+            VK10.vkCmdBindDescriptorSets(
+                commandBuffer,
+                VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
+                pipelineLayout,
+                0,
+                stack.longs(descriptorSets[frameSlot]),
+                null,
+            )
+            VK10.vkCmdPushConstants(
+                commandBuffer,
+                pipelineLayout,
+                VK10.VK_SHADER_STAGE_COMPUTE_BIT,
+                0,
+                stack.ints(phase),
+            )
+        }
     }
 
     private fun writeUniformBuffer(
@@ -317,7 +371,12 @@ class HardwareRayPipeline(
         return try {
             createInfo.sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
             createInfo.pSetLayouts(setLayouts)
-            VulkanMemory.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
+            MemoryStack.stackPush().use { stack ->
+                val range = org.lwjgl.vulkan.VkPushConstantRange.calloc(1, stack)
+                range[0].stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(4)
+                createInfo.pPushConstantRanges(range)
+                VulkanMemory.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
+            }
             handle.get(0)
         } finally {
             createInfo.free()
@@ -397,6 +456,8 @@ class HardwareRayPipeline(
             createInfo.sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
             createInfo.magFilter(VK10.VK_FILTER_NEAREST)
             createInfo.minFilter(VK10.VK_FILTER_NEAREST)
+            createInfo.mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
+            createInfo.maxLod(VK10.VK_LOD_CLAMP_NONE)
             createInfo.addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
             createInfo.addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
             createInfo.addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
@@ -419,8 +480,9 @@ class HardwareRayPipeline(
     }
 
     companion object {
-        const val SETTINGS_RING = 3
-        const val SETTINGS_SIZE = 256
+        // Leave headroom beyond the engine's submit ring and deferred destruction callbacks.
+        const val SETTINGS_RING = 8
+        const val SETTINGS_SIZE = 400
     }
 }
 

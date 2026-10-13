@@ -1,0 +1,28 @@
+package me.snowmii.lumina.engine.geometry
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertContentEquals
+
+class PackedTriangleDeduplicationTest {
+    @Test fun growingPositionTablePreservesDistinctTrianglesAndFirstWindingAcrossReuse() {
+        val builder = PackedTrianglesBuilder(1)
+        val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
+        val colors = FloatArray(9) { 1f }
+        repeat(3) {
+            builder.clear()
+            repeat(4096) { index ->
+                val x = index.toFloat()
+                val vertices = floatArrayOf(x, 0f, 0f, x + 1f, 0f, 0f, x, 1f, 0f)
+                builder.appendTri(vertices, uv, colors, 0, 1, 2, true, false, 0f, 0)
+                builder.appendTri(vertices, uv, colors, 2, 1, 0, true, false, 0f, 0)
+                builder.appendTri(vertices, uv, colors, 1, 2, 0, true, false, 0f, 0)
+            }
+            val packed = builder.buildHw()
+            assertEquals(4096, packed.count)
+            assertContentEquals(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f),
+                packed.posUvLight.copyOfRange(0, 9))
+            assertEquals(4095f, packed.posUvLight[4095 * PackedTriangles.FLOATS_PER_TRI])
+        }
+    }
+}

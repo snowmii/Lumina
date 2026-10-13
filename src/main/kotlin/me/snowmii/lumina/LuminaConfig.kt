@@ -18,25 +18,65 @@ object LuminaConfig {
     const val MAX_SUN_DISK_SIZE_DEGREES = 10.0
     const val MIN_TAKER_MAX_BOUNCES = 1
     const val MAX_TAKER_MAX_BOUNCES = 8
-    const val MIN_GIVER_MAX_BOUNCES = 1
-    const val MAX_GIVER_MAX_BOUNCES = 8
-    const val MIN_SUN_SKYLIGHT_THRESHOLD = 0
-    const val MAX_SUN_SKYLIGHT_THRESHOLD = 15
+    const val MIN_TAKER_SAMPLES = 1
+    const val MAX_TAKER_SAMPLES = 16
+    const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
-    const val MAX_ACCEL_SECTION_RADIUS = 16
+    const val MAX_ACCEL_SECTION_RADIUS = 32
+    const val MAX_PBR_DEPTH_MULTIPLIER = 10.0
+    const val DEFAULT_TRANSPARENT_IOR = 1.5
+    const val MIN_TRANSPARENT_IOR = 1.0
+    const val MAX_TRANSPARENT_IOR = 3.0
+
+    const val MIN_EXPOSURE_COMPENSATION = -4.0
+    const val MAX_EXPOSURE_COMPENSATION = 4.0
+    const val DEFAULT_EXPOSURE_COMPENSATION = 0.0
+
+    const val MIN_ADAPTATION_SPEED_BRIGHT = 0.05
+    const val MAX_ADAPTATION_SPEED_BRIGHT = 2.0
+    const val DEFAULT_ADAPTATION_SPEED_BRIGHT = 0.2
+
+    const val MIN_ADAPTATION_SPEED_DARK = 0.2
+    const val MAX_ADAPTATION_SPEED_DARK = 5.0
+    const val DEFAULT_ADAPTATION_SPEED_DARK = 1.5
 
     var enabled = true
+    var dynamicGeometryTracing = true
+    var autoExposure = true
+    var exposureCompensation = DEFAULT_EXPOSURE_COMPENSATION
+        set(value) { field = if (value.isFinite()) value.coerceIn(MIN_EXPOSURE_COMPENSATION, MAX_EXPOSURE_COMPENSATION) else DEFAULT_EXPOSURE_COMPENSATION }
+    var adaptationSpeedBright = DEFAULT_ADAPTATION_SPEED_BRIGHT
+        set(value) { field = if (value.isFinite()) value.coerceIn(MIN_ADAPTATION_SPEED_BRIGHT, MAX_ADAPTATION_SPEED_BRIGHT) else DEFAULT_ADAPTATION_SPEED_BRIGHT }
+    var adaptationSpeedDark = DEFAULT_ADAPTATION_SPEED_DARK
+        set(value) { field = if (value.isFinite()) value.coerceIn(MIN_ADAPTATION_SPEED_DARK, MAX_ADAPTATION_SPEED_DARK) else DEFAULT_ADAPTATION_SPEED_DARK }
+    var minEv = -8.0
+    var maxEv = 14.0
+    var centerWeight = 0.6
     var sunAzimuthOffsetDegrees = 0.0
     var sunIntensityMultiplier = 1.0
     var sunDiskSizeDegrees = 2.0
     var blockLightIntensityMultiplier = 1.0
-    /** Screen-side path depth. Migrated from legacy ambientMaxBounces. */
+    var reliefEnabled = true
+    var pbrDepthMultiplier = 1.0
+        set(value) {
+            field = if (value.isFinite()) value.coerceIn(0.0, MAX_PBR_DEPTH_MULTIPLIER) else 1.0
+        }
+    val effectivePbrDepthMultiplier: Float
+        get() = if (reliefEnabled) pbrDepthMultiplier.toFloat() else 0f
+    var transparentIor = DEFAULT_TRANSPARENT_IOR
+        set(value) {
+            field = if (value.isFinite()) value.coerceIn(MIN_TRANSPARENT_IOR, MAX_TRANSPARENT_IOR) else DEFAULT_TRANSPARENT_IOR
+        }
+    /** Rays from the visible surface. 1 = that ray only, same as legacy ambientMaxBounces. */
     var takerMaxBounces = 2
-    var giverEnabled = true
-    var giverMaxBounces = 4
-    var hollowGlass = false
-    /** Vanilla skylight threshold (0-15) for casting sun visibility rays and sunlight giver rays. */
-    var sunSkylightThreshold = 0
+    var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES
+        set(value) { field = value.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES) }
+    var takerMaxRetries: Int
+        get() = takerSamplesPerPixel
+        set(value) { takerSamplesPerPixel = value }
+    var checkerboardGi = false
+    var halfResolutionBounces = false
+    var russianRoulette = true
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -49,6 +89,7 @@ object LuminaConfig {
         runCatching {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
+            json.get("dynamicGeometryTracing")?.asBoolean?.let { dynamicGeometryTracing = it }
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
             }
@@ -59,24 +100,34 @@ object LuminaConfig {
                 sunDiskSizeDegrees = it.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES)
             }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
+            json.get("pbrDepthMultiplier")?.asDouble?.let { pbrDepthMultiplier = it }
+            json.get("reliefEnabled")?.asBoolean?.let { reliefEnabled = it }
+            json.get("transparentIor")?.asDouble?.let { transparentIor = it }
 
             val legacyTaker = json.get("ambientMaxBounces")?.asInt
+            val legacySamples = json.get("takerSamplesPerPixel")?.asInt
+            val legacyRetries = json.get("takerMaxRetries")?.asInt
+            (legacySamples ?: legacyRetries)?.let {
+                takerSamplesPerPixel = it.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES)
+            }
             json.get("takerMaxBounces")?.asInt?.let {
                 takerMaxBounces = it.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES)
             } ?: legacyTaker?.let {
                 takerMaxBounces = it.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES)
             }
-            json.get("giverEnabled")?.asBoolean?.let { giverEnabled = it }
-            json.get("giverMaxBounces")?.asInt?.let {
-                giverMaxBounces = it.coerceIn(MIN_GIVER_MAX_BOUNCES, MAX_GIVER_MAX_BOUNCES)
-            }
-            json.get("hollowGlass")?.asBoolean?.let { hollowGlass = it }
-            json.get("sunSkylightThreshold")?.asInt?.let {
-                sunSkylightThreshold = it.coerceIn(MIN_SUN_SKYLIGHT_THRESHOLD, MAX_SUN_SKYLIGHT_THRESHOLD)
-            }
+            json.get("checkerboardGi")?.asBoolean?.let { checkerboardGi = it }
+            json.get("halfResolutionBounces")?.asBoolean?.let { halfResolutionBounces = it }
+            json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
+            json.get("autoExposure")?.asBoolean?.let { autoExposure = it }
+            json.get("exposureCompensation")?.asDouble?.let { exposureCompensation = it }
+            json.get("adaptationSpeedBright")?.asDouble?.let { adaptationSpeedBright = it }
+            json.get("adaptationSpeedDark")?.asDouble?.let { adaptationSpeedDark = it }
+            json.get("minEv")?.asDouble?.let { minEv = it }
+            json.get("maxEv")?.asDouble?.let { maxEv = it }
+            json.get("centerWeight")?.asDouble?.let { centerWeight = it }
         }
         HardwareRaySupport.refreshEnabled()
     }
@@ -84,15 +135,26 @@ object LuminaConfig {
     fun saveConfig() {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
+            addProperty("dynamicGeometryTracing", dynamicGeometryTracing)
+            addProperty("autoExposure", autoExposure)
+            addProperty("exposureCompensation", exposureCompensation)
+            addProperty("adaptationSpeedBright", adaptationSpeedBright)
+            addProperty("adaptationSpeedDark", adaptationSpeedDark)
+            addProperty("minEv", minEv)
+            addProperty("maxEv", maxEv)
+            addProperty("centerWeight", centerWeight)
             addProperty("sunAzimuthOffsetDegrees", sunAzimuthOffsetDegrees.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES))
             addProperty("sunIntensityMultiplier", sunIntensityMultiplier.coerceIn(MIN_SUN_INTENSITY, MAX_SUN_INTENSITY))
             addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES))
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
+            addProperty("pbrDepthMultiplier", pbrDepthMultiplier)
+            addProperty("reliefEnabled", reliefEnabled)
+            addProperty("transparentIor", transparentIor)
             addProperty("takerMaxBounces", takerMaxBounces.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES))
-            addProperty("giverEnabled", giverEnabled)
-            addProperty("giverMaxBounces", giverMaxBounces.coerceIn(MIN_GIVER_MAX_BOUNCES, MAX_GIVER_MAX_BOUNCES))
-            addProperty("hollowGlass", hollowGlass)
-            addProperty("sunSkylightThreshold", sunSkylightThreshold.coerceIn(MIN_SUN_SKYLIGHT_THRESHOLD, MAX_SUN_SKYLIGHT_THRESHOLD))
+            addProperty("takerSamplesPerPixel", takerSamplesPerPixel.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES))
+            addProperty("checkerboardGi", checkerboardGi)
+            addProperty("halfResolutionBounces", halfResolutionBounces)
+            addProperty("russianRoulette", russianRoulette)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

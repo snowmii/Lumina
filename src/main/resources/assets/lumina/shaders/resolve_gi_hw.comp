@@ -1,0 +1,114 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(push_constant) uniform ResolvePhase { int phase; };
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D reflectionColor;
+layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
+layout(set = 0, binding = 0) uniform ResolveSettings {
+    vec4 traceParams;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 sceneData;
+    vec4 cameraOffset;
+    ivec4 samplingInfo;
+    vec4 skyColor;
+    vec4 viewEyeOffset;
+    vec4 sunDirection;
+    vec4 celestialParams;
+};
+#include "include/giver_taker_gi.glsl"
+#include "include/checkerboard.glsl"
+#include "include/later_bounces.glsl"
+
+/** Half resolution: later-bounce tail for one pixel from the reduced grid. */
+vec3 reconstructLaterBounces(ivec2 pixel, ivec2 size) {
+    if (luminaLaterBounceSample(pixel)) {
+        return laterBounceRadiance[luminaLaterBounceIndex(pixel, size)].rgb;
+    }
+    ivec2 base = (pixel / 2) * 2;
+    vec3 sum = vec3(0.0);
+    float count = 0.0;
+    for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
+        ivec2 source = base + ivec2(x, y) * 2;
+        if (any(lessThan(source, ivec2(0))) || any(greaterThanEqual(source, size))) continue;
+        vec4 radiance = laterBounceRadiance[luminaLaterBounceIndex(source, size)];
+        if (radiance.a > 0.0 && luminaFinite(radiance.rgb)) {
+            sum += radiance.rgb;
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? sum / count : vec3(0.0);
+}
+
+/** Checkerboard: indirect radiance for a skipped pixel from its four traced neighbours. */
+vec3 reconstructCheckerboard(ivec2 pixel, ivec2 size) {
+    const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    vec3 sum = vec3(0.0);
+    float count = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 source = pixel + offsets[i];
+        if (any(lessThan(source, ivec2(0))) || any(greaterThanEqual(source, size))) continue;
+        vec4 radiance = laterBounceRadiance[luminaLaterBounceIndex(source, size)];
+        if (radiance.a > 0.0 && luminaFinite(radiance.rgb)) {
+            sum += radiance.rgb;
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? sum / count : vec3(0.0);
+}
+
+void storeResolved(ivec2 pixel, vec3 radiance) {
+    vec3 reflection = imageLoad(reflectionColor, pixel).rgb;
+    if (luminaFinite(reflection)) radiance += reflection;
+    imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), 1.0));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outputColor);
+    if (any(greaterThanEqual(pixel, size))) return;
+    bool halfResolution = luminaHalfResolutionBounces(samplingInfo.z);
+    bool checkerboard = luminaCheckerboardEnabled(samplingInfo.z);
+    bool sunActive = celestialParams.x > 1.0e-6 && sunDirection.y > 0.0;
+    if (!sunActive && !checkerboard && !halfResolution) {
+        // Full-rate night needs only reflection: avoid reading/writing color outside its coverage.
+        vec3 reflection = imageLoad(reflectionColor, pixel).rgb;
+        if (!luminaFinite(reflection) || dot(reflection, reflection) <= 1.0e-12) return;
+        vec4 base = imageLoad(outputColor, pixel);
+        imageStore(outputColor, pixel, vec4(clamp(base.rgb + reflection, vec3(0.0), vec3(65504.0)), base.a));
+        return;
+    }
+    vec4 baseColor = imageLoad(outputColor, pixel);
+
+    if (phase == 1) {
+        // Phase 1 only reads the scratch buffer and its own pixel: every phase-0 write is complete.
+        vec3 indirect = baseColor.rgb;
+        if (halfResolution) {
+            if (baseColor.a == LUMINA_OUTPUT_HALF_RES_TAIL) indirect += reconstructLaterBounces(pixel, size);
+        } else {
+            if (baseColor.a == LUMINA_OUTPUT_TRACED) return; // Final since phase 0.
+            if (baseColor.a == LUMINA_OUTPUT_CHECKERBOARD) indirect = primarySunRadiance[uint(pixel.y * size.x + pixel.x)].rgb + reconstructCheckerboard(pixel, size);
+        }
+        storeResolved(pixel, indirect);
+        return;
+    }
+
+    // Every checkerboard scratch entry must belong to this frame, including sky and emitters.
+    uint index = uint(pixel.y * size.x + pixel.x);
+    if (checkerboard) laterBounceRadiance[luminaScratchRow(index)] = vec4(0.0);
+    if (checkerboard && baseColor.a == LUMINA_OUTPUT_CHECKERBOARD) return; // Nothing traced here.
+    // Secondary sunlight is already accumulated by the taker. Half-resolution tails
+    // were published into scratch by its final output phase.
+    if (halfResolution) return;
+    vec3 indirect = baseColor.rgb;
+    if (checkerboard) {
+        // Traced pixels are final now; publish pure indirect for the skipped neighbours.
+        if (baseColor.a == LUMINA_OUTPUT_TRACED) {
+            laterBounceRadiance[luminaScratchRow(index)] = vec4(indirect - primarySunRadiance[index].rgb, 1.0);
+            storeResolved(pixel, indirect);
+        } else {
+            imageStore(outputColor, pixel, vec4(indirect, baseColor.a));
+        }
+        return;
+    }
+    storeResolved(pixel, indirect);
+}

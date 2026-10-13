@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import me.snowmii.vklib.api.VulkanAlignments
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure
@@ -30,11 +29,19 @@ internal fun fillTriangleGeom(
         .indexType(KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR)
     geom.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
     geom.geometryType(KHRAccelerationStructure.VK_GEOMETRY_TYPE_TRIANGLES_KHR)
-    geom.flags(if (opaque) KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR else 0)
+    geom.flags(
+        if (opaque) KHRAccelerationStructure.VK_GEOMETRY_OPAQUE_BIT_KHR
+        else KHRAccelerationStructure.VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR
+    )
     geom.geometry().triangles(tris)
 }
 
 internal object BlasSizer {
+    private const val DYNAMIC_SIZING_CACHE_ENTRIES = 256
+    private val dynamicSizingCache = object : LinkedHashMap<Int, BlasSizing>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, BlasSizing>): Boolean =
+            size > DYNAMIC_SIZING_CACHE_ENTRIES
+    }
     @Volatile
     var activeDevice: VkDevice? = null
         private set
@@ -48,18 +55,49 @@ internal object BlasSizer {
         private set
 
     fun setContext(device: VkDevice, physicalDevice: VkPhysicalDevice, alignments: VulkanAlignments) {
-        activeDevice = device
-        activePhysicalDevice = physicalDevice
-        activeAlignments = alignments
+        MemoryStack.stackPush().use { stack ->
+            val opacity = org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(stack)
+                .sType(org.lwjgl.vulkan.EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT)
+            val properties = org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack)
+                .sType(org.lwjgl.vulkan.VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(opacity.address())
+            org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(physicalDevice, properties)
+            check(opacity.maxOpacity4StateSubdivisionLevel() >= OpacityMicromapData.LEVEL) {
+                "Lumina requires four-state opacity micromaps at subdivision level ${OpacityMicromapData.LEVEL}"
+            }
+        }
+        synchronized(dynamicSizingCache) {
+            dynamicSizingCache.clear()
+            activeDevice = device
+            activePhysicalDevice = physicalDevice
+            activeAlignments = alignments
+        }
     }
 
     fun clear() {
-        activeDevice = null
-        activePhysicalDevice = null
-        activeAlignments = null
+        synchronized(dynamicSizingCache) {
+            dynamicSizingCache.clear()
+            activeDevice = null
+            activePhysicalDevice = null
+            activeAlignments = null
+        }
     }
 
-    fun querySizing(counts: IntArray, opaqueTriCount: Int): BlasSizing {
+    /** Dynamic batches have one non-opaque geometry, fast-build flags and no micromap. */
+    fun queryDynamicSizing(triangleCount: Int): BlasSizing = synchronized(dynamicSizingCache) {
+        if (activeDevice == null) return@synchronized querySizing(intArrayOf(triangleCount), 0, fastBuild = true)
+        dynamicSizingCache.getOrPut(triangleCount) {
+            querySizing(intArrayOf(triangleCount), 0, fastBuild = true)
+        }
+    }
+
+    fun querySizing(
+        counts: IntArray,
+        opaqueTriCount: Int,
+        geometrySources: List<BlasGeometrySource> = emptyList(),
+        opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
+        micromapHandle: Long = 0L,
+        fastBuild: Boolean = false,
+    ): BlasSizing {
         val dev = activeDevice ?: return BlasSizing(counts.sum() * 64L, counts.sum() * 64L)
         return MemoryStack.stackPush().use { stack ->
             val geom = VkAccelerationStructureGeometryKHR.calloc(counts.size, stack)
@@ -70,13 +108,15 @@ internal object BlasSizer {
                     geom[i],
                     0L,
                     max(sum * 3 - 1, 0),
-                    opaque = i == 0 && opaqueTriCount > 0,
+                    opaque = geometrySources.getOrNull(i)?.opaque ?: (i == 0 && opaqueTriCount > 0),
                 )
+                attachOpacityMicromap(stack, geom[i].geometry().triangles(), opacity, i, micromapHandle, 0L)
             }
             val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
                 .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
                 .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                .flags(if (fastBuild) KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+                    else KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
                 .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                 .geometryCount(counts.size)
                 .pGeometries(geom)
@@ -89,24 +129,22 @@ internal object BlasSizer {
                 stack.ints(*counts),
                 sizes,
             )
-            BlasSizing(sizes.buildScratchSize(), sizes.accelerationStructureSize())
+            val micromap = queryMicromapSizing(dev, opacity)
+            BlasSizing(max(sizes.buildScratchSize(), micromap.scratchBytes),
+                sizes.accelerationStructureSize(), micromap.storageBytes)
         }
     }
 
     fun computeCost(
         prepared: PreparedBlas,
-        geometry: SectionGeometry,
-        fallbackAttrsFloats: Int,
-        lightCellsBytes: Int,
+        fallbackRecordWords: Int,
         sizing: BlasSizing,
-        newCanonicalBytes: Long = 0L,
+        opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
     ): AccelerationBuildCost = computeBuildCost(
         activeAlignments,
         prepared,
-        geometry,
-        fallbackAttrsFloats,
-        lightCellsBytes,
+        fallbackRecordWords,
         sizing,
-        newCanonicalBytes,
+        opacity,
     )
 }

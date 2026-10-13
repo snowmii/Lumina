@@ -1,0 +1,54 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std140, binding = 0) uniform Settings {
+    mat4 currentToPrevious;
+    ivec2 size;
+    int reuseHistory;
+} settings;
+layout(binding = 1) uniform sampler2D currentDepth;
+layout(binding = 2) uniform sampler2D diffuseGuides;
+layout(rgba8, binding = 4) uniform writeonly image2D rejectionMask;
+layout(std430, binding = 5) buffer History { float depth[]; } history;
+layout(binding = 6) uniform sampler2D opticalGuides;
+layout(push_constant) uniform Phase { int phase; } dispatchPhase;
+
+bool finiteDepth(float d) { return !isnan(d) && !isinf(d) && d >= 0.0 && d <= 1.0; }
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, settings.size))) return;
+    float current = texelFetch(currentDepth, pixel, 0).x;
+    bool eligible = texelFetch(diffuseGuides, pixel, 0).a > 0.5 &&
+        texelFetch(opticalGuides, pixel, 0).x <= 0.5;
+    uint index = uint(pixel.y * settings.size.x + pixel.x);
+    // Phase 0 sees immutable previous storage across ALL invocations/workgroups.
+    // Only phase 1, after the host barrier, may overwrite the same scalar SSBO.
+    if (dispatchPhase.phase == 1) {
+        history.depth[index] = eligible && finiteDepth(current) ? current : -1.0;
+        return;
+    }
+    float reject = 0.0;
+    if (eligible && settings.reuseHistory != 0) {
+        reject = 1.0;
+        vec2 ndc = (vec2(pixel) + 0.5) / vec2(settings.size) * 2.0 - 1.0;
+        vec4 previous = settings.currentToPrevious * vec4(ndc, current, 1.0);
+        if (finiteDepth(current) && !any(isnan(previous)) && !any(isinf(previous)) && previous.w > 1e-6) {
+            vec3 projected = previous.xyz / previous.w;
+            vec2 uv = projected.xy * 0.5 + 0.5;
+            if (finiteDepth(projected.z) && all(greaterThanEqual(uv, vec2(0.0))) &&
+                all(lessThan(uv, vec2(1.0)))) {
+                ivec2 base = ivec2(floor(uv * vec2(settings.size) - 0.5));
+                // ponytail: conservative 2x2 costs one boundary pixel; no RGB/age history needed.
+                for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+                    ivec2 samplePixel = base + ivec2(x, y);
+                    if (any(lessThan(samplePixel, ivec2(0))) ||
+                        any(greaterThanEqual(samplePixel, settings.size))) continue;
+                    float stored = history.depth[samplePixel.y * settings.size.x + samplePixel.x];
+                    float tolerance = max(1e-5, 0.02 * max(stored, projected.z));
+                    if (finiteDepth(stored) && abs(stored - projected.z) <= tolerance) reject = 0.0;
+                }
+            }
+        }
+    }
+    imageStore(rejectionMask, pixel, vec4(reject, 0.0, 0.0, 0.0));
+}

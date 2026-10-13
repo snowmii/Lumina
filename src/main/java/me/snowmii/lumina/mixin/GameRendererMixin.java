@@ -1,8 +1,14 @@
 package me.snowmii.lumina.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.LuminaFrameProfiler;
+import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.extract.LevelExtractor;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -16,14 +22,14 @@ public abstract class GameRendererMixin {
         if (Lumina.wantsHardwareRays()) cir.setReturnValue(false);
     }
 
-    @Inject(method = "update", at = @At("HEAD"))
-    private void lumina$beginUpdateProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.beginUpdate();
-    }
-
-    @Inject(method = "update", at = @At("RETURN"))
-    private void lumina$endUpdateProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.endUpdate();
+    @WrapOperation(
+        method = "render",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V")
+    )
+    private void lumina$probeGuiRender(net.minecraft.client.gui.render.GuiRenderer instance, Operation<Void> original) {
+        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GUI)) {
+            original.call(instance);
+        }
     }
 
     @Inject(method = "extract", at = @At("HEAD"))
@@ -34,6 +40,28 @@ public abstract class GameRendererMixin {
     @Inject(method = "extract", at = @At("RETURN"))
     private void lumina$endExtractProbe(CallbackInfo ci) {
         LuminaFrameProfiler.endExtract();
+    }
+
+    @WrapOperation(
+        method = "extract",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extract(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V")
+    )
+    private void lumina$probeLevelExtraction(LevelExtractor extractor, DeltaTracker deltaTracker, Camera camera,
+                                             float worldPartialTicks, Operation<Void> original) {
+        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.EXTRACT_LEVEL)) {
+            original.call(extractor, deltaTracker, camera, worldPartialTicks);
+        }
+    }
+
+    @WrapOperation(
+        method = "extract",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;extractRenderState(Lnet/minecraft/client/DeltaTracker;ZZ)V")
+    )
+    private void lumina$probeGuiExtraction(Gui gui, DeltaTracker deltaTracker, boolean shouldRenderLevel,
+                                           boolean resourcesLoaded, Operation<Void> original) {
+        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.EXTRACT_GUI)) {
+            original.call(gui, deltaTracker, shouldRenderLevel, resourcesLoaded);
+        }
     }
 
     @Inject(method = "render", at = @At("HEAD"))

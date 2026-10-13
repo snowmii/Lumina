@@ -21,6 +21,39 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         HardwareRaySupport.refreshEnabled()
         if (it) Lumina.luminaRenderer.refreshAccelRadius()
     }
+    private val dynamicGeometryTracing = OptionInstance.createBoolean(
+        "options.lumina.dynamic_geometry", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.dynamic_geometry.tooltip")
+        ), LuminaConfig.dynamicGeometryTracing,
+    ) {
+        LuminaConfig.dynamicGeometryTracing = it
+        if (!it) {
+            me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.clearFrame()
+            me.snowmii.lumina.engine.material.DynamicRayTextures.clear()
+        }
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val autoExposure = OptionInstance.createBoolean(
+        "options.lumina.auto_exposure", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.auto_exposure.tooltip")
+        ), LuminaConfig.autoExposure,
+    ) {
+        LuminaConfig.autoExposure = it
+    }
+    private val exposureCompensation = OptionInstance(
+        "options.lumina.exposure_compensation",
+        OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.exposure_compensation.tooltip")
+        ),
+        { caption, value ->
+            val ev = value / 10.0
+            val prefix = if (ev > 0.0) "+" else ""
+            Component.translatable("options.generic_value", caption, Component.literal(String.format(java.util.Locale.ROOT, "%s%.1f EV", prefix, ev)))
+        },
+        OptionInstance.IntRange((LuminaConfig.MIN_EXPOSURE_COMPENSATION * 10).toInt(), (LuminaConfig.MAX_EXPOSURE_COMPENSATION * 10).toInt()),
+        (LuminaConfig.exposureCompensation * 10).roundToInt(),
+        { LuminaConfig.exposureCompensation = it / 10.0 },
+    )
     private val sunAzimuth = OptionInstance(
         "options.lumina.sun_azimuth", OptionInstance.noTooltip(),
         { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value - 0.5) * 360.0).roundToInt()}°")) },
@@ -43,24 +76,74 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         { LuminaConfig.sunDiskSizeDegrees = it * 9.9 + 0.1 },
     )
     private val blockLightIntensity = intensityOption("options.lumina.block_light_intensity", LuminaConfig.blockLightIntensityMultiplier) { LuminaConfig.blockLightIntensityMultiplier = it }
-    private val giverEnabled = OptionInstance.createBoolean(
-        "options.lumina.giver_enabled", OptionInstance.noTooltip(), LuminaConfig.giverEnabled,
-    ) { LuminaConfig.giverEnabled = it }
+    private val relief = OptionInstance.createBoolean(
+        "options.lumina.relief", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.relief.tooltip")
+        ), LuminaConfig.reliefEnabled,
+    ) {
+        LuminaConfig.reliefEnabled = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val pbrDepth = OptionInstance(
+        "options.lumina.pbr_depth", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.pbr_depth.tooltip")
+        ),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${value / 4.0}x")) },
+        OptionInstance.IntRange(0, (LuminaConfig.MAX_PBR_DEPTH_MULTIPLIER * 4).toInt()),
+        (LuminaConfig.pbrDepthMultiplier * 4).roundToInt(),
+        {
+            LuminaConfig.pbrDepthMultiplier = it / 4.0
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val takerMaxBounces = intOption(
         "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip",
         LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES,
         LuminaConfig.takerMaxBounces,
     ) { LuminaConfig.takerMaxBounces = it }
-    private val giverMaxBounces = intOption(
-        "options.lumina.giver_max_bounces", "options.lumina.giver_max_bounces.tooltip",
-        LuminaConfig.MIN_GIVER_MAX_BOUNCES, LuminaConfig.MAX_GIVER_MAX_BOUNCES,
-        LuminaConfig.giverMaxBounces,
-    ) { LuminaConfig.giverMaxBounces = it }
-    private val hollowGlass = OptionInstance.createBoolean(
-        "options.lumina.hollow_glass", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.hollow_glass.tooltip")
-        ), LuminaConfig.hollowGlass,
-    ) { LuminaConfig.hollowGlass = it }
+    private val takerSamplesPerPixel = intOption(
+        "options.lumina.taker_samples_per_pixel", "options.lumina.taker_samples_per_pixel.tooltip",
+        LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES, LuminaConfig.takerSamplesPerPixel,
+    ) {
+        LuminaConfig.takerSamplesPerPixel = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val checkerboardGi = OptionInstance.createBoolean(
+        "options.lumina.checkerboard_gi", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.checkerboard_gi.tooltip")
+        ), LuminaConfig.checkerboardGi,
+    ) {
+        LuminaConfig.checkerboardGi = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val halfResolutionBounces = OptionInstance.createBoolean(
+        "options.lumina.half_resolution_bounces", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.half_resolution_bounces.tooltip")
+        ), LuminaConfig.halfResolutionBounces,
+    ) {
+        LuminaConfig.halfResolutionBounces = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val russianRoulette = OptionInstance.createBoolean(
+        "options.lumina.russian_roulette", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.russian_roulette.tooltip")
+        ), LuminaConfig.russianRoulette,
+    ) {
+        LuminaConfig.russianRoulette = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val transparentIor = OptionInstance(
+        "options.lumina.transparent_ior", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.transparent_ior.tooltip")
+        ),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal(String.format(java.util.Locale.ROOT, "%.2f", value / 100.0))) },
+        OptionInstance.IntRange((LuminaConfig.MIN_TRANSPARENT_IOR * 100).toInt(), (LuminaConfig.MAX_TRANSPARENT_IOR * 100).toInt()),
+        (LuminaConfig.transparentIor * 100).roundToInt(),
+        {
+            LuminaConfig.transparentIor = it / 100.0
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val hwAccelSectionRadius = intOption(
         "options.lumina.hw_accel_section_radius", "options.lumina.hw_accel_section_radius.tooltip",
         LuminaConfig.MIN_ACCEL_SECTION_RADIUS, LuminaConfig.MAX_ACCEL_SECTION_RADIUS,
@@ -69,24 +152,25 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.hwAccelSectionRadius = it
         Lumina.luminaRenderer.refreshAccelRadius()
     }
-    private val sunSkylightThreshold = intOption(
-        "options.lumina.sun_skylight_threshold", "options.lumina.sun_skylight_threshold.tooltip",
-        LuminaConfig.MIN_SUN_SKYLIGHT_THRESHOLD, LuminaConfig.MAX_SUN_SKYLIGHT_THRESHOLD,
-        LuminaConfig.sunSkylightThreshold,
-    ) { LuminaConfig.sunSkylightThreshold = it }
 
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
+            addBig(dynamicGeometryTracing)
+            addBig(autoExposure)
+            addBig(exposureCompensation)
             addBig(sunAzimuth)
             addBig(sunIntensity)
             addBig(sunDiskSize)
             addBig(blockLightIntensity)
-            addBig(giverEnabled)
+            addBig(relief)
+            addBig(pbrDepth)
             addBig(takerMaxBounces)
-            addBig(giverMaxBounces)
-            addBig(hollowGlass)
-            addBig(sunSkylightThreshold)
+            addBig(takerSamplesPerPixel)
+            addBig(checkerboardGi)
+            addBig(halfResolutionBounces)
+            addBig(russianRoulette)
+            addBig(transparentIor)
             addBig(hwAccelSectionRadius)
         }
     }

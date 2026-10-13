@@ -4,11 +4,10 @@
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
-layout(location = 3) out vec4 luminaDiffuseAlbedo;
-layout(location = 4) out vec4 luminaSpecularAlbedo;
-layout(location = 5) out vec4 luminaPrimaryMaterial;
-layout(location = 6) out vec4 luminaPrimaryOptical;
-layout(location = 7) out vec4 luminaGeometricNormal;
+layout(location = 3) out vec4 luminaSpecularAlbedo;
+layout(location = 4) out vec4 luminaPrimaryMaterial;
+layout(location = 5) out vec4 luminaPrimaryOptical;
+layout(location = 6) out vec4 luminaGeometricNormal;
 
 #include "include/material.glsl"
 #include "include/terrain_surface.glsl"
@@ -29,6 +28,6 @@ void main() {
 
     vec3 viewPosition = vec3(0.0, 0.0, -5.0);
     vec2 uv = vec2(0.5, 0.5);
-    luminaWriteTerrainSurface(texel, tint, material, viewPosition, uv, 0.0, 15.0);
+    luminaWriteTerrainSurface(texel, tint, material, viewPosition, uv, 0.0);
     fragColor = texel;
 }

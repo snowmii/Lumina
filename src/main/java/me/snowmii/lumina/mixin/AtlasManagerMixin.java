@@ -1,7 +1,6 @@
 package me.snowmii.lumina.mixin;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.gi.HardwareGiverTakerGi;
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
@@ -37,14 +36,12 @@ public abstract class AtlasManagerMixin {
         if (resources == null) return;
         SpriteLoader.Preparations blocks = pending.get(AtlasIds.BLOCKS).join();
         PbrMaterialAtlases.reload(resources, blocks);
-        HardwareGiverTakerGi.INSTANCE.invalidate();
     }
 
     @Inject(method = "close", at = @At("HEAD"))
     private void lumina$closePbrAtlases(CallbackInfo ci) {
         Lumina.luminaRenderer.waitForGpuIdle();
         PbrMaterialAtlases.close();
-        HardwareGiverTakerGi.INSTANCE.invalidate();
         lumina$resourceManager = null;
     }
 }

@@ -12,4 +12,7 @@ public interface SpriteContentsAccessor {
 
     @Accessor("byMipLevel")
     void lumina$setMipLevels(NativeImage[] mipLevels);
+
+    @Accessor("byMipLevel")
+    NativeImage[] lumina$getMipLevels();
 }

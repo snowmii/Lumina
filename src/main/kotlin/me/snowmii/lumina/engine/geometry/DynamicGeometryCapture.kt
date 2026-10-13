@@ -1,0 +1,356 @@
+package me.snowmii.lumina.engine.geometry
+
+import com.mojang.blaze3d.vertex.VertexConsumer
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
+import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.engine.accel.BlasSizer
+import me.snowmii.lumina.engine.accel.SectionBuildPacket
+import me.snowmii.lumina.engine.accel.packHwSectionAccel
+import me.snowmii.lumina.engine.accel.prepareBlas
+import me.snowmii.lumina.engine.material.DynamicRayMaterial
+import me.snowmii.lumina.engine.material.DynamicRayTextures
+import me.snowmii.lumina.mixin.RenderSetupAccessor
+import me.snowmii.lumina.mixin.RenderTypeAccessor
+import me.snowmii.lumina.mixin.TextureBindingAccessor
+import net.minecraft.client.renderer.feature.BlockModelFeatureRenderer
+import net.minecraft.client.renderer.feature.ItemFeatureRenderer
+import net.minecraft.client.renderer.feature.ModelFeatureRenderer
+import net.minecraft.client.renderer.feature.MovingBlockFeatureRenderer
+import net.minecraft.client.renderer.rendertype.RenderType
+import net.minecraft.resources.Identifier
+import net.minecraft.world.phys.Vec3
+import org.joml.Matrix4f
+import org.joml.Matrix4fc
+import kotlin.math.floor
+
+/** Posed, camera-relative world submits only. Publication replaces the complete previous frame. */
+object DynamicGeometryCapture {
+    internal const val MAX_BATCHES = 64
+    internal const val MAX_TRIANGLES = 32_768
+    private var active = false
+    private var camera = Vec3.ZERO
+    private var triangleCount = 0
+    private val consumers = ArrayList<DynamicVertexConsumer>()
+    private val batches = LinkedHashMap<BatchKey, CaptureBatch>()
+    private val builderPool = ArrayDeque<PackedTrianglesBuilder>()
+    private val rigidCache = RigidGeometryCache()
+    private val rigidPackets = HashMap<Long, SectionBuildPacket>()
+    private val occurrences = java.util.IdentityHashMap<Any, Int>()
+    private var rigidScope: RigidScope? = null
+    // This only skips a repeated map-key lookup after the current primitive's UVs
+    // have resolved to the same material and section as the previous static batch.
+    private var lastStaticMaterial: DynamicRayMaterial? = null
+    private var lastStaticBatch: CaptureBatch? = null
+    internal var frame: List<SectionBuildPacket> = emptyList()
+        private set
+
+    @JvmStatic fun begin(cameraPosition: Vec3) {
+        clearFrame()
+        camera = cameraPosition
+        occurrences.clear()
+        active = LuminaConfig.enabled && LuminaConfig.dynamicGeometryTracing
+    }
+
+    @JvmStatic fun clearFrame() {
+        active = false
+        consumers.clear()
+        recycleBatches()
+        frame = emptyList()
+        triangleCount = 0
+        rigidScope = null
+    }
+
+    @JvmStatic fun end() {
+        active = false
+        consumers.clear()
+        recycleBatches()
+        rigidScope = null
+    }
+
+    @JvmStatic fun beginModel(source: Any, state: Any?, pose: Matrix4fc) {
+        if (DynamicEntityClassifier.isRigidCandidate(state)) beginRigid(source, pose) else endObject()
+    }
+
+    private fun recycleBatches() {
+        lastStaticMaterial = null
+        lastStaticBatch = null
+        for (batch in batches.values) {
+            val builder = batch.builder
+            // Bound retained CPU storage; an unusually large object must not enlarge
+            // all 64 reusable builders permanently. Published packets own copies.
+            if (builder.retainedBytes <= 64 * 1024 && builderPool.size < MAX_BATCHES) {
+                builder.clear()
+                builderPool.addLast(builder)
+            }
+        }
+        batches.clear()
+    }
+
+    @JvmStatic fun beginRigid(source: Any, pose: Matrix4fc) {
+        finishConsumers()
+        rigidScope = null
+        if (!active || !pose.isFinite || !pose.isAffine || kotlin.math.abs(pose.determinant()) < 1e-8f) return
+        val occurrence = occurrences[source] ?: 0
+        occurrences[source] = occurrence + 1
+        rigidScope = RigidScope(source, occurrence, Matrix4f(pose), Matrix4f(pose).invert())
+    }
+
+    @JvmStatic fun endObject() {
+        finishConsumers()
+        rigidScope = null
+    }
+
+    @JvmStatic fun wrap(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
+        if (!active || type.isOutline || type.hasBlending()) return delegate
+        if (renderer !is ModelFeatureRenderer && renderer !is ItemFeatureRenderer &&
+            renderer !is BlockModelFeatureRenderer && renderer !is MovingBlockFeatureRenderer) return delegate
+        val topology = type.primitiveTopology()
+        if (topology != PrimitiveTopology.QUADS && topology != PrimitiveTopology.TRIANGLES) return delegate
+        val state: Any = (type as RenderTypeAccessor).`lumina$getState`()
+        val binding = (state as RenderSetupAccessor).`lumina$getTextures`()["Sampler0"] as? TextureBindingAccessor
+            ?: return delegate
+        return wrapTexture(delegate, binding.`lumina$getLocation`(), topology == PrimitiveTopology.QUADS)
+    }
+
+    @JvmStatic fun wrapTexture(delegate: VertexConsumer, texture: Identifier, quads: Boolean): VertexConsumer {
+        if (!active) return delegate
+        val scope = rigidScope
+        val primitiveSize = if (quads) 4 else 3
+        val emit = { positions: FloatArray, uvs: FloatArray, colors: FloatArray, alpha: FloatArray ->
+            append(texture, positions, uvs, colors, alpha, scope)
+        }
+        val consumer = if (me.snowmii.lumina.Lumina.sodiumLoaded) {
+            me.snowmii.lumina.compat.sodium.SodiumVertexConsumerFactory.create(delegate, primitiveSize, emit)
+        } else {
+            DynamicVertexConsumer(delegate, primitiveSize, emit)
+        }
+        return consumer.also(consumers::add)
+    }
+
+    @JvmStatic fun finishConsumers() {
+        consumers.forEach(DynamicVertexConsumer::finish)
+        consumers.clear()
+    }
+
+    @JvmStatic fun finish() {
+        finishConsumers()
+        if (!active) return
+        val epoch = GeometryStore.epoch()
+        val geometry = SectionGeometry.EMPTY
+        frame = batches.entries.mapNotNull { (key, batch) ->
+            if (batch.builder.count == 0) return@mapNotNull null
+            // Deforming captures still run every frame. Reuse only exact section-local
+            // content; the small positional tolerance is exclusive to inverted rigid poses.
+            val cached = if (key.source == null) rigidCache.resolve(key, batch.builder, epoch, positionTolerance = 0f)
+                else rigidCache.resolve(key, batch.builder, epoch)
+            val packed = cached.triangles
+            val previous = rigidPackets[cached.key]
+            if (previous != null && previous.epoch == epoch && previous.revision == cached.revision) {
+                val sameSection = previous.sectionX == batch.x && previous.sectionY == batch.y &&
+                    previous.sectionZ == batch.z
+                if (sameSection && previous.dynamicTransform.contentEquals(batch.transform)
+                ) return@mapNotNull previous
+                return@mapNotNull previous.copy(sectionX = batch.x, sectionY = batch.y, sectionZ = batch.z,
+                    dynamicTransform = batch.transform)
+            }
+            val accel = packHwSectionAccel(packed)
+            // Dynamic captures are all non-opaque, so packHwSectionAccel preserves primitive order.
+            // The otherwise unused tint alpha byte carries average vertex coverage.
+            for (i in 0..<packed.count) {
+                val tint = i * TriangleRecord.UINTS + TriangleRecord.UINTS - 1
+                accel.attrs[tint] = (accel.attrs[tint] and 0x00FFFFFF) or (PackedTriangles.cellIndex(packed.meta[i]) shl 24)
+            }
+            val prepared = prepareBlas(accel)
+            val sizing = BlasSizer.queryDynamicSizing(prepared.triangleCount)
+            val textureWords = key.material.texture?.words
+            val baseCost = BlasSizer.computeCost(prepared, accel.attrs.size, sizing)
+            val textureBytes = textureWords?.size?.toLong()?.times(4) ?: 0L
+            val packet = SectionBuildPacket(
+                key = cached.key, epoch = epoch, sectionX = batch.x, sectionY = batch.y, sectionZ = batch.z,
+                accel = accel, prepared = prepared, sourceRevision = cached.revision.toLong(),
+                revision = cached.revision,
+                sizing = sizing, cost = baseCost.copy(
+                    stagingBytes = baseCost.stagingBytes + textureBytes,
+                    metadataBytes = baseCost.metadataBytes + textureBytes,
+                ), dynamic = true, textureWords = textureWords, dynamicRigid = key.source != null,
+                dynamicTransform = batch.transform,
+            )
+            rigidPackets[cached.key] = packet
+            packet
+        }
+        val liveRigidKeys = frame.asSequence().filter { it.dynamicRigid }.map { it.key }.toSet()
+        rigidPackets.keys.retainAll(liveRigidKeys)
+        active = false
+    }
+
+    private fun append(texture: Identifier, positions: FloatArray, uvs: FloatArray, colors: FloatArray,
+                       alpha: FloatArray, scope: RigidScope?) {
+        val vertices = positions.size / 3
+        val count = if (vertices == 4) 2 else 1
+        if (triangleCount + count > MAX_TRIANGLES || positions.any { !it.isFinite() } || uvs.any { !it.isFinite() }) return
+        var u = 0f
+        var v = 0f
+        for (i in 0..<vertices) { u += uvs[i * 2]; v += uvs[i * 2 + 1] }
+        u /= vertices
+        v /= vertices
+        val material = DynamicRayTextures.resolve(texture, u, v) ?: return
+        val camSecX = floor(camera.x / 16.0).toInt()
+        val camSecY = floor(camera.y / 16.0).toInt()
+        val camSecZ = floor(camera.z / 16.0).toInt()
+        val x = if (scope == null) camSecX else floor((camera.x + scope.pose.m30()) / 16.0).toInt()
+        val y = if (scope == null) camSecY else floor((camera.y + scope.pose.m31()) / 16.0).toInt()
+        val z = if (scope == null) camSecZ else floor((camera.z + scope.pose.m32()) / 16.0).toInt()
+        val previousBatch = scope?.lastBatch
+        val previousStaticBatch = lastStaticBatch
+        val batch = when {
+            scope == null && previousStaticBatch != null &&
+                previousStaticBatch.x == x && previousStaticBatch.y == y && previousStaticBatch.z == z &&
+                lastStaticMaterial === material -> previousStaticBatch
+            previousBatch != null && scope.lastMaterial === material -> previousBatch
+            else -> run {
+                val key = if (scope == null) BatchKey(x, y, z, material) else
+                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence)
+                batches[key] ?: run {
+                    if (batches.size >= MAX_BATCHES) return
+                    val transform = scope?.pose?.let { pose ->
+                        rigidSectionTransform(pose, camera.x, camera.y, camera.z, x, y, z)
+                    }
+                    val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
+                    CaptureBatch(x, y, z, transform, builder).also { batches[key] = it }
+                }
+            }
+        }
+        if (scope != null) {
+            scope.lastMaterial = material
+            scope.lastBatch = batch
+        } else {
+            lastStaticMaterial = material
+            lastStaticBatch = batch
+        }
+        val builder = batch.builder
+        scope?.inverse?.let { normalizeRigidPositions(positions, it) }
+        for (i in 0..<vertices) {
+            if (scope == null) {
+                positions[i * 3] += (camera.x - x * 16.0).toFloat()
+                positions[i * 3 + 1] += (camera.y - y * 16.0).toFloat()
+                positions[i * 3 + 2] += (camera.z - z * 16.0).toFloat()
+            }
+            uvs[i * 2] = (uvs[i * 2] - material.u0) * material.uScale
+            uvs[i * 2 + 1] = (uvs[i * 2 + 1] - material.v0) * material.vScale
+        }
+        val cov0 = ((alpha[0] + alpha[1] + alpha[2]) * 85f).toInt().coerceIn(0, 255)
+        if (cov0 >= 26) {
+            builder.appendTri(positions, uvs, colors, 0, 1, 2,
+                opaque = false, translucent = false, emissionLevel = 0f, cellIndex = cov0, cutout = true)
+        }
+        if (vertices == 4) {
+            val cov1 = ((alpha[2] + alpha[3] + alpha[0]) * 85f).toInt().coerceIn(0, 255)
+            if (cov1 >= 26) {
+                builder.appendTri(positions, uvs, colors, 2, 3, 0,
+                    opaque = false, translucent = false, emissionLevel = 0f, cellIndex = cov1, cutout = true)
+            }
+        }
+        triangleCount += count
+    }
+
+    internal class BatchKey(val x: Int, val y: Int, val z: Int, val material: DynamicRayMaterial,
+                            val source: Any? = null, val occurrence: Int = 0) {
+        // Sources include lists of quad records. Structural hashing walks every quad for
+        // every emitted primitive; renderer identity plus occurrence identifies this object.
+        override fun hashCode(): Int {
+            var hash = 31 * (31 * x + y) + z
+            hash = 31 * hash + System.identityHashCode(material)
+            hash = 31 * hash + System.identityHashCode(source)
+            return 31 * hash + occurrence
+        }
+
+        override fun equals(other: Any?): Boolean = other is BatchKey &&
+            x == other.x && y == other.y && z == other.z && material === other.material &&
+            source === other.source && occurrence == other.occurrence
+    }
+    private class CaptureBatch(val x: Int, val y: Int, val z: Int, val transform: FloatArray?,
+                               val builder: PackedTrianglesBuilder)
+    private class RigidScope(val source: Any, val occurrence: Int, val pose: Matrix4f, val inverse: Matrix4f) {
+        var lastMaterial: DynamicRayMaterial? = null
+        var lastBatch: CaptureBatch? = null
+    }
+}
+
+/** Tee below UV wrappers; fluent setters stay on this consumer and the last vertex is explicitly flushed. */
+internal open class DynamicVertexConsumer(
+    val delegate: VertexConsumer,
+    val primitiveSize: Int,
+    val emit: (FloatArray, FloatArray, FloatArray, FloatArray) -> Unit,
+) : VertexConsumer {
+    protected val positions = FloatArray(primitiveSize * 3)
+    protected val uvs = FloatArray(primitiveSize * 2)
+    protected val colors = FloatArray(primitiveSize * 3)
+    protected val alpha = FloatArray(primitiveSize)
+    protected var vertex = -1
+
+    override fun addVertex(x: Float, y: Float, z: Float, color: Int, u: Float, v: Float,
+                           overlayCoords: Int, lightCoords: Int, nx: Float, ny: Float, nz: Float) {
+        flushPrimitive()
+        vertex++
+        val positionOffset = vertex * 3
+        positions[positionOffset] = x
+        positions[positionOffset + 1] = y
+        positions[positionOffset + 2] = z
+        uvs[vertex * 2] = u
+        uvs[vertex * 2 + 1] = v
+        colors[positionOffset] = ((color ushr 16) and 255) / 255f
+        colors[positionOffset + 1] = ((color ushr 8) and 255) / 255f
+        colors[positionOffset + 2] = (color and 255) / 255f
+        alpha[vertex] = (color ushr 24) / 255f
+        // Preserve the delegate's bulk path instead of replaying all fluent setters.
+        delegate.addVertex(x, y, z, color, u, v, overlayCoords, lightCoords, nx, ny, nz)
+    }
+
+    override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
+        flushPrimitive()
+        vertex++
+        positions[vertex * 3] = x
+        positions[vertex * 3 + 1] = y
+        positions[vertex * 3 + 2] = z
+        uvs[vertex * 2] = 0f
+        uvs[vertex * 2 + 1] = 0f
+        for (i in 0..2) colors[vertex * 3 + i] = 1f
+        alpha[vertex] = 1f
+        delegate.addVertex(x, y, z)
+        return this
+    }
+
+    protected fun flushPrimitive() {
+        if (vertex != primitiveSize - 1) return
+        emit(positions, uvs, colors, alpha)
+        vertex = -1
+    }
+
+    open fun finish() {
+        flushPrimitive()
+        vertex = -1
+    }
+
+    override fun setColor(r: Int, g: Int, b: Int, a: Int): VertexConsumer {
+        if (vertex >= 0) {
+            colors[vertex * 3] = r / 255f
+            colors[vertex * 3 + 1] = g / 255f
+            colors[vertex * 3 + 2] = b / 255f
+            alpha[vertex] = a / 255f
+        }
+        delegate.setColor(r, g, b, a)
+        return this
+    }
+    override fun setColor(color: Int): VertexConsumer =
+        setColor((color ushr 16) and 255, (color ushr 8) and 255, color and 255, color ushr 24)
+    override fun setUv(u: Float, v: Float): VertexConsumer {
+        if (vertex >= 0) { uvs[vertex * 2] = u; uvs[vertex * 2 + 1] = v }
+        delegate.setUv(u, v)
+        return this
+    }
+    override fun setUv1(u: Int, v: Int): VertexConsumer { delegate.setUv1(u, v); return this }
+    override fun setUv2(u: Int, v: Int): VertexConsumer { delegate.setUv2(u, v); return this }
+    override fun setUv3(u: Float, v: Float): VertexConsumer { delegate.setUv3(u, v); return this }
+    override fun setNormal(x: Float, y: Float, z: Float): VertexConsumer { delegate.setNormal(x, y, z); return this }
+    override fun setLineWidth(width: Float): VertexConsumer { delegate.setLineWidth(width); return this }
+}

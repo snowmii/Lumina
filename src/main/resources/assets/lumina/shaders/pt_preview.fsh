@@ -2,9 +2,11 @@
 #extension GL_ARB_separate_shader_objects : require
 
 uniform sampler2D ColorTexture;
-uniform sampler2D SceneTexture;
-uniform sampler2D DiffuseTexture;
-uniform sampler2D SpecularTexture;
+layout(std140) uniform LuminaExposureSettings {
+    vec4 luminaExposure; // x: currentExposure, y: targetExposure, z: sceneLuminance, w: prevLuminance
+};
+
+#include <lumina:highlight_compression.glsl>
 
 layout(location = 0) in vec2 texCoord;
 layout(location = 0) out vec4 fragColor;
@@ -25,12 +27,15 @@ vec3 linearToSrgb(vec3 color) {
     return mix(high, low, cutoff);
 }
 
+float dither(ivec2 pixel) {
+    return fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715)))) - 0.5;
+}
+
 void main() {
-    vec3 radiance = max(texture(ColorTexture, texCoord).rgb, vec3(0.0));
-    vec3 scene = max(texture(SceneTexture, texCoord).rgb, vec3(0.0));
-    float coverage = max(
-        texture(DiffuseTexture, texCoord).a,
-        texture(SpecularTexture, texCoord).a
-    );
-    fragColor = vec4(mix(scene, linearToSrgb(aces(radiance)), coverage), 1.0);
+    vec3 radiance = texture(ColorTexture, texCoord).rgb;
+    radiance = compressHighlights(radiance, luminaExposure.x);
+    // Taker already supplies scene radiance for raster-only pixels. RR guide alpha is not coverage.
+    vec3 color = linearToSrgb(aces(radiance));
+    color = clamp(color + dither(ivec2(gl_FragCoord.xy)) / 255.0, 0.0, 1.0);
+    fragColor = vec4(color, 1.0);
 }

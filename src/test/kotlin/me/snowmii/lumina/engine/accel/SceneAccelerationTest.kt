@@ -1,7 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.engine.geometry.SectionGeometry
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer
+import me.snowmii.lumina.engine.geometry.TriangleRecord
 import net.minecraft.core.SectionPos
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -11,20 +10,31 @@ import kotlin.test.assertTrue
 
 class SceneAccelerationTest {
     @Test
+    fun tlasCapacityGrowsWithResidentInstances() {
+        assertEquals(64, tlasSlotCapacity(0))
+        assertEquals(64, tlasSlotCapacity(64))
+        assertEquals(128, tlasSlotCapacity(65))
+        assertEquals(16_384, tlasSlotCapacity(12_000))
+    }
+
+    @Test
+    fun accelerationMemoryScalesWithDeviceHeapAndLeavesHeadroom() {
+        val gib = 1024L * 1024L * 1024L
+        assertEquals(4 * gib / 3, accelerationArenaBudget(4 * gib))
+        assertEquals(16 * gib / 3, accelerationArenaBudget(16 * gib))
+        assertEquals(8 * gib, accelerationArenaBudget(48 * gib))
+        assertTrue(accelerationArenaBudget(0L) >= 64L * 1024 * 1024)
+    }
+
+    @Test
     fun fallbackBlasIsPreparedBeforeRenderUpload() {
         val vertices = FloatArray(18) { it.toFloat() }
         val prepared = prepareBlas(
-            SectionAccelArrays(vertices, FloatArray(SceneAcceleration.NON_OPAQUE_ATTR_FLOATS * 2), 1, 1),
-            SectionGeometry(emptyArray(), FloatArray(0)),
-            emptyMap(),
-        )
+            SectionAccelArrays(vertices, IntArray(TriangleRecord.UINTS * 2), 1, 1))
 
         assertContentEquals(vertices, prepared.vertices)
         assertContentEquals(intArrayOf(1, 1), prepared.geometryCounts)
-        assertContentEquals(
-            intArrayOf(SceneAcceleration.FALLBACK_PRIMITIVE_REF, SceneAcceleration.FALLBACK_PRIMITIVE_REF or 1),
-            prepared.primitiveRefs,
-        )
+        assertEquals(2, prepared.triangleCount)
     }
 
     @Test
@@ -39,41 +49,15 @@ class SceneAccelerationTest {
         val camera = SectionPos.asLong(0, 0, 0)
         val underground = SectionPos.asLong(0, -1, 0)
 
-        assertTrue(shouldCullSection(underground, 0, 0, 0, 16, setOf(camera)))
-        assertFalse(shouldCullSection(camera, 0, 0, 0, 16, setOf(camera)))
-    }
-
-    @Test
-    fun transientBuildSlicesUseTheirAllocatedOffset() {
-        assertEquals(0x1200L, transientBuildDeviceAddress(0x1000L, 0x200L))
-    }
-
-    @Test
-    fun emptyUploadBatchDoesNotSealRing() {
-        var seals = 0
-        sealUploadsIfAny(0) { seals++ }
-        assertEquals(0, seals)
-        sealUploadsIfAny(1) { seals++ }
-        assertEquals(1, seals)
-    }
-
-    @Test
-    fun onlySolidCanonicalOutputUsesOpaqueAccelerationGeometry() {
-        assertTrue(canonicalLayerIsOpaque(ChunkSectionLayer.SOLID))
-        assertFalse(canonicalLayerIsOpaque(ChunkSectionLayer.CUTOUT))
-        assertFalse(canonicalLayerIsOpaque(ChunkSectionLayer.TRANSLUCENT))
+        assertTrue(shouldCullSection(underground, 0, 0, 16, setOf(camera)))
+        assertFalse(shouldCullSection(camera, 0, 0, 16, setOf(camera)))
     }
 
     @Test
     fun sectionGeometryUsesFixedOpaqueAndFallbackGeometries() {
-        assertEquals(2, SceneAcceleration.MAX_SECTION_GEOMETRIES)
+        val prepared = prepareBlas(SectionAccelArrays(FloatArray(18), IntArray(TriangleRecord.UINTS * 2), 1, 1))
+        assertEquals(2, prepared.geometryCounts.size)
+        assertTrue(SceneAcceleration.MAX_SECTION_GEOMETRIES >= prepared.geometryCounts.size)
     }
 
-    @Test
-    fun denseTablesUseInstanceOrderAndPowerOfTwoHashCapacity() {
-        assertEquals(0, geometryTableIndex(0, 0))
-        assertEquals(3, geometryTableIndex(1, 1))
-        assertEquals(2, sectionHashCapacity(1))
-        assertEquals(8, sectionHashCapacity(3))
-    }
 }

@@ -11,7 +11,7 @@ import net.minecraft.util.debug.DebugValueAccess
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 
-/** Draws TLAS origin + per-section BLAS bounds. */
+/** Draws TLAS origin and tight triangle bounds for each section BLAS. */
 class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
     override fun emitGizmos(
         camX: Double,
@@ -32,19 +32,9 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             snapshot.cameraSectionMinY + SECTION_SIZE.toDouble(),
             snapshot.cameraSectionMinZ + SECTION_SIZE.toDouble(),
         )
-        Gizmos.cuboid(origin, GizmoStyle.stroke(TLAS_ORIGIN_COLOR, 3.0F)).setAlwaysOnTop()
-        Gizmos.line(
-            Vec3(origin.minX, origin.minY, origin.minZ),
-            Vec3(origin.maxX, origin.maxY, origin.maxZ),
-            TLAS_ORIGIN_COLOR,
-            2.0F,
-        )
-        Gizmos.line(
-            Vec3(origin.maxX, origin.minY, origin.minZ),
-            Vec3(origin.minX, origin.maxY, origin.maxZ),
-            TLAS_ORIGIN_COLOR,
-            2.0F,
-        )
+        if (frustum.isVisible(origin)) {
+            Gizmos.cuboid(origin, GizmoStyle.stroke(TLAS_ORIGIN_COLOR, 1.5F))
+        }
 
         var tlasMinX = Double.POSITIVE_INFINITY
         var tlasMinY = Double.POSITIVE_INFINITY
@@ -54,14 +44,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
         var tlasMaxZ = Double.NEGATIVE_INFINITY
 
         for (blas in snapshot.blases) {
-            val box = AABB(
-                blas.minBlockX.toDouble(),
-                blas.minBlockY.toDouble(),
-                blas.minBlockZ.toDouble(),
-                blas.maxBlockX.toDouble(),
-                blas.maxBlockY.toDouble(),
-                blas.maxBlockZ.toDouble(),
-            )
+            val box = blas.geometryBounds
             tlasMinX = minOf(tlasMinX, box.minX)
             tlasMinY = minOf(tlasMinY, box.minY)
             tlasMinZ = minOf(tlasMinZ, box.minZ)
@@ -69,37 +52,49 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             tlasMaxY = maxOf(tlasMaxY, box.maxY)
             tlasMaxZ = maxOf(tlasMaxZ, box.maxZ)
 
+            if (blas.triangleCount <= 0 || !frustum.isVisible(box)) continue
+
             val color = SECTION_BLAS_COLOR
             val width = 1.5F
-            Gizmos.cuboid(box, GizmoStyle.stroke(color, width)).setAlwaysOnTop()
+            val renderBox = if (box.maxY - box.minY < MIN_BOX_HEIGHT) {
+                AABB(box.minX, box.minY - 0.02, box.minZ, box.maxX, box.maxY + 0.02, box.maxZ)
+            } else {
+                box
+            }
+            Gizmos.cuboid(renderBox, GizmoStyle.stroke(color, width)).setAlwaysOnTop()
 
-            val center = Vec3(
-                (box.minX + box.maxX) * 0.5,
-                (box.minY + box.maxY) * 0.5,
-                (box.minZ + box.maxZ) * 0.5,
-            )
-            Gizmos.billboardText(
-                "BLAS ${blas.triangleCount}",
-                center,
-                TextGizmo.Style.forColor(color).withScale(1.6F),
-            ).setAlwaysOnTop()
+            val cx = (box.minX + box.maxX) * 0.5
+            val cz = (box.minZ + box.maxZ) * 0.5
+            val dx = cx - camX
+            val dy = box.maxY - camY
+            val dz = cz - camZ
+            if (dx * dx + dy * dy + dz * dz <= MAX_TEXT_DISTANCE_SQ) {
+                val labelPos = Vec3(cx, box.maxY + 0.25, cz)
+                Gizmos.billboardText(
+                    "BLAS ${blas.triangleCount}",
+                    labelPos,
+                    TextGizmo.Style.forColor(color).withScale(1.4F),
+                ).setAlwaysOnTop()
+            }
         }
 
         if (tlasMinX.isFinite()) {
-            Gizmos.cuboid(
-                AABB(tlasMinX, tlasMinY, tlasMinZ, tlasMaxX, tlasMaxY, tlasMaxZ),
-                GizmoStyle.stroke(TLAS_BOUNDS_COLOR, 4.0F),
-            ).setAlwaysOnTop()
-            Gizmos.billboardText(
-                "TLAS ${snapshot.tlasInstanceCount}",
-                Vec3(tlasMinX, tlasMaxY + 0.5, tlasMinZ),
-                TextGizmo.Style.forColor(TLAS_BOUNDS_COLOR).withScale(2.0F),
-            ).setAlwaysOnTop()
+            val tlasBox = AABB(tlasMinX, tlasMinY, tlasMinZ, tlasMaxX, tlasMaxY, tlasMaxZ)
+            if (frustum.isVisible(tlasBox)) {
+                Gizmos.cuboid(tlasBox, GizmoStyle.stroke(TLAS_BOUNDS_COLOR, 2.5F))
+                Gizmos.billboardText(
+                    "TLAS ${snapshot.tlasInstanceCount}",
+                    Vec3(tlasMinX, tlasMaxY + 0.5, tlasMinZ),
+                    TextGizmo.Style.forColor(TLAS_BOUNDS_COLOR).withScale(2.0F),
+                )
+            }
         }
     }
 
     private companion object {
         private const val SECTION_SIZE = 16
+        private const val MIN_BOX_HEIGHT = 0.04
+        private const val MAX_TEXT_DISTANCE_SQ = 64.0 * 64.0
         private val SECTION_BLAS_COLOR = ARGB.color(255, 0, 220, 255)
         private val TLAS_ORIGIN_COLOR = ARGB.color(255, 255, 255, 0)
         private val TLAS_BOUNDS_COLOR = ARGB.color(255, 255, 64, 255)

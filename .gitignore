@@ -39,14 +39,24 @@ hs_err_*.log
 replay_*.log
 *.hprof
 *.jfr
-/docs/*
-/.codegraph/
-/tools/
-/.cursor/
-/scripts/
-/.agents/
-/.kotlin/
+*.rdc
+*.log.gz
+
+# python
+__pycache__/
+*.pyc
+
+# project local
 *.spv
-/docs/
+/.codegraph/
+/run/tools/
 /.cursor/
-/reports/
+/.agents/
+/docs/reports/
+/logs/
+/.scratch/
+/scripts/scratch/
+/docs/*
+!/docs/cpu-work.md
+!/docs/chunk-acceleration.md
+

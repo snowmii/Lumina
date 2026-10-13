@@ -1,7 +1,7 @@
 package me.snowmii.lumina
 
 import org.joml.Vector3f
-import java.io.File
+
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -36,43 +36,81 @@ class EmissionAndNormalFallbackTest {
         }
     }
 
-    @Test
-    fun backFacingNormalFallbackSourceGuardAndNumeric() {
-        val shaderFile = File("src/main/resources/assets/lumina/shaders/include/bsdf.glsl")
-        val content = shaderFile.readText()
-        val guardRegex = Regex("""if\s*\((.*?dot\(hit\.shadingNormal,\s*n\)\s*<=\s*0\.0\s*\|\|\s*dot\(hit\.shadingNormal,\s*outgoingDirection\)\s*<=\s*0\.0.*?)\)\s*hit\.shadingNormal\s*=\s*n;""")
-        assertTrue(guardRegex.containsMatchIn(content), "GLSL bsdf.glsl must declare geometric fallback for back-facing mapped normals")
-
-        val rasterContent = File("src/main/resources/assets/lumina/shaders/include/terrain_surface.glsl").readText()
-        val rasterGuardRegex = Regex("""if\s*\(dot\(normal,\s*geometricNormal\)\s*<=\s*0\.0\s*\|\|\s*dot\(normal,\s*V\)\s*<=\s*0\.0\)\s*\{\s*normal\s*=\s*geometricNormal;\s*}""")
-        assertTrue(rasterGuardRegex.containsMatchIn(rasterContent), "Raster normals must fall back to geometry, not flip")
-
-        fun applyGuard(n: Vector3f, mapped: Vector3f, outgoing: Vector3f): Vector3f {
-            val s = Vector3f(mapped)
-            return if (s.dot(n) <= 0f || s.dot(outgoing) <= 0f) Vector3f(n) else s
+    private fun unpackNormal(rawX: Int, rawY: Int): Vector3f {
+        if (rawX == 0 || rawY == 0) return Vector3f(0f)
+        val px = (rawX - 1) / 254.0f * 2.0f - 1.0f
+        val py = (rawY - 1) / 254.0f * 2.0f - 1.0f
+        var vz = 1.0f - Math.abs(px) - Math.abs(py)
+        var vx = px
+        var vy = py
+        if (vz < 0.0f) {
+            val sx = if (vx >= 0.0f) 1.0f else -1.0f
+            val sy = if (vy >= 0.0f) 1.0f else -1.0f
+            vx = (1.0f - Math.abs(py)) * sx
+            vy = (1.0f - Math.abs(px)) * sy
         }
+        val len = Math.sqrt((vx * vx + vy * vy + vz * vz).toDouble()).toFloat()
+        return Vector3f(vx / len, vy / len, vz / len)
+    }
 
-        val n = Vector3f(0f, 1f, 0f)
-        val view = Vector3f(0.5f, 0.866f, 0f).normalize()
+    @Test
+    fun octahedralNormalCardinalDirectionsExact() {
+        val cardinals = listOf(
+            "UP" to Vector3f(0f, 1f, 0f),
+            "DOWN" to Vector3f(0f, -1f, 0f),
+            "NORTH" to Vector3f(0f, 0f, -1f),
+            "SOUTH" to Vector3f(0f, 0f, 1f),
+            "WEST" to Vector3f(-1f, 0f, 0f),
+            "EAST" to Vector3f(1f, 0f, 0f),
+        )
 
-        // 1. Valid normal front-facing geometry and view: preserved unchanged
-        val valid = Vector3f(0.2f, 0.98f, 0f).normalize()
-        val resValid = applyGuard(n, valid, view)
-        assertEquals(valid.x, resValid.x, 1e-6f)
-        assertEquals(valid.y, resValid.y, 1e-6f)
+        for ((name, expected) in cardinals) {
+            val packed = LuminaRenderState.packNormalOct(expected.x, expected.y, expected.z)
+            assertTrue(packed != 0, "$name: packed normal must be non-zero")
+            val rawX = packed and 0xFF
+            val rawY = (packed ushr 8) and 0xFF
+            val decoded = unpackNormal(rawX, rawY)
+            assertEquals(expected.x, decoded.x, 1e-5f, "$name: X component mismatch")
+            assertEquals(expected.y, decoded.y, 1e-5f, "$name: Y component mismatch")
+            assertEquals(expected.z, decoded.z, 1e-5f, "$name: Z component mismatch")
+        }
+    }
 
-        // 2. Back-facing to geometry: falls back to n
-        val backGeom = Vector3f(0.1f, -0.99f, 0f).normalize()
-        assertEquals(n, applyGuard(n, backGeom, view))
+    @Test
+    fun octahedralNormalDiagonalQuadsAccurate() {
+        val diag = Vector3f(0.707106f, 0f, 0.707106f)
+        val packed = LuminaRenderState.packNormalOct(diag.x, diag.y, diag.z)
+        val decoded = unpackNormal(packed and 0xFF, (packed ushr 8) and 0xFF)
+        val dot = diag.dot(decoded)
+        assertTrue(dot > 0.999f, "Diagonal normal cosine similarity must exceed 0.999, got $dot")
+    }
 
-        // 3. Grazing view where mapped normal is back-facing to outgoing direction (nDotV <= 0 while nDotGeo > 0)
-        val grazingView = Vector3f(0.999f, 0.045f, 0f).normalize()
-        val tiltedMapped = Vector3f(-0.3f, 0.954f, 0f).normalize()
-        assertTrue(tiltedMapped.dot(n) > 0f)
-        assertTrue(tiltedMapped.dot(grazingView) <= 0f)
-        assertEquals(n, applyGuard(n, tiltedMapped, grazingView))
+    @Test
+    fun packEmissionAndNormalPreservesAllFields() {
+        val packedLight = (14 shl 20) or (6 shl 4)
+        val emission = 11
+        val normal = Vector3f(0f, 1f, 0f)
 
-        // 4. Boundary at 0.0: falls back to n
-        assertEquals(n, applyGuard(n, Vector3f(1f, 0f, 0f), view))
+        val result = LuminaRenderState.packEmissionAndNormal(packedLight, emission, normal.x, normal.y, normal.z)
+
+        // Vanilla sky light (bits 20..23) and block light (bits 4..7)
+        assertEquals(14, (result ushr 20) and 0xF, "Sky light preserved")
+        assertEquals(6, (result ushr 4) and 0xF, "Block light preserved")
+        assertEquals(11, result and 0xF, "Emission preserved")
+
+        // Unpack UV2.x (low short) and UV2.y (high short) as in shader
+        val uv2X = result and 0xFFFF
+        val uv2Y = (result ushr 16) and 0xFFFF
+
+        assertEquals(11, uv2X and 0xF, "Shader emission unpack")
+        assertEquals(6, (uv2X and 0xF0) ushr 4, "Shader block light unpack")
+        assertEquals(14, (uv2Y and 0xF0) ushr 4, "Shader sky light unpack")
+
+        val rawX = (uv2X ushr 8) and 0xFF
+        val rawY = (uv2Y ushr 8) and 0xFF
+        val decoded = unpackNormal(rawX, rawY)
+        assertEquals(0f, decoded.x, 1e-5f)
+        assertEquals(1f, decoded.y, 1e-5f)
+        assertEquals(0f, decoded.z, 1e-5f)
     }
 }

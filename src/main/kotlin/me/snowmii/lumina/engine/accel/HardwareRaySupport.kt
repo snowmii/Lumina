@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.Lumina
+import net.minecraft.world.phys.AABB
 import org.slf4j.LoggerFactory
 
 /** Shared Vulkan availability and final giver/taker status. */
@@ -44,16 +45,25 @@ object HardwareRaySupport {
     }
 }
 
-/** World-space bounds of one BLAS instance in the current TLAS. */
+/** Capture ownership, vertex origin, and world-space triangle bounds of one BLAS instance. */
 data class AccelDebugBlas(
+    /** The primary capture section provides the origin for [triangleVertices]. */
     val minBlockX: Int,
     val minBlockY: Int,
     val minBlockZ: Int,
     val maxBlockX: Int,
     val maxBlockY: Int,
     val maxBlockZ: Int,
-    val cluster: Boolean = false,
     val triangleCount: Int,
+    /** Group-local triangle vertices, packed as 9 floats per triangle. */
+    val triangleVertices: FloatArray = FloatArray(0),
+    /** Tight triangle bounds; section bounds are the fallback when vertices are unavailable. */
+    val geometryBounds: AABB = AABB(
+        minBlockX.toDouble(), minBlockY.toDouble(), minBlockZ.toDouble(),
+        maxBlockX.toDouble(), maxBlockY.toDouble(), maxBlockZ.toDouble(),
+    ),
+    /** Exact capture owners; several split BLASes can share the same section. */
+    val sourceSections: Set<Long> = emptySet(),
 )
 
 /** Snapshot of the live HW acceleration structures for debug rendering. */

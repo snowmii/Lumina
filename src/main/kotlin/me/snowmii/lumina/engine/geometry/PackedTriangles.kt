@@ -18,10 +18,13 @@ class PackedTriangles(
         const val FLOATS_PER_TRI = 19
         const val META_OPAQUE = 1 shl 12
         const val META_TRANSLUCENT = 1 shl 13
+        const val META_CUTOUT = 1 shl 14
+        /** Fallback tri from greedy merge — shader retile UV via world-space fract. */
         val EMPTY = PackedTriangles(0, FloatArray(0), IntArray(0))
 
         fun opaque(meta: Int): Boolean = meta and META_OPAQUE != 0
         fun translucent(meta: Int): Boolean = meta and META_TRANSLUCENT != 0
+        fun cutout(meta: Int): Boolean = meta and META_CUTOUT != 0
         fun cellIndex(meta: Int): Int = meta and 0xFFF
     }
 }
@@ -32,9 +35,10 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private var metaCap = initialTris
     private var posUvLight = FloatArray(posCap)
     private var meta = IntArray(metaCap)
-    private val trianglePositions = HashSet<TrianglePositionKey>(initialTris)
+    private val trianglePositions = TrianglePositions(initialTris)
     var count = 0
         private set
+    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + trianglePositions.retainedBytes
 
     fun appendTri(
         vertices: FloatArray,
@@ -47,8 +51,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         translucent: Boolean,
         emissionLevel: Float,
         cellIndex: Int,
+        cutout: Boolean = false,
     ) {
-        if (!trianglePositions.add(TrianglePositionKey.of(vertices, a, b, c))) return
+        if (!trianglePositions.add(vertices, a, b, c)) return
         ensure(count + 1)
         val base = count * PackedTriangles.FLOATS_PER_TRI
         posUvLight[base] = vertices[a * 3]
@@ -73,8 +78,14 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         }
         meta[count] = cellIndex or
             (if (opaque) PackedTriangles.META_OPAQUE else 0) or
-            (if (translucent) PackedTriangles.META_TRANSLUCENT else 0)
+            (if (translucent) PackedTriangles.META_TRANSLUCENT else 0) or
+            (if (cutout) PackedTriangles.META_CUTOUT else 0)
         count++
+    }
+
+    fun clear() {
+        count = 0
+        trianglePositions.clear()
     }
 
     fun buildHw(): PackedTriangles {
@@ -86,6 +97,20 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         )
     }
 
+    /** Compare the live prefix without allocating immutable copies for an unchanged frame. */
+    internal fun matches(triangles: PackedTriangles, positionTolerance: Float): Boolean {
+        if (count != triangles.count) return false
+        for (index in 0..<count) if (meta[index] != triangles.meta[index]) return false
+        for (index in 0..<count * PackedTriangles.FLOATS_PER_TRI) {
+            val first = posUvLight[index]
+            val second = triangles.posUvLight[index]
+            if (index % PackedTriangles.FLOATS_PER_TRI < 9) {
+                if (!first.isFinite() || !second.isFinite() || kotlin.math.abs(first - second) > positionTolerance) return false
+            } else if (first != second) return false
+        }
+        return true
+    }
+
     private fun ensure(needed: Int) {
         if (needed <= metaCap) return
         val cap = maxOf(needed * 2, metaCap * 2, 64)
@@ -94,30 +119,75 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         metaCap = cap
     }
 
-    private class TrianglePositionKey private constructor(private val bits: IntArray) {
-        override fun equals(other: Any?): Boolean =
-            other is TrianglePositionKey && bits.contentEquals(other.bits)
+    /** Exact position deduplication without a key object and HashMap node per triangle. */
+    private class TrianglePositions(initialSize: Int) {
+        private var keys = IntArray(maxOf(initialSize, 1) * 9)
+        private var slots = IntArray(it.unimi.dsi.fastutil.HashCommon.arraySize(maxOf(initialSize, 1), 0.65f))
+        private val scratch = IntArray(9)
+        private var size = 0
+        val retainedBytes: Int get() = (keys.size + slots.size + scratch.size) * Int.SIZE_BYTES
 
-        override fun hashCode(): Int = bits.contentHashCode()
+        fun clear() {
+            slots.fill(0)
+            size = 0
+        }
 
-        companion object {
-            fun of(vertices: FloatArray, a: Int, b: Int, c: Int): TrianglePositionKey {
-                val corners = arrayOf(a, b, c).sortedWith { left, right ->
-                    compareCorner(vertices, left, right)
-                }
-                return TrianglePositionKey(IntArray(9) { index ->
-                    val value = vertices[corners[index / 3] * 3 + index % 3]
-                    if (value == 0f) 0 else value.toBits()
-                })
+        fun add(vertices: FloatArray, a: Int, b: Int, c: Int): Boolean {
+            var first = a
+            var second = b
+            var third = c
+            if (compareCorner(vertices, first, second) > 0) { val swap = first; first = second; second = swap }
+            if (compareCorner(vertices, second, third) > 0) {
+                val swap = second; second = third; third = swap
+                if (compareCorner(vertices, first, second) > 0) { val next = first; first = second; second = next }
             }
-
-            private fun compareCorner(vertices: FloatArray, left: Int, right: Int): Int {
-                for (axis in 0..2) {
-                    val comparison = vertices[left * 3 + axis].compareTo(vertices[right * 3 + axis])
-                    if (comparison != 0) return comparison
-                }
-                return 0
+            for (axis in 0..2) {
+                scratch[axis] = coordBits(vertices[first * 3 + axis])
+                scratch[3 + axis] = coordBits(vertices[second * 3 + axis])
+                scratch[6 + axis] = coordBits(vertices[third * 3 + axis])
             }
+            var slot = hash(scratch, 0) and (slots.size - 1)
+            while (slots[slot] != 0) {
+                val offset = (slots[slot] - 1) * 9
+                var equal = true
+                for (index in 0..<9) if (keys[offset + index] != scratch[index]) { equal = false; break }
+                if (equal) return false
+                slot = (slot + 1) and (slots.size - 1)
+            }
+            if ((size + 1) * 10 >= slots.size * 6) {
+                growSlots()
+                slot = hash(scratch, 0) and (slots.size - 1)
+                while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
+            }
+            if ((size + 1) * 9 > keys.size) keys = keys.copyOf(maxOf((size + 1) * 9, keys.size * 2))
+            scratch.copyInto(keys, size * 9)
+            slots[slot] = ++size
+            return true
+        }
+
+        private fun growSlots() {
+            slots = IntArray(slots.size * 2)
+            for (index in 0..<size) {
+                var slot = hash(keys, index * 9) and (slots.size - 1)
+                while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
+                slots[slot] = index + 1
+            }
+        }
+
+        private fun hash(values: IntArray, offset: Int): Int {
+            var hash = 0
+            for (index in 0..<9) hash = Integer.rotateLeft(hash xor values[offset + index], 13) * -1640531527
+            return it.unimi.dsi.fastutil.HashCommon.mix(hash)
+        }
+
+        private fun coordBits(value: Float): Int = if (value == 0f) 0 else value.toBits()
+
+        private fun compareCorner(vertices: FloatArray, left: Int, right: Int): Int {
+            for (axis in 0..2) {
+                val comparison = vertices[left * 3 + axis].compareTo(vertices[right * 3 + axis])
+                if (comparison != 0) return comparison
+            }
+            return 0
         }
     }
 }

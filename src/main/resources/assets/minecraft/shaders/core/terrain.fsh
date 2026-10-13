@@ -23,7 +23,7 @@ layout(location = 4) in float chunkVisibility;
 layout(location = 8) in vec3 luminaViewPosition;
 layout(location = 9) in vec4 luminaTint;
 layout(location = 10) in float luminaVanillaEmission;
-layout(location = 11) in float luminaVanillaSkylight;
+layout(location = 12) flat in vec3 luminaViewNormal;
 #endif
 
 #ifndef OIT_ALPHA_ONLY
@@ -31,11 +31,10 @@ layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
-layout(location = 3) out vec4 luminaDiffuseAlbedo;
-layout(location = 4) out vec4 luminaSpecularAlbedo;
-layout(location = 5) out vec4 luminaPrimaryMaterial;
-layout(location = 6) out vec4 luminaPrimaryOptical;
-layout(location = 7) out vec4 luminaGeometricNormal;
+layout(location = 3) out vec4 luminaSpecularAlbedo;
+layout(location = 4) out vec4 luminaPrimaryMaterial;
+layout(location = 5) out vec4 luminaPrimaryOptical;
+layout(location = 6) out vec4 luminaGeometricNormal;
 #include <lumina:terrain_surface.glsl>
 #endif
 #endif
@@ -51,9 +50,14 @@ vec4 calculateFinalColor(vec4 color) {
 }
 
 void main() {
+    vec2 materialUv = texCoord0;
+#if defined(LUMINA_NORMALS) && !defined(LUMINA_TRANSLUCENT_LAYER) && !defined(OIT_ALPHA_ONLY)
+    materialUv = luminaRasterParallaxUv(Sampler0, texCoord0, luminaViewPosition);
+#endif
+    vec2 texelSize = 1.0 / TextureSize;
     vec4 texel = UseRgss == 1
-        ? sampleRGSS(Sampler0, texCoord0, 1.0f / TextureSize)
-        : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize);
+        ? sampleRGSS(Sampler0, materialUv, texelSize)
+        : sampleNearest(Sampler0, materialUv, texelSize);
     vec4 color = texel * vertexColor;
     #ifndef OIT_ALPHA_ONLY
     color = mix(FogColor * vec4(1, 1, 1, color.a), color, chunkVisibility);
@@ -69,8 +73,8 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
-    LuminaMaterial material = luminaMaterialAtFiltered(texCoord0, 1.0 / TextureSize);
-    luminaWriteTerrainSurface(texel, luminaTint, material, luminaViewPosition, texCoord0, luminaVanillaEmission, luminaVanillaSkylight);
+    LuminaMaterial material = luminaMaterialAtFiltered(materialUv, texelSize);
+    luminaWriteTerrainSurface(texel, luminaTint, material, luminaViewPosition, luminaViewNormal, texCoord0, luminaVanillaEmission);
     #endif
     #endif
 }

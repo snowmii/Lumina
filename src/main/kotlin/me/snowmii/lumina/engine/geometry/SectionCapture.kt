@@ -1,55 +1,85 @@
 package me.snowmii.lumina.engine.geometry
 
+import me.snowmii.lumina.LuminaConfig
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
+import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.world.level.LightLayer
 import java.nio.ByteOrder
-import kotlin.math.floor
 
 private const val SECTION_SIZE = 16
-private const val SECTION_VOLUME = SECTION_SIZE * SECTION_SIZE * SECTION_SIZE
-
-fun packCellLight(block: Int, sky: Int): Byte =
-    ((block.coerceIn(0, 15)) or (sky.coerceIn(0, 15) shl 4)).toByte()
-
-fun packBlockLight(block: Int): Byte = packCellLight(block, 0)
 
 /**
  * One mesh scan of a compiled section for ray scene acceleration.
  *
- * [lightCells] is freshly allocated and may be retained. [cells] is borrowed from
- * per-thread scratch until the next capture on the same thread.
+ * [fallback] is the BLAS triangle source: Minecraft's completed mesh, repacked.
+ * [canonical] carries the capture epoch and source revision.
+ * [connectivity] is the copied 36-bit face-pair visibility.
  */
 class SectionCapture(
     val epoch: Long,
-    val cells: ByteArray,
-    /** Vanilla BLOCK light per cell. */
-    val lightCells: ByteArray,
     /** Copied face-pair visibility; never retain Minecraft's compiled mesh state. */
     val connectivity: Long,
-    /** Expanded only for fluids/unsupported meshes; normal baked quads use [canonical]. */
+    /** Section-local BLAS triangles from the completed raster mesh. */
     val fallback: PackedTriangles,
     val canonical: CanonicalCapture,
 )
 
 private class CaptureScratch {
-    val cells = ByteArray(SECTION_VOLUME)
-    val occupied = ByteArray(SECTION_VOLUME)
-    val emission = FloatArray(SECTION_VOLUME)
-    val lightCells = ByteArray(SECTION_VOLUME)
     val quadVertices = FloatArray(12)
     val quadUvs = FloatArray(8)
     val quadColors = FloatArray(12)
-    val fallbackKeys = HashSet<String>()
+    val builder = PackedTrianglesBuilder()
 }
 
 /** Per-worker scratch — SectionCompiler captures on ForkJoin threads. */
 private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
+private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
+
+fun interface SectionQuadConsumer {
+    /** Arrays are section-local, unlit and borrowed for this call; emission is a 0..15 material level. */
+    fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int)
+}
+
+fun emptySectionCapture(epoch: Long, sourceRevision: Long): SectionCapture = SectionCapture(
+    epoch, (1L shl (Direction.entries.size * Direction.entries.size)) - 1,
+    PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
+)
+
+/** Consume an external mesher's completed quads without compiling the block models again. */
+fun captureSectionQuads(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    epoch: Long,
+    sourceRevision: Long,
+    connectivity: Long,
+    walkQuads: (SectionQuadConsumer) -> Unit,
+): SectionCapture {
+    val scratch = captureScratch.get()
+    val builder = scratch.builder
+    builder.clear()
+    walkQuads(SectionQuadConsumer { layer, vertices, uvs, colors, meshEmission ->
+        val opaque = layer == ChunkSectionLayer.SOLID
+        val translucent = layer == ChunkSectionLayer.TRANSLUCENT
+        val cell = EmissiveCellResolver.cellIndexFromQuad(vertices)
+        val emission = normalizedLightLevel(PbrMaterialAtlases.emissionCandidateStrength(uvs),
+            meshEmission.toFloat())
+        if (translucent &&
+            (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))) {
+            colors.fill(1f)
+        }
+        val cutout = layer == ChunkSectionLayer.CUTOUT
+        builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout)
+        builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout)
+    })
+    val fallback = builder.buildHw()
+    return SectionCapture(epoch, connectivity, fallback,
+        CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision))
+}
 
 /** Scan block states and walk compiled quads once for hardware ray capture. */
 fun captureSectionMeshes(
@@ -58,34 +88,19 @@ fun captureSectionMeshes(
     results: SectionCompiler.Results,
     canonical: CanonicalCapture = CanonicalCapture.EMPTY,
 ): SectionCapture {
-    val scratch = captureScratch.get()
-    scanSection(scratch, region, origin)
     val sourceCanonical = if (canonical.epoch == Long.MIN_VALUE) canonical.copy(epoch = GeometryStore.epoch()) else canonical
-    val effectiveCanonical = GeometryStore.withCurrentEpoch(sourceCanonical.epoch) {
-        normalizeCanonicalLighting(sourceCanonical, scratch.emission)
-    } ?: CanonicalCapture(
-        SectionGeometry(emptyArray(), FloatArray(0)), emptySet(), sourceCanonical.epoch, sourceCanonical.sourceRevision,
-    )
-    scratch.fallbackKeys.clear()
-    scratch.fallbackKeys.addAll(effectiveCanonical.triangles)
-    val fallbackBuilder = PackedTrianglesBuilder()
-    walkMeshQuads(scratch, results) { layer, opaque, translucent, vertices, uvs, colors ->
-        val cellIndex = EmissiveCellResolver.emissiveCellIndex(
-            vertices, opaque, translucent, scratch.cells, scratch.occupied, scratch.emission,
+    if (results.renderedLayers.isEmpty()) {
+        return SectionCapture(
+            sourceCanonical.epoch, copyConnectivity(results),
+            PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = sourceCanonical.epoch, sourceRevision = sourceCanonical.sourceRevision),
         )
-        val pbrCandidate = PbrMaterialAtlases.emissionCandidateStrength(uvs)
-        val emissionLevel = normalizedLightLevel(pbrCandidate, scratch.emission[cellIndex])
-        if (GeometryCapture.triangleKey(vertices, uvs, 0, 1, 2, layer) !in scratch.fallbackKeys) {
-            fallbackBuilder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex)
-        }
-        if (GeometryCapture.triangleKey(vertices, uvs, 2, 3, 0, layer) !in scratch.fallbackKeys) {
-            fallbackBuilder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex)
+    }
+    return captureSectionQuads(region, origin, sourceCanonical.epoch, sourceCanonical.sourceRevision,
+        copyConnectivity(results)) { consumer ->
+        walkMeshQuads(results) { layer, _, _, vertices, uvs, colors, emission ->
+            consumer.accept(layer, vertices, uvs, colors, emission)
         }
     }
-    return SectionCapture(
-        effectiveCanonical.epoch, scratch.cells, scratch.lightCells.copyOf(), copyConnectivity(results),
-        fallbackBuilder.buildHw(), effectiveCanonical,
-    )
 }
 
 private fun copyConnectivity(results: SectionCompiler.Results): Long {
@@ -98,57 +113,7 @@ private fun copyConnectivity(results: SectionCompiler.Results): Long {
     return bits
 }
 
-private fun normalizeCanonicalLighting(capture: CanonicalCapture, emissionLevels: FloatArray): CanonicalCapture {
-    if (capture.geometry.placements.isEmpty()) return capture
-    val shading = capture.geometry.shading.copyOf()
-    for (placement in capture.geometry.placements) {
-        val cell = canonicalCellIndex(placement.localX, placement.localY, placement.localZ)
-        val primitiveCount = GeometryStore.snapshot(placement.meshId).mesh.primitiveCount
-        for (primitive in 0..<primitiveCount) {
-            val shade = placement.shadingOffset + (primitive shr 1) * CANONICAL_SHADING_FLOATS
-            if (shading[shade] >= 0f) shading[shade] = (emissionLevels[cell] / 15f).coerceIn(0f, 1f)
-        }
-    }
-    return capture.copy(geometry = capture.geometry.copy(shading = shading))
-}
-
-fun canonicalCellIndex(placementX: Float, placementY: Float, placementZ: Float): Int {
-    val x = floor(placementX).toInt().coerceIn(0, SECTION_SIZE - 1)
-    val y = floor(placementY).toInt().coerceIn(0, SECTION_SIZE - 1)
-    val z = floor(placementZ).toInt().coerceIn(0, SECTION_SIZE - 1)
-    return x + y * SECTION_SIZE + z * SECTION_SIZE * SECTION_SIZE
-}
-
-private fun scanSection(scratch: CaptureScratch, region: RenderSectionRegion, origin: BlockPos) {
-    val cells = scratch.cells
-    val occupied = scratch.occupied
-    val emissionLevels = scratch.emission
-    val lightCells = scratch.lightCells
-    cells.fill(0)
-    occupied.fill(0)
-    emissionLevels.fill(0f)
-    lightCells.fill(0)
-    val pos = BlockPos.MutableBlockPos()
-    for (z in 0..<SECTION_SIZE) {
-        for (y in 0..<SECTION_SIZE) {
-            for (x in 0..<SECTION_SIZE) {
-                pos.setWithOffset(origin, x, y, z)
-                val state = region.getBlockState(pos)
-                val cell = x + y * SECTION_SIZE + z * SECTION_SIZE * SECTION_SIZE
-                if (state.isSolidRender) cells[cell] = 1
-                if (!state.isAir) occupied[cell] = 1
-                emissionLevels[cell] = state.lightEmission.toFloat()
-                lightCells[cell] = packCellLight(
-                    region.getBrightness(LightLayer.BLOCK, pos),
-                    region.getBrightness(LightLayer.SKY, pos),
-                )
-            }
-        }
-    }
-}
-
-private inline fun walkMeshQuads(
-    scratch: CaptureScratch,
+internal fun walkMeshQuads(
     results: SectionCompiler.Results,
     block: (
         layer: ChunkSectionLayer,
@@ -157,15 +122,18 @@ private inline fun walkMeshQuads(
         vertices: FloatArray,
         uvs: FloatArray,
         colors: FloatArray,
+        emission: Int,
     ) -> Unit,
 ) {
-    for (layer in arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)) {
+    val scratch = captureScratch.get()
+    for (layer in TARGET_LAYERS) {
         val mesh = results.renderedLayers[layer] ?: continue
         val draw = mesh.drawState()
         if (draw.primitiveTopology() != PrimitiveTopology.QUADS) continue
         val position = draw.format().getElement("Position") ?: continue
         val color = draw.format().getElement("Color") ?: continue
         val uv = draw.format().getElement("UV0") ?: continue
+        val light = draw.format().getElement("UV2")
         val buffer = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
         val stride = draw.format().vertexSize
         val vertices = scratch.quadVertices
@@ -174,8 +142,13 @@ private inline fun walkMeshQuads(
         val opaque = layer == ChunkSectionLayer.SOLID
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
         for (quad in 0..<draw.vertexCount() / 4) {
+            var emission = 0
             for (vertex in 0..<4) {
                 val vertexOffset = (quad * 4 + vertex) * stride
+                if (light != null) {
+                    // Lumina stores material emission in the unused low lightmap nibble.
+                    emission = maxOf(emission, buffer.getShort(buffer.position() + light.offset() + vertexOffset).toInt() and 0xF)
+                }
                 val positionOffset = buffer.position() + position.offset() + vertexOffset
                 vertices[vertex * 3] = buffer.getFloat(positionOffset)
                 vertices[vertex * 3 + 1] = buffer.getFloat(positionOffset + 4)
@@ -188,7 +161,7 @@ private inline fun walkMeshQuads(
                 colors[vertex * 3 + 1] = (buffer.get(colorOffset + 1).toInt() and 0xFF) / 255f
                 colors[vertex * 3 + 2] = (buffer.get(colorOffset + 2).toInt() and 0xFF) / 255f
             }
-            block(layer, opaque, translucent, vertices, uvs, colors)
+            block(layer, opaque, translucent, vertices, uvs, colors, emission)
         }
     }
 }

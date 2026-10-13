@@ -20,6 +20,7 @@ data class CanonicalMaterialSample(
     val emissionStrength: Float,
     val transmissionWeight: Float = 1f,
     val ior: Float = 1.5f,
+    val height: Float = 1f,
 ) {
     companion object {
         val UNMATERIALLED = CanonicalMaterialSample(
@@ -46,6 +47,7 @@ data class LabPbr13Sample(
 
 /** LabPBR 1.3 input adapter. Runtime shaders consume only [CanonicalMaterialSample]. */
 object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
+    private const val CHANNEL_MAX = 255f
     override fun translate(source: LabPbr13Sample): CanonicalMaterialSample {
         val (baseColor, normalTexel, specularTexel) = source
         val normal = normalTexel?.let(::decodeNormal) ?: CanonicalMaterialSample.UNMATERIALLED.tangentNormal
@@ -55,6 +57,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
                 tangentNormal = normal,
                 normalAvailable = normalTexel != null,
                 ambientOcclusion = ao,
+                height = normalTexel?.a?.div(CHANNEL_MAX) ?: 1f,
             )
         }
 
@@ -71,6 +74,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
             tangentNormal = normal,
             normalAvailable = normalTexel != null,
             ambientOcclusion = ao,
+            height = normalTexel?.a?.div(CHANNEL_MAX) ?: 1f,
             specularF0 = f0,
             linearRoughness = roughness,
             diffuseWeight = if (metallic) 0f else 1f,

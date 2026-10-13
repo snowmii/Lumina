@@ -1,0 +1,27 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64) in;
+// A VkAccelerationStructureInstanceKHR occupies 16 words. Use scalar members so
+// the push layout is address@0, delta@8/12/16, count@20 (24 bytes total).
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer InstanceWords {
+    uint words[];
+};
+layout(push_constant) uniform Shift {
+    InstanceWords instances;
+    float deltaX;
+    float deltaY;
+    float deltaZ;
+    uint count;
+} shift;
+
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= shift.count) return;
+    uint base = slot * 16u;
+    // Inactive descriptors have no BLAS; leave their zero transform intact.
+    if ((shift.instances.words[base + 14u] | shift.instances.words[base + 15u]) == 0u) return;
+    shift.instances.words[base + 3u] = floatBitsToUint(uintBitsToFloat(shift.instances.words[base + 3u]) + shift.deltaX);
+    shift.instances.words[base + 7u] = floatBitsToUint(uintBitsToFloat(shift.instances.words[base + 7u]) + shift.deltaY);
+    shift.instances.words[base + 11u] = floatBitsToUint(uintBitsToFloat(shift.instances.words[base + 11u]) + shift.deltaZ);
+}

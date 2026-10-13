@@ -38,20 +38,17 @@ layout(location = 0) out vec4 fragColor;
 #ifdef LUMINA_NORMALS
 layout(location = 1) out vec4 luminaNormal;
 layout(location = 2) out vec4 luminaPosition;
-layout(location = 3) out vec4 luminaDiffuseAlbedo;
-layout(location = 4) out vec4 luminaSpecularAlbedo;
+layout(location = 3) out vec4 luminaSpecularAlbedo;
+layout(location = 4) out vec4 luminaPrimaryMaterial;
+layout(location = 5) out vec4 luminaPrimaryOptical;
+layout(location = 6) out vec4 luminaGeometricNormal;
+#include <lumina:terrain_surface.glsl>
 #endif
 #endif
 
 #ifndef OIT_ALPHA_ONLY
 vec4 calculateFinalColor(vec4 color) {
-    color.rgb = mix(overlayColor.rgb, color.rgb, overlayColor.a);
     color *= lightMapColor;
-
-    #ifdef GLINT
-    vec4 glintColor = GlintAlpha * texture(GlintSampler, texCoordGlint);
-    color.rgb += glintColor.rgb * glintColor.rgb;
-    #endif
 
     #ifdef OIT_ACCUMULATE
     color = sampleColorForAccumulation(color);
@@ -74,7 +71,13 @@ void main() {
 
     color *= vertexColor * ColorModulator;
 
+    #if !defined(NO_OVERLAY) && !defined(OIT_ALPHA_ONLY)
+    color.rgb = mix(overlayColor.rgb, color.rgb, overlayColor.a);
+    #endif
+
     #ifdef GLINT
+    vec4 glintColor = GlintAlpha * texture(GlintSampler, texCoordGlint);
+    color.rgb += glintColor.rgb * glintColor.rgb;
     color.a = max(color.a, GlintAlpha);
     #endif
 
@@ -83,11 +86,14 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
-    // Items stay raster layers outside terrain GI scope.
-    luminaNormal = vec4(0.0);
-    luminaPosition = vec4(0.0);
-    luminaDiffuseAlbedo = vec4(0.0);
-    luminaSpecularAlbedo = vec4(0.0);
+    if (LuminaRelief.z > 0.5) {
+        LuminaMaterial material = luminaDefaultMaterial();
+        luminaWriteTerrainSurface(
+            color, vec4(1.0), material, luminaViewPosition, luminaViewNormal, texCoord0, 0.0
+        );
+    } else {
+        luminaClearTerrainSurface();
+    }
     #endif
     #endif
 }

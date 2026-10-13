@@ -1,22 +1,26 @@
 package me.snowmii.lumina.engine.material
 
 import com.mojang.blaze3d.platform.NativeImage
+import com.mojang.blaze3d.buffers.Std140Builder
+import com.mojang.blaze3d.systems.RenderSystem
+import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.TextureAtlasSpriteInvoker
-import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite
+import me.snowmii.vklib.api.VulkanContextRegistry
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader
-import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
-import net.minecraft.client.renderer.texture.atlas.SpriteResourceLoader
 import net.minecraft.client.renderer.texture.atlas.SpriteSource
+import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
 import net.minecraft.client.resources.metadata.animation.FrameSize
 import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.resources.ResourceManager
 import org.slf4j.LoggerFactory
-import java.util.concurrent.CompletableFuture
+import org.lwjgl.system.MemoryStack
+import java.util.Optional
 import kotlin.collections.iterator
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -45,72 +49,136 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     var y = 0f
     var z = 0f
     for (pixel in pixels) {
-        x += (pixel ushr 16 and 255) / 127.5f - 1f
-        y += (pixel ushr 8 and 255) / 127.5f - 1f
-        z += (pixel and 255) / 127.5f - 1f
+        val nx = (pixel ushr 16 and 255) / 127.5f - 1f
+        val ny = (pixel ushr 8 and 255) / 127.5f - 1f
+        x += nx
+        y += ny
+        z += sqrt((1f - nx * nx - ny * ny).coerceAtLeast(0f))
     }
     val length = sqrt(x * x + y * y + z * z)
     if (length > 1e-8f) {
         x /= length
         y /= length
-        z /= length
     } else {
-        z = 1f
+        x = 0f
+        y = 0f
     }
-    return argb(average(24), byte(x * 0.5f + 0.5f), byte(y * 0.5f + 0.5f), byte(z * 0.5f + 0.5f))
+    return argb(average(24), byte(x * 0.5f + 0.5f), byte(y * 0.5f + 0.5f), average(0))
 }
 
 /** Owns engine-format atlases. LabPBR channel layouts stop at reload-time translation here. */
 object PbrMaterialAtlases {
+    private const val SETTINGS_BYTES = 16
     private val logger = LoggerFactory.getLogger("lumina-pbr")
-    private val normalAo = TextureAtlas(Lumina.id("textures/atlas/material_normal_ao.png"))
-    private val specularRoughness = TextureAtlas(Lumina.id("textures/atlas/material_specular_roughness.png"))
-    private val properties = TextureAtlas(Lumina.id("textures/atlas/material_properties.png"))
+    private val materials = PbrAtlas(Lumina.id("textures/atlas/materials"))
     @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
+    @JvmStatic var alphaMask: AtlasAlphaMask
+        get() = AtlasAlphaMask.current
+        private set(value) { AtlasAlphaMask.current = value }
+    private val waterBounds = ArrayList<FloatArray>()
+    var settingsBuffer: GpuBuffer? = null
+        private set
+    private var uploadedDepthMultiplier = Float.NaN
+    private var uploadedTransparentIor = Float.NaN
+    private var uploadedDynamicTracing = Float.NaN
 
-    val normalAoView: GpuTextureView? get() = normalAo.textureView
-    val specularRoughnessView: GpuTextureView? get() = specularRoughness.textureView
-    val propertiesView: GpuTextureView? get() = properties.textureView
+    fun isWater(u: Float, v: Float): Boolean {
+        for (i in 0..<waterBounds.size) {
+            val b = waterBounds[i]
+            if (u >= b[0] && u <= b[2] && v >= b[1] && v <= b[3]) return true
+        }
+        return false
+    }
+
+    /** Called before opening the raster pass; GPU copies preserve ordering with earlier draws. */
+    fun updateSettings(depthMultiplier: Float, transparentIor: Float, dynamicTracing: Boolean = LuminaConfig.dynamicGeometryTracing) {
+        val buffer = settingsBuffer ?: RenderSystem.getDevice().createBuffer(
+            { "Lumina material settings" }, GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST, SETTINGS_BYTES.toLong()
+        ).also { settingsBuffer = it }
+        val dynamicFlag = if (dynamicTracing) 1f else 0f
+        if (uploadedDepthMultiplier == depthMultiplier && uploadedTransparentIor == transparentIor && uploadedDynamicTracing == dynamicFlag) return
+        MemoryStack.stackPush().use { stack ->
+            val data = Std140Builder.onStack(stack, SETTINGS_BYTES).putVec4(depthMultiplier, transparentIor, dynamicFlag, 0f).get()
+            RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buffer.slice(), data)
+        }
+        uploadedDepthMultiplier = depthMultiplier
+        uploadedTransparentIor = transparentIor
+        uploadedDynamicTracing = dynamicFlag
+    }
+
+    val textureView: GpuTextureView? get() = materials.textureView
 
     @JvmStatic
     fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
+        // RenderPearl's OpenGL backend has no array textures. Unsupported backends use vanilla rendering.
+        if (VulkanContextRegistry.getCurrent() == null) {
+            close()
+            return
+        }
         val normalRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val specularRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val propertyRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
+        val animations = HashMap<Identifier, AnimationMetadataSection>()
         val emissionPixels = ByteArray(blocks.width() * blocks.height())
-        val loader = SpriteResourceLoader.create(emptySet())
+        waterBounds.clear()
 
         for ((id, baseSprite) in blocks.regions()) {
-            val translated = runCatching { translateSprite(resources, loader, id, baseSprite) }
+            if (id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))) {
+                waterBounds.add(floatArrayOf(baseSprite.u0, baseSprite.v0, baseSprite.u1, baseSprite.v1))
+            }
+            val translated = runCatching { translateSprite(resources, id, baseSprite) }
                 .onFailure { logger.warn("Unable to translate PBR sprite {}; using unmaterialled defaults", id, it) }
                 .getOrElse { defaultSprite(id, baseSprite.contents().width(), baseSprite.contents().height()) }
             val padding = (baseSprite.u0 * blocks.width() - baseSprite.x).roundToInt()
-            normalRegions[id] = sprite(normalAo.location(), translated.normalAo, blocks, baseSprite, padding)
-            specularRegions[id] = sprite(specularRoughness.location(), translated.specularRoughness, blocks, baseSprite, padding)
-            propertyRegions[id] = sprite(properties.location(), translated.properties, blocks, baseSprite, padding)
+            normalRegions[id] = sprite(materials.location(), translated.normalAo, blocks, baseSprite, padding)
+            specularRegions[id] = sprite(materials.location(), translated.specularRoughness, blocks, baseSprite, padding)
+            propertyRegions[id] = sprite(materials.location(), translated.properties, blocks, baseSprite, padding)
+            translated.animation?.let { animations[id] = it }
             copyEmission(translated, baseSprite, blocks.width(), blocks.height(), emissionPixels)
         }
 
-        upload(normalAo, blocks, normalRegions, MaterialMip.NORMAL_AO)
-        upload(specularRoughness, blocks, specularRegions, MaterialMip.LINEAR)
-        upload(properties, blocks, propertyRegions, MaterialMip.LINEAR)
+        // Layer order matches sampler2DArray coordinates in material.glsl and bsdf.glsl.
+        val layers = listOf(normalRegions, specularRegions, propertyRegions)
+        var generated = false
+        try {
+            for ((layer, regions) in layers.withIndex()) regions.values.forEach {
+                generateMaterialMips(it.contents(), blocks.mipLevel(),
+                    if (layer == 0) MaterialMip.NORMAL_AO else MaterialMip.LINEAR)
+            }
+            generated = true
+        } finally {
+            if (!generated) layers.forEach { regions -> regions.values.forEach { it.close() } }
+        }
+        materials.upload(blocks, layers, animations)
         emissionAtlas = EmissionAtlas(blocks.width(), blocks.height(), emissionPixels)
-        logger.info("Translated {} block sprites from LabPBR 1.3 into Lumina material atlases", blocks.regions().size)
+        alphaMask = AtlasAlphaMask.build(blocks)
+        val normalAnimated = normalRegions.values.count { it.isAnimated }
+        val specularAnimated = specularRegions.values.count { it.isAnimated }
+        val propertiesAnimated = propertyRegions.values.count { it.isAnimated }
+        logger.info(
+            "Translated {} block sprites into Lumina material atlases: normalAo ({} static, {} animated), specularRoughness ({} static, {} animated), properties ({} static, {} animated)",
+            blocks.regions().size,
+            blocks.regions().size - normalAnimated, normalAnimated,
+            blocks.regions().size - specularAnimated, specularAnimated,
+            blocks.regions().size - propertiesAnimated, propertiesAnimated,
+        )
     }
 
     @JvmStatic
     fun tick() {
-        normalAo.cycleAnimationFrames()
-        specularRoughness.cycleAnimationFrames()
-        properties.cycleAnimationFrames()
+        if (java.lang.Boolean.getBoolean("lumina.profile.skipAtlasAnimation")) return
+        materials.tick()
     }
 
     @JvmStatic
     fun close() {
-        normalAo.close()
-        specularRoughness.close()
-        properties.close()
+        settingsBuffer?.close()
+        settingsBuffer = null
+        uploadedDepthMultiplier = Float.NaN
+        materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
+        alphaMask = AtlasAlphaMask.EMPTY
+        waterBounds.clear()
     }
 
     /** Sprite-level maximum used only to admit triangles; shaders resolve actual emission per texel. */
@@ -132,35 +200,99 @@ object PbrMaterialAtlases {
         return result / 255f
     }
 
+    private fun areAllFramesIdentical(
+        image: NativeImage,
+        frameWidth: Int,
+        frameHeight: Int,
+        frameCount: Int,
+    ): Boolean {
+        if (frameCount <= 1) return true
+        for (frame in 1 until frameCount) {
+            val yOffset = frame * frameHeight
+            for (y in 0 until frameHeight) {
+                for (x in 0 until frameWidth) {
+                    if (image.getPixel(x, yOffset + y) != image.getPixel(x, y)) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     private fun translateSprite(
         resources: ResourceManager,
-        loader: SpriteResourceLoader,
         id: Identifier,
         baseSprite: TextureAtlasSprite,
     ): TranslatedSprite {
-        val outputs = Array(3) { loadBaseContents(resources, loader, id, baseSprite) }
-        val images = outputs.map { (it as SpriteContentsAccessor).`lumina$getOriginalImage`() }
-        var maxEmission = 0
-        val width = images[0].width
-        val height = images[0].height
-        val basePixels = IntArray(width * height) { index -> images[0].getPixel(index % width, index / width) }
         val frameWidth = baseSprite.contents().width()
         val frameHeight = baseSprite.contents().height()
+        val original = (baseSprite.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
+
+        val width: Int
+        val height: Int
+        val basePixels: IntArray
+        val normalImage: NativeImage
+        if (original != null) {
+            width = original.width
+            height = original.height
+            basePixels = IntArray(width * height) { index -> original.getPixel(index % width, index / width) }
+            normalImage = NativeImage(width, height, true)
+        } else {
+            val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
+            val img = resource?.let { res ->
+                runCatching { res.open().use(NativeImage::read) }.getOrNull()
+            } ?: NativeImage(frameWidth, frameHeight, true)
+            width = img.width
+            height = img.height
+            basePixels = IntArray(width * height) { index -> img.getPixel(index % width, index / width) }
+            normalImage = img
+        }
+
+        val frameCount = if (frameHeight > 0) height / frameHeight else 1
+        val specularImage = NativeImage(width, height, true)
+        val propertiesImage = NativeImage(width, height, true)
+        val images = arrayOf(normalImage, specularImage, propertiesImage)
+
+        val animMetadata = runCatching {
+            val fileId = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)
+            resources.getResource(fileId).orElse(null)?.metadata()?.getSection(AnimationMetadataSection.TYPE)?.orElse(null)
+        }.getOrNull()
+
+        val nonInterpolatedAnim = if (animMetadata != null && animMetadata.interpolatedFrames()) {
+            AnimationMetadataSection(
+                animMetadata.frames(),
+                animMetadata.frameWidth(),
+                animMetadata.frameHeight(),
+                animMetadata.defaultFrameTime(),
+                false, // Step 3: eliminate inter-frame interpolation for PBR materials
+            )
+        } else {
+            animMetadata
+        }
+
+        var maxEmission = 0
         val normalSource = loadCompanion(resources, id, "_n", width, height, frameWidth, frameHeight)
         val specularSource = loadCompanion(resources, id, "_s", width, height, frameWidth, frameHeight)
+        val isWater = id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))
 
         try {
             for (index in basePixels.indices) {
                 val x = index % width
                 val y = index / width
-                val sample = LabPbr13Adapter.translate(
+                val rawSample = LabPbr13Adapter.translate(
                     LabPbr13Sample(
                         baseColor = linearRgb(basePixels[index]),
                         normalTexel = normalSource?.rgba8(x, y),
                         specularTexel = specularSource?.rgba8(x, y),
                     )
                 )
-                images[0].setPixel(x, y, normalAoPixel(sample))
+                val sample = if (isWater) rawSample.copy(ior = 1.333f, transmissionWeight = 1f, diffuseWeight = 0f) else rawSample
+                // ponytail: a one-texel raised rim seals atlas sprites and animation frames.
+                // Carry explicit sprite bounds if relief must continue all the way to their edges.
+                val rim = x % frameWidth == 0 || x % frameWidth == frameWidth - 1 ||
+                    y % frameHeight == 0 || y % frameHeight == frameHeight - 1 || basePixels[index] ushr 24 < 255
+                images[0].setPixel(x, y, normalAoPixel(if (rim) sample.copy(height = 1f) else sample))
                 images[1].setPixel(x, y, specularRoughnessPixel(sample))
                 images[2].setPixel(x, y, propertiesPixel(sample))
                 maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
@@ -170,24 +302,37 @@ object PbrMaterialAtlases {
             normalSource?.close()
             specularSource?.close()
         }
-        return TranslatedSprite(outputs[0], outputs[1], outputs[2], maxEmission)
-    }
 
-    private fun loadBaseContents(
-        resources: ResourceManager,
-        loader: SpriteResourceLoader,
-        id: Identifier,
-        baseSprite: TextureAtlasSprite,
-    ): SpriteContents {
-        val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
-        if (resource != null) {
-            loader.loadSprite(id, resource)?.let { return it }
+        val outputs = Array(3) { i ->
+            val img = images[i]
+            val isStatic = areAllFramesIdentical(img, frameWidth, frameHeight, frameCount)
+            if (isStatic && frameCount > 1) {
+                // Step 2: Identical frames collapsed to a single static frame without animation metadata
+                val staticImage = NativeImage(frameWidth, frameHeight, true)
+                for (y in 0 until frameHeight) {
+                    for (x in 0 until frameWidth) {
+                        staticImage.setPixel(x, y, img.getPixel(x, y))
+                    }
+                }
+                img.close()
+                SpriteContents(id, FrameSize(frameWidth, frameHeight), staticImage)
+            } else if (frameCount > 1 && nonInterpolatedAnim != null) {
+                // Step 3: Genuinely animated sprite with inter-frame interpolation disabled
+                SpriteContents(
+                    id,
+                    FrameSize(frameWidth, frameHeight),
+                    img,
+                    Optional.of(nonInterpolatedAnim),
+                    emptyList(),
+                    Optional.empty(),
+                )
+            } else {
+                // Single-frame static sprite
+                SpriteContents(id, FrameSize(frameWidth, frameHeight), img)
+            }
         }
-        return SpriteContents(
-            id,
-            FrameSize(baseSprite.contents().width(), baseSprite.contents().height()),
-            NativeImage(baseSprite.contents().width(), baseSprite.contents().height(), true),
-        )
+
+        return TranslatedSprite(outputs[0], outputs[1], outputs[2], maxEmission, nonInterpolatedAnim)
     }
 
     private fun loadCompanion(
@@ -251,25 +396,6 @@ object PbrMaterialAtlases {
         atlas, contents, blocks.width(), blocks.height(), base.x, base.y, padding
     )
 
-    private fun upload(
-        atlas: TextureAtlas,
-        blocks: SpriteLoader.Preparations,
-        regions: Map<Identifier, TextureAtlasSprite>,
-        mip: MaterialMip,
-    ) {
-        regions.values.forEach { generateMaterialMips(it.contents(), blocks.mipLevel(), mip) }
-        atlas.upload(
-            SpriteLoader.Preparations(
-                blocks.width(),
-                blocks.height(),
-                blocks.mipLevel(),
-                regions.getValue(MissingTextureAtlasSprite.getLocation()),
-                regions,
-                CompletableFuture.completedFuture(null),
-            )
-        )
-    }
-
     private fun generateMaterialMips(contents: SpriteContents, maxLevel: Int, kind: MaterialMip) {
         val levels = arrayOfNulls<NativeImage>(maxLevel + 1)
         levels[0] = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
@@ -307,7 +433,7 @@ object PbrMaterialAtlases {
         byte(sample.ambientOcclusion),
         byte(sample.tangentNormal.r * 0.5f + 0.5f),
         byte(sample.tangentNormal.g * 0.5f + 0.5f),
-        byte(sample.tangentNormal.b * 0.5f + 0.5f),
+        byte(sample.height), // RG: canonical normal XY, B: height, A: AO; reconstruct positive normal Z.
     )
 
     private fun specularRoughnessPixel(sample: CanonicalMaterialSample) = argb(
@@ -360,6 +486,7 @@ object PbrMaterialAtlases {
         val specularRoughness: SpriteContents,
         val properties: SpriteContents,
         val maxEmission: Int,
+        val animation: AnimationMetadataSection? = null,
     )
 
     private data class EmissionAtlas(val width: Int, val height: Int, val pixels: ByteArray) {

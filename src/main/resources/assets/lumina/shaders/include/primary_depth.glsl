@@ -8,4 +8,15 @@ bool luminaPrimaryDepthMatches(float primaryDepth, float sceneDepth) {
         && abs(primaryDepth - sceneDepth) <= max(primaryDepth, sceneDepth) * 1.0e-6;
 }
 
+bool luminaPrimaryDepthMatches(float primaryDepth, float sceneDepth, bool isDielectric) {
+    if (isDielectric) {
+        // Translucent dielectrics (water, stained glass) do not write depth to sceneDepthTex.
+        // In reversed-Z, the dielectric surface is valid if it is at or in front of the background scene.
+        return primaryDepth > 0.0 && primaryDepth <= 1.0
+            && sceneDepth <= primaryDepth + 1.0e-5;
+    }
+    return luminaPrimaryDepthMatches(primaryDepth, sceneDepth);
+}
+
+
 #endif

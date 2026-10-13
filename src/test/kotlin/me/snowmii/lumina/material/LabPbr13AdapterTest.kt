@@ -23,6 +23,7 @@ class LabPbr13AdapterTest {
         assertEquals(CanonicalMaterialSample.UNMATERIALLED, material)
         assertEquals(1f, material.transmissionWeight)
         assertEquals(1.5f, material.ior)
+        assertEquals(1f, material.height)
     }
 
     @Test
@@ -45,6 +46,7 @@ class LabPbr13AdapterTest {
         assertTrue(material.tangentNormal.g > 0f) // DirectX Y- converted to Lumina +Y.
         assertEquals(1f, length(material.tangentNormal), 1e-5f)
         assertEquals(64f / 255f, material.ambientOcclusion, 1e-6f)
+        assertEquals(128f / 255f, material.height, 1e-6f)
         assertEquals((1f - 128f / 255f) * (1f - 128f / 255f), material.linearRoughness, 1e-6f)
         assertEquals(51f / 255f, material.specularF0.r, 1e-6f)
         assertEquals(1f, material.diffuseWeight)
@@ -104,6 +106,21 @@ class LabPbr13AdapterTest {
         assertEquals(0f, gold.diffuseWeight)
         assertTrue(gold.specularF0.r > gold.specularF0.g)
         assertTrue(gold.specularF0.g > gold.specularF0.b)
+    }
+
+    @Test
+    fun heightSurvivesWithoutSpecularAndDoesNotAffectNormalMips() {
+        val low = translate(white, Rgba8(128, 128, 64, 0), null)
+        val high = translate(white, Rgba8(128, 128, 64, 255), null)
+        assertEquals(0f, low.height)
+        assertEquals(1f, high.height)
+        assertEquals(low.tangentNormal, high.tangentNormal)
+        assertEquals(low.ambientOcclusion, high.ambientOcclusion)
+        val mip = materialMipPixel(
+            intArrayOf(argb(64, 128, 128, 0), argb(192, 128, 128, 255)),
+            MaterialMip.NORMAL_AO,
+        )
+        assertEquals(argb(128, 128, 128, 128), mip)
     }
 
     private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b

@@ -1,6 +1,9 @@
 #ifndef LUMINA_BSDF_GLSL
 #define LUMINA_BSDF_GLSL
 
+#include "parallax.glsl"
+#include "surface_guides.glsl"
+
 #ifndef LUMINA_BSDF_PI
 #define LUMINA_BSDF_PI 3.14159265359
 #endif
@@ -8,17 +11,22 @@
 #ifndef LUMINA_RNG_GLSL
 #define LUMINA_RNG_GLSL
 uint luminaWangHash(uint seed) {
-    seed += seed << 10u;
-    seed ^= seed >> 6u;
-    seed += seed << 3u;
-    seed ^= seed >> 11u;
-    seed += seed << 15u;
+    seed = (seed ^ 61u) ^ (seed >> 16u);
+    seed *= 9u;
+    seed ^= seed >> 4u;
+    seed *= 0x27d4eb2du;
+    seed ^= seed >> 15u;
     return seed;
+}
+
+uint luminaPixelSeed(uvec2 pixel, uint rowWidth, uint frame, uint pass) {
+    // The linear index and Wang permutation are injective within each dispatched frame.
+    return luminaWangHash(pixel.y * rowWidth + pixel.x ^ luminaWangHash(frame ^ pass));
 }
 
 float luminaNextFloat(inout uint seed) {
     seed = luminaWangHash(seed);
-    return float(seed) * (1.0 / 4294967296.0);
+    return float(seed >> 8u) * (1.0 / 16777216.0);
 }
 #endif
 
@@ -36,6 +44,7 @@ struct LuminaBsdfSample {
     vec3 f;
     float pdf;
     bool specular;
+    bool exactDelta;
 };
 
 struct LuminaDielectricSample {
@@ -44,9 +53,8 @@ struct LuminaDielectricSample {
     bool refracted;
 };
 
-layout(set = 0, binding = 10) uniform sampler2D luminaNormalAoAtlas;
-layout(set = 0, binding = 11) uniform sampler2D luminaSpecularRoughnessAtlas;
-layout(set = 0, binding = 12) uniform sampler2D luminaPropertiesAtlas;
+// Same layer order as the raster LuminaMaterials sampler.
+layout(set = 0, binding = 10) uniform sampler2DArray luminaMaterialAtlas;
 
 struct LuminaHitSurface {
     LuminaSurface material;
@@ -67,6 +75,8 @@ vec3 luminaTranslucentTransmittance(vec3 linearColor, float alpha) {
     return mix(vec3(1.0), clamp(linearColor, vec3(0.0), vec3(1.0)), tintWeight);
 }
 
+const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
+
 vec3 luminaBeerLambert(vec3 linearColor, float distance) {
     vec3 absorption = max(-log(max(linearColor, vec3(1.0e-4))), vec3(0.0));
     // Non-hollow mode treats texture transmission as one block of volume extinction.
@@ -74,16 +84,8 @@ vec3 luminaBeerLambert(vec3 linearColor, float distance) {
     return exp(-absorption * max(distance, 0.0) * volumeDensity);
 }
 
-float luminaDielectricFresnel(float cosIncident, float n1, float n2) {
-    float eta = n1 / max(n2, 1.0e-4);
-    float sinTransmittedSquared = eta * eta * max(1.0 - cosIncident * cosIncident, 0.0);
-    if (sinTransmittedSquared >= 1.0) return 1.0;
-    float cosTransmitted = sqrt(max(1.0 - sinTransmittedSquared, 0.0));
-    float rs = (n1 * cosIncident - n2 * cosTransmitted)
-        / max(n1 * cosIncident + n2 * cosTransmitted, 1.0e-8);
-    float rp = (n1 * cosTransmitted - n2 * cosIncident)
-        / max(n1 * cosTransmitted + n2 * cosIncident, 1.0e-8);
-    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+vec3 luminaWaterBeerLambert(float distance) {
+    return exp(-LUMINA_WATER_ABSORPTION * max(distance, 0.0));
 }
 
 LuminaDielectricSample luminaSampleDielectric(
@@ -114,40 +116,6 @@ LuminaDielectricSample luminaSampleDielectric(
     return sampleValue;
 }
 
-/** Parallel thin-wall approximation: reflected ray or straight transmission into air. */
-LuminaDielectricSample luminaSampleThinDielectric(
-    vec3 direction,
-    vec3 interfaceNormal,
-    float ior,
-    float transmissionWeight,
-    inout uint seed
-) {
-    LuminaDielectricSample sampleValue;
-    float interfaceReflectance = luminaDielectricFresnel(
-        clamp(-dot(direction, interfaceNormal), 0.0, 1.0), 1.0, ior
-    );
-    // Sum repeated reflections between two parallel interfaces.
-    float reflectance = 2.0 * interfaceReflectance / (1.0 + interfaceReflectance);
-    float transmittance = clamp(transmissionWeight, 0.0, 1.0) * (1.0 - reflectance);
-    float selected = luminaNextFloat(seed);
-    sampleValue.valid = selected < reflectance + transmittance;
-    sampleValue.refracted = sampleValue.valid && selected >= reflectance;
-    sampleValue.direction = sampleValue.refracted
-        ? normalize(direction)
-        : reflect(direction, interfaceNormal);
-    return sampleValue;
-}
-
-float luminaClampRoughness(float linearRoughness) {
-    return clamp(linearRoughness, 0.045, 1.0);
-}
-
-vec3 luminaSchlickFresnel(vec3 f0, float cosTheta) {
-    float m = clamp(1.0 - cosTheta, 0.0, 1.0);
-    float m2 = m * m;
-    float m5 = m2 * m2 * m;
-    return f0 + (vec3(1.0) - f0) * m5;
-}
 
 float luminaGgxD(float nDotH, float alpha) {
     float a2 = alpha * alpha;
@@ -192,6 +160,44 @@ vec3 luminaSampleCosineHemisphere(inout uint seed) {
     return vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
 }
 
+// Reject only when the entire sun disk is behind either surface hemisphere.
+// Keep a small margin at the tangent so rounding cannot discard grazing light.
+bool luminaCanReceiveSun(vec3 shadingNormal, vec3 geometricNormal, vec3 sunDir, float diskRadius) {
+    if (diskRadius >= 0.5 * LUMINA_BSDF_PI) return true;
+    float horizon = -sin(max(diskRadius, 0.0)) - 1.0e-4;
+    return dot(shadingNormal, sunDir) > horizon && dot(geometricNormal, sunDir) > horizon;
+}
+
+// Lighting paths must see the same integrated sun energy as the direct sun pass.
+// The limb profile averages 0.8 over the projected disk; shrinking the disk
+// increases radiance instead of removing reflected/refracted illumination.
+vec3 luminaSunDiskRadiance(vec3 direction, vec3 sunDir, float intensity, float diskRadius) {
+    float radius = diskRadius > 1.0e-5 ? diskRadius : 0.00465;
+    float cosine = dot(normalize(direction), normalize(sunDir));
+    if (intensity <= 0.0 || cosine < cos(radius)) return vec3(0.0);
+    float projectedRadiusSquared = max(sin(radius) * sin(radius), 1.0e-8);
+    float sinSquared = max(0.0, 1.0 - cosine * cosine);
+    float limb = 0.4 + 0.6 * sqrt(max(0.0, 1.0 - sinSquared / projectedRadiusSquared));
+    return vec3(intensity * limb / (LUMINA_BSDF_PI * projectedRadiusSquared * 0.8));
+}
+
+// Samples a direction uniformly within the cone of half-angle diskRadius centered at sunDir.
+// Uses a numerically stable formulation to avoid FP32 catastrophic cancellation at small angles.
+vec3 luminaSampleSunDirection(vec3 sunDir, float diskRadius, inout uint seed) {
+    if (diskRadius <= 1.0e-5) {
+        return normalize(sunDir);
+    }
+    float u1 = luminaNextFloat(seed);
+    float u2 = luminaNextFloat(seed);
+    float sinHalf = sin(0.5 * diskRadius);
+    float delta = 2.0 * u1 * sinHalf * sinHalf;
+    float cosTheta = 1.0 - delta;
+    float sinTheta = sqrt(max(0.0, delta * (2.0 - delta)));
+    float phi = 2.0 * LUMINA_BSDF_PI * u2;
+    vec3 localDir = vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+    return luminaToWorld(localDir, normalize(sunDir));
+}
+
 // Heitz VNDF sampling over the visible GGX hemisphere (outgoing in local space).
 vec3 luminaSampleGgxVndf(vec3 wo, float alpha, inout uint seed) {
     float u1 = luminaNextFloat(seed);
@@ -228,13 +234,6 @@ vec3 luminaEvaluateBsdf(
     if (nDotV <= 0.0 || nDotL <= 0.0) {
         return vec3(0.0);
     }
-    // Ideal mirrors are delta distributions; finite-direction NEE cannot evaluate them.
-    if (
-        material.linearRoughness <= 1.0 / 255.0 &&
-        luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8
-    ) {
-        return vec3(0.0);
-    }
 
     // Default materials are pure Lambert; skip all GGX work.
     if (luminaLuminance(material.specularF0) <= 1.0e-8) {
@@ -264,16 +263,41 @@ vec3 luminaEvaluateBsdf(
     return diffuse + specular;
 }
 
-float luminaDiffuseSpecularMix(LuminaSurface material) {
+float luminaDiffuseSpecularMix(LuminaSurface material, float nDotV) {
+    float alpha = luminaClampRoughness(material.linearRoughness);
+    vec3 fEnv = luminaEnvBRDFApprox(material.specularF0, alpha, nDotV);
+    float specWeight = luminaLuminance(fEnv);
     float diffWeight = clamp(material.diffuseWeight, 0.0, 1.0)
-        * luminaLuminance(material.diffuseAlbedo);
-    float specWeight = luminaLuminance(material.specularF0);
+        * luminaLuminance(material.diffuseAlbedo) * (1.0 - specWeight);
     float sum = diffWeight + specWeight;
     if (sum <= 1.0e-8) {
         return 1.0;
     }
-    // Probability of choosing the diffuse lobe.
-    return clamp(diffWeight / sum, 0.0, 1.0);
+    float pDiffuse = clamp(diffWeight / sum, 0.0, 1.0);
+    // Smooth surfaces need sufficient specular ray density so real-time denoisers (DLSS-RR)
+    // receive enough reflection samples rather than being starved at low F0 (e.g. smooth quartz).
+    float smoothFactor = clamp(1.0 - alpha / 0.2, 0.0, 1.0);
+    float minSpecular = 0.5 * smoothFactor;
+    return min(pDiffuse, 1.0 - minSpecular);
+}
+
+bool luminaExactDelta(LuminaSurface material) {
+    return material.linearRoughness <= 1.0 / 255.0
+        && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8;
+}
+
+// Same continuous mixture as luminaSampleBsdf, including the smooth-material lobe floor.
+float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
+    float nDotV = dot(normal, outgoing);
+    float nDotL = dot(normal, incoming);
+    if (nDotV <= 0.0 || nDotL <= 1.0e-8 || luminaExactDelta(material)) return 0.0;
+    float pdfDiffuse = nDotL / LUMINA_BSDF_PI;
+    if (luminaLuminance(material.specularF0) <= 1.0e-8) return pdfDiffuse;
+    vec3 h = normalize(outgoing + incoming);
+    float pDiffuse = luminaDiffuseSpecularMix(material, nDotV);
+    float pdfSpecular = luminaSpecularSamplePdf(max(dot(normal, h), 0.0), nDotV,
+        nDotL, max(dot(outgoing, h), 0.0), luminaClampRoughness(material.linearRoughness));
+    return pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
 }
 
 LuminaBsdfSample luminaSampleBsdf(
@@ -287,20 +311,19 @@ LuminaBsdfSample luminaSampleBsdf(
     sampleValue.f = vec3(0.0);
     sampleValue.pdf = 0.0;
     sampleValue.specular = false;
+    sampleValue.exactDelta = false;
 
     float nDotV = dot(normal, outgoing);
     if (nDotV <= 0.0) {
         return sampleValue;
     }
 
-    if (
-        material.linearRoughness <= 1.0 / 255.0 &&
-        luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8
-    ) {
+    if (luminaExactDelta(material)) {
         sampleValue.direction = reflect(-outgoing, normal);
         float nDotL = max(dot(normal, sampleValue.direction), 0.0);
         if (nDotL <= 1.0e-8) return sampleValue;
         sampleValue.specular = true;
+        sampleValue.exactDelta = true;
         sampleValue.pdf = 1.0;
         sampleValue.f = luminaSchlickFresnel(material.specularF0, nDotV) / nDotL;
         return sampleValue;
@@ -318,7 +341,7 @@ LuminaBsdfSample luminaSampleBsdf(
     }
 
     float alpha = luminaClampRoughness(material.linearRoughness);
-    float pDiffuse = luminaDiffuseSpecularMix(material);
+    float pDiffuse = luminaDiffuseSpecularMix(material, nDotV);
     float lobeSelect = luminaNextFloat(seed);
 
     if (lobeSelect < pDiffuse) {
@@ -330,12 +353,7 @@ LuminaBsdfSample luminaSampleBsdf(
         }
         sampleValue.specular = false;
         sampleValue.f = luminaEvaluateBsdf(material, normal, outgoing, sampleValue.direction);
-        float pdfDiffuse = nDotL * (1.0 / LUMINA_BSDF_PI);
-        vec3 h = normalize(outgoing + sampleValue.direction);
-        float nDotH = max(dot(normal, h), 0.0);
-        float vDotH = max(dot(outgoing, h), 0.0);
-        float pdfSpecular = luminaSpecularSamplePdf(nDotH, nDotV, nDotL, vDotH, alpha);
-        sampleValue.pdf = pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
+        sampleValue.pdf = luminaBsdfPdf(material, normal, outgoing, sampleValue.direction);
     } else {
         vec3 woLocal = luminaToLocal(outgoing, normal);
         vec3 hLocal = luminaSampleGgxVndf(woLocal, alpha, seed);
@@ -347,11 +365,7 @@ LuminaBsdfSample luminaSampleBsdf(
         }
         sampleValue.specular = true;
         sampleValue.f = luminaEvaluateBsdf(material, normal, outgoing, sampleValue.direction);
-        float nDotH = max(dot(normal, h), 0.0);
-        float vDotH = max(dot(outgoing, h), 0.0);
-        float pdfSpecular = luminaSpecularSamplePdf(nDotH, nDotV, nDotL, vDotH, alpha);
-        float pdfDiffuse = nDotL * (1.0 / LUMINA_BSDF_PI);
-        sampleValue.pdf = pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
+        sampleValue.pdf = luminaBsdfPdf(material, normal, outgoing, sampleValue.direction);
     }
 
     if (!(sampleValue.pdf > 0.0) || any(isnan(sampleValue.f)) || any(isinf(sampleValue.f))) {
@@ -377,12 +391,15 @@ LuminaSurface luminaSurfaceFromPrimary(
     return surface;
 }
 
+#ifndef LUMINA_SRGB_TO_LINEAR_DEFINED
+#define LUMINA_SRGB_TO_LINEAR_DEFINED
 vec3 luminaSrgbToLinear(vec3 color) {
     bvec3 cutoff = lessThanEqual(color, vec3(0.04045));
     vec3 low = color / 12.92;
     vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
     return mix(high, low, cutoff);
 }
+#endif
 
 LuminaHitSurface luminaSurfaceFromHit(
     vec4 baseTexel,
@@ -391,11 +408,12 @@ LuminaHitSurface luminaSurfaceFromHit(
     vec3 geometricNormal,
     vec3 tangent,
     float tangentHandedness,
-    vec3 outgoingDirection
+    vec3 outgoingDirection,
+    float lod
 ) {
-    vec4 normalAo = textureLod(luminaNormalAoAtlas, uv, 0.0);
-    vec4 specularRoughness = textureLod(luminaSpecularRoughnessAtlas, uv, 0.0);
-    vec4 properties = textureLod(luminaPropertiesAtlas, uv, 0.0);
+    vec4 normalAo = textureLod(luminaMaterialAtlas, vec3(uv, 0.0), lod);
+    vec4 specularRoughness = textureLod(luminaMaterialAtlas, vec3(uv, 1.0), lod);
+    vec4 properties = textureLod(luminaMaterialAtlas, vec3(uv, 2.0), lod);
 
     vec3 n = normalize(geometricNormal);
     vec3 t = tangent - n * dot(n, tangent);
@@ -407,12 +425,19 @@ LuminaHitSurface luminaSurfaceFromHit(
         t *= inversesqrt(tLength2);
     }
     vec3 b = -normalize(cross(n, t)) * tangentHandedness;
-    vec3 tangentNormal = normalize(normalAo.rgb * 2.0 - 1.0);
+    vec3 tangentNormal = luminaDecodeNormalXY(normalAo.rg);
 
     LuminaHitSurface hit;
     vec3 baseColor = luminaSrgbToLinear(
         clamp(baseTexel.rgb * tint, vec3(0.0), vec3(1.0))
     );
+    uint packedProperties = uint(round(properties.a * 255.0));
+    float surfaceIor = mix(1.0, 3.0, float(packedProperties & 127u) / 127.0);
+    float diffuseWeight = properties.r;
+    if (surfaceIor < 1.38) {
+        baseColor = vec3(1.0);
+        diffuseWeight = 0.0;
+    }
     // Flat canonical normal is geometric normal; no availability marker needed.
     hit.shadingNormal = normalize(
         t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z
@@ -423,13 +448,20 @@ LuminaHitSurface luminaSurfaceFromHit(
         baseColor,
         clamp(specularRoughness.rgb, vec3(0.0), vec3(1.0)),
         specularRoughness.a,
-        properties.r
+        diffuseWeight
     );
     hit.material.transmissionWeight = properties.b;
-    uint packedProperties = uint(round(properties.a * 255.0));
-    hit.material.ior = mix(1.0, 3.0, float(packedProperties & 127u) / 127.0);
+    hit.material.ior = surfaceIor;
     hit.emissionRadiance = baseColor * properties.g;
     return hit;
+}
+
+LuminaHitSurface luminaSurfaceFromHit(
+    vec4 baseTexel, vec3 tint, vec2 uv, vec3 geometricNormal,
+    vec3 tangent, float tangentHandedness, vec3 outgoingDirection
+) {
+    return luminaSurfaceFromHit(baseTexel, tint, uv, geometricNormal,
+        tangent, tangentHandedness, outgoingDirection, 0.0);
 }
 
 #endif

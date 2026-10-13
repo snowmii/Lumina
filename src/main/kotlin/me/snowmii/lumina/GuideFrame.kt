@@ -7,12 +7,6 @@ data class GuideFrame(
     val width: Int,
     val height: Int,
     val noisyColor: GpuTextureView,
-    val diffuseAlbedo: GpuTextureView,
-    val specularAlbedo: GpuTextureView,
-    val normalRoughness: GpuTextureView,
-    val specularHitDistance: GpuTextureView,
     val resetHistory: Boolean = false,
+    val directGuides: Any? = null,
 )
-
-/** Backward-compatibility alias. */
-typealias LuminaGuideFrame = GuideFrame

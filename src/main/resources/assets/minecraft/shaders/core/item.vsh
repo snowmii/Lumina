@@ -40,11 +40,16 @@ layout(location = 9) out vec3 luminaViewPosition;
 #endif
 
 void main() {
-    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+    vec4 viewPos = ModelViewMat * vec4(Position, 1.0);
+    gl_Position = ProjMat * viewPos;
 
 #ifdef LUMINA_NORMALS
-    luminaViewNormal = normalize(transpose(inverse(mat3(ModelViewMat))) * Normal);
-    luminaViewPosition = (ModelViewMat * vec4(Position, 1.0)).xyz;
+    if (dot(Normal, Normal) > 0.001) {
+        luminaViewNormal = normalize(mat3(ModelViewMat) * Normal);
+    } else {
+        luminaViewNormal = vec3(0.0);
+    }
+    luminaViewPosition = viewPos.xyz;
 #endif
     #ifndef OIT_ALPHA_ONLY
     sphericalVertexDistance = fog_spherical_distance(Position);
