@@ -31,18 +31,37 @@ internal object ReferenceScenario {
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
     private val GPU_LIGHT_LEARN = LuminaFrameProfiler.Zone.GPU_LIGHT_LEARN.text
-    /**
-     * `-Dlumina.reference.configs=name:learned:oneRay:debugFlags[:bounces[:halfResBounces]];...` (flags: learned_lights_data.glsl LL_DEBUG_*),
-     * default off / learned / learned + one ray. Index 0 is also the config the reference is rendered with.
-     */
-    private val configs = (System.getProperty("lumina.reference.configs") ?: "off:0:0:0;learned:1:0:0;learned-1ray:1:1:0")
-        .split(';').filter { it.isNotBlank() }.map { spec ->
-            val p = spec.split(':')
-            p[0] to Config(p[1] == "1", p[2] == "1", p[3].toInt(), p.getOrNull(4)?.toIntOrNull(), p.getOrNull(5)?.let { it == "1" })
-        }
+    /** Settings a config can change, by name: getter and setter (Boolean knobs as 0/1). */
+    private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
+        "learned" to ({ LuminaConfig.learnedLightSampling } to { v -> LuminaConfig.learnedLightSampling = v.flag() }),
+        "oneRay" to ({ LuminaConfig.oneRayBounces } to { v -> LuminaConfig.oneRayBounces = v.flag() }),
+        "oneRayContinue" to ({ LuminaConfig.oneRayContinue } to { v -> LuminaConfig.oneRayContinue = v.toInt() }),
+        "listShare" to ({ LuminaConfig.learnedListShare } to { v -> LuminaConfig.learnedListShare = v.toInt() }),
+        "sunShare" to ({ LuminaConfig.learnedSunShare } to { v -> LuminaConfig.learnedSunShare = v.toInt() }),
+        "depth" to ({ LuminaConfig.learnedLightDepth } to { v -> LuminaConfig.learnedLightDepth = v.toInt() }),
+        "cells" to ({ LuminaConfig.learnedCellLists } to { v -> LuminaConfig.learnedCellLists = v.flag() }),
+        "neeFirst" to ({ LuminaConfig.neeFirstContinuation } to { v -> LuminaConfig.neeFirstContinuation = v.flag() }),
+        "sharedPick" to ({ LuminaConfig.sharedLightPick } to { v -> LuminaConfig.sharedLightPick = v.toInt() }),
+        "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
+        "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
+        "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
+    )
+    private fun String.flag() = this == "1" || this == "true"
 
-    private data class Config(val learned: Boolean, val oneRay: Boolean, val debugFlags: Int, val bounces: Int?,
-        val halfResBounces: Boolean? = null)
+    /**
+     * `-Dlumina.reference.configs=name:knob=value,knob=value;...` with knobs from [knobs] (debugFlags:
+     * learned_lights_data.glsl LL_DEBUG_*); unnamed knobs keep the player's settings. Default: off / learned.
+     * Index 0 is also the config the reference is rendered with.
+     */
+    private val configs = (System.getProperty("lumina.reference.configs") ?: "off:learned=0;learned:learned=1")
+        .split(';').filter { it.isNotBlank() }.map { spec ->
+            val name = spec.substringBefore(':')
+            name to spec.substringAfter(':', "").split(',').filter { it.isNotBlank() }.associate {
+                val (key, value) = it.split('=', limit = 2)
+                require(key in knobs) { "Unknown reference knob '$key' (known: ${knobs.keys})" }
+                key to value
+            }
+        }
 
     /** Extra lightParams.x bits for cost experiments; 0 outside them. */
     @Volatile var lightDebugFlags = 0
@@ -80,8 +99,8 @@ internal object ReferenceScenario {
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
     @Volatile private var shotWidth = 0
-    private val original = Config(LuminaConfig.learnedLightSampling, LuminaConfig.oneRayBounces, 0, LuminaConfig.takerMaxBounces,
-        LuminaConfig.halfResolutionBounces)
+    /** The player's settings, captured when the run starts and restored when it ends. */
+    private var original: Map<String, String> = emptyMap()
 
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
@@ -111,6 +130,9 @@ internal object ReferenceScenario {
                         "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze")) {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                     }
+                }
+                original = knobs.mapValues { (_, knob) ->
+                    knob.first().let { if (it is Boolean) (if (it) "1" else "0") else it.toString() }
                 }
                 setConfig(configs[0].second) // settle in the reference config (a taker profile captures this phase)
                 startView(now)
@@ -220,7 +242,7 @@ internal object ReferenceScenario {
      */
     private fun scoreMotion(): String {
         val settledFrames = (SETTLED_FROM..AFTER_FRAMES).mapNotNull { shots[it] }
-        if (settledFrames.isEmpty()) return GHOST_FRAMES.joinToString(",") { "NaN" } + ",NaN"
+        if (settledFrames.isEmpty()) return GHOST_FRAMES.joinToString(",") { "NaN" } + ",NaN,NaN"
         val settled = FloatArray(settledFrames[0].size)
         for (f in settledFrames) for (i in settled.indices) settled[i] += f[i] / settledFrames.size
         val settledMean = settled.average().coerceAtLeast(1e-6)
@@ -239,8 +261,21 @@ internal object ReferenceScenario {
             val b = shots[t - 1] ?: return@mapNotNull null
             mae(a, b)
         }
+        // Per-pixel flicker map: mean |change| between consecutive settled frames, in 8-bit display levels;
+        // white = 4 levels or more. p99 = the flicker of the worst 1% of pixels, in display levels.
+        val perPixel = FloatArray(settled.size)
+        var pairs = 0
+        for (t in FLICKER_FROM + 1..AFTER_FRAMES) {
+            val a = shots[t] ?: continue
+            val b = shots[t - 1] ?: continue
+            for (i in perPixel.indices) perPixel[i] += kotlin.math.abs(a[i] - b[i]) * 255f
+            pairs++
+        }
+        if (pairs > 0) for (i in perPixel.indices) perPixel[i] /= pairs
+        writeLuma("v${view}_${name}_flicker", FloatArray(perPixel.size) { perPixel[it] / 4f })
+        val p99 = perPixel.sortedArray().let { it[((it.size - 1) * 0.99).toInt()] }
         shots.clear()
-        return (ghosts + (if (flicker.isEmpty()) Double.NaN else flicker.average())).joinToString(",")
+        return (ghosts + (if (flicker.isEmpty()) Double.NaN else flicker.average()) + p99.toDouble()).joinToString(",")
     }
 
     private fun startView(now: Long) {
@@ -260,12 +295,8 @@ internal object ReferenceScenario {
         begin(Phase.WARMUP, now)
     }
 
-    private fun setConfig(config: Config) {
-        LuminaConfig.learnedLightSampling = config.learned
-        LuminaConfig.oneRayBounces = config.oneRay
-        lightDebugFlags = config.debugFlags
-        LuminaConfig.takerMaxBounces = config.bounces ?: original.bounces ?: LuminaConfig.takerMaxBounces
-        LuminaConfig.halfResolutionBounces = config.halfResBounces ?: original.halfResBounces ?: LuminaConfig.halfResolutionBounces
+    private fun setConfig(config: Map<String, String>) {
+        for ((key, knob) in knobs) knob.second(config[key] ?: original.getValue(key))
         Lumina.luminaRenderer.requestHistoryReset()
     }
 
@@ -321,10 +352,18 @@ internal object ReferenceScenario {
     private fun finish(mc: Minecraft) {
         phase = Phase.DONE
         setConfig(original)
+        // The freeze is saved with the world; put the game rules back to their defaults before it is saved.
+        mc.singleplayerServer?.let { server ->
+            server.execute {
+                for (command in listOf("gamerule advance_time true", "gamerule advance_weather true", "tick unfreeze")) {
+                    server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
+                }
+            }
+        }
         val out = checkNotNull(directory)
         Files.writeString(out.resolve("summary.csv"), buildString {
             append("view,config,relmse,brightness_ratio,gpu_frame_ms,gpu_frame_ms_p95,gi_ms,gi_ms_p95,light_learn_ms,frames,spp,bounces,width,height")
-            if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker")
+            if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker,flicker_p99_levels")
             appendLine()
             rows.forEach(::appendLine)
         })

@@ -148,6 +148,39 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.oneRayBounces = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val learnedListShare = intOption(
+        "options.lumina.learned_list_share", "options.lumina.learned_list_share.tooltip", 0, 100,
+        LuminaConfig.learnedListShare,
+    ) { LuminaConfig.learnedListShare = it }
+    private val learnedSunShare = intOption(
+        "options.lumina.learned_sun_share", "options.lumina.learned_sun_share.tooltip", 0, 100,
+        LuminaConfig.learnedSunShare,
+    ) { LuminaConfig.learnedSunShare = it }
+    private val learnedLightDepth = intOption(
+        "options.lumina.learned_light_depth", "options.lumina.learned_light_depth.tooltip", 0, 8,
+        LuminaConfig.learnedLightDepth,
+    ) { LuminaConfig.learnedLightDepth = it }
+    private val learnedCellLists = toggle("options.lumina.learned_cell_lists", LuminaConfig.learnedCellLists) {
+        LuminaConfig.learnedCellLists = it
+    }
+    private val oneRayContinue = intOption(
+        "options.lumina.one_ray_continue", "options.lumina.one_ray_continue.tooltip", 5, 95,
+        LuminaConfig.oneRayContinue,
+    ) { LuminaConfig.oneRayContinue = it }
+    private val neeFirstContinuation = toggle("options.lumina.nee_first_continuation", LuminaConfig.neeFirstContinuation) {
+        LuminaConfig.neeFirstContinuation = it
+    }
+    private val sharedLightPick = intOption(
+        "options.lumina.shared_light_pick", "options.lumina.shared_light_pick.tooltip", 0, 3,
+        LuminaConfig.sharedLightPick,
+    ) { LuminaConfig.sharedLightPick = it }
+
+    private fun toggle(key: String, initial: Boolean, setter: (Boolean) -> Unit) = OptionInstance.createBoolean(
+        key, OptionInstance.cachedConstantTooltip(Component.translatable("$key.tooltip")), initial,
+    ) {
+        setter(it)
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
     private val transparentIor = OptionInstance(
         "options.lumina.transparent_ior", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.transparent_ior.tooltip")
@@ -187,7 +220,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(halfResolutionBounces)
             addBig(russianRoulette)
             addBig(learnedLightSampling)
+            addBig(learnedListShare)
+            addBig(learnedSunShare)
+            addBig(learnedLightDepth)
+            addBig(learnedCellLists)
+            addBig(sharedLightPick)
+            addBig(neeFirstContinuation)
             addBig(oneRayBounces)
+            addBig(oneRayContinue)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)
         }

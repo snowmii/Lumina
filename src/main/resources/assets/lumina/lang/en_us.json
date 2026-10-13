@@ -34,5 +34,19 @@
   "options.lumina.one_ray_bounces": "One ray per bounce",
   "options.lumina.one_ray_bounces.tooltip": "With learned light sampling: each bounce traces a single ray, either toward a light (ending the path) or onward. Cheaper bounces, noisier indirect light.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",
-  "debug.options.lumina.blas_triangles": "Lumina BLAS triangles"
+  "debug.options.lumina.blas_triangles": "Lumina BLAS triangles",
+  "options.lumina.learned_list_share": "Light list share %",
+  "options.lumina.learned_list_share.tooltip": "How often a light is picked from the learned list (the rest: by brightness over all lights).",
+  "options.lumina.learned_sun_share": "Sun share %",
+  "options.lumina.learned_sun_share.tooltip": "Share of the brightness-based pick that goes to the sun while it is up.",
+  "options.lumina.learned_light_depth": "Learned light bounces",
+  "options.lumina.learned_light_depth.tooltip": "Learned light sampling on the first N bounces only (0 = all). Deeper bounces sample only the sun. Lower = faster, noisier.",
+  "options.lumina.learned_cell_lists": "Block-face light lists",
+  "options.lumina.learned_cell_lists.tooltip": "Learned light lists per block face for bounces. Off: bounces pick lights by brightness only.",
+  "options.lumina.one_ray_continue": "One-ray continue %",
+  "options.lumina.one_ray_continue.tooltip": "With one ray per bounce: chance a bounce continues instead of sampling a light.",
+  "options.lumina.nee_first_continuation": "Light-first bounce skipping",
+  "options.lumina.nee_first_continuation.tooltip": "After light sampling, skip the next bounce more often where direct light dominates. Brightness stays correct; noise moves.",
+  "options.lumina.shared_light_pick": "Shared light pick",
+  "options.lumina.shared_light_pick.tooltip": "Neighbouring pixels pick the same light: 0 off, 1 = 2x2, 2 = 4x4, 3 = 8x8. Faster rays, more correlated noise."
 }

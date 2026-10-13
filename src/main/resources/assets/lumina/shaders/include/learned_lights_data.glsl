@@ -84,11 +84,7 @@ uint luminaListSample(int entry, float u) {
 // Cost experiments (ReferenceScenario configs only): lightParams.x bits above the mode flags.
 const uint LL_DEBUG_NO_TRAIN = 4u;
 const uint LL_DEBUG_NO_NEE_TRACE = 8u;
-const uint LL_DEBUG_NO_CELLS = 16u;
 const uint LL_DEBUG_NO_HIT_WEIGHT = 32u;
-const uint LL_DEBUG_FIRST_BOUNCE_CELLS = 64u;
-const uint LL_DEBUG_LEARNED_DEPTH_1 = 256u;  // learned NEE at the first bounce only; deeper: sun-only NEE
-const uint LL_DEBUG_LEARNED_DEPTH_2 = 512u;  // ... at the first two bounces
 
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
     if (entry < 0 || (uint(lightParams.x) & LL_DEBUG_NO_TRAIN) != 0u) return;

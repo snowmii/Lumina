@@ -8,6 +8,7 @@ import me.snowmii.lumina.engine.accel.CompletionRing
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.HardwareRayOutput
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.requireBinding
@@ -324,6 +325,23 @@ object HardwareGiverTakerGi : AutoCloseable {
         }
     }
 
+    /** lightParams.x, see learned_lights.glsl LL_FLAG_* / learned_lights_data.glsl LL_DEBUG_*. */
+    private fun learnedLightFlags(frame: GiverTakerFrame): Int = 1 or
+        (if (frame.oneRayBounces) 2 else 0) or
+        (if (LuminaConfig.learnedCellLists) 0 else 16) or
+        (if (LuminaConfig.neeFirstContinuation) 128 else 0) or
+        me.snowmii.lumina.ReferenceScenario.lightDebugFlags
+
+    /** lightParams.w knob fields, layout in learned_lights.glsl. */
+    private fun learnedLightKnobs(): Int {
+        fun percent(value: Int) = (value.coerceIn(0, 100) * 255 + 50) / 100
+        return percent(LuminaConfig.learnedListShare) or
+            (percent(LuminaConfig.learnedSunShare) shl 8) or
+            (LuminaConfig.learnedLightDepth.coerceIn(0, 15) shl 16) or
+            (LuminaConfig.sharedLightPick.coerceIn(0, 3) shl 20) or
+            (percent(LuminaConfig.oneRayContinue) shl 24)
+    }
+
     private fun prepareFrameBindings(
         frame: GiverTakerFrame, activeState: HardwareGiverTakerGiState, commandBuffer: VkCommandBuffer, slot: Int,
     ) {
@@ -419,11 +437,10 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(
-                    if (frame.learnedLightScene != null) {
-                        1 or (if (frame.oneRayBounces) 2 else 0) or me.snowmii.lumina.ReferenceScenario.lightDebugFlags
-                    } else 0,
+                    if (frame.learnedLightScene != null) learnedLightFlags(frame) else 0,
                     (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE,
-                    me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance.toRawBits(), 0,
+                    me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance.toRawBits(),
+                    learnedLightKnobs(),
                 )
                 .get()
             buffer.put(settings).flip()

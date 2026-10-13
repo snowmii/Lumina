@@ -81,6 +81,14 @@ object LuminaConfig {
     var learnedLightSampling = false
     /** With learned lights: later vertices trace one ray, light NEE (path ends) or the BSDF continuation. */
     var oneRayBounces = false
+    /** Learned-light knobs (options screen); every setting stays unbiased, they trade noise and cost. */
+    var learnedListShare = 80        // % of picks from the learned list, rest from the global pick
+    var learnedSunShare = 50         // % of the global pick that goes to the sun while it is up
+    var learnedLightDepth = 0        // learned NEE on the first n bounces (0 = all); deeper bounces sun-only
+    var learnedCellLists = true      // block-face lists at bounces (off: global pick only)
+    var oneRayContinue = 50          // one-ray mode: % chance a bounce continues instead of sampling a light
+    var neeFirstContinuation = false // after NEE, continue with chance indirect / (indirect + direct)
+    var sharedLightPick = 0          // pixels per 2^n x 2^n tile share the light pick (0 = off)
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -124,6 +132,13 @@ object LuminaConfig {
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
             json.get("oneRayBounces")?.asBoolean?.let { oneRayBounces = it }
+            json.get("learnedListShare")?.asInt?.let { learnedListShare = it.coerceIn(0, 100) }
+            json.get("learnedSunShare")?.asInt?.let { learnedSunShare = it.coerceIn(0, 100) }
+            json.get("learnedLightDepth")?.asInt?.let { learnedLightDepth = it.coerceIn(0, 8) }
+            json.get("learnedCellLists")?.asBoolean?.let { learnedCellLists = it }
+            json.get("oneRayContinue")?.asInt?.let { oneRayContinue = it.coerceIn(5, 95) }
+            json.get("neeFirstContinuation")?.asBoolean?.let { neeFirstContinuation = it }
+            json.get("sharedLightPick")?.asInt?.let { sharedLightPick = it.coerceIn(0, 3) }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
@@ -163,6 +178,13 @@ object LuminaConfig {
             addProperty("russianRoulette", russianRoulette)
             addProperty("learnedLightSampling", learnedLightSampling)
             addProperty("oneRayBounces", oneRayBounces)
+            addProperty("learnedListShare", learnedListShare)
+            addProperty("learnedSunShare", learnedSunShare)
+            addProperty("learnedLightDepth", learnedLightDepth)
+            addProperty("learnedCellLists", learnedCellLists)
+            addProperty("oneRayContinue", oneRayContinue)
+            addProperty("neeFirstContinuation", neeFirstContinuation)
+            addProperty("sharedLightPick", sharedLightPick)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

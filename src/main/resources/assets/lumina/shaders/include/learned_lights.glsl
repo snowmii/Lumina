@@ -18,13 +18,20 @@
 
 #include "learned_lights_data.glsl"
 
-const float LL_BETA = 0.8;
-const float LL_GLOBAL_SUN = 0.5; // global pick: sun share while it is up, the rest by block light level
+// Knobs (LuminaConfig, options screen), packed into lightParams.w by HardwareGiverTakerGi.buildSettings:
+//   bits 0-7 list share (beta) / 255, 8-15 sun share of the global pick / 255, 16-19 learned NEE depth (0: all
+//   bounces, n: first n bounces, deeper ones sun-only), 20-23 shared-pick tile log2 (0: off), 24-31 one-ray
+//   continue probability / 255. Every setting is unbiased: a light a strategy cannot pick has pdf 0 there.
+float luminaLightBeta() { return float(uint(lightParams.w) & 255u) / 255.0; }
+float luminaGlobalSunShare() { return min(float((uint(lightParams.w) >> 8u) & 255u) / 255.0, 0.99); }
+int luminaLearnedDepth() { return int((uint(lightParams.w) >> 16u) & 15u); }
+uint luminaPickTileShift() { return (uint(lightParams.w) >> 20u) & 15u; }
+float luminaOneRayContinue() { return clamp(float((uint(lightParams.w) >> 24u) & 255u) / 255.0, 0.05, 0.95); }
 const float LL_BOUNDS_MARGIN = 0.01;
 const uint LL_TRAIN_THRESHOLD = 214748365u; // 5% of pixels train the world-space cells
 const uint LL_FLAG_ENABLED = 1u;
 const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then stop) or the BSDF continuation
-const float LL_ONE_RAY_BSDF = 0.5;   // one-ray mode: probability of continuing instead of NEE
+const uint LL_FLAG_NO_CELLS = 16u;   // later vertices pick from the global distribution only (no block-face lists)
 const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
 const float LL_NEE_FIRST_MIN = 0.25;
 
@@ -72,7 +79,7 @@ uint luminaFindBlockLight(ivec3 cell) {
 }
 
 float luminaGlobalSunPdf() {
-    return luminaSunActive() ? LL_GLOBAL_SUN : 0.0;
+    return luminaSunActive() ? luminaGlobalSunShare() : 0.0;
 }
 
 float luminaGlobalLightPdf(uint light) {
@@ -185,6 +192,14 @@ int luminaCellEntry(vec3 position, vec3 geometricNormal, bool insert) {
     return -1;
 }
 
+uint llPickSeed = 0u; // set per vertex by luminaSetPickSeed while the shared pick is on
+
+void luminaSetPickSeed(ivec2 pixel, int depth) {
+    uint shift = luminaPickTileShift();
+    llPickSeed = luminaLightHash(uint(pixel.x >> shift) * 0x9E3779B9u ^ uint(pixel.y >> shift) * 0x85EBCA6Bu
+        ^ uint(samplingInfo.y) * 0xC2B2AE35u ^ uint(depth + 1) * 0x27D4EB2Fu);
+}
+
 struct LuminaLightNee {
     vec3 radiance;
     uint light;   // picked light (LL_NO_LIGHT: NEE did not run)
@@ -206,8 +221,13 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
     if (luminaExactDelta(material)) return result;
     if (entry < 0) beta = 0.0;
 
-    uint light = luminaNextFloat(seed) < beta
-        ? luminaListSample(entry, luminaNextFloat(seed)) : luminaGlobalLightSample(luminaNextFloat(seed));
+    // Shared pick: every pixel of a 2^n tile draws the same list/global choice, so lanes sharing a list aim at the
+    // same light and their rays traverse the same BVH nodes. Each pixel's own estimate stays unbiased.
+    bool sharedPick = luminaPickTileShift() != 0u;
+    uint pickSeed = sharedPick ? llPickSeed : seed;
+    uint light = luminaNextFloat(pickSeed) < beta
+        ? luminaListSample(entry, luminaNextFloat(pickSeed)) : luminaGlobalLightSample(luminaNextFloat(pickSeed));
+    if (!sharedPick) seed = pickSeed;
     bool sun = light == LL_SUN_LIGHT;
     if (!sun && light >= lightWords[LL_HDR_LIGHT_COUNT]) return result;
     result.light = light;
@@ -310,7 +330,7 @@ void luminaRememberLightVertex(inout PathState path, int entry, vec3 position, i
     float neeChoice) {
     path.neeChoice = neeChoice;
     path.lightEntry = entry;
-    path.lightBeta = entry >= 0 ? LL_BETA : 0.0;
+    path.lightBeta = entry >= 0 ? luminaLightBeta() : 0.0;
     path.lightVertex = position;
     path.lightTrainEntry = trainEntry;
     path.lightTrainWeight = trainWeight;

@@ -19,7 +19,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 sunDirection;
     vec4 celestialParams; // x: sun intensity, y: moon intensity, z: disk radius, w: reserved
     mat4 specularReprojection;
-    ivec4 lightParams; // x: learned block-light flags, y: light tiles per row (learned_lights.glsl)
+    ivec4 lightParams; // x: learned light flags, y: light tiles per row, z: metered luminance, w: knobs (learned_lights.glsl)
 };
 
 layout(set = 0, binding = 2) uniform sampler2D normalTex;
@@ -389,7 +389,8 @@ void main() {
         float coneSpread = luminaPixelConeSpread(projection, vec2(size));
         tileEntry = luminaTileEntry(pixel);
         tileListEntry = luminaListUsable(tileEntry) ? tileEntry : -1;
-        LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, LL_BETA, primary.surfacePos,
+        luminaSetPickSeed(pixel, -1);
+        LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), primary.surfacePos,
             primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
             false, false, vec3(1.0), maxDistance, distance(eye, primary.surfacePos) * coneSpread, coneSpread,
             float(sampleCount), 1.0, blockLightIntensity, seed);
@@ -615,10 +616,7 @@ void main() {
 
                 LUMINA_PROFILE_BEGIN(bounceNee); // light NEE at this vertex: sun-only or learned, with the cell lookup
                 bool continuationAvailable = queryStep + 1 < maxQueries;
-                uint depthFlags = uint(lightParams.x);
-                bool learnedHere = learnedLights
-                    && !((depthFlags & LL_DEBUG_LEARNED_DEPTH_1) != 0u && queryStep >= 1)
-                    && !((depthFlags & LL_DEBUG_LEARNED_DEPTH_2) != 0u && queryStep >= 2);
+                bool learnedHere = learnedLights && (luminaLearnedDepth() == 0 || queryStep < luminaLearnedDepth());
                 vec3 direct = learnedHere ? vec3(0.0) : path.throughput * luminaDirectSunAtVertex(hit.position,
                     lightSurface.shadingNormal, lightNormal, -path.direction,
                     lightSurface.material, remainingDistance, continuationAvailable ? 1.0 : 0.0, seed);
@@ -630,12 +628,11 @@ void main() {
                 bool runNee = true;
                 if (learnedHere && luminaOneRayBounces() && continuationAvailable
                     && !luminaExactDelta(lightSurface.material)) {
-                    continueChoice = LL_ONE_RAY_BSDF;
+                    continueChoice = luminaOneRayContinue();
                     neeChoice = 1.0 - continueChoice;
                     runNee = luminaNextFloat(seed) >= continueChoice;
                 }
-                if (learnedHere && (uint(lightParams.x) & LL_DEBUG_NO_CELLS) == 0u
-                    && (queryStep == 0 || (uint(lightParams.x) & LL_DEBUG_FIRST_BOUNCE_CELLS) == 0u)) {
+                if (learnedHere && (uint(lightParams.x) & LL_FLAG_NO_CELLS) == 0u) {
                     // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
                     // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
                     bool trains = runNee && luminaTrainsCells(pixel);
@@ -644,7 +641,8 @@ void main() {
                     cellEntry = luminaListUsable(cellEntry) ? cellEntry : -1;
                 }
                 if (learnedHere && runNee) {
-                    LuminaLightNee nee = luminaLearnedLightNee(cellEntry, LL_BETA, hit.position,
+                    luminaSetPickSeed(pixel, queryStep);
+                    LuminaLightNee nee = luminaLearnedLightNee(cellEntry, luminaLightBeta(), hit.position,
                         lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
                         path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
                         continueChoice, neeChoice, blockLightIntensity, seed);

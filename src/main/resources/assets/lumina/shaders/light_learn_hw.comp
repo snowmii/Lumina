@@ -16,7 +16,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 sunDirection;
     vec4 celestialParams;
     mat4 specularReprojection;
-    ivec4 lightParams; // x: learned block-light flags, y: light tiles per row
+    ivec4 lightParams; // x: learned light flags, y: light tiles per row, z/w: see learned_lights.glsl
 };
 
 layout(push_constant) uniform TakerPhase { int phase; };
