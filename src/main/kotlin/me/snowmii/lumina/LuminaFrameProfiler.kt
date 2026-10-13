@@ -53,7 +53,7 @@ object LuminaFrameProfiler {
         GPU_REFLECTION("g-reflection"),
         GPU_TAKER("g-taker"), GPU_GIVER("g-giver"),
         GPU_SUN_BOUNCE("g-sun-bounce"),
-        GPU_RESOLVE("g-resolve"), GPU_EXPOSURE("g-exposure"),
+        GPU_RESOLVE("g-resolve"), GPU_EXPOSURE("g-exposure"), GPU_LIGHT_LEARN("g-light-learn"),
         GPU_RR_DISOCCLUSION("g-rr-disocclusion"),
         GPU_REFLECTION_COMPOSITE("g-reflection-composite"),
         GPU_COPY("g-copy"),

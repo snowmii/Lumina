@@ -1,0 +1,119 @@
+#version 460
+
+// Folds one frame (tiles) or four frames (cells) of NEE training into the learned light lists.
+// Phase 0: one invocation per 8x8 screen tile. Phase 1: one invocation per world cell slot.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform TakerGiSettings {
+    vec4 traceParams;
+    mat4 viewToWorld;
+    mat4 projection;
+    ivec4 sceneData;
+    vec4 cameraOffset;
+    ivec4 samplingInfo; // y: frame index
+    vec4 skyColor;
+    vec4 viewEyeOffset;
+    vec4 sunDirection;
+    vec4 celestialParams;
+    mat4 specularReprojection;
+    ivec4 lightParams; // x: learned block-light flags, y: light tiles per row
+};
+
+layout(push_constant) uniform TakerPhase { int phase; };
+
+#include "include/learned_lights_data.glsl"
+
+const float LL_TILE_ALPHA = 0.3;          // screen tiles follow camera motion quickly
+const float LL_CELL_MIN_ALPHA = 0.1;      // world cells: running mean while young, then EMA
+const float LL_REPLACE_HYSTERESIS = 2.0;  // a newcomer must score this many times the weakest slot
+const float LL_SCORE_FLOOR = 0.05;        // listed lights keep this share of the mean score (shadowed now, maybe not later)
+const uint LL_EVICT_AFTER_FRAMES = 240u;
+
+void resolveEntry(uint e, float alpha) {
+    uint total = lightWords[e + LL_E_TOTAL];
+    uint newLight = lightWords[e + LL_E_NEW_LIGHT];
+    if (total == 0u && newLight == 0u) return;
+    float inverseTotal = 1.0 / float(max(total, 1u));
+    uint count = lightWords[e + LL_E_COUNT];
+    float a = count == 0u ? 1.0 : alpha;
+
+    uint lights[8];
+    float scores[8];
+    bool listed = false;
+    for (uint s = 0u; s < LL_SLOTS; ++s) {
+        lights[s] = lightWords[e + LL_E_LIGHT + s];
+        float estimate = float(lightWords[e + LL_E_ACC + s]) / LL_FIXED * inverseTotal;
+        scores[s] = lights[s] == 0u ? 0.0 : mix(uintBitsToFloat(lightWords[e + LL_E_SCORE + s]), estimate, a);
+        lightWords[e + LL_E_ACC + s] = 0u;
+        listed = listed || (newLight != 0u && lights[s] == newLight);
+    }
+    if (newLight != 0u && !listed) {
+        uint weakest = 0u;
+        for (uint s = 1u; s < LL_SLOTS; ++s) {
+            float candidate = lights[s] == 0u ? -1.0 : scores[s];
+            float current = lights[weakest] == 0u ? -1.0 : scores[weakest];
+            if (candidate < current) weakest = s;
+        }
+        float newScore = float(lightWords[e + LL_E_NEW_SCORE]) / LL_FIXED * inverseTotal;
+        if (lights[weakest] == 0u || newScore > LL_REPLACE_HYSTERESIS * scores[weakest]) {
+            lights[weakest] = newLight;
+            scores[weakest] = newScore;
+        }
+    }
+
+    float sum = 0.0;
+    for (uint s = 0u; s < LL_SLOTS; ++s) sum += scores[s];
+    float floorScore = LL_SCORE_FLOOR * sum / float(LL_SLOTS);
+    float weights[8];
+    float weightSum = 0.0;
+    for (uint s = 0u; s < LL_SLOTS; ++s) {
+        weights[s] = lights[s] == 0u ? 0.0 : scores[s] + floorScore;
+        weightSum += weights[s];
+    }
+    // Monotone u16 CDF ending at 65535; an all-zero CDF marks the list unusable.
+    float cumulative = 0.0;
+    uint previous = 0u;
+    for (uint pair = 0u; pair < LL_SLOTS / 2u; ++pair) {
+        uint packed = 0u;
+        for (uint h = 0u; h < 2u; ++h) {
+            uint s = pair * 2u + h;
+            cumulative += weights[s];
+            uint q = 0u;
+            if (weightSum > 0.0) {
+                q = s == LL_SLOTS - 1u ? 65535u : min(uint(cumulative / weightSum * 65535.0 + 0.5), 65535u);
+                q = max(q, previous);
+            }
+            previous = q;
+            packed |= q << (16u * h);
+        }
+        lightWords[e + LL_E_CDF + pair] = packed;
+    }
+    for (uint s = 0u; s < LL_SLOTS; ++s) {
+        lightWords[e + LL_E_LIGHT + s] = lights[s];
+        lightWords[e + LL_E_SCORE + s] = floatBitsToUint(scores[s]);
+    }
+    lightWords[e + LL_E_COUNT] = weightSum > 0.0 ? min(count + 1u, 1000u) : 0u;
+    lightWords[e + LL_E_TOTAL] = 0u;
+    lightWords[e + LL_E_NEW_LIGHT] = 0u;
+    lightWords[e + LL_E_NEW_SCORE] = 0u;
+}
+
+void main() {
+    if (phase == 0) {
+        uvec2 tile = gl_GlobalInvocationID.xy;
+        uint index = tile.y * uint(lightParams.y) + tile.x;
+        if (tile.x >= uint(lightParams.y) || index >= lightWords[LL_HDR_TILE_COUNT]) return;
+        resolveEntry(lightWords[LL_HDR_TILES] + index * LL_ENTRY_STRIDE, LL_TILE_ALPHA);
+        return;
+    }
+    uint index = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (index > lightWords[LL_HDR_CELL_MASK]) return;
+    uint e = lightWords[LL_HDR_CELLS] + index * LL_ENTRY_STRIDE;
+    if (lightWords[e + LL_E_KEY] == 0u) return;
+    if (uint(samplingInfo.y) - lightWords[e + LL_E_STAMP] > LL_EVICT_AFTER_FRAMES) {
+        for (uint w = 0u; w < LL_ENTRY_STRIDE; ++w) lightWords[e + w] = 0u;
+        return;
+    }
+    uint count = lightWords[e + LL_E_COUNT];
+    resolveEntry(e, max(1.0 / float(count + 1u), LL_CELL_MIN_ALPHA));
+}

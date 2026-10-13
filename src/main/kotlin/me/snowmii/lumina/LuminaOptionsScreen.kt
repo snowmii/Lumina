@@ -132,6 +132,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.russianRoulette = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val learnedLightSampling = OptionInstance.createBoolean(
+        "options.lumina.learned_light_sampling", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.learned_light_sampling.tooltip")
+        ), LuminaConfig.learnedLightSampling,
+    ) {
+        LuminaConfig.learnedLightSampling = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
     private val transparentIor = OptionInstance(
         "options.lumina.transparent_ior", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.transparent_ior.tooltip")
@@ -170,6 +178,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(checkerboardGi)
             addBig(halfResolutionBounces)
             addBig(russianRoulette)
+            addBig(learnedLightSampling)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)
         }

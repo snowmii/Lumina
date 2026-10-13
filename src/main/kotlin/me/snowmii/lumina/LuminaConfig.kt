@@ -77,6 +77,8 @@ object LuminaConfig {
     var checkerboardGi = false
     var halfResolutionBounces = false
     var russianRoulette = true
+    /** Learned block-light NEE (screen tiles at primary hits, block-face lists after); off = BSDF-only emitters. */
+    var learnedLightSampling = false
 
     /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
@@ -118,6 +120,7 @@ object LuminaConfig {
             json.get("checkerboardGi")?.asBoolean?.let { checkerboardGi = it }
             json.get("halfResolutionBounces")?.asBoolean?.let { halfResolutionBounces = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
+            json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
@@ -155,6 +158,7 @@ object LuminaConfig {
             addProperty("checkerboardGi", checkerboardGi)
             addProperty("halfResolutionBounces", halfResolutionBounces)
             addProperty("russianRoulette", russianRoulette)
+            addProperty("learnedLightSampling", learnedLightSampling)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))

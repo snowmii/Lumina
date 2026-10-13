@@ -29,6 +29,8 @@
   "options.lumina.hw_accel_section_radius.tooltip": "Sections around camera retaining hardware BLAS. Higher uses more VRAM.",
   "options.lumina.russian_roulette": "Russian roulette",
   "options.lumina.russian_roulette.tooltip": "Stochastically terminate dark paths to improve performance. Disabling forces all rays to bounce up to maximum bounces.",
+  "options.lumina.learned_light_sampling": "Learned light sampling",
+  "options.lumina.learned_light_sampling.tooltip": "Sample torches, lanterns and other light blocks directly, using light lists learned per screen tile and per block face. Less noise from block lights; one extra ray per bounce.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",
   "debug.options.lumina.blas_triangles": "Lumina BLAS triangles"
 }

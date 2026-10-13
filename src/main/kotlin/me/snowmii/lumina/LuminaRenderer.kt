@@ -189,6 +189,7 @@ class LuminaRenderer {
                             DLSSIntegration.specularReprojection()
                         } else null,
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
+                        learnedLightScene = if (LuminaConfig.learnedLightSampling) hwRayScene else null,
                     )
                 )
             }

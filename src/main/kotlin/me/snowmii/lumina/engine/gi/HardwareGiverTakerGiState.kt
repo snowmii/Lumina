@@ -7,6 +7,7 @@ class HardwareGiverTakerGiState(context: VulkanContext) : AutoCloseable {
     internal val takerBuffers = TakerWavefrontBuffers(context)
     internal val skyCache = GpuSkyCache(context)
     internal val rrDisocclusion = RrDisocclusion(context)
+    internal val learnedLights = LearnedLights(context)
 
     fun invalidate() {
         skyCache.invalidate()
@@ -14,6 +15,7 @@ class HardwareGiverTakerGiState(context: VulkanContext) : AutoCloseable {
     }
 
     override fun close() {
+        learnedLights.close()
         rrDisocclusion.close()
         skyCache.close()
         takerBuffers.close()

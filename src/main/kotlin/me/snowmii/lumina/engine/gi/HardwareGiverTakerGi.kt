@@ -41,6 +41,7 @@ object HardwareGiverTakerGi : AutoCloseable {
     private var reflectionPipeline: HardwareRayPipeline? = null
     private var reflectionOutput: HardwareRayOutput? = null
     private var resolvePipeline: HardwareRayPipeline? = null
+    private var lightLearnPipeline: HardwareRayPipeline? = null
     private var takerPipeline: HardwareRayPipeline? = null
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var takerProfiler: TakerProfiler? = null
@@ -80,6 +81,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 reflectionPipeline = createPipeline(registered, "assets/lumina/shaders/reflection_gi_hw.spv")
                 reflectionOutput = HardwareRayOutput(registered)
                 resolvePipeline = createPipeline(registered, "assets/lumina/shaders/resolve_gi_hw.spv")
+                lightLearnPipeline = createPipeline(registered, "assets/lumina/shaders/light_learn_hw.spv")
                 takerPipeline = createPipeline(registered, "assets/lumina/shaders/taker_gi_hw.spv")
                 // Match the opt-in device feature request in LuminaVkBootstrap.
                 takerProfilePipeline = if (java.lang.Boolean.getBoolean("lumina.profile.taker")) {
@@ -125,6 +127,7 @@ object HardwareGiverTakerGi : AutoCloseable {
         val activeState = state ?: return false
         val taker = takerPipeline ?: return false
         val resolve = resolvePipeline ?: return false
+        val lightLearn = lightLearnPipeline ?: return false
         val reflection = reflectionPipeline ?: return false
         val reflectionTarget = reflectionOutput ?: return false
         val output = takerOutput ?: return false
@@ -197,7 +200,7 @@ object HardwareGiverTakerGi : AutoCloseable {
 
                     val albedoBinding = requireBinding(frame.albedo)
                     val normalBinding = requireBinding(frame.normal)
-                    prepareFrameBindings(frame, activeState)
+                    prepareFrameBindings(frame, activeState, commandBuffer, descriptorSlot)
                     reflection.writeSettings(settings, descriptorSlot)
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_REFLECTION).use {
                         updateBindings(reflection, albedoBinding, normalBinding, storageReflection, null, accelerationBindings, storageGuides)
@@ -223,6 +226,19 @@ object HardwareGiverTakerGi : AutoCloseable {
                     }
 
                     recordComputeBarrier(commandBuffer)
+
+                    if (frame.learnedLightScene != null) {
+                        // Fold this frame's NEE training into the light lists the next frame samples.
+                        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_LIGHT_LEARN).use {
+                            val lights = activeState.learnedLights
+                            lightLearn.useSettingsOf(reflection)
+                            updateBindings(lightLearn, albedoBinding, normalBinding, storageOutput, storageReflection, accelerationBindings, storageGuides)
+                            lightLearn.dispatch(commandBuffer, lights.tilesX(frame.width), lights.tilesY(frame.height))
+                            if (frame.frameIndex % LearnedLights.CELL_RESOLVE_INTERVAL == 0) {
+                                lightLearn.dispatchGroups(commandBuffer, LearnedLights.CELL_CAPACITY / 64, 1, phase = 1)
+                            }
+                        }
+                    }
 
                     // Final lighting store also composites reflection, including full-rate night frames.
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_RESOLVE).use {
@@ -295,7 +311,9 @@ object HardwareGiverTakerGi : AutoCloseable {
         }
     }
 
-    private fun prepareFrameBindings(frame: GiverTakerFrame, activeState: HardwareGiverTakerGiState) {
+    private fun prepareFrameBindings(
+        frame: GiverTakerFrame, activeState: HardwareGiverTakerGiState, commandBuffer: VkCommandBuffer, slot: Int,
+    ) {
         extraTexturesList[0] = requireBinding(frame.blockAtlas)
         extraTexturesList[1] = requireBinding(frame.position)
         extraTexturesList[2] = requireBinding(frame.specularAlbedo)
@@ -305,8 +323,11 @@ object HardwareGiverTakerGi : AutoCloseable {
         extraTexturesList[6] = requireBinding(frame.geometricNormal)
         extraTexturesList[7] = requireBinding(frame.sceneColor)
         extraTexturesList[8] = requireBinding(frame.sceneDepth)
-        extraStorageMap[HardwareGiverTakerGiLayout.REGIR_BINDING] =
-            StorageBufferBinding(activeState.takerBuffers.dummyHandle())
+        val lightScene = frame.learnedLightScene
+        extraStorageMap[HardwareGiverTakerGiLayout.LEARNED_LIGHTS_BINDING] = StorageBufferBinding(
+            if (lightScene != null) activeState.learnedLights.prepare(commandBuffer, slot, frame, lightScene)
+            else activeState.takerBuffers.dummyHandle()
+        )
         extraStorageMap[HardwareGiverTakerGiLayout.ACCUMULATION_BINDING] =
             StorageBufferBinding(activeState.takerBuffers.primarySunHandle(frame))
         extraStorageMap[HardwareGiverTakerGiLayout.LATER_BOUNCE_BINDING] =
@@ -384,7 +405,10 @@ object HardwareGiverTakerGi : AutoCloseable {
                     0f, // Reserved former discovery probability.
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
-                .putIVec4(0, 0, 0, 0)
+                .putIVec4(
+                    if (frame.learnedLightScene != null) 1 else 0,
+                    (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE, 0, 0,
+                )
                 .get()
             buffer.put(settings).flip()
         }
@@ -459,6 +483,8 @@ object HardwareGiverTakerGi : AutoCloseable {
         reflectionOutput = null
         resolvePipeline?.close()
         resolvePipeline = null
+        lightLearnPipeline?.close()
+        lightLearnPipeline = null
         takerPipeline?.close()
         takerPipeline = null
         takerProfilePipeline?.close()

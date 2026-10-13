@@ -1,0 +1,99 @@
+#ifndef LUMINA_LEARNED_LIGHTS_DATA_GLSL
+#define LUMINA_LEARNED_LIGHTS_DATA_GLSL
+
+// Learned light lists shared by the taker (sampling, training) and light_learn_hw.comp (resolve).
+// One storage buffer; layout must match LearnedLights.kt:
+//   header[16] | screen tiles (8x8 px) | world cells (block, face) hash table | emitter catalog
+// Every list entry is LL_ENTRY_STRIDE words: K = 8 learned lights with a u16 CDF, plus the training
+// accumulators the next resolve folds in. A list only changes sampling probabilities, never what is estimated.
+layout(std430, set = 0, binding = 25) buffer LuminaLearnedLights {
+    uint lightWords[];
+};
+
+const uint LL_HDR_TILES = 0u;        // word offset of tile entries
+const uint LL_HDR_TILE_COUNT = 1u;
+const uint LL_HDR_CELLS = 2u;        // word offset of cell entries
+const uint LL_HDR_CELL_MASK = 3u;    // cell capacity - 1 (power of two)
+const uint LL_HDR_LIGHTS = 4u;       // 4 words per light: x, y & 0xFFFF | level << 16, z, emissive bounds
+const uint LL_HDR_LIGHT_COUNT = 5u;
+const uint LL_HDR_PREFIX = 6u;       // inclusive prefix sum of light levels (global power distribution)
+const uint LL_HDR_HASH = 7u;         // block -> light index + 1, open addressing
+const uint LL_HDR_HASH_MASK = 8u;
+const uint LL_HDR_TOTAL_POWER = 9u;
+
+const uint LL_SLOTS = 8u;
+const uint LL_E_KEY = 0u;            // cells: key fingerprint (0 = free)
+const uint LL_E_STAMP = 1u;          // cells: frame of the last training write
+const uint LL_E_COUNT = 2u;          // resolves so far (0 = not usable yet)
+const uint LL_E_LIGHT = 4u;          // [8] light index + 1, 0 = empty
+const uint LL_E_SCORE = 12u;         // [8] f32 EMA score
+const uint LL_E_CDF = 20u;           // [4] u16 CDF pairs
+const uint LL_E_ACC = 24u;           // [8] fixed-point score sums since the last resolve
+const uint LL_E_TOTAL = 32u;         // NEE samples since the last resolve
+const uint LL_E_NEW_LIGHT = 33u;     // best newcomer light + 1 (racy by design: any strong newcomer will do)
+const uint LL_E_NEW_SCORE = 34u;     // its fixed-point score
+const uint LL_ENTRY_STRIDE = 36u;
+
+const float LL_FIXED = 1024.0;
+const float LL_SCORE_CAP = 16.0;
+const uint LL_NO_LIGHT = 0xFFFFFFFFu;
+
+uint luminaLightHash(uint x) {
+    x ^= x >> 16u; x *= 0x7FEB352Du;
+    x ^= x >> 15u; x *= 0x846CA68Bu;
+    return x ^ (x >> 16u);
+}
+
+// Same function as LightCatalog.blockHash.
+uint luminaBlockHash(ivec3 block) {
+    return uint(block.x) * 73856093u ^ uint(block.y) * 19349663u ^ uint(block.z) * 83492791u;
+}
+
+uint luminaListCdf(int entry, int slot) {
+    if (slot < 0) return 0u;
+    uint packed = lightWords[uint(entry) + LL_E_CDF + uint(slot >> 1)];
+    return (slot & 1) != 0 ? (packed >> 16u) : (packed & 0xFFFFu);
+}
+
+bool luminaListUsable(int entry) {
+    return entry >= 0 && lightWords[uint(entry) + LL_E_COUNT] > 0u
+        && (lightWords[uint(entry) + LL_E_CDF + LL_SLOTS / 2u - 1u] >> 16u) == 65535u;
+}
+
+float luminaListPdf(int entry, uint light) {
+    float p = 0.0;
+    for (int s = 0; s < int(LL_SLOTS); ++s) {
+        if (lightWords[uint(entry) + LL_E_LIGHT + uint(s)] == light + 1u) {
+            p += float(luminaListCdf(entry, s) - luminaListCdf(entry, s - 1)) / 65535.0;
+        }
+    }
+    return p;
+}
+
+// Slot s is chosen for targets in [cdf[s - 1], cdf[s]): probability (cdf[s] - cdf[s - 1]) / 65535, matching luminaListPdf.
+uint luminaListSample(int entry, float u) {
+    uint target = min(uint(clamp(u, 0.0, 1.0) * 65535.0), 65534u);
+    for (int s = 0; s < int(LL_SLOTS); ++s) {
+        if (target < luminaListCdf(entry, s)) return lightWords[uint(entry) + LL_E_LIGHT + uint(s)] - 1u;
+    }
+    return LL_NO_LIGHT;
+}
+
+void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
+    if (entry < 0) return;
+    uint e = uint(entry);
+    if (neeSample) atomicAdd(lightWords[e + LL_E_TOTAL], 1u);
+    if (light == LL_NO_LIGHT || !(score > 0.0)) return;
+    uint q = uint(min(score, LL_SCORE_CAP) * LL_FIXED + 0.5);
+    if (q == 0u) return;
+    for (uint s = 0u; s < LL_SLOTS; ++s) {
+        if (lightWords[e + LL_E_LIGHT + s] == light + 1u) {
+            atomicAdd(lightWords[e + LL_E_ACC + s], q);
+            return;
+        }
+    }
+    uint previous = atomicMax(lightWords[e + LL_E_NEW_SCORE], q);
+    if (q > previous) lightWords[e + LL_E_NEW_LIGHT] = light + 1u;
+}
+
+#endif

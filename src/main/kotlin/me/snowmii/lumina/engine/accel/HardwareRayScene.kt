@@ -13,6 +13,11 @@ import net.minecraft.core.SectionPos
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.chunk.EmptyLevelChunk
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.BitSet
@@ -183,6 +188,17 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     private val evictAffectedScratch = it.unimi.dsi.fastutil.longs.LongArrayList()
     private var emptySelection: AccelerationSelection? = null
     private var evictionRadius = -1
+
+    /** Bumped on every published or removed section; derived data (the emitter catalog) rebuilds on change. */
+    val sceneRevision: Long get() = revision
+
+    /** Emissive cells of every captured section, see [sectionEmitters]. */
+    internal fun forEachSectionEmitters(block: (sectionX: Int, sectionY: Int, sectionZ: Int, emitters: IntArray) -> Unit) {
+        for (update in cachedSections.values) {
+            val emitters = update.emitters
+            if (emitters.isNotEmpty()) block(update.x, update.y, update.z, emitters)
+        }
+    }
 
     fun consumeInvalidate(): Boolean {
         if (!invalidate) return false
@@ -786,6 +802,8 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         val key: Long get() = SectionPos.asLong(x, y, z)
         @Volatile var selectedBuild: SelectedSectionBuild? = null
         @Volatile var needsRebuild = false
+        // Computed where the update is built (capture workers), not when the light catalog rebuilds.
+        val emitters: IntArray = sectionEmitters(accel)
     }
 
     private class SelectedSectionBuild(val retained: BitSet?, val packet: SectionBuildPacket)
@@ -801,6 +819,60 @@ internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTriang
 )
 
 /** Expand packed section tris into section-local BLAS verts + non-opaque attrs. */
+/**
+ * Emissive cells of a section for learned light sampling: two ints per cell,
+ * `cell | level << 12` (cell = x + 16 y + 256 z, level 1..15) and the emissive bounds inside the cell in
+ * 1/16 block (5 bits each: min xyz, max xyz). A triangle belongs to the cell just behind its face.
+ */
+internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
+    var levels: IntArray? = null
+    var bounds: IntArray? = null
+    val v = accel.vertices
+    for (t in 0..<accel.triangleCount) {
+        val emission = Float.fromBits(accel.attrs[t * TriangleRecord.UINTS + 7])
+        if (emission == 0f || !emission.isFinite()) continue
+        val b = t * 9
+        val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
+        val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
+        val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
+        val length = sqrt(nx * nx + ny * ny + nz * nz)
+        if (!(length > 1.0e-6f)) continue
+        val cx = floor((v[b] + v[b + 3] + v[b + 6]) / 3f - nx / length * 0.01f).toInt()
+        val cy = floor((v[b + 1] + v[b + 4] + v[b + 7]) / 3f - ny / length * 0.01f).toInt()
+        val cz = floor((v[b + 2] + v[b + 5] + v[b + 8]) / 3f - nz / length * 0.01f).toInt()
+        if (cx !in 0..15 || cy !in 0..15 || cz !in 0..15) continue
+        val cell = cx + cy * 16 + cz * 256
+        val levelArray = levels ?: IntArray(4096).also { levels = it }
+        val boundsArray = bounds ?: IntArray(4096 * 6).also { bounds = it }
+        if (levelArray[cell] == 0) {
+            boundsArray.fill(16, cell * 6, cell * 6 + 3)
+            boundsArray.fill(0, cell * 6 + 3, cell * 6 + 6)
+        }
+        levelArray[cell] = maxOf(levelArray[cell], (abs(emission) * 15f).roundToInt().coerceIn(1, 15))
+        for (vertex in 0..2) for (axis in 0..2) {
+            val origin = when (axis) { 0 -> cx; 1 -> cy; else -> cz }
+            val local = (v[b + vertex * 3 + axis] - origin) * 16f
+            val lo = cell * 6 + axis
+            boundsArray[lo] = minOf(boundsArray[lo], floor(local).toInt().coerceIn(0, 16))
+            boundsArray[lo + 3] = maxOf(boundsArray[lo + 3], ceil(local).toInt().coerceIn(0, 16))
+        }
+    }
+    val levelArray = levels ?: return EMPTY_EMITTERS
+    val boundsArray = checkNotNull(bounds)
+    val out = IntArray(levelArray.count { it > 0 } * 2)
+    var i = 0
+    for (cell in 0..<4096) {
+        if (levelArray[cell] == 0) continue
+        out[i++] = cell or (levelArray[cell] shl 12)
+        var packed = 0
+        for (k in 0..5) packed = packed or (boundsArray[cell * 6 + k] shl (5 * k))
+        out[i++] = packed
+    }
+    return out
+}
+
+private val EMPTY_EMITTERS = IntArray(0)
+
 internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
     if (packed.isEmpty()) return SectionAccelArrays.EMPTY
     var opaqueCount = 0

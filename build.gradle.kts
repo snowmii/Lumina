@@ -93,6 +93,15 @@ val compileHwReflectionShader = tasks.register<Exec>("compileHwReflectionShader"
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
+val compileHwLightLearnShader = tasks.register<Exec>("compileHwLightLearnShader") {
+    val shaderDir = file("src/main/resources/assets/lumina/shaders")
+    val input = file("src/main/resources/assets/lumina/shaders/light_learn_hw.comp")
+    val output = file("src/main/resources/assets/lumina/shaders/light_learn_hw.spv")
+    inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
+    outputs.file(output)
+    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
 val compileRrDisocclusionShader = tasks.register<Exec>("compileRrDisocclusionShader") {
     val input = file("src/main/resources/assets/lumina/shaders/rr_disocclusion.comp")
     val output = file("src/main/resources/assets/lumina/shaders/rr_disocclusion.spv")
@@ -169,6 +178,7 @@ tasks.processResources {
 		compileInstanceAnchorShiftShader,
 		compileHwResolveShader,
         compileHwReflectionShader,
+        compileHwLightLearnShader,
         compileHwTakerProfileShader,
 		compileHwTakerShader,
 	)

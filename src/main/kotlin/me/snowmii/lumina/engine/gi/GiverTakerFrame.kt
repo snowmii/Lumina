@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.lumina.SkylightFrame
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -43,6 +44,8 @@ data class GiverTakerFrame(
     val specularReprojection: Matrix4f? = null,
     val anchorVersion: Long = 0L,
     val rrHistoryReset: Boolean = false,
+    /** Learned block-light NEE (screen tiles + world cells); null keeps BSDF-only emitters. */
+    val learnedLightScene: HardwareRayScene? = null,
 ) {
     // Both modes reconstruct in resolve; half resolution already keeps every first query, so it wins.
     val useCheckerboard: Boolean get() = checkerboardGi && !halfResolutionBounces

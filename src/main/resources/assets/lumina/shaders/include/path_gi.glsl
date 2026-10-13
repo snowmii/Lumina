@@ -20,7 +20,13 @@ struct PathState {
     float mediumIor;
     vec3 mediumColor;
     bool isSpecular;
-    float previousBsdfPdf; // Zero for delta/dielectric events; only sun has a NEE competitor.
+    float previousBsdfPdf; // Zero for delta/dielectric events.
+    // Learned block-light NEE at the vertex this ray left (learned_lights.glsl); lightBeta < 0: no emitter competitor.
+    int lightEntry;
+    float lightBeta;
+    vec3 lightVertex;
+    int lightTrainEntry;
+    float lightTrainWeight;
 };
 
 // Existing finite transport domain; endpoint emission and atmosphere remain eligible.
@@ -30,6 +36,8 @@ bool luminaEndpointOnly(PathState path, int maxBounces) {
 
 void luminaResetMis(inout PathState path) {
     path.previousBsdfPdf = 0.0;
+    path.lightBeta = -1.0;
+    path.lightTrainEntry = -1;
 }
 
 float primaryDielectricWeight(float reflectance, float transmission, bool transmit) {
