@@ -37,6 +37,7 @@ internal object ReferenceScenario {
         "sunroom" to "23.5376,-59.0,23.7,122.534,1.005",              // sunlit room
         "wall" to "22.78,-59.0,33.897,-90.7,-0.4",                     // bounce-lit wall: black squares, blocky strips
         "corridor" to "18.859,-59.0,-6.355,0.5,3.1",                   // facing south down the corridor: RR ghosts when strafing
+        "redstone" to "241.376,-56.0,-106.383,91.6,11.5",              // red-lit corridor, two redstone torches: RR boiling
     )
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
@@ -56,6 +57,7 @@ internal object ReferenceScenario {
         "worldPrimary" to ({ LuminaConfig.worldPrimaryLists } to { v -> LuminaConfig.worldPrimaryLists = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
+        "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
     )

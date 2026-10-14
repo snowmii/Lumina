@@ -221,7 +221,7 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	// Temporary device-loss probes; enable each independently with a Gradle property.
 	systemProperty("mc.dlss.sdk-path", dlssData.absolutePath)
 	systemProperty("mc.dlss.data-path", dlssData.absolutePath)
-	for (name in listOf("enabled", "mode", "preset", "output-width", "output-height", "debug-log", "legacy-present", "profile-present-alternate")) {
+	for (name in listOf("enabled", "mode", "preset", "rr-preset", "output-width", "output-height", "debug-log", "legacy-present", "profile-present-alternate")) {
 		providers.gradleProperty("mc.dlss.$name").orNull?.let { systemProperty("mc.dlss.$name", it) }
 	}
 	// Streamline/DLSS often breaks or poisons RenderDoc Vulkan captures unless forced on.
