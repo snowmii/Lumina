@@ -1,6 +1,15 @@
 #ifndef LUMINA_LEARNED_LIGHTS_DATA_GLSL
 #define LUMINA_LEARNED_LIGHTS_DATA_GLSL
 
+// lightParams.x. The taker gets it as a specialization constant (one pipeline per setting) so the driver drops
+// every learned-light path that is off: the unused code otherwise forces max registers and spills on all modes.
+#ifdef LUMINA_LIGHT_FLAGS_SPECIALIZED
+layout(constant_id = 0) const uint luminaLightFlagsSpec = 0u;
+#define LL_FLAGS luminaLightFlagsSpec
+#else
+#define LL_FLAGS uint(lightParams.x)
+#endif
+
 // Learned light lists shared by the taker (sampling, training) and light_learn_hw.comp (resolve).
 // One storage buffer; layout must match LearnedLights.kt:
 //   header[16] | screen tiles (8x8 px) x 2 | world cells (block, face) hash table | emitter catalog (lights, alias, hash)
@@ -96,7 +105,7 @@ const uint LL_DEBUG_NO_REPROJECTION = 8192u; // sample the tile at the current p
 const uint LL_DEBUG_MARK_INVALID = 2048u; // store NaN where a sample was dropped as non-finite (reference tool counts it)
 
 void luminaTrainLight(int entry, uint light, float score, bool neeSample) {
-    if (entry < 0 || (uint(lightParams.x) & LL_DEBUG_NO_TRAIN) != 0u) return;
+    if (entry < 0 || (LL_FLAGS & LL_DEBUG_NO_TRAIN) != 0u) return;
     uint e = uint(entry);
     if (neeSample) atomicAdd(lightWords[e + LL_E_TOTAL], 1u);
     if (light == LL_NO_LIGHT || !(score > 0.0)) return;

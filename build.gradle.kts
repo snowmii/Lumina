@@ -71,7 +71,11 @@ val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
 	)
 	inputs.files(fileTree("$shaderDir/include") { include("*.glsl") })
 	outputs.file(output)
-	commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+	// Perf experiments: -Ptaker.defines=A,B adds -DA -DB (e.g. LUMINA_NO_LEARNED).
+	val defines = providers.gradleProperty("taker.defines").orNull.orEmpty().split(',').filter { it.isNotBlank() }
+	inputs.property("takerDefines", defines.joinToString(","))
+	commandLine(listOf(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir)
+		+ defines.map { "-D$it" } + listOf(input, "-o", output))
 }
 
 
@@ -208,6 +212,8 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	val dlssData = file("../mc-dlss/build/dlss-data")
 	dependsOn(gradle.includedBuild("mc-dlss").task(":streamline:provisionStreamlineSdk"))
 	providers.gradleProperty("devauth.enabled").orNull?.let { systemProperty("devauth.enabled", it) }
+	// Driver register/spill statistics per Lumina compute pipeline, logged as "lumina-pipeline".
+	providers.gradleProperty("profile.pipelineStats").orNull?.let { systemProperty("lumina.profile.pipelineStats", it) }
 	providers.gradleProperty("devauth.account").orNull?.let { systemProperty("devauth.account", it) }
 	providers.gradleProperty("devauth.microsoft.oauth2.grant-flow").orNull?.let {
 		systemProperty("devauth.microsoft.oauth2.grant-flow", it)
@@ -244,7 +250,7 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 		val world = providers.gradleProperty("reference.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
 		args("--quickPlaySingleplayer", world)
 		systemProperty("lumina.reference.directory", file("build/reports/reference").absolutePath)
-		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "time", "views", "configs", "motion", "strafe", "strafeFrames")) {
+		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "perf", "time", "views", "configs", "motion", "strafe", "strafeFrames")) {
 			providers.gradleProperty("reference.$name").orNull?.let { systemProperty("lumina.reference.$name", it) }
 		}
 		// Shader-clock taker stages (TakerProfiler) alongside: -Pprofile.taker=true writes build/reports/gpu.
@@ -371,7 +377,8 @@ val profileNsight = tasks.register("profileNsight") {
 		gradle.includedBuild("mc-dlss").task(":streamline:buildNativeDlss"),
 	)
 	doLast {
-		val runTask = tasks.named<JavaExec>("runProfilePipeline").get()
+		// -Pnsight.task=runReference traces a fixed reference view (its -Preference.* flags apply).
+		val runTask = tasks.named<JavaExec>(providers.gradleProperty("nsight.task").getOrElse("runProfilePipeline")).get()
 		val writeArgFile = generateSequence(runTask.javaClass as Class<*>?) { it.superclass }
 			.mapNotNull { type -> runCatching { type.getDeclaredMethod("writeArgFile") }.getOrNull() }
 			.firstOrNull()

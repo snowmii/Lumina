@@ -34,17 +34,20 @@ const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then 
 const uint LL_FLAG_NO_CELLS = 16u;   // later vertices pick from the global distribution only (no block-face lists)
 const uint LL_FLAG_WORLD_PRIMARY = 32768u; // primary hits use world-space cells sized like screen tiles (luminaScreenCellEntry)
 const uint LL_FLAG_SURFACE_NEE = 65536u;
-bool luminaSurfaceNee() { return (uint(lightParams.x) & LL_FLAG_SURFACE_NEE) != 0u; }
+bool luminaSurfaceNee() { return (LL_FLAGS & LL_FLAG_SURFACE_NEE) != 0u; }
 bool luminaSurfaceNeeAtDepth(int vertexDepth) {
-    int depth = int((uint(lightParams.x) >> 20u) & 15u);
+    int depth = int((LL_FLAGS >> 20u) & 15u);
     return luminaSurfaceNee() && (depth == 0 || vertexDepth < depth);
 }
-int luminaNeeCandidates() { return 1 + int((uint(lightParams.x) >> 17u) & 7u); }
+int luminaNeeCandidates() { return 1 + int((LL_FLAGS >> 17u) & 7u); }
 const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
 const float LL_NEE_FIRST_MIN = 0.25;
 
 bool luminaLearnedLightsEnabled() {
-    return (uint(lightParams.x) & LL_FLAG_ENABLED) != 0u && lightWords[LL_HDR_TOTAL_POWER] > 0u;
+#ifdef LUMINA_NO_LEARNED
+    return false; // perf experiment: compile the learned-light paths out entirely
+#endif
+    return (LL_FLAGS & LL_FLAG_ENABLED) != 0u && lightWords[LL_HDR_TOTAL_POWER] > 0u;
 }
 
 struct LuminaBlockLight {
@@ -149,7 +152,7 @@ vec3 luminaSampleLightCone(vec3 axis, float oneMinusCos, inout uint seed) {
 // switching at hard 8-pixel edges (blocky gradients under Ray Reconstruction). Unbiased: the chosen list is just
 // one more random choice, and the BSDF-hit MIS weight uses the same list (PathState.lightEntry).
 ivec2 luminaTileOffset(inout uint seed) {
-    if ((uint(lightParams.x) & LL_DEBUG_FIXED_TILES) != 0u) return ivec2(0);
+    if ((LL_FLAGS & LL_DEBUG_FIXED_TILES) != 0u) return ivec2(0);
     return ivec2(int(luminaNextFloat(seed) * 8.0) - 4, int(luminaNextFloat(seed) * 8.0) - 4);
 }
 
@@ -168,7 +171,7 @@ int luminaTileEntry(int tile, bool writeSet) {
 }
 
 bool luminaOneRayBounces() {
-    return (uint(lightParams.x) & LL_FLAG_ONE_RAY) != 0u;
+    return (LL_FLAGS & LL_FLAG_ONE_RAY) != 0u;
 }
 
 // NEE-aware roulette: D is what NEE just returned here, I a rough estimate of the indirect light this vertex would
@@ -176,7 +179,7 @@ bool luminaOneRayBounces() {
 // q = I / (I + D), at least LL_NEE_FIRST_MIN, and divided by q: unbiased, and bounces are dropped mostly where
 // direct light already dominates. Returns 1 when the flag is off.
 float luminaNeeFirstContinue(LuminaSurface material, vec3 direct) {
-    if ((uint(lightParams.x) & LL_FLAG_NEE_FIRST) == 0u) return 1.0;
+    if ((LL_FLAGS & LL_FLAG_NEE_FIRST) == 0u) return 1.0;
     float indirect = (luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight + 0.04)
         * intBitsToFloat(lightParams.z);
     float d = luminaLuminance(direct);
@@ -193,7 +196,7 @@ bool luminaTrainsCells(ivec2 pixel) {
 // neighbouring face as often as its own near face edges, so lists blend across blocks instead of stepping at
 // every block edge. Unbiased: the chosen list is one more random choice and MIS uses the same list.
 vec3 luminaCellJitter(vec3 geometricNormal, inout uint seed) {
-    if ((uint(lightParams.x) & LL_DEBUG_NO_CELL_JITTER) != 0u) return vec3(0.0);
+    if ((LL_FLAGS & LL_DEBUG_NO_CELL_JITTER) != 0u) return vec3(0.0);
     vec3 tangent, bitangent;
     luminaOrthonormalBasis(normalize(geometricNormal), tangent, bitangent);
     return tangent * (luminaNextFloat(seed) - 0.5) + bitangent * (luminaNextFloat(seed) - 0.5);
@@ -221,7 +224,7 @@ int luminaScreenCellEntry(vec3 position, vec3 geometricNormal, float pixelFootpr
     float size = exp2(float(level));
     vec3 tangent, bitangent;
     luminaOrthonormalBasis(n, tangent, bitangent);
-    vec3 jitter = (uint(lightParams.x) & LL_DEBUG_NO_CELL_JITTER) != 0u ? vec3(0.0)
+    vec3 jitter = (LL_FLAGS & LL_DEBUG_NO_CELL_JITTER) != 0u ? vec3(0.0)
         : (tangent * (luminaNextFloat(seed) - 0.5) + bitangent * (luminaNextFloat(seed) - 0.5)) * size;
     ivec3 anchor = level >= 0 ? (sceneData.xyz * 16) >> level : (sceneData.xyz * 16) << (-level);
     ivec3 cell = ivec3(floor((position + jitter - n * 0.01) / size)) + anchor;
@@ -348,7 +351,7 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, int vertexDepth, vec
         vec3 far = max(t0, t1);
         float enter = max(max(near.x, near.y), max(near.z, 0.0));
         boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
-        if (!(boxExit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
+        if (!(boxExit > enter) || (LL_FLAGS & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
         traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
     }
     vec3 transmission = vec3(1.0);
@@ -386,7 +389,7 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, int vertexDepth, vec
 // MIS weight for emission a BSDF continuation found: against the light strategy of the vertex it left.
 float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint light) {
     light = LL_NO_LIGHT;
-    if (path.lightBeta < 0.0 || (uint(lightParams.x) & LL_DEBUG_NO_HIT_WEIGHT) != 0u) return 1.0;
+    if (path.lightBeta < 0.0 || (LL_FLAGS & LL_DEBUG_NO_HIT_WEIGHT) != 0u) return 1.0;
     light = luminaFindBlockLight(luminaHitCell(hit));
     if (light == LL_NO_LIGHT || !(path.previousBsdfPdf > 0.0)) return 1.0;
     LuminaBlockLight l = luminaLoadBlockLight(light);

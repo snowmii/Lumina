@@ -26,6 +26,12 @@ object LuminaVkBootstrap {
             VulkanFeatureContributions.register("lumina-taker-profile", listOf(VulkanFeature(
                 VulkanPNextStruct(org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR::class.java), "shaderDeviceClock")))
         }
+        if (java.lang.Boolean.getBoolean("lumina.profile.pipelineStats")) {
+            DeviceRequirementsRegistry.register(DeviceRequirements.builder("lumina-pipeline-stats")
+                .deviceExtension("VK_KHR_pipeline_executable_properties").build())
+            VulkanFeatureContributions.register("lumina-pipeline-stats", listOf(VulkanFeature(VulkanPNextStruct(
+                org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR::class.java), "pipelineExecutableInfo")))
+        }
         DeviceRequirementsRegistry.register(
             DeviceRequirements.builder("lumina-rt")
                 .deviceExtension("VK_KHR_acceleration_structure")

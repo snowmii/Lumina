@@ -311,7 +311,7 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, bool surface, vec3
     if (!(weightSum > 0.0)) return result;
     result.light = winner.light;
     bool sun = winner.light == LL_SUN_LIGHT;
-    if ((uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u && !sun) return result;
+    if ((LL_FLAGS & LL_DEBUG_NO_NEE_TRACE) != 0u && !sun) return result;
     vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, winner.direction);
     float traceTo = winner.traceTo;
     vec3 transmission = vec3(1.0);
@@ -422,7 +422,7 @@ LuminaLightNee luminaSurfaceLightNee(int entry, float beta, vec3 position, vec3 
         vec3 far = max(t0, t1);
         float enter = max(max(near.x, near.y), max(near.z, 0.0));
         boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
-        if (!(boxExit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
+        if (!(boxExit > enter) || (LL_FLAGS & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
         traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
     }
     vec3 transmission = vec3(1.0);

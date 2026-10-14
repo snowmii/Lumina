@@ -63,6 +63,7 @@ internal object ReferenceScenario {
         "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
+        "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
     )
     private fun String.flag() = this == "1" || this == "true"
@@ -120,7 +121,11 @@ internal object ReferenceScenario {
     private var invalidHits = IntArray(0)
     /** GPU zone durations (ms) while measuring; wall time would include this tool's own readback. */
     private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_LIGHT_LEARN to ArrayList())
+    /** Wall time between frame starts while measuring (includes this tool's readback). */
+    private val wallMs = ArrayList<Double>()
+    private var lastTick = 0L
     private val rows = ArrayList<String>()
+    private val zoneRows = ArrayList<String>()
     /** Final (RR output, LDR) luma per captured frame after arrival, filled by async screenshot callbacks. */
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
@@ -130,11 +135,14 @@ internal object ReferenceScenario {
 
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
+    /** `-Dlumina.reference.perf=true`: timing only. No reference, no radiance readback (it costs ~1 ms GPU and a lot of CPU). */
+    private val perfOnly = java.lang.Boolean.getBoolean("lumina.reference.perf")
+
     @JvmStatic
-    fun wantsRadiance(): Boolean = active && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP
+    fun wantsRadiance(): Boolean = active && !perfOnly && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP
 
     fun recordGpu(zone: String, nanos: Long) {
-        if (phase == Phase.MEASURE) gpuMs[zone]?.add(nanos / 1e6)
+        if (phase == Phase.MEASURE) gpuMs.getOrPut(zone) { ArrayList() }.add(nanos / 1e6)
     }
 
     /** Once per frame from the frame profiler. */
@@ -144,6 +152,8 @@ internal object ReferenceScenario {
         val player = mc.player ?: return
         val server = mc.singleplayerServer ?: return
         mc.framerateLimitTracker.onInputReceived()
+        if (phase == Phase.MEASURE && lastTick != 0L) wallMs += (now - lastTick) / 1e6
+        lastTick = now
         when (phase) {
             Phase.START -> {
                 views = viewSpec.split(';').map { it.trim() }.filter { it.isNotBlank() }
@@ -168,6 +178,7 @@ internal object ReferenceScenario {
                 hold(mc)
                 if (now - phaseStart >= settleSeconds * 1_000_000_000L) {
                     setConfig(configs[0].second)
+                    if (perfOnly) { config = 0; startConfig(now); return }
                     begin(Phase.REFERENCE, now)
                     HardwareGiverTakerGi.pollRadiance()
                 }
@@ -192,6 +203,10 @@ internal object ReferenceScenario {
             }
             Phase.MEASURE -> {
                 hold(mc)
+                if (perfOnly) {
+                    if (++count >= measureFrames) nextConfig(mc, now)
+                    return
+                }
                 val frame = poll() ?: return
                 errors += relMse(frame)
                 brightness += frame.average() / reference.average().coerceAtLeast(1e-12)
@@ -329,7 +344,7 @@ internal object ReferenceScenario {
 
     private fun startConfig(now: Long) {
         setConfig(configs[config].second)
-        errors.clear(); brightness.clear(); gpuMs.values.forEach { it.clear() }
+        errors.clear(); brightness.clear(); gpuMs.values.forEach { it.clear() }; wallMs.clear()
         invalid.fill(0L); invalidFrames = 0; invalidHits.fill(0)
         begin(Phase.WARMUP, now)
     }
@@ -415,6 +430,10 @@ internal object ReferenceScenario {
             (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
         rows += row
         logger.info("Reference result {}", row)
+        // Every GPU zone (nested parents included: never sum them) plus wall time, for per-pass breakdowns.
+        for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
+            if (ms.isNotEmpty()) zoneRows += "$view,$name,$zone,${ms.mean()},${ms.p95()},${ms.size}"
+        }
     }
 
     private fun finish(mc: Minecraft) {
@@ -436,6 +455,8 @@ internal object ReferenceScenario {
             appendLine()
             rows.forEach(::appendLine)
         })
+        Files.writeString(out.resolve("zones.csv"), "view,config,zone,mean_ms,p95_ms,samples\n" +
+            zoneRows.joinToString("") { it + "\n" })
         logger.info("Reference run saved to {}", out.toAbsolutePath())
         mc.stop()
     }

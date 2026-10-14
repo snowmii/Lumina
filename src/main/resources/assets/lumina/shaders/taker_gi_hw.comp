@@ -43,6 +43,8 @@ layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMot
 
 layout(push_constant) uniform TakerPhase { int phase; };
 
+#define LUMINA_LIGHT_FLAGS_SPECIALIZED
+
 #include "include/taker_profile.glsl"
 #include "include/specular_motion.glsl"
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
@@ -389,7 +391,7 @@ void main() {
         // Screen-space list at the primary hit; every pixel trains its tile.
         vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
         float coneSpread = luminaPixelConeSpread(projection, vec2(size));
-        if ((uint(lightParams.x) & LL_FLAG_WORLD_PRIMARY) != 0u) {
+        if ((LL_FLAGS & LL_FLAG_WORLD_PRIMARY) != 0u) {
             // Screen-tile-sized lists kept in world space (luminaScreenCellEntry); every pixel trains, like tiles.
             tileEntry = luminaScreenCellEntry(primary.surfacePos, primary.geometricNormal,
                 distance(eye, primary.surfacePos) * coneSpread, seed, true);
@@ -399,7 +401,7 @@ void main() {
         // then (camera motion reprojection), train the tile where it is now. Off-screen history falls back to now.
         ivec2 offset = luminaTileOffset(seed);
         ivec2 historyPixel = pixel;
-        if ((uint(lightParams.x) & LL_DEBUG_NO_REPROJECTION) == 0u) {
+        if ((LL_FLAGS & LL_DEBUG_NO_REPROJECTION) == 0u) {
             vec2 previous = vec2(pixel) + 0.5 + reflectionMotion(primary.surfacePos, 0.0) * 0.5 * vec2(size);
             if (all(greaterThanEqual(previous, vec2(0.0))) && all(lessThan(previous, vec2(size)))) {
                 historyPixel = ivec2(previous);
@@ -659,7 +661,7 @@ void main() {
                     neeChoice = 1.0 - continueChoice;
                     runNee = luminaNextFloat(seed) >= continueChoice;
                 }
-                if (learnedHere && (uint(lightParams.x) & LL_FLAG_NO_CELLS) == 0u) {
+                if (learnedHere && (LL_FLAGS & LL_FLAG_NO_CELLS) == 0u) {
                     // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
                     // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
                     bool trains = runNee && luminaTrainsCells(pixel);
@@ -761,7 +763,7 @@ void main() {
     }
 
     radiance += directEmission;
-    if ((uint(lightParams.x) & LL_DEBUG_MARK_INVALID) != 0u && (droppedSample || !luminaFinite(radiance))) {
+    if ((LL_FLAGS & LL_DEBUG_MARK_INVALID) != 0u && (droppedSample || !luminaFinite(radiance))) {
         imageStore(outputColor, pixel, vec4(uintBitsToFloat(0x7FC00000u)));
     } else if ((resolved || isEmitter) && luminaFinite(radiance)) {
         imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), outputAlpha));

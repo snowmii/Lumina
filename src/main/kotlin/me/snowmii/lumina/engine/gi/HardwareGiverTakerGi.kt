@@ -227,6 +227,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                     val activeTaker = if (profileBuffer != null && profilePipeline != null) profilePipeline else taker
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         activeTaker.useSettingsOf(reflection)
+                        activeTaker.specialization = lightFlags(frame)
                         updateBindings(activeTaker, albedoBinding, normalBinding, storageOutput, storageHitDistance, accelerationBindings, storageGuides, profileBuffer)
                         activeTaker.dispatch(commandBuffer, frame.width, frame.height)
                     }
@@ -330,6 +331,11 @@ object HardwareGiverTakerGi : AutoCloseable {
             accelerationBindings.close()
         }
     }
+
+    /** lightParams.x, also the taker's specialization constant (it compiles out the paths that are off). */
+    private fun lightFlags(frame: GiverTakerFrame): Int =
+        (if (frame.learnedLightScene != null) learnedLightFlags(frame) else 0) or
+            (me.snowmii.lumina.ReferenceScenario.lightDebugFlags and 2048) // LL_DEBUG_MARK_INVALID also with learned lights off
 
     /** lightParams.x, see learned_lights.glsl LL_FLAG_* / learned_lights_data.glsl LL_DEBUG_*. */
     private fun learnedLightFlags(frame: GiverTakerFrame): Int = 1 or
@@ -448,8 +454,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(frame.specularReprojection ?: IDENTITY_MATRIX)
                 .putIVec4(
-                    (if (frame.learnedLightScene != null) learnedLightFlags(frame) else 0) or
-                        (me.snowmii.lumina.ReferenceScenario.lightDebugFlags and 2048), // LL_DEBUG_MARK_INVALID also with learned lights off
+                    lightFlags(frame),
                     (frame.width + LearnedLights.TILE_SIZE - 1) / LearnedLights.TILE_SIZE,
                     me.snowmii.lumina.engine.exposure.LuminaExposure.sceneLuminance.toRawBits(),
                     learnedLightKnobs(),

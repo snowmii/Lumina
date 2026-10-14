@@ -22,14 +22,22 @@ import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
 import org.lwjgl.vulkan.VkDevice
+import org.lwjgl.vulkan.KHRPipelineExecutableProperties
+import org.lwjgl.vulkan.VkPipelineExecutableInfoKHR
+import org.lwjgl.vulkan.VkPipelineExecutableStatisticKHR
+import org.lwjgl.vulkan.VkPipelineInfoKHR
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
+import org.lwjgl.vulkan.VkSpecializationInfo
+import org.lwjgl.vulkan.VkSpecializationMapEntry
 import org.lwjgl.vulkan.VkSamplerCreateInfo
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import org.lwjgl.vulkan.VkWriteDescriptorSet
 import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR
 import java.nio.ByteBuffer
 import kotlin.math.max
+
+internal val PIPELINE_STATS = java.lang.Boolean.getBoolean("lumina.profile.pipelineStats")
 
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
 
@@ -46,7 +54,9 @@ class HardwareRayPipeline(
     private val shaderModule: Long
     private val descriptorSetLayout: Long
     private val pipelineLayout: Long
-    private val pipeline: Long
+    /** One pipeline per specialization value (constant_id 0), kept until close; see [specialization]. */
+    private val pipelines = HashMap<Int, Long>()
+    private var pipeline = 0L
     private val descriptorPool: Long
     private val descriptorSets: LongArray
     private val sampler: Long
@@ -88,7 +98,7 @@ class HardwareRayPipeline(
             }
             descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
             pipelineLayout = createPipelineLayout(descriptorSetLayout)
-            pipeline = createComputePipeline(shaderModule, pipelineLayout)
+            pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
             descriptorPool = createDescriptorPool()
             descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(descriptorSetLayout) }
         } finally {
@@ -385,25 +395,69 @@ class HardwareRayPipeline(
         }
     }
 
-    private fun createComputePipeline(shaderModule: Long, pipelineLayout: Long): Long {
+    /**
+     * Specialization constant 0 for later dispatches (the taker's learned-light flags). A new value builds its pipeline
+     * once (a one-time hitch when a setting changes); the driver then drops the code paths that value turns off.
+     */
+    var specialization: Int = 0
+        set(value) {
+            field = value
+            pipeline = pipelines.getOrPut(value) { createComputePipeline(shaderModule, pipelineLayout, value) }
+        }
+
+    private fun createComputePipeline(shaderModule: Long, pipelineLayout: Long, specValue: Int): Long {
         val stage = VkPipelineShaderStageCreateInfo.calloc(1)
         val createInfo = VkComputePipelineCreateInfo.calloc(1)
         val handle = LongArray(1)
         val entryPoint = MemoryUtil.memASCII("main")
-        return try {
+        return try { MemoryStack.stackPush().use { stack ->
             stage[0].sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
             stage[0].stage(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
             stage[0].module(shaderModule)
             stage[0].pName(entryPoint)
+            // Shaders without constant_id 0 ignore it.
+            val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
+            stage[0].pSpecializationInfo(VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
+                .pData(stack.malloc(4).putInt(0, specValue)))
             createInfo[0].sType(VK10.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
             createInfo[0].stage(stage[0])
             createInfo[0].layout(pipelineLayout)
+            if (PIPELINE_STATS) createInfo[0].flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
             VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, 0L, createInfo, null, handle), "vkCreateComputePipelines")
+            if (PIPELINE_STATS) logPipelineStatistics(handle[0])
             handle[0]
-        } finally {
+        } } finally {
             stage.free()
             createInfo.free()
             MemoryUtil.memFree(entryPoint)
+        }
+    }
+
+    /** Driver statistics (registers, spills, ...) per executable; `-Dlumina.profile.pipelineStats=true`. */
+    private fun logPipelineStatistics(pipeline: Long) = MemoryStack.stackPush().use { stack ->
+        val info = VkPipelineInfoKHR.calloc(stack).sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR)
+            .pipeline(pipeline)
+        val count = stack.mallocInt(1)
+        KHRPipelineExecutableProperties.vkGetPipelineExecutablePropertiesKHR(device, info, count, null)
+        for (executable in 0..<count.get(0)) {
+            val exec = VkPipelineExecutableInfoKHR.calloc(stack)
+                .sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR)
+                .pipeline(pipeline).executableIndex(executable)
+            val statCount = stack.mallocInt(1)
+            KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, null)
+            val stats = VkPipelineExecutableStatisticKHR.calloc(statCount.get(0), stack)
+            stats.forEach { it.sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR) }
+            KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, stats)
+            val text = stats.joinToString(", ") { s ->
+                val value = when (s.format()) {
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR -> s.value().b32().toString()
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR -> s.value().i64().toString()
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR -> s.value().u64().toString()
+                    else -> s.value().f64().toString()
+                }
+                "${s.nameString()}=$value"
+            }
+            org.slf4j.LoggerFactory.getLogger("lumina-pipeline").info("{} executable {}: {}", shaderResource, executable, text)
         }
     }
 
@@ -473,7 +527,7 @@ class HardwareRayPipeline(
         settingsRing.forEach { it.destroy(device) }
         VK10.vkDestroySampler(device, sampler, null)
         VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
-        VK10.vkDestroyPipeline(device, pipeline, null)
+        pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
         VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
         VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
         VK10.vkDestroyShaderModule(device, shaderModule, null)
