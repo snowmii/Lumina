@@ -5,15 +5,17 @@ import net.minecraft.core.BlockPos
 /**
  * Emissive block cells for learned light sampling, as GPU words (layout in `learned_lights_data.glsl`):
  * 4 words per light, an alias table over light levels (global power pick, 2 words per light), and a
- * block -> light hash.
+ * block -> light hash, followed by six representative emission-proxy words per light.
  *
  * Light indices stay stable while a block stays emissive, so learned lists keep pointing at the same lights
  * across rebuilds; a removed light keeps its slot with level 0 (never picked) until a new light reuses it.
- * The catalog only changes sampling probabilities: a stale or incomplete catalog costs noise, never bias.
+ * Cone sampling uses the catalog only as a proposal. Experimental surface sampling also uses its
+ * geometry/emission proxy, so staleness there can change the estimated lighting.
  */
 internal class LightCatalog {
     private val indexOf = HashMap<Long, Int>()
     private var records = IntArray(0)
+    private var proxies = IntArray(0)
     private var stamps = IntArray(0)
     private val free = ArrayDeque<Int>()
     private var stamp = 0
@@ -51,13 +53,21 @@ internal class LightCatalog {
                     changed = true
                 }
                 stamps[index] = stamp
-                i += 2
+                for (word in 0..<6) {
+                    val value = emitters[i + 2 + word]
+                    if (proxies[index * 6 + word] != value) {
+                        proxies[index * 6 + word] = value
+                        changed = true
+                    }
+                }
+                i += 8
             }
         }
         val removed = indexOf.entries.filter { stamps[it.value] != stamp }
         for ((key, index) in removed) {
             indexOf.remove(key)
             records.fill(0, index * 4, index * 4 + 4)
+            proxies.fill(0, index * 6, index * 6 + 6)
             free.addLast(index)
             changed = true
         }
@@ -73,6 +83,7 @@ internal class LightCatalog {
         if (count * 4 >= records.size) {
             val capacity = maxOf(256, count * 2)
             records = records.copyOf(capacity * 4)
+            proxies = proxies.copyOf(capacity * 6)
             stamps = stamps.copyOf(capacity)
         }
         return count++
@@ -80,13 +91,14 @@ internal class LightCatalog {
 
     fun hashSize(): Int = Integer.highestOneBit(maxOf(indexOf.size * 2, 16) - 1) shl 1
 
-    /** Words after the header: lights, alias table, hash. [into] must hold [wordCount]. */
-    fun wordCount(): Int = count * 6 + hashSize()
+    /** Words after the header: lights, alias table, hash, emission proxies. [into] must hold [wordCount]. */
+    fun wordCount(includeProxies: Boolean = false): Int = count * (if (includeProxies) 12 else 6) + hashSize()
 
-    fun write(into: IntArray, offset: Int) {
+    fun write(into: IntArray, offset: Int, includeProxies: Boolean = false) {
         System.arraycopy(records, 0, into, offset, count * 4)
         writeAliasTable(into, offset + count * 4)
         val hashOffset = offset + count * 6
+        if (includeProxies) System.arraycopy(proxies, 0, into, hashOffset + hashSize(), count * 6)
         val mask = hashSize() - 1
         into.fill(0, hashOffset, hashOffset + mask + 1)
         for ((_, index) in indexOf) {

@@ -24,6 +24,7 @@ const uint LL_HDR_ALIAS = 6u;        // alias table over light levels (global po
 const uint LL_HDR_HASH = 7u;         // block -> light index + 1, open addressing
 const uint LL_HDR_HASH_MASK = 8u;
 const uint LL_HDR_TOTAL_POWER = 9u;
+const uint LL_HDR_PROXIES = 10u;     // 6 words/light: f32 UV centre/extent, encoded emission, unorm8 tint
 
 const uint LL_SLOTS = 8u;
 const uint LL_E_CDF = 0u;            // [4] u16 CDF pairs

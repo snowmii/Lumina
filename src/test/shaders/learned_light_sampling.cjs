@@ -1,0 +1,100 @@
+// Independent quadrature / exact enumeration checks for the experimental learned-light estimators.
+// Run: node src/test/shaders/learned_light_sampling.cjs (no game, native dependencies or captures).
+const assert = require('node:assert/strict');
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const power = (q, p) => q * q / (q * q + p * p);
+
+// Rectangle integration in area measure versus uniform-area samples expressed in solid angle.
+// Also check the directional PDF by an independent ray/plane intersection, including thin/flat bounds.
+for (const [lo, hi, x] of [
+    [[0, 0, 0], [1, 1, 1], [2, 3, 4]],
+    [[0.4375, 0, 0.4375], [0.5625, 0.625, 0.5625], [-2, 1, 3]],
+    [[0, 1, 0], [1, 1, 1], [0.5, 2, 0.5]],
+    [[0, 1, 0], [1, 1, 1], [0.5, 0, 0.5]],
+    [[0, 0, 0], [1, 1, 1], [200, -100, 50]],
+    [[0, 0, 0], [1, 1, 1], [0.5, 0.5, 0.5]],
+]) {
+    const faces = [];
+    for (let axis = 0; axis < 3; axis++) {
+        const side = x[axis] < lo[axis] ? -1 : x[axis] > hi[axis] ? 1 : 0;
+        const a = (axis + 1) % 3, b = (axis + 2) % 3;
+        const area = (hi[a] - lo[a]) * (hi[b] - lo[b]);
+        if (!side || !area) continue;
+        const centre = lo.map((v, i) => (v + hi[i]) / 2);
+        centre[axis] = side < 0 ? lo[axis] : hi[axis];
+        const d = sub(x, centre);
+        faces.push({axis, side, a, b, area, weight: area * side * d[axis] / Math.sqrt(dot(d, d))});
+    }
+    const total = faces.reduce((s, f) => s + f.weight, 0);
+    if (x.every((v, i) => v >= lo[i] && v <= hi[i])) {
+        assert.equal(total, 0); // No outward-facing surface proposal from inside the emitter.
+        continue;
+    }
+    let areaIntegral = 0, angularIntegral = 0, mass = 0;
+    const receiverNormal = sub(lo.map((v, i) => (v + hi[i]) / 2), x);
+    const normalLength = Math.sqrt(dot(receiverNormal, receiverNormal));
+    const normal = receiverNormal.map(v => v / normalLength);
+    const steps = 64;
+    for (const f of faces) {
+        const faceProbability = f.weight / total;
+        mass += faceProbability;
+        for (let i = 0; i < steps; i++) for (let j = 0; j < steps; j++) {
+            const point = [...lo];
+            point[f.axis] = f.side < 0 ? lo[f.axis] : hi[f.axis];
+            point[f.a] += (hi[f.a] - lo[f.a]) * (i + 0.5) / steps;
+            point[f.b] += (hi[f.b] - lo[f.b]) * (j + 0.5) / steps;
+            const d = sub(point, x), dist2 = dot(d, d), distance = Math.sqrt(dist2);
+            const direction = d.map(v => v / distance);
+            const emitterCos = -f.side * direction[f.axis];
+            const receiverCos = Math.max(dot(normal, direction), 0);
+            const qArea = faceProbability / f.area;
+            const qOmega = qArea * dist2 / emitterCos;
+            areaIntegral += receiverCos * emitterCos / dist2 * f.area / (steps * steps);
+            angularIntegral += faceProbability * receiverCos / qOmega / (steps * steps);
+            const rayDistance = (point[f.axis] - x[f.axis]) / direction[f.axis];
+            const hitPdf = qArea * rayDistance ** 2 / emitterCos;
+            assert.ok(Math.abs(hitPdf / qOmega - 1) < 1e-12);
+        }
+    }
+    assert.ok(Math.abs(mass - 1) < 1e-12);
+    assert.ok(Math.abs(areaIntegral / angularIntegral - 1) < 1e-12);
+}
+
+// Enumerate all candidate sets and analytically average the winner choice (no Monte Carlo tolerance).
+// A wrong but positive target, an occluded light and a rejected zero-contribution candidate must still
+// give the original MIS-partitioned integral. Candidate count is NOT the MIS light sample count.
+const proposal = [0.1, 0.6, 0.3]; // any learned-list/global mixture
+const target = [12, 0.2, 0];
+const visible = [2, 0, 0];
+const bsdfPdf = [0.7, 0.2, 0.4];
+for (const count of [1, 4, 8]) for (const neeChoice of [0.5, 1]) for (const bsdfCount of [0, 1, 4]) {
+    const w = proposal.map((q, i) => power(neeChoice * q, bsdfCount * bsdfPdf[i]));
+    let expectation = 0;
+    const visit = (remaining, probability, sum) => {
+        if (remaining) {
+            for (let i = 0; i < proposal.length; i++) {
+                sum[i]++;
+                visit(remaining - 1, probability * proposal[i], sum);
+                sum[i]--;
+            }
+            return;
+        }
+        const weightSum = sum.reduce((s, n, i) => s + n * target[i] / proposal[i], 0);
+        if (!weightSum) return;
+        for (let i = 0; i < proposal.length; i++) {
+            if (!sum[i] || !target[i]) continue;
+            const winnerWeight = target[i] / proposal[i];
+            const winnerChance = sum[i] * winnerWeight / weightSum;
+            const correction = weightSum / (count * winnerWeight);
+            expectation += neeChoice * probability * winnerChance * visible[i] * w[i]
+                / (neeChoice * proposal[i]) * correction;
+        }
+    };
+    visit(count, 1, [0, 0, 0]);
+    const expectedNee = visible.reduce((s, f, i) => s + f * w[i], 0);
+    const bsdf = visible.reduce((s, f, i) => s + f * (1 - w[i]), 0);
+    assert.ok(Math.abs(expectation - expectedNee) < 1e-10, `${count}: ${expectation} vs ${expectedNee}`);
+    assert.ok(Math.abs(expectation + bsdf - 2) < 1e-10);
+}
+console.log('Surface area/solid-angle quadrature and RIS + proposal-partition MIS checks passed');

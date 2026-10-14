@@ -80,6 +80,10 @@ object LuminaConfig {
     var mipBias = true
     /** Learned block-light NEE (screen tiles at primary hits, block-face lists after); off = BSDF-only emitters. */
     var learnedLightSampling = false
+    /** Approximate emissive box surfaces using filtered atlas emission; requires learned lights. */
+    var surfaceNee = false
+    /** Unshadowed RIS candidates per learned-light NEE ray (1 preserves the original sampler). */
+    var neeCandidates = 1
     /** With learned lights: later vertices trace one ray, light NEE (path ends) or the BSDF continuation. */
     var oneRayBounces = false
     /** Learned-light knobs (options screen); every setting stays unbiased, they trade noise and cost. */
@@ -135,6 +139,8 @@ object LuminaConfig {
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
+            json.get("surfaceNee")?.asBoolean?.let { surfaceNee = it }
+            json.get("neeCandidates")?.asInt?.let { neeCandidates = it.coerceIn(1, 8) }
             json.get("oneRayBounces")?.asBoolean?.let { oneRayBounces = it }
             json.get("learnedListShare")?.asInt?.let { learnedListShare = it.coerceIn(0, 100) }
             json.get("learnedSunShare")?.asInt?.let { learnedSunShare = it.coerceIn(0, 100) }
@@ -184,6 +190,8 @@ object LuminaConfig {
             addProperty("russianRoulette", russianRoulette)
             addProperty("mipBias", mipBias)
             addProperty("learnedLightSampling", learnedLightSampling)
+            addProperty("surfaceNee", surfaceNee)
+            addProperty("neeCandidates", neeCandidates)
             addProperty("oneRayBounces", oneRayBounces)
             addProperty("learnedListShare", learnedListShare)
             addProperty("learnedSunShare", learnedSunShare)

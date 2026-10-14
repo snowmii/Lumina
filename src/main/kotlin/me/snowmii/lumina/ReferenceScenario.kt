@@ -46,6 +46,8 @@ internal object ReferenceScenario {
     /** Settings a config can change, by name: getter and setter (Boolean knobs as 0/1). */
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
         "learned" to ({ LuminaConfig.learnedLightSampling } to { v -> LuminaConfig.learnedLightSampling = v.flag() }),
+        "surfaceNee" to ({ LuminaConfig.surfaceNee } to { v -> LuminaConfig.surfaceNee = v.flag() }),
+        "neeCandidates" to ({ LuminaConfig.neeCandidates } to { v -> LuminaConfig.neeCandidates = v.toInt().coerceIn(1, 8) }),
         "oneRay" to ({ LuminaConfig.oneRayBounces } to { v -> LuminaConfig.oneRayBounces = v.flag() }),
         "oneRayContinue" to ({ LuminaConfig.oneRayContinue } to { v -> LuminaConfig.oneRayContinue = v.toInt() }),
         "listShare" to ({ LuminaConfig.learnedListShare } to { v -> LuminaConfig.learnedListShare = v.toInt() }),

@@ -33,6 +33,9 @@ const uint LL_FLAG_ENABLED = 1u;
 const uint LL_FLAG_ONE_RAY = 2u;     // later vertices trace one ray: NEE (then stop) or the BSDF continuation
 const uint LL_FLAG_NO_CELLS = 16u;   // later vertices pick from the global distribution only (no block-face lists)
 const uint LL_FLAG_WORLD_PRIMARY = 32768u; // primary hits use world-space cells sized like screen tiles (luminaScreenCellEntry)
+const uint LL_FLAG_SURFACE_NEE = 65536u;
+bool luminaSurfaceNee() { return (uint(lightParams.x) & LL_FLAG_SURFACE_NEE) != 0u; }
+int luminaNeeCandidates() { return 1 + int((uint(lightParams.x) >> 17u) & 7u); }
 const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
 const float LL_NEE_FIRST_MIN = 0.25;
 
@@ -256,8 +259,10 @@ void luminaSetPickSeed(ivec2 pixel, int depth) {
 struct LuminaLightNee {
     vec3 radiance;
     uint light;   // picked light (LL_NO_LIGHT: NEE did not run)
-    float score;  // luminance of f * cos * Le / pdf_cone, the visibility-aware value of that light here
+    float score;  // visibility-aware conditional-light contribution, with reservoir correction in RIS mode
 };
+
+#include "learned_lights_surface.glsl"
 
 // One NEE sample at a non-delta vertex: the sun or one block light. entry/beta: the list to mix in (entry < 0:
 // global only). Both kinds share one visibility query call, so a warp whose lanes picked different kinds traverses
@@ -273,6 +278,12 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
     result.score = 0.0;
     if (luminaExactDelta(material)) return result;
     if (entry < 0) beta = 0.0;
+    // Keep the original operations and random sequence intact when both experiments are off.
+    if (luminaSurfaceNee() || luminaNeeCandidates() > 1) {
+        return luminaCandidateLightNee(entry, beta, position, shadingNormal, geometricNormal, outgoing, material,
+            inMedium, mediumIsWater, mediumColor, maxDistance, coneWidth, coneSpread, bsdfSampleCount,
+            neeChoice, blockLightIntensity, seed);
+    }
 
     // Shared pick: every pixel of a 2^n tile draws the same list/global choice, so lanes sharing a list aim at the
     // same light and their rays traverse the same BVH nodes. Each pixel's own estimate stays unbiased.
@@ -370,6 +381,12 @@ float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint 
     if (light == LL_NO_LIGHT || !(path.previousBsdfPdf > 0.0)) return 1.0;
     LuminaBlockLight l = luminaLoadBlockLight(light);
     if (!(l.level > 0.0)) return 1.0;
+    // RIS estimates the original proposal's MIS-partitioned integral; this is NOT the winner's marginal PDF.
+    if (luminaSurfaceNee()) {
+        float lightPdf = path.neeChoice * luminaLightSelectPdf(path.lightEntry, path.lightBeta, light)
+            * luminaLightSurfacePdf(l, path.lightVertex, path.direction);
+        return luminaPowerHeuristic(path.previousBsdfPdf, lightPdf);
+    }
     vec3 axis;
     float oneMinusCos;
     luminaLightCone(l, path.lightVertex, axis, oneMinusCos);

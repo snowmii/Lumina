@@ -35,14 +35,16 @@ class LightCatalogTest {
             Triple(torchSide, 14f / 15f, 0),
             Triple(floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 1f, 1f), 0f, 0), // not emissive
         ))
-        assertEquals(4, emitters.size)
+        assertEquals(16, emitters.size)
         val glowstone = 3 + 4 * 16 + 5 * 256
         val torch = 7 + 1 * 16 + 2 * 256
         assertEquals(torch or (14 shl 12), emitters[0])
-        assertEquals(glowstone or (15 shl 12), emitters[2])
+        assertEquals(glowstone or (15 shl 12), emitters[8])
         // Glowstone top: x 0..16, y 16..16, z 0..16 sixteenths of its cell.
-        assertEquals(bounds(0, 16, 0, 16, 16, 16), emitters[3])
+        assertEquals(bounds(0, 16, 0, 16, 16, 16), emitters[9])
         assertEquals(bounds(9, 0, 7, 9, 10, 9), emitters[1])
+        assertEquals(14f / 15f, Float.fromBits(emitters[6]))
+        assertEquals(1f, Float.fromBits(emitters[14]))
     }
 
     @Test
@@ -69,8 +71,8 @@ class LightCatalogTest {
     @Test
     fun indicesStayStableAndTheGpuWordsMatchTheShaderLookups() {
         val catalog = LightCatalog()
-        val sectionA = intArrayOf(0 or (15 shl 12), 1, 1 or (7 shl 12), 2)          // (0,0,0) and (1,0,0)
-        val sectionB = intArrayOf(5 or (14 shl 12), 3)                              // section (-1, -4, 2): (-11, -64, 32)
+        val sectionA = emitters(0 or (15 shl 12), 1, 1 or (7 shl 12), 2)          // (0,0,0) and (1,0,0)
+        val sectionB = emitters(5 or (14 shl 12), 3)                              // section (-1, -4, 2): (-11, -64, 32)
         catalog.rebuild { visit -> visit(0, 0, 0, sectionA); visit(-1, -4, 2, sectionB) }
         assertEquals(3, catalog.count)
         assertEquals(15L + 7 + 14, catalog.totalPower)
@@ -78,7 +80,7 @@ class LightCatalogTest {
 
         // Light (1,0,0) goes out: the others keep their index, the freed one has no power.
         val version = catalog.version
-        catalog.rebuild { visit -> visit(0, 0, 0, intArrayOf(0 or (15 shl 12), 1)); visit(-1, -4, 2, sectionB) }
+        catalog.rebuild { visit -> visit(0, 0, 0, emitters(0 or (15 shl 12), 1)); visit(-1, -4, 2, sectionB) }
         assertEquals(version + 1, catalog.version)
         assertEquals(15L + 14, catalog.totalPower)
         assertLookups(catalog, mapOf(Triple(0, 0, 0) to 0, Triple(-11, -64, 32) to 2))
@@ -86,11 +88,44 @@ class LightCatalogTest {
         assertContentEquals(doubleArrayOf(15.0 / 29, 0.0, 14.0 / 29), aliasProbabilities(words, catalog.count), 1.0e-6)
 
         // A new light reuses the freed index; an unchanged scene changes nothing.
-        catalog.rebuild { visit -> visit(0, 0, 0, intArrayOf(0 or (15 shl 12), 1, 2 or (3 shl 12), 4)); visit(-1, -4, 2, sectionB) }
+        catalog.rebuild { visit -> visit(0, 0, 0, emitters(0 or (15 shl 12), 1, 2 or (3 shl 12), 4)); visit(-1, -4, 2, sectionB) }
         assertLookups(catalog, mapOf(Triple(0, 0, 0) to 0, Triple(2, 0, 0) to 1, Triple(-11, -64, 32) to 2))
         val settled = catalog.version
-        catalog.rebuild { visit -> visit(0, 0, 0, intArrayOf(0 or (15 shl 12), 1, 2 or (3 shl 12), 4)); visit(-1, -4, 2, sectionB) }
+        catalog.rebuild { visit -> visit(0, 0, 0, emitters(0 or (15 shl 12), 1, 2 or (3 shl 12), 4)); visit(-1, -4, 2, sectionB) }
         assertEquals(settled, catalog.version)
+    }
+
+    private fun emitters(vararg cellBounds: Int): IntArray = IntArray(cellBounds.size / 2 * 8).also { out ->
+        for (i in cellBounds.indices step 2) {
+            out[i / 2 * 8] = cellBounds[i]
+            out[i / 2 * 8 + 1] = cellBounds[i + 1]
+        }
+    }
+
+    @Test
+    fun emissionProxyPreservesUvTintAndCompensatedLevelAcrossCatalogUploads() {
+        val arrays = accel(Triple(torchSide, 14f / 15f, 0))
+        val uv = floatArrayOf(0.2f, 0.3f, 0.4f, 0.3f, 0.4f, 0.5f)
+        for (i in uv.indices) arrays.attrs[i] = uv[i].toRawBits()
+        val tint = TriangleRecord.packUnorm4x8(1f, 0.2f, 0.1f, 0f)
+        arrays.attrs[11] = tint
+        compensateSmallEmitters(arrays.vertices, arrays.attrs, arrays.triangleCount)
+        val section = sectionEmitters(arrays)
+        val catalog = LightCatalog()
+        catalog.rebuild { visit -> visit(0, 0, 0, section) }
+        val words = IntArray(catalog.wordCount(true)).also { catalog.write(it, 0, true) }
+        assertEquals(catalog.wordCount() + catalog.count * 6, words.size)
+        val proxy = catalog.count * 6 + catalog.hashSize()
+        assertEquals(0.3f, Float.fromBits(words[proxy]), 1.0e-6f)
+        assertEquals(0.4f, Float.fromBits(words[proxy + 1]), 1.0e-6f)
+        assertEquals(0.2f, Float.fromBits(words[proxy + 2]), 1.0e-6f)
+        assertEquals(0.2f, Float.fromBits(words[proxy + 3]), 1.0e-6f)
+        assertEquals(14f / 15f * MAX_EMITTER_BOOST, Float.fromBits(words[proxy + 4]))
+        assertEquals(tint, words[proxy + 5])
+        val version = catalog.version
+        section[6] = 0.5f.toRawBits()
+        catalog.rebuild { visit -> visit(0, 0, 0, section) }
+        assertEquals(version + 1, catalog.version)
     }
 
     /** Exact per-light probability of luminaGlobalLightSample's alias lookup (uniform slot, then threshold). */

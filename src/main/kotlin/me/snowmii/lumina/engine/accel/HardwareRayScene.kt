@@ -819,13 +819,16 @@ internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTriang
 )
 
 /**
- * Emissive cells of a section for learned light sampling: two ints per cell,
+ * Emissive cells of a section for learned light sampling: eight ints per cell,
  * `cell | level << 12` (cell = x + 16 y + 256 z, level 1..15) and the emissive bounds inside the cell in
- * 1/16 block (5 bits each: min xyz, max xyz). A triangle belongs to the cell just behind its face.
+ * 1/16 block (5 bits each: min xyz, max xyz). Then six proxy words: UV centre/extent (float bits),
+ * encoded emission and packed tint of the largest emissive triangle. A triangle belongs to the cell behind its face.
  */
 internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
     var levels: IntArray? = null
     var bounds: IntArray? = null
+    var proxy: IntArray? = null
+    var proxyAreas: FloatArray? = null
     val v = accel.vertices
     for (t in 0..<accel.triangleCount) {
         val emission = Float.fromBits(accel.attrs[t * TriangleRecord.UINTS + 7])
@@ -839,6 +842,24 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
         val cx = cell and 15; val cy = (cell shr 4) and 15; val cz = cell shr 8
         val levelArray = levels ?: IntArray(4096).also { levels = it }
         val boundsArray = bounds ?: IntArray(4096 * 6).also { bounds = it }
+        val proxyArray = proxy ?: IntArray(4096 * 6).also { proxy = it }
+        val areas = proxyAreas ?: FloatArray(4096).also { proxyAreas = it }
+        val area = sqrt(nx * nx + ny * ny + nz * nz)
+        if (area > areas[cell]) {
+            areas[cell] = area
+            val attr = t * TriangleRecord.UINTS
+            for (axis in 0..1) {
+                val a = Float.fromBits(accel.attrs[attr + axis])
+                val bUv = Float.fromBits(accel.attrs[attr + 2 + axis])
+                val c = Float.fromBits(accel.attrs[attr + 4 + axis])
+                val lo = minOf(a, bUv, c)
+                val hi = maxOf(a, bUv, c)
+                proxyArray[cell * 6 + axis] = ((lo + hi) * 0.5f).toRawBits()
+                proxyArray[cell * 6 + 2 + axis] = (hi - lo).toRawBits()
+            }
+            proxyArray[cell * 6 + 4] = emission.toRawBits() // includes the existing small-emitter boost
+            proxyArray[cell * 6 + 5] = accel.attrs[attr + 11]
+        }
         if (levelArray[cell] == 0) {
             boundsArray.fill(16, cell * 6, cell * 6 + 3)
             boundsArray.fill(0, cell * 6 + 3, cell * 6 + 6)
@@ -854,7 +875,7 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
     }
     val levelArray = levels ?: return EMPTY_EMITTERS
     val boundsArray = checkNotNull(bounds)
-    val out = IntArray(levelArray.count { it > 0 } * 2)
+    val out = IntArray(levelArray.count { it > 0 } * 8)
     var i = 0
     for (cell in 0..<4096) {
         if (levelArray[cell] == 0) continue
@@ -862,6 +883,8 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
         var packed = 0
         for (k in 0..5) packed = packed or (boundsArray[cell * 6 + k] shl (5 * k))
         out[i++] = packed
+        checkNotNull(proxy).copyInto(out, i, cell * 6, cell * 6 + 6)
+        i += 6
     }
     return out
 }

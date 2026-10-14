@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.vklib.api.DeviceBuffer
@@ -22,6 +23,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
     private val catalog = LightCatalog()
     private var buffer: DeviceBuffer? = null
     private var bufferTiles = -1
+    private var bufferProxies = false
     private var catalogCapacityWords = 0
     private var uploadedVersion = -1
     private val staging = arrayOfNulls<DeviceBuffer>(HardwareRayPipeline.SETTINGS_RING)
@@ -42,9 +44,10 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
             lastRebuildFrame = frame.frameIndex
         }
         val tiles = tilesX(frame.width) * tilesY(frame.height)
-        val catalogWords = catalog.wordCount()
+        val needsProxies = LuminaConfig.surfaceNee || LuminaConfig.neeCandidates.coerceIn(1, 8) > 1
+        val catalogWords = catalog.wordCount(needsProxies)
         var target = buffer
-        if (target == null || tiles != bufferTiles || catalogWords > catalogCapacityWords) {
+        if (target == null || tiles != bufferTiles || catalogWords > catalogCapacityWords || needsProxies != bufferProxies) {
             catalogCapacityWords = maxOf(catalogWords * 3 / 2, 4096)
             val words = catalogOffset(tiles).toLong() + catalogCapacityWords
             val replacement = DeviceBuffer.createDeviceLocal(
@@ -55,6 +58,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
             buffer = replacement
             target = replacement
             bufferTiles = tiles
+            bufferProxies = needsProxies
             uploadedVersion = -1
             barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
@@ -68,7 +72,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
     }
 
     private fun upload(command: VkCommandBuffer, slot: Int, target: DeviceBuffer, tiles: Int) {
-        val catalogWords = catalog.wordCount()
+        val catalogWords = catalog.wordCount(bufferProxies)
         val words = HEADER_WORDS + catalogWords
         if (scratch.size < words) scratch = IntArray(words * 3 / 2)
         val catalogOffset = catalogOffset(tiles)
@@ -82,8 +86,9 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
         scratch[7] = catalogOffset + catalog.count * 6
         scratch[8] = catalog.hashSize() - 1
         scratch[9] = catalog.totalPower.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        scratch.fill(0, 10, HEADER_WORDS)
-        catalog.write(scratch, HEADER_WORDS)
+        scratch[10] = if (bufferProxies) catalogOffset + catalog.count * 6 + catalog.hashSize() else 0
+        scratch.fill(0, 11, HEADER_WORDS)
+        catalog.write(scratch, HEADER_WORDS, bufferProxies)
         val bytes = words.toLong() * Int.SIZE_BYTES
         var upload = staging[slot]
         if (upload == null || upload.size() < bytes) {
