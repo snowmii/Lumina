@@ -38,6 +38,7 @@ internal object ReferenceScenario {
         "wall" to "22.78,-59.0,33.897,-90.7,-0.4",                     // bounce-lit wall: black squares, blocky strips
         "corridor" to "18.859,-59.0,-6.355,0.5,3.1",                   // facing south down the corridor: RR ghosts when strafing
         "redstone" to "241.376,-56.0,-106.383,91.6,11.5",              // red-lit corridor, two redstone torches: RR boiling
+        "softedge" to "250.141,-56.011,-113.493,-89.5,5.0",            // floating concrete blocks under glowstone/glass: soft block edges
     )
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
