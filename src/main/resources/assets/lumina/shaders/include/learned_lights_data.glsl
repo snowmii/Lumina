@@ -25,6 +25,8 @@ const uint LL_HDR_HASH = 7u;         // block -> light index + 1, open addressin
 const uint LL_HDR_HASH_MASK = 8u;
 const uint LL_HDR_TOTAL_POWER = 9u;
 const uint LL_HDR_PROXIES = 10u;     // 6 words/light: f32 UV centre/extent, encoded emission, unorm8 tint
+const uint LL_HDR_SURFACES = 11u;    // relative offsets: 2 words/light (face offset/count), 11 words/face,
+                                  // shared 12-word UV/grid descriptors followed by texel CDF (including 0/1).
 
 const uint LL_SLOTS = 8u;
 const uint LL_E_CDF = 0u;            // [4] u16 CDF pairs

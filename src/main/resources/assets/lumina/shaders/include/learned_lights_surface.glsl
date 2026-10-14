@@ -61,6 +61,128 @@ float luminaLightSurfacePdf(LuminaBlockLight l, vec3 x, vec3 direction) {
     return 0.0;
 }
 
+// Affine UV rectangles on the captured emitter, with a shared CDF over actual atlas texels.
+// The box component preserves support for filtered/animated emission, nonrectangular models and stale
+// captures. Proposal overlap is summed in direction space on BOTH NEE samples and BSDF endpoints.
+const float LL_TEXEL_SHARE = 0.98;
+struct LuminaEmitterFace {
+    vec3 origin;
+    vec3 u;
+    vec3 v;
+    uint textureBase;
+    float strength;
+};
+
+LuminaEmitterFace luminaEmitterFace(uint base, LuminaBlockLight l) {
+    LuminaEmitterFace f;
+    f.origin = vec3(l.cell - sceneData.xyz * 16) + vec3(uintBitsToFloat(lightWords[base]),
+        uintBitsToFloat(lightWords[base + 1u]), uintBitsToFloat(lightWords[base + 2u]));
+    f.u = vec3(uintBitsToFloat(lightWords[base + 3u]), uintBitsToFloat(lightWords[base + 4u]), uintBitsToFloat(lightWords[base + 5u]));
+    f.v = vec3(uintBitsToFloat(lightWords[base + 6u]), uintBitsToFloat(lightWords[base + 7u]), uintBitsToFloat(lightWords[base + 8u]));
+    f.textureBase = lightWords[LL_HDR_SURFACES] + lightWords[base + 9u];
+    f.strength = uintBitsToFloat(lightWords[base + 10u]);
+    return f;
+}
+
+float luminaEmitterFaceWeight(LuminaEmitterFace f, vec3 x) {
+    vec3 d = x - (f.origin + 0.5 * (f.u + f.v));
+    return abs(dot(cross(f.u, f.v), d)) / max(length(d), 1e-12)
+        * f.strength * uintBitsToFloat(lightWords[f.textureBase + 11u]);
+}
+
+void luminaEmitterFaces(uint light, out uint base, out uint count) {
+    uint surfaces = lightWords[LL_HDR_SURFACES];
+    base = surfaces + lightWords[surfaces + light * 2u];
+    count = lightWords[surfaces + light * 2u + 1u];
+}
+
+void luminaEmitterTexture(uint base, out vec2 lo, out vec2 hi, out uvec2 start, out uvec2 size, out vec2 atlasSize) {
+    lo = vec2(uintBitsToFloat(lightWords[base]), uintBitsToFloat(lightWords[base + 1u]));
+    hi = vec2(uintBitsToFloat(lightWords[base + 2u]), uintBitsToFloat(lightWords[base + 3u]));
+    start = uvec2(lightWords[base + 4u], lightWords[base + 5u]);
+    size = uvec2(lightWords[base + 6u], lightWords[base + 7u]);
+    atlasSize = vec2(lightWords[base + 8u], lightWords[base + 9u]);
+}
+
+float luminaEmitterTexelMass(uint base, uint texel) {
+    return uintBitsToFloat(lightWords[base + 13u + texel]) - uintBitsToFloat(lightWords[base + 12u + texel]);
+}
+
+// Sum all preimages of this ray, including rectangles hidden behind another proposal face.
+float luminaEmitterSurfacePdf(uint light, LuminaBlockLight l, vec3 x, vec3 direction) {
+    uint base, count;
+    luminaEmitterFaces(light, base, count);
+    float total = 0.0, density = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        LuminaEmitterFace f = luminaEmitterFace(base + i * 11u, l);
+        float weight = luminaEmitterFaceWeight(f, x);
+        total += weight;
+        if (!(weight > 0.0)) continue;
+        vec3 n = cross(f.u, f.v);
+        float denominator = dot(n, direction);
+        if (abs(denominator) < 1e-12) continue;
+        float t = dot(n, f.origin - x) / denominator;
+        if (!(t > 0.0)) continue;
+        vec3 d = x + t * direction - f.origin;
+        float uu = dot(f.u, f.u), vv = dot(f.v, f.v), uv = dot(f.u, f.v);
+        float det = dot(n, n);
+        vec2 coordinate = vec2(dot(d, f.u) * vv - dot(d, f.v) * uv,
+            dot(d, f.v) * uu - dot(d, f.u) * uv) / det;
+        if (any(lessThan(coordinate, vec2(0.0))) || any(greaterThanEqual(coordinate, vec2(1.0)))) continue;
+        vec2 lo, hi, atlasSize; uvec2 start, size;
+        luminaEmitterTexture(f.textureBase, lo, hi, start, size, atlasSize);
+        vec2 atlasUv = mix(lo, hi, coordinate);
+        uvec2 pixel = uvec2(floor(atlasUv * atlasSize));
+        uvec2 grid = min(pixel - start, size - 1u);
+        float mass = luminaEmitterTexelMass(f.textureBase, grid.x + grid.y * size.x);
+        vec2 binLo = max(lo, vec2(start + grid) / atlasSize);
+        vec2 binHi = min(hi, vec2(start + grid + 1u) / atlasSize);
+        vec2 fraction = (binHi - binLo) / (hi - lo);
+        // area*cosEmitter = |cross(U,V) dot direction|.
+        density += weight * mass * t * t / (fraction.x * fraction.y * abs(denominator));
+    }
+    float share = total > 0.0 ? LL_TEXEL_SHARE : 0.0;
+    return (1.0 - share) * luminaLightSurfacePdf(l, x, direction)
+        + (total > 0.0 ? share * density / total : 0.0);
+}
+
+float luminaSampleEmitterSurface(uint light, LuminaBlockLight l, vec3 x, inout uint seed, out vec3 point) {
+    uint base, count;
+    luminaEmitterFaces(light, base, count);
+    float total = 0.0;
+    uint face = 0u;
+    // Streaming weighted choice avoids a dynamically indexed 32-float array per invocation.
+    for (uint i = 0u; i < count; ++i) {
+        float weight = luminaEmitterFaceWeight(luminaEmitterFace(base + i * 11u, l), x);
+        total += weight;
+        if (weight > 0.0 && luminaNextFloat(seed) * total < weight) face = i;
+    }
+    if (!(total > 0.0) || luminaNextFloat(seed) >= LL_TEXEL_SHARE) {
+        float boxPdf = luminaSampleLightSurface(l, x, seed, point);
+        if (!(boxPdf > 0.0)) return 0.0;
+    } else {
+        LuminaEmitterFace f = luminaEmitterFace(base + face * 11u, l);
+        uint textureBase = f.textureBase;
+        uint low = 0u, high = lightWords[textureBase + 10u];
+        float u = luminaNextFloat(seed);
+        // Upper bound skips zero-probability dark texels, including flat CDF runs.
+        while (low < high) {
+            uint mid = (low + high) / 2u;
+            if (u < uintBitsToFloat(lightWords[textureBase + 13u + mid])) high = mid;
+            else low = mid + 1u;
+        }
+        vec2 lo, hi, atlasSize; uvec2 start, size;
+        luminaEmitterTexture(textureBase, lo, hi, start, size, atlasSize);
+        uvec2 pixel = start + uvec2(low % size.x, low / size.x);
+        vec2 binLo = max(lo, vec2(pixel) / atlasSize);
+        vec2 binHi = min(hi, vec2(pixel + 1u) / atlasSize);
+        vec2 atlasUv = mix(binLo, binHi, vec2(luminaNextFloat(seed), luminaNextFloat(seed)));
+        vec2 coordinate = (atlasUv - lo) / (hi - lo);
+        point = f.origin + coordinate.x * f.u + coordinate.y * f.v;
+    }
+    return luminaEmitterSurfacePdf(light, l, x, normalize(point - x));
+}
+
 // A filtered representative footprint, not per-texel emission. Capture retains the largest emissive
 // triangle's UV rectangle, tint and encoded level (including small-emitter compensation).
 vec3 luminaLightEmissionProxy(uint light, float blockLightIntensity) {
@@ -127,7 +249,7 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
             LuminaBlockLight l = luminaLoadBlockLight(c.light);
             if (!(l.level > 0.0)) continue;
             if (surface) {
-                c.directionPdf = luminaSampleLightSurface(l, position, seed, c.point);
+                c.directionPdf = luminaSampleEmitterSurface(c.light, l, position, seed, c.point);
                 vec3 d = c.point - position;
                 float distanceToPoint = length(d);
                 if (!(c.directionPdf > 0.0) || !(distanceToPoint > 1.0e-4)) continue;
@@ -158,7 +280,7 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
                 if (!(c.boxExit > enter)) continue;
                 c.traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
             }
-            c.emission = luminaLightEmissionProxy(c.light, blockLightIntensity);
+            c.emission = count > 1 ? luminaLightEmissionProxy(c.light, blockLightIntensity) : vec3(1.0);
         }
         float cosine = dot(shadingNormal, c.direction);
         if (!(c.directionPdf > 0.0) || cosine <= 1.0e-8 || dot(geometricNormal, c.direction) <= 1.0e-4) continue;
@@ -170,10 +292,10 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
         // Both block proposals use a positive proxy only for resampling: a dark filtered footprint
         // must not remove support for a bright actual texel. Final emission always comes from the hit.
         vec3 targetEmission = sun ? c.emission : max(c.emission, vec3(1.0e-6));
-        c.risWeight = luminaLuminance(c.bsdfCos * targetEmission) / (c.selectPdf * c.directionPdf);
+        c.risWeight = count > 1 ? luminaLuminance(c.bsdfCos * targetEmission) / (c.selectPdf * c.directionPdf) : 1.0;
         if (!(c.risWeight > 0.0) || isnan(c.risWeight) || isinf(c.risWeight)) continue;
         weightSum += c.risWeight;
-        float replace = luminaNextFloat(seed);
+        float replace = count > 1 ? luminaNextFloat(seed) : 0.0;
         if (weightSum == c.risWeight || replace * weightSum < c.risWeight) winner = c;
     }
     if (!(weightSum > 0.0)) return result;

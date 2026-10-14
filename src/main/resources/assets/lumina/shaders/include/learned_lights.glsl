@@ -384,7 +384,7 @@ float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint 
     // RIS estimates the original proposal's MIS-partitioned integral; this is NOT the winner's marginal PDF.
     if (luminaSurfaceNee()) {
         float lightPdf = path.neeChoice * luminaLightSelectPdf(path.lightEntry, path.lightBeta, light)
-            * luminaLightSurfacePdf(l, path.lightVertex, path.direction);
+            * luminaEmitterSurfacePdf(light, l, path.lightVertex, path.direction);
         return luminaPowerHeuristic(path.previousBsdfPdf, lightPdf);
     }
     vec3 axis;

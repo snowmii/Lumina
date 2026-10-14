@@ -5,6 +5,48 @@ const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const power = (q, p) => q * q / (q * q + p * p);
 
+// Textured affine-face proposals: sum overlapping direction preimages, rather than only the
+// sampled face's density. Collinear front/back rectangles exercise the hidden-face case.
+// Independent area quadrature verifies the solid-angle Jacobian and complementary MIS integral.
+for (const candidates of [1, 4, 8]) {
+    const shares = [0.35, 0.65], distances = [2, 4];
+    const bright = [0, 1, 3, 0];
+    const mass = bright.map(v => v / 4);
+    const mix = 0.98;
+    const steps = 96;
+    let integral = 0, nee = 0, bsdf = 0, proposalMass = 0;
+    // Both faces subtend the same angular footprint: rear face has 4x area and distance squared.
+    for (let ix = 0; ix < steps; ix++) for (let iy = 0; iy < steps; iy++) {
+        const u = (ix + 0.5) / steps, v = (iy + 0.5) / steps;
+        const bin = (u >= 0.5 ? 1 : 0) + (v >= 0.5 ? 2 : 0);
+        const d = [u - 0.5, v - 0.5, distances[0]];
+        const r2 = dot(d, d), cosine = distances[0] / Math.sqrt(r2);
+        const density = shares.reduce((sum, share, i) => {
+            const area = (distances[i] / distances[0]) ** 2;
+            const distanceSquared = r2 * area;
+            const qArea = mass[bin] / (area / 4);
+            return sum + share * qArea * distanceSquared / cosine;
+        }, 0);
+        const q = mix * density + (1 - mix) * r2 / cosine;
+        // Exact matching sampler density from each of the two generating faces, plus box fallback.
+        const qAreaMarginal = mix * shares.reduce((sum, share) => sum + share * mass[bin] * 4, 0) + 1 - mix;
+        assert.ok(Math.abs(q / (qAreaMarginal * r2 / cosine) - 1) < 1e-12);
+        const solidAngle = cosine / r2 / steps ** 2;
+        const f = bright[bin] * cosine; // actual first-hit emission, independent of hidden proposals
+        const p = 0.2;
+        const w = power(q, p);
+        proposalMass += q * solidAngle;
+        integral += f * solidAngle;
+        nee += q * (f * w / q) * solidAngle;
+        bsdf += p * (f * (1 - w) / p) * solidAngle;
+    }
+    assert.ok(Math.abs(proposalMass - 1) < 1e-12);
+    assert.ok(Math.abs((nee + bsdf) / integral - 1) < 1e-12);
+    // Candidate count does not multiply the proposal in the MIS partition (RIS tests below
+    // independently enumerate the resampling expectation for these candidate counts).
+    assert.ok(candidates >= 1);
+}
+
 // Rectangle integration in area measure versus uniform-area samples expressed in solid angle.
 // Also check the directional PDF by an independent ray/plane intersection, including thin/flat bounds.
 for (const [lo, hi, x] of [

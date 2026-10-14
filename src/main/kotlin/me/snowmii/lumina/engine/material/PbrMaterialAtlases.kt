@@ -72,6 +72,9 @@ object PbrMaterialAtlases {
     private val logger = LoggerFactory.getLogger("lumina-pbr")
     private val materials = PbrAtlas(Lumina.id("textures/atlas/materials"))
     @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
+    /** Immutable first-frame proposal snapshot; actual ray-hit emission remains authoritative. */
+    @Volatile internal var surfaceEmissionAtlas = SurfaceEmissionAtlas.EMPTY
+        private set
     @JvmStatic var alphaMask: AtlasAlphaMask
         get() = AtlasAlphaMask.current
         private set(value) { AtlasAlphaMask.current = value }
@@ -126,6 +129,7 @@ object PbrMaterialAtlases {
         val propertyRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val animations = HashMap<Identifier, AnimationMetadataSection>()
         val emissionPixels = ByteArray(blocks.width() * blocks.height())
+        val surfacePixels = ByteArray(emissionPixels.size)
         waterBounds.clear()
 
         for ((id, baseSprite) in blocks.regions()) {
@@ -141,6 +145,14 @@ object PbrMaterialAtlases {
             propertyRegions[id] = sprite(materials.location(), translated.properties, blocks, baseSprite, padding)
             translated.animation?.let { animations[id] = it }
             copyEmission(translated, baseSprite, blocks.width(), blocks.height(), emissionPixels)
+            val image = (translated.properties as SpriteContentsAccessor).`lumina$getOriginalImage`()
+            for (y in 0..<baseSprite.contents().height()) for (x in 0..<baseSprite.contents().width()) {
+                val dx = (baseSprite.u0 * blocks.width()).roundToInt() + x
+                val dy = (baseSprite.v0 * blocks.height()).roundToInt() + y
+                if (dx in 0..<blocks.width() && dy in 0..<blocks.height()) {
+                    surfacePixels[dx + dy * blocks.width()] = (image.getPixel(x, y) shr 8).toByte()
+                }
+            }
         }
 
         // Layer order matches sampler2DArray coordinates in material.glsl and bsdf.glsl.
@@ -157,6 +169,7 @@ object PbrMaterialAtlases {
         }
         materials.upload(blocks, layers, animations)
         emissionAtlas = EmissionAtlas(blocks.width(), blocks.height(), emissionPixels)
+        surfaceEmissionAtlas = SurfaceEmissionAtlas(blocks.width(), blocks.height(), surfacePixels)
         alphaMask = AtlasAlphaMask.build(blocks)
         val normalAnimated = normalRegions.values.count { it.isAnimated }
         val specularAnimated = specularRegions.values.count { it.isAnimated }
@@ -183,6 +196,7 @@ object PbrMaterialAtlases {
         uploadedDepthMultiplier = Float.NaN
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
+        surfaceEmissionAtlas = SurfaceEmissionAtlas.EMPTY
         alphaMask = AtlasAlphaMask.EMPTY
         waterBounds.clear()
     }

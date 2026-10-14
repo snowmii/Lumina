@@ -19,6 +19,18 @@ internal class LightCatalog {
     private var stamps = IntArray(0)
     private val free = ArrayDeque<Int>()
     private var stamp = 0
+    private val surfaces = SurfaceLightCatalog()
+    private var surfaceWords = IntArray(0)
+
+    fun rebuildSurfaces(forEachSection: ((Int, Int, Int, IntArray) -> Unit) -> Unit) {
+        val replacement = surfaces.build(count, indexOf,
+            me.snowmii.lumina.engine.material.PbrMaterialAtlases.surfaceEmissionAtlas,
+            me.snowmii.lumina.engine.material.AtlasAlphaMask.current, forEachSection)
+        if (!surfaceWords.contentEquals(replacement)) {
+            surfaceWords = replacement
+            version++
+        }
+    }
 
     /** Highest light index + 1 (freed indices included). */
     var count = 0
@@ -92,13 +104,15 @@ internal class LightCatalog {
     fun hashSize(): Int = Integer.highestOneBit(maxOf(indexOf.size * 2, 16) - 1) shl 1
 
     /** Words after the header: lights, alias table, hash, emission proxies. [into] must hold [wordCount]. */
-    fun wordCount(includeProxies: Boolean = false): Int = count * (if (includeProxies) 12 else 6) + hashSize()
+    fun wordCount(includeProxies: Boolean = false, includeSurfaces: Boolean = false): Int =
+        count * (if (includeProxies) 12 else 6) + hashSize() + if (includeSurfaces) surfaceWords.size else 0
 
-    fun write(into: IntArray, offset: Int, includeProxies: Boolean = false) {
+    fun write(into: IntArray, offset: Int, includeProxies: Boolean = false, includeSurfaces: Boolean = false) {
         System.arraycopy(records, 0, into, offset, count * 4)
         writeAliasTable(into, offset + count * 4)
         val hashOffset = offset + count * 6
         if (includeProxies) System.arraycopy(proxies, 0, into, hashOffset + hashSize(), count * 6)
+        if (includeSurfaces) surfaceWords.copyInto(into, offset + wordCount(includeProxies))
         val mask = hashSize() - 1
         into.fill(0, hashOffset, hashOffset + mask + 1)
         for ((_, index) in indexOf) {

@@ -1,0 +1,97 @@
+package me.snowmii.lumina.engine.gi
+
+import me.snowmii.lumina.engine.accel.SectionAccelArrays
+import me.snowmii.lumina.engine.accel.sectionEmitterSurfaces
+import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.material.AtlasAlphaMask
+import me.snowmii.lumina.engine.material.SurfaceEmissionAtlas
+import net.minecraft.core.BlockPos
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class SurfaceLightCatalogTest {
+    private fun face(cell: Int = 0, emission: Float = -1f): IntArray = intArrayOf(cell) +
+        floatArrayOf(0f, 1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, emission).map { it.toRawBits() }
+
+    private fun build(atlas: SurfaceEmissionAtlas, alpha: AtlasAlphaMask, records: IntArray = face()): IntArray =
+        SurfaceLightCatalog().build(2, mapOf(BlockPos.asLong(0, 0, 0) to 0, BlockPos.asLong(1, 0, 0) to 1), atlas, alpha) {
+            it(0, 0, 0, records)
+        }
+
+    private fun alpha(width: Int, height: Int, value: Int = 255) =
+        AtlasAlphaMask(width, height, IntArray((width * height + 1) / 2) { value or (value shl 16) })
+
+    private fun probabilities(words: IntArray, descriptor: Int): List<Float> =
+        (0..<words[descriptor + 10]).map {
+            Float.fromBits(words[descriptor + 13 + it]) - Float.fromBits(words[descriptor + 12 + it])
+        }
+
+    @Test
+    fun darkTexelsHaveZeroMassAndRepeatedTexturesShareOneCdf() {
+        val pixels = byteArrayOf(0, 64, 0, 0, -128, 0, 0, -1)
+        val words = build(SurfaceEmissionAtlas(4, 2, pixels), alpha(4, 2), face() + face(1))
+        assertEquals(1, words[1]); assertEquals(1, words[3])
+        val first = words[words[0] + 9]
+        assertEquals(first, words[words[2] + 9])
+        val p = probabilities(words, first)
+        assertEquals(1f, p.sum(), 1e-6f)
+        for (i in listOf(0, 2, 3, 5, 6)) assertEquals(0f, p[i])
+        assertEquals(64f / 447f, p[1], 1e-6f)
+        assertEquals(128f / 447f, p[4], 1e-6f)
+        assertEquals(255f / 447f, p[7], 1e-6f)
+        // Independent upper-bound inversion: no selected bin has zero probability.
+        for (i in 0..<10000) {
+            val u = i / 10000f
+            val selected = (p.indices).first { u < Float.fromBits(words[first + 13 + it]) }
+            assertTrue(p[selected] > 0f)
+        }
+    }
+
+    @Test
+    fun clippedTexelAreaAndOpacityEnterTheProposalMass() {
+        val records = face(emission = 1f)
+        records[10] = 0.125f.toRawBits()
+        records[12] = 0.75f.toRawBits()
+        val mask = alpha(4, 1)
+        mask.words[0] = 255 // second texel transparent
+        val words = build(SurfaceEmissionAtlas(4, 1, ByteArray(4)), mask, records)
+        val p = probabilities(words, words[words[0] + 9])
+        assertEquals(3, p.size)
+        assertEquals(1f / 3f, p[0], 1e-6f) // half-width first texel
+        assertEquals(0f, p[1])
+        assertEquals(2f / 3f, p[2], 1e-6f)
+    }
+
+    @Test
+    fun atlasReplacementCannotReuseOldTexelWeightsAndDarkOrHugeMapsFallBack() {
+        val catalog = SurfaceLightCatalog()
+        fun rebuild(atlas: SurfaceEmissionAtlas) = catalog.build(1, mapOf(BlockPos.asLong(0, 0, 0) to 0), atlas, alpha(2, 1)) {
+            it(0, 0, 0, face())
+        }
+        val a = rebuild(SurfaceEmissionAtlas(2, 1, byteArrayOf(-1, 0)))
+        val b = rebuild(SurfaceEmissionAtlas(2, 1, byteArrayOf(0, -1)))
+        assertEquals(listOf(1f, 0f), probabilities(a, a[a[0] + 9]))
+        assertEquals(listOf(0f, 1f), probabilities(b, b[b[0] + 9]))
+        assertEquals(0, rebuild(SurfaceEmissionAtlas(2, 1, byteArrayOf(0, 0)))[1])
+        assertEquals(0, build(SurfaceEmissionAtlas(128, 128, ByteArray(128 * 128)), alpha(128, 128), face(emission = 1f))[1])
+    }
+
+    @Test
+    fun pairedQuadTrianglesProduceOneAffineFaceAndDegenerateUvProducesNone() {
+        val vertices = floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 1f, 1f,
+            1f, 1f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+        val attrs = IntArray(2 * TriangleRecord.UINTS)
+        // Mirrored UVs exercise the full affine solve rather than an assumed world-axis orientation.
+        TriangleRecord.write(attrs, 0, TriangleRecord.LAYER_SOLID, 1f, 0f, 1f, 1f, 0f, 1f, 0f, 1f, 0f, emissionLevel = -1f)
+        TriangleRecord.write(attrs, TriangleRecord.UINTS, TriangleRecord.LAYER_SOLID, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, emissionLevel = -1f)
+        val arrays = SectionAccelArrays(vertices, attrs, 2, 0)
+        val faces = sectionEmitterSurfaces(arrays)
+        assertEquals(15, faces.size)
+        assertEquals(0, faces[0])
+        assertEquals(1f, Float.fromBits(faces[1]))
+        assertEquals(-1f, Float.fromBits(faces[4]))
+        attrs.fill(0, 0, 6); attrs.fill(0, TriangleRecord.UINTS, TriangleRecord.UINTS + 6)
+        assertTrue(sectionEmitterSurfaces(arrays).isEmpty())
+    }
+}

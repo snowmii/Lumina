@@ -3,6 +3,9 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.accel.HardwareRayScene
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.SurfaceEmissionAtlas
+import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import me.snowmii.vklib.api.DeviceBuffer
 import me.snowmii.vklib.api.VulkanContext
 import org.lwjgl.system.MemoryStack
@@ -24,6 +27,10 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
     private var buffer: DeviceBuffer? = null
     private var bufferTiles = -1
     private var bufferProxies = false
+    private var bufferSurfaces = false
+    private var surfaceRevision = Long.MIN_VALUE
+    private var surfaceAtlas: SurfaceEmissionAtlas? = null
+    private var surfaceAlpha: AtlasAlphaMask? = null
     private var catalogCapacityWords = 0
     private var uploadedVersion = -1
     private val staging = arrayOfNulls<DeviceBuffer>(HardwareRayPipeline.SETTINGS_RING)
@@ -44,10 +51,22 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
             lastRebuildFrame = frame.frameIndex
         }
         val tiles = tilesX(frame.width) * tilesY(frame.height)
+        val needsSurfaces = LuminaConfig.surfaceNee
+        if (!needsSurfaces) {
+            surfaceAtlas = null
+            surfaceAlpha = null
+        }
+        if (needsSurfaces && (surfaceRevision != catalogRevision || !bufferSurfaces ||
+                surfaceAtlas !== PbrMaterialAtlases.surfaceEmissionAtlas || surfaceAlpha !== AtlasAlphaMask.current)) {
+            catalog.rebuildSurfaces(scene::forEachSectionEmitterSurfaces)
+            surfaceRevision = catalogRevision
+            surfaceAtlas = PbrMaterialAtlases.surfaceEmissionAtlas
+            surfaceAlpha = AtlasAlphaMask.current
+        }
         val needsProxies = LuminaConfig.surfaceNee || LuminaConfig.neeCandidates.coerceIn(1, 8) > 1
-        val catalogWords = catalog.wordCount(needsProxies)
+        val catalogWords = catalog.wordCount(needsProxies, needsSurfaces)
         var target = buffer
-        if (target == null || tiles != bufferTiles || catalogWords > catalogCapacityWords || needsProxies != bufferProxies) {
+        if (target == null || tiles != bufferTiles || catalogWords > catalogCapacityWords || needsProxies != bufferProxies || needsSurfaces != bufferSurfaces) {
             catalogCapacityWords = maxOf(catalogWords * 3 / 2, 4096)
             val words = catalogOffset(tiles).toLong() + catalogCapacityWords
             val replacement = DeviceBuffer.createDeviceLocal(
@@ -59,6 +78,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
             target = replacement
             bufferTiles = tiles
             bufferProxies = needsProxies
+            bufferSurfaces = needsSurfaces
             uploadedVersion = -1
             barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
@@ -72,7 +92,7 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
     }
 
     private fun upload(command: VkCommandBuffer, slot: Int, target: DeviceBuffer, tiles: Int) {
-        val catalogWords = catalog.wordCount(bufferProxies)
+        val catalogWords = catalog.wordCount(bufferProxies, bufferSurfaces)
         val words = HEADER_WORDS + catalogWords
         if (scratch.size < words) scratch = IntArray(words * 3 / 2)
         val catalogOffset = catalogOffset(tiles)
@@ -87,8 +107,9 @@ internal class LearnedLights(private val context: VulkanContext) : AutoCloseable
         scratch[8] = catalog.hashSize() - 1
         scratch[9] = catalog.totalPower.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         scratch[10] = if (bufferProxies) catalogOffset + catalog.count * 6 + catalog.hashSize() else 0
-        scratch.fill(0, 11, HEADER_WORDS)
-        catalog.write(scratch, HEADER_WORDS, bufferProxies)
+        scratch[11] = if (bufferSurfaces) catalogOffset + catalog.wordCount(bufferProxies) else 0
+        scratch.fill(0, 12, HEADER_WORDS)
+        catalog.write(scratch, HEADER_WORDS, bufferProxies, bufferSurfaces)
         val bytes = words.toLong() * Int.SIZE_BYTES
         var upload = staging[slot]
         if (upload == null || upload.size() < bytes) {

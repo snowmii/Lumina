@@ -200,6 +200,12 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         }
     }
 
+    internal fun forEachSectionEmitterSurfaces(block: (Int, Int, Int, IntArray) -> Unit) {
+        for (update in cachedSections.values) {
+            if (update.emitterSurfaces.isNotEmpty()) block(update.x, update.y, update.z, update.emitterSurfaces)
+        }
+    }
+
     fun consumeInvalidate(): Boolean {
         if (!invalidate) return false
         invalidate = false
@@ -804,6 +810,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         @Volatile var needsRebuild = false
         // Computed where the update is built (capture workers), not when the light catalog rebuilds.
         val emitters: IntArray = sectionEmitters(accel)
+        val emitterSurfaces: IntArray = sectionEmitterSurfaces(accel)
     }
 
     private class SelectedSectionBuild(val retained: BitSet?, val packet: SectionBuildPacket)
@@ -892,7 +899,7 @@ internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
 private val EMPTY_EMITTERS = IntArray(0)
 
 /** Section-local cell just behind triangle `b / 9`'s face (the block it belongs to), or -1 outside the section. */
-private fun emitterCell(v: FloatArray, b: Int): Int {
+internal fun emitterCell(v: FloatArray, b: Int): Int {
     val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
     val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
     val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
