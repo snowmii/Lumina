@@ -123,7 +123,7 @@ internal class TakerProfiler(private val context: VulkanContext) : AutoCloseable
 /** Records per sampled tile. Query steps occupy the tail; shader stride must match. */
 internal const val TAKER_PROFILE_QUERY_STEPS = 16
 internal const val TAKER_PROFILE_QUERY_STEP_BASE = 19
-internal const val TAKER_PROFILE_RECORDS = TAKER_PROFILE_QUERY_STEP_BASE + TAKER_PROFILE_QUERY_STEPS + 2
+internal const val TAKER_PROFILE_RECORDS = TAKER_PROFILE_QUERY_STEP_BASE + TAKER_PROFILE_QUERY_STEPS + 6
 
 /** A mapping/host-allocation failure releases only the new buffer; its owner has not adopted it yet. */
 internal inline fun <T, R> prepareTakerReadback(allocation: T, initialize: (T) -> R, release: (T) -> Unit): R {
@@ -148,7 +148,9 @@ private val takerStageNames = listOf("Primary G-buffer decode", "Primary setup /
         "  Ray traversal proceed", "  Candidate texture / alpha test", "  Committed material / filtering",
         "  Ray query initialize", "  Candidate geometry / acceptance", "  Confirm intersection") +
         (1..TAKER_PROFILE_QUERY_STEPS).map { "Query step $it (inclusive)" } +
-        listOf("Learned light NEE, primary", "Learned light NEE, bounces")
+        listOf("Learned light NEE, primary", "Learned light NEE, bounces",
+            "  Surface proposal / texel pick", "  Surface direction PDF", "  Light first-hit visibility",
+            "  Light endpoint material query")
 
 internal fun decodeTakerSample(frameId: Long, width: Int, height: Int, bytes: ByteBuffer): TakerSample {
     val stride = TAKER_PROFILE_RECORDS * 16

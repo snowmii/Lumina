@@ -280,6 +280,11 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
     if (entry < 0) beta = 0.0;
     // Keep the original operations and random sequence intact when both experiments are off.
     if (luminaSurfaceNee() || luminaNeeCandidates() > 1) {
+        if (luminaSurfaceNee() && luminaNeeCandidates() == 1) {
+            return luminaSurfaceLightNee(entry, beta, position, shadingNormal, geometricNormal, outgoing, material,
+                inMedium, mediumIsWater, mediumColor, maxDistance, coneWidth, coneSpread, bsdfSampleCount,
+                neeChoice, blockLightIntensity, seed);
+        }
         return luminaCandidateLightNee(entry, beta, position, shadingNormal, geometricNormal, outgoing, material,
             inMedium, mediumIsWater, mediumColor, maxDistance, coneWidth, coneSpread, bsdfSampleCount,
             neeChoice, blockLightIntensity, seed);

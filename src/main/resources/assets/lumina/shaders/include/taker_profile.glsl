@@ -4,14 +4,14 @@ layout(set = 0, binding = 24, std430) buffer TakerProfileData { uvec4 takerProfi
 bool takerProfileActive = false;
 uint takerProfileBase = 0u;
 // Host-visible counter RMWs are ~1200 ticks each. Sum here, store once after the timed work.
-uvec4 takerProfileLocal[37];
+uvec4 takerProfileLocal[41];
 void takerProfileInit(ivec2 pixel, ivec2 size, int frame) {
     ivec2 selected = ivec2(frame & 31, (frame >> 5) & 31);
     takerProfileActive = all(lessThan(pixel, size)) && all(equal(pixel & 31, selected));
-    // 37 records per tile; query step i lives at record 19 + i, learned light NEE at 35/36. Matches TakerProfiler.kt.
-    takerProfileBase = uint((pixel.y / 32) * ((size.x + 31) / 32) + pixel.x / 32) * 37u;
+    // Query steps at 19..34, learned NEE at 35/36, sampling/PDF/visibility/endpoint at 37..40.
+    takerProfileBase = uint((pixel.y / 32) * ((size.x + 31) / 32) + pixel.x / 32) * 41u;
     if (takerProfileActive) {
-        for (uint i = 0u; i < 37u; ++i) takerProfileLocal[i] = uvec4(0u);
+        for (uint i = 0u; i < 41u; ++i) takerProfileLocal[i] = uvec4(0u);
     }
 }
 uvec2 takerProfileClock() { return takerProfileActive ? clockRealtime2x32EXT() : uvec2(0u); }
@@ -22,7 +22,7 @@ void takerProfileAdd(uint stage, uvec2 delta) {
 }
 void takerProfileFlush() {
     if (!takerProfileActive) return;
-    for (uint i = 0u; i < 37u; ++i) {
+    for (uint i = 0u; i < 41u; ++i) {
         uvec4 old = takerProfile[takerProfileBase + i];
         uvec4 value = takerProfileLocal[i];
         uint low = old.x + value.x;

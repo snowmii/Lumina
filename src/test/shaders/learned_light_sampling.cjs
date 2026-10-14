@@ -5,6 +5,30 @@ const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const power = (q, p) => q * q / (q * q + p * p);
 
+// The visibility split must be before the whole attribution cell, not the captured model.
+// A stale small proposal must still shade a newly enlarged emitter in the same cell.
+for (const normal of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, -1], [0.6, 0.8, 0]]) {
+    for (const local of [[0.000001, 0.5, 0.5], [0.999999, 0.1, 0.9]]) {
+        const hit = local.map((v, i) => v + 0.01 * normal[i]);
+        assert.deepEqual(hit.map((v, i) => Math.floor(v - 0.01 * normal[i])), [0, 0, 0]);
+        assert.ok(hit.every(v => v > -0.02 && v < 1.02));
+    }
+}
+for (const intersections of [
+    [{t: 1, cell: -1, emission: 0}, {t: 3.2, cell: 0, emission: 5}], // blocker
+    [{t: 3.02, cell: 0, emission: 5}], // outside stale bounds, inside attribution cell
+    [{t: 3.5, cell: 0, emission: 0}, {t: 3.8, cell: 0, emission: 5}], // overlapping dark front face
+    [{t: 3.4, cell: 0, emission: 7}], // actual mip/animation emission differs from proposal
+    [],
+]) {
+    const split = 2.97, end = 4.03;
+    const shade = hit => hit?.cell === 0 ? hit.emission : 0;
+    const nearest = intersections.find(hit => hit.t <= end);
+    const blocked = intersections.some(hit => hit.t < split);
+    const endpoint = intersections.find(hit => hit.t >= split && hit.t <= end);
+    assert.equal(blocked ? 0 : shade(endpoint), shade(nearest));
+}
+
 // Textured affine-face proposals: sum overlapping direction preimages, rather than only the
 // sampled face's density. Collinear front/back rectangles exercise the hidden-face case.
 // Independent area quadrature verifies the solid-angle Jacobian and complementary MIS integral.

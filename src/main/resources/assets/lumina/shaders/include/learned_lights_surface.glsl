@@ -105,11 +105,13 @@ void luminaEmitterTexture(uint base, out vec2 lo, out vec2 hi, out uvec2 start, 
 }
 
 float luminaEmitterTexelMass(uint base, uint texel) {
-    return uintBitsToFloat(lightWords[base + 13u + texel]) - uintBitsToFloat(lightWords[base + 12u + texel]);
+    uint texels = lightWords[base + 10u];
+    return uintBitsToFloat(lightWords[base + 13u + texels * 3u + texel]);
 }
 
 // Sum all preimages of this ray, including rectangles hidden behind another proposal face.
 float luminaEmitterSurfacePdf(uint light, LuminaBlockLight l, vec3 x, vec3 direction) {
+    LUMINA_PROFILE_BEGIN(surfacePdf);
     uint base, count;
     luminaEmitterFaces(light, base, count);
     float total = 0.0, density = 0.0;
@@ -142,10 +144,13 @@ float luminaEmitterSurfacePdf(uint light, LuminaBlockLight l, vec3 x, vec3 direc
         density += weight * mass * t * t / (fraction.x * fraction.y * abs(denominator));
     }
     float share = total > 0.0 ? LL_TEXEL_SHARE : 0.0;
-    return (1.0 - share) * luminaLightSurfacePdf(l, x, direction)
+    float pdf = (1.0 - share) * luminaLightSurfacePdf(l, x, direction)
         + (total > 0.0 ? share * density / total : 0.0);
+    LUMINA_PROFILE_END(38, surfacePdf);
+    return pdf;
 }
 
+// Returns a positive validity marker, not the marginal PDF (which needs all direction preimages).
 float luminaSampleEmitterSurface(uint light, LuminaBlockLight l, vec3 x, inout uint seed, out vec3 point) {
     uint base, count;
     luminaEmitterFaces(light, base, count);
@@ -163,14 +168,11 @@ float luminaSampleEmitterSurface(uint light, LuminaBlockLight l, vec3 x, inout u
     } else {
         LuminaEmitterFace f = luminaEmitterFace(base + face * 11u, l);
         uint textureBase = f.textureBase;
-        uint low = 0u, high = lightWords[textureBase + 10u];
-        float u = luminaNextFloat(seed);
-        // Upper bound skips zero-probability dark texels, including flat CDF runs.
-        while (low < high) {
-            uint mid = (low + high) / 2u;
-            if (u < uintBitsToFloat(lightWords[textureBase + 13u + mid])) high = mid;
-            else low = mid + 1u;
-        }
+        uint texels = lightWords[textureBase + 10u];
+        float pick = luminaNextFloat(seed) * float(texels);
+        uint bin = min(uint(pick), texels - 1u);
+        uint alias = textureBase + 13u + texels + bin * 2u;
+        uint low = pick - float(bin) < uintBitsToFloat(lightWords[alias]) ? bin : lightWords[alias + 1u];
         vec2 lo, hi, atlasSize; uvec2 start, size;
         luminaEmitterTexture(textureBase, lo, hi, start, size, atlasSize);
         uvec2 pixel = start + uvec2(low % size.x, low / size.x);
@@ -180,7 +182,8 @@ float luminaSampleEmitterSurface(uint light, LuminaBlockLight l, vec3 x, inout u
         vec2 coordinate = (atlasUv - lo) / (hi - lo);
         point = f.origin + coordinate.x * f.u + coordinate.y * f.v;
     }
-    return luminaEmitterSurfacePdf(light, l, x, normalize(point - x));
+    // Defer the full overlapping-preimage PDF until the receiver accepts this direction.
+    return 1.0;
 }
 
 // A filtered representative footprint, not per-texel emission. Capture retains the largest emissive
@@ -249,21 +252,23 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
             LuminaBlockLight l = luminaLoadBlockLight(c.light);
             if (!(l.level > 0.0)) continue;
             if (surface) {
+                LUMINA_PROFILE_BEGIN(surfaceSample);
                 c.directionPdf = luminaSampleEmitterSurface(c.light, l, position, seed, c.point);
+                LUMINA_PROFILE_END(37, surfaceSample);
                 vec3 d = c.point - position;
                 float distanceToPoint = length(d);
                 if (!(c.directionPdf > 0.0) || !(distanceToPoint > 1.0e-4)) continue;
                 c.direction = d / distanceToPoint;
                 vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, c.direction);
                 vec3 cell = vec3(l.cell - sceneData.xyz * 16);
-                vec3 t0 = (cell + l.boundsMin - LL_BOUNDS_MARGIN - origin) / c.direction;
-                vec3 t1 = (cell + l.boundsMax + LL_BOUNDS_MARGIN - origin) / c.direction;
-                vec3 far = max(t0, t1);
+                // Use the full attribution cell, not stale captured proposal bounds.
+                vec3 t0 = (cell - 2.0 * LL_BOUNDS_MARGIN - origin) / c.direction;
+                vec3 t1 = (cell + 1.0 + 2.0 * LL_BOUNDS_MARGIN - origin) / c.direction;
+                vec3 near = min(t0, t1), far = max(t0, t1);
+                float enter = max(max(near.x, near.y), max(near.z, 0.0));
                 c.boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
-                if (!(c.boxExit > 0.0)) continue;
-                // The box is only a direction proposal. A single nearest-material query from the
-                // receiver checks blockers AND evaluates actual geometry/texels inside its bounds.
-                c.traceTo = 0.0;
+                if (!(c.boxExit > enter)) continue;
+                c.traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
             } else {
                 vec3 axis;
                 float oneMinusCos;
@@ -286,6 +291,10 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
         if (!(c.directionPdf > 0.0) || cosine <= 1.0e-8 || dot(geometricNormal, c.direction) <= 1.0e-4) continue;
         vec3 bsdf = luminaEvaluateBsdf(material, shadingNormal, outgoing, c.direction);
         if (!luminaFinite(bsdf) || dot(bsdf, bsdf) <= 1.0e-16) continue;
+        if (surface && !sun) {
+            c.directionPdf = luminaEmitterSurfacePdf(c.light, luminaLoadBlockLight(c.light), position, c.direction);
+            if (!(c.directionPdf > 0.0)) continue;
+        }
         c.bsdfCos = bsdf * cosine;
         // t_area = luminance(Le*f*cosReceiver) * cosEmitter/dist^2. Dividing by
         // q_area = select * p(face)/area equals this solid-angle expression (sun uses angular measure).
@@ -305,13 +314,19 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
     vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, winner.direction);
     float traceTo = winner.traceTo;
     vec3 transmission = vec3(1.0);
-    if (traceTo > 0.0 && !luminaTraceVisibility(origin, winner.direction, traceTo, !sun, transmission)) return result;
+    LUMINA_PROFILE_BEGIN(lightVisibility);
+    bool visible = traceTo <= 0.0 || luminaTraceVisibility(origin, winner.direction, traceTo, !sun, transmission);
+    LUMINA_PROFILE_END(39, lightVisibility);
+    if (!visible) return result;
     vec3 emitted = winner.emission;
     float segmentDistance = winner.traceTo;
     if (!sun) {
         LuminaBounceHit hit;
-        if (!luminaRayQueryNearestMaterial(origin + winner.direction * traceTo, winner.direction,
-            winner.boxExit - traceTo + LL_BOUNDS_MARGIN, coneWidth + traceTo * coneSpread, coneSpread, hit)) return result;
+        LUMINA_PROFILE_BEGIN(lightEndpoint);
+        bool found = luminaRayQueryNearestMaterial(origin + winner.direction * traceTo, winner.direction,
+            winner.boxExit - traceTo + LL_BOUNDS_MARGIN, coneWidth + traceTo * coneSpread, coneSpread, hit);
+        LUMINA_PROFILE_END(40, lightEndpoint);
+        if (!found) return result;
         hit.distance += traceTo;
         if (hit.translucentLayer) luminaResolveDielectricContact(winner.direction,
             coneWidth + hit.distance * coneSpread, coneSpread, hit);
@@ -336,3 +351,121 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
     result.radiance = luminaFinite(estimate) ? estimate : vec3(0.0);
     return result;
 }
+
+// One surface sample: no candidate reservoir, PDF only for contributing endpoints.
+LuminaLightNee luminaSurfaceLightNee(int entry, float beta, vec3 position, vec3 shadingNormal,
+    vec3 geometricNormal, vec3 outgoing, LuminaSurface material, bool inMedium, bool mediumIsWater, vec3 mediumColor,
+    float maxDistance,
+    float coneWidth, float coneSpread, float bsdfSampleCount, float neeChoice, float blockLightIntensity,
+    inout uint seed) {
+    LuminaLightNee result;
+    result.radiance = vec3(0.0);
+    result.light = LL_NO_LIGHT;
+    result.score = 0.0;
+    if (luminaExactDelta(material)) return result;
+    if (entry < 0) beta = 0.0;
+    // Shared pick: every pixel of a 2^n tile draws the same list/global choice, so lanes sharing a list aim at the
+    // same light and their rays traverse the same BVH nodes. Each pixel's own estimate stays unbiased.
+    bool sharedPick = luminaPickTileShift() != 0u;
+    uint pickSeed = sharedPick ? llPickSeed : seed;
+    uint light = luminaNextFloat(pickSeed) < beta
+        ? luminaListSample(entry, luminaNextFloat(pickSeed)) : luminaGlobalLightSample(luminaNextFloat(pickSeed));
+    if (!sharedPick) seed = pickSeed;
+    bool sun = light == LL_SUN_LIGHT;
+    if (!sun && light >= lightWords[LL_HDR_LIGHT_COUNT]) return result;
+    // neeChoice: probability this vertex ran NEE at all (one-ray mode), part of the strategy's pdf.
+    float select = neeChoice * luminaLightSelectPdf(entry, beta, light);
+    if (!(select > 0.0)) return result;
+
+    vec3 direction;
+    float lightPdf;   // solid-angle pdf of the direction, given this light
+    float traceTo;    // visibility range: the sun's whole range, a block light's range up to its bounds
+    float boxExit = 0.0;
+    LuminaBlockLight l;
+    if (sun) {
+        if (!luminaSunActive()) return result;
+        float radius = celestialParams.z > 1.0e-5 ? celestialParams.z : 0.00465;
+        direction = luminaSampleSunDirection(normalize(sunDirection.xyz), radius, seed);
+        lightPdf = luminaSunPdfSolidAngle(direction);
+        traceTo = maxDistance;
+    } else {
+        l = luminaLoadBlockLight(light);
+        if (!(l.level > 0.0)) return result;
+        vec3 point;
+        LUMINA_PROFILE_BEGIN(surfaceSample);
+        lightPdf = luminaSampleEmitterSurface(light, l, position, seed, point);
+        LUMINA_PROFILE_END(37, surfaceSample);
+        vec3 d = point - position;
+        float distanceToPoint = length(d);
+        if (!(lightPdf > 0.0) || !(distanceToPoint > 1.0e-4)) return result;
+        direction = d / distanceToPoint;
+        traceTo = 0.0;
+    }
+    float cosine = dot(shadingNormal, direction);
+    // Same domain as BSDF continuation, which rejects these directions.
+    if (!(lightPdf > 0.0) || cosine <= 1.0e-8 || dot(geometricNormal, direction) <= 1.0e-4) return result;
+    vec3 bsdf = luminaEvaluateBsdf(material, shadingNormal, outgoing, direction);
+    if (!luminaFinite(bsdf) || dot(bsdf, bsdf) <= 1.0e-16) return result;
+    result.light = light;
+
+    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
+    if (!sun) {
+        vec3 cellOrigin = vec3(l.cell - sceneData.xyz * 16);
+        vec3 inverse = 1.0 / direction;
+        // A surface proposal may be stale. Every endpoint attributed by luminaHitCell lies
+        // within its cell expanded by 0.01, even when it has moved outside captured bounds.
+        // Only terminate-on-first-hit before that guaranteed domain; shade inside it.
+        vec3 t0 = (cellOrigin - 2.0 * LL_BOUNDS_MARGIN - origin) * inverse;
+        vec3 t1 = (cellOrigin + 1.0 + 2.0 * LL_BOUNDS_MARGIN - origin) * inverse;
+        vec3 near = min(t0, t1);
+        vec3 far = max(t0, t1);
+        float enter = max(max(near.x, near.y), max(near.z, 0.0));
+        boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
+        if (!(boxExit > enter) || (uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u) return result;
+        traceTo = max(enter - LL_BOUNDS_MARGIN, 0.0);
+    }
+    vec3 transmission = vec3(1.0);
+    LUMINA_PROFILE_BEGIN(lightVisibility);
+    bool visible = traceTo <= 0.0 || luminaTraceVisibility(origin, direction, traceTo, !sun, transmission);
+    LUMINA_PROFILE_END(39, lightVisibility);
+    if (!visible) return result;
+
+    vec3 emitted;
+    if (sun) {
+        float radius = celestialParams.z > 1.0e-5 ? celestialParams.z : 0.00465;
+        emitted = luminaSunDiskRadiance(direction, sunDirection.xyz, celestialParams.x, radius) * transmission;
+    } else {
+        LuminaBounceHit hit;
+        LUMINA_PROFILE_BEGIN(lightEndpoint);
+        bool found = luminaRayQueryNearestMaterial(origin + direction * traceTo, direction, boxExit - traceTo + LL_BOUNDS_MARGIN,
+            coneWidth + traceTo * coneSpread, coneSpread, hit);
+        LUMINA_PROFILE_END(40, lightEndpoint);
+        if (!found) return result;
+        hit.distance += traceTo;
+        if (hit.translucentLayer) {
+            luminaResolveDielectricContact(direction, coneWidth + hit.distance * coneSpread, coneSpread, hit);
+        }
+        if (!(maxDistance - hit.distance > 1.0e-4) || luminaHitCell(hit) != l.cell) return result;
+        emitted = evaluateHitEmission(hit, direction, blockLightIntensity);
+        if (inMedium) {
+            emitted *= mediumIsWater ? luminaWaterBeerLambert(hit.distance) : luminaBeerLambert(mediumColor, hit.distance);
+        }
+    }
+    if (dot(emitted, emitted) <= 1.0e-12) return result;
+
+    // Single-candidate NEE needs the marginal PDF only for a contributing endpoint. Blocked,
+    // missed and dark samples cost no second face scan; BSDF endpoints use the same PDF below.
+    if (!sun) {
+        lightPdf = luminaEmitterSurfacePdf(light, l, position, direction);
+        if (!(lightPdf > 0.0)) return result;
+    }
+
+    vec3 unweighted = bsdf * cosine * emitted / lightPdf;
+    float weight = luminaPowerHeuristic(select * lightPdf,
+        bsdfSampleCount * luminaBsdfPdf(material, shadingNormal, outgoing, direction));
+    result.score = luminaLuminance(unweighted);
+    vec3 estimate = unweighted * (weight / select);
+    result.radiance = luminaFinite(estimate) ? estimate : vec3(0.0);
+    return result;
+}
+

@@ -91,7 +91,8 @@ internal class SurfaceLightCatalog {
             total += mass[x + y * nx]
         }
         if (!(total > 0.0)) return null
-        val out = IntArray(12 + mass.size + 1)
+        // Keep the CDF as the source distribution; append alias picks and their induced PDF masses.
+        val out = IntArray(13 + mass.size * 4)
         uv.copyInto(out)
         out[4] = x0; out[5] = y0; out[6] = nx; out[7] = ny
         out[8] = atlas.width; out[9] = atlas.height
@@ -102,7 +103,37 @@ internal class SurfaceLightCatalog {
             cumulative += mass[i]
             out[13 + i] = (cumulative / total).toFloat().toRawBits()
         }
-        out[out.lastIndex] = 1f.toRawBits()
+        out[12 + mass.size] = 1f.toRawBits()
+        val aliasBase = 13 + mass.size
+        val scaled = DoubleArray(mass.size) { i ->
+            (Float.fromBits(out[13 + i]).toDouble() - Float.fromBits(out[12 + i]).toDouble()) * mass.size
+        }
+        val small = ArrayDeque<Int>()
+        val large = ArrayDeque<Int>()
+        for (i in scaled.indices) {
+            if (scaled[i] < 1.0) small.addLast(i) else large.addLast(i)
+        }
+        while (small.isNotEmpty() && large.isNotEmpty()) {
+            val low = small.removeLast()
+            val high = large.removeLast()
+            out[aliasBase + low * 2] = scaled[low].toFloat().toRawBits()
+            out[aliasBase + low * 2 + 1] = high
+            scaled[high] += scaled[low] - 1.0
+            if (scaled[high] < 1.0) small.addLast(high) else large.addLast(high)
+        }
+        for (i in small + large) {
+            out[aliasBase + i * 2] = 1f.toRawBits()
+            out[aliasBase + i * 2 + 1] = i
+        }
+        // Use the uploaded (rounded) alias thresholds on both sides of MIS, rather than assuming
+        // their induced distribution is exactly the unrounded input. Direct masses save a PDF load.
+        val aliasMass = DoubleArray(mass.size)
+        for (i in mass.indices) {
+            val threshold = Float.fromBits(out[aliasBase + i * 2]).toDouble()
+            aliasMass[i] += threshold / mass.size
+            aliasMass[out[aliasBase + i * 2 + 1]] += (1.0 - threshold) / mass.size
+        }
+        for (i in mass.indices) out[aliasBase + mass.size * 2 + i] = aliasMass[i].toFloat().toRawBits()
         return out
     }
 }

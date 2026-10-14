@@ -28,6 +28,34 @@ class SurfaceLightCatalogTest {
         }
 
     @Test
+    fun aliasPicksAndUploadedPdfAgreeIncludingDarkAndClippedTexels() {
+        for (pixels in listOf(byteArrayOf(0, 64, 0, -1), byteArrayOf(-1, -1, -1, -1), byteArrayOf(0, 0, 0, -1))) {
+            val records = face()
+            records[10] = 0.125f.toRawBits()
+            records[12] = 0.875f.toRawBits()
+            val words = build(SurfaceEmissionAtlas(4, 1, pixels), alpha(4, 1), records)
+            val descriptor = words[words[0] + 9]
+            val p = probabilities(words, descriptor)
+            val aliasBase = descriptor + 13 + p.size
+            val actual = DoubleArray(p.size)
+            for (i in p.indices) {
+                val threshold = Float.fromBits(words[aliasBase + i * 2]).toDouble()
+                val alternate = words[aliasBase + i * 2 + 1]
+                assertTrue(threshold in 0.0..1.0)
+                assertTrue(alternate in p.indices)
+                actual[i] += threshold / p.size
+                actual[alternate] += (1.0 - threshold) / p.size
+            }
+            assertEquals(1.0, actual.sum(), 1e-12)
+            for (i in p.indices) {
+                assertEquals(p[i].toDouble(), actual[i], 1e-7)
+                assertEquals(actual[i].toFloat(), Float.fromBits(words[aliasBase + p.size * 2 + i]))
+                if (p[i] == 0f) assertEquals(0.0, actual[i])
+            }
+        }
+    }
+
+    @Test
     fun darkTexelsHaveZeroMassAndRepeatedTexturesShareOneCdf() {
         val pixels = byteArrayOf(0, 64, 0, 0, -128, 0, 0, -1)
         val words = build(SurfaceEmissionAtlas(4, 2, pixels), alpha(4, 2), face() + face(1))
