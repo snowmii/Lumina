@@ -80,7 +80,7 @@ object LuminaConfig {
     var mipBias = true
     /** Learned block-light NEE (screen tiles at primary hits, block-face lists after); off = BSDF-only emitters. */
     var learnedLightSampling = false
-    /** Approximate emissive box surfaces using filtered atlas emission; requires learned lights. */
+    /** Propose emissive box directions and evaluate actual ray-hit emission; requires learned lights. */
     var surfaceNee = false
     /** Unshadowed RIS candidates per learned-light NEE ray (1 preserves the original sampler). */
     var neeCandidates = 1

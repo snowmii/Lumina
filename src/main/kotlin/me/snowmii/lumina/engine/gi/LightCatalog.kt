@@ -9,8 +9,8 @@ import net.minecraft.core.BlockPos
  *
  * Light indices stay stable while a block stays emissive, so learned lists keep pointing at the same lights
  * across rebuilds; a removed light keeps its slot with level 0 (never picked) until a new light reuses it.
- * Cone sampling uses the catalog only as a proposal. Experimental surface sampling also uses its
- * geometry/emission proxy, so staleness there can change the estimated lighting.
+ * Cone and surface sampling use the catalog only as a proposal. Emission proxies guide RIS;
+ * actual ray-hit geometry and emission supply the final estimate in both modes.
  */
 internal class LightCatalog {
     private val indexOf = HashMap<Long, Int>()

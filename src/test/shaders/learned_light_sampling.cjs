@@ -97,4 +97,33 @@ for (const count of [1, 4, 8]) for (const neeChoice of [0.5, 1]) for (const bsdf
     assert.ok(Math.abs(expectation - expectedNee) < 1e-10, `${count}: ${expectation} vs ${expectedNee}`);
     assert.ok(Math.abs(expectation + bsdf - 2) < 1e-10);
 }
-console.log('Surface area/solid-angle quadrature and RIS + proposal-partition MIS checks passed');
+// Brightness regression: complementary PDFs cannot repair different NEE and BSDF integrands.
+// Filtering encoded RGB before conversion is darker than averaging actual linear texels (Jensen).
+// Include a level-7 torch with 16x area compensation, glowstone, and a proxy-black/actually-bright texel.
+const linear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+for (const [level, boost, texels] of [[7, 16, [0.1, 0.9]], [15, 1, [0.4, 0.8]]]) {
+    const scale = level / 15 * boost * 3.5;
+    const real = texels.reduce((s, c) => s + linear(c), 0) / texels.length * scale;
+    const proxy = linear(texels.reduce((s, c) => s + c, 0) / texels.length) * scale;
+    const w = power(0.8, 0.2);
+    assert.ok(w * proxy + (1 - w) * real < 0.98 * real);
+    assert.ok(Math.abs((w * real + (1 - w) * real) / real - 1) < 1e-12);
+}
+// Enumerate two-candidate RIS when the filtering proxy is black at a genuine emitter.
+// The positive floor preserves its partition; geometry misses/blockers still contribute zero.
+{
+    const q = [0.25, 0.75], p = [0.4, 0.6], real = [3, 0];
+    const target = [1e-6, 2];
+    let nee = 0;
+    for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) {
+        const weights = [target[a] / q[a], target[b] / q[b]];
+        const sum = weights[0] + weights[1];
+        for (const [j, i] of [a, b].entries()) {
+            nee += q[a] * q[b] * weights[j] / sum * sum / (2 * weights[j])
+                * real[i] * power(q[i], p[i]) / q[i];
+        }
+    }
+    const bsdf = real.reduce((s, f, i) => s + f * power(p[i], q[i]), 0);
+    assert.ok(Math.abs((nee + bsdf) / 3 - 1) < 1e-12);
+}
+console.log('Surface PDFs, RIS/MIS and textured-emitter brightness checks passed');

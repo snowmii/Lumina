@@ -129,9 +129,19 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
             if (surface) {
                 c.directionPdf = luminaSampleLightSurface(l, position, seed, c.point);
                 vec3 d = c.point - position;
-                c.traceTo = length(d);
-                if (!(c.directionPdf > 0.0) || !(c.traceTo > 1.0e-4) || !(c.traceTo < maxDistance)) continue;
-                c.direction = d / c.traceTo;
+                float distanceToPoint = length(d);
+                if (!(c.directionPdf > 0.0) || !(distanceToPoint > 1.0e-4)) continue;
+                c.direction = d / distanceToPoint;
+                vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, c.direction);
+                vec3 cell = vec3(l.cell - sceneData.xyz * 16);
+                vec3 t0 = (cell + l.boundsMin - LL_BOUNDS_MARGIN - origin) / c.direction;
+                vec3 t1 = (cell + l.boundsMax + LL_BOUNDS_MARGIN - origin) / c.direction;
+                vec3 far = max(t0, t1);
+                c.boxExit = min(min(far.x, far.y), min(far.z, maxDistance));
+                if (!(c.boxExit > 0.0)) continue;
+                // The box is only a direction proposal. A single nearest-material query from the
+                // receiver checks blockers AND evaluates actual geometry/texels inside its bounds.
+                c.traceTo = 0.0;
             } else {
                 vec3 axis;
                 float oneMinusCos;
@@ -157,8 +167,9 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
         c.bsdfCos = bsdf * cosine;
         // t_area = luminance(Le*f*cosReceiver) * cosEmitter/dist^2. Dividing by
         // q_area = select * p(face)/area equals this solid-angle expression (sun uses angular measure).
-        // Cone mode uses a strictly positive emission proxy so dark proxy texels cannot remove true hit support.
-        vec3 targetEmission = surface || sun ? c.emission : max(c.emission, vec3(1.0e-6));
+        // Both block proposals use a positive proxy only for resampling: a dark filtered footprint
+        // must not remove support for a bright actual texel. Final emission always comes from the hit.
+        vec3 targetEmission = sun ? c.emission : max(c.emission, vec3(1.0e-6));
         c.risWeight = luminaLuminance(c.bsdfCos * targetEmission) / (c.selectPdf * c.directionPdf);
         if (!(c.risWeight > 0.0) || isnan(c.risWeight) || isinf(c.risWeight)) continue;
         weightSum += c.risWeight;
@@ -170,20 +181,12 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
     bool sun = winner.light == LL_SUN_LIGHT;
     if ((uint(lightParams.x) & LL_DEBUG_NO_NEE_TRACE) != 0u && !sun) return result;
     vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, winner.direction);
-    vec3 traceDirection = winner.direction;
     float traceTo = winner.traceTo;
-    if (surface && !sun) {
-        vec3 d = winner.point - origin;
-        float distanceToPoint = length(d);
-        traceDirection = d / max(distanceToPoint, 1.0e-12);
-        // Exclude only the endpoint; do not skip blockers a whole bounds margin before it.
-        traceTo = max(distanceToPoint - 1.0e-4, 0.0);
-    }
     vec3 transmission = vec3(1.0);
-    if (traceTo > 0.0 && !luminaTraceVisibility(origin, traceDirection, traceTo, !sun, transmission)) return result;
+    if (traceTo > 0.0 && !luminaTraceVisibility(origin, winner.direction, traceTo, !sun, transmission)) return result;
     vec3 emitted = winner.emission;
     float segmentDistance = winner.traceTo;
-    if (!surface && !sun) {
+    if (!sun) {
         LuminaBounceHit hit;
         if (!luminaRayQueryNearestMaterial(origin + winner.direction * traceTo, winner.direction,
             winner.boxExit - traceTo + LL_BOUNDS_MARGIN, coneWidth + traceTo * coneSpread, coneSpread, hit)) return result;
@@ -198,7 +201,7 @@ LuminaLightNee luminaCandidateLightNee(int entry, float beta, vec3 position, vec
     if (sun) emitted *= transmission;
     else if (inMedium) emitted *= mediumIsWater ? luminaWaterBeerLambert(segmentDistance)
         : luminaBeerLambert(mediumColor, segmentDistance);
-    if (!surface && dot(emitted, emitted) <= 1.0e-12) return result;
+    if (dot(emitted, emitted) <= 1.0e-12) return result;
     vec3 unweighted = winner.bsdfCos * emitted / winner.directionPdf;
     float q = neeChoice * winner.selectPdf * winner.directionPdf;
     // Apply the original proposal's complementary MIS partition inside the RIS integrand.
