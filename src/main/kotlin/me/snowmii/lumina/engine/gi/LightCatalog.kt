@@ -22,10 +22,9 @@ internal class LightCatalog {
     private val surfaces = SurfaceLightCatalog()
     private var surfaceWords = IntArray(0)
 
-    fun rebuildSurfaces(forEachSection: ((Int, Int, Int, IntArray) -> Unit) -> Unit) {
-        val replacement = surfaces.build(count, indexOf,
-            me.snowmii.lumina.engine.material.PbrMaterialAtlases.surfaceEmissionAtlas,
-            me.snowmii.lumina.engine.material.AtlasAlphaMask.current, forEachSection)
+    fun rebuildSurfaces(atlas: me.snowmii.lumina.engine.material.SurfaceEmissionAtlas,
+        alpha: me.snowmii.lumina.engine.material.AtlasAlphaMask, forEachSection: ((Int, Int, Int, IntArray) -> Unit) -> Unit) {
+        val replacement = surfaces.build(count, indexOf, atlas, alpha, forEachSection)
         if (!surfaceWords.contentEquals(replacement)) {
             surfaceWords = replacement
             version++

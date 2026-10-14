@@ -40,7 +40,7 @@ object LuminaFrameProfiler {
         ACCEL_BLAS_REGISTER("accel-blas-register"), DLSS("dlss"),
         GI("gi"), GI_BINDINGS("gi-bindings"), GI_COMMAND("gi-command"),
         GI_DISPATCH_RECORD("gi-dispatch-record"), TAKER_READBACK("taker-readback"), TAKER_DECODE("taker-decode"),
-        GI_SUBMIT("gi-submit"), GI_SKY_CPU("gi-sky-cpu"), COMPOSITE("composite"),
+        GI_SUBMIT("gi-submit"), GI_SKY_CPU("gi-sky-cpu"), GI_LIGHT_CATALOG("gi-light-catalog"), GI_LIGHT_SURFACES("gi-light-surfaces"), GI_LIGHT_UPLOAD("gi-light-upload"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
         GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
