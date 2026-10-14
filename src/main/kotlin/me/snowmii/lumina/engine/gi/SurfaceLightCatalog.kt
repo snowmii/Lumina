@@ -6,8 +6,9 @@ import net.minecraft.core.BlockPos
 import java.lang.ref.WeakReference
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.sqrt
 
-/** Shared texture CDFs, plus affine proposal faces per light. All offsets are relative to this payload. */
+/** Shared texel aliases and per-light face aliases. All offsets are relative to this payload. */
 internal class SurfaceLightCatalog {
     private var atlas: WeakReference<SurfaceEmissionAtlas>? = null
     private var alpha: WeakReference<AtlasAlphaMask>? = null
@@ -44,7 +45,7 @@ internal class SurfaceLightCatalog {
                 faces[index].add(records.copyOfRange(b + 1, b + 15))
             }
         }
-        val faceWords = faces.sumOf { it.size } * 11
+        val faceWords = faces.sumOf { it.size } * 22
         var end = count * 2 + faceWords
         val offsets = HashMap<List<Int>, Int>()
         for ((key, distribution) in used) {
@@ -56,13 +57,35 @@ internal class SurfaceLightCatalog {
         for (light in faces.indices) {
             out[light * 2] = cursor
             out[light * 2 + 1] = faces[light].size
-            for (face in faces[light]) {
+            val weights = DoubleArray(faces[light].size)
+            for ((i, face) in faces[light].withIndex()) {
                 face.copyInto(out, cursor, 0, 9)
                 val key = face.slice(9..12) + if (Float.fromBits(face[13]) < 0f) 1 else 0
-                out[cursor + 9] = offsets.getValue(key)
+                val distribution = used.getValue(key)
+                out[cursor + 9] = offsets.getValue(key) or (if (distribution[10] == 0) Int.MIN_VALUE else 0)
                 val encoded = Float.fromBits(face[13])
-                out[cursor + 10] = (if (encoded > 0f) encoded else 1f).toRawBits()
-                cursor += 11
+                val u = DoubleArray(3) { Float.fromBits(face[3 + it]).toDouble() }
+                val v = DoubleArray(3) { Float.fromBits(face[6 + it]).toDouble() }
+                val n = DoubleArray(3) { u[(it + 1) % 3] * v[(it + 2) % 3] - u[(it + 2) % 3] * v[(it + 1) % 3] }
+                val det = n.sumOf { it * it }
+                val uu = u.sumOf { it * it }; val vv = v.sumOf { it * it }
+                val uv = u.indices.sumOf { u[it] * v[it] }
+                for (axis in 0..2) {
+                    out[cursor + 11 + axis] = n[axis].toFloat().toRawBits()
+                    out[cursor + 14 + axis] = ((u[axis] * vv - v[axis] * uv) / det).toFloat().toRawBits()
+                    out[cursor + 17 + axis] = ((v[axis] * uu - u[axis] * uv) / det).toFloat().toRawBits()
+                }
+                weights[i] = sqrt(det) * (if (encoded > 0f) encoded else 1f) *
+                    Float.fromBits(distribution[11])
+                cursor += 22
+            }
+            // Position-independent flux weights: one O(1) pick, no receiver-dependent face scan.
+            val alias = alias(weights)
+            val base = out[light * 2]
+            for (i in weights.indices) {
+                out[base + i * 22 + 10] = alias[i * 3 + 2]
+                out[base + i * 22 + 20] = alias[i * 3]
+                out[base + i * 22 + 21] = alias[i * 3 + 1]
             }
         }
         for ((key, distribution) in used) distribution.copyInto(out, offsets.getValue(key))
@@ -80,34 +103,38 @@ internal class SurfaceLightCatalog {
         if (nx <= 0 || ny <= 0 || nx.toLong() * ny > 4096) return null
         val mass = DoubleArray(nx * ny)
         var total = 0.0
+        var firstLevel = -1.0
+        var uniform = true
         for (y in 0..<ny) for (x in 0..<nx) {
             val ax = x0 + x; val ay = y0 + y
             val level = if (mapped) (atlas.pixels[ax + ay * atlas.width].toInt() and 255) / 255.0 else 1.0
             val opacity = alpha.opacity(ax, ay)
             val coverage = if (opacity == AtlasAlphaMask.DYNAMIC_ALPHA) 1.0 else opacity / 255.0
+            val value = level * coverage
+            if (firstLevel < 0.0) firstLevel = value else if (value != firstLevel) uniform = false
             val width = minOf(u1.toDouble(), (ax + 1.0) / atlas.width) - maxOf(u0.toDouble(), ax.toDouble() / atlas.width)
             val height = minOf(v1.toDouble(), (ay + 1.0) / atlas.height) - maxOf(v0.toDouble(), ay.toDouble() / atlas.height)
             mass[x + y * nx] = level * coverage * width * height
             total += mass[x + y * nx]
         }
         if (!(total > 0.0)) return null
-        // Keep the CDF as the source distribution; append alias picks and their induced PDF masses.
-        val out = IntArray(13 + mass.size * 4)
+        // Uniform emission/coverage is a uniform rectangle, even with partially clipped edge texels.
+        // Zero texel count lets the shader skip every texture-descriptor and alias read.
+        val out = IntArray(13 + if (uniform) 0 else mass.size * 3)
         uv.copyInto(out)
         out[4] = x0; out[5] = y0; out[6] = nx; out[7] = ny
         out[8] = atlas.width; out[9] = atlas.height
-        out[10] = mass.size
+        out[10] = if (uniform) 0 else mass.size
         out[11] = (total / ((u1 - u0).toDouble() * (v1 - v0))).toFloat().toRawBits()
-        var cumulative = 0.0
-        for (i in mass.indices) {
-            cumulative += mass[i]
-            out[13 + i] = (cumulative / total).toFloat().toRawBits()
-        }
-        out[12 + mass.size] = 1f.toRawBits()
-        val aliasBase = 13 + mass.size
-        val scaled = DoubleArray(mass.size) { i ->
-            (Float.fromBits(out[13 + i]).toDouble() - Float.fromBits(out[12 + i]).toDouble()) * mass.size
-        }
+        if (!uniform) alias(mass).copyInto(out, 13)
+        return out
+    }
+
+    /** Interleaved threshold, alternate, induced PDF. No unused CDF on the GPU. */
+    private fun alias(mass: DoubleArray): IntArray {
+        val out = IntArray(mass.size * 3)
+        val total = mass.sum()
+        val scaled = DoubleArray(mass.size) { mass[it] / total * mass.size }
         val small = ArrayDeque<Int>()
         val large = ArrayDeque<Int>()
         for (i in scaled.indices) {
@@ -116,24 +143,24 @@ internal class SurfaceLightCatalog {
         while (small.isNotEmpty() && large.isNotEmpty()) {
             val low = small.removeLast()
             val high = large.removeLast()
-            out[aliasBase + low * 2] = scaled[low].toFloat().toRawBits()
-            out[aliasBase + low * 2 + 1] = high
+            out[low * 3] = scaled[low].toFloat().toRawBits()
+            out[low * 3 + 1] = high
             scaled[high] += scaled[low] - 1.0
             if (scaled[high] < 1.0) small.addLast(high) else large.addLast(high)
         }
         for (i in small + large) {
-            out[aliasBase + i * 2] = 1f.toRawBits()
-            out[aliasBase + i * 2 + 1] = i
+            out[i * 3] = 1f.toRawBits()
+            out[i * 3 + 1] = i
         }
         // Use the uploaded (rounded) alias thresholds on both sides of MIS, rather than assuming
         // their induced distribution is exactly the unrounded input. Direct masses save a PDF load.
         val aliasMass = DoubleArray(mass.size)
         for (i in mass.indices) {
-            val threshold = Float.fromBits(out[aliasBase + i * 2]).toDouble()
+            val threshold = Float.fromBits(out[i * 3]).toDouble()
             aliasMass[i] += threshold / mass.size
-            aliasMass[out[aliasBase + i * 2 + 1]] += (1.0 - threshold) / mass.size
+            aliasMass[out[i * 3 + 1]] += (1.0 - threshold) / mass.size
         }
-        for (i in mass.indices) out[aliasBase + mass.size * 2 + i] = aliasMass[i].toFloat().toRawBits()
+        for (i in mass.indices) out[i * 3 + 2] = aliasMass[i].toFloat().toRawBits()
         return out
     }
 }

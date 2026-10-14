@@ -82,6 +82,9 @@ object LuminaConfig {
     var learnedLightSampling = false
     /** Propose emissive box directions and evaluate actual ray-hit emission; requires learned lights. */
     var surfaceNee = false
+    /** Surface proposals at vertices < N (primary = 0); 0 keeps them at every learned vertex. */
+    var surfaceNeeDepth = 0
+        set(value) { field = value.coerceIn(0, 15) }
     /** Unshadowed RIS candidates per learned-light NEE ray (1 preserves the original sampler). */
     var neeCandidates = 1
     /** With learned lights: later vertices trace one ray, light NEE (path ends) or the BSDF continuation. */
@@ -140,6 +143,7 @@ object LuminaConfig {
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("learnedLightSampling")?.asBoolean?.let { learnedLightSampling = it }
             json.get("surfaceNee")?.asBoolean?.let { surfaceNee = it }
+            json.get("surfaceNeeDepth")?.asInt?.let { surfaceNeeDepth = it }
             json.get("neeCandidates")?.asInt?.let { neeCandidates = it.coerceIn(1, 8) }
             json.get("oneRayBounces")?.asBoolean?.let { oneRayBounces = it }
             json.get("learnedListShare")?.asInt?.let { learnedListShare = it.coerceIn(0, 100) }
@@ -191,6 +195,7 @@ object LuminaConfig {
             addProperty("mipBias", mipBias)
             addProperty("learnedLightSampling", learnedLightSampling)
             addProperty("surfaceNee", surfaceNee)
+            addProperty("surfaceNeeDepth", surfaceNeeDepth)
             addProperty("neeCandidates", neeCandidates)
             addProperty("oneRayBounces", oneRayBounces)
             addProperty("learnedListShare", learnedListShare)

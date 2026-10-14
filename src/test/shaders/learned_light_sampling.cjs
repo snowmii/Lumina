@@ -5,6 +5,40 @@ const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const power = (q, p) => q * q / (q * q + p * p);
 
+// Surface depth is a source-vertex decision. The endpoint may already be deeper than the limit.
+// Include global-only (-1) lists and the largest valid list offset; encoding preserves beta exactly.
+for (const enabled of [false, true]) for (const limit of [0, 1, 2, 3, 15]) {
+    for (let vertex = 0; vertex < 18; vertex++) for (const list of [-1, 0, 4096, 0x3fffffff]) {
+        const surface = enabled && (limit === 0 || vertex < limit);
+        const sourceEntry = surface ? (list < 0 ? -2 : list | 0x40000000) : list;
+        const remembered = enabled && (sourceEntry === -2 || (sourceEntry >= 0 && (sourceEntry & 0x40000000) !== 0));
+        assert.equal(remembered, surface);
+        const decoded = remembered ? (sourceEntry === -2 ? -1 : sourceEntry & ~0x40000000) : sourceEntry;
+        assert.equal(decoded, list);
+        for (const choice of [1, 0.5]) for (const candidates of [1, 4, 8]) {
+            const q = choice * 0.37 * (surface ? 0.73 : 0.19), p = 0.23;
+            const integrand = 4.7;
+            const nee = integrand * power(q, p);
+            const bsdf = integrand * power(p, q);
+            assert.ok(Math.abs(nee + bsdf - integrand) < 1e-12);
+            assert.ok(candidates >= 1); // RIS changes resampling, not the source proposal's MIS PDF.
+        }
+    }
+}
+// Check production wiring rather than letting the independent calculation above hide an off-by-one.
+{
+    const fs = require('node:fs'), path = require('node:path');
+    const shaders = path.join(__dirname, '../../main/resources/assets/lumina/shaders');
+    const main = fs.readFileSync(path.join(shaders, 'taker_gi_hw.comp'), 'utf8');
+    const lights = fs.readFileSync(path.join(shaders, 'include/learned_lights.glsl'), 'utf8');
+    assert.match(main, /luminaLearnedLightNee\(tileListEntry, luminaLightBeta\(\), 0,/);
+    assert.match(main, /luminaLearnedLightNee\(cellEntry, luminaLightBeta\(\), path.pathLength \+ 1,/);
+    assert.match(main, /neeChoice, path.pathLength \+ 1\)/);
+    assert.match(lights, /depth == 0 \|\| vertexDepth < depth/);
+    assert.match(lights, /path.lightEntry = entry >= 0 \? entry \| 0x40000000 : -2/);
+    assert.match(lights, /luminaLightSelectPdf\(entry, path.lightBeta, light\)/);
+}
+
 // The visibility split must be before the whole attribution cell, not the captured model.
 // A stale small proposal must still shade a newly enlarged emitter in the same cell.
 for (const normal of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, -1], [0.6, 0.8, 0]]) {

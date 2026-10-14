@@ -149,6 +149,10 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val neeCandidates = intOption(
         "options.lumina.nee_candidates", "options.lumina.nee_candidates.tooltip", 1, 8, LuminaConfig.neeCandidates,
     ) { LuminaConfig.neeCandidates = it }
+    private val surfaceNeeDepth = intOption(
+        "options.lumina.surface_nee_depth", "options.lumina.surface_nee_depth.tooltip", 0, 15,
+        LuminaConfig.surfaceNeeDepth,
+    ) { LuminaConfig.surfaceNeeDepth = it }
     private val oneRayBounces = OptionInstance.createBoolean(
         "options.lumina.one_ray_bounces", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.one_ray_bounces.tooltip")
@@ -243,6 +247,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(mipBias)
             addBig(learnedLightSampling)
             addBig(surfaceNee)
+            addBig(surfaceNeeDepth)
             addBig(neeCandidates)
             addBig(learnedListShare)
             addBig(learnedSunShare)

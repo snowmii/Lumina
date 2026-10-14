@@ -22,7 +22,7 @@ struct PathState {
     bool isSpecular;
     float previousBsdfPdf; // Zero for delta/dielectric events.
     // Learned block-light NEE at the vertex this ray left (learned_lights.glsl); lightBeta < 0: no emitter competitor.
-    int lightEntry;
+    int lightEntry; // bit 30 (or -2 for global-only) marks a surface proposal at the source vertex
     float lightBeta;
     vec3 lightVertex;
     int lightTrainEntry;

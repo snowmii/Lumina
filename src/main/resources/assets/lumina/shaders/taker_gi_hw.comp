@@ -414,7 +414,7 @@ void main() {
         if (tileEntry >= 0 && historyTile >= 0) lightWords[uint(tileEntry) + LL_E_HISTORY] = uint(historyTile) + 1u;
         }
         luminaSetPickSeed(pixel, -1);
-        LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), primary.surfacePos,
+        LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), 0, primary.surfacePos,
             primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
             false, false, vec3(1.0), maxDistance, distance(eye, primary.surfacePos) * coneSpread, coneSpread,
             float(sampleCount), 1.0, blockLightIntensity, seed);
@@ -447,7 +447,7 @@ void main() {
             bool validRay = generatePrimaryRay(primary, false, transmitPrimary, seed, path);
             if (!validRay) anyResolved = true;
             if (validRay && learnedLights && !primary.isDielectric) {
-                luminaRememberLightVertex(path, tileListEntry, primary.surfacePos, tileEntry, luminaLuminance(path.throughput), 1.0);
+                luminaRememberLightVertex(path, tileListEntry, primary.surfacePos, tileEntry, luminaLuminance(path.throughput), 1.0, 0);
             }
             LUMINA_PROFILE_END(2, rayGeneration);
 
@@ -669,7 +669,7 @@ void main() {
                 }
                 if (learnedHere && runNee) {
                     luminaSetPickSeed(pixel, queryStep);
-                    LuminaLightNee nee = luminaLearnedLightNee(cellEntry, luminaLightBeta(), hit.position,
+                    LuminaLightNee nee = luminaLearnedLightNee(cellEntry, luminaLightBeta(), path.pathLength + 1, hit.position,
                         lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
                         path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
                         continueChoice, neeChoice, blockLightIntensity, seed);
@@ -695,7 +695,7 @@ void main() {
                 if (learnedHere) {
                     luminaRememberLightVertex(path, cellEntry, hit.position, cellTrainEntry, luminaLuminance(event.f)
                         * max(dot(lightSurface.shadingNormal, event.direction), 0.0) / max(event.pdf, 1.0e-8),
-                        neeChoice);
+                        neeChoice, path.pathLength + 1);
                 } else if (learnedLights) {
                     // Sun-only NEE here (as with learned lights off): block emission found next is not MIS-weighted.
                     path.lightBeta = -1.0;

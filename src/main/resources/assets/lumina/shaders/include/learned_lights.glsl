@@ -35,6 +35,10 @@ const uint LL_FLAG_NO_CELLS = 16u;   // later vertices pick from the global dist
 const uint LL_FLAG_WORLD_PRIMARY = 32768u; // primary hits use world-space cells sized like screen tiles (luminaScreenCellEntry)
 const uint LL_FLAG_SURFACE_NEE = 65536u;
 bool luminaSurfaceNee() { return (uint(lightParams.x) & LL_FLAG_SURFACE_NEE) != 0u; }
+bool luminaSurfaceNeeAtDepth(int vertexDepth) {
+    int depth = int((uint(lightParams.x) >> 20u) & 15u);
+    return luminaSurfaceNee() && (depth == 0 || vertexDepth < depth);
+}
 int luminaNeeCandidates() { return 1 + int((uint(lightParams.x) >> 17u) & 7u); }
 const uint LL_FLAG_NEE_FIRST = 128u; // continue after NEE with probability I / (I + D), see luminaNeeFirstContinue
 const float LL_NEE_FIRST_MIN = 0.25;
@@ -267,7 +271,7 @@ struct LuminaLightNee {
 // One NEE sample at a non-delta vertex: the sun or one block light. entry/beta: the list to mix in (entry < 0:
 // global only). Both kinds share one visibility query call, so a warp whose lanes picked different kinds traverses
 // once, not once per kind; only block lights add a short nearest-hit query across their emissive bounds.
-LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 shadingNormal,
+LuminaLightNee luminaLearnedLightNee(int entry, float beta, int vertexDepth, vec3 position, vec3 shadingNormal,
     vec3 geometricNormal, vec3 outgoing, LuminaSurface material, bool inMedium, bool mediumIsWater, vec3 mediumColor,
     float maxDistance,
     float coneWidth, float coneSpread, float bsdfSampleCount, float neeChoice, float blockLightIntensity,
@@ -279,13 +283,14 @@ LuminaLightNee luminaLearnedLightNee(int entry, float beta, vec3 position, vec3 
     if (luminaExactDelta(material)) return result;
     if (entry < 0) beta = 0.0;
     // Keep the original operations and random sequence intact when both experiments are off.
-    if (luminaSurfaceNee() || luminaNeeCandidates() > 1) {
-        if (luminaSurfaceNee() && luminaNeeCandidates() == 1) {
+    bool surface = luminaSurfaceNeeAtDepth(vertexDepth);
+    if (surface || luminaNeeCandidates() > 1) {
+        if (surface && luminaNeeCandidates() == 1) {
             return luminaSurfaceLightNee(entry, beta, position, shadingNormal, geometricNormal, outgoing, material,
                 inMedium, mediumIsWater, mediumColor, maxDistance, coneWidth, coneSpread, bsdfSampleCount,
                 neeChoice, blockLightIntensity, seed);
         }
-        return luminaCandidateLightNee(entry, beta, position, shadingNormal, geometricNormal, outgoing, material,
+        return luminaCandidateLightNee(entry, beta, surface, position, shadingNormal, geometricNormal, outgoing, material,
             inMedium, mediumIsWater, mediumColor, maxDistance, coneWidth, coneSpread, bsdfSampleCount,
             neeChoice, blockLightIntensity, seed);
     }
@@ -387,8 +392,9 @@ float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint 
     LuminaBlockLight l = luminaLoadBlockLight(light);
     if (!(l.level > 0.0)) return 1.0;
     // RIS estimates the original proposal's MIS-partitioned integral; this is NOT the winner's marginal PDF.
-    if (luminaSurfaceNee()) {
-        float lightPdf = path.neeChoice * luminaLightSelectPdf(path.lightEntry, path.lightBeta, light)
+    if (luminaSurfaceNee() && (path.lightEntry == -2 || (path.lightEntry >= 0 && (path.lightEntry & 0x40000000) != 0))) {
+        int entry = path.lightEntry == -2 ? -1 : path.lightEntry & ~0x40000000;
+        float lightPdf = path.neeChoice * luminaLightSelectPdf(entry, path.lightBeta, light)
             * luminaEmitterSurfacePdf(light, l, path.lightVertex, path.direction);
         return luminaPowerHeuristic(path.previousBsdfPdf, lightPdf);
     }
@@ -402,7 +408,7 @@ float luminaLearnedLightHitWeight(PathState path, LuminaBounceHit hit, out uint 
 
 // The strategy this vertex's NEE used; a BSDF hit from here is weighted against it.
 void luminaRememberLightVertex(inout PathState path, int entry, vec3 position, int trainEntry, float trainWeight,
-    float neeChoice) {
+    float neeChoice, int vertexDepth) {
     path.neeChoice = neeChoice;
     path.lightEntry = entry;
     path.lightBeta = entry >= 0 ? luminaLightBeta() : 0.0;
@@ -410,6 +416,9 @@ void luminaRememberLightVertex(inout PathState path, int entry, vec3 position, i
     path.lightTrainEntry = trainEntry;
     path.lightTrainWeight = trainWeight;
     path.sunSelect = neeChoice * luminaLightSelectPdf(entry, path.lightBeta, LL_SUN_LIGHT);
+    // Remember this vertex's proposal even when the next vertex crosses surfaceNeeDepth.
+    // No extra path field/array or float rounding: word offsets occupy fewer than 30 bits.
+    if (luminaSurfaceNeeAtDepth(vertexDepth)) path.lightEntry = entry >= 0 ? entry | 0x40000000 : -2;
 }
 
 #endif

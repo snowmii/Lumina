@@ -339,6 +339,7 @@ object HardwareGiverTakerGi : AutoCloseable {
         (if (LuminaConfig.worldPrimaryLists) 32768 else 0) or
         (if (LuminaConfig.surfaceNee) 65536 else 0) or
         ((LuminaConfig.neeCandidates.coerceIn(1, 8) - 1) shl 17) or
+        (LuminaConfig.surfaceNeeDepth shl 20) or
         me.snowmii.lumina.ReferenceScenario.lightDebugFlags
 
     /** lightParams.w knob fields, layout in learned_lights.glsl. */

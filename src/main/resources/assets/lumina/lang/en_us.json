@@ -31,6 +31,8 @@
   "options.lumina.russian_roulette.tooltip": "Stochastically terminate dark paths to improve performance. Disabling forces all rays to bounce up to maximum bounces.",
   "options.lumina.learned_light_sampling": "Learned light sampling",
   "options.lumina.surface_nee": "Surface light samples",
+  "options.lumina.surface_nee_depth": "Surface sample depth",
+  "options.lumina.surface_nee_depth.tooltip": "0: all learned vertices. 1: primary only. 2: primary and first bounce. Deeper vertices use the cone sampler with matching MIS.",
   "options.lumina.surface_nee.tooltip": "With learned lights: aim at visible emissive box faces, then trace actual geometry and textured emission with one ray. Uses matching BSDF-hit MIS weights.",
   "options.lumina.nee_candidates": "Light candidates",
   "options.lumina.nee_candidates.tooltip": "With learned lights: choose among N unshadowed light candidates before tracing one shadow ray. 1 = original sampling; try 4 or 8 for denser lighting. Occluded winners still return zero.",

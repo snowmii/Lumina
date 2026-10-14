@@ -47,6 +47,7 @@ internal object ReferenceScenario {
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
         "learned" to ({ LuminaConfig.learnedLightSampling } to { v -> LuminaConfig.learnedLightSampling = v.flag() }),
         "surfaceNee" to ({ LuminaConfig.surfaceNee } to { v -> LuminaConfig.surfaceNee = v.flag() }),
+        "surfaceNeeDepth" to ({ LuminaConfig.surfaceNeeDepth } to { v -> LuminaConfig.surfaceNeeDepth = v.toInt() }),
         "neeCandidates" to ({ LuminaConfig.neeCandidates } to { v -> LuminaConfig.neeCandidates = v.toInt().coerceIn(1, 8) }),
         "oneRay" to ({ LuminaConfig.oneRayBounces } to { v -> LuminaConfig.oneRayBounces = v.flag() }),
         "oneRayContinue" to ({ LuminaConfig.oneRayContinue } to { v -> LuminaConfig.oneRayContinue = v.toInt() }),
