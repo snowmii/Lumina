@@ -14,7 +14,7 @@ import kotlin.math.pow
 /**
  * Opt-in reference tool (`-Dlumina.reference.directory=...`, Gradle `runReference`). Per view: freeze the world,
  * average `frames` resolved-radiance frames (the RR input) into a converged reference, then for each config
- * (off, learned lights, learned lights + one ray per bounce) warm up and score `measure` frames against it: relMSE after normalizing
+ * (BSDF / NEE-AT by default) warm up and score `measure` frames against it: relMSE after normalizing
  * exposure (the testbed's metric), mean-brightness ratio (bias check), wall frame time and GPU GI time.
  * Writes reference/per-config PFM + PNG and `summary.csv`, then quits.
  */
@@ -42,38 +42,34 @@ internal object ReferenceScenario {
     )
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
-    private val GPU_LIGHT_LEARN = LuminaFrameProfiler.Zone.GPU_LIGHT_LEARN.text
+    private val GPU_NEE_AT = LuminaFrameProfiler.Zone.GPU_NEE_AT.text
     /** Settings a config can change, by name: getter and setter (Boolean knobs as 0/1). */
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
-        "learned" to ({ LuminaConfig.learnedLightSampling } to { v -> LuminaConfig.learnedLightSampling = v.flag() }),
-        "surfaceNee" to ({ LuminaConfig.surfaceNee } to { v -> LuminaConfig.surfaceNee = v.flag() }),
-        "surfaceNeeDepth" to ({ LuminaConfig.surfaceNeeDepth } to { v -> LuminaConfig.surfaceNeeDepth = v.toInt() }),
-        "neeCandidates" to ({ LuminaConfig.neeCandidates } to { v -> LuminaConfig.neeCandidates = v.toInt().coerceIn(1, 8) }),
-        "oneRay" to ({ LuminaConfig.oneRayBounces } to { v -> LuminaConfig.oneRayBounces = v.flag() }),
-        "oneRayContinue" to ({ LuminaConfig.oneRayContinue } to { v -> LuminaConfig.oneRayContinue = v.toInt() }),
-        "listShare" to ({ LuminaConfig.learnedListShare } to { v -> LuminaConfig.learnedListShare = v.toInt() }),
-        "sunShare" to ({ LuminaConfig.learnedSunShare } to { v -> LuminaConfig.learnedSunShare = v.toInt() }),
-        "depth" to ({ LuminaConfig.learnedLightDepth } to { v -> LuminaConfig.learnedLightDepth = v.toInt() }),
-        "cells" to ({ LuminaConfig.learnedCellLists } to { v -> LuminaConfig.learnedCellLists = v.flag() }),
-        "neeFirst" to ({ LuminaConfig.neeFirstContinuation } to { v -> LuminaConfig.neeFirstContinuation = v.flag() }),
-        "sharedPick" to ({ LuminaConfig.sharedLightPick } to { v -> LuminaConfig.sharedLightPick = v.toInt() }),
+        "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
+        "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
+        "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
+        "candidates" to ({ LuminaConfig.neeAtCandidates } to { v -> LuminaConfig.neeAtCandidates = v.toInt() }),
+        "localShare" to ({ LuminaConfig.neeAtLocalShare } to { v -> LuminaConfig.neeAtLocalShare = v.toInt() }),
+        "globalFeedback" to ({ LuminaConfig.neeAtGlobalFeedback } to { v -> LuminaConfig.neeAtGlobalFeedback = v.toInt() }),
+        "historyDropoff" to ({ LuminaConfig.neeAtHistoryDropoff } to { v -> LuminaConfig.neeAtHistoryDropoff = v.toDouble() }),
+        "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
+        "rrStart" to ({ LuminaConfig.russianRouletteStart } to { v -> LuminaConfig.russianRouletteStart = v.toInt() }),
         "firefly" to ({ LuminaConfig.fireflyFilter } to { v -> LuminaConfig.fireflyFilter = v.toInt() }),
-        "worldPrimary" to ({ LuminaConfig.worldPrimaryLists } to { v -> LuminaConfig.worldPrimaryLists = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
-        "halfRes" to ({ LuminaConfig.halfResolutionBounces } to { v -> LuminaConfig.halfResolutionBounces = v.flag() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
-        "debugFlags" to ({ lightDebugFlags } to { v -> lightDebugFlags = v.toInt() }),
+        "relief" to ({ LuminaConfig.reliefEnabled } to { v -> LuminaConfig.reliefEnabled = v.flag() }),
+        "neeVertex" to ({ LuminaConfig.neeAtMaxVertex } to { v -> LuminaConfig.neeAtMaxVertex = v.toInt() }),
     )
     private fun String.flag() = this == "1" || this == "true"
 
     /**
-     * `-Dlumina.reference.configs=name:knob=value,knob=value;...` with knobs from [knobs] (debugFlags:
-     * learned_lights_data.glsl LL_DEBUG_*); unnamed knobs keep the player's settings. Default: off / learned.
+     * `-Dlumina.reference.configs=name:knob=value,knob=value;...` with knobs from [knobs].
+     * Unnamed knobs keep the player's settings. Default: BSDF / NEE-AT.
      * Index 0 is also the config the reference is rendered with.
      */
-    private val configs = (System.getProperty("lumina.reference.configs") ?: "off:learned=0;learned:learned=1")
+    private val configs = (System.getProperty("lumina.reference.configs") ?: "bsdf:neeAt=0;nee-at:neeAt=1")
         .split(';').filter { it.isNotBlank() }.map { spec ->
             val name = spec.substringBefore(':')
             name to spec.substringAfter(':', "").split(',').filter { it.isNotBlank() }.associate {
@@ -82,10 +78,6 @@ internal object ReferenceScenario {
                 key to value
             }
         }
-
-    /** Extra lightParams.x bits for cost experiments; 0 outside them. */
-    @Volatile var lightDebugFlags = 0
-        private set
 
     private val motion = System.getProperty("lumina.reference.motion", "true").toBoolean()
     private const val MOTION_SETTLE = 150
@@ -108,6 +100,8 @@ internal object ReferenceScenario {
     private var count = 0
     private var width = 0
     private var height = 0
+    private var renderWidth = 0
+    private var renderHeight = 0
     private var sum = DoubleArray(0)
     private var reference = FloatArray(0)
     private var exposure = 1.0
@@ -120,7 +114,7 @@ internal object ReferenceScenario {
     /** Per-pixel count of invalid RR color while measuring (saved as `*_invalid.png` when any). */
     private var invalidHits = IntArray(0)
     /** GPU zone durations (ms) while measuring; wall time would include this tool's own readback. */
-    private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_LIGHT_LEARN to ArrayList())
+    private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_NEE_AT to ArrayList())
     /** Wall time between frame starts while measuring (includes this tool's readback). */
     private val wallMs = ArrayList<Double>()
     private var lastTick = 0L
@@ -139,7 +133,13 @@ internal object ReferenceScenario {
     private val perfOnly = java.lang.Boolean.getBoolean("lumina.reference.perf")
 
     @JvmStatic
-    fun wantsRadiance(): Boolean = active && !perfOnly && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP
+    fun wantsRadiance(): Boolean = active && !perfOnly && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP &&
+        !(LuminaConfig.referenceMode && phase == Phase.REFERENCE && HardwareGiverTakerGi.referenceSamples() < LuminaConfig.referenceSamples)
+
+    fun rendered(width: Int, height: Int) {
+        renderWidth = width
+        renderHeight = height
+    }
 
     fun recordGpu(zone: String, nanos: Long) {
         if (phase == Phase.MEASURE) gpuMs.getOrPut(zone) { ArrayList() }.add(nanos / 1e6)
@@ -176,29 +176,38 @@ internal object ReferenceScenario {
             }
             Phase.SETTLE -> {
                 hold(mc)
+                HardwareGiverTakerGi.discardRadiance()
                 if (now - phaseStart >= settleSeconds * 1_000_000_000L) {
                     setConfig(configs[0].second)
                     if (perfOnly) { config = 0; startConfig(now); return }
                     begin(Phase.REFERENCE, now)
-                    HardwareGiverTakerGi.pollRadiance()
+                    HardwareGiverTakerGi.discardRadiance()
                 }
             }
             Phase.REFERENCE -> {
                 hold(mc)
+                if (LuminaConfig.referenceMode && HardwareGiverTakerGi.referenceSamples() < LuminaConfig.referenceSamples) {
+                    HardwareGiverTakerGi.discardRadiance()
+                    return
+                }
                 val frame = poll() ?: return
-                for (i in frame.indices) sum[i] += frame[i]
-                if (++count < referenceFrames) return
-                reference = FloatArray(sum.size) { (sum[it] / count).toFloat() }
+                if (referenceFrames == 1) reference = frame else {
+                    for (i in frame.indices) sum[i] += frame[i]
+                    if (++count < referenceFrames) return
+                    reference = FloatArray(sum.size) { (sum[it] / count).toFloat() }
+                }
                 exposure = 0.18 / reference.average().coerceAtLeast(1e-12)
                 write("v${view}_reference", reference)
+                if (LuminaConfig.referenceMode) logger.info("Saved reference at {} spp", HardwareGiverTakerGi.referenceSamples())
                 config = 0
                 startConfig(now)
             }
             Phase.WARMUP -> {
                 hold(mc)
+                HardwareGiverTakerGi.discardRadiance()
                 if (++count >= warmupFrames) {
                     begin(Phase.MEASURE, now)
-                    HardwareGiverTakerGi.pollRadiance()
+                    HardwareGiverTakerGi.discardRadiance()
                 }
             }
             Phase.MEASURE -> {
@@ -395,7 +404,7 @@ internal object ReferenceScenario {
             check(phase == Phase.REFERENCE && count == 0) { "Resolution changed during the reference run" }
             width = size.first
             height = size.second
-            sum = DoubleArray(frame.size)
+            sum = if (referenceFrames > 1) DoubleArray(frame.size) else DoubleArray(0)
         }
         return frame
     }
@@ -413,7 +422,7 @@ internal object ReferenceScenario {
 
     private fun finishConfig() {
         val name = configs[config].first
-        last?.let { write("v${view}_$name", it) }
+        last?.let { write("v${view}_${if (name == "reference") "reference_sample" else name}", it) }
         if (invalidHits.any { it > 0 }) {
             val image = BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY)
             for (y in 0..<height) for (x in 0..<width) {
@@ -426,10 +435,13 @@ internal object ReferenceScenario {
         val frame = gpuMs.getValue(GPU_FRAME)
         val gi = gpuMs.getValue(GPU_GI)
         val row = listOf(view, name, errors.mean(), brightness.mean(), frame.mean(), frame.p95(), gi.mean(), gi.p95(),
-            gpuMs.getValue(GPU_LIGHT_LEARN).mean().let { if (it.isNaN()) 0.0 else it }, errors.size, LuminaConfig.takerSamplesPerPixel, LuminaConfig.takerMaxBounces, width, height).joinToString(",") +
+            gpuMs.getValue(GPU_NEE_AT).mean().let { if (it.isNaN()) 0.0 else it }, if (perfOnly) count else errors.size,
+            if (LuminaConfig.referenceMode) 1 else LuminaConfig.takerSamplesPerPixel, LuminaConfig.takerMaxBounces,
+            renderWidth, renderHeight).joinToString(",") +
             (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
         rows += row
         logger.info("Reference result {}", row)
+        if (LuminaConfig.referenceMode) logger.info("Reference accumulation {}/{} spp", HardwareGiverTakerGi.referenceSamples(), LuminaConfig.referenceSamples)
         // Every GPU zone (nested parents included: never sum them) plus wall time, for per-pass breakdowns.
         for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
             if (ms.isNotEmpty()) zoneRows += "$view,$name,$zone,${ms.mean()},${ms.p95()},${ms.size}"
@@ -439,6 +451,7 @@ internal object ReferenceScenario {
     private fun finish(mc: Minecraft) {
         phase = Phase.DONE
         setConfig(original)
+        ReferenceWorld.release()
         // The freeze is saved with the world; put the game rules back to their defaults before it is saved.
         mc.singleplayerServer?.let { server ->
             server.execute {
@@ -448,8 +461,9 @@ internal object ReferenceScenario {
             }
         }
         val out = checkNotNull(directory)
+        Files.createDirectories(out)
         Files.writeString(out.resolve("summary.csv"), buildString {
-            append("view,config,relmse,brightness_ratio,gpu_frame_ms,gpu_frame_ms_p95,gi_ms,gi_ms_p95,light_learn_ms,frames,spp,bounces,width,height")
+            append("view,config,relmse,brightness_ratio,gpu_frame_ms,gpu_frame_ms_p95,gi_ms,gi_ms_p95,nee_at_ms,frames,spp,bounces,width,height")
             if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker,flicker_p99_levels")
             append(",invalid_frames,invalid_color_px,invalid_normal_px,invalid_diffuse_px,invalid_specular_px")
             appendLine()

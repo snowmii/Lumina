@@ -52,10 +52,12 @@ const titles = {
   'profile-hud':'Profiler HUD statistics refresh',
   'g-frame':'Whole frame (GPU)','g-world':'World raster / G-buffer','g-lumina':'Lumina total (GPU)','g-scene-copy':'Scene color copy',
   'g-accel':'Acceleration total (GPU)','g-accel-blas':'BLAS total (uploads + builds)','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
-  'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-clear':'Accumulation clear','g-sky-cache':'Sky cache prepare (GPU)',
-  'g-reflection':'Reflection dispatch + barrier','g-refl':'Reflection dispatch + barrier','g-taker':'Taker dispatch','g-giver':'Direct sun dispatch + barrier',
-  'g-sun-bounce':'Sun bounce dispatch + barrier','g-sun-propagate':'Sun bounce propagation + barriers','g-resolve':'Sun cache / spatial GI resolve','g-light-learn':'Learned light list resolve',
-  'g-exposure':'Exposure meter dispatch + barrier','g-reflection-composite':'Reflection composite + barrier','g-refl-composite':'Reflection composite + barrier',
+  'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
+  'g-taker':'Taker ray path trace dispatch','g-nee-at':'NEE-AT prepare total (GPU)',
+  'g-nee-environment':'NEE-AT sky environment build','g-nee-histogram':'NEE-AT light power histogram',
+  'g-nee-proxies':'NEE-AT global proxies build','g-nee-feedback':'NEE-AT feedback compaction',
+  'g-nee-tiles':'NEE-AT screen tiles bitonic sort','g-rr-disocclusion':'RR history reset & disocclusion',
+  'g-exposure':'Exposure meter dispatch + barrier',
   'g-copy':'Guides / radiance copies + barriers','g-composite':'Preview composite (GPU)','g-dlss-total':'DLSS total','g-dlss-motion':'DLSS motion preparation',
   'g-dlss-rr':'DLSS RR (includes SR fallback if needed)','g-dlss-sr':'DLSS SR','g-dlss-output-copy':'DLSS output copy','g-dlss-fg-start':'FG setup / tagging',
   'g-dlss-fg-end':'FG tagging / handoff',
@@ -90,7 +92,6 @@ const titles = {
   'cpu/gi':'GI render total (CPU)','gi':'GI render total (CPU)',
   'cpu/gi-bindings':'Descriptor & texture bindings','gi-bindings':'Descriptor & texture bindings',
   'cpu/gi-command':'GI command buffer recording','gi-command':'GI command buffer recording',
-  'cpu/gi-sky-cpu':'Sky cache prepare (CPU)','gi-sky-cpu':'Sky cache prepare (CPU)',
   'cpu/gi-submit':'GI command buffer submit','gi-submit':'GI command buffer submit',
   'cpu/composite':'Preview composite (CPU)','composite':'Preview composite (CPU)',
   'feature-prepare':'Feature preparation (dispatcher)','cpu/feature-prepare':'Feature preparation (dispatcher)',
@@ -123,7 +124,7 @@ function load(capture){
  cpuValues=data.frames.map(f=>{const v={};for(const s of f.cpu?.spans||[])v['cpu/'+s.name]=(v['cpu/'+s.name]||0)+s.durationNs;if(Number.isFinite(f.cpu?.frameIntervalNs))v['wall/frame-interval']=f.cpu.frameIntervalNs;return v});
  names=[...new Set(data.frames.flatMap(f=>f.spans.map(s=>s.name)))];
  $('status').textContent=`${data.frames.length} RT frames · ${data.capturedAt} · timestamp period ${data.timestampPeriodNs} ns/tick · dropped spans ${data.droppedSpans}`;
- const settings=[...new Set(data.frames.filter(f=>f.settings).map(f=>`${f.settings.width}×${f.settings.height}, ${f.settings.bounces} bounces, ${f.settings.samplesPerPixel} spp, sun bounces ${f.settings.sunRayBounces ?? '?'}, RR guides ${f.settings.rrGuides === undefined ? '?' : f.settings.rrGuides ? 'on' : 'off'}, checkerboard GI ${f.settings.checkerboard === undefined ? '?' : f.settings.checkerboard ? 'on' : 'off'}, half-resolution later bounces ${f.settings.halfResolutionBounces === undefined ? '?' : f.settings.halfResolutionBounces ? 'on' : 'off'}`))];
+ const settings=[...new Set(data.frames.filter(f=>f.settings).map(f=>`${f.settings.width}×${f.settings.height}, ${f.settings.bounces} total / ${f.settings.diffuseBounces ?? '?'} diffuse bounces, ${f.settings.samplesPerPixel} spp, NEE-AT ${f.settings.neeAt ? 'on' : 'off'} (${f.settings.neeCandidates ?? '?'} candidates), reference ${f.settings.referenceMode ? 'on' : 'off'}, RR guides ${f.settings.rrGuides ? 'on' : 'off'}`))];
  $('notes').textContent=data.measurement+' Render settings: '+(settings.join(' / ')||[...new Set((data.taker||[]).map(s=>`${s.width}×${s.height}`))].join(' / ')||'not recorded')+(settings.length>1?' — mixed settings; capture a stable run for comparison.':'');
  if(data.complete === false){
   $('status').textContent+=` | INCOMPLETE: ${data.frames.length} / ${data.requestedFrames} frames`;
@@ -148,12 +149,19 @@ function taker(){
   return;
  }
  const stages=samples[0].stages.map((s,i)=>({name:s.name,ticks:samples.reduce((n,f)=>n+f.stages[i].ticks,0),calls:samples.reduce((n,f)=>n+f.stages[i].calls,0)}));
- const path=stages.filter(s=>!s.name.startsWith('  ')&&!s.name.startsWith('Query step'));
- const inside=stages.filter(s=>s.name.startsWith('  '));
+ // Two leading spaces per nesting level; each indented row is counted only inside the row above it.
+ const depth=s=>(s.name.length-s.name.trimStart().length)>>1;
  const steps=stages.filter(s=>s.name.startsWith('Query step'));
- const query=stages.find(s=>s.name==='Nearest-material query (inclusive)');
- const residual={name:'Unaccounted query time (clock boundaries)',ticks:Math.max(0,(query?query.ticks:0)-inside.reduce((n,s)=>n+s.ticks,0)),calls:0};
- for(const [title,group] of [['Path stages (nearest query includes its children)',path],['Inside nearest-material query (children of query total)',inside.concat([residual])],['Nearest-material query by query step',steps]]){
+ const groups=[['Path stages (inclusive rows include their children)',stages.filter(s=>depth(s)===0&&!s.name.startsWith('Query step'))]];
+ stages.forEach((parent,i)=>{
+  const kids=[];
+  for(let j=i+1;j<stages.length&&depth(stages[j])>depth(parent);j++)if(depth(stages[j])===depth(parent)+1)kids.push(stages[j]);
+  if(!kids.length)return;
+  const residual={name:'Unaccounted (clock boundaries, uninstrumented work)',ticks:Math.max(0,parent.ticks-kids.reduce((n,s)=>n+s.ticks,0)),calls:0};
+  groups.push([`Inside ${parent.name.trim()} (children of its total)`,kids.concat([residual])]);
+ });
+ if(steps.length)groups.push(['Nearest-material query by query step',steps]);
+ for(const [title,group] of groups){
   const header=document.createElement('tr');const c=cell(header,title);c.colSpan=5;$('takerCosts').append(header);
   const total=group.reduce((n,s)=>n+s.ticks,0)||1;
   for(const s of group){const r=document.createElement('tr');cell(r,s.name);cell(r,s.ticks.toLocaleString());cell(r,s.calls.toLocaleString());cell(r,s.calls?(s.ticks/s.calls).toFixed(1):'—');cell(r,(s.ticks/total*100).toFixed(1)+'%');$('takerCosts').append(r)}

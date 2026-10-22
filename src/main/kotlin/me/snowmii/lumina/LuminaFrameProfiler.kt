@@ -1,11 +1,12 @@
 package me.snowmii.lumina
 
-import me.snowmii.vklib.api.ProfileLabel
-import me.snowmii.vklib.api.ProfileSpan
+import me.snowmii.lumina.vk.ProfileLabel
+import me.snowmii.lumina.vk.ProfileSpan
 import it.unimi.dsi.fastutil.objects.Object2LongMap
 import it.unimi.dsi.fastutil.objects.Object2LongMaps
-import me.snowmii.vklib.api.Profiler
-import me.snowmii.vklib.api.VulkanContextListeners
+import me.snowmii.lumina.vk.GpuBreadcrumbs
+import me.snowmii.lumina.vk.Profiler
+import me.snowmii.lumina.vk.VulkanContextListeners
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import org.slf4j.LoggerFactory
 import java.util.ArrayDeque
@@ -16,7 +17,7 @@ import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDebugUtilsLabelEXT
 
-/** Shared render profiler. Capture stays engine-free in vk-lib; this is Minecraft lifecycle/display glue. */
+/** Shared render profiler with Minecraft lifecycle/display glue. */
 object LuminaFrameProfiler {
     enum class Zone(val text: String) {
         FRAME("frame"), ACQUIRE("swapchain-acquire"), UPDATE("update"), EXTRACT("extract"),
@@ -40,7 +41,7 @@ object LuminaFrameProfiler {
         ACCEL_BLAS_REGISTER("accel-blas-register"), DLSS("dlss"),
         GI("gi"), GI_BINDINGS("gi-bindings"), GI_COMMAND("gi-command"),
         GI_DISPATCH_RECORD("gi-dispatch-record"), TAKER_READBACK("taker-readback"), TAKER_DECODE("taker-decode"),
-        GI_SUBMIT("gi-submit"), GI_SKY_CPU("gi-sky-cpu"), GI_LIGHT_CATALOG("gi-light-catalog"), GI_LIGHT_SURFACES("gi-light-surfaces"), GI_LIGHT_UPLOAD("gi-light-upload"), COMPOSITE("composite"),
+        GI_SUBMIT("gi-submit"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
         GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
@@ -49,13 +50,9 @@ object LuminaFrameProfiler {
         GPU_ACCEL_OPACITY("g-accel-opacity"), GPU_ACCEL_BUILD("g-accel-build"),
         GPU_ACCEL_UPLOAD("g-accel-upload"),
         GPU_ACCEL_BARRIER("g-accel-barrier"),
-        GPU_CLEAR("g-clear"), GPU_SKY_CACHE("g-sky-cache"),
-        GPU_REFLECTION("g-reflection"),
-        GPU_TAKER("g-taker"), GPU_GIVER("g-giver"),
-        GPU_SUN_BOUNCE("g-sun-bounce"),
-        GPU_RESOLVE("g-resolve"), GPU_EXPOSURE("g-exposure"), GPU_LIGHT_LEARN("g-light-learn"),
+        GPU_SKY_CACHE("g-sky-cache"),
+        GPU_TAKER("g-taker"), GPU_TAKER_NEE("g-taker-nee"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
         GPU_RR_DISOCCLUSION("g-rr-disocclusion"),
-        GPU_REFLECTION_COMPOSITE("g-reflection-composite"),
         GPU_COPY("g-copy"),
     }
 
@@ -107,6 +104,7 @@ object LuminaFrameProfiler {
             cachedDebugLines = emptyList()
             lastDebugComputeNanos = 0L
             runCatching { previous?.profiler?.close() }
+            GpuBreadcrumbs.install(context)
             runCatching {
                 val profiler = Profiler.create(context, Profiler.Config(256))
                 state = State(context, profiler, Zone.entries.associateWith { profiler.label(it.text) })
@@ -249,11 +247,11 @@ object LuminaFrameProfiler {
 
     internal fun finishCaptureOnWorldExit() = capture?.finishOnWorldExit()
     internal fun markTakerInstrumented(id: Long) { capture?.instrumented?.add(id) }
-    internal fun isTakerInstrumented(): Boolean = capture?.instrumented?.contains(currentFrameId()) == true
     internal fun recordTaker(sample: TakerSample) { capture?.recordTaker(sample) }
     internal fun recordSettings(settings: GpuCaptureSettings) { capture?.recordSettings(currentFrameId(), settings) }
 
     private fun beginDebugLabel(commandBuffer: VkCommandBuffer, name: String) {
+        GpuBreadcrumbs.begin(commandBuffer, name)
         if (commandBuffer.capabilitiesInstance.vkCmdBeginDebugUtilsLabelEXT != 0L) {
             MemoryStack.stackPush().use { stack ->
                 val label = VkDebugUtilsLabelEXT.calloc(stack)
@@ -264,7 +262,8 @@ object LuminaFrameProfiler {
         }
     }
 
-    private fun endDebugLabel(commandBuffer: VkCommandBuffer) {
+    private fun endDebugLabel(commandBuffer: VkCommandBuffer, name: String) {
+        GpuBreadcrumbs.end(commandBuffer, name)
         if (commandBuffer.capabilitiesInstance.vkCmdEndDebugUtilsLabelEXT != 0L) {
             EXTDebugUtils.vkCmdEndDebugUtilsLabelEXT(commandBuffer)
         }
@@ -277,7 +276,7 @@ object LuminaFrameProfiler {
             try {
                 scope.close()
             } finally {
-                endDebugLabel(commandBuffer)
+                endDebugLabel(commandBuffer, zone.text)
             }
         }
     }
@@ -289,7 +288,7 @@ object LuminaFrameProfiler {
             try {
                 scope.close()
             } finally {
-                endDebugLabel(commandBuffer)
+                endDebugLabel(commandBuffer, label)
             }
         }
     }
@@ -385,7 +384,6 @@ object LuminaFrameProfiler {
         val gi = cpu[Zone.GI.text]
         val bindings = cpu[Zone.GI_BINDINGS.text]
         val giCmd = cpu[Zone.GI_COMMAND.text]
-        val sky = cpu[Zone.GI_SKY_CPU.text]
         val giSubmit = cpu[Zone.GI_SUBMIT.text]
         val composite = cpu[Zone.COMPOSITE.text]
         val blit = cpu[Zone.BLIT.text]
@@ -449,17 +447,15 @@ object LuminaFrameProfiler {
         if (worldSubLine != null) lines.add(worldSubLine)
         lines.add("    Lumina RT   : ${cpuValue(cpu[Zone.LUMINA.text])} ms$luminaDetail")
         lines.add(accelSubLine)
-        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)}, sky ${cpuValue(sky)} ms | skips ${me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.deferredFrames}")
+        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)} ms | skips ${me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.deferredFrames}")
         if (engineWaitLine != null) lines.add(engineWaitLine)
         lines.add("  GPU elapsed (3s avg / max ms; nested scopes overlap)")
         lines.add("    Samples ${gpuValuesList.size} | lag ${gpuLag ?: "-"} frames | pending $pendingGpuSpans | dropped $droppedGpuSpans")
         lines.add("    Whole frame : ${cpuValue(gpu[Zone.GPU_FRAME.text])} ms  (raster ${ms(gpu[Zone.GPU_WORLD.text]?.meanNanos ?: 0L)}, copy ${ms(gpu[Zone.GPU_BLIT.text]?.meanNanos ?: 0L)})")
         lines.add("    Total GI    : ${ms(totalGpuMeanNanos)} / ${ms(singleFrameGpuPeakNanos)} ms")
-        lines.add("      Reflection: ${cpuValue(giGpu[Zone.GPU_REFLECTION.text])} ms")
-        lines.add("      IndirectGI: ${cpuValue(giGpu[Zone.GPU_TAKER.text])} ms")
-        lines.add("      Direct Sun: ${cpuValue(giGpu[Zone.GPU_GIVER.text])} ms")
-        lines.add("      Resolve   : ${cpuValue(giGpu[Zone.GPU_RESOLVE.text])} ms")
-        lines.add("      Misc GI   : sky ${ms(giGpu[Zone.GPU_SKY_CACHE.text]?.meanNanos ?: 0L)}, exp ${ms(giGpu[Zone.GPU_EXPOSURE.text]?.meanNanos ?: 0L)}, comp ${ms(giGpu[Zone.GPU_REFLECTION_COMPOSITE.text]?.meanNanos ?: 0L)}, copy ${ms(giGpu[Zone.GPU_COPY.text]?.meanNanos ?: 0L)} ms")
+        lines.add("      NEE-AT    : ${cpuValue(giGpu[Zone.GPU_NEE_AT.text])} ms")
+        lines.add("      Path rays : ${cpuValue(giGpu[Zone.GPU_TAKER.text])} ms")
+        lines.add("      Misc GI   : sky ${ms(giGpu[Zone.GPU_SKY_CACHE.text]?.meanNanos ?: 0L)}, exp ${ms(giGpu[Zone.GPU_EXPOSURE.text]?.meanNanos ?: 0L)}, copy ${ms(giGpu[Zone.GPU_COPY.text]?.meanNanos ?: 0L)} ms")
         lines.add(asBuildLine)
 
         val dlssTotal = gpu["g-dlss-total"]
@@ -510,7 +506,7 @@ object LuminaFrameProfiler {
     private fun ms(nanos: Long): String = profilerMilliseconds(nanos)
 
     private data class State(
-        val context: me.snowmii.vklib.api.VulkanContext,
+        val context: me.snowmii.lumina.vk.VulkanContext,
         val profiler: Profiler,
         val labels: Map<Zone, ProfileLabel>,
     ) {

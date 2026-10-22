@@ -1,8 +1,7 @@
 package me.snowmii.lumina
 
-import com.google.gson.GsonBuilder
-import me.snowmii.vklib.api.ProfileSnapshot
-import me.snowmii.vklib.api.ProfileSpan
+import me.snowmii.lumina.vk.ProfileSnapshot
+import me.snowmii.lumina.vk.ProfileSpan
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -12,8 +11,9 @@ import java.util.concurrent.TimeUnit
 private const val DEFAULT_CAPTURE_DELAY_SECONDS = 5L
 private const val MAX_CAPTURE_DELAY_SECONDS = 3600L
 private const val CAPTURE_PROGRESS_SECONDS = 5L
+private val CAPTURE_FRAME_STAGES = setOf("g-world", "g-gi")
 
-/** Bounded capture of complete RT frames; file generation happens after sampling, off the render thread. */
+/** Bounded capture of world frames; file generation happens after sampling, off the render thread. */
 internal class PipelineCapture(
     private val directory: Path,
     private val frameCount: Int,
@@ -45,9 +45,9 @@ internal class PipelineCapture(
         val start = firstRtNanos
         val remaining = start?.let { delayNanos - (nanoTime() - it) } ?: 0L
         return exportStatus ?: when {
-            start == null -> "Waiting for GI frames (enter a world with Lumina enabled)"
+            start == null -> "Waiting for world frames (enter a world)"
             remaining > 0L -> "Settling: ${TimeUnit.NANOSECONDS.toSeconds(remaining - 1L) + 1L}s remaining"
-            seen < warmup -> "Warmup: $seen / $warmup GI frames"
+            seen < warmup -> "Warmup: $seen / $warmup world frames"
             else -> "Recording: ${frames.size} / $frameCount frames"
         }
     }
@@ -123,7 +123,8 @@ internal class PipelineCapture(
         }
         timings.trim()
         for ((id, spans) in gpuByFrame) {
-            if (spans.none { it.label().name() == "g-gi" }) continue
+            // Startup world frames matter even while acceleration/GI is not ready yet.
+            if (spans.none { it.label().name() in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
             val frameStreaming = streaming.remove(id)
             val frameTiming = timings.take(id)
@@ -147,8 +148,9 @@ internal class PipelineCapture(
 internal data class GpuCaptureSpan(val id: Long, val parent: Long, val name: String, val startTick: String,
     val offsetNs: Long, val durationNs: Long)
 internal data class GpuCaptureSettings(val width: Int, val height: Int, val bounces: Int, val samplesPerPixel: Int,
-    val pbrDepthMultiplier: Float, val maxDistance: Float, val sunRayBounces: Int = 0, val rrGuides: Boolean = false,
-    val halfResolutionBounces: Boolean = false, val checkerboard: Boolean = false, val fixedSeed: Int? = null)
+    val pbrDepthMultiplier: Float, val maxDistance: Float, val rrGuides: Boolean = false,
+    val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
+    val referenceMode: Boolean = false, val fixedSeed: Int? = null)
 internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
     val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val streaming: StreamingFrameStats? = null)
 internal data class StreamingFrameStats(val pending: Int, val ready: Int, val offered: Long, val completed: Long,
@@ -198,7 +200,7 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
     val droppedSpans: Long, val warmupFrames: Int, val frames: List<GpuCaptureFrame>,
     val taker: List<TakerSample> = emptyList(),
     val measurement: String = "Vulkan TOP_OF_PIPE to BOTTOM_OF_PIPE; elapsed intervals include waits and overlap. " +
-        "Nanoseconds are units, not guaranteed 1 ns precision. Only complete frames with GI are sampled.",
+        "Nanoseconds are units, not guaranteed 1 ns precision. World frames include startup before GI is ready.",
     val complete: Boolean = true,
     val requestedFrames: Int = frames.size,
     val completionReason: String? = null,
