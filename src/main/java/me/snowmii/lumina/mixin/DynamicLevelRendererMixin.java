@@ -34,7 +34,7 @@ public abstract class DynamicLevelRendererMixin {
     }
 
     @org.spongepowered.asm.mixin.Unique
-    private me.snowmii.vklib.api.Profiler.Scope graphSetupScope;
+    private me.snowmii.lumina.vk.Profiler.Scope graphSetupScope;
 
     @WrapOperation(method = "render", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;prepareFrame(Lnet/minecraft/client/renderer/SubmitNodeStorage;)Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;"))

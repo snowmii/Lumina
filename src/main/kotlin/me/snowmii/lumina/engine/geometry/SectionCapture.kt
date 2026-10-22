@@ -9,6 +9,11 @@ import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.StainedGlassBlock
+import net.minecraft.world.level.block.TintedGlassBlock
+import net.minecraft.world.level.block.TransparentBlock
+import net.minecraft.world.level.block.state.BlockState
 import java.nio.ByteOrder
 
 private const val SECTION_SIZE = 16
@@ -27,7 +32,39 @@ class SectionCapture(
     /** Section-local BLAS triangles from the completed raster mesh. */
     val fallback: PackedTriangles,
     val canonical: CanonicalCapture,
+    /** [mediumCells] codes, or null when the section has no translucent geometry. */
+    val mediumCells: IntArray? = null,
 )
+
+/** Medium cells of a section plus a one-block border: 18³ bytes, x fastest, four per int. */
+internal const val MEDIUM_CELLS_SPAN = SECTION_SIZE + 2
+internal const val MEDIUM_CELLS_WORDS = (MEDIUM_CELLS_SPAN * MEDIUM_CELLS_SPAN * MEDIUM_CELLS_SPAN + 3) / 4
+
+// Cell codes; must match LUMINA_CELL_* in rt_query.glsl.
+private const val CELL_AIR = 0
+private const val CELL_WATER = 1
+private const val CELL_GLASS = 2 // 3..18: stained glass, one code per dye colour
+private const val CELL_OTHER = 255
+
+/** What a ray crossing the cell meets: air, a still water volume, a full glass block, or anything else. */
+private fun mediumCell(state: BlockState): Int = when (val block = state.block) {
+    Blocks.WATER -> CELL_WATER
+    is StainedGlassBlock -> CELL_GLASS + 1 + block.color.id
+    is TintedGlassBlock -> CELL_OTHER
+    is TransparentBlock -> CELL_GLASS
+    else -> if (state.isAir) CELL_AIR else CELL_OTHER
+}
+
+private fun mediumCells(region: BlockAndTintGetter, origin: BlockPos): IntArray {
+    val words = IntArray(MEDIUM_CELLS_WORDS)
+    val pos = BlockPos.MutableBlockPos()
+    for (y in -1..SECTION_SIZE) for (z in -1..SECTION_SIZE) for (x in -1..SECTION_SIZE) {
+        val code = mediumCell(region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)))
+        val index = ((y + 1) * MEDIUM_CELLS_SPAN + (z + 1)) * MEDIUM_CELLS_SPAN + (x + 1)
+        words[index ushr 2] = words[index ushr 2] or (code shl ((index and 3) * 8))
+    }
+    return words
+}
 
 private class CaptureScratch {
     val quadVertices = FloatArray(12)
@@ -62,9 +99,11 @@ fun captureSectionQuads(
     val scratch = captureScratch.get()
     val builder = scratch.builder
     builder.clear()
+    var hasTranslucent = false
     walkQuads(SectionQuadConsumer { layer, vertices, uvs, colors, meshEmission ->
         val opaque = layer == ChunkSectionLayer.SOLID
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
+        hasTranslucent = hasTranslucent || translucent
         val cell = EmissiveCellResolver.cellIndexFromQuad(vertices)
         val emission = normalizedLightLevel(PbrMaterialAtlases.emissionCandidateStrength(uvs),
             meshEmission.toFloat())
@@ -78,7 +117,8 @@ fun captureSectionQuads(
     })
     val fallback = builder.buildHw()
     return SectionCapture(epoch, connectivity, fallback,
-        CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision))
+        CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
+        if (hasTranslucent) mediumCells(region, origin) else null)
 }
 
 /** Scan block states and walk compiled quads once for hardware ray capture. */

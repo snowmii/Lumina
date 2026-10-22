@@ -18,7 +18,7 @@ import org.lwjgl.system.MemoryUtil
 internal class SodiumDynamicVertexConsumer(
     delegate: VertexConsumer,
     primitiveSize: Int,
-    emit: (FloatArray, FloatArray, FloatArray, FloatArray) -> Unit,
+    emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
 ) : DynamicVertexConsumer(delegate, primitiveSize, emit), VertexBufferWriter {
 
     override fun canUseIntrinsics(): Boolean {
@@ -37,6 +37,7 @@ internal class SodiumDynamicVertexConsumer(
         val posOffset = offsets[VertexFormatOffsetCache.POSITION]
         val colorOffset = offsets[VertexFormatOffsetCache.COLOR]
         val uvOffset = offsets[VertexFormatOffsetCache.UV]
+        val lightOffset = offsets[VertexFormatOffsetCache.LIGHT]
 
         var currentPtr = ptr
         for (i in 0 until count) {
@@ -80,6 +81,12 @@ internal class SodiumDynamicVertexConsumer(
                 alpha[vertex] = 1f
             }
 
+            if (lightOffset >= 0) {
+                lights[vertex] = MemoryUtil.memGetInt(currentPtr + lightOffset)
+            } else {
+                lights[vertex] = 0
+            }
+
             currentPtr += stride
         }
         flushPrimitive()
@@ -91,7 +98,7 @@ internal object SodiumVertexConsumerFactory {
     fun create(
         delegate: VertexConsumer,
         primitiveSize: Int,
-        emit: (FloatArray, FloatArray, FloatArray, FloatArray) -> Unit,
+        emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
     ): DynamicVertexConsumer {
         return SodiumDynamicVertexConsumer(delegate, primitiveSize, emit)
     }

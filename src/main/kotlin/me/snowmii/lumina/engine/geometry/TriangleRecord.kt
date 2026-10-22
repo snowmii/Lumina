@@ -9,7 +9,7 @@ import kotlin.math.sqrt
  * ```
  * uvec4 uv01:    u0, v0, u1, v1                      (float bits)
  * uvec4 uv2Meta: u2, v2, flags, encoded emission     (float bits except flags)
- * uvec4 frame:   snorm16 n.xy | n.z,0 | reserved ; unorm8 tint rgb
+ * uvec4 frame:   snorm16 n.xy | n.z,spare | spare ; unorm8 tint rgb
  * ```
  * Three aligned 16-byte loads replace the previous 19 scalar floats (76 bytes, 4-byte aligned).
  */
@@ -26,6 +26,7 @@ object TriangleRecord {
     const val FLAG_TILED = 4
     const val FLAG_LEFT_HANDED = 8
     const val FLAG_PLACEMENT_SHADING = 16
+    const val FLAG_TANGENT = 1 shl 12
 
 
 
@@ -68,6 +69,29 @@ object TriangleRecord {
         out[base + 9] = packSnorm2x16(nz, 0f)
         out[base + 10] = 0
         out[base + 11] = packUnorm4x8(tintR, tintG, tintB, 0f)
+    }
+
+    /** Solid faces use the spare halfwords for their UV tangent. */
+    fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
+        if (out[base + 6] and LAYER_MASK != LAYER_SOLID) return
+        val du1 = positionsAndUvs[p + 11] - positionsAndUvs[p + 9]
+        val dv1 = positionsAndUvs[p + 12] - positionsAndUvs[p + 10]
+        val du2 = positionsAndUvs[p + 13] - positionsAndUvs[p + 9]
+        val dv2 = positionsAndUvs[p + 14] - positionsAndUvs[p + 10]
+        val determinant = du1 * dv2 - dv1 * du2
+        if (determinant == 0f || !determinant.isFinite()) return
+        val sign = if (determinant < 0f) -1f else 1f
+        val tx = ((positionsAndUvs[p + 3] - positionsAndUvs[p]) * dv2 -
+            (positionsAndUvs[p + 6] - positionsAndUvs[p]) * dv1) * sign
+        val ty = ((positionsAndUvs[p + 4] - positionsAndUvs[p + 1]) * dv2 -
+            (positionsAndUvs[p + 7] - positionsAndUvs[p + 1]) * dv1) * sign
+        val tz = ((positionsAndUvs[p + 5] - positionsAndUvs[p + 2]) * dv2 -
+            (positionsAndUvs[p + 8] - positionsAndUvs[p + 2]) * dv1) * sign
+        val length = sqrt(tx * tx + ty * ty + tz * tz)
+        if (length <= 0f || !length.isFinite()) return
+        out[base + 6] = out[base + 6] or FLAG_TANGENT or (if (sign < 0f) FLAG_LEFT_HANDED else 0)
+        out[base + 9] = (out[base + 9] and 0xFFFF) or (packSnorm2x16(0f, tx / length) and -0x10000)
+        out[base + 10] = packSnorm2x16(ty / length, tz / length)
     }
 
     /** Direct geometric normal from triangle edge cross product. */

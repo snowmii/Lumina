@@ -16,8 +16,7 @@ public abstract class DynamicParticleRendererMixin {
         target = "Lnet/minecraft/client/renderer/state/level/QuadParticleRenderState;buildLayer(Lnet/minecraft/client/particle/SingleQuadParticle$Layer;Lcom/mojang/blaze3d/vertex/VertexConsumer;)V"))
     private void lumina$captureParticles(QuadParticleRenderState state, SingleQuadParticle.Layer layer,
         VertexConsumer consumer, Operation<Void> original) {
-        VertexConsumer captured = layer.translucent() ? consumer :
-            DynamicGeometryCapture.wrapTexture(consumer, layer.textureAtlasLocation(), true);
+        VertexConsumer captured = DynamicGeometryCapture.wrapParticleTexture(consumer, layer.textureAtlasLocation(), layer.translucent());
         original.call(state, layer, captured);
         DynamicGeometryCapture.finishConsumers();
     }
