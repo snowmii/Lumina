@@ -1,6 +1,5 @@
 """Focused GPU test for:
-1. 2D Texel-DDA POM edge cases (axis-aligned, diagonal corners, L1 budget clamp, sidewall normal).
-2. Two-sided BSDF energy conservation and PDF consistency (luminaBsdfPdf == luminaBsdfPdfPrepared).
+1. Two-sided BSDF energy conservation and PDF consistency (luminaBsdfPdf == luminaBsdfPdfPrepared).
 2. Particle non-refractive smoke transmission and shadow attenuation.
 """
 from pathlib import Path

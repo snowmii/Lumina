@@ -59,7 +59,6 @@ internal object ReferenceScenario {
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
-        "relief" to ({ LuminaConfig.reliefEnabled } to { v -> LuminaConfig.reliefEnabled = v.flag() }),
         "neeVertex" to ({ LuminaConfig.neeAtMaxVertex } to { v -> LuminaConfig.neeAtMaxVertex = v.toInt() }),
     )
     private fun String.flag() = this == "1" || this == "true"

@@ -18,8 +18,6 @@
   "options.lumina.sun_disk_size": "Sun disk size",
   "options.lumina.block_light_intensity": "Block light intensity",
   "options.lumina.pbr_depth": "PBR depth multiplier",
-  "options.lumina.relief": "Relief mapping",
-  "options.lumina.relief.tooltip": "Enable resource-pack height relief in primary views and ray hits. Applies immediately and preserves your PBR depth multiplier when disabled.",
   "options.lumina.pbr_depth.tooltip": "Scales resource-pack height in primary views and reflections. 0x disables relief; 1x is the original depth. Try 4x for shallow maps. Applies immediately without reloading textures.",
   "options.lumina.taker_max_bounces": "Total bounces",
   "options.lumina.taker_samples_per_pixel": "Samples per pixel",

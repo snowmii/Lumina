@@ -8,18 +8,12 @@ Use JDK 25 and keep the sibling `mc-dlss` checkout beside Lumina for the current
 
 At runtime mc-dlss supplies the shared `ImageBinding` API and Vulkan image helper, so it must be installed. DLSS upscaling and ray reconstruction can remain disabled; Lumina owns its Vulkan context, memory helpers, acceleration structures and profiler.
 
-## PBR surface relief
+## PBR surfaces
 
-Opaque surfaces use shared parallax occlusion mapping in primary shading and ray-traced
-reflections/GI, using height from [LabPBR `_n` alpha](https://shaderlabs.org/wiki/LabPBR_Material_Standard).
-Pause menu → **Lumina Options → PBR depth multiplier** adjusts relief live from 0x
-(off) to 10x in 0.25x steps. The default is 1x; try 4x for shallow maps such as SPBR.
-The value is saved as `pbrDepthMultiplier` in `config/lumina.json`. Each 1x corresponds
-to a maximum depth of `0.05` blocks. Missing maps stay flat; glass is excluded.
-The existing normal/AO atlas stores normal XY in RG, height in B, and AO in A.
-A raised one-texel sprite/frame rim prevents atlas bleed, and relief fades at grazing angles
-and when the sampling budget is exceeded. Silhouettes, cast shadows, and hit distances
-still use the actual triangles, preserving the existing acceleration and depth contracts.
+Opaque surfaces use [LabPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard) normal,
+specular and emission maps in primary shading and ray-traced reflections/GI. Parallax
+occlusion mapping was removed: surfaces are shaded on the actual triangles, and resource-pack
+height is not used. The normal/AO atlas stores normal XY in RG, height in B, and AO in A.
 
 Check with `gradlew.bat test compileHwTakerShader compileNeeAtPrepareShader compileNeeAtEnvironmentShader`.
 
@@ -73,7 +67,7 @@ raw JSON and CSV under `build/reports/gpu/`. The game closes automatically after
 stage averages/p95/max, frame history and nested intervals; load another JSON with
 the report's file picker. Override counts with `-Pprofile.frames=12000 -Pprofile.warmup=300`
 and the startup delay with `-Pprofile.delaySeconds=60`. Frame data includes render
-resolution, bounce/sample counts, relief multiplier and trace distance.
+resolution, bounce/sample counts, PBR depth multiplier and trace distance.
 
 Captures also save CPU scopes and start-to-start frame intervals, joined to delayed
 GPU results by frame ID. The report includes CPU work, lock waits, and frame pacing;

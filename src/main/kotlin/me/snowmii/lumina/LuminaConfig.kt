@@ -64,13 +64,10 @@ object LuminaConfig {
     var sunIntensityMultiplier = 1.0
     var sunDiskSizeDegrees = 2.0
     var blockLightIntensityMultiplier = 1.0
-    var reliefEnabled = true
     var pbrDepthMultiplier = 1.0
         set(value) {
             field = if (value.isFinite()) value.coerceIn(0.0, MAX_PBR_DEPTH_MULTIPLIER) else 1.0
         }
-    val effectivePbrDepthMultiplier: Float
-        get() = if (reliefEnabled) pbrDepthMultiplier.toFloat() else 0f
     var transparentIor = DEFAULT_TRANSPARENT_IOR
         set(value) {
             field = if (value.isFinite()) value.coerceIn(MIN_TRANSPARENT_IOR, MAX_TRANSPARENT_IOR) else DEFAULT_TRANSPARENT_IOR
@@ -136,7 +133,6 @@ object LuminaConfig {
             }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
             json.get("pbrDepthMultiplier")?.asDouble?.let { pbrDepthMultiplier = it }
-            json.get("reliefEnabled")?.asBoolean?.let { reliefEnabled = it }
             json.get("transparentIor")?.asDouble?.let { transparentIor = it }
 
             val legacyTaker = json.get("ambientMaxBounces")?.asInt
@@ -197,7 +193,6 @@ object LuminaConfig {
             addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES))
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
             addProperty("pbrDepthMultiplier", pbrDepthMultiplier)
-            addProperty("reliefEnabled", reliefEnabled)
             addProperty("transparentIor", transparentIor)
             addProperty("takerMaxBounces", takerMaxBounces.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES))
             addProperty("takerSamplesPerPixel", takerSamplesPerPixel.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES))

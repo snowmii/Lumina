@@ -79,14 +79,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         { LuminaConfig.sunDiskSizeDegrees = it * 9.9 + 0.1 },
     )
     private val blockLightIntensity = intensityOption("options.lumina.block_light_intensity", LuminaConfig.blockLightIntensityMultiplier) { LuminaConfig.blockLightIntensityMultiplier = it }
-    private val relief = OptionInstance.createBoolean(
-        "options.lumina.relief", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.relief.tooltip")
-        ), LuminaConfig.reliefEnabled,
-    ) {
-        LuminaConfig.reliefEnabled = it
-        Lumina.luminaRenderer.requestHistoryReset()
-    }
     private val pbrDepth = OptionInstance(
         "options.lumina.pbr_depth", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.pbr_depth.tooltip")
@@ -238,7 +230,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(sunIntensity)
             addBig(sunDiskSize)
             addBig(blockLightIntensity)
-            addBig(relief)
             addBig(pbrDepth)
             addBig(takerMaxBounces)
             addBig(diffuseMaxBounces)
