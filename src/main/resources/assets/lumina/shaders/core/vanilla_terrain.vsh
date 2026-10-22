@@ -39,6 +39,8 @@ layout(location = 12) flat out vec3 luminaViewNormal;
 
 void main() {
     vec3 pos = Position + (ChunkPosition - CameraBlockPos) + CameraOffset;
+#ifdef LUMINA_NORMALS
+#endif
     vec4 viewPos = ModelViewMat * vec4(pos, 1.0);
     gl_Position = ProjMat * viewPos;
 

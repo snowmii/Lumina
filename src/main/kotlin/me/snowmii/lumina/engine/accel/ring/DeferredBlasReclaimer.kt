@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel.ring
 
-import me.snowmii.vklib.api.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuCompletionToken
 import org.slf4j.LoggerFactory
 
 /**

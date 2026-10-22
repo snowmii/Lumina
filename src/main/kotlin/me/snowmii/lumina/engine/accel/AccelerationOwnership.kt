@@ -1,9 +1,12 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.vklib.api.BufferRange
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.VulkanMemory
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import me.snowmii.lumina.vk.BufferRange
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
 import java.util.Collections
@@ -353,10 +356,11 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
     private val groups: Map<Int, ResourceGroup<R>>,
 ) {
     constructor(sections: Map<Long, R>, copy: Boolean = true) : this(
-        if (copy) HashMap(sections) else sections,
-        sections.entries.groupBy { groupIndex(it.key) }.mapValues { (_, entries) ->
-            ResourceGroup(entries.associate { it.key to it.value })
-        },
+        if (copy) {
+            if (sections is Long2ObjectOpenHashMap<R>) sections.clone()
+            else Long2ObjectOpenHashMap(sections)
+        } else sections,
+        buildResourceGroups(sections),
     )
     private var ownerLive = true
     private var references = 1
@@ -437,6 +441,42 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
 
     companion object {
         private fun groupIndex(key: Long): Int = it.unimi.dsi.fastutil.HashCommon.mix(key).toInt() and 255
+
+        private fun <R : SnapshotResource> buildResourceGroups(sections: Map<Long, R>): Map<Int, ResourceGroup<R>> {
+            if (sections.isEmpty()) return emptyMap()
+            val groupBuilders = Int2ObjectOpenHashMap<Long2ObjectOpenHashMap<R>>()
+            if (sections is Long2ObjectOpenHashMap<R>) {
+                val iter = sections.long2ObjectEntrySet().fastIterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    val key = entry.longKey
+                    val group = groupIndex(key)
+                    var bucket = groupBuilders.get(group)
+                    if (bucket == null) {
+                        bucket = Long2ObjectOpenHashMap<R>()
+                        groupBuilders.put(group, bucket)
+                    }
+                    bucket.put(key, entry.value)
+                }
+            } else {
+                for ((key, value) in sections) {
+                    val group = groupIndex(key)
+                    var bucket = groupBuilders.get(group)
+                    if (bucket == null) {
+                        bucket = Long2ObjectOpenHashMap<R>()
+                        groupBuilders.put(group, bucket)
+                    }
+                    bucket.put(key, value)
+                }
+            }
+            val result = Int2ObjectOpenHashMap<ResourceGroup<R>>(groupBuilders.size)
+            val groupIter = groupBuilders.int2ObjectEntrySet().fastIterator()
+            while (groupIter.hasNext()) {
+                val entry = groupIter.next()
+                result.put(entry.intKey, ResourceGroup(entry.value))
+            }
+            return result
+        }
     }
 
     class Pin<R : SnapshotResource> internal constructor(private val snapshot: SceneSnapshot<R>) {

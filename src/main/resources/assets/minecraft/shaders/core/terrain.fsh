@@ -51,9 +51,6 @@ vec4 calculateFinalColor(vec4 color) {
 
 void main() {
     vec2 materialUv = texCoord0;
-#if defined(LUMINA_NORMALS) && !defined(LUMINA_TRANSLUCENT_LAYER) && !defined(OIT_ALPHA_ONLY)
-    materialUv = luminaRasterParallaxUv(Sampler0, texCoord0, luminaViewPosition);
-#endif
     vec2 texelSize = 1.0 / TextureSize;
     vec4 texel = UseRgss == 1
         ? sampleRGSS(Sampler0, materialUv, texelSize)

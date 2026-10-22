@@ -3,6 +3,7 @@
 
 #include <minecraft:fog.glsl>
 #include <minecraft:globals.glsl>
+#include <minecraft:projection.glsl>
 #include <minecraft:texture_sampling.glsl>
 #include <minecraft:oit.glsl>
 #include <minecraft:terrainglobals.glsl>
@@ -53,7 +54,8 @@ vec4 calculateFinalColor(vec4 color) {
 void main() {
 #if defined(LUMINA_NORMALS) && !defined(OIT_ALPHA_ONLY)
     luminaShadeTerrain(Sampler0, texCoord0, 1.0 / TextureSize, UseRgss == 1,
-        luminaTint, luminaViewPosition, luminaViewNormal, luminaVanillaEmission, luminaSkyExposure);
+        luminaTint, luminaViewPosition, luminaViewNormal, luminaVanillaEmission, luminaSkyExposure
+    );
 #else
     vec2 materialUv = texCoord0;
     vec2 texelSize = 1.0 / TextureSize;

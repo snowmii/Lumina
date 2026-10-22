@@ -4,15 +4,15 @@ import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.vklib.api.AccelerationStructure
-import me.snowmii.vklib.api.BufferRange
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuBarriers
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.GpuUploadArena
-import me.snowmii.vklib.api.VulkanAlignments
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.VulkanMemory
+import me.snowmii.lumina.vk.AccelerationStructure
+import me.snowmii.lumina.vk.BufferRange
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuUploadArena
+import me.snowmii.lumina.vk.VulkanAlignments
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.core.SectionPos
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -130,6 +130,8 @@ internal class SceneAcceleration(
     private var committedScene = SceneSnapshot<CachedBlas>(emptyMap(), copy = false)
     private var committedDynamicScene = SceneSnapshot<CachedBlas>(emptyMap(), copy = false)
     private val committedDynamicInputs = HashMap<Long, SectionBuildPacket>()
+    private val cachedDynamicTextures = java.util.IdentityHashMap<IntArray, GpuBufferArena.Slice>()
+    private var cachedDynamicTexturesEpoch = -1L
     private val txDynamicBlas = LinkedHashMap<Long, CachedBlas>()
     private val txDynamicInputs = HashMap<Long, SectionBuildPacket>()
     private val txEmptyBuilds = ArrayList<SectionBuildPacket>()
@@ -235,7 +237,9 @@ internal class SceneAcceleration(
         )
         successorScene.markUsed(completionToken)
         val previousDynamicScene = committedDynamicScene
-        val successorDynamicScene = if (txDynamicBlas.isEmpty() && previousDynamicScene.sections.isEmpty()) {
+        val dynamicUnchanged = txDynamicBlas.size == previousDynamicScene.sections.size &&
+            txDynamicBlas.all { (k, v) -> previousDynamicScene.sections[k] === v }
+        val successorDynamicScene = if (dynamicUnchanged) {
             previousDynamicScene
         } else {
             SceneSnapshot(txDynamicBlas, copy = true)
@@ -470,8 +474,10 @@ internal class SceneAcceleration(
                         continue
                     }
                     val bytes = input.cost.transientBytes
-                    val persistentBytes = input.cost.metadataBytes + input.cost.accelerationStorageBytes +
-                        (input.textureWords?.size ?: 0) * Int.SIZE_BYTES.toLong()
+                    val textureWords = input.textureWords
+                    val texturePersistentBytes = if (textureWords != null && input.epoch == cachedDynamicTexturesEpoch &&
+                        cachedDynamicTextures.containsKey(textureWords)) 0L else (textureWords?.size ?: 0) * Int.SIZE_BYTES.toLong()
+                    val persistentBytes = input.cost.metadataBytes + input.cost.accelerationStorageBytes + texturePersistentBytes
                     if (persistentBytes > persistentBytesRemaining) continue
                     if (dynamicBytes + bytes > MAX_DYNAMIC_TRANSIENT_BYTES || !buildPlanner.reserveTransient(bytes)) continue
                     persistentBytesRemaining -= persistentBytes
@@ -634,6 +640,11 @@ internal class SceneAcceleration(
         val previousDynamicScene = committedDynamicScene
         committedDynamicScene = SceneSnapshot(emptyMap(), copy = false)
         committedDynamicInputs.clear()
+        for (slice in cachedDynamicTextures.values) {
+            retireBuffer(slice)
+        }
+        cachedDynamicTextures.clear()
+        cachedDynamicTexturesEpoch = -1L
         previousDynamicScene.release(freeList)
         committedVisibleKeys = emptySet()
         previousScene.release(freeList)
@@ -820,6 +831,9 @@ internal class SceneAcceleration(
                                 MemoryUtil.memPutFloat(addr + 28, transform[7] + (input.sectionY - cameraSectionY) * 16f)
                                 MemoryUtil.memPutFloat(addr + 44, transform[11] + (input.sectionZ - cameraSectionZ) * 16f)
                             }
+                            // Particles never block light: shadow rays skip their instances by mask.
+                            if (input.particle) MemoryUtil.memPutInt(addr + 48,
+                                (PARTICLE_INSTANCE_MASK shl 24) or (MemoryUtil.memGetInt(addr + 48) and 0x00FFFFFF))
                         }
                         addr += 64
                         d++
@@ -905,7 +919,9 @@ internal class SceneAcceleration(
                 txTransientBuffers.remove(it)
                 it.close()
             }
-            textureDevice?.close()
+            if (!rebuild.input.dynamic) {
+                textureDevice?.close()
+            }
         }
 
         fun toCachedBlas(): CachedBlas {
@@ -921,7 +937,8 @@ internal class SceneAcceleration(
                 flattened.geometryCounts.size,
                 rebuild.debugBounds,
                 rebuild.micromap,
-                textureDevice,
+                if (rebuild.input.dynamic) null else textureDevice,
+                rebuild.input.accel.mayContainGlass(),
             )
             acceleration = null
             accelerationStorage = null
@@ -944,14 +961,16 @@ internal class SceneAcceleration(
         var acceleration: AccelerationStructure? = null
         var textureDevice: GpuBufferArena.Slice? = null
         try {
-            input.textureWords?.let { textureDevice = uploadIntArray(cmd, it, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) }
+            input.textureWords?.let { textureDevice = resolveDynamicTextureSlice(cmd, it, input.epoch) }
             val flattened = input.prepared
             traceCommandPhase("BLAS_UPLOAD") {
                 "section=${input.key} revision=${rebuild.revision} triangles=${flattened.triangleCount} " +
                     "geometries=${flattened.geometryCounts.contentToString()}"
             }
+            val mediumCells = input.accel.mediumCells
             if (input.accel.triangleCount > 0) {
-                fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs)
+                fallbackAttrs = uploadTriangleRecords(cmd,
+                    if (mediumCells == null) input.accel.attrs else input.accel.attrs + mediumCells)
             }
             positionsDevice = uploadTransientFloatArray(
                 cmd,
@@ -962,6 +981,8 @@ internal class SceneAcceleration(
             )
             txTransientBuffers += positionsDevice
             val fallbackAddress = fallbackAttrs?.deviceAddress(device) ?: 0L
+            val mediumCellsAddress = if (mediumCells == null || fallbackAddress == 0L) 0L
+                else fallbackAddress + input.accel.attrs.size * Int.SIZE_BYTES.toLong()
             accelerationStorage = persistentArena.allocate(
                 input.sizing.storageBytes,
                 alignments.accelerationStructureStorage(),
@@ -981,6 +1002,7 @@ internal class SceneAcceleration(
                 val flags = (if (textureDevice != null) GEOMETRY_FLAG_CUSTOM_TEXTURE else 0) or
                     (if (input.dynamic) GEOMETRY_FLAG_DYNAMIC else 0) or
                     (if (input.dynamicTransform != null) 8 else 0) or
+                    (if (input.particle) GEOMETRY_FLAG_PARTICLE else 0) or
                     GEOMETRY_FLAG_DIRECT
                 val source = input.geometrySources.getOrNull(i)
                 tableRecords += GeometryTableRecord(
@@ -988,7 +1010,7 @@ internal class SceneAcceleration(
                     0L,
                     fallbackAddress,
                     0L, // Reserved former canonical shading pointer.
-                    0L, // Reserved former direct-light catalog pointer.
+                    mediumCellsAddress,
                     refBase,
                     count,
                     flags,
@@ -1020,7 +1042,9 @@ internal class SceneAcceleration(
                 txTransientBuffers.remove(it)
                 it.close()
             }
-            textureDevice?.close()
+            if (!rebuild.input.dynamic) {
+                textureDevice?.close()
+            }
             throw t
         }
     }
@@ -1057,7 +1081,7 @@ internal class SceneAcceleration(
                 }
             }
             val hasOpacity = preparedBuilds.any {
-                it.rebuild.input.opacity.indices.isNotEmpty() && it.rebuild.micromap.handle != 0L
+                it.rebuild.input.opacity.indices.isNotEmpty()
             }
             if (hasOpacity) {
                 val opacityScope = if (LuminaFrameProfiler.isCapturing())
@@ -1066,7 +1090,9 @@ internal class SceneAcceleration(
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_OPACITY_RECORD).use {
                         for (prep in preparedBuilds) {
                             val input = prep.rebuild.input
-                            if (input.opacity.indices.isNotEmpty() && prep.rebuild.micromap.handle != 0L) {
+                            // Special-index-only packets have no micromap object, but the BLAS
+                            // still consumes their opaque/transparent/unknown index buffer.
+                            if (input.opacity.indices.isNotEmpty()) {
                                 val buildScratchAddress = scratchAddress(prep.rebuild.scratchOffset)
                                 prep.opacityIndexAddress = prep.rebuild.micromap.record(cmd, input.opacity, buildScratchAddress) { size, fill ->
                                     val buffer = allocTransient(size, 256L)
@@ -1084,13 +1110,16 @@ internal class SceneAcceleration(
             }
 
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS_BUILD_CPU).use {
+                // One build call per chunk: every build's structs live on the thread's 64 KiB LWJGL
+                // stack, which hundreds of dynamic objects in one frame overflowed.
+                for (chunkStart in preparedBuilds.indices step BLAS_BUILDS_PER_CALL)
                 MemoryStack.stackPush().use { stack ->
-                    val count = preparedBuilds.size
+                    val count = minOf(BLAS_BUILDS_PER_CALL, preparedBuilds.size - chunkStart)
                     val pInfos = VkAccelerationStructureBuildGeometryInfoKHR.calloc(count, stack)
                     val ppBuildRangeInfos = stack.mallocPointer(count)
 
                     for (b in 0 until count) {
-                        val prep = preparedBuilds[b]
+                        val prep = preparedBuilds[chunkStart + b]
                         val input = prep.rebuild.input
                         val flattened = input.prepared
                         val geometryCount = flattened.geometryCounts.size
@@ -1235,12 +1264,6 @@ internal class SceneAcceleration(
 
 
 
-    private fun uploadFloatArray(cmd: VkCommandBuffer, data: FloatArray, usage: Int): GpuBufferArena.Slice =
-        uploadToDevice(cmd, (data.size * 4).coerceAtLeast(4).toLong(), usage) { dst ->
-            dst.asFloatBuffer().put(data)
-            dst.position(data.size * 4)
-        }
-
     private fun uploadTransientFloatArray(
         cmd: VkCommandBuffer,
         data: FloatArray,
@@ -1260,6 +1283,21 @@ internal class SceneAcceleration(
             dst.asIntBuffer().put(data)
             dst.position(data.size * Int.SIZE_BYTES)
         }
+
+    private fun resolveDynamicTextureSlice(cmd: VkCommandBuffer, words: IntArray, epoch: Long): GpuBufferArena.Slice {
+        if (epoch != cachedDynamicTexturesEpoch) {
+            for (slice in cachedDynamicTextures.values) {
+                retireBuffer(slice)
+            }
+            cachedDynamicTextures.clear()
+            cachedDynamicTexturesEpoch = epoch
+        }
+        val existing = cachedDynamicTextures[words]
+        if (existing != null) return existing
+        val slice = uploadIntArray(cmd, words, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+        cachedDynamicTextures[words] = slice
+        return slice
+    }
 
     /** Packed [TriangleRecord] stream; the shader loads it as 16-byte aligned uvec4s. */
     private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray): GpuBufferArena.Slice {
@@ -1430,7 +1468,7 @@ internal class SceneAcceleration(
         MemoryUtil.memPutLong(addr + 8, record.resolvedShadingAddress)
         MemoryUtil.memPutLong(addr + 16, record.fallbackAttrsAddress)
         MemoryUtil.memPutLong(addr + 24, record.shadingAddress)
-        MemoryUtil.memPutLong(addr + 32, record.directLightsAddress)
+        MemoryUtil.memPutLong(addr + 32, record.mediumCellsAddress)
         MemoryUtil.memPutLong(addr + 40, record.textureAddress)
 
         MemoryUtil.memPutInt(addr + 48, record.primitiveRefBase)
@@ -1470,7 +1508,8 @@ internal class SceneAcceleration(
             MemoryUtil.memPutFloat(addr + 44, tz)
 
             val customIndex = slotId * GEOMETRIES_PER_SLOT
-            MemoryUtil.memPutInt(addr + 48, (0xFF shl 24) or (customIndex and 0x00FFFFFF))
+            val mask = if (blas.glass) TERRAIN_INSTANCE_MASK or GLASS_INSTANCE_MASK else TERRAIN_INSTANCE_MASK
+            MemoryUtil.memPutInt(addr + 48, (mask shl 24) or (customIndex and 0x00FFFFFF))
             MemoryUtil.memPutInt(addr + 52, KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR shl 24)
             MemoryUtil.memPutLong(addr + 56, blas.address)
         } else {
@@ -1485,7 +1524,7 @@ internal class SceneAcceleration(
         isFullSync: Boolean,
     ) {
         if (isFullSync) {
-            // ReGIR scans the entire prefix exposed by the dynamic suffix, including unused slots.
+            // Initialize the entire descriptor prefix before the dynamic suffix, including unused slots.
             val totalSlots = registry.capacity
             val bytes = totalSlots * SLOT_GEOMETRY_BYTES
             if (bytes > 0L) {
@@ -1593,6 +1632,11 @@ internal class SceneAcceleration(
         val previousDynamicScene = committedDynamicScene
         committedDynamicScene = SceneSnapshot(emptyMap(), copy = false)
         committedDynamicInputs.clear()
+        for (slice in cachedDynamicTextures.values) {
+            slice.close()
+        }
+        cachedDynamicTextures.clear()
+        cachedDynamicTexturesEpoch = -1
         previousDynamicScene.release(freeList)
         freeList.collect(context.completedToken())
         for (i in 0..<TLAS_RING_SIZE) {
@@ -1625,6 +1669,7 @@ internal class SceneAcceleration(
         val debugBounds: AccelDebugBlas,
         private val micromap: OpacityMicromap,
         private val texture: GpuBufferArena.Slice? = null,
+        val glass: Boolean = true,
     ) : SnapshotResource(context.lastSubmittedToken()), AutoCloseable {
         val sourceSections: Set<Long> = debugBounds.sourceSections.ifEmpty {
             setOf(SectionPos.asLong(SectionPos.blockToSectionCoord(debugBounds.minBlockX),
@@ -1666,18 +1711,14 @@ internal class SceneAcceleration(
         var scratchSlice: GpuBufferArena.Slice? = null
         var scratchCapacity = 0L
         var terrainInstanceCount = 0
-        var terrainGeometryCount = 0
         var originX = 0
         var originY = 0
         var originZ = 0
 
-        fun canReuseTerrain(scene: Map<Long, CachedBlas>, instanceCount: Int): Boolean =
-            tablesValid && pinnedSnapshot?.sections === scene && terrainInstanceCount == instanceCount
         var activeGeometryTableSize: Long = 0L
             private set
 
         val tlasHandle: Long get() = tlasAs.handle()
-        val storageSlice: GpuBufferArena.Slice get() = storage
         val instancesSlice: GpuBufferArena.Slice get() = instancesBuf
         val geometryTableSlice: GpuBufferArena.Slice get() = geometryTableBuf
 
@@ -1752,7 +1793,7 @@ internal class SceneAcceleration(
         val resolvedShadingAddress: Long,
         val fallbackAttrsAddress: Long,
         val shadingAddress: Long,
-        val directLightsAddress: Long,
+        val mediumCellsAddress: Long,
         val primitiveRefBase: Int,
         val primitiveCount: Int,
         val flags: Int,
@@ -1769,6 +1810,7 @@ internal class SceneAcceleration(
         private const val TLAS_SIZING_CACHE_ENTRIES = 64
         /** Spread BLAS uploads across frames so first-load / move spikes do not spike frame time. */
         internal const val MAX_BLAS_BUILDS_PER_FRAME = 128
+        private const val BLAS_BUILDS_PER_CALL = 32
         internal const val TLAS_RING_SIZE = 3
         internal const val MAX_BLAS_TRIANGLES_PER_FRAME = 120_000
         internal const val MAX_OPACITY_MICROTRIANGLES_PER_FRAME = 1_048_576L
@@ -1779,12 +1821,16 @@ internal class SceneAcceleration(
         internal const val GEOMETRY_FLAG_CUSTOM_TEXTURE = 1
         internal const val GEOMETRY_FLAG_DYNAMIC = 2
         internal const val GEOMETRY_FLAG_DIRECT = 4
+        internal const val GEOMETRY_FLAG_PARTICLE = 16
+        /** Instance mask bit owned by particles; light-visibility rays trace with 0x7F. */
+        internal const val PARTICLE_INSTANCE_MASK = 0x80
+        /** Instances holding glass/water also carry 0x40, so glass-only probes skip the rest. */
+        internal const val GLASS_INSTANCE_MASK = 0x40
+        internal const val TERRAIN_INSTANCE_MASK = 0x3F
         /** Opaque and non-opaque are the only normal section BLAS geometries. */
         internal const val GEOMETRIES_PER_SLOT = 2
         internal const val MAX_SECTION_GEOMETRIES = 2
         internal const val SLOT_GEOMETRY_BYTES = GEOMETRIES_PER_SLOT * GEOMETRY_INFO_BYTES
-        /** High bit marks a reference into a section fallback attribute stream. */
-        internal const val FALLBACK_PRIMITIVE_REF = Int.MIN_VALUE
         private const val UPLOAD_ARENA_BYTES = 64L * 1024L * 1024L
         private const val PERSISTENT_ARENA_CHUNK_BYTES = 64L * 1024L * 1024L
         private const val TRANSIENT_ARENA_BYTES = 96L * 1024L * 1024L

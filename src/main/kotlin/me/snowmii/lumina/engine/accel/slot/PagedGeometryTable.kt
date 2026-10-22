@@ -26,29 +26,6 @@ object PagedGeometryTable {
     /** Computes the byte offset in the GPU GeometryTable buffer for slot [slot]. */
     fun geometryTableOffset(slot: Int): Long = slot.toLong() * SLOT_GEOMETRY_PAGE_BYTES
 
-    /** Computes the byte offset in the GPU GeometryTable buffer for record [geomIndex] within slot [slot]. */
-    fun geometryRecordOffset(slot: Int, geomIndex: Int): Long {
-        require(geomIndex in 0 until MAX_SECTION_GEOMETRIES) {
-            "geomIndex $geomIndex out of bounds [0, $MAX_SECTION_GEOMETRIES)"
-        }
-        return slot.toLong() * SLOT_GEOMETRY_PAGE_BYTES + geomIndex.toLong() * GEOMETRY_INFO_BYTES
-    }
-
-    /** Computes the byte offset in the GPU InstanceBuffer for slot [slot]. */
-    fun instanceBufferOffset(slot: Int): Long = slot.toLong() * INSTANCE_BYTES
-
     /** Computes the base geometry record index for slot [slot] encoded into instanceCustomIndex. */
     fun baseGeometryRecordIndex(slot: Int): Int = slot * MAX_SECTION_GEOMETRIES
-
-    /** Packs the 24-bit instanceCustomIndex and 8-bit ray mask into uint32 for VkAccelerationStructureInstanceKHR. */
-    fun packCustomIndexAndMask(slot: Int, mask: Int = 0xFF): Int {
-        val customIndex = baseGeometryRecordIndex(slot) and 0x00FFFFFF
-        return ((mask and 0xFF) shl 24) or customIndex
-    }
-
-    /** Total required geometry table buffer bytes for [capacity] slots. */
-    fun requiredGeometryTableBytes(capacity: Int): Long = capacity.toLong() * SLOT_GEOMETRY_PAGE_BYTES
-
-    /** Total required instance buffer bytes for [capacity] slots. */
-    fun requiredInstanceBufferBytes(capacity: Int): Long = capacity.toLong() * INSTANCE_BYTES
 }

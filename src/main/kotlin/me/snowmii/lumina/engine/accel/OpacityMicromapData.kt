@@ -102,7 +102,21 @@ internal class OpacityMicromapData(
             else -> -1
         }
 
-        /** Conservative UV bounds include texel boundaries and shader interpolation roundoff. */
+        /** Texels a microtriangle overlaps by more than [TEXEL_TOLERANCE]. */
+        private fun texelSpan(min: Double, max: Double, size: Int): IntRange {
+            var first = floor(min + TEXEL_TOLERANCE).toInt()
+            var last = floor(max - TEXEL_TOLERANCE).toInt()
+            if (last < first) { first = floor((min + max) * 0.5).toInt(); last = first }
+            return first.coerceIn(0, size - 1)..last.coerceIn(0, size - 1)
+        }
+
+        /**
+         * Microtriangles of block faces line up with texel edges; Minecraft's UV shrink and
+         * interpolation roundoff only move those edges by a sliver. Counting a neighbour texel
+         * for that sliver made every microtriangle along a cutout edge unknown (shader alpha test).
+         */
+        internal const val TEXEL_TOLERANCE = 1.0 / 32.0
+
         internal fun bakeTriangle(mask: AtlasAlphaMask, uv: FloatArray): ByteArray {
             require(uv.size == 6)
             val data = ByteArray(BYTES_PER_TRIANGLE)
@@ -127,12 +141,7 @@ internal class OpacityMicromapData(
                     minU = minOf(minU, u); maxU = maxOf(maxU, u)
                     minV = minOf(minV, v); maxV = maxOf(maxV, v)
                 }
-                val margin = maxOf(mask.width, mask.height) * 0.000001
-                val x0 = floor(minU - margin).toInt().coerceIn(0, mask.width - 1)
-                val y0 = floor(minV - margin).toInt().coerceIn(0, mask.height - 1)
-                val x1 = floor(maxU + margin).toInt().coerceIn(0, mask.width - 1)
-                val y1 = floor(maxV + margin).toInt().coerceIn(0, mask.height - 1)
-                val state = classifyTexels(mask, x0..x1, y0..y1)
+                val state = classifyTexels(mask, texelSpan(minU, maxU, mask.width), texelSpan(minV, maxV, mask.height))
                 val index = microtriangleIndex(x, y, upper, LEVEL)
                 val shift = (index and 3) * 2
                 data[index ushr 2] = (data[index ushr 2].toInt() or (state shl shift)).toByte()

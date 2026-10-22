@@ -9,7 +9,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.TextureAtlasSpriteInvoker
-import me.snowmii.vklib.api.VulkanContextRegistry
+import me.snowmii.lumina.vk.VulkanContextRegistry
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
@@ -66,15 +66,60 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     return argb(average(24), byte(x * 0.5f + 0.5f), byte(y * 0.5f + 0.5f), average(0))
 }
 
+/** Remove water's frame-wide tilt without removing its local ripples or changing height/AO. */
+internal fun centerWaterNormalFrames(image: NativeImage, frameWidth: Int, frameHeight: Int) {
+    val columns = image.width / frameWidth
+    for (frame in 0..<columns * (image.height / frameHeight)) {
+        val fx = frame % columns * frameWidth
+        val fy = frame / columns * frameHeight
+        var meanX = 0.0
+        var meanY = 0.0
+        for (y in fy..<fy + frameHeight) for (x in fx..<fx + frameWidth) {
+            val pixel = image.getPixel(x, y)
+            meanX += pixel ushr 16 and 255
+            meanY += pixel ushr 8 and 255
+        }
+        meanX /= frameWidth * frameHeight
+        meanY /= frameWidth * frameHeight
+        var radiusSquared = 0.0
+        for (y in fy..<fy + frameHeight) for (x in fx..<fx + frameWidth) {
+            val pixel = image.getPixel(x, y)
+            val nx = (pixel ushr 16 and 255) - meanX
+            val ny = (pixel ushr 8 and 255) - meanY
+            radiusSquared = maxOf(radiusSquared, nx * nx + ny * ny)
+        }
+        if (radiusSquared < 1.0) {
+            // Flat water has zero ripple variance: keep exact neutral (128, 128) without error-diffusion chatter.
+            for (y in fy..<fy + frameHeight) for (x in fx..<fx + frameWidth) {
+                val pixel = image.getPixel(x, y)
+                image.setPixel(x, y, (pixel and 0xFF0000FF.toInt()) or (128 shl 16) or (128 shl 8))
+            }
+            continue
+        }
+        // Leave room for quantization; even steep maps must decode inside the unit disk.
+        val scale = if (radiusSquared > 126.0 * 126.0) 126.0 / sqrt(radiusSquared) else 1.0
+        var errorX = 0.0
+        var errorY = 0.0
+        for (y in fy..<fy + frameHeight) for (x in fx..<fx + frameWidth) {
+            val pixel = image.getPixel(x, y)
+            val nx = 127.5 + ((pixel ushr 16 and 255) - meanX) * scale + errorX
+            val ny = 127.5 + ((pixel ushr 8 and 255) - meanY) * scale + errorY
+            val r = nx.roundToInt()
+            val g = ny.roundToInt()
+            // Carry rounding error so small mips cannot regain a frame-dependent mean slope.
+            errorX = nx - r
+            errorY = ny - g
+            image.setPixel(x, y, (pixel and 0xFF0000FF.toInt()) or (r shl 16) or (g shl 8))
+        }
+    }
+}
+
 /** Owns engine-format atlases. LabPBR channel layouts stop at reload-time translation here. */
 object PbrMaterialAtlases {
     private const val SETTINGS_BYTES = 16
     private val logger = LoggerFactory.getLogger("lumina-pbr")
     private val materials = PbrAtlas(Lumina.id("textures/atlas/materials"))
     @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
-    /** Immutable first-frame proposal snapshot; actual ray-hit emission remains authoritative. */
-    @Volatile internal var surfaceEmissionAtlas = SurfaceEmissionAtlas.EMPTY
-        private set
     @JvmStatic var alphaMask: AtlasAlphaMask
         get() = AtlasAlphaMask.current
         private set(value) { AtlasAlphaMask.current = value }
@@ -129,7 +174,6 @@ object PbrMaterialAtlases {
         val propertyRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val animations = HashMap<Identifier, AnimationMetadataSection>()
         val emissionPixels = ByteArray(blocks.width() * blocks.height())
-        val surfacePixels = ByteArray(emissionPixels.size)
         waterBounds.clear()
 
         for ((id, baseSprite) in blocks.regions()) {
@@ -145,14 +189,6 @@ object PbrMaterialAtlases {
             propertyRegions[id] = sprite(materials.location(), translated.properties, blocks, baseSprite, padding)
             translated.animation?.let { animations[id] = it }
             copyEmission(translated, baseSprite, blocks.width(), blocks.height(), emissionPixels)
-            val image = (translated.properties as SpriteContentsAccessor).`lumina$getOriginalImage`()
-            for (y in 0..<baseSprite.contents().height()) for (x in 0..<baseSprite.contents().width()) {
-                val dx = (baseSprite.u0 * blocks.width()).roundToInt() + x
-                val dy = (baseSprite.v0 * blocks.height()).roundToInt() + y
-                if (dx in 0..<blocks.width() && dy in 0..<blocks.height()) {
-                    surfacePixels[dx + dy * blocks.width()] = (image.getPixel(x, y) shr 8).toByte()
-                }
-            }
         }
 
         // Layer order matches sampler2DArray coordinates in material.glsl and bsdf.glsl.
@@ -169,7 +205,6 @@ object PbrMaterialAtlases {
         }
         materials.upload(blocks, layers, animations)
         emissionAtlas = EmissionAtlas(blocks.width(), blocks.height(), emissionPixels)
-        surfaceEmissionAtlas = SurfaceEmissionAtlas(blocks.width(), blocks.height(), surfacePixels)
         alphaMask = AtlasAlphaMask.build(blocks)
         val normalAnimated = normalRegions.values.count { it.isAnimated }
         val specularAnimated = specularRegions.values.count { it.isAnimated }
@@ -196,7 +231,6 @@ object PbrMaterialAtlases {
         uploadedDepthMultiplier = Float.NaN
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
-        surfaceEmissionAtlas = SurfaceEmissionAtlas.EMPTY
         alphaMask = AtlasAlphaMask.EMPTY
         waterBounds.clear()
     }
@@ -296,6 +330,9 @@ object PbrMaterialAtlases {
         val specularSource = loadCompanion(resources, id, "_s", width, height, frameWidth, frameHeight)
         val isWater = id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))
 
+        val defaultSss = if (specularSource == null && isFoliageSprite(id)) 0.40f else 0f
+        val isTranslucent = isWater || id.path.contains("glass") || id.path.contains("ice")
+
         try {
             for (index in basePixels.indices) {
                 val x = index % width
@@ -307,14 +344,14 @@ object PbrMaterialAtlases {
                         specularTexel = specularSource?.rgba8(x, y),
                     )
                 )
-                val sample = if (isWater) rawSample.copy(ior = 1.333f, transmissionWeight = 1f, diffuseWeight = 0f) else rawSample
-                // ponytail: a one-texel raised rim seals atlas sprites and animation frames.
-                // Carry explicit sprite bounds if relief must continue all the way to their edges.
-                val rim = x % frameWidth == 0 || x % frameWidth == frameWidth - 1 ||
-                    y % frameHeight == 0 || y % frameHeight == frameHeight - 1 || basePixels[index] ushr 24 < 255
-                images[0].setPixel(x, y, normalAoPixel(if (rim) sample.copy(height = 1f) else sample))
+                val sample = when {
+                    isWater -> rawSample.copy(ior = 1.333f, transmissionWeight = 1f, diffuseWeight = 0f, subsurface = 0f)
+                    defaultSss > 0f -> rawSample.copy(subsurface = defaultSss)
+                    else -> rawSample
+                }
+                images[0].setPixel(x, y, normalAoPixel(sample))
                 images[1].setPixel(x, y, specularRoughnessPixel(sample))
-                images[2].setPixel(x, y, propertiesPixel(sample))
+                images[2].setPixel(x, y, propertiesPixel(sample, isTranslucent))
                 maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
             }
             if (maxEmission > 0) markEmissionMapped(images[2])
@@ -419,6 +456,10 @@ object PbrMaterialAtlases {
     private fun generateMaterialMips(contents: SpriteContents, maxLevel: Int, kind: MaterialMip) {
         val levels = arrayOfNulls<NativeImage>(maxLevel + 1)
         levels[0] = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
+        val id = contents.name()
+        val water = kind == MaterialMip.NORMAL_AO && id.namespace == "minecraft" &&
+            (id.path.contains("water_still") || id.path.contains("water_flow"))
+        if (water) centerWaterNormalFrames(requireNotNull(levels[0]), contents.width(), contents.height())
         for (level in 1..maxLevel) {
             val source = requireNotNull(levels[level - 1])
             val output = NativeImage(source.width shr 1, source.height shr 1, true)
@@ -428,6 +469,8 @@ object PbrMaterialAtlases {
                 }
                 output.setPixel(x, y, materialMipPixel(pixels, kind))
             }
+            // Vector-normalized mip averages can introduce a new DC slope; center every level.
+            if (water) centerWaterNormalFrames(output, contents.width() shr level, contents.height() shr level)
             levels[level] = output
         }
         contents.`lumina$setMipLevels`(levels.requireNoNulls())
@@ -463,11 +506,28 @@ object PbrMaterialAtlases {
         byte(sample.specularF0.b),
     )
 
-    private fun propertiesPixel(sample: CanonicalMaterialSample) = argb(
+    internal fun isFoliageSprite(id: Identifier): Boolean {
+        if (id.namespace != "minecraft") return false
+        val path = id.path
+        if (path.contains("grass_block")) return false
+        val keywords = arrayOf(
+            "leaves", "short_grass", "tall_grass", "fern", "large_fern", "seagrass", "kelp",
+            "sapling", "vine", "lily_pad", "moss_carpet", "pink_petals", "spore_blossom",
+            "bamboo", "sugar_cane", "roots", "sprouts", "wheat", "carrots", "potatoes",
+            "beetroots", "sweet_berry_bush", "cave_vines", "glow_lichen", "hanging_roots",
+            "big_dripleaf", "small_dripleaf", "azalea", "propagule", "pitcher_crop",
+            "torchflower", "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+            "tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley", "wither_rose",
+            "sunflower", "lilac", "rose_bush", "peony", "pitcher_plant", "dead_bush"
+        )
+        return keywords.any { path.contains(it) }
+    }
+
+    private fun propertiesPixel(sample: CanonicalMaterialSample, isTranslucent: Boolean = false) = argb(
         packMaterialIor(sample.ior, false),
         byte(sample.diffuseWeight),
         byte(sample.emissionStrength),
-        byte(sample.transmissionWeight),
+        byte(if (isTranslucent || sample.ior < 1.38f) sample.transmissionWeight else sample.subsurface),
     )
 
     /** Mark whole sprite as a candidate; this atlas must never drive final radiance. */

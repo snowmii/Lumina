@@ -9,7 +9,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.FrontendGpuDeviceAccessor
-import me.snowmii.vklib.api.VulkanContextRegistry
+import me.snowmii.lumina.vk.VulkanContextRegistry
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection

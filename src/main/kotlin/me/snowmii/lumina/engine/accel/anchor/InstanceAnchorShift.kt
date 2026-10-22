@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel.anchor
 
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.VulkanMemory
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRAccelerationStructure

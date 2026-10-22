@@ -26,5 +26,6 @@ layout(location = 6) out vec4 luminaGeometricNormal;
 
 void main() {
     luminaShadeTerrain(u_BlockTex, texCoord0, u_TexelSize, u_UseRGSS,
-        luminaTint, luminaViewPosition, vec3(0.0), luminaVanillaEmission, luminaSkyExposure);
+        luminaTint, luminaViewPosition, vec3(0.0), luminaVanillaEmission, luminaSkyExposure
+    );
 }

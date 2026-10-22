@@ -32,6 +32,10 @@ internal object DynamicRayTextures {
     private val lastSprites = IdentityHashMap<TextureAtlas, TextureAtlasSprite>()
     private val blockMaterial = DynamicRayMaterial(null)
     private var cachedBytes = 0L
+    private var lastLocation: Identifier? = null
+    private var lastAbstractTexture: AbstractTexture? = null
+    private var lastResolvedMaterial: DynamicRayMaterial? = null
+    private var lastIsNonAtlas: Boolean = false
 
     fun clear() {
         textures.clear()
@@ -39,13 +43,28 @@ internal object DynamicRayTextures {
         lastSprites.clear()
         cachedBytes = 0
         epoch = GeometryStore.epoch()
+        lastLocation = null
+        lastAbstractTexture = null
+        lastResolvedMaterial = null
+        lastIsNonAtlas = false
     }
+
+    fun invalidate() = clear()
 
     fun resolve(location: Identifier, u: Float, v: Float): DynamicRayMaterial? {
         if (epoch != GeometryStore.epoch()) clear()
         if (location == TextureAtlas.LOCATION_BLOCKS) return blockMaterial
-        val mc = Minecraft.getInstance()
-        val texture = mc.textureManager.getTexture(location)
+        val isSameLocation = location === lastLocation || location == lastLocation
+        if (isSameLocation && lastIsNonAtlas) return lastResolvedMaterial
+        val texture = if (isSameLocation) lastAbstractTexture else {
+            val mc = Minecraft.getInstance()
+            val tex = mc.textureManager.getTexture(location)
+            lastLocation = location
+            lastAbstractTexture = tex
+            lastIsNonAtlas = false
+            lastResolvedMaterial = null
+            tex
+        }
         if (texture is TextureAtlas) {
             val previous = lastSprites[texture]
             val sprite = if (previous != null && contains(previous, u, v)) previous else
@@ -55,7 +74,8 @@ internal object DynamicRayTextures {
             if (!sprites.containsKey(sprite)) {
                 val contents = sprite.contents()
                 // Animated sheets require the live frame/interpolation state; keep those effects forward for now.
-                sprites[sprite] = if (sprite.isAnimated) null else {
+                // For animated sprites in particles.png, snapshot frame 0.
+                sprites[sprite] = if (sprite.isAnimated && location != TextureAtlas.LOCATION_PARTICLES) null else {
                     val image = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
                     copy(image, contents.width(), contents.height())?.let {
                         DynamicRayMaterial(it, sprite.u0, sprite.v0, 1f / (sprite.u1 - sprite.u0), 1f / (sprite.v1 - sprite.v0))
@@ -65,6 +85,7 @@ internal object DynamicRayTextures {
             return sprites[sprite]
         }
         if (!textures.containsKey(texture)) {
+            val mc = Minecraft.getInstance()
             val snapshot = if (texture is DynamicTexture) {
                 val image = texture.pixels
                 if (image.isClosed) null else copy(image, image.width, image.height)
@@ -79,7 +100,10 @@ internal object DynamicRayTextures {
             }
             textures[texture] = snapshot?.let { DynamicRayMaterial(it) }
         }
-        return textures[texture]
+        val material = textures[texture]
+        lastIsNonAtlas = true
+        lastResolvedMaterial = material
+        return material
     }
 
     private fun contains(sprite: TextureAtlasSprite, u: Float, v: Float): Boolean =

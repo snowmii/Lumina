@@ -56,8 +56,8 @@ interface LogicalSlotAllocator {
     /** Resets the allocator, freeing all slots. */
     fun clear()
 
-    /** Computes the next grown capacity based on the 1.5x expansion multiplier. */
-    fun nextGrownCapacity(): Int = minOf(maxOf(capacity + 1, (capacity * 1.5).toInt()), MAX_CAPACITY_CEILING)
+    /** Computes the next grown capacity based on the expansion multiplier. */
+    fun nextGrownCapacity(): Int = minOf(maxOf(capacity + 1, (capacity * GROWTH_FACTOR).toInt()), MAX_CAPACITY_CEILING)
 
     companion object {
         const val DEFAULT_INITIAL_CAPACITY = 8192

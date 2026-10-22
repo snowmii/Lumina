@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import it.unimi.dsi.fastutil.longs.Long2IntMap
 import me.snowmii.lumina.engine.geometry.SectionGeometry
-import me.snowmii.vklib.api.VulkanAlignments
+import me.snowmii.lumina.vk.VulkanAlignments
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.AABB
@@ -143,6 +143,7 @@ internal data class SectionBuildPacket(
     /** Nonzero groups must be admitted and published together, including empty removals. */
     val publicationBatch: Long = 0L,
     val publicationBatchSize: Int = 1,
+    val particle: Boolean = false,
 ) {
     val sourceSections: Set<Long> = if (geometrySources.isEmpty())
         setOf(SectionPos.asLong(sectionX, sectionY, sectionZ)) else geometrySources.mapTo(HashSet()) { it.sectionKey }

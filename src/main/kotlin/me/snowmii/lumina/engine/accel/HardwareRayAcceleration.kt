@@ -7,9 +7,9 @@ import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.DynamicGeometryCapture
 import me.snowmii.lumina.engine.material.DynamicRayTextures
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.VulkanContextListeners
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanContextListeners
 import net.minecraft.core.BlockPos
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicLong

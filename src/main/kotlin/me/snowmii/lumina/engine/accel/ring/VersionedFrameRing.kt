@@ -28,10 +28,6 @@ internal class VersionedFrameRing(
         frameSlotRevisions[ringSlot] = revision
     }
 
-    fun recordMutation(slot: Int, mutationType: SlotMutation): Long {
-        return mutationLog.append(slot, mutationType)
-    }
-
     /**
      * Determines dirty slots requiring catch-up synchronization for [ringSlot].
      *

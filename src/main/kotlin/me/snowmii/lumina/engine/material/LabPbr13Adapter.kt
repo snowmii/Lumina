@@ -21,6 +21,7 @@ data class CanonicalMaterialSample(
     val transmissionWeight: Float = 1f,
     val ior: Float = 1.5f,
     val height: Float = 1f,
+    val subsurface: Float = 0f,
 ) {
     companion object {
         val UNMATERIALLED = CanonicalMaterialSample(
@@ -69,6 +70,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
             Rgb(value, value, value)
         }
         val emission = if (specularTexel.a == 255) 0f else specularTexel.a / 254f
+        val subsurface = if (!metallic && specularTexel.b >= 65) (specularTexel.b - 65) / 190f else 0f
 
         return CanonicalMaterialSample(
             tangentNormal = normal,
@@ -79,6 +81,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
             linearRoughness = roughness,
             diffuseWeight = if (metallic) 0f else 1f,
             emissionStrength = emission,
+            subsurface = subsurface,
         )
     }
 

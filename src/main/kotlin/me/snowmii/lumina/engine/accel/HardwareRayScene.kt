@@ -14,7 +14,6 @@ import net.minecraft.core.BlockPos
 import net.minecraft.world.level.chunk.EmptyLevelChunk
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -26,6 +25,7 @@ import java.util.concurrent.ForkJoinPool
 import me.snowmii.lumina.engine.accel.streaming.RadialColumnScan
 import me.snowmii.lumina.engine.accel.streaming.EnteringColumnScan
 import me.snowmii.lumina.engine.accel.streaming.blockEditSections
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 
 
 internal fun reachabilityCullingEnabled(): Boolean =
@@ -42,8 +42,18 @@ data class SectionAccelArrays(
     val nonOpaqueTriCount: Int,
     /** Temporary section ownership while a full chunk column is partitioned. */
     val sourceSections: LongArray? = null,
+    /** Medium cell codes uploaded after the records (see SectionCapture.mediumCells). */
+    val mediumCells: IntArray? = null,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
+    /** Any glass/water (translucent-layer) triangle; unknown (no records) counts as yes. */
+    fun mayContainGlass(): Boolean {
+        if (attrs.isEmpty()) return true
+        for (t in opaqueTriCount until triangleCount) {
+            if (attrs[t * TriangleRecord.UINTS + 6] and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT) return true
+        }
+        return false
+    }
     companion object {
         val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0)
     }
@@ -90,6 +100,8 @@ internal data class AccelerationSelection(
 /** Host-side HW ray scene: section mesh capture → BLAS inputs. */
 class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool()) : AutoCloseable {
     private val cachedSections = ConcurrentHashMap<Long, HwSectionUpdate>()
+    private val emissiveSections = Long2ObjectOpenHashMap<HwSectionUpdate>()
+    var emissiveRevision = 0L; private set
     private val latestCaptureStarts = ConcurrentHashMap<Long, Long>()
     private val pendingCaptures = ConcurrentHashMap.newKeySet<Long>()
     private val publicationLock = Any()
@@ -192,17 +204,16 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     /** Bumped on every published or removed section; derived data (the emitter catalog) rebuilds on change. */
     val sceneRevision: Long get() = revision
 
-    /** Emissive cells of every captured section, see [sectionEmitters]. */
-    internal fun forEachSectionEmitters(block: (sectionX: Int, sectionY: Int, sectionZ: Int, emitters: IntArray) -> Unit) {
-        for (update in cachedSections.values) {
-            val emitters = update.emitters
-            if (emitters.isNotEmpty()) block(update.x, update.y, update.z, emitters)
-        }
-    }
-
-    internal fun forEachSectionEmitterSurfaces(block: (Int, Int, Int, IntArray) -> Unit) {
-        for (update in cachedSections.values) {
-            if (update.emitterSurfaces.isNotEmpty()) block(update.x, update.y, update.z, update.emitterSurfaces)
+    internal fun forEachSectionNeeAtTriangles(consume: (sectionX: Int, sectionY: Int, sectionZ: Int, words: IntArray) -> Unit) {
+        synchronized(publicationLock) {
+            val iter = emissiveSections.long2ObjectEntrySet().fastIterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val triangles = entry.value.neeAtTriangles
+                if (triangles.isEmpty()) continue
+                val key = entry.longKey
+                consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), triangles)
+            }
         }
     }
 
@@ -289,7 +300,9 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         // BLAS geometry lives entirely in fallback (canonical already expanded+merged there).
         // Publishing placements again would double-emit every baked quad.
         val blasGeometry = SectionGeometry.EMPTY
-        val accel = packHwSectionAccel(capture.fallback)
+        val accel = packHwSectionAccel(capture.fallback).let {
+            if (capture.mediumCells == null || it.triangleCount == 0) it else it.copy(mediumCells = capture.mediumCells)
+        }
         val update = HwSectionUpdate(
             capture.epoch,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
@@ -318,6 +331,12 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                     if (batch.updates.values.any { it.epoch != capture.epoch }) return@withCurrentEpoch false
                     for ((sectionKey, replacement) in batch.updates) {
                         cachedSections.put(sectionKey, replacement)
+                        if (replacement.neeAtTriangles.isNotEmpty()) {
+                            val prev = emissiveSections.put(sectionKey, replacement)
+                            if (prev !== replacement) emissiveRevision++
+                        } else {
+                            if (emissiveSections.remove(sectionKey) != null) emissiveRevision++
+                        }
                         sectionColumns.add(sectionKey)
                         connectivityIndex.put(sectionKey, replacement.connectivity)
                         reachability.onSectionPublished(sectionKey)
@@ -350,6 +369,12 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                 changed
             } ?: false
             if (accepted) {
+                if (update.neeAtTriangles.isNotEmpty()) {
+                    val prev = emissiveSections.put(key, update)
+                    if (prev !== update) emissiveRevision++
+                } else {
+                    if (emissiveSections.remove(key) != null) emissiveRevision++
+                }
                 sectionColumns.add(key)
                 pendingCaptures.remove(key)
                 queuedRecaptures.remove(key)
@@ -438,6 +463,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                     evictAffectedScratch.add(key)
                     connectivityIndex.remove(key)
                 }
+                if (emissiveSections.remove(key) != null) emissiveRevision++
                 latestCaptureStarts.remove(key)
                 pendingCaptures.remove(key)
                 queuedRecaptures.remove(key)
@@ -466,6 +492,10 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         level = null
         cameraSection = Long.MIN_VALUE
         cachedSections.clear()
+        if (emissiveSections.isNotEmpty()) {
+            emissiveSections.clear()
+            emissiveRevision++
+        }
         sectionColumns.clear()
         editBatches.clear()
         latestCaptureStarts.clear()
@@ -547,6 +577,10 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     /** Drop captures when model/atlas epoch changes; old captures must never cross epochs. */
     fun invalidateGeometryEpoch() {
         cachedSections.clear()
+        if (emissiveSections.isNotEmpty()) {
+            emissiveSections.clear()
+            emissiveRevision++
+        }
         sectionColumns.clear()
         editBatches.clear()
         latestCaptureStarts.clear()
@@ -599,6 +633,10 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
 
     override fun close() {
         cachedSections.clear()
+        if (emissiveSections.isNotEmpty()) {
+            emissiveSections.clear()
+            emissiveRevision++
+        }
         sectionColumns.clear()
         editBatches.clear()
         latestCaptureStarts.clear()
@@ -638,6 +676,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         )
         synchronized(publicationLock) {
             if (cachedSections.putIfAbsent(key, update) == null) {
+                if (emissiveSections.remove(key) != null) emissiveRevision++
                 sectionColumns.add(key)
                 revision++
             }
@@ -809,8 +848,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         @Volatile var selectedBuild: SelectedSectionBuild? = null
         @Volatile var needsRebuild = false
         // Computed where the update is built (capture workers), not when the light catalog rebuilds.
-        val emitters: IntArray = sectionEmitters(accel)
-        val emitterSurfaces: IntArray = sectionEmitterSurfaces(accel)
+        val neeAtTriangles = me.snowmii.lumina.engine.gi.sectionNeeAtTriangles(accel)
     }
 
     private class SelectedSectionBuild(val retained: BitSet?, val packet: SectionBuildPacket)
@@ -826,79 +864,9 @@ internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTriang
 )
 
 /**
- * Emissive cells of a section for learned light sampling: eight ints per cell,
- * `cell | level << 12` (cell = x + 16 y + 256 z, level 1..15) and the emissive bounds inside the cell in
- * 1/16 block (5 bits each: min xyz, max xyz). Then six proxy words: UV centre/extent (float bits),
- * encoded emission and packed tint of the largest emissive triangle. A triangle belongs to the cell behind its face.
+ * Cell behind an emissive triangle's face (x + 16 y + 256 z), or -1 outside the section.
+ * Shared by NEE-AT endpoint lookup and small-emitter flux compensation.
  */
-internal fun sectionEmitters(accel: SectionAccelArrays): IntArray {
-    var levels: IntArray? = null
-    var bounds: IntArray? = null
-    var proxy: IntArray? = null
-    var proxyAreas: FloatArray? = null
-    val v = accel.vertices
-    for (t in 0..<accel.triangleCount) {
-        val emission = Float.fromBits(accel.attrs[t * TriangleRecord.UINTS + 7])
-        if (emission == 0f || !emission.isFinite()) continue
-        val b = t * 9
-        val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
-        val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
-        val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
-        val cell = emitterCell(v, b)
-        if (cell < 0) continue
-        val cx = cell and 15; val cy = (cell shr 4) and 15; val cz = cell shr 8
-        val levelArray = levels ?: IntArray(4096).also { levels = it }
-        val boundsArray = bounds ?: IntArray(4096 * 6).also { bounds = it }
-        val proxyArray = proxy ?: IntArray(4096 * 6).also { proxy = it }
-        val areas = proxyAreas ?: FloatArray(4096).also { proxyAreas = it }
-        val area = sqrt(nx * nx + ny * ny + nz * nz)
-        if (area > areas[cell]) {
-            areas[cell] = area
-            val attr = t * TriangleRecord.UINTS
-            for (axis in 0..1) {
-                val a = Float.fromBits(accel.attrs[attr + axis])
-                val bUv = Float.fromBits(accel.attrs[attr + 2 + axis])
-                val c = Float.fromBits(accel.attrs[attr + 4 + axis])
-                val lo = minOf(a, bUv, c)
-                val hi = maxOf(a, bUv, c)
-                proxyArray[cell * 6 + axis] = ((lo + hi) * 0.5f).toRawBits()
-                proxyArray[cell * 6 + 2 + axis] = (hi - lo).toRawBits()
-            }
-            proxyArray[cell * 6 + 4] = emission.toRawBits() // includes the existing small-emitter boost
-            proxyArray[cell * 6 + 5] = accel.attrs[attr + 11]
-        }
-        if (levelArray[cell] == 0) {
-            boundsArray.fill(16, cell * 6, cell * 6 + 3)
-            boundsArray.fill(0, cell * 6 + 3, cell * 6 + 6)
-        }
-        levelArray[cell] = maxOf(levelArray[cell], (abs(emission) * 15f).roundToInt().coerceIn(1, 15))
-        for (vertex in 0..2) for (axis in 0..2) {
-            val origin = when (axis) { 0 -> cx; 1 -> cy; else -> cz }
-            val local = (v[b + vertex * 3 + axis] - origin) * 16f
-            val lo = cell * 6 + axis
-            boundsArray[lo] = minOf(boundsArray[lo], floor(local).toInt().coerceIn(0, 16))
-            boundsArray[lo + 3] = maxOf(boundsArray[lo + 3], ceil(local).toInt().coerceIn(0, 16))
-        }
-    }
-    val levelArray = levels ?: return EMPTY_EMITTERS
-    val boundsArray = checkNotNull(bounds)
-    val out = IntArray(levelArray.count { it > 0 } * 8)
-    var i = 0
-    for (cell in 0..<4096) {
-        if (levelArray[cell] == 0) continue
-        out[i++] = cell or (levelArray[cell] shl 12)
-        var packed = 0
-        for (k in 0..5) packed = packed or (boundsArray[cell * 6 + k] shl (5 * k))
-        out[i++] = packed
-        checkNotNull(proxy).copyInto(out, i, cell * 6, cell * 6 + 6)
-        i += 6
-    }
-    return out
-}
-
-private val EMPTY_EMITTERS = IntArray(0)
-
-/** Section-local cell just behind triangle `b / 9`'s face (the block it belongs to), or -1 outside the section. */
 internal fun emitterCell(v: FloatArray, b: Int): Int {
     val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
     val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
@@ -1001,6 +969,7 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             emissionLevel = d[base + 15],
             tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
         )
+        TriangleRecord.writeTangent(attrs, out * TriangleRecord.UINTS, d, base)
     }
     compensateSmallEmitters(vertices, attrs, opaqueCount + nonOpaqueCount)
     return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)

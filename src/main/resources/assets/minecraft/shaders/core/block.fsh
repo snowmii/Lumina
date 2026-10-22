@@ -46,11 +46,10 @@ vec4 calculateFinalColor(vec4 color) {
 
 void main() {
     vec2 materialUv = texCoord0;
-#if defined(LUMINA_NORMALS) && !defined(LUMINA_TRANSLUCENT_LAYER) && !defined(OIT_ALPHA_ONLY)
-    materialUv = luminaRasterParallaxUv(Sampler0, texCoord0, luminaViewPosition);
-#endif
+    vec2 du = dFdx(texCoord0);
+    vec2 dv = dFdy(texCoord0);
 #ifdef LUMINA_NORMALS
-    vec4 texel = texture(Sampler0, materialUv, LuminaRelief.w);
+    vec4 texel = textureGrad(Sampler0, materialUv, du * exp2(LuminaRelief.w), dv * exp2(LuminaRelief.w));
 #else
     vec4 texel = texture(Sampler0, materialUv);
 #endif
@@ -67,7 +66,7 @@ void main() {
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
     if (LuminaRelief.z > 0.5) {
-        LuminaMaterial material = luminaMaterialAt(materialUv);
+        LuminaMaterial material = luminaMaterialAt(materialUv, du, dv);
         luminaWriteTerrainSurface(
             texel, luminaTint * ColorModulator, material, luminaViewPosition, luminaViewNormal, texCoord0, luminaVanillaEmission, luminaSkyExposure
         );
