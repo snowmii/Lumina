@@ -366,6 +366,7 @@ internal object ReferenceScenario {
         phase = next
         phaseStart = now
         count = 0
+        sum.fill(0.0) // Each view averages its own frames; the sum used to carry over to the next view.
         logger.info("Reference phase {} (view {}, config {})", next, view, configs.getOrNull(config)?.first)
     }
 
