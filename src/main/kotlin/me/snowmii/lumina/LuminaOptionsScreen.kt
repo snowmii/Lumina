@@ -7,6 +7,8 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.options.OptionsSubScreen
 import net.minecraft.network.chat.Component
 import kotlin.math.roundToInt
+import kotlin.math.log10
+import kotlin.math.pow
 
 @Suppress("MagicNumber")
 class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
@@ -18,6 +20,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         "options.lumina.enabled", OptionInstance.noTooltip(), LuminaConfig.enabled,
     ) {
         LuminaConfig.enabled = it
+        if (Lumina.mcDlssLoaded) DLSSIntegration.updateReferenceMode()
         HardwareRaySupport.refreshEnabled()
         if (it) Lumina.luminaRenderer.refreshAccelRadius()
     }
@@ -108,22 +111,37 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.takerSamplesPerPixel = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
-    private val checkerboardGi = OptionInstance.createBoolean(
-        "options.lumina.checkerboard_gi", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.checkerboard_gi.tooltip")
-        ), LuminaConfig.checkerboardGi,
-    ) {
-        LuminaConfig.checkerboardGi = it
-        Lumina.luminaRenderer.requestHistoryReset()
+    private val diffuseMaxBounces = intOption(
+        "options.lumina.diffuse_max_bounces", "options.lumina.diffuse_max_bounces.tooltip", 0, 16,
+        LuminaConfig.diffuseMaxBounces,
+    ) { LuminaConfig.diffuseMaxBounces = it }
+    private val neeAt = toggle("options.lumina.nee_at", LuminaConfig.neeAt) { LuminaConfig.neeAt = it }
+    private val referenceMode = toggle("options.lumina.reference_mode", LuminaConfig.referenceMode) {
+        LuminaConfig.referenceMode = it
+        me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.resetReference()
     }
-    private val halfResolutionBounces = OptionInstance.createBoolean(
-        "options.lumina.half_resolution_bounces", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.half_resolution_bounces.tooltip")
-        ), LuminaConfig.halfResolutionBounces,
+    private val referenceSamples = intOption(
+        "options.lumina.reference_samples", "options.lumina.reference_samples.tooltip", 1, 65536,
+        LuminaConfig.referenceSamples,
     ) {
-        LuminaConfig.halfResolutionBounces = it
-        Lumina.luminaRenderer.requestHistoryReset()
+        LuminaConfig.referenceSamples = it
+        me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.resetReference()
     }
+    private val neeAtCandidates = intOption(
+        "options.lumina.nee_at_candidates", "options.lumina.nee_at_candidates.tooltip", 1, 32, LuminaConfig.neeAtCandidates,
+    ) { LuminaConfig.neeAtCandidates = it }
+    private val neeAtLocalShare = intOption(
+        "options.lumina.nee_at_local_share", "options.lumina.nee_at_local_share.tooltip", 0, 100, LuminaConfig.neeAtLocalShare,
+    ) { LuminaConfig.neeAtLocalShare = it }
+    private val neeAtGlobalFeedback = intOption(
+        "options.lumina.nee_at_global_feedback", "options.lumina.nee_at_global_feedback.tooltip", 0, 95, LuminaConfig.neeAtGlobalFeedback,
+    ) { LuminaConfig.neeAtGlobalFeedback = it }
+    private val neeAtMaxVertex = intOption(
+        "options.lumina.nee_at_max_vertex", "options.lumina.nee_at_max_vertex.tooltip", 0, 16, LuminaConfig.neeAtMaxVertex,
+    ) { LuminaConfig.neeAtMaxVertex = it }
+    private val russianRouletteStart = intOption(
+        "options.lumina.rr_start", "options.lumina.rr_start.tooltip", 1, 16, LuminaConfig.russianRouletteStart,
+    ) { LuminaConfig.russianRouletteStart = it }
     private val russianRoulette = OptionInstance.createBoolean(
         "options.lumina.russian_roulette", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.russian_roulette.tooltip")
@@ -132,66 +150,45 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.russianRoulette = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val tyndallEffect = toggle("options.lumina.tyndall_effect", LuminaConfig.tyndallEffect) {
+        LuminaConfig.tyndallEffect = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val tyndallDensity = OptionInstance(
+        "options.lumina.tyndall_density", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.tyndall_density.tooltip")
+        ),
+        { caption, value ->
+            val density = 10.0.pow(-3.3 + value * 0.022)
+            val formatted = String.format(java.util.Locale.ROOT, "%.4f /m", density)
+            Component.translatable("options.generic_value", caption, Component.literal(formatted))
+        },
+        OptionInstance.IntRange(0, 100),
+        ((log10(LuminaConfig.tyndallDensity) + 3.3) / 0.022).roundToInt().coerceIn(0, 100),
+        {
+            LuminaConfig.tyndallDensity = 10.0.pow(-3.3 + it * 0.022)
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
+    private val waterTyndallDensity = OptionInstance(
+        "options.lumina.water_tyndall_density", OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.water_tyndall_density.tooltip")
+        ),
+        { caption, value ->
+            val density = 10.0.pow(-2.5 + value * 0.022)
+            val formatted = String.format(java.util.Locale.ROOT, "%.4f /m", density)
+            Component.translatable("options.generic_value", caption, Component.literal(formatted))
+        },
+        OptionInstance.IntRange(0, 100),
+        ((log10(LuminaConfig.waterTyndallDensity) + 2.5) / 0.022).roundToInt().coerceIn(0, 100),
+        {
+            LuminaConfig.waterTyndallDensity = 10.0.pow(-2.5 + it * 0.022)
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
         LuminaConfig.mipBias = it
     }
-    private val learnedLightSampling = OptionInstance.createBoolean(
-        "options.lumina.learned_light_sampling", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.learned_light_sampling.tooltip")
-        ), LuminaConfig.learnedLightSampling,
-    ) {
-        LuminaConfig.learnedLightSampling = it
-        Lumina.luminaRenderer.requestHistoryReset()
-    }
-    private val surfaceNee = toggle("options.lumina.surface_nee", LuminaConfig.surfaceNee) {
-        LuminaConfig.surfaceNee = it
-    }
-    private val neeCandidates = intOption(
-        "options.lumina.nee_candidates", "options.lumina.nee_candidates.tooltip", 1, 8, LuminaConfig.neeCandidates,
-    ) { LuminaConfig.neeCandidates = it }
-    private val surfaceNeeDepth = intOption(
-        "options.lumina.surface_nee_depth", "options.lumina.surface_nee_depth.tooltip", 0, 15,
-        LuminaConfig.surfaceNeeDepth,
-    ) { LuminaConfig.surfaceNeeDepth = it }
-    private val oneRayBounces = OptionInstance.createBoolean(
-        "options.lumina.one_ray_bounces", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.one_ray_bounces.tooltip")
-        ), LuminaConfig.oneRayBounces,
-    ) {
-        LuminaConfig.oneRayBounces = it
-        Lumina.luminaRenderer.requestHistoryReset()
-    }
-    private val learnedListShare = intOption(
-        "options.lumina.learned_list_share", "options.lumina.learned_list_share.tooltip", 0, 100,
-        LuminaConfig.learnedListShare,
-    ) { LuminaConfig.learnedListShare = it }
-    private val learnedSunShare = intOption(
-        "options.lumina.learned_sun_share", "options.lumina.learned_sun_share.tooltip", 0, 100,
-        LuminaConfig.learnedSunShare,
-    ) { LuminaConfig.learnedSunShare = it }
-    private val learnedLightDepth = intOption(
-        "options.lumina.learned_light_depth", "options.lumina.learned_light_depth.tooltip", 0, 8,
-        LuminaConfig.learnedLightDepth,
-    ) { LuminaConfig.learnedLightDepth = it }
-    private val learnedCellLists = toggle("options.lumina.learned_cell_lists", LuminaConfig.learnedCellLists) {
-        LuminaConfig.learnedCellLists = it
-    }
-    private val oneRayContinue = intOption(
-        "options.lumina.one_ray_continue", "options.lumina.one_ray_continue.tooltip", 5, 95,
-        LuminaConfig.oneRayContinue,
-    ) { LuminaConfig.oneRayContinue = it }
-    private val neeFirstContinuation = toggle("options.lumina.nee_first_continuation", LuminaConfig.neeFirstContinuation) {
-        LuminaConfig.neeFirstContinuation = it
-    }
-    private val sharedLightPick = intOption(
-        "options.lumina.shared_light_pick", "options.lumina.shared_light_pick.tooltip", 0, 3,
-        LuminaConfig.sharedLightPick,
-    ) { LuminaConfig.sharedLightPick = it }
-
-    private val worldPrimaryLists = toggle("options.lumina.world_primary_lists", LuminaConfig.worldPrimaryLists) {
-        LuminaConfig.worldPrimaryLists = it
-    }
-
     private val fireflyFilter = intOption(
         "options.lumina.firefly_filter", "options.lumina.firefly_filter.tooltip", 0, 10000, LuminaConfig.fireflyFilter,
     ) {
@@ -229,9 +226,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
+            addBig(referenceMode)
+            addBig(referenceSamples)
             addBig(dynamicGeometryTracing)
             addBig(autoExposure)
             addBig(exposureCompensation)
+            addBig(tyndallEffect)
+            addBig(tyndallDensity)
+            addBig(waterTyndallDensity)
             addBig(sunAzimuth)
             addBig(sunIntensity)
             addBig(sunDiskSize)
@@ -239,25 +241,17 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(relief)
             addBig(pbrDepth)
             addBig(takerMaxBounces)
+            addBig(diffuseMaxBounces)
             addBig(takerSamplesPerPixel)
-            addBig(checkerboardGi)
-            addBig(halfResolutionBounces)
+            addBig(neeAt)
+            addBig(neeAtCandidates)
+            addBig(neeAtLocalShare)
+            addBig(neeAtGlobalFeedback)
+            addBig(neeAtMaxVertex)
             addBig(russianRoulette)
+            addBig(russianRouletteStart)
             addBig(fireflyFilter)
             addBig(mipBias)
-            addBig(learnedLightSampling)
-            addBig(surfaceNee)
-            addBig(surfaceNeeDepth)
-            addBig(neeCandidates)
-            addBig(learnedListShare)
-            addBig(learnedSunShare)
-            addBig(learnedLightDepth)
-            addBig(learnedCellLists)
-            addBig(worldPrimaryLists)
-            addBig(sharedLightPick)
-            addBig(neeFirstContinuation)
-            addBig(oneRayBounces)
-            addBig(oneRayContinue)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)
         }

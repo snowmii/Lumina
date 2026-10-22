@@ -2,8 +2,8 @@
 #define LUMINA_ATLAS_HIT_GLSL
 
 // Hit flags:
-//   brightness (emissionLevel) — independent; direct radiance when > 0
-//   opaque / transmits     — mutually exclusive opacity
+//   brightness (emissionLevel) - independent; direct radiance when > 0
+//   opaque / transmits     - mutually exclusive opacity
 
 bool luminaHasBrightness(float emissionLevel) {
     return emissionLevel > 0.001;

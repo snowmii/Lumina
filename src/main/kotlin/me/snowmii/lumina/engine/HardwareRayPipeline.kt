@@ -2,11 +2,11 @@ package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.gi.HardwareGiverTakerGiLayout
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.VulkanMemory
-import me.snowmii.vklib.imageBindingOf
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.imageBindingOf
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRAccelerationStructure
@@ -396,7 +396,7 @@ class HardwareRayPipeline(
     }
 
     /**
-     * Specialization constant 0 for later dispatches (the taker's learned-light flags). A new value builds its pipeline
+     * Specialization constant 0 for later dispatches (the taker's path-tracing flags or NEE-AT preparation phase). A new value builds its pipeline
      * once (a one-time hitch when a setting changes); the driver then drops the code paths that value turns off.
      */
     var specialization: Int = 0
@@ -424,7 +424,7 @@ class HardwareRayPipeline(
             createInfo[0].layout(pipelineLayout)
             if (PIPELINE_STATS) createInfo[0].flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
             VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, 0L, createInfo, null, handle), "vkCreateComputePipelines")
-            if (PIPELINE_STATS) logPipelineStatistics(handle[0])
+            if (PIPELINE_STATS) logPipelineStatistics(handle[0], specValue)
             handle[0]
         } } finally {
             stage.free()
@@ -434,7 +434,7 @@ class HardwareRayPipeline(
     }
 
     /** Driver statistics (registers, spills, ...) per executable; `-Dlumina.profile.pipelineStats=true`. */
-    private fun logPipelineStatistics(pipeline: Long) = MemoryStack.stackPush().use { stack ->
+    private fun logPipelineStatistics(pipeline: Long, specValue: Int) = MemoryStack.stackPush().use { stack ->
         val info = VkPipelineInfoKHR.calloc(stack).sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR)
             .pipeline(pipeline)
         val count = stack.mallocInt(1)
@@ -457,7 +457,7 @@ class HardwareRayPipeline(
                 }
                 "${s.nameString()}=$value"
             }
-            org.slf4j.LoggerFactory.getLogger("lumina-pipeline").info("{} executable {}: {}", shaderResource, executable, text)
+            org.slf4j.LoggerFactory.getLogger("lumina-pipeline").info("{} spec {} executable {}: {}", shaderResource, specValue, executable, text)
         }
     }
 

@@ -2,824 +2,653 @@
 #extension GL_EXT_ray_query : require
 #ifdef LUMINA_PROFILE_TAKER
 #extension GL_EXT_shader_realtime_clock : require
+#extension GL_KHR_shader_subgroup_arithmetic : require // T8PROBE
 #endif
-
-// Camera transport shades sunlight at each bounce; resolve only reconstructs reduced-rate pixels.
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(set = 0, binding = 0) uniform TakerGiSettings {
-    vec4 traceParams; // x: max distance, y: taker bounces, z: reserved, w: transparent IOR
-    mat4 viewToWorld;
-    mat4 projection;
-    ivec4 sceneData; // xyz: current section coordinates
-    vec4 cameraOffset; // xyz: current section-local camera position
-    ivec4 samplingInfo; // x: specular guides, y: frame index, z: checkerboard enabled/valid bits, w: hollow glass
-    vec4 skyColor; // rgb: environment on miss
-    vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space, w: PBR depth multiplier
-    vec4 sunDirection;
-    vec4 celestialParams; // x: sun intensity, y: moon intensity, z: disk radius, w: reserved
-    mat4 specularReprojection;
-    ivec4 lightParams; // x: learned light flags, y: light tiles per row, z: metered luminance, w: knobs (learned_lights.glsl)
-};
-
-layout(set = 0, binding = 2) uniform sampler2D normalTex;
-layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D outputHitDistance;
-layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outputColor;
-layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
-layout(set = 0, binding = 8) uniform sampler2D positionTex;
-// Alpha carries primary emission strength; RGB remains legacy specular F0.
-layout(set = 0, binding = 9) uniform sampler2D specularTex;
-// Binding 10 is the canonical material array declared by bsdf.glsl.
-layout(set = 0, binding = 11) uniform sampler2D primaryMaterialTex;
-layout(set = 0, binding = 12) uniform sampler2D primaryOpticalTex;
-layout(set = 0, binding = 14) uniform sampler2D geometricNormalTex;
-layout(set = 0, binding = 15) uniform sampler2D sceneColorTex;
-layout(set = 0, binding = 16) uniform sampler2D sceneDepthTex;
-layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D outputNormal;
-layout(set = 0, binding = 18, rgba16f) uniform writeonly image2D outputDiffuse;
-layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
-layout(set = 0, binding = 20, r32f) uniform writeonly image2D outputDepth;
-layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMotion;
-
-layout(push_constant) uniform TakerPhase { int phase; };
-
-#define LUMINA_LIGHT_FLAGS_SPECIALIZED
-
+layout(local_size_x = 8, local_size_y = 8) in;
 #include "include/taker_profile.glsl"
-#include "include/specular_motion.glsl"
-#define LUMINA_GEOMETRY_TABLE_BINDING 7
-#include "include/path_gi.glsl"
-#include "include/learned_lights.glsl"
-#include "include/russian_roulette.glsl"
-#include "include/checkerboard.glsl"
-#include "include/later_bounces.glsl"
+#include "include/path_trace_interface.glsl"
+layout(constant_id = 0) const uint atMode = 0u; // bits 0-3: NEE, RR guides, reference accumulation, multiple SPP
+#define LUMINA_NEE_AT_SPECIALIZED
+#define LUMINA_REFERENCE_MODE ((atMode & 4u) != 0u)
+#include "include/primary_surface.glsl"
+#define LUMINA_TAKER_SHARED_AT_CACHE
+#include "include/nee_at.glsl"
+#include "include/reference_accumulation.glsl"
+#include "include/tyndall.glsl"
 
-// ============================================================================
-// Types & Structures
-// ============================================================================
-
-struct PrimarySurface {
-    vec3 surfacePos;
-    vec3 shadingNormal;
-    vec3 viewNormal;
-    vec3 geometricNormal;
-    vec3 outgoingDirection;
-    vec3 albedo;
-    LuminaSurface material;
-    bool isDielectric;
-    float depth;
-    float primaryEmission;
-    vec4 opticalTexel;
-    float skyExposure;
-};
-
-struct MirrorGuide {
-    vec3 virtualPosition;
-    vec3 normal;
-    vec3 albedo;
-    vec3 specular;
-    float roughness;
-    float firstDistance;
-    bool replaced;
-};
-
-// ============================================================================
-// Primary G-Buffer Decoding & Surface Reconstruction
-// ============================================================================
-
-bool reconstructPrimarySurface(vec2 uv, out PrimarySurface surface) {
-    vec4 rasterPosition = texture(positionTex, uv);
-    vec4 primaryOpticalTexel = texture(primaryOpticalTex, uv);
-    bool isDielectric = primaryOpticalTexel.x > 0.5;
-
-    if (!luminaPrimaryDepthMatches(rasterPosition.w, texture(sceneDepthTex, uv).r, isDielectric)
-        || !luminaFinite(rasterPosition.xyz)) {
-        return false;
-    }
-
-    vec4 specularTexel = texture(specularTex, uv);
-    vec4 primaryMaterialTexel = texture(primaryMaterialTex, uv);
-    vec4 normalRoughness = texture(normalTex, uv);
-
-    vec3 shadingNormal = normalRoughness.xyz;
-    if (dot(shadingNormal, shadingNormal) < 0.01) {
-        shadingNormal = reconstructViewNormalFromNeighborPositions(positionTex, uv, rasterPosition.xyz);
-    }
-    shadingNormal = normalize(shadingNormal);
-
-    vec4 geoTexel = texture(geometricNormalTex, uv);
-    vec3 geometricNormal = geoTexel.xyz;
-    if (dot(geometricNormal, geometricNormal) < 0.01) {
-        geometricNormal = shadingNormal;
-    }
-    geometricNormal = normalize(geometricNormal);
-
-    surface.shadingNormal = normalize(mat3(viewToWorld) * shadingNormal);
-    surface.geometricNormal = normalize(mat3(viewToWorld) * geometricNormal);
-    surface.surfacePos = cameraOffset.xyz + mat3(viewToWorld) * rasterPosition.xyz;
-
-    vec3 eyePos = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-    surface.outgoingDirection = normalize(eyePos - surface.surfacePos);
-
-    if (dot(surface.geometricNormal, surface.outgoingDirection) < 0.0) {
-        surface.geometricNormal = -surface.geometricNormal;
-        surface.shadingNormal = -surface.shadingNormal;
-        shadingNormal = -shadingNormal;
-    }
-    surface.viewNormal = shadingNormal;
-
-    surface.albedo = primaryMaterialTexel.rgb;
-    surface.isDielectric = isDielectric;
-    surface.depth = rasterPosition.w;
-    float diffuseWeight = primaryMaterialTexel.a;
-    if (surface.isDielectric && primaryOpticalTexel.x > 1.5) {
-        // Water has neutral base color and zero diffuse albedo
-        surface.albedo = vec3(1.0);
-        diffuseWeight = 0.0;
-    }
-
-    vec3 rawF0 = surface.isDielectric
-        ? vec3(pow((primaryOpticalTexel.z - 1.0) / max(primaryOpticalTexel.z + 1.0, 1.0e-4), 2.0))
-        : primaryOpticalTexel.yzw;
-
-    float primaryAlpha = normalRoughness.a;
-    surface.material = luminaSurfaceFromPrimary(
-        surface.albedo, rawF0, primaryAlpha, diffuseWeight
-    );
-    surface.material.transmissionWeight = surface.isDielectric ? primaryOpticalTexel.y : 0.0;
-    surface.material.ior = surface.isDielectric ? primaryOpticalTexel.z : 1.5;
-
-    // Keep Lumina-only emission out of RR guide alpha; specularTexel.a carries emission for both.
-    surface.primaryEmission = specularTexel.a;
-    surface.opticalTexel = primaryOpticalTexel;
-    surface.skyExposure = luminaPrimarySkyExposure(geoTexel.w);
-
-    return true;
-}
-
-vec3 evaluatePrimaryDirectEmission(PrimarySurface surface, float blockLightIntensity) {
-    return surface.albedo * surface.primaryEmission * blockLightIntensity;
-}
-
-uint initPixelRandomSeed(ivec2 pixel, int frameIndex) {
-    return luminaPixelSeed(uvec2(pixel), gl_NumWorkGroups.x * gl_WorkGroupSize.x,
-        uint(frameIndex), 0xB41u);
-}
-
-// ============================================================================
-// Ray Generation & Scattering
-// ============================================================================
-
-bool generatePrimaryRay(
-    PrimarySurface surface,
-    bool reflectionOnly,
-    out bool transmitPrimary,
-    inout uint seed,
-    out PathState path
-) {
-    path.pathLength = 0;
-    path.fireflyK = 1.0;
-    path.inMedium = false;
-    path.mediumIsWater = false;
-    path.mediumIor = 1.0;
-    path.mediumColor = vec3(1.0);
-    path.throughput = vec3(1.0);
-    luminaResetMis(path);
-
-    bool isRefracted = false;
-    transmitPrimary = false;
-    if (surface.isDielectric) {
-        vec3 interfaceNormal = surface.shadingNormal;
-        float reflectance = luminaDielectricFresnel(
-            clamp(dot(surface.outgoingDirection, interfaceNormal), 0.0, 1.0), 1.0, surface.material.ior);
-        float reflection = primaryDielectricWeight(reflectance, surface.material.transmissionWeight, false);
-        float transmission = primaryDielectricWeight(reflectance, surface.material.transmissionWeight, true);
-        vec3 refrDir = refract(-surface.outgoingDirection, interfaceNormal, 1.0 / surface.material.ior);
-        bool tir = dot(refrDir, refrDir) <= 1.0e-8;
-        // The separate reflection pass owns every front-surface reflection, including TIR.
-        if (!reflectionOnly && (tir || transmission <= 1.0e-4)) return false;
-        if (reflectionOnly || tir || transmission <= 1.0e-4) {
-            path.direction = reflect(-surface.outgoingDirection, interfaceNormal);
-            path.throughput = vec3(reflection);
-            transmitPrimary = false;
-            isRefracted = false;
-        } else {
-            path.direction = normalize(refrDir);
-            transmitPrimary = true;
-            isRefracted = true;
-            path.inMedium = true;
-            path.mediumIsWater = surface.opticalTexel.x > 1.5;
-            path.mediumIor = surface.material.ior;
-            path.mediumColor = path.mediumIsWater ? vec3(1.0)
-                : luminaTranslucentTransmittance(surface.albedo, surface.opticalTexel.w);
-            path.throughput = vec3(transmission);
+// Guide-only delta traversal, independent of radiance sampling, roulette and bounce limits.
+// Only the receiver needs full material decoding; dielectric faces need interface normals/IOR.
+// The radiance path's first segment usually finds the receiver itself; this runs only when it didn't.
+bool luminaTraceGuidePlane(PrimarySurface primary, float primaryDistance, float coneSpread,
+    float primaryReflectance, inout vec3 guideNormal, inout vec3 guideDiffuse,
+    inout vec3 guideSpecular, inout float guideRoughness, out float travelled) {
+    float remaining = max(traceParams.x, 0.001);
+    float coneWidth = primaryDistance * coneSpread;
+    vec3 position = primary.surfacePos;
+    vec3 normal = primary.shadingNormal;
+    vec3 geometricNormal = primary.geometricNormal;
+    vec3 outgoing = primary.outgoingDirection;
+    bool dielectric = primary.isDielectric;
+    bool frontFace = primary.frontFace;
+    bool cameraInWater = (samplingInfo.z & 16) != 0;
+    bool inMedium = cameraInWater || (dielectric && !frontFace);
+    float ior = primary.material.ior;
+    float mediumIor = cameraInWater ? LUMINA_WATER_IOR : (inMedium ? ior : 1.0);
+    travelled = 0.0;
+    // ponytail: eight guide events bound TIR/stacked-glass cost; raise only for proven guide gaps.
+    for (int eventIndex = 0; eventIndex < 8; ++eventIndex) {
+        vec3 direction = reflect(-outgoing, normal);
+        if (dielectric) {
+            float n1 = inMedium ? mediumIor : (frontFace ? 1.0 : ior);
+            float n2 = frontFace ? ior : 1.0;
+            vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4));
+            if (dot(transmitted, transmitted) > 1.0e-8) {
+                direction = normalize(transmitted);
+                inMedium = frontFace;
+                mediumIor = n2;
+            } // TIR reflects without changing the medium.
+        } else if (dot(geometricNormal, direction) <= 0.0) return false;
+        vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
+        LuminaBounceHit hit;
+        LUMINA_PROFILE_SCOPE_BEGIN(guideRay, TAKER_SCOPE_QUERY);
+        bool hasHit = luminaRayQueryNearestMaterial(origin, direction, remaining, coneWidth, coneSpread, hit);
+        if (hasHit && hit.translucentLayer) luminaResolveDielectricContact(direction, coneWidth, coneSpread, hit);
+        LUMINA_PROFILE_SCOPE_END(1, guideRay, TAKER_SCOPE_QUERY);
+        if (!hasHit) {
+            travelled = 65504.0;
+            guideDiffuse = vec3(0.0);
+            guideSpecular = primary.isDielectric ? vec3(primaryReflectance) : vec3(0.0);
+            guideRoughness = 1.0;
+            return true;
         }
-        if (dot(path.direction, path.direction) <= 1.0e-8) return false;
-        path.isSpecular = true;
-    } else {
-        LuminaBsdfSample primarySample = luminaSampleBsdf(
-            surface.material, surface.shadingNormal, surface.outgoingDirection, seed
-        );
-        if (!(primarySample.pdf > 1.0e-8)) return false;
-        luminaRememberMis(path, primarySample);
-        path.fireflyK = luminaFireflyK(path.fireflyK, primarySample.pdf);
-        path.previousBsdfPdf *= float(clamp(int(sunDirection.w + 0.5), 1, 16));
-        path.direction = primarySample.direction;
-        float nDotL = max(dot(surface.shadingNormal, path.direction), 0.0);
-        if (nDotL <= 1.0e-8) return false;
-        path.throughput = primarySample.f * nDotL / primarySample.pdf;
-        path.isSpecular = primarySample.specular;
-    }
-
-    if (!isRefracted) {
-        if (dot(surface.geometricNormal, path.direction) <= 1.0e-4) {
-            return false;
+        travelled += hit.distance;
+        outgoing = -direction;
+        bool windingFrontFace = dot(hit.geometricNormal, outgoing) >= 0.0;
+        geometricNormal = normalize(windingFrontFace ? hit.geometricNormal : -hit.geometricNormal);
+        // Fluid meshes have coincident reverse-wound faces; winding is not a medium transition.
+        frontFace = hit.isWater ? !inMedium : windingFrontFace;
+        if (!hit.translucentLayer) {
+            LuminaHitSurface surface = luminaSurfaceFromRayHit(hit, geometricNormal,
+                windingFrontFace ? hit.tangentHandedness : -hit.tangentHandedness, outgoing);
+            guideNormal = surface.shadingNormal;
+            guideRoughness = surface.material.linearRoughness;
+            guideDiffuse = surface.material.diffuseAlbedo * surface.material.diffuseWeight;
+            if (primary.isDielectric) guideDiffuse *= 1.0 - primaryReflectance;
+            else guideSpecular = directionalSpecularGuide(surface.material, guideNormal, outgoing);
+            return true;
         }
+        remaining -= hit.distance;
+        if (remaining <= 0.0001) break;
+        coneWidth += hit.distance * coneSpread;
+        position = hit.position;
+        normal = luminaDielectricInterfaceNormal(hit, direction);
+        dielectric = true;
+        ior = hit.ior;
     }
-
-    path.origin = luminaOffsetRayOrigin(surface.surfacePos, surface.geometricNormal, path.direction);
-    path.pathLength = 0;
-    return true;
+    // No receiver within the bound/radius: retain the deterministic primary-surface guides.
+    return false;
 }
 
-bool advanceThroughDielectricBoundary(
-    LuminaBounceHit hit,
-    int maxBounces,
-    bool transmissionChain,
-    inout PathState path,
-    inout uint seed
-) {
-    if (!transmissionChain && (path.pathLength + 1 >= maxBounces || path.pathLength >= 8)) return false;
+// NEE runs as its own pass (atMode bit 5) so neither pass carries the other's live state.
+// The path pass stores one request per NEE vertex; NEE adds nothing to the path itself, its
+// MIS counterpart only needs the light PDFs at BSDF hits. Multi-SPP keeps NEE inline.
+const bool neePass = (atMode & 32u) != 0u;
+bool deferNee() { return atEnabled() && (atMode & 8u) == 0u && !neePass; }
 
-    vec3 interfaceNormal = luminaDielectricInterfaceNormal(hit, path.direction);
-    bool entering = dot(path.direction, hit.geometricNormal) < 0.0;
-    float nextIor = entering ? hit.ior : 1.0;
-
-    LuminaDielectricSample dielectric;
-    if (transmissionChain) {
-        float n1 = path.inMedium ? path.mediumIor : 1.0;
-        float fresnel = luminaDielectricFresnel(clamp(-dot(path.direction, interfaceNormal), 0.0, 1.0), n1, nextIor);
-        vec3 transmitted = refract(path.direction, interfaceNormal, n1 / max(nextIor, 1.0e-4));
-        dielectric.refracted = dot(transmitted, transmitted) > 1.0e-8;
-        dielectric.direction = dielectric.refracted ? normalize(transmitted) : reflect(path.direction, interfaceNormal);
-        dielectric.valid = true;
-        // Internal Fresnel reflections are omitted in this transmission layer; TIR must continue.
-        if (dielectric.refracted) path.throughput *= clamp(hit.transmissionWeight, 0.0, 1.0) * (1.0 - fresnel);
-    } else {
-        dielectric = luminaSampleDielectric(path.direction, interfaceNormal,
-            path.inMedium ? path.mediumIor : 1.0, nextIor, hit.transmissionWeight, seed);
-    }
-
-    if (!dielectric.valid) return false;
-
-    vec3 boundaryColor = hit.isWater
-        ? vec3(1.0)
-        : luminaTranslucentTransmittance(
-            luminaSrgbToLinear(clamp(hit.texel.rgb * hit.tint, vec3(0.0), vec3(1.0))),
-            hit.texel.a
-        );
-
-    if (dielectric.refracted) {
-        if (entering) {
-            path.inMedium = true;
-            path.mediumIsWater = hit.isWater;
-            path.mediumIor = hit.ior;
-            path.mediumColor = boundaryColor;
-        } else {
-            path.inMedium = false;
-            path.mediumIsWater = false;
-            path.mediumIor = 1.0;
-            path.mediumColor = vec3(1.0);
-        }
-    }
-
-    // Exact dielectric event has no continuous light-sampling competitor.
-    luminaResetMis(path);
-    path.direction = dielectric.direction;
-    path.origin = luminaOffsetRayOrigin(hit.position, normalize(hit.geometricNormal), dielectric.direction);
-    if (!transmissionChain) path.pathLength++;
-    path.isSpecular = true;
-    return true;
+uint atPackDirection(vec3 n) {
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 p = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return packSnorm2x16(p);
 }
 
-// ============================================================================
-// Path Tracing Orchestration
-// ============================================================================
-
-vec2 reflectionMotion(vec3 surfacePosition, float hitDistance) {
-    vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-    vec4 clip = luminaSpecularClip(surfacePosition, eye, hitDistance,
-        cameraOffset.xyz, mat3(viewToWorld), projection);
-    return luminaSpecularMotion(clip, specularReprojection);
+vec3 atUnpackDirection(uint packed) {
+    vec2 p = unpackSnorm2x16(packed);
+    vec3 n = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
 }
 
-vec3 directionalSpecularGuide(LuminaSurface material, vec3 normal, vec3 outgoing) {
-    float nDotV = clamp(abs(dot(normal, outgoing)), 0.0, 1.0);
-    bool exactMirror = material.linearRoughness <= (1.0 / 255.0)
-        && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8;
-    return exactMirror ? luminaSchlickFresnel(material.specularF0, nDotV)
-        : luminaEnvBRDFApprox(material.specularF0, luminaClampRoughness(material.linearRoughness), nDotV);
+// Request region (NeeAtLights header 30/31): one count word per pixel (bit 31: valid primary),
+// then `slots` 16-word requests, word-major across pixels so a warp's stores and loads coalesce.
+const uint AT_REQUEST_WORDS = 16u;
+uint atRequestBase(uint pixelIndex, uint slot) {
+    uint pixels = atHdr(16) * atHdr(17);
+    return atHdr(30) + pixels + slot * AT_REQUEST_WORDS * pixels + pixelIndex;
 }
 
-MirrorGuide beginMirrorGuide(PrimarySurface primary) {
-    MirrorGuide guide;
-    guide.virtualPosition = primary.surfacePos;
-    guide.normal = primary.shadingNormal;
-    guide.albedo = primary.albedo;
-    guide.specular = vec3(0.0);
-    guide.roughness = primary.material.linearRoughness;
-    guide.firstDistance = -1.0;
-    guide.replaced = false;
-    return guide;
+void atStoreRequest(uint pixelIndex, uint slot, vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
+    LuminaSurface material, bool continuationDiffuseOff, int continuationRays, bool screenCoherent,
+    float remaining, bool inMedium, bool water, float mediumIor, vec3 mediumColor, vec3 throughput) {
+    if (slot >= atHdr(31)) return;
+    uint b = atRequestBase(pixelIndex, slot), stride = atHdr(16) * atHdr(17);
+    vec3 t = min(throughput, vec3(65504.0));
+    uint flags = (continuationDiffuseOff ? 1u : 0u) | (screenCoherent ? 2u : 0u) | (inMedium ? 4u : 0u) | (water ? 8u : 0u);
+    at[b] = floatBitsToUint(position.x);
+    at[b + 1u * stride] = floatBitsToUint(position.y);
+    at[b + 2u * stride] = floatBitsToUint(position.z);
+    at[b + 3u * stride] = atPackDirection(normal);
+    at[b + 4u * stride] = atPackDirection(geometricNormal);
+    at[b + 5u * stride] = atPackDirection(outgoing);
+    at[b + 6u * stride] = packHalf2x16(t.rg);
+    at[b + 7u * stride] = packHalf2x16(vec2(t.b, mediumIor));
+    at[b + 8u * stride] = floatBitsToUint(remaining);
+    at[b + 9u * stride] = packUnorm4x8(vec4(material.diffuseAlbedo, material.transmissionWeight));
+    at[b + 10u * stride] = packUnorm4x8(vec4(material.specularF0, 0.0)) | (flags << 24u);
+    at[b + 11u * stride] = packUnorm2x16(vec2(material.linearRoughness, material.diffuseWeight));
+    at[b + 12u * stride] = floatBitsToUint(material.ior);
+    at[b + 13u * stride] = packUnorm4x8(vec4(mediumColor, 0.0)) | (uint(clamp(continuationRays, 0, 255)) << 24u);
 }
 
-// ============================================================================
-// Main Entry Point (Inline Megakernel)
-// ============================================================================
-
-void main() {
+void atNeeMain() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(positionTex, 0);
-    if (!all(lessThan(pixel, size))) return;
+    if (any(greaterThanEqual(pixel, size))) return;
+    uint pixelIndex = uint(pixel.y * size.x + pixel.x);
+    if (referenceComplete()) return; // The path pass stored the finished mean.
+    LUMINA_PROFILE_INIT(pixel, size, samplingInfo.y);
+    vec3 radiance = imageLoad(outputColor, pixel).rgb;
+    uint header = at[atHdr(30) + pixelIndex];
+    uint count = min(header & 0xffu, atHdr(31));
+#ifdef LUMINA_PROFILE_TAKER // T8PROBE
+    { uint wMax = subgroupMax(count), wSum = subgroupAdd(count), lanes = subgroupAdd(1u);
+      if (takerProfileActive) { takerProfileAdd(20u, uvec2(count, 0u)); takerProfileAdd(21u, uvec2(wMax, 0u));
+        takerProfileAdd(22u, uvec2(wSum * 100u / lanes, 0u)); } }
+#endif
+    AtFeedback feedback = atEmptyFeedback();
+    if ((header & 0x80000000u) != 0u) {
+        feedback = atReadFeedback(atHdr(12), atPixel(pixel), 2u, false);
+        feedback.weight *= atDropoff();
+    }
+    uint tile = atTile(pixel);
+    uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xC37u);
+    for (uint slot = 0u; slot < count; ++slot) {
+        uint b = atRequestBase(pixelIndex, slot), stride = atHdr(16) * atHdr(17);
+        vec3 position = vec3(uintBitsToFloat(at[b]), uintBitsToFloat(at[b + 1u * stride]), uintBitsToFloat(at[b + 2u * stride]));
+        vec3 normal = atUnpackDirection(at[b + 3u * stride]);
+        vec3 geometricNormal = atUnpackDirection(at[b + 4u * stride]);
+        vec3 outgoing = atUnpackDirection(at[b + 5u * stride]);
+        vec2 rg = unpackHalf2x16(at[b + 6u * stride]);
+        vec2 bIor = unpackHalf2x16(at[b + 7u * stride]);
+        vec3 throughput = vec3(rg, bIor.x);
+        vec4 albedo = unpackUnorm4x8(at[b + 9u * stride]);
+        uint word10 = at[b + 10u * stride];
+        uint flags = word10 >> 24u;
+        vec2 roughness = unpackUnorm2x16(at[b + 11u * stride]);
+        uint word13 = at[b + 13u * stride];
+        LuminaSurface material;
+        material.diffuseAlbedo = albedo.rgb;
+        material.transmissionWeight = albedo.a;
+        material.specularF0 = unpackUnorm4x8(word10).rgb;
+        material.linearRoughness = roughness.x;
+        material.diffuseWeight = roughness.y;
+        material.ior = uintBitsToFloat(at[b + 12u * stride]);
+        LuminaSurface continuationMaterial = material;
+        if ((flags & 1u) != 0u) continuationMaterial.diffuseWeight = 0.0;
+        // Stage 9 must enclose stages 10-12 here too, or the inclusive row reads below its children.
+        LUMINA_PROFILE_BEGIN(nee);
+        radiance += throughput * atDirect(position, normal, geometricNormal, outgoing, material, continuationMaterial,
+            int(word13 >> 24u), tile, (flags & 2u) != 0u, uintBitsToFloat(at[b + 8u * stride]), 0.0, 0.0,
+            // Half precision moves water's IOR off the canonical value the surface hit must match.
+            (flags & 4u) != 0u, (flags & 8u) != 0u, (flags & 8u) != 0u ? LUMINA_WATER_IOR : bIor.y,
+            unpackUnorm4x8(word13).rgb, throughput, 1.0, feedback, seed);
+        LUMINA_PROFILE_END(9, nee);
+    }
+    atWriteFeedback(at[11], atPixel(pixel), 3u, feedback);
+    at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(texelFetch(sceneDepthTex, pixel, 0).r);
+    if (celestialParams.w > 0.0) radiance = min(radiance, vec3(celestialParams.w));
+    radiance = referenceRadiance(pixelIndex, radiance);
+    imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), 1.0));
+    LUMINA_PROFILE_FLUSH();
+}
 
+// One ordinary BSDF path per sample. NEE is independent of continuation; there is no
+// discovery roulette, radiance cache or secondary light-list lookup. A glass/water primary
+// traces both its transmission and its Fresnel-weighted front reflection every sample.
+void main() {
+    if (atEnabled()) {
+        atInitSharedCache(gl_LocalInvocationIndex);
+    }
+    if (neePass) {
+        atNeeMain();
+        return;
+    }
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(positionTex, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+    uint pixelIndex = uint(pixel.y * size.x + pixel.x);
+    if (referenceComplete()) {
+        imageStore(outputColor, pixel, vec4(clamp(referenceMean[pixelIndex].rgb, vec3(0.0), vec3(65504.0)), 1.0));
+        return;
+    }
+    uint neeRequests = 0u;
     LUMINA_PROFILE_INIT(pixel, size, samplingInfo.y);
     LUMINA_PROFILE_BEGIN(primaryDecode);
-
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     PrimarySurface primary;
-    bool hasPrimary = reconstructPrimarySurface(uv, primary);
+    bool valid = reconstructPrimarySurface(pixel, uv, primary);
     LUMINA_PROFILE_END(0, primaryDecode);
-
-    bool reconstructReflections = samplingInfo.x != 0;
-    bool checkerboardEnabled = luminaCheckerboardEnabled(samplingInfo.z);
-
-    LUMINA_PROFILE_BEGIN(primarySetup);
-    float blockLightIntensity = max(cameraOffset.w, 0.0);
-    vec3 directEmission = vec3(0.0);
-    bool isEmitter = false;
-    if (hasPrimary) {
-        directEmission = evaluatePrimaryDirectEmission(primary, blockLightIntensity);
-        isEmitter = dot(directEmission, directEmission) > 1.0e-12;
+    uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xB41u);
+    uint tile = atEnabled() ? atTile(pixel) : 0u;
+    AtFeedback feedback = atEmptyFeedback();
+    if (valid && atEnabled() && !deferNee()) {
+        feedback = atReadFeedback(atHdr(12), atPixel(pixel), 2u, false);
+        feedback.weight *= atDropoff();
     }
+    float primaryCoverage = (valid && primary.opticalTexel.x < -1.0)
+        ? clamp(-primary.opticalTexel.x - 1.0, 0.01, 0.99) : 1.0;
 
-    int maxBounces = clamp(int(traceParams.y + 0.5), 1, 8);
-    float maxDistance = max(traceParams.x, 0.001);
-    uint seed = initPixelRandomSeed(pixel, samplingInfo.y);
-
-    bool shouldTrace = hasPrimary;
-    bool checkerboardSkipped = false;
-    if (shouldTrace && checkerboardEnabled) {
-        bool eligible = !primary.isDielectric && !isEmitter && primary.material.linearRoughness >= 0.2
-            && primary.material.diffuseWeight > 0.0;
-        checkerboardSkipped = eligible && !luminaCheckerboardActive(pixel, samplingInfo.y);
+    // At 1 SPP the primary surface need not survive across the entire path for another iteration.
+    int spp = (atMode & 8u) != 0u ? clamp(int(sunDirection.w + 0.5), 1, 16) : 1;
+    int totalLimit = clamp(int(traceParams.y + 0.5), 0, 16);
+    int diffuseLimit = clamp(int(traceParams.z + 0.5), 0, totalLimit);
+    int neeMaxVertex = int((uint(lightParams.z) >> 24u) & 255u);
+    float pixelConeSpread = luminaPixelConeSpread(projection, vec2(size));
+    vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
+    float primaryDistance = valid ? distance(eye, primary.surfacePos) : 0.0;
+    bool fogEnabled = (samplingInfo.z & 32) != 0;
+    bool cameraWater = (samplingInfo.z & 16) != 0;
+    float cameraDistance = valid ? min(primaryDistance, traceParams.x) : traceParams.x;
+    vec3 viewDirection = valid ? -primary.outgoingDirection : luminaCameraRayDirection(uv);
+    vec3 cameraTransmission = fogEnabled ? luminaTyndallTransmittance(eye, viewDirection, cameraDistance, cameraWater)
+        : (cameraWater ? luminaWaterBeerLambert(cameraDistance) : vec3(1.0));
+    vec3 radiance = cameraTransmission * (valid
+        ? primary.albedo * (primary.primaryEmission * primaryCoverage) * max(cameraOffset.w, 0.0)
+        : texelFetch(sceneColorTex, pixel, 0).rgb);
+    float specularDistance = 0.0;
+    bool hasSpecularDistance = false;
+    bool virtualGuide = false;
+    float virtualDistance = 0.0;
+    vec3 guideNormal = valid ? primary.shadingNormal : normalize(mat3(viewToWorld) * vec3(0, 0, 1));
+    vec3 guideDiffuse = valid ? primary.albedo * primary.material.diffuseWeight : vec3(1.0);
+    vec3 guideSpecular = valid && (primary.isDielectric || dot(primary.shadingNormal, primary.outgoingDirection) > 0.0)
+        ? directionalSpecularGuide(primary.material, primary.shadingNormal, primary.outgoingDirection) : vec3(0.0);
+    float guideRoughness = valid ? primary.material.linearRoughness : 1.0;
+    // Primary dielectric split: Fresnel at the view direction, from outside or inside the medium.
+    bool primarySplit = valid && primary.isDielectric;
+    float primaryN1 = primary.frontFace ? 1.0 : primary.material.ior;
+    float primaryN2 = primary.frontFace ? primary.material.ior : 1.0;
+    float primaryReflectance = primarySplit ? luminaDielectricFresnel(
+        clamp(dot(primary.shadingNormal, primary.outgoingDirection), 0.0, 1.0), primaryN1, primaryN2) : 0.0;
+    if (primarySplit) {
+        guideDiffuse = vec3(0.0);
+        guideSpecular = vec3(primaryReflectance);
     }
-    int sampleCount = clamp(int(sunDirection.w + 0.5), 1, 16);
-    float invSampleCount = 1.0 / float(sampleCount);
-    MirrorGuide mirrorGuide;
-    if (shouldTrace) mirrorGuide = beginMirrorGuide(primary);
-    LUMINA_PROFILE_END(1, primarySetup);
+    // A glass/water or mirror primary takes its guides from the receiver of the first radiance
+    // segment (sample 0, transmission branch), which is deterministic; otherwise they're traced after.
+    bool guidePending = (atMode & 2u) != 0u && valid && (primarySplit || luminaExactDelta(primary.material));
+    for (int sampleIndex = 0; valid && sampleIndex < spp; ++sampleIndex) {
+    for (int branch = 0; branch < (primarySplit ? 2 : 1); ++branch) {
+        // Branch 0 is the ordinary radiance path (transmission at a dielectric primary).
+        // Branch 1 is the dielectric's front reflection, traced every frame like the former
+        // reflection pass (roulette on its Fresnel weight made the reflection itself noisy).
+        bool reflectionBranch = branch == 1;
+        vec3 position = primary.surfacePos;
+        vec3 normal = primary.shadingNormal;
+        vec3 geometricNormal = primary.geometricNormal;
+        vec3 outgoing = primary.outgoingDirection;
+        LuminaSurface material = primary.material;
 
-    bool learnedLights = luminaLearnedLightsEnabled();
-    // Learned lights pick the sun stochastically among the block lights: one NEE ray per vertex instead of two.
-    LUMINA_PROFILE_BEGIN(primarySunNee);
-    vec3 primaryDirect = hasPrimary && !primary.isDielectric && !learnedLights
-        ? luminaDirectSunAtVertex(primary.surfacePos, primary.shadingNormal, primary.geometricNormal,
-            primary.outgoingDirection, primary.material, maxDistance, float(sampleCount), seed) : vec3(0.0);
-    int tileEntry = -1;
-    int tileListEntry = -1;
-    if (learnedLights && hasPrimary && !primary.isDielectric) {
-        // Screen-space list at the primary hit; every pixel trains its tile.
-        vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-        float coneSpread = luminaPixelConeSpread(projection, vec2(size));
-        if ((LL_FLAGS & LL_FLAG_WORLD_PRIMARY) != 0u) {
-            // Screen-tile-sized lists kept in world space (luminaScreenCellEntry); every pixel trains, like tiles.
-            tileEntry = luminaScreenCellEntry(primary.surfacePos, primary.geometricNormal,
-                distance(eye, primary.surfacePos) * coneSpread, seed, true);
-            tileListEntry = luminaListUsable(tileEntry) ? tileEntry : -1;
-        } else {
-        // Lists were trained last frame at last frame's pixel positions: sample the tile where this surface was
-        // then (camera motion reprojection), train the tile where it is now. Off-screen history falls back to now.
-        ivec2 offset = luminaTileOffset(seed);
-        ivec2 historyPixel = pixel;
-        if ((LL_FLAGS & LL_DEBUG_NO_REPROJECTION) == 0u) {
-            vec2 previous = vec2(pixel) + 0.5 + reflectionMotion(primary.surfacePos, 0.0) * 0.5 * vec2(size);
-            if (all(greaterThanEqual(previous, vec2(0.0))) && all(lessThan(previous, vec2(size)))) {
-                historyPixel = ivec2(previous);
+        bool dielectric = primary.isDielectric;
+        bool frontFace = primary.frontFace;
+        bool water = primary.opticalTexel.x > 1.5;
+        float alpha = primary.opticalTexel.w;
+        vec3 throughput = cameraTransmission;
+        bool cameraInWater = (samplingInfo.z & 16) != 0;
+        bool inMedium = cameraInWater || (dielectric && !frontFace);
+        vec3 mediumColor = vec3(1.0);
+        float mediumIor = cameraInWater ? LUMINA_WATER_IOR : (inMedium ? material.ior : 1.0);
+        bool mediumWater = cameraInWater || (inMedium && water);
+        float remaining = max(traceParams.x, 0.001);
+        float coneSpread = pixelConeSpread;
+        float coneWidth = primaryDistance * coneSpread;
+        float travelled = 0.0;
+        int diffuseEvents = 0;
+        vec3 sampleRadiance = vec3(0.0);
+        // Complementary MIS state of the last NEE vertex. Water exits transform the light density
+        // back to that vertex's internal solid-angle measure; dielectric reflection drops it.
+        float misPdf = 0.0;
+        bool misLocal = false;
+        bool misThroughGlass = false;
+        bool misDistantSupported = true;
+        bool misInsideGlass = false;
+        vec3 misGlassNormal = vec3(0.0);
+        float misGlassIor = 1.0;
+        int misGlassBoundaries = 0;
+        float misWaterIor = 0.0;
+        bool misWaterExited = false;
+        vec3 misDirection = vec3(0.0);
+        // Every scattering event, glass and water included, consumes the bounce budget. Boundaries
+        // never advance the NEE vertex index (docs/dielectric-layers.md): it counts opaque receivers,
+        // so a floor seen through a window keeps vertex-0 NEE and the lit ground above water, seen
+        // from the floor below, keeps vertex-1 NEE.
+        int dielectricHops = 0;
+        int passThroughHops = 0;
+        // Roulette survival is relative to the first receiver's own scattering weight.
+        float rouletteReference = 0.0;
+        // Geometry-table entry of the surface at the current vertex (glass cells for slab crossings).
+        uint vertexTable = 0xFFFFFFFFu;
+        bool secondaryPassThrough = false;
+        for (int depth = 0; depth < 32 && depth - passThroughHops <= totalLimit; ++depth) {
+            int vertex = depth - dielectricHops - passThroughHops;
+            int bounces = depth - passThroughHops;
+            bool continuation = bounces < totalLimit;
+            bool screenCoherent = coneWidth / max(primaryDistance + travelled, 1e-5) < 0.3;
+            bool localAvailable = atLocalCount(screenCoherent) > 0;
+            // Decide the continuation lobe before NEE, so NEE's MIS weight matches what is traced.
+            LuminaSurface continuationMaterial = material;
+            if (continuation && !dielectric && diffuseEvents >= diffuseLimit) {
+                if (material.linearRoughness > 0.2 && max(max(material.specularF0.r, material.specularF0.g), material.specularF0.b) <= 0.05)
+                    continuation = false;
+                else continuationMaterial.diffuseWeight = 0.0;
             }
-        }
-        int tile = luminaTileIndex(pixel + offset);
-        int historyTile = luminaTileIndex(historyPixel + offset);
-        tileEntry = luminaTileEntry(tile, true);
-        int historyEntry = luminaTileEntry(historyTile, false);
-        tileListEntry = luminaListUsable(historyEntry) ? historyEntry : -1;
-        // Racy by design: any of the tile's pixels may name where its surfaces came from.
-        if (tileEntry >= 0 && historyTile >= 0) lightWords[uint(tileEntry) + LL_E_HISTORY] = uint(historyTile) + 1u;
-        }
-        luminaSetPickSeed(pixel, -1);
-        LuminaLightNee nee = luminaLearnedLightNee(tileListEntry, luminaLightBeta(), 0, primary.surfacePos,
-            primary.shadingNormal, primary.geometricNormal, primary.outgoingDirection, primary.material,
-            false, false, vec3(1.0), maxDistance, distance(eye, primary.surfacePos) * coneSpread, coneSpread,
-            float(sampleCount), 1.0, blockLightIntensity, seed);
-        primaryDirect += nee.radiance;
-        luminaTrainLight(tileEntry, nee.light, nee.score, !luminaExactDelta(primary.material));
-    }
-    LUMINA_PROFILE_END(35, primarySunNee);
-    if (checkerboardEnabled) primarySunRadiance[uint(pixel.y * size.x + pixel.x)] = vec4(primaryDirect, 0.0);
-    vec3 totalRadiance = primaryDirect;
-    vec3 totalLaterRadiance = vec3(0.0);
-    bool anySecondaryReceiver = false;
-    bool droppedSample = false;
-    bool anyResolved = dot(primaryDirect, primaryDirect) > 1.0e-12;
-
-    if (shouldTrace && !checkerboardSkipped) {
-        float coneSpread = luminaPixelConeSpread(projection, vec2(size));
-        vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-        bool halfResolution = luminaHalfResolutionBounces(samplingInfo.z) && !primary.isDielectric && !isEmitter;
-        int maxQueries = min(maxBounces + 8, 16);
-        for (int sampleIdx = 0; sampleIdx < sampleCount; ++sampleIdx) {
-            vec3 sampleRadiance = vec3(0.0);
-            vec3 sampleLaterRadiance = vec3(0.0);
-            bool sampleSecondaryReceiver = false;
-            bool sampleResolved = false;
-
-            PathState path;
-            bool transmitPrimary = false;
-            LUMINA_PROFILE_BEGIN(rayGeneration);
-            float coneWidth = distance(eye, primary.surfacePos) * coneSpread;
-            bool validRay = generatePrimaryRay(primary, false, transmitPrimary, seed, path);
-            if (!validRay) anyResolved = true;
-            if (validRay && learnedLights && !primary.isDielectric) {
-                luminaRememberLightVertex(path, tileListEntry, primary.surfacePos, tileEntry, luminaLuminance(path.throughput), 1.0, 0);
+            bool primaryPassThrough = false;
+            if (depth == 0 && primaryCoverage < 1.0) {
+                if (luminaNextFloat(seed) >= primaryCoverage) {
+                    primaryPassThrough = true;
+                }
             }
-            LUMINA_PROFILE_END(2, rayGeneration);
-
-            if (!validRay) {
+            // Opaque receivers reached directly or via reflection/refraction evaluate NEE.
+            bool neeVertex = vertex <= neeMaxVertex;
+            if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex) {
+                LUMINA_PROFILE_BEGIN(nee);
+                if (deferNee()) {
+                    if (!luminaExactDelta(material)) atStoreRequest(pixelIndex, neeRequests++, position, normal, geometricNormal,
+                        outgoing, material, continuationMaterial.diffuseWeight != material.diffuseWeight,
+                        continuation ? totalLimit - bounces : 0, screenCoherent, remaining, inMedium, mediumWater, mediumIor,
+                        mediumColor, throughput);
+                    // The NEE pass records the evaluation (stage 9) for these requests.
+                    LUMINA_PROFILE_END(19, nee);
+                } else {
+                    sampleRadiance += throughput * atDirect(position, normal, geometricNormal, outgoing,
+                        material, continuationMaterial, continuation ? totalLimit - bounces : 0, tile, screenCoherent, remaining, coneWidth, coneSpread,
+                        inMedium, mediumWater, mediumIor, mediumColor, throughput, 1.0 / float(spp), feedback, seed);
+                    LUMINA_PROFILE_END(9, nee);
+                }
+            }
+            if (!continuation) break;
+            LUMINA_PROFILE_BEGIN(scatter);
+            vec3 direction;
+            bool specular = true;
+            bool passThroughHop = primaryPassThrough || secondaryPassThrough;
+            if (primaryPassThrough) {
+                direction = -outgoing;
+                specular = false;
+                misPdf = 0.0;
+                passThroughHops++;
+            } else if (secondaryPassThrough) {
+                direction = -outgoing;
+                specular = false;
+                misPdf = 0.0;
+                secondaryPassThrough = false;
+            } else if (dielectric) {
+                float n1 = inMedium ? mediumIor : (frontFace ? 1.0 : material.ior);
+                float n2 = frontFace ? material.ior : 1.0;
+                bool refracted;
+                if (depth == 0 && primarySplit) {
+                    if (reflectionBranch) {
+                        direction = reflect(-outgoing, normal);
+                        throughput *= primaryReflectance;
+                        refracted = false;
+                    } else {
+                        vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4));
+                        if (dot(transmitted, transmitted) <= 1.0e-8) break;
+                        direction = normalize(transmitted);
+                        throughput *= clamp(material.transmissionWeight, 0.0, 1.0) * (1.0 - primaryReflectance);
+                        refracted = true;
+                    }
+                } else {
+                    LuminaDielectricSample event = luminaSampleDielectric(-outgoing, normal, n1, n2,
+                        material.transmissionWeight, seed);
+                    if (!event.valid) break;
+                    direction = event.direction;
+                    refracted = event.refracted;
+                }
+                bool enteredFromAir = refracted && frontFace && !inMedium && !water;
+                if (refracted) {
+                    if (misPdf > 0.0 && !water) {
+                        // Only complete parallel slabs have a distant-light NEE counterpart.
+                        // Wedges, side exits, nested media and unfinished chains stay BSDF-owned.
+                        if (!atTrackGlassBoundary(frontFace, inMedium, geometricNormal, material.ior,
+                            misInsideGlass, misGlassNormal, misGlassIor, misGlassBoundaries)) misPdf = 0.0;
+                    }
+                    if (misWaterIor > 0.0) {
+                        if (water) {
+                            // Only the originating medium's single horizontal exit has an NEE counterpart.
+                            if (misWaterExited || frontFace || abs(material.ior - misWaterIor) > 1e-4 ||
+                                dot(-geometricNormal, vec3(0, 1, 0)) < 0.999999) misPdf = 0.0;
+                            misWaterExited = true;
+                        } else if (!misWaterExited) misPdf = 0.0;
+                    }
+                    throughput *= (n1 * n1) / (n2 * n2);
+                    inMedium = frontFace;
+                    mediumIor = n2;
+                    mediumWater = water;
+                    mediumColor = water ? vec3(1.0) : luminaTranslucentTransmittance(material.diffuseAlbedo, alpha);
+                }
+                // One ray reaches the glass, one leaves it: the glass cells resolve the crossing,
+                // including total internal reflection and an exit into water.
+                LuminaGlassCrossing glass;
+                glass.distance = 0.0;
+                if (enteredFromAir) glass = luminaCrossGlass(position, geometricNormal, direction, material.ior, vertexTable);
+                if (glass.distance > 0.0 && glass.distance < remaining) {
+                    bool intoWater = glass.exitCell == LUMINA_CELL_WATER;
+                    float outsideIor = intoWater ? LUMINA_WATER_IOR : 1.0;
+                    // Absorption, exit Fresnel and the exit radiance scale.
+                    throughput *= luminaBeerLambert(mediumColor, glass.distance) * glass.transmission *
+                        (material.ior * material.ior) / (outsideIor * outsideIor);
+                    // Parallel slabs into air, and glass floors under water, have a distant-light NEE
+                    // counterpart (atVisibleThroughGlass); side exits stay BSDF-owned.
+                    if (misPdf > 0.0 && ((intoWater ? glass.exitNormal.y < 0.999 : dot(glass.direction, -outgoing) < 0.999) ||
+                        !atTrackGlassBoundary(false, true, geometricNormal, material.ior,
+                        misInsideGlass, misGlassNormal, misGlassIor, misGlassBoundaries))) misPdf = 0.0;
+                    position = glass.position;
+                    travelled += glass.distance;
+                    remaining -= glass.distance;
+                    direction = glass.direction;
+                    geometricNormal = glass.exitNormal;
+                    inMedium = intoWater;
+                    mediumIor = outsideIor;
+                    mediumWater = intoWater;
+                    mediumColor = vec3(1.0);
+                }
+                // Retain the originating directional PDF on transmission; reflection has no NEE counterpart.
+                if (refracted) misThroughGlass = true;
+                else { misPdf = 0.0; misThroughGlass = false; }
+                if (dielectricHops < 8) dielectricHops++;
+            } else {
+                LuminaBsdfSample event = luminaSampleBsdf(continuationMaterial, normal, outgoing, seed);
+                if (!(event.pdf > 0.0) || dot(geometricNormal, event.direction) <= 0.0) break;
+                direction = event.direction;
+                throughput *= event.f * max(dot(normal, direction), 0.0) / event.pdf;
+                bool neeRan = neeVertex && atEnabled();
+                misPdf = event.exactDelta || !neeRan ? 0.0 : event.pdf;
+                misLocal = localAvailable;
+                misThroughGlass = false;
+                misDistantSupported = !inMedium || mediumWater;
+                misInsideGlass = false;
+                misGlassBoundaries = 0;
+                misWaterIor = inMedium && mediumWater ? mediumIor : 0.0;
+                misWaterExited = false;
+                misDirection = direction;
+                specular = event.specular;
+                if (!specular) diffuseEvents++;
+            }
+            LUMINA_PROFILE_END(8, scatter);
+            if (!luminaFinite(throughput) || max(max(throughput.r, throughput.g), throughput.b) <= 0.0) break;
+            if (!passThroughHop) {
+                if (!dielectric) coneSpread = max(coneSpread, specular ? material.linearRoughness * 0.25 : 0.25);
+                // Roulette only at opaque scattering: never on dielectric hops or the primary Fresnel
+                // reflection. The floor bounds survivor boosts at 4x, which the denoiser keeps.
+                float strength = max(max(throughput.r, throughput.g), throughput.b);
+                if (!dielectric && rouletteReference <= 0.0) rouletteReference = strength;
+                int rrStart = int((uint(lightParams.z) >> 16u) & 255u);
+                if ((samplingInfo.z & 8) != 0 && !dielectric && vertex + 1 >= rrStart) {
+                    float keep = clamp(strength / max(rouletteReference, 1e-4), 0.25, 1.0);
+                    if (luminaNextFloat(seed) >= keep) break;
+                    throughput /= keep;
+                }
+            }
+            vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
+            LuminaBounceHit hit;
+            LUMINA_PROFILE_SCOPE_BEGIN(bsdfRay, TAKER_SCOPE_QUERY);
+            bool hasHit = luminaRayQueryNearestMaterial(origin, direction, remaining, coneWidth, coneSpread, hit);
+            if (hasHit && hit.translucentLayer && (inMedium || !luminaWalkableGlass(hit, direction)))
+                luminaResolveDielectricContact(direction, coneWidth, coneSpread, hit);
+            LUMINA_PROFILE_SCOPE_END(1, bsdfRay, TAKER_SCOPE_QUERY);
+            float segment = hasHit ? hit.distance : remaining;
+            if (inMedium && !mediumWater) throughput *= luminaBeerLambert(mediumColor, segment);
+            else if (fogEnabled) throughput *= luminaTyndallTransmittance(origin, direction, segment, inMedium && mediumWater);
+            else if (inMedium) throughput *= luminaWaterBeerLambert(segment);
+            travelled += segment;
+            // Specular motion follows the front reflection at a dielectric primary, else the first specular segment.
+            if (depth == 0 && specular && !hasSpecularDistance && (!primarySplit || reflectionBranch)) {
+                specularDistance = hasHit ? hit.distance : 65504.0;
+                hasSpecularDistance = true;
+            }
+            bool guideSegment = guidePending && depth == 0 && !passThroughHop && !reflectionBranch;
+            if (!hasHit) {
+                if (guideSegment) {
+                    guidePending = false;
+                    virtualGuide = true;
+                    virtualDistance = 65504.0;
+                    guideDiffuse = vec3(0.0);
+                    guideSpecular = vec3(primaryReflectance);
+                    guideRoughness = 1.0;
+                }
+                float sunElevation = asin(clamp(sunDirection.y, -1.0, 1.0));
+                float sunOverlap = luminaSunHorizonOverlap(sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
+                vec3 sun = sunOverlap > 0.0 ? luminaSunDiskRadiance(direction, sunDirection.xyz, celestialParams.x * sunOverlap, celestialParams.z)
+                    * luminaCachedCelestialTransmittance(false) : vec3(0.0);
+                float skyWeight = 1.0, sunWeight = 1.0;
+                if (atEnabled() && misPdf > 0.0 && misDistantSupported && !misInsideGlass) {
+                    // NEE picks its light in the vertex direction (underwater: its flat-surface mapping);
+                    // glass slabs restore it and a water surface's mapped normal only bends where it is evaluated.
+                    vec3 lightDirection = misDirection;
+                    float jacobian = 1.0;
+                    if (misWaterIor > 0.0) {
+                        lightDirection = refract(misDirection, vec3(0, -1, 0), misWaterIor);
+                        vec3 flatInternal;
+                        if (!misWaterExited || dot(lightDirection, lightDirection) <= 1e-8 || !atWaterDirection(
+                            normalize(lightDirection), vec3(0, 1, 0), misWaterIor, flatInternal, jacobian)) jacobian = 0.0;
+                        else lightDirection = normalize(lightDirection);
+                    }
+                    if (jacobian > 0.0) {
+                        uint envLight = atEnvironmentLight(lightDirection);
+                        uvec3 node = atNode(atEnvLeaf(envLight - 1u).x);
+                        skyWeight = atEndpointWeight(envLight, float(node.x * node.x) / (4.0 * AT_PI * jacobian), misPdf, tile, misLocal);
+                        // NEE proposes the sun only inside its disk. Underwater NEE owns the sun outright:
+                        // ripple-bent BSDF hits on the disk are the sparse caustics atWaterExit smooths.
+                        if (misWaterIor > 0.0) sunWeight = 0.0;
+                        else if (dot(sun, sun) > 0.0 && luminaSunDiskRadiance(lightDirection, sunDirection.xyz,
+                            celestialParams.x, celestialParams.z).r > 0.0)
+                            sunWeight = atEndpointWeight(0u, atSunPdf() / jacobian, misPdf, tile, misLocal);
+                    }
+                }
+                sampleRadiance += throughput * (atSky(direction) * skyWeight + sun * sunWeight);
+                break;
+            }
+            bool isParticleHit = hit.particle;
+            float particleCoverage = isParticleHit ? clamp(hit.texel.a, 0.01, 1.0) : 1.0;
+            vec3 emitted = evaluateHitEmission(hit, direction, max(cameraOffset.w, 0.0));
+            if (isParticleHit && particleCoverage < 0.99) {
+                emitted *= particleCoverage;
+            }
+            if (dot(emitted, emitted) > 0.0) {
+                // Block-light NEE does not pass through glass, so its MIS counterpart must not either.
+                if (atEnabled() && misPdf > 0.0 && !misThroughGlass) {
+                    float solidAnglePdf;
+                    LUMINA_PROFILE_BEGIN(emitterLookup);
+                    uint light = atHitLight(hit, position, solidAnglePdf);
+                    emitted *= atEndpointWeight(light, solidAnglePdf, misPdf, tile, misLocal);
+                    LUMINA_PROFILE_END(18, emitterLookup);
+                }
+                sampleRadiance += throughput * emitted;
+            }
+            remaining -= hit.distance;
+            if (remaining <= 0.0001) break;
+            coneWidth += hit.distance * coneSpread;
+            position = hit.position;
+            outgoing = -direction;
+            if (isParticleHit && particleCoverage < 0.99 && luminaNextFloat(seed) >= particleCoverage) {
+                normal = -direction;
+                geometricNormal = normalize(dot(hit.geometricNormal, -direction) >= 0.0 ? hit.geometricNormal : -hit.geometricNormal);
+                passThroughHops++;
+                secondaryPassThrough = true;
                 continue;
             }
-
-            float remainingDistance = maxDistance;
-            bool transmissionChain = primary.isDielectric && transmitPrimary;
-            float virtualDistance = 0.0;
-            bool collectGuide = reconstructReflections && (sampleIdx == 0);
-
-            for (int queryStep = 0; queryStep < maxQueries; ++queryStep) {
-                if (!primary.isDielectric && !isEmitter && !luminaTraceBounce(queryStep, pixel, samplingInfo.z)) break;
-                if (remainingDistance <= 1.0e-4 || !luminaFinite(path.throughput)) break;
-
-                LuminaBounceHit hit;
-                LUMINA_PROFILE_BEGIN(nearestQuery);
-                bool hasHit = luminaRayQueryNearestMaterial(path.origin, path.direction, remainingDistance, coneWidth, coneSpread, hit);
-                if (hasHit && hit.translucentLayer) {
-                    luminaResolveDielectricContact(path.direction, coneWidth + hit.distance * coneSpread, coneSpread, hit);
-                }
-                LUMINA_PROFILE_QUERY_END(queryStep, nearestQuery);
-
-                LuminaHitSurface guideSurface;
-                bool hasGuideSurface = false;
-                LUMINA_PROFILE_BEGIN(guides);
-                if (transmissionChain && hasHit) {
-                    virtualDistance += hit.distance / (path.inMedium ? path.mediumIor : 1.0);
-                }
-                if (collectGuide && ((transmissionChain && (!hasHit || !hit.translucentLayer))
-                    || (!transmissionChain && queryStep == 0))) {
-                    float diffuseLum = luminaLuminance(primary.material.diffuseAlbedo);
-                    bool isDeltaMirror = (primary.material.linearRoughness <= (1.0 / 255.0))
-                        && (diffuseLum * primary.material.diffuseWeight <= 1.0e-8);
-                    bool isDielectricTransmission = primary.isDielectric && transmitPrimary;
-                    bool isSpecularMirror = path.isSpecular && isDeltaMirror && (!primary.isDielectric || !transmitPrimary);
-
-                    if (path.isSpecular && mirrorGuide.firstDistance < 0.0) {
-                        mirrorGuide.firstDistance = hasHit ? distance(primary.surfacePos, hit.position) : 65504.0;
-                    }
-                    if (isDielectricTransmission || isSpecularMirror) {
-                        vec3 viewDir = normalize(primary.surfacePos - eye);
-                        if (hasHit) {
-                            bool backFace = dot(hit.geometricNormal, path.direction) > 0.0;
-                            vec3 geomNormal = backFace ? -hit.geometricNormal : hit.geometricNormal;
-                            LuminaHitSurface bgSurface = luminaSurfaceFromRayHit(
-                                hit, geomNormal, backFace ? -hit.tangentHandedness : hit.tangentHandedness,
-                                -path.direction
-                            );
-                            guideSurface = bgSurface;
-                            hasGuideSurface = true;
-                            if (isDielectricTransmission) {
-                                vec3 segment = path.inMedium ? (path.mediumIsWater ? luminaWaterBeerLambert(hit.distance)
-                                    : luminaBeerLambert(path.mediumColor, hit.distance)) : vec3(1.0);
-                                vec3 transmissionTint = path.throughput * segment;
-                                mirrorGuide.virtualPosition = primary.surfacePos + viewDir * virtualDistance;
-                                mirrorGuide.normal = bgSurface.shadingNormal;
-                                mirrorGuide.albedo = transmissionTint * bgSurface.material.diffuseAlbedo * bgSurface.material.diffuseWeight;
-                                mirrorGuide.specular = transmissionTint * directionalSpecularGuide(
-                                    bgSurface.material, bgSurface.shadingNormal, -path.direction);
-                                mirrorGuide.roughness = bgSurface.material.linearRoughness;
-                                mirrorGuide.replaced = true;
-                            } else { // isSpecularMirror
-                                mirrorGuide.virtualPosition = primary.surfacePos + viewDir * hit.distance;
-                                vec3 reflectedNormal = reflect(bgSurface.shadingNormal, primary.shadingNormal);
-                                if (dot(reflectedNormal, primary.outgoingDirection) < 0.0) {
-                                    reflectedNormal = -reflectedNormal;
-                                }
-                                mirrorGuide.normal = reflectedNormal;
-                                vec3 mirrorTint = primary.isDielectric ? vec3(1.0) : primary.material.specularF0;
-                                mirrorGuide.albedo = mirrorTint * bgSurface.material.diffuseAlbedo * bgSurface.material.diffuseWeight;
-                                mirrorGuide.specular = mirrorTint * directionalSpecularGuide(
-                                    bgSurface.material, bgSurface.shadingNormal, -path.direction);
-                                mirrorGuide.roughness = bgSurface.material.linearRoughness;
-                                mirrorGuide.replaced = true;
-                            }
-                        } else {
-                            if (isDielectricTransmission) {
-                                mirrorGuide.virtualPosition = primary.surfacePos + viewDir * 65504.0;
-                                mirrorGuide.normal = primary.shadingNormal;
-                                mirrorGuide.albedo = vec3(0.5);
-                                mirrorGuide.specular = vec3(0.0);
-                                mirrorGuide.roughness = 1.0;
-                                mirrorGuide.replaced = true;
-                            } else { // isSpecularMirror
-                                mirrorGuide.virtualPosition = primary.surfacePos + viewDir * 65504.0;
-                                mirrorGuide.normal = primary.shadingNormal;
-                                mirrorGuide.albedo = vec3(0.0);
-                                mirrorGuide.specular = vec3(0.0);
-                                mirrorGuide.roughness = 1.0;
-                                mirrorGuide.replaced = true;
-                            }
-                        }
-                    }
-                }
-                LUMINA_PROFILE_END(4, guides);
-
-                if (!hasHit) {
-                    LUMINA_PROFILE_BEGIN(skyMiss);
-                    vec3 segment = path.inMedium
-                        ? (path.mediumIsWater ? luminaWaterBeerLambert(remainingDistance) : luminaBeerLambert(path.mediumColor, remainingDistance))
-                        : vec3(1.0);
-                    path.throughput *= segment;
-                    vec3 effectiveSky = max(skyColor.rgb, vec3(0.45, 0.65, 1.0) * max(celestialParams.x, 0.1));
-                    vec3 terminal = evaluateSkyTerminalRadiance(path.direction, effectiveSky, sunDirection.xyz,
-                        celestialParams, luminaSunEmissionWeight(path));
-
-                    vec3 skyContribution = luminaFireflyFilter(terminal * path.throughput, path.fireflyK);
-                    if (halfResolution && queryStep > 0) sampleLaterRadiance += skyContribution;
-                    else sampleRadiance += skyContribution;
-                    sampleResolved = true;
-                    LUMINA_PROFILE_END(5, skyMiss);
-                    break;
-                }
-
-                LUMINA_PROFILE_BEGIN(attenuation);
-                path.throughput *= path.inMedium
-                    ? (path.mediumIsWater ? luminaWaterBeerLambert(hit.distance) : luminaBeerLambert(path.mediumColor, hit.distance))
-                    : vec3(1.0);
-                remainingDistance -= hit.distance;
-                coneWidth += hit.distance * coneSpread;
-                LUMINA_PROFILE_END(6, attenuation);
-                if (remainingDistance <= 1.0e-4) break;
-
-                LUMINA_PROFILE_BEGIN(hitEmission);
-                vec3 emitted = vec3(0.0);
-                if (luminaHasBrightness(hit.emissionLevel)) {
-                    // The surface decoder changes water's base color, so retain the original emission path there.
-                    if (hasGuideSurface && guideSurface.material.ior >= 1.38) {
-                        float effectiveIntensity = blockLightIntensity * LUMINA_BLOCK_LIGHT_SCALE;
-                        emitted = guideSurface.emissionRadiance * effectiveIntensity;
-                        if (dot(emitted, emitted) <= 1.0e-12) {
-                            emitted = luminaDirectBrightness(hit.texel, hit.emissionLevel, effectiveIntensity);
-                        }
-                    } else {
-                        emitted = evaluateHitEmission(hit, path.direction, blockLightIntensity);
-                    }
-                }
-                if (learnedLights && dot(emitted, emitted) > 1.0e-12) {
-                    uint hitLight;
-                    float lightWeight = luminaLearnedLightHitWeight(path, hit, hitLight);
-                    luminaTrainLight(path.lightTrainEntry, hitLight, luminaLuminance(emitted) * path.lightTrainWeight, false);
-                    emitted *= lightWeight;
-                }
-                LUMINA_PROFILE_END(7, hitEmission);
-                if (dot(emitted, emitted) > 1.0e-12) {
-                    vec3 emittedContribution = luminaFireflyFilter(emitted * path.throughput, path.fireflyK);
-                    if (halfResolution && queryStep > 0) sampleLaterRadiance += emittedContribution;
-                    else sampleRadiance += emittedContribution;
-                    sampleResolved = true;
-                }
-                // Endpoint-only ray stops after emission/miss, never scatters beyond truncation.
-                if (luminaEndpointOnly(path, maxBounces)) break;
-
-                if (queryStep == 0 && !primary.isDielectric) sampleSecondaryReceiver = true;
-
-                if (hit.translucentLayer) {
-                    LUMINA_PROFILE_BEGIN(dielectric);
-                    bool advanced = advanceThroughDielectricBoundary(hit, maxBounces, transmissionChain, path, seed);
-                    LUMINA_PROFILE_END(8, dielectric);
-                    if (!advanced) break;
-
-                    LUMINA_PROFILE_BEGIN(roulette);
-                    vec3 cumulativeThroughput = path.throughput;
-                    float rrRand = luminaNextFloat(seed);
-                    bool rrEnabled = (samplingInfo.z & 8) != 0;
-                    bool survived = !rrEnabled || luminaRussianRoulettePbr(path.throughput, cumulativeThroughput, path.pathLength, path.isSpecular, rrRand);
-                    LUMINA_PROFILE_END(11, roulette);
-                    if (!survived) break;
-                    continue;
-                }
-
-                transmissionChain = false;
-
-                LUMINA_PROFILE_BEGIN(surfaceDecode);
-                bool backFace = dot(hit.geometricNormal, path.direction) > 0.0;
-                vec3 lightNormal = backFace ? -hit.geometricNormal : hit.geometricNormal;
-                LuminaHitSurface lightSurface;
-                if (hasGuideSurface) lightSurface = guideSurface;
-                else lightSurface = luminaSurfaceFromRayHit(hit, lightNormal,
-                    backFace ? -hit.tangentHandedness : hit.tangentHandedness, -path.direction);
-                LUMINA_PROFILE_END(9, surfaceDecode);
-
-                // Surviving receivers independently sample sun NEE and continue the BSDF ray.
-                LUMINA_PROFILE_BEGIN(roulette);
-                vec3 cumulativeThroughput = path.throughput;
-                float rrRand = luminaNextFloat(seed);
-                bool rrEnabled = (samplingInfo.z & 8) != 0;
-                bool survived = !rrEnabled || luminaRussianRoulettePbr(path.throughput, cumulativeThroughput, path.pathLength, path.isSpecular, rrRand);
-                LUMINA_PROFILE_END(11, roulette);
-                if (!survived) break;
-
-                LUMINA_PROFILE_BEGIN(bounceNee); // light NEE at this vertex: sun-only or learned, with the cell lookup
-                bool continuationAvailable = queryStep + 1 < maxQueries;
-                bool learnedHere = learnedLights && (luminaLearnedDepth() == 0 || queryStep < luminaLearnedDepth());
-                vec3 direct = learnedHere ? vec3(0.0) : path.throughput * luminaDirectSunAtVertex(hit.position,
-                    lightSurface.shadingNormal, lightNormal, -path.direction,
-                    lightSurface.material, remainingDistance, continuationAvailable ? 1.0 : 0.0, seed);
-                int cellEntry = -1;
-                int cellTrainEntry = -1;
-                // One-ray mode: this vertex either runs NEE and ends the path, or continues (probability continueChoice).
-                float continueChoice = continuationAvailable ? 1.0 : 0.0;
-                float neeChoice = 1.0;
-                bool runNee = true;
-                if (learnedHere && luminaOneRayBounces() && continuationAvailable
-                    && !luminaExactDelta(lightSurface.material)) {
-                    continueChoice = luminaOneRayContinue();
-                    neeChoice = 1.0 - continueChoice;
-                    runNee = luminaNextFloat(seed) >= continueChoice;
-                }
-                if (learnedHere && (LL_FLAGS & LL_FLAG_NO_CELLS) == 0u) {
-                    // World-space (block, face) list at later vertices; 5% of pixels train it. Looked up even when
-                    // one-ray mode continues instead: a BSDF hit is weighted against the strategy NEE would have used.
-                    bool trains = runNee && luminaTrainsCells(pixel);
-                    cellEntry = luminaCellEntry(hit.position + luminaCellJitter(lightNormal, seed), lightNormal, trains);
-                    cellTrainEntry = trains ? cellEntry : -1;
-                    cellEntry = luminaListUsable(cellEntry) ? cellEntry : -1;
-                }
-                if (learnedHere && runNee) {
-                    luminaSetPickSeed(pixel, queryStep);
-                    LuminaLightNee nee = luminaLearnedLightNee(cellEntry, luminaLightBeta(), path.pathLength + 1, hit.position,
-                        lightSurface.shadingNormal, lightNormal, -path.direction, lightSurface.material,
-                        path.inMedium, path.mediumIsWater, path.mediumColor, remainingDistance, coneWidth, coneSpread,
-                        continueChoice, neeChoice, blockLightIntensity, seed);
-                    direct += path.throughput * nee.radiance;
-                    luminaTrainLight(cellTrainEntry, nee.light, nee.score, !luminaExactDelta(lightSurface.material));
-                    if (neeChoice >= 1.0 && continuationAvailable) {
-                        float keep = luminaNeeFirstContinue(lightSurface.material, nee.radiance);
-                        if (keep < 1.0) {
-                            if (luminaNextFloat(seed) >= keep) continuationAvailable = false;
-                            else path.throughput /= keep;
-                        }
-                    }
-                }
-                LUMINA_PROFILE_END(36, bounceNee);
-                direct = luminaFireflyFilter(direct, path.fireflyK);
-                if (halfResolution && queryStep > 0) sampleLaterRadiance += direct;
-                else sampleRadiance += direct;
-                sampleResolved = true;
-                if (!continuationAvailable || (neeChoice < 1.0 && runNee)) break;
-
-                LuminaBsdfSample event = luminaSampleBsdf(lightSurface.material,
-                    lightSurface.shadingNormal, -path.direction, seed);
-                if (learnedHere) {
-                    luminaRememberLightVertex(path, cellEntry, hit.position, cellTrainEntry, luminaLuminance(event.f)
-                        * max(dot(lightSurface.shadingNormal, event.direction), 0.0) / max(event.pdf, 1.0e-8),
-                        neeChoice, path.pathLength + 1);
-                } else if (learnedLights) {
-                    // Sun-only NEE here (as with learned lights off): block emission found next is not MIS-weighted.
-                    path.lightBeta = -1.0;
-                    path.lightTrainEntry = -1;
-                    path.sunSelect = 1.0;
-                    path.neeChoice = 1.0;
-                }
-                LUMINA_PROFILE_BEGIN(scattering);
-                bool scattered = sampleSurfaceScattering(hit, lightSurface, event, maxBounces, path, seed);
-                LUMINA_PROFILE_END(10, scattering);
-                if (!scattered) break;
-                if (neeChoice < 1.0) {
-                    // Continuing was one of two choices: its estimate divides by that probability, MIS sees it too.
-                    path.throughput /= continueChoice;
-                    path.previousBsdfPdf *= continueChoice;
+            bool windingFrontFace = dot(hit.geometricNormal, outgoing) >= 0.0;
+            vertexTable = hit.triangleId.x;
+            geometricNormal = normalize(windingFrontFace ? hit.geometricNormal : -hit.geometricNormal);
+            dielectric = hit.translucentLayer;
+            water = hit.isWater;
+            frontFace = dielectric && water ? !inMedium : windingFrontFace;
+            alpha = hit.texel.a;
+            if (dielectric) {
+                // Dielectric transport only consumes color, transmission and IOR.
+                // Avoid three PBR fetches whose normal/optics would be overwritten.
+                normal = luminaDielectricInterfaceNormal(hit, direction);
+                material.diffuseAlbedo = luminaSrgbToLinear(clamp(hit.texel.rgb * hit.tint, 0.0, 1.0));
+                material.transmissionWeight = hit.transmissionWeight;
+                material.ior = hit.ior;
+                if (water) material.diffuseAlbedo = vec3(1.0);
+            } else {
+                LuminaHitSurface surface = luminaSurfaceFromRayHit(hit, geometricNormal,
+                    windingFrontFace ? hit.tangentHandedness : -hit.tangentHandedness, outgoing);
+                normal = surface.shadingNormal;
+                material = surface.material;
+                if (guideSegment) {
+                    guidePending = false;
+                    virtualGuide = true;
+                    virtualDistance = travelled;
+                    guideNormal = normal;
+                    guideRoughness = material.linearRoughness;
+                    guideDiffuse = material.diffuseAlbedo * material.diffuseWeight;
+                    if (primarySplit) guideDiffuse *= 1.0 - primaryReflectance;
+                    else guideSpecular = directionalSpecularGuide(material, normal, outgoing);
                 }
             }
-
-            if (luminaFinite(sampleRadiance)) totalRadiance += sampleRadiance * invSampleCount;
-            else droppedSample = true;
-            if (luminaFinite(sampleLaterRadiance)) totalLaterRadiance += sampleLaterRadiance * invSampleCount;
-            else droppedSample = true;
-            if (sampleSecondaryReceiver) anySecondaryReceiver = true;
-            if (sampleResolved) anyResolved = true;
         }
+        if (luminaFinite(sampleRadiance)) radiance += sampleRadiance / float(spp);
     }
-
-    vec3 radiance = totalRadiance;
-    vec3 laterRadiance = totalLaterRadiance;
-    bool secondaryReceiver = anySecondaryReceiver;
-    bool resolved = anyResolved;
-
-    LUMINA_PROFILE_BEGIN(outputStores);
-    bool halfResolution = luminaHalfResolutionBounces(samplingInfo.z);
-    if (halfResolution && luminaLaterBounceSample(pixel)) {
-        laterBounceRadiance[luminaLaterBounceIndex(pixel, size)] = vec4(
-            clamp(laterRadiance, vec3(0.0), vec3(65504.0)), shouldTrace ? 1.0 : 0.0);
     }
-
-    float sourceAlpha = checkerboardEnabled ? LUMINA_OUTPUT_NO_SOURCE : LUMINA_OUTPUT_TRACED;
-    // Known camera emission must not be replaced by checkerboard interpolation or
-    // published as a neighbour's indirect estimate. Emissive receivers trace full rate.
-    float outputAlpha = isEmitter ? sourceAlpha : (checkerboardSkipped ? LUMINA_OUTPUT_CHECKERBOARD
-        : (halfResolution && secondaryReceiver ? LUMINA_OUTPUT_HALF_RES_TAIL : LUMINA_OUTPUT_TRACED));
-
-    if (!hasPrimary) {
-        vec3 hdrRadiance = texelFetch(sceneColorTex, pixel, 0).rgb;
-        imageStore(outputColor, pixel, vec4(hdrRadiance, sourceAlpha));
-        if (reconstructReflections) {
-            float guideDepth = texelFetch(sceneDepthTex, pixel, 0).r;
-            imageStore(outputDepth, pixel, vec4(guideDepth));
-            vec2 ndc = uv * 2.0 - 1.0;
-            imageStore(outputSpecularMotion, pixel,
-                vec4(luminaSpecularMotion(vec4(ndc, guideDepth, 1.0), specularReprojection), 0.0, 0.0));
-            vec3 fallbackNormal = normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0));
-            imageStore(outputNormal, pixel, vec4(fallbackNormal, 1.0));
-            imageStore(outputDiffuse, pixel, vec4(1.0, 1.0, 1.0, 0.0));
-            imageStore(outputSpecular, pixel, vec4(0.0));
-        }
-        LUMINA_PROFILE_END(12, outputStores);
-        LUMINA_PROFILE_FLUSH();
-        return;
+    if (guidePending) virtualGuide = luminaTraceGuidePlane(primary, primaryDistance, pixelConeSpread, primaryReflectance,
+        guideNormal, guideDiffuse, guideSpecular, guideRoughness, virtualDistance);
+    if (fogEnabled) {
+        // Sky and surface pixels share the same foreground-medium transport. The sky
+        // supplies boundary radiance beyond the local ray-scene extent.
+        radiance += luminaEvaluateSegmentTyndall(eye, viewDirection, cameraDistance,
+            luminaTyndallDensity(), cameraWater, seed);
     }
-
-    radiance += directEmission;
-    if ((LL_FLAGS & LL_DEBUG_MARK_INVALID) != 0u && (droppedSample || !luminaFinite(radiance))) {
-        imageStore(outputColor, pixel, vec4(uintBitsToFloat(0x7FC00000u)));
-    } else if ((resolved || isEmitter) && luminaFinite(radiance)) {
-        imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), outputAlpha));
+    if (deferNee()) {
+        // The NEE pass adds direct light, then clamps, accumulates and writes feedback.
+        at[atHdr(30) + pixelIndex] = min(neeRequests, atHdr(31)) | (valid ? 0x80000000u : 0u);
+        imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), 1.0));
     } else {
-        imageStore(outputColor, pixel, vec4(0.0, 0.0, 0.0, outputAlpha));
-    }
-
-    if (!reconstructReflections) {
-        LUMINA_PROFILE_END(12, outputStores);
-        LUMINA_PROFILE_FLUSH();
-        return;
-    }
-
-    float guideDepth = (hasPrimary && primary.isDielectric) ? primary.depth : texelFetch(sceneDepthTex, pixel, 0).r;
-    imageStore(outputDepth, pixel, vec4(guideDepth));
-
-    bool replaced = shouldTrace && mirrorGuide.replaced;
-    vec4 virtualClip = replaced ? projection * vec4(transpose(mat3(viewToWorld)) * (mirrorGuide.virtualPosition - cameraOffset.xyz), 1.0) : vec4(0.0);
-    if (replaced && mirrorGuide.firstDistance >= 65504.0) {
-        virtualClip = vec4(uv * 2.0 - 1.0, 0.0, 1.0); // Mirror and transmitted sky use reversed-Z infinity.
-    }
-    replaced = replaced && virtualClip.w > 0.0 && virtualClip.z >= 0.0 && virtualClip.z <= virtualClip.w;
-
-    bool needsSpecularDistance = shouldTrace && primary.primaryEmission <= 0.0
-        && (primary.isDielectric || primary.material.linearRoughness < 0.2);
-    float specularHitDist = (needsSpecularDistance && mirrorGuide.firstDistance >= 0.0)
-        ? mirrorGuide.firstDistance : 0.0;
-
-    if (replaced) {
-        float alpha = luminaClampRoughness(mirrorGuide.roughness);
-        imageStore(outputDepth, pixel, vec4(virtualClip.z / virtualClip.w));
-        imageStore(outputNormal, pixel, vec4(mirrorGuide.normal, alpha));
-        imageStore(outputDiffuse, pixel, vec4(mirrorGuide.albedo, 0.0));
-        imageStore(outputSpecular, pixel, vec4(mirrorGuide.specular, 0.0));
-    } else {
-        imageStore(outputNormal, pixel, vec4(primary.shadingNormal,
-            clamp(texelFetch(normalTex, pixel, 0).w, 0.0, 1.0)));
-        vec3 diffuseGuide = primary.albedo * primary.material.diffuseWeight;
-        if (primary.isDielectric) {
-            vec3 tint = primary.opticalTexel.x > 1.5 ? vec3(1.0)
-                : luminaTranslucentTransmittance(primary.albedo, primary.opticalTexel.w);
-            vec3 reflection = clamp(texelFetch(specularTex, pixel, 0).rgb, 0.0, 1.0);
-            diffuseGuide = tint * clamp(primary.material.transmissionWeight, 0.0, 1.0) * (1.0 - reflection);
+        if (atEnabled()) {
+            atWriteFeedback(at[11], atPixel(pixel), 3u, feedback);
+            at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(texelFetch(sceneDepthTex, pixel, 0).r);
         }
-        imageStore(outputDiffuse, pixel, vec4(diffuseGuide, 1.0));
-        imageStore(outputSpecular, pixel, vec4(texelFetch(specularTex, pixel, 0).rgb, 0.0));
+        if (celestialParams.w > 0.0) radiance = min(radiance, vec3(celestialParams.w));
+        radiance = referenceRadiance(pixelIndex, radiance);
+        imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), 1.0));
     }
-
-    // Reflection pass owns front-reflection motion for every valid dielectric.
-    // Transmission still owns receiver depth/material guides; never read a writeonly image.
-    if (!primary.isDielectric) {
-        vec2 specularMotion = replaced ? luminaSpecularMotion(virtualClip, specularReprojection)
-            : reflectionMotion(primary.surfacePos, specularHitDist);
-        imageStore(outputSpecularMotion, pixel, vec4(specularMotion, 0.0, 0.0));
+    if ((atMode & 2u) != 0u) {
+        float depth = texelFetch(sceneDepthTex, pixel, 0).r;
+        vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
+        if (valid) {
+            vec4 virtualClip = luminaSpecularClip(primary.surfacePos, eye,
+                virtualGuide ? virtualDistance : specularDistance, cameraOffset.xyz, mat3(viewToWorld), projection);
+            if (virtualGuide && virtualClip.w > 1e-6 && virtualClip.z >= 0.0 && virtualClip.z <= virtualClip.w) depth = virtualClip.z / virtualClip.w;
+            if (hasSpecularDistance || virtualGuide) clip = virtualClip;
+            // A dielectric primary keeps receiver depth but moves with its front reflection.
+            if (primarySplit && hasSpecularDistance) clip = luminaSpecularClip(primary.surfacePos, eye,
+                specularDistance, cameraOffset.xyz, mat3(viewToWorld), projection);
+        }
+        imageStore(outputDepth, pixel, vec4(depth));
+        imageStore(outputNormal, pixel, vec4(guideNormal, clamp(guideRoughness, 0.0, 1.0)));
+        imageStore(outputDiffuse, pixel, vec4(clamp(guideDiffuse, 0.0, 1.0), 0.0));
+        imageStore(outputSpecular, pixel, vec4(clamp(guideSpecular, 0.0, 1.0), 0.0));
+        imageStore(outputSpecularMotion, pixel, vec4(luminaSpecularMotion(clip, specularReprojection), 0.0, 0.0));
     }
-
-    LUMINA_PROFILE_END(12, outputStores);
     LUMINA_PROFILE_FLUSH();
 }

@@ -38,17 +38,11 @@ data class GiverTakerFrame(
     val pbrDepthMultiplier: Float = 1f,
     val transparentIor: Float = 1.5f,
     val takerSamplesPerPixel: Int = 1,
-    val checkerboardGi: Boolean = false,
-    val halfResolutionBounces: Boolean = false,
     val russianRoulette: Boolean = true,
     val specularReprojection: Matrix4f? = null,
     val anchorVersion: Long = 0L,
     val rrHistoryReset: Boolean = false,
-    /** Learned block-light NEE (screen tiles + world cells); null keeps BSDF-only emitters. */
-    val learnedLightScene: HardwareRayScene? = null,
-    val oneRayBounces: Boolean = false,
-) {
-    // Both modes reconstruct in resolve; half resolution already keeps every first query, so it wins.
-    val useCheckerboard: Boolean get() = checkerboardGi && !halfResolutionBounces
-    val takerMaxRetries: Int get() = takerSamplesPerPixel
-}
+    /** Immutable captured triangles for the NEE-AT light catalogue. */
+    val neeAtScene: HardwareRayScene? = null,
+    val cameraInWater: Boolean = false,
+)

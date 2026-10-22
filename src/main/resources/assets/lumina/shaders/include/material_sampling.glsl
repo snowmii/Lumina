@@ -10,11 +10,11 @@ void luminaSampleMaterialLayers(
     bool useRgss,
     out vec4 layer0,
     out vec4 layer1,
-    out vec4 layer2
+    out vec4 layer2,
+    vec2 du,
+    vec2 dv
 ) {
-    vec2 du = dFdx(uv);
-    vec2 dv = dFdy(uv);
-    vec2 texelScreenSize = sqrt(du * du + dv * dv);
+    vec2 texelScreenSize = max(sqrt(du * du + dv * dv), vec2(1.0e-20));
 
     vec2 uvTexelCoords = uv / pixelSize;
     vec2 texelCenter = round(uvTexelCoords) - 0.5;
@@ -66,6 +66,11 @@ void luminaSampleMaterialLayers(
     layer0 = mix(textureGrad(source, vec3(nearestUv, 0.0), mipDu, mipDv), rgss0, blendFactor);
     layer1 = mix(textureGrad(source, vec3(nearestUv, 1.0), mipDu, mipDv), rgss1, blendFactor);
     layer2 = mix(textureGrad(source, vec3(nearestUv, 2.0), mipDu, mipDv), rgss2, blendFactor);
+}
+
+void luminaSampleMaterialLayers(sampler2DArray source, vec2 uv, vec2 pixelSize, bool useRgss,
+    out vec4 layer0, out vec4 layer1, out vec4 layer2) {
+    luminaSampleMaterialLayers(source, uv, pixelSize, useRgss, layer0, layer1, layer2, dFdx(uv), dFdy(uv));
 }
 
 #endif

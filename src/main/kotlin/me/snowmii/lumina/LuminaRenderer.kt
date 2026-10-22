@@ -27,6 +27,7 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
+import net.minecraft.world.level.material.FogType
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
@@ -182,15 +183,13 @@ class LuminaRenderer {
                         pbrDepthMultiplier = LuminaConfig.effectivePbrDepthMultiplier,
                         transparentIor = LuminaConfig.transparentIor.toFloat(),
                         takerSamplesPerPixel = LuminaConfig.takerSamplesPerPixel,
-                        checkerboardGi = LuminaConfig.checkerboardGi,
-                        halfResolutionBounces = LuminaConfig.halfResolutionBounces,
                         russianRoulette = LuminaConfig.russianRoulette,
                         specularReprojection = if (Lumina.mcDlssLoaded) {
                             DLSSIntegration.specularReprojection()
                         } else null,
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
-                        learnedLightScene = if (LuminaConfig.learnedLightSampling) hwRayScene else null,
-                        oneRayBounces = LuminaConfig.oneRayBounces,
+                        neeAtScene = hwRayScene,
+                        cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                     )
                 )
             }
@@ -223,6 +222,7 @@ class LuminaRenderer {
     }
 
     fun requestHistoryReset() {
+        HardwareGiverTakerGi.resetReference()
         pendingHistoryReset.set(true)
     }
 
@@ -364,8 +364,15 @@ class LuminaRenderer {
     }
 
     private fun RenderPipeline.withNormalTarget(): RenderPipeline {
+        val isTranslucentParticle = location.path.contains("translucent_particle")
+        val baseTarget = colorTargetStates[0]
+        val firstTarget = if (isTranslucentParticle && baseTarget != null) {
+            ColorTargetState(Optional.empty(), baseTarget.format, ColorTargetState.WRITE_ALL)
+        } else {
+            baseTarget
+        }
         val targets = arrayOf(
-            colorTargetStates[0],
+            firstTarget,
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
@@ -391,6 +398,9 @@ class LuminaRenderer {
             .withShaderDefine("LUMINA_NORMALS")
         if (location.path.contains("translucent_terrain") || location.path.contains("translucent_block")) {
             builder.withShaderDefine("LUMINA_TRANSLUCENT_LAYER")
+        }
+        if (isTranslucentParticle) {
+            builder.withShaderDefine("LUMINA_TRANSLUCENT_PARTICLE")
         }
         me.snowmii.lumina.compat.TerrainBackend.forVertexShader(shaders[ShaderType.VERTEX])?.configure(builder)
         return builder.build()

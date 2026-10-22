@@ -3,9 +3,9 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.lumina.TakerSample
 import me.snowmii.lumina.TakerStage
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -120,11 +120,6 @@ internal class TakerProfiler(private val context: VulkanContext) : AutoCloseable
     }
 }
 
-/** Records per sampled tile. Query steps occupy the tail; shader stride must match. */
-internal const val TAKER_PROFILE_QUERY_STEPS = 16
-internal const val TAKER_PROFILE_QUERY_STEP_BASE = 19
-internal const val TAKER_PROFILE_RECORDS = TAKER_PROFILE_QUERY_STEP_BASE + TAKER_PROFILE_QUERY_STEPS + 6
-
 /** A mapping/host-allocation failure releases only the new buffer; its owner has not adopted it yet. */
 internal inline fun <T, R> prepareTakerReadback(allocation: T, initialize: (T) -> R, release: (T) -> Unit): R {
     val initialized = runCatching { initialize(allocation) }
@@ -141,16 +136,33 @@ internal fun takerReadbackMemoryProperties(memoryTypes: IntArray): Int {
     return if (memoryTypes.any { it and cached == cached }) cached else coherent
 }
 
-private val takerStageNames = listOf("Primary G-buffer decode", "Primary setup / emission", "Primary ray generation",
-        "Nearest-material query (inclusive)", "Mirror / refraction guides", "Sky miss shading",
-        "Medium attenuation", "Hit emission", "Dielectric scattering", "Hit BSDF / normal decode",
-        "Surface scattering", "Russian roulette", "Output guides / accumulation / stores",
-        "  Ray traversal proceed", "  Candidate texture / alpha test", "  Committed material / filtering",
-        "  Ray query initialize", "  Candidate geometry / acceptance", "  Confirm intersection") +
-        (1..TAKER_PROFILE_QUERY_STEPS).map { "Query step $it (inclusive)" } +
-        listOf("Learned light NEE, primary", "Learned light NEE, bounces",
-            "  Surface proposal / texel pick", "  Surface direction PDF", "  Light first-hit visibility",
-            "  Light endpoint material query")
+// Index = shader stage id (taker_profile.glsl). Indented rows are counted only inside their parent.
+private val takerStageNames = listOf(
+    "Primary G-buffer decode",
+    "Nearest-material query (inclusive)",
+    "  Ray traversal proceed",
+    "  Candidate texture / alpha test",
+    "  Committed material / filtering",
+    "  Ray query initialize",
+    "  Candidate geometry / acceptance",
+    "  Confirm intersection",
+    "Surface scattering",
+    "NEE-AT evaluation (inclusive)",
+    "  Candidate sampling / reservoir",
+    "  Visible sample MIS / BSDF",
+    "  Shadow query (inclusive)",
+    "    Shadow distant connection (inclusive)",
+    "    Shadow traversal proceed",
+    "    Shadow alpha-test candidates",
+    "    Shadow translucent-layer candidates",
+    "    Shadow ray query initialize",
+    "BSDF-hit emitter lookup / MIS",
+    "NEE request store",
+    "PROBE requests own", "PROBE requests warp max", "PROBE requests warp mean x100",
+)
+
+/** Must match TAKER_PROFILE_RECORDS in taker_profile.glsl. */
+internal const val TAKER_PROFILE_RECORDS = 23 // T8PROBE
 
 internal fun decodeTakerSample(frameId: Long, width: Int, height: Int, bytes: ByteBuffer): TakerSample {
     val stride = TAKER_PROFILE_RECORDS * 16

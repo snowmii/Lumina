@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine
 
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.VulkanMemory
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10

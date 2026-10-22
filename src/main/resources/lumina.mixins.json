@@ -4,6 +4,8 @@
   "plugin": "me.snowmii.lumina.mixin.LuminaMixinPlugin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "VulkanBackendExtensionMixin",
+    "VulkanDeviceMixin",
     "AltModelBlockRendererMixin",
     "AtlasManagerMixin",
     "BlockRenderMixin",
@@ -17,8 +19,10 @@
     "DynamicLevelRendererMixin",
     "DynamicModelFeatureRendererMixin",
     "DynamicParticleRendererMixin",
+    "SingleQuadParticleMixin",
     "DynamicTextureAtlasAccessor",
     "FogRendererMixin",
+    "FramerateLimitTrackerMixin",
     "FrontendCommandEncoderMixin",
     "FrontendGpuDeviceAccessor",
     "FrontendRenderPassMixin",
@@ -50,6 +54,7 @@
     "VulkanGpuTextureViewMixin",
     "sodium.SodiumMeshingTaskMixin",
     "sodium.SodiumRenderSectionMixin",
+    "sodium.SodiumFogOcclusionMixin",
     "sodium.SodiumCompactVertexMixin",
     "sodium.SodiumBlockLightingMixin"
   ],

@@ -3,10 +3,10 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.engine.HardwareRayOutput
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10.*
@@ -17,7 +17,7 @@ import org.lwjgl.vulkan.VkMemoryBarrier
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties
 import org.slf4j.LoggerFactory
 
-/** No transport queries. One queue orders immutable previous-depth reads before current-depth writes. */
+/** No transport queries. One queue orders immutable previous-surface reads before current-surface writes. */
 internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private var storage: Storage? = null
@@ -38,7 +38,7 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
     }
 
     fun record(command: VkCommandBuffer, frame: GiverTakerFrame, depth: ImageBinding,
-        diffuse: ImageBinding, optical: ImageBinding, descriptorSlot: Int): ImageBinding? {
+        diffuse: ImageBinding, optical: ImageBinding, geometricNormal: ImageBinding, descriptorSlot: Int): ImageBinding? {
         // A recorded but unsubmitted pass must never become previous history.
         if (pending != null) invalidate()
         if (frame.specularReprojection == null) {
@@ -48,14 +48,15 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
         require(descriptorSlot in 0 until HardwareRayPipeline.SETTINGS_RING)
         val current = Camera(frame)
         val bytes = storageBytes(frame.width, frame.height)
-        if (bytes == null || bytes / 2 > limits.depthBytes || !limits.maskStorage ||
+        val historyBytes = bytes?.let { it / BYTES_PER_PIXEL * HISTORY_BYTES_PER_PIXEL }
+        if (historyBytes == null || historyBytes > limits.depthBytes || !limits.maskStorage ||
             frame.width > limits.dimension || frame.height > limits.dimension) {
             unavailable("RR disocclusion storage exceeds device or 64 MiB limit")
             return null
         }
         if (storage?.width != frame.width || storage?.height != frame.height) {
             val replacement = try {
-                allocate(frame.width, frame.height, bytes / 2)
+                allocate(frame.width, frame.height, historyBytes)
             } catch (failure: IllegalStateException) {
                 // Shader/pipeline/submission failures are not allocation fallbacks.
                 if (!isAllocationFailure(failure)) throw failure
@@ -69,7 +70,7 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
         }
         val target = checkNotNull(storage)
         val activePipeline = pipeline ?: HardwareRayPipeline(context,
-            "assets/lumina/shaders/rr_disocclusion.spv", 7, -1, -1, setOf(5), emptySet())
+            "assets/lumina/shaders/rr_disocclusion.spv", 8, -1, -1, setOf(5), emptySet())
             .also { pipeline = it }
         val prior = previous?.takeIf {
             !frame.rrHistoryReset && it.width == current.width && it.height == current.height &&
@@ -79,12 +80,14 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
         MemoryStack.stackPush().use { stack ->
             val settings = stack.calloc(HardwareRayPipeline.SETTINGS_SIZE)
             transform.get(0, settings)
-            settings.putInt(64, frame.width).putInt(68, frame.height).putInt(72, if (prior != null) 1 else 0)
+            prior?.let { Matrix4f(it.viewToWorld).mul(Matrix4f(it.projection).invert()).get(64, settings) }
+            current.viewToWorld.get(128, settings)
+            settings.putInt(192, frame.width).putInt(196, frame.height).putInt(200, if (prior != null) 1 else 0)
             activePipeline.writeSettings(settings, descriptorSlot)
         }
         activePipeline.updateFrameBindings(depth, diffuse, target.binding,
-            extraTextures = listOf(optical),
-            extraStorageBuffers = mapOf(5 to StorageBufferBinding(target.depth.handle(), size = bytes / 2)))
+            extraTextures = listOf(optical, geometricNormal),
+            extraStorageBuffers = mapOf(5 to StorageBufferBinding(target.depth.handle(), size = historyBytes)))
         // Discard old mask, including after an abandoned recording. No layout state advances on record.
         MemoryStack.stackPush().use { stack ->
             val image = VkImageMemoryBarrier.calloc(1, stack)
@@ -185,7 +188,8 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
 
     companion object {
         const val MAX_BYTES = 64L * 1024 * 1024
-        const val BYTES_PER_PIXEL = 8L
+        const val HISTORY_BYTES_PER_PIXEL = 8L // FP32 device depth + packed world geometric normal.
+        const val BYTES_PER_PIXEL = HISTORY_BYTES_PER_PIXEL + 4L // RGBA8 rejection mask.
 
         internal fun storageBytes(width: Int, height: Int): Long? {
             if (width <= 0 || height <= 0) return null

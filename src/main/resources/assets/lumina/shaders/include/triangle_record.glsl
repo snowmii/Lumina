@@ -6,12 +6,13 @@
 struct LuminaTriangleRecord {
     uvec4 uv01;    // float bits: u0, v0, u1, v1
     uvec4 uv2Meta; // float bits: u2, v2; flags; float bits: encoded emission level
-    uvec4 frame;   // snorm16: n.xy | n.z, t.x | t.yz; unorm8: tint rgb
+    uvec4 frame;   // snorm16: n.xy | n.z, spare | spare; unorm8: tint rgb
 };
 
 const uint LUMINA_TRI_LAYER_MASK = 3u;             // 0 solid, 1 translucent, 2 cutout
 const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
 const uint LUMINA_TRI_FLAG_PLACEMENT_SHADING = 16u; // emission/tint come from the placement shading stream
+const uint LUMINA_TRI_FLAG_TANGENT = 4096u;         // solid faces: UV tangent in the spare halfwords
 
 struct LuminaTriangle {
     vec2 uv0;
@@ -51,7 +52,8 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
     vec2 normalXy = unpackSnorm2x16(record.frame.x);
     vec2 normalZ = unpackSnorm2x16(record.frame.y);
     tri.normal = vec3(normalXy, normalZ.x);
-    tri.tangent = vec3(0.0);
+    tri.tangent = (flags & LUMINA_TRI_FLAG_TANGENT) != 0u
+        ? vec3(normalZ.y, unpackSnorm2x16(record.frame.z)) : vec3(0.0);
     tri.emissionLevel = uintBitsToFloat(record.uv2Meta.w);
     tri.tint = unpackUnorm4x8(record.frame.w).rgb;
     return tri;

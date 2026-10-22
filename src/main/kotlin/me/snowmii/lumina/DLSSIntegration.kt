@@ -4,10 +4,12 @@ import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
+import me.snowmii.lumina.vk.ImageBinding
 
 /** Loaded only when Fabric reports mc-dlss present. */
 internal object DLSSIntegration {
     fun install() {
+        updateReferenceMode()
         me.snowmii.dlss.api.GpuProfiling.begin = { buffer, label ->
             val cpu = if (label == "g-dlss-total") LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS) else null
             val gpu = LuminaFrameProfiler.gpu(buffer, label)
@@ -19,11 +21,12 @@ internal object DLSSIntegration {
             LuminaFrameProfiler.endWorld()
             Lumina.renderWorldIfNeeded()
         }
-        // Bind at consumption time so vk-lib reports each image's final frame layout.
+        // Bind at consumption time using the live Vulkan image handles.
         RayReconstruction.guides = { Lumina.guides?.let(::guidesOf) }
     }
 
     fun isRayReconstructionActive(): Boolean {
+        if (LuminaConfig.referenceMode) return false
         if (!RayReconstruction.enabled) return false
         val runtime = ClientRuntime.active()
         val controls = runtime.activeControls()
@@ -51,7 +54,11 @@ internal object DLSSIntegration {
         RayReconstruction.exposure = exposure
     }
 
-    fun specularReprojection() = if (RayReconstruction.enabled) {
+    fun updateReferenceMode() {
+        RayReconstruction.referenceMode = LuminaConfig.enabled && LuminaConfig.referenceMode
+    }
+
+    fun specularReprojection() = if (RayReconstruction.enabled && !LuminaConfig.referenceMode) {
         // Guides use jittered clip coordinates; reprojection cancels jitter in the NDC delta.
         ClientRuntime.active().activeWorldPhase()?.activeMotion?.reprojection
     } else null
@@ -62,3 +69,6 @@ internal object DLSSIntegration {
     private fun guidesOf(frame: GuideFrame): RayReconstructionGuides? =
         frame.directGuides as? RayReconstructionGuides
 }
+
+/** Lumina image to mc-dlss guide image; only call on paths that run with mc-dlss loaded. */
+internal fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view(), image(), format())

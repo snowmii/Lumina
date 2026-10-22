@@ -1,29 +1,13 @@
 #ifndef LUMINA_MATERIAL_GLSL
 #define LUMINA_MATERIAL_GLSL
 
-#include <lumina:parallax.glsl>
+#include <lumina:normal_unpack.glsl>
 
 // 0: normal/height/AO, 1: specular/roughness, 2: diffuse/emission/transmission/IOR.
 uniform sampler2DArray LuminaMaterials;
 layout(std140) uniform LuminaMaterialSettings {
-    vec4 LuminaRelief; // x: depth multiplier, y: transparentIor, z: dynamicTracing, w: raster mip bias
+    vec4 LuminaRelief; // x: unused, y: transparentIor, z: dynamicTracing, w: raster mip bias
 };
-
-vec2 luminaRasterParallaxUv(sampler2D colorAtlas, vec2 uv, vec3 viewPosition) {
-    if (LuminaRelief.x <= 0.0) return uv;
-    vec2 dx = dFdx(uv);
-    vec2 dy = dFdy(uv);
-    vec2 size = vec2(textureSize(LuminaMaterials, 0).xy);
-    float footprint = max(length(dx * size), length(dy * size));
-    float fade = 1.0 - smoothstep(1.0, 4.0, footprint);
-    vec2 offset = luminaReliefOffset(
-        dFdx(viewPosition), dFdy(viewPosition), dx, dy, normalize(-viewPosition), LuminaRelief.x
-    );
-    vec2 displaced = luminaParallaxUv(LuminaMaterials, uv, offset * fade);
-    if (all(equal(displaced, uv))) return uv;
-    // Match ray-hit alpha acceptance; relief must not carve new cutout holes.
-    return textureLod(colorAtlas, displaced, 0.0).a < 1.0 ? uv : displaced;
-}
 
 struct LuminaMaterial {
     vec3 tangentNormal;
@@ -71,6 +55,15 @@ LuminaMaterial luminaMaterialAt(vec2 uv) {
         texture(LuminaMaterials, vec3(uv, 0.0), LuminaRelief.w),
         texture(LuminaMaterials, vec3(uv, 1.0), LuminaRelief.w),
         texture(LuminaMaterials, vec3(uv, 2.0), LuminaRelief.w)
+    );
+}
+
+LuminaMaterial luminaMaterialAt(vec2 uv, vec2 du, vec2 dv) {
+    float mipScale = exp2(LuminaRelief.w);
+    return luminaDecodeMaterial(
+        textureGrad(LuminaMaterials, vec3(uv, 0.0), du * mipScale, dv * mipScale),
+        textureGrad(LuminaMaterials, vec3(uv, 1.0), du * mipScale, dv * mipScale),
+        textureGrad(LuminaMaterials, vec3(uv, 2.0), du * mipScale, dv * mipScale)
     );
 }
 

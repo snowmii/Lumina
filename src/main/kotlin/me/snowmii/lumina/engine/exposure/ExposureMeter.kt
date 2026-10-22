@@ -2,10 +2,10 @@ package me.snowmii.lumina.engine.exposure
 
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -28,6 +28,7 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
     private val readback = MemoryUtil.memAlloc(SAMPLE_BYTES).order(ByteOrder.nativeOrder())
     private val sampleValues = FloatArray(SAMPLE_COUNT)
     private val scratchValues = FloatArray(SAMPLE_COUNT)
+    private val scratchOrder = LongArray(SAMPLE_COUNT)
     private var pending: GpuCompletionToken? = null
     private var generation = 0L
     private var recording = false
@@ -39,7 +40,10 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
         for (i in 0 until SAMPLE_COUNT) {
             sampleValues[i] = readback.getFloat(i * Float.SIZE_BYTES)
         }
-        meteredLuminance(sampleValues, scratchValues)?.let { LuminaExposure.acceptMeteredLuminance(it, generation) }
+        val center = me.snowmii.lumina.LuminaConfig.centerWeight.toFloat()
+        val metered = if (center > 0f) centerWeightedLuminance(sampleValues, METER_WIDTH, center, scratchOrder)
+            else meteredLuminance(sampleValues, scratchValues)
+        metered?.let { LuminaExposure.acceptMeteredLuminance(it, generation) }
         pending = null
     }
 
@@ -116,4 +120,50 @@ internal fun meteredLuminance(
         total += buffer[index].coerceIn(MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE)
     }
     return 2.0.pow(total / validCount).toFloat()
+}
+
+private const val CENTER_SIGMA = 0.2f
+
+/**
+ * [meteredLuminance] with a centre-weighted (Gaussian, sigma 0.2 of the frame) blend: weight is
+ * (1 - [centerWeight]) + [centerWeight] * g(r). The same 5% trim is taken by weight from each end, so
+ * looking toward a bright sky or a dark floor at the frame's edge moves exposure less.
+ */
+internal fun centerWeightedLuminance(
+    logLuminance: FloatArray, width: Int, centerWeight: Float,
+    order: LongArray = LongArray(logLuminance.size),
+): Float? {
+    if (width <= 0) return meteredLuminance(logLuminance)
+    val height = logLuminance.size / width
+    val c = centerWeight.coerceIn(0f, 1f)
+    var count = 0
+    for (i in 0 until width * height) {
+        val v = logLuminance[i]
+        if (!v.isFinite()) continue
+        // Positive floats sort by their bits; the low word carries the cell index.
+        val key = java.lang.Float.floatToIntBits(v.coerceIn(MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE) + 64f).toLong()
+        order[count++] = (key shl 32) or i.toLong()
+    }
+    if (count == 0) return null
+    java.util.Arrays.sort(order, 0, count)
+    fun weight(i: Int): Float {
+        val x = (i % width + 0.5f) / width - 0.5f
+        val y = (i / width + 0.5f) / height - 0.5f
+        return (1f - c) + c * kotlin.math.exp(-(x * x + y * y) / (2f * CENTER_SIGMA * CENTER_SIGMA))
+    }
+    var total = 0.0
+    for (k in 0 until count) total += weight((order[k] and 0xffffffffL).toInt())
+    val lo = total * TRIM_FRACTION
+    val hi = total - lo
+    var cursor = 0.0
+    var sum = 0.0
+    for (k in 0 until count) {
+        val i = (order[k] and 0xffffffffL).toInt()
+        val w = weight(i)
+        val overlap = minOf(cursor + w, hi) - maxOf(cursor, lo)
+        if (overlap > 0.0) sum += overlap * logLuminance[i].coerceIn(MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE)
+        cursor += w
+    }
+    if (hi <= lo) return null
+    return 2.0.pow(sum / (hi - lo)).toFloat()
 }

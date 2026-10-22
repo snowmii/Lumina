@@ -1,9 +1,9 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.GpuCompletionToken
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -27,6 +27,11 @@ internal class RadianceReadback(private val context: VulkanContext) : AutoClosea
     private var recordedImages = 0
     private var pending: GpuCompletionToken? = null
     private var recording = false
+
+    /** Phase changes discard old images after completion, without allocating or decoding them. */
+    fun discardCompleted() {
+        pending?.let { if (context.isComplete(it)) pending = null }
+    }
 
     fun poll(): Frame? {
         val token = pending ?: return null

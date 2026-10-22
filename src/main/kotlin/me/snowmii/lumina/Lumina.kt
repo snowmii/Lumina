@@ -48,6 +48,7 @@ object Lumina : ClientModInitializer {
     override fun onInitializeClient() {
         LuminaVkBootstrap.install()
         LuminaConfig.loadConfig()
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(ReferenceWorld::stopping)
         HardwareRaySupport.refreshEnabled()
         HardwareRayAcceleration.install()
         HardwareGiverTakerGi.install()
@@ -80,6 +81,7 @@ object Lumina : ClientModInitializer {
     /** Resets at the start of each {@code renderLevel} call. */
     @JvmStatic
     fun resetWorldRender() {
+        ReferenceWorld.update()
         worldRendered = false
         guides = null
         me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.clearFrame()
@@ -88,6 +90,7 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun onLevelChange(newLevel: ClientLevel?) {
+        if (newLevel == null) ReferenceWorld.release()
         if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
         worldRendered = false
         guides = null
@@ -115,6 +118,8 @@ private object LuminaDebugEntry : DebugScreenEntry {
         serverChunk: LevelChunk?,
     ) {
         displayer.addLine(HardwareRaySupport.debugLine())
+        if (LuminaConfig.referenceMode) displayer.addLine(
+            "Reference: ${HardwareGiverTakerGi.referenceSamples()} / ${LuminaConfig.referenceSamples} spp")
         LuminaFrameProfiler.debugLines().forEach(displayer::addLine)
     }
 }

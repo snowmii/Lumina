@@ -2,6 +2,7 @@
 #define LUMINA_TERRAIN_SURFACE_GLSL
 
 #include <lumina:surface_guides.glsl>
+#include <lumina:shading_normal.glsl>
 
 void luminaClearTerrainSurface() {
     luminaNormal = vec4(0.0);
@@ -64,12 +65,13 @@ void luminaWriteTerrainSurface(
                 + bitangent * material.tangentNormal.y
                 + geometricNormal * material.tangentNormal.z
         );
-        if (dot(normal, geometricNormal) <= 0.0 || dot(normal, V) <= 0.0) {
-            normal = geometricNormal;
-        }
+        normal = luminaAdaptShadingNormal(normal, geometricNormal, V);
     }
     float nDotV = max(dot(normal, V), 0.0);
     vec3 baseColor = luminaSrgbToLinear((texel * tint).rgb);
+    if (material.ambientOcclusion < 0.999) {
+        baseColor *= clamp(material.ambientOcclusion, 0.15, 1.0);
+    }
     float emissionStrength = material.emissionMapped ? material.emissionStrength : vanillaEmissionLevel;
     // Keep the raster depth at FP32 precision so later foreground draws can invalidate this surface.
     luminaPosition = vec4(viewPosition, gl_FragCoord.z);
@@ -107,10 +109,18 @@ void luminaWriteTerrainSurface(
     vec3 specAlbedo = isMirror
         ? luminaSchlickFresnel(material.specularF0, nDotV)
         : luminaEnvBRDFApprox(material.specularF0, transportAlpha, nDotV);
-    // Specular alpha carries primary emission strength for takers.
+    // Match outgoing-horizon rejection in the BSDF. Clamping a back-facing
+    // normal to zero cosine would advertise a false bright reflection guide.
+    if (nDotV <= 0.0) specAlbedo = vec3(0.0);
     luminaSpecularAlbedo = vec4(specAlbedo, emissionStrength);
-    // x = 0.0 marks opaque; yzw carries true specularF0 for takers to avoid double-Fresnel.
+    // Specular alpha carries primary emission strength for takers.
+    // x = -subsurface marks non-dielectric thin-sheet SSS (0.0 for pure opaque); yzw carries true specularF0 for takers.
+#ifdef ALPHA_CUTOUT
+    float subsurface = clamp(material.transmissionWeight, 0.0, 1.0);
+    luminaPrimaryOptical = vec4(-subsurface, material.specularF0);
+#else
     luminaPrimaryOptical = vec4(0.0, material.specularF0);
+#endif
     // Raster stores GGX alpha (linear roughness) for transport and DLSS-RR normal/roughness guide.
     luminaNormal = vec4(normal, isMirror ? 0.0 : transportAlpha);
 #endif
