@@ -188,7 +188,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                             height = frame.height,
                             bounces = frame.takerMaxBounces,
                             samplesPerPixel = frame.takerSamplesPerPixel,
-                            pbrDepthMultiplier = frame.pbrDepthMultiplier,
                             maxDistance = frame.accelMaxDistance,
                             rrGuides = frame.specularReprojection != null,
                             diffuseBounces = LuminaConfig.diffuseMaxBounces,
@@ -462,7 +461,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                     reference?.priorSamples ?: -1,
                 )
                 .putVec4(frame.skyColor.x, frame.skyColor.y, frame.skyColor.z, LuminaConfig.waterTyndallDensity.toFloat())
-                .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, frame.pbrDepthMultiplier)
+                .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, 0f)
                 .putVec4(
                     frame.skylight.sunDirection.x,
                     frame.skylight.sunDirection.y,

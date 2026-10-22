@@ -35,7 +35,6 @@ data class GiverTakerFrame(
     val takerMaxBounces: Int,
     val blockLightIntensity: Float = 1f,
     val accelMaxDistance: Float = 64f,
-    val pbrDepthMultiplier: Float = 1f,
     val transparentIor: Float = 1.5f,
     val takerSamplesPerPixel: Int = 1,
     val russianRoulette: Boolean = true,

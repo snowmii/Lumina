@@ -67,7 +67,7 @@ raw JSON and CSV under `build/reports/gpu/`. The game closes automatically after
 stage averages/p95/max, frame history and nested intervals; load another JSON with
 the report's file picker. Override counts with `-Pprofile.frames=12000 -Pprofile.warmup=300`
 and the startup delay with `-Pprofile.delaySeconds=60`. Frame data includes render
-resolution, bounce/sample counts, PBR depth multiplier and trace distance.
+resolution, bounce/sample counts and trace distance.
 
 Captures also save CPU scopes and start-to-start frame intervals, joined to delayed
 GPU results by frame ID. The report includes CPU work, lock waits, and frame pacing;

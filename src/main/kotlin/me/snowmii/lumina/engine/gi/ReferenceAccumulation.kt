@@ -39,7 +39,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         var key = 1
         fun add(value: Int) { key = 31 * key + value }
         add(frame.takerMaxBounces); add(LuminaConfig.diffuseMaxBounces); add(frame.accelMaxDistance.toRawBits())
-        add(frame.pbrDepthMultiplier.toRawBits()); add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
+        add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode()); add(LuminaConfig.russianRouletteStart); add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
         add(LuminaConfig.tyndallEffect.hashCode()); add(LuminaConfig.tyndallDensity.hashCode()); add(LuminaConfig.waterTyndallDensity.hashCode())

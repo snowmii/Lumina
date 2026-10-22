@@ -17,8 +17,6 @@
   "options.lumina.sun_intensity": "Sun intensity",
   "options.lumina.sun_disk_size": "Sun disk size",
   "options.lumina.block_light_intensity": "Block light intensity",
-  "options.lumina.pbr_depth": "PBR depth multiplier",
-  "options.lumina.pbr_depth.tooltip": "Scales resource-pack height in primary views and reflections. 0x disables relief; 1x is the original depth. Try 4x for shallow maps. Applies immediately without reloading textures.",
   "options.lumina.taker_max_bounces": "Total bounces",
   "options.lumina.taker_samples_per_pixel": "Samples per pixel",
   "options.lumina.diffuse_max_bounces": "Diffuse bounces",

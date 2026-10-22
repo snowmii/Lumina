@@ -79,18 +79,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         { LuminaConfig.sunDiskSizeDegrees = it * 9.9 + 0.1 },
     )
     private val blockLightIntensity = intensityOption("options.lumina.block_light_intensity", LuminaConfig.blockLightIntensityMultiplier) { LuminaConfig.blockLightIntensityMultiplier = it }
-    private val pbrDepth = OptionInstance(
-        "options.lumina.pbr_depth", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.pbr_depth.tooltip")
-        ),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${value / 4.0}x")) },
-        OptionInstance.IntRange(0, (LuminaConfig.MAX_PBR_DEPTH_MULTIPLIER * 4).toInt()),
-        (LuminaConfig.pbrDepthMultiplier * 4).roundToInt(),
-        {
-            LuminaConfig.pbrDepthMultiplier = it / 4.0
-            Lumina.luminaRenderer.requestHistoryReset()
-        },
-    )
     private val takerMaxBounces = intOption(
         "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip",
         LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES,
@@ -230,7 +218,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(sunIntensity)
             addBig(sunDiskSize)
             addBig(blockLightIntensity)
-            addBig(pbrDepth)
             addBig(takerMaxBounces)
             addBig(diffuseMaxBounces)
             addBig(takerSamplesPerPixel)

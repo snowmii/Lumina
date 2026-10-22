@@ -6,7 +6,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 cameraOffset; // xyz: current section-local camera position
     ivec4 samplingInfo; // z high 24 bits: aerosol extinction float (low byte masked); x: specular guides, y: frame index, z: RR bit 3, camera in water bit 4, w: prior reference samples (-1: realtime/prewarm)
     vec4 skyColor; // rgb: environment on miss, w: water Tyndall extinction
-    vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space, w: PBR depth multiplier
+    vec4 viewEyeOffset; // xyz: effective eye in unbobbed view space, w: unused
     vec4 sunDirection;
     vec4 celestialParams; // x: sun intensity, y: moon intensity, z: disk radius, w: reserved
     mat4 specularReprojection;

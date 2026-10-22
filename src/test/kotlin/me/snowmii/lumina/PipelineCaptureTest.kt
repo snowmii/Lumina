@@ -149,7 +149,7 @@ class PipelineCaptureTest {
             ProfileSpan(2, 9, ProfileLabel(2, "g-taker"), ProfileSpan.Domain.GPU, 1, 1, 120, 400),
         )
         val frame = captureFrame(9, spans, 2.5).copy(
-            settings = GpuCaptureSettings(1707, 960, 4, 1, 2.5f, 128f, rrGuides = false,
+            settings = GpuCaptureSettings(1707, 960, 4, 1, 128f, rrGuides = false,
                 diffuseBounces = 2, neeAt = true, neeCandidates = 4),
             cpu = CaptureCpuFrame(listOf(GpuCaptureSpan(3, 0, "frame", "100", 0, 18_000_000)), 21_000_000),
         )

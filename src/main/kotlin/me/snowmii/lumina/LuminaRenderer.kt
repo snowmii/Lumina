@@ -180,7 +180,6 @@ class LuminaRenderer {
                         takerMaxBounces = LuminaConfig.takerMaxBounces,
                         blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
                         accelMaxDistance = LuminaConfig.accelBlockRadius.toFloat(),
-                        pbrDepthMultiplier = LuminaConfig.pbrDepthMultiplier.toFloat(),
                         transparentIor = LuminaConfig.transparentIor.toFloat(),
                         takerSamplesPerPixel = LuminaConfig.takerSamplesPerPixel,
                         russianRoulette = LuminaConfig.russianRoulette,
@@ -312,7 +311,6 @@ class LuminaRenderer {
         val first = existingAttachments[0] ?: return descriptor
         val color = first.textureView()
         PbrMaterialAtlases.updateSettings(
-            LuminaConfig.pbrDepthMultiplier.toFloat(),
             LuminaConfig.transparentIor.toFloat(),
             LuminaConfig.dynamicGeometryTracing,
             rasterMipBias(

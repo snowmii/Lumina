@@ -126,7 +126,6 @@ object PbrMaterialAtlases {
     private val waterBounds = ArrayList<FloatArray>()
     var settingsBuffer: GpuBuffer? = null
         private set
-    private var uploadedDepthMultiplier = Float.NaN
     private var uploadedTransparentIor = Float.NaN
     private var uploadedDynamicTracing = Float.NaN
     private var uploadedMipBias = Float.NaN
@@ -141,20 +140,19 @@ object PbrMaterialAtlases {
 
     /** Called before opening the raster pass; GPU copies preserve ordering with earlier draws. */
     fun updateSettings(
-        depthMultiplier: Float, transparentIor: Float,
+        transparentIor: Float,
         dynamicTracing: Boolean = LuminaConfig.dynamicGeometryTracing, mipBias: Float = 0f,
     ) {
         val buffer = settingsBuffer ?: RenderSystem.getDevice().createBuffer(
             { "Lumina material settings" }, GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST, SETTINGS_BYTES.toLong()
         ).also { settingsBuffer = it }
         val dynamicFlag = if (dynamicTracing) 1f else 0f
-        if (uploadedDepthMultiplier == depthMultiplier && uploadedTransparentIor == transparentIor &&
+        if (uploadedTransparentIor == transparentIor &&
             uploadedDynamicTracing == dynamicFlag && uploadedMipBias == mipBias) return
         MemoryStack.stackPush().use { stack ->
-            val data = Std140Builder.onStack(stack, SETTINGS_BYTES).putVec4(depthMultiplier, transparentIor, dynamicFlag, mipBias).get()
+            val data = Std140Builder.onStack(stack, SETTINGS_BYTES).putVec4(0f, transparentIor, dynamicFlag, mipBias).get()
             RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buffer.slice(), data)
         }
-        uploadedDepthMultiplier = depthMultiplier
         uploadedTransparentIor = transparentIor
         uploadedDynamicTracing = dynamicFlag
         uploadedMipBias = mipBias
@@ -228,7 +226,7 @@ object PbrMaterialAtlases {
     fun close() {
         settingsBuffer?.close()
         settingsBuffer = null
-        uploadedDepthMultiplier = Float.NaN
+        uploadedTransparentIor = Float.NaN
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
         alphaMask = AtlasAlphaMask.EMPTY

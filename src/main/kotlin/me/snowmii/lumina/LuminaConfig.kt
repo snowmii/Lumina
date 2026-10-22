@@ -23,7 +23,6 @@ object LuminaConfig {
     const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
     const val MAX_ACCEL_SECTION_RADIUS = 32
-    const val MAX_PBR_DEPTH_MULTIPLIER = 10.0
     const val DEFAULT_TRANSPARENT_IOR = 1.5
     const val MIN_TRANSPARENT_IOR = 1.0
     const val MAX_TRANSPARENT_IOR = 3.0
@@ -64,10 +63,6 @@ object LuminaConfig {
     var sunIntensityMultiplier = 1.0
     var sunDiskSizeDegrees = 2.0
     var blockLightIntensityMultiplier = 1.0
-    var pbrDepthMultiplier = 1.0
-        set(value) {
-            field = if (value.isFinite()) value.coerceIn(0.0, MAX_PBR_DEPTH_MULTIPLIER) else 1.0
-        }
     var transparentIor = DEFAULT_TRANSPARENT_IOR
         set(value) {
             field = if (value.isFinite()) value.coerceIn(MIN_TRANSPARENT_IOR, MAX_TRANSPARENT_IOR) else DEFAULT_TRANSPARENT_IOR
@@ -132,7 +127,6 @@ object LuminaConfig {
                 sunDiskSizeDegrees = it.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES)
             }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
-            json.get("pbrDepthMultiplier")?.asDouble?.let { pbrDepthMultiplier = it }
             json.get("transparentIor")?.asDouble?.let { transparentIor = it }
 
             val legacyTaker = json.get("ambientMaxBounces")?.asInt
@@ -192,7 +186,6 @@ object LuminaConfig {
             addProperty("sunIntensityMultiplier", sunIntensityMultiplier.coerceIn(MIN_SUN_INTENSITY, MAX_SUN_INTENSITY))
             addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES))
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
-            addProperty("pbrDepthMultiplier", pbrDepthMultiplier)
             addProperty("transparentIor", transparentIor)
             addProperty("takerMaxBounces", takerMaxBounces.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES))
             addProperty("takerSamplesPerPixel", takerSamplesPerPixel.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES))

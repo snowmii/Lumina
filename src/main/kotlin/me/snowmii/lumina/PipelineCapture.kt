@@ -148,7 +148,7 @@ internal class PipelineCapture(
 internal data class GpuCaptureSpan(val id: Long, val parent: Long, val name: String, val startTick: String,
     val offsetNs: Long, val durationNs: Long)
 internal data class GpuCaptureSettings(val width: Int, val height: Int, val bounces: Int, val samplesPerPixel: Int,
-    val pbrDepthMultiplier: Float, val maxDistance: Float, val rrGuides: Boolean = false,
+    val maxDistance: Float, val rrGuides: Boolean = false,
     val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
     val referenceMode: Boolean = false, val fixedSeed: Int? = null)
 internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
