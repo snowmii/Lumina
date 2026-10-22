@@ -24,8 +24,6 @@ dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft("com.mojang:minecraft:${providers.gradleProperty("minecraft_version").get()}")
 	implementation("net.fabricmc:fabric-loader:${providers.gradleProperty("loader_version").get()}")
-	implementation("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}")
-	"localRuntime"("me.snowmii:vk-lib:${providers.gradleProperty("version").get()}") { isTransitive = false }
 	"localRuntime"("net.litetex.mcm:dev-auth-neo:${providers.gradleProperty("dev_auth_neo_version").get()}")
     implementation("me.snowmii:mc-dlss:1.0.0")
 
@@ -40,6 +38,9 @@ dependencies {
 	testImplementation("maven.modrinth:sodium:$sodiumCompatibilityVersion") { isTransitive = false }
 	providers.gradleProperty("sodium_version").orNull?.takeIf(String::isNotBlank)?.let {
 		"localRuntime"("maven.modrinth:sodium:$it") { isTransitive = false }
+	}
+	providers.gradleProperty("replaymod_version").orNull?.takeIf(String::isNotBlank)?.let {
+		"localRuntime"("maven.modrinth:replaymod:$it") { isTransitive = false }
 	}
 }
 
@@ -63,7 +64,6 @@ val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
 	val output = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.spv")
 	inputs.files(
 		input,
-		file("src/main/resources/assets/lumina/shaders/include/giver_taker_gi.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/skylight.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
@@ -71,7 +71,7 @@ val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
 	)
 	inputs.files(fileTree("$shaderDir/include") { include("*.glsl") })
 	outputs.file(output)
-	// Perf experiments: -Ptaker.defines=A,B adds -DA -DB (e.g. LUMINA_NO_LEARNED).
+	// Perf experiments: -Ptaker.defines=A,B adds -DA -DB.
 	val defines = providers.gradleProperty("taker.defines").orNull.orEmpty().split(',').filter { it.isNotBlank() }
 	inputs.property("takerDefines", defines.joinToString(","))
 	commandLine(listOf(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir)
@@ -79,28 +79,28 @@ val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
 }
 
 
-val compileHwResolveShader = tasks.register<Exec>("compileHwResolveShader") {
+val compileNeeAtPrepareShader = tasks.register<Exec>("compileNeeAtPrepareShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
-    val input = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/resolve_gi_hw.spv")
+    val input = file("src/main/resources/assets/lumina/shaders/nee_at_prepare.comp")
+    val output = file("src/main/resources/assets/lumina/shaders/nee_at_prepare.spv")
     inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
     outputs.file(output)
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
-val compileHwReflectionShader = tasks.register<Exec>("compileHwReflectionShader") {
+val compileNeeAtEnvironmentShader = tasks.register<Exec>("compileNeeAtEnvironmentShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
-    val input = file("src/main/resources/assets/lumina/shaders/reflection_gi_hw.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/reflection_gi_hw.spv")
+    val input = file("$shaderDir/nee_at_environment.comp")
+    val output = file("$shaderDir/nee_at_environment.spv")
     inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
     outputs.file(output)
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
-val compileHwLightLearnShader = tasks.register<Exec>("compileHwLightLearnShader") {
+val compileSkyCacheShader = tasks.register<Exec>("compileSkyCacheShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
-    val input = file("src/main/resources/assets/lumina/shaders/light_learn_hw.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/light_learn_hw.spv")
+    val input = file("$shaderDir/sky_cache_build.comp")
+    val output = file("$shaderDir/sky_cache_build.spv")
     inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
     outputs.file(output)
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
@@ -148,7 +148,7 @@ val compileOpacityMicromapTestShader = tasks.register<Exec>("compileOpacityMicro
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", input, "-o", output.get().asFile)
 }
 
-tasks.register<Test>("testRegirVulkan") {
+tasks.register<Test>("testDynamicSceneVulkan") {
     group = "verification"
     description = "Checks direct geometry, scene ownership and dynamic updates on real Vulkan"
     dependsOn(tasks.testClasses)
@@ -156,7 +156,7 @@ tasks.register<Test>("testRegirVulkan") {
     classpath = sourceSets.test.get().runtimeClasspath
     filter.includeTestsMatching("*DynamicSceneVulkanTest")
     environment("LUMINA_TEST_VULKAN", "1")
-    val implicitLayers = layout.buildDirectory.dir("regir-empty-implicit-layers")
+    val implicitLayers = layout.buildDirectory.dir("dynamic-scene-empty-implicit-layers")
     doFirst { implicitLayers.get().asFile.mkdirs() }
     environment("VK_IMPLICIT_LAYER_PATH", implicitLayers.get().asFile.absolutePath)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
@@ -180,9 +180,9 @@ tasks.processResources {
 		compileExposureMeterShader,
         compileRrDisocclusionShader,
 		compileInstanceAnchorShiftShader,
-		compileHwResolveShader,
-        compileHwReflectionShader,
-        compileHwLightLearnShader,
+        compileNeeAtPrepareShader,
+        compileNeeAtEnvironmentShader,
+        compileSkyCacheShader,
         compileHwTakerProfileShader,
 		compileHwTakerShader,
 	)
@@ -207,6 +207,16 @@ loom {
 	}
 }
 
+// Loom re-fetches every missing asset object (e.g. an unused language file) on each launch, which
+// stalls runs on a slow connection. Download only when this Minecraft version has no asset index
+// yet, or when forced with -Plumina.downloadAssets=true.
+tasks.matching { it.name == "downloadAssets" }.configureEach {
+	val forced = providers.gradleProperty("lumina.downloadAssets").orNull == "true"
+	val mcVersion = providers.gradleProperty("minecraft_version").get()
+	val indexes = gradle.gradleUserHomeDir.resolve("caches/fabric-loom/assets/indexes")
+	onlyIf { forced || indexes.listFiles { file -> file.name.startsWith("$mcVersion-") }.isNullOrEmpty() }
+}
+
 tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" || it.name == "runReference" }.configureEach {
 	workingDir = file("run")
 	val dlssData = file("../mc-dlss/build/dlss-data")
@@ -218,7 +228,9 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	providers.gradleProperty("devauth.microsoft.oauth2.grant-flow").orNull?.let {
 		systemProperty("devauth.microsoft.oauth2.grant-flow", it)
 	}
-	jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx6G", "-Xms2G")
+	val diagnosticRun = name == "runReference" || name == "runProfilePipeline"
+	val heap = providers.gradleProperty("lumina.clientHeap").orNull ?: if (diagnosticRun) "3G" else "6G"
+	jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx$heap", if (diagnosticRun) "-Xms512M" else "-Xms2G")
 	systemProperty("oshi.os.windows.hkeyperfdata", "false")
 	systemProperty("MC_DEBUG_ENABLED", "true")
 	systemProperty("MC_DEBUG_HOTKEYS", "true")
@@ -235,17 +247,14 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 		systemProperty("mc.dlss.enabled", "false")
 	}
 	if (name == "runProfilePipeline") {
-		val world = providers.gradleProperty("profile.world").orNull?.trim('"', '\'') ?: "world"
-		args("--quickPlaySingleplayer", world)
 		systemProperty("lumina.profile.directory", file("build/reports/gpu").absolutePath)
-		systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").orNull ?: "20")
-		// The entry capture already waits five seconds; extra warmup would hide streaming hitches.
+		systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").orNull ?: "0")
+		// Wait for manual world entry, then include startup frames without settling or warmup.
 		systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").orNull ?: "0")
-		for (name in listOf("frames", "taker")) {
-			providers.gradleProperty("profile.$name").orNull?.let { systemProperty("lumina.profile.$name", it) }
-		}
+		systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").orNull ?: "6000")
+		providers.gradleProperty("profile.taker").orNull?.let { systemProperty("lumina.profile.taker", it) }
 	}
-	// Converged reference + learned-light scoring, see ReferenceScenario. -Preference.views="x,y,z,yaw,pitch;..."
+	// Converged reference + NEE-AT scoring, see ReferenceScenario. -Preference.views="x,y,z,yaw,pitch;..."
 	if (name == "runReference") {
 		val world = providers.gradleProperty("reference.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
 		args("--quickPlaySingleplayer", world)
@@ -258,13 +267,15 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 			systemProperty("lumina.profile.taker", "true")
 			systemProperty("lumina.profile.directory", file("build/reports/gpu").absolutePath)
 			systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").orNull ?: "300")
+			// Keep the capture inside the settle phase, after world load and streaming.
+			providers.gradleProperty("profile.warmup").orNull?.let { systemProperty("lumina.profile.warmup", it) }
 		}
 	}
 }
 
 val profilePipeline = tasks.register("profilePipeline") {
 	group = "verification"
-	description = "Runs the client with GPU pipeline profiling enabled to build/reports/gpu"
+	description = "Records 6000 world frames from manual world entry to build/reports/gpu"
 	dependsOn("runProfilePipeline")
 }
 

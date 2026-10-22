@@ -3,10 +3,8 @@ package me.snowmii.lumina
 import com.mojang.renderpearl.backend.vulkan.init.VulkanFeature
 import com.mojang.renderpearl.backend.vulkan.init.VulkanPNextStruct
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
-import me.snowmii.vklib.VulkanFeatureContributions
-import me.snowmii.vklib.api.DeviceRequirements
-import me.snowmii.vklib.api.DeviceRequirementsRegistry
-import me.snowmii.vklib.api.VulkanContextListeners
+import me.snowmii.lumina.vk.VulkanFeatureContributions
+import me.snowmii.lumina.vk.VulkanContextListeners
 import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
@@ -17,31 +15,29 @@ import org.slf4j.LoggerFactory
 /** Registers rayQuery / acceleration-structure device needs, then enables the HW path. */
 object LuminaVkBootstrap {
     private val logger = LoggerFactory.getLogger("lumina-vk")
+    private val extensions = linkedSetOf(
+        "VK_KHR_acceleration_structure",
+        "VK_KHR_ray_query",
+        "VK_KHR_deferred_host_operations",
+        "VK_EXT_opacity_micromap",
+    )
+
+    @JvmStatic
+    fun deviceExtensions(): Set<String> = extensions.toSet()
 
     @JvmStatic
     fun install() {
         if (java.lang.Boolean.getBoolean("lumina.profile.taker")) {
-            DeviceRequirementsRegistry.register(DeviceRequirements.builder("lumina-taker-profile")
-                .deviceExtension("VK_KHR_shader_clock").build())
-            VulkanFeatureContributions.register("lumina-taker-profile", listOf(VulkanFeature(
+            extensions.add("VK_KHR_shader_clock")
+            VulkanFeatureContributions.register(listOf(VulkanFeature(
                 VulkanPNextStruct(org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR::class.java), "shaderDeviceClock")))
         }
         if (java.lang.Boolean.getBoolean("lumina.profile.pipelineStats")) {
-            DeviceRequirementsRegistry.register(DeviceRequirements.builder("lumina-pipeline-stats")
-                .deviceExtension("VK_KHR_pipeline_executable_properties").build())
-            VulkanFeatureContributions.register("lumina-pipeline-stats", listOf(VulkanFeature(VulkanPNextStruct(
+            extensions.add("VK_KHR_pipeline_executable_properties")
+            VulkanFeatureContributions.register(listOf(VulkanFeature(VulkanPNextStruct(
                 org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR::class.java), "pipelineExecutableInfo")))
         }
-        DeviceRequirementsRegistry.register(
-            DeviceRequirements.builder("lumina-rt")
-                .deviceExtension("VK_KHR_acceleration_structure")
-                .deviceExtension("VK_KHR_ray_query")
-                .deviceExtension("VK_KHR_deferred_host_operations")
-                .deviceExtension("VK_EXT_opacity_micromap")
-                .build(),
-        )
         VulkanFeatureContributions.register(
-            "lumina-rt",
             listOf(
                 VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceFeatures2::class.java),
