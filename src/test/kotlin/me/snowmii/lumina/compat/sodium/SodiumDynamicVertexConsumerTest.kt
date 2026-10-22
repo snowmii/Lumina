@@ -36,7 +36,7 @@ class SodiumDynamicVertexConsumerTest {
     fun `sodium consumer implements VertexBufferWriter and forwards push`() {
         val delegate = MockWriterConsumer()
         val emitted = ArrayList<List<FloatArray>>()
-        val consumer = SodiumVertexConsumerFactory.create(delegate, 4) { pos, uv, col, alpha ->
+        val consumer = SodiumVertexConsumerFactory.create(delegate, 4) { pos, uv, col, alpha, _ ->
             emitted += listOf(pos.copyOf(), uv.copyOf(), col.copyOf(), alpha.copyOf())
         }
 

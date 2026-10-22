@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "build/sky-test-python"))
 import moderngl
 
 ctx = moderngl.create_standalone_context(require=430)
-source = (ROOT / "src/main/resources/assets/lumina/shaders/exposure_meter.comp").read_text()
+source = (ROOT / "src/main/resources/assets/lumina/shaders/exposure_meter.comp").read_text(encoding="utf-8")
 shader = ctx.compute_shader(source.replace("#version 460", "#version 430").replace("set = 0, ", ""))
 samples = ctx.buffer(reserve=64 * 36 * 4)
 samples.bind_to_storage_buffer(5)

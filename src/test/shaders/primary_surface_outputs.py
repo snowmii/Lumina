@@ -1,0 +1,100 @@
+"""GPU regression for opaque/emissive primary output and steep authored normals."""
+from pathlib import Path
+import re
+import struct
+import moderngl
+
+ROOT = Path(__file__).resolve().parents[3]
+SHADERS = ROOT / 'src/main/resources/assets/lumina/shaders/include'
+
+
+def expand(name):
+    return re.sub(r'#include <lumina:([^>]+)>', lambda m: expand(m[1]),
+                  (SHADERS / name).read_text(encoding='utf-8'))
+
+
+ctx = moderngl.create_standalone_context(require=430)
+fragment = '''#version 430
+layout(location=0) out vec4 luminaNormal;
+layout(location=1) out vec4 luminaPosition;
+layout(location=2) out vec4 luminaSpecularAlbedo;
+layout(location=3) out vec4 luminaPrimaryMaterial;
+layout(location=4) out vec4 luminaPrimaryOptical;
+layout(location=5) out vec4 luminaGeometricNormal;
+uniform float emission;
+uniform int sidewall;
+''' + expand('material.glsl') + expand('terrain_surface.glsl') + '''
+void main() {
+    vec2 uv = gl_FragCoord.xy / 4.0;
+    LuminaMaterial material = luminaDefaultMaterial();
+    if (sidewall != 0) material.tangentNormal = vec3(1.0, 0.0, 0.0);
+    if (sidewall == 2) material.tangentNormal = vec3(-0.8, 0.0, 0.6);
+    luminaWriteTerrainSurface(vec4(1.0), vec4(1.0), material,
+        vec3(uv.x - 2.0, uv.y - 0.5, -1.0),
+        vec3(0.0, 0.0, 1.0), uv, emission, 0.5);
+}
+'''
+program = ctx.program(vertex_shader='''#version 430
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+''', fragment_shader=fragment)
+outputs = [ctx.texture((4, 4), 4, dtype='f4') for _ in range(7)]
+fbo = ctx.framebuffer(outputs)
+fbo.use()
+vao = ctx.vertex_array(program, [])
+for wall in (0, 1):
+    for emission in (0.0, 0.75, 1.0):
+        program['sidewall'].value = wall
+        program['emission'].value = emission
+        fbo.clear(7.0, 7.0, 7.0, 7.0)
+        vao.render(vertices=3)
+        spec = struct.unpack('64f', outputs[2].read())
+        normals = struct.unpack('64f', outputs[0].read())
+        for pixel in range(16):
+            assert spec[pixel * 4 + 3] == emission, (wall, emission, spec)
+            assert all(0.0 <= c <= 1.0 for c in spec[pixel * 4:pixel * 4 + 3]), spec
+            expected = (1.0, 0.0, 0.0) if wall else (0.0, 0.0, 1.0)
+            assert all(abs(a - b) < 1e-5 for a, b in zip(normals[pixel * 4:pixel * 4 + 3], expected)), normals
+print('Primary surface: 6 GPU cases preserve emission/specular output and steep authored normals')
+
+# Authored rounding survives its view horizon. Back-facing normals have no
+# specular BSDF, hence no specular guide; diffuse lighting remains supported.
+program['sidewall'].value = 2
+vao.render(vertices=3)
+normals = struct.unpack('64f', outputs[0].read())
+specular = struct.unpack('64f', outputs[2].read())
+for pixel in range(16):
+    assert max(abs(a-b) for a, b in zip(normals[pixel*4:pixel*4+3], (-0.8, 0.0, 0.6))) < 1e-5
+    assert specular[pixel*4:pixel*4+3] == (0.0, 0.0, 0.0)
+    assert specular[pixel*4+3] == 1.0
+print('Back-facing authored rounding is preserved without a false specular guide')
+
+filtering_source = (SHADERS / 'material_sampling.glsl').read_text()
+# Compute exercises the explicit-footprint function; the fragment convenience
+# overload uses screen derivatives, which are unavailable in compute shaders.
+filtering_source = filtering_source[:filtering_source.rfind('\nvoid luminaSampleMaterialLayers(')] + '\n#endif\n'
+filtering = ctx.compute_shader('''#version 430
+layout(local_size_x=1) in;
+const vec4 LuminaRelief = vec4(0);
+layout(binding=0) uniform sampler2DArray materials;
+layout(std430,binding=0) buffer Results { vec4 result[]; };
+''' + filtering_source + '''
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    vec2 du = i == 0u ? vec2(0) : vec2(0.0, 0.25);
+    vec4 a, b, c;
+    luminaSampleMaterialLayers(materials, vec2(0.5), vec2(0.5), false, a, b, c, du, vec2(0));
+    result[i] = (a + b + c) / 3.0;
+}
+''')
+constant = ctx.texture_array((2, 2, 3), 4, bytes((50,100,150,200)) * 12)
+constant.use(0)
+finite = ctx.buffer(reserve=32)
+finite.bind_to_storage_buffer(0)
+filtering.run(group_x=2)
+ctx.memory_barrier()
+for i, value in enumerate(struct.unpack('8f', finite.read())):
+    assert abs(value - (50,100,150,200)[i % 4] / 255.0) < 1e-5, (i, value)
+print('Material reconstruction: zero and single-axis footprints preserve finite material samples')

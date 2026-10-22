@@ -97,21 +97,6 @@ LuminaBounceHit luminaMakeBounceHit(
 
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed);
 
-void luminaApplyHitRelief(uvec2 attr, vec3 e1, vec3 e2, vec2 duv1, vec2 duv2,
-    vec3 direction, float fade, inout LuminaBounceHit hit) {
-    if (fade <= 0.0 || hit.translucentLayer || viewEyeOffset.w <= 0.0
-        || luminaReliefDepthAt(luminaNormalAoAtlas, hit.uv) <= 0.0) return;
-    vec2 offset = luminaReliefOffset(e1, e2, duv1, duv2, normalize(-direction), viewEyeOffset.w * fade);
-    vec2 uv = luminaParallaxUv(luminaNormalAoAtlas, hit.uv, offset);
-    vec4 texel = textureLod(blockAtlas, uv, 0.0);
-    // Alpha acceptance belongs to the real triangle query, including cutout holes.
-    if (texel.a < 1.0) return;
-    hit.uv = uv;
-    hit.texel = texel;
-    hit.emissionLevel = luminaResolveEmissionLevel(luminaShadingValue(attr, 0u), uv);
-    // ponytail: shading relief only; preserve triangle hit positions/distances and ray
-    // origins. Procedural displaced primitives are needed for silhouettes and relief shadows.
-}
 // Giver/taker boundary query. Unlike legacy visibility/path walkers, it confirms
 // the nearest accepted translucent hit so transport can choose reflection/refraction.
 void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footprint, inout LuminaBounceHit hit) {
@@ -128,14 +113,6 @@ void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footpr
     float density = max(max(regionTexels.x, regionTexels.y), 16.0);
     float facing = max(abs(dot(hit.geometricNormal, direction)), 0.05);
     float texels = footprint * density / facing;
-
-    // Relief parallax: use orthogonal surface tangent frame from canonical mesh attributes.
-    vec3 tangent = hit.tangent;
-    vec3 bitangent = cross(hit.geometricNormal, tangent) * hit.tangentHandedness;
-    vec2 duv1 = vec2(16.0 / max(atlasSize.x, 1.0), 0.0);
-    vec2 duv2 = vec2(0.0, 16.0 / max(atlasSize.y, 1.0));
-    luminaApplyHitRelief(attr, tangent, bitangent, duv1, duv2, direction,
-        1.0 - smoothstep(1.0, 4.0, texels), hit);
 
     if (footprint <= 0.0) return;
     float maxLod = float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaNormalAoAtlas)) - 1);

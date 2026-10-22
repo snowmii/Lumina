@@ -71,6 +71,86 @@ class PbrAtlasTest {
         }
     }
 
+    @Test
+    fun waterFramesAndEveryMipHaveZeroMeanWithoutLosingRipplesHeightOrAo() {
+        var frameSize = 16
+        var sheet = NativeImage(frameSize * 2, frameSize * 2, true)
+        for (frame in 0..<4) {
+            val fx = frame % 2
+            val fy = frame / 2
+            for (y in 0..<frameSize) for (x in 0..<frameSize) {
+                val r = 100 + frame * 6 + x * 2
+                val g = 110 - frame * 5 + y
+                sheet.setPixel(fx * frameSize + x, fy * frameSize + y,
+                    (0xA5 shl 24) or (r shl 16) or (g shl 8) or (x + y))
+            }
+        }
+        try {
+            while (true) {
+                val original = IntArray(sheet.width * sheet.height) {
+                    sheet.getPixel(it % sheet.width, it / sheet.width)
+                }
+                centerWaterNormalFrames(sheet, frameSize, frameSize)
+                for (frame in 0..<4) {
+                    var sumX = 0
+                    var sumY = 0
+                    for (index in 0..<frameSize * frameSize) {
+                        val x = index % frameSize
+                        val y = index / frameSize
+                        val px = frame % 2 * frameSize + x
+                        val py = frame / 2 * frameSize + y
+                        val pixel = sheet.getPixel(px, py)
+                        sumX += pixel ushr 16 and 255
+                        sumY += pixel ushr 8 and 255
+                        assertEquals(original[py * sheet.width + px] and 0xFF0000FF.toInt(),
+                            pixel and 0xFF0000FF.toInt())
+                        assertEquals(sheet.getPixel(x, y) and 0x00FFFF00, pixel and 0x00FFFF00)
+                    }
+                    val expected = kotlin.math.round(frameSize * frameSize * 127.5).toInt()
+                    assertEquals(expected, sumX)
+                    assertEquals(expected, sumY)
+                }
+                if (frameSize > 1) assertTrue((sheet.getPixel(0, 0) and 0x00FFFF00) !=
+                    (sheet.getPixel(frameSize - 1, frameSize - 1) and 0x00FFFF00))
+                if (frameSize == 1) break // A single UNORM8 texel is the same neutral 128/128 in every frame.
+                val next = NativeImage(sheet.width / 2, sheet.height / 2, true)
+                for (y in 0..<next.height) for (x in 0..<next.width) {
+                    next.setPixel(x, y, materialMipPixel(IntArray(4) {
+                        sheet.getPixel(x * 2 + it.and(1), y * 2 + it.shr(1))
+                    }, MaterialMip.NORMAL_AO))
+                }
+                sheet.close()
+                sheet = next
+                frameSize /= 2
+            }
+        } finally {
+            sheet.close()
+        }
+    }
+
+    @Test
+    fun centeredSteepWaterNormalsStayInsideTheUnitDisk() {
+        NativeImage(2, 2, true).use { steep ->
+            val pixels = intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
+            pixels.forEachIndexed { i, pixel -> steep.setPixel(i % 2, i / 2, pixel) }
+            centerWaterNormalFrames(steep, 2, 2)
+            var sumX = 0
+            var sumY = 0
+            for (y in 0..<2) for (x in 0..<2) {
+                val pixel = steep.getPixel(x, y)
+                val r = pixel ushr 16 and 255
+                val g = pixel ushr 8 and 255
+                val nx = r / 127.5 - 1.0
+                val ny = g / 127.5 - 1.0
+                assertTrue(nx * nx + ny * ny <= 1.0)
+                sumX += r
+                sumY += g
+            }
+            assertEquals(510, sumX)
+            assertEquals(510, sumY)
+        }
+    }
+
     private fun assertPaddedFrame(sheet: NativeImage, padded: NativeImage, index: Int) {
         assertEquals(8, padded.width)
         assertEquals(6, padded.height)

@@ -3,9 +3,9 @@ package me.snowmii.lumina.engine.gi
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Skylight
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.ImageBinding
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
@@ -25,10 +25,11 @@ import kotlin.test.assertTrue
 class RrDisocclusionTest {
     @Test
     fun boundedScalarDepthAndRgba8Storage() {
-        assertEquals(16_588_800L, RrDisocclusion.storageBytes(1920, 1080))
-        assertEquals(66_355_200L, RrDisocclusion.storageBytes(3840, 2160))
-        assertEquals(RrDisocclusion.MAX_BYTES, RrDisocclusion.storageBytes(4096, 2048))
-        assertNull(RrDisocclusion.storageBytes(4096, 2049))
+        assertEquals(24_883_200L, RrDisocclusion.storageBytes(1920, 1080))
+        assertEquals(44_236_800L, RrDisocclusion.storageBytes(2560, 1440))
+        assertEquals(67_092_480L, RrDisocclusion.storageBytes(4096, 1365))
+        assertNull(RrDisocclusion.storageBytes(4096, 1366))
+        assertNull(RrDisocclusion.storageBytes(3840, 2160))
         assertNull(RrDisocclusion.storageBytes(Int.MAX_VALUE, Int.MAX_VALUE))
         assertNull(RrDisocclusion.storageBytes(0, 64))
     }
@@ -88,9 +89,143 @@ private fun rrFrame(index: Int, width: Int = 64, height: Int = 64,
 
 /** Runs inside the existing opt-in validation fixture, using actual production record + shader. */
 internal object RrDisocclusionVulkanChecks {
-    fun run(context: VulkanContext, depth: ImageBinding, diffuse: ImageBinding, optical: ImageBinding,
+    /** Uploads physical raster inputs, then executes the production producer under synchronization validation. */
+    fun runWithInputs(context: VulkanContext, discard: (VkCommandBuffer) -> Unit,
+        withPendingTokens: (() -> Unit) -> Unit) {
+        val cleanup = ArrayDeque<() -> Unit>()
+        try {
+            val inputs = RasterInputs(context, cleanup)
+            run(context, inputs.images, inputs::initialize, discard, withPendingTokens)
+        } finally { cleanup.forEach { it() } }
+    }
+
+    private fun input(context: VulkanContext, cleanup: ArrayDeque<() -> Unit>): ImageBinding =
+        MemoryStack.stackPush().use { stack ->
+            val device = context.requireVkDevice()
+            val handle = stack.mallocLong(1)
+            val info = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                .imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R32G32B32A32_SFLOAT).mipLevels(1).arrayLayers(1)
+                .samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
+                .usage(VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+            info.extent().set(64, 64, 1)
+            assertEquals(VK_SUCCESS, vkCreateImage(device, info, null, handle))
+            val image = handle[0]
+            cleanup.addFirst { vkDestroyImage(device, image, null) }
+            val requirements = org.lwjgl.vulkan.VkMemoryRequirements.calloc(stack)
+            vkGetImageMemoryRequirements(device, image, requirements)
+            val allocation = org.lwjgl.vulkan.VkMemoryAllocateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO).allocationSize(requirements.size())
+                .memoryTypeIndex(me.snowmii.lumina.vk.VulkanMemory.findMemoryType(
+                    context.requireVkPhysicalDevice(), requirements.memoryTypeBits(),
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            assertEquals(VK_SUCCESS, vkAllocateMemory(device, allocation, null, handle))
+            val memory = handle[0]
+            // Destroy the image before releasing the memory it is bound to.
+            cleanup.removeFirst()
+            cleanup.addFirst { vkDestroyImage(device, image, null); vkFreeMemory(device, memory, null) }
+            assertEquals(VK_SUCCESS, vkBindImageMemory(device, image, memory, 0))
+            val viewInfo = org.lwjgl.vulkan.VkImageViewCreateInfo.calloc(stack)
+                .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO).image(image).viewType(VK_IMAGE_VIEW_TYPE_2D)
+                .format(VK_FORMAT_R32G32B32A32_SFLOAT)
+            viewInfo.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+            assertEquals(VK_SUCCESS, vkCreateImageView(device, viewInfo, null, handle))
+            val view = handle[0]
+            cleanup.addFirst { vkDestroyImageView(device, view, null) }
+            ImageBinding(view, image, VK_FORMAT_R32G32B32A32_SFLOAT)
+        }
+
+    private class RasterInputs(private val context: VulkanContext, cleanup: ArrayDeque<() -> Unit>) {
+        private val device = context.requireVkDevice()
+        val images = List(4) { input(context, cleanup) }
+        private val staging = DeviceBuffer.create(device, context.requireVkPhysicalDevice(), 64L * 64 * 16,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
+            .also { buffer -> cleanup.addFirst { buffer.destroy(device) } }
+        private val host = MemoryUtil.memAlloc(64 * 64 * 16).order(ByteOrder.nativeOrder())
+            .also { buffer -> cleanup.addFirst { MemoryUtil.memFree(buffer) } }
+        private val initialized = HashSet<Long>()
+
+        fun initialize(mode: Int) {
+            for ((channel, image) in images.withIndex()) {
+                fill(mode, channel)
+                staging.write(device, host)
+                upload(image)
+            }
+        }
+
+        private fun fill(mode: Int, channel: Int) {
+            host.clear()
+            for (y in 0 until 64) for (x in 0 until 64) {
+                val square = x in 16..31 && y in 16..31
+                when (channel) {
+                    0 -> host.putFloat(depth(mode, x, square)).putFloat(0f).putFloat(0f).putFloat(0f)
+                    1 -> host.putFloat(1f).putFloat(1f).putFloat(1f)
+                        .putFloat(if ((mode == 2 && square) || mode == 3) 0f else 1f)
+                    2 -> host.putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f)
+                    else -> {
+                        val normal = normal(mode, x, square)
+                        host.putFloat(normal.x).putFloat(normal.y).putFloat(normal.z).putFloat(0f)
+                    }
+                }
+            }
+            host.flip()
+        }
+
+        private fun depth(mode: Int, x: Int, square: Boolean): Float = when (mode) {
+            1 -> if (square) 0.1f else 0.5f
+            4 -> 0.1f + x * 0.005f
+            5 -> 0.1f + (x + 1) * 0.005f
+            6 -> if (square) Float.NaN else 0.5f
+            10 -> 0.99f
+            11 -> 0.991f
+            12 -> 0.1f + x * 0.01f
+            13 -> 0.1f + (x - 0.5f) * 0.01f
+            15 -> (0.5f + kotlin.math.sin(0.4f) * ((x + 0.5f) / 32f - 1f)) / kotlin.math.cos(0.4f)
+            16 -> 0.009f
+            17 -> 0.0091f
+            else -> 0.5f
+        }
+
+        private fun normal(mode: Int, x: Int, square: Boolean): Vector3f = when {
+            mode == 7 && square || mode == 8 && x >= 32 -> Vector3f(1f, 0f, 0f)
+            mode == 9 -> Vector3f()
+            mode == 12 || mode == 13 -> Vector3f(-0.32f, 0f, 1f).normalize()
+            mode == 14 -> Vector3f(0f, 0f, -1f)
+            mode == 15 -> Vector3f(-kotlin.math.sin(0.4f), 0f, kotlin.math.cos(0.4f))
+            else -> Vector3f(0f, 0f, 1f)
+        }
+
+        private fun upload(image: ImageBinding) {
+            MemoryStack.stackPush().use { stack ->
+                val command = context.allocateRecordingCommandBuffer()
+                val barrier = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack)
+                barrier[0].sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image.image)
+                    .oldLayout(if (initialized.add(image.image)) VK_IMAGE_LAYOUT_UNDEFINED
+                        else VK_IMAGE_LAYOUT_GENERAL)
+                    .newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .srcAccessMask(VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                barrier[0].subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier)
+                val copy = VkBufferImageCopy.calloc(1, stack)
+                copy[0].imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1)
+                copy[0].imageExtent().set(64, 64, 1)
+                vkCmdCopyBufferToImage(command, staging.handle(), image.image, VK_IMAGE_LAYOUT_GENERAL, copy)
+                barrier[0].oldLayout(VK_IMAGE_LAYOUT_GENERAL).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT)
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier)
+                context.enqueueOnEngineEncoder(command)
+            }
+        }
+    }
+
+    private fun run(context: VulkanContext, images: List<ImageBinding>,
         initialize: (Int) -> Unit, discard: (VkCommandBuffer) -> Unit,
         withPendingTokens: (() -> Unit) -> Unit) {
+        val (depth, diffuse, optical, geometricNormal) = images
         val device = context.requireVkDevice()
         val producer = RrDisocclusion(context)
         val readback = DeviceBuffer.create(device, context.requireVkPhysicalDevice(), 64L * 64 * 4,
@@ -104,7 +239,7 @@ internal object RrDisocclusionVulkanChecks {
         }
         fun mask(frame: GiverTakerFrame): ByteArray {
             val command = context.allocateRecordingCommandBuffer()
-            val image = checkNotNull(producer.record(command, frame, depth, diffuse, optical,
+            val image = checkNotNull(producer.record(command, frame, depth, diffuse, optical, geometricNormal,
                 frame.frameIndex % me.snowmii.lumina.engine.HardwareRayPipeline.SETTINGS_RING))
             val token = context.enqueueOnEngineEncoder(command)
             producer.submitted(token)
@@ -137,17 +272,17 @@ internal object RrDisocclusionVulkanChecks {
             return storage.javaClass.getDeclaredField("depth").apply { isAccessible = true }.get(storage) as DeviceBuffer
         }
         fun poison(values: FloatArray) {
-            val staging = DeviceBuffer.create(device, context.requireVkPhysicalDevice(), values.size * 4L,
+            val staging = DeviceBuffer.create(device, context.requireVkPhysicalDevice(), values.size * 8L,
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
-            val host = MemoryUtil.memAlloc(values.size * 4).order(ByteOrder.nativeOrder())
+            val host = MemoryUtil.memAlloc(values.size * 8).order(ByteOrder.nativeOrder())
             try {
-                values.forEach { host.putFloat(it) }; host.flip(); staging.write(device, host)
+                values.forEach { host.putFloat(it).putInt(0) }; host.flip(); staging.write(device, host)
                 MemoryStack.stackPush().use { stack ->
                     val command = context.allocateRecordingCommandBuffer()
                     barrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT)
                     val copy = org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack)
-                    copy[0].size(values.size * 4L)
+                    copy[0].size(values.size * 8L)
                     vkCmdCopyBuffer(command, staging.handle(), retainedDepth().handle(), copy)
                     barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT)
@@ -157,7 +292,7 @@ internal object RrDisocclusionVulkanChecks {
         }
         try {
             val disabledCold = context.allocateRecordingCommandBuffer()
-            assertNull(producer.record(disabledCold, rrFrame(0).copy(specularReprojection = null), depth, diffuse, optical, 0))
+            assertNull(producer.record(disabledCold, rrFrame(0).copy(specularReprojection = null), depth, diffuse, optical, geometricNormal, 0))
             assertNull(field("storage")); assertNull(field("pipeline"))
             discard(disabledCold)
             initialize(0)
@@ -172,7 +307,7 @@ internal object RrDisocclusionVulkanChecks {
             initialize(0); producer.invalidate()
             mask(rrFrame(4, projection = Matrix4f().translation(0.2f / 64f, -0.2f / 64f, 0f)))
             val jitter = mask(rrFrame(5, projection = Matrix4f().translation(-0.2f / 64f, 0.2f / 64f, 0f)))
-            assertTrue(jitter.all { it == 0.toByte() })
+            for (y in 1..62) for (x in 1..62) expect(jitter, x, y, false)
             producer.invalidate(); mask(rrFrame(4))
             val rotated = mask(rrFrame(5).copy(viewToWorld = Matrix4f().rotateZ(0.08f)))
             for (y in 8..55) for (x in 8..55) expect(rotated, x, y, false)
@@ -222,29 +357,71 @@ internal object RrDisocclusionVulkanChecks {
             assertTrue(mask(rrFrame(22)).all { it == 0.toByte() })
             val previous = field("previous")
             val abandoned = context.allocateRecordingCommandBuffer()
-            producer.record(abandoned, rrFrame(23), depth, diffuse, optical, 0)
+            producer.record(abandoned, rrFrame(23), depth, diffuse, optical, geometricNormal, 0)
             assertSame(previous, field("previous")) // record is not submit.
             discard(abandoned)
             initialize(1)
             assertTrue(mask(rrFrame(24)).all { it == 0.toByte() })
             val retained = field("storage")
             val rejected = context.allocateRecordingCommandBuffer()
-            assertNull(producer.record(rejected, rrFrame(25, 4096, 4096), depth, diffuse, optical, 0))
+            assertNull(producer.record(rejected, rrFrame(25, 4096, 4096), depth, diffuse, optical, geometricNormal, 0))
             assertSame(retained, field("storage")) // Failed admission preserves prior allocation.
             discard(rejected)
             assertTrue(mask(rrFrame(26)).all { it == 0.toByte() })
             val disabled = context.allocateRecordingCommandBuffer()
-            assertNull(producer.record(disabled, rrFrame(27).copy(specularReprojection = null), depth, diffuse, optical, 0))
+            assertNull(producer.record(disabled, rrFrame(27).copy(specularReprojection = null), depth, diffuse, optical, geometricNormal, 0))
             discard(disabled)
             initialize(0)
             assertTrue(mask(rrFrame(28)).all { it == 0.toByte() })
+            // Equal depth on a new perpendicular face must reject immediately, then settle.
+            producer.invalidate(); mask(rrFrame(40)); initialize(7)
+            val corner = mask(rrFrame(41))
+            for (y in 0 until 64) for (x in 0 until 64) expect(corner, x, y, x in 16..31 && y in 16..31)
+            assertTrue(mask(rrFrame(42)).all { it == 0.toByte() })
+            // A valid tap cannot hide a wrong-face tap carrying half of the reconstruction weight.
+            initialize(8); producer.invalidate(); mask(rrFrame(43))
+            val mixed = mask(rrFrame(44).copy(cameraOffset = Vector3f(1f / 64f, 0f, 0f)))
+            expect(mixed, 30, 20, false); expect(mixed, 31, 20, true)
+            // Device depths within the former 2% window can be different parallel world planes.
+            val perspective = Matrix4f().setPerspective(1.2f, 1f, 0.1f, 1000f, true)
+            initialize(10); producer.invalidate(); mask(rrFrame(45, projection = perspective))
+            initialize(11)
+            val separated = mask(rrFrame(46, projection = perspective))
+            for (y in 0 until 64) for (x in 0 until 64) expect(separated, x, y, true)
+            assertTrue(mask(rrFrame(47, projection = perspective)).all { it == 0.toByte() })
+            // A sloped plane survives subpixel jitter even though neighboring depths differ.
+            initialize(12); producer.invalidate(); mask(rrFrame(48))
+            initialize(13)
+            val sloped = mask(rrFrame(49, projection = Matrix4f().translation(1f / 64f, 0f, 0f)))
+            for (y in 1..62) for (x in 1..62) expect(sloped, x, y, false)
+            initialize(14); producer.invalidate(); mask(rrFrame(50))
+            assertTrue(mask(rrFrame(51)).all { it == 0.toByte() }) // Octahedral negative hemisphere.
+            initialize(9)
+            val invalidNormal = mask(rrFrame(52))
+            for (y in 0 until 64) for (x in 0 until 64) expect(invalidNormal, x, y, true)
+            initialize(0)
+            val invalidHistory = mask(rrFrame(53))
+            for (y in 0 until 64) for (x in 0 until 64) expect(invalidHistory, x, y, true)
+            assertTrue(mask(rrFrame(54)).all { it == 0.toByte() })
+            // Yaw rotates view-space normals; world-plane validation must remain stationary.
+            producer.invalidate(); mask(rrFrame(57)); initialize(15)
+            val yawed = mask(rrFrame(58).copy(viewToWorld = Matrix4f().rotateY(0.4f)))
+            for (y in 8..55) for (x in 8..48) expect(yawed, x, y, false)
+            // The same world-plane check must work with production-style reversed Z.
+            val reversed = Matrix4f().setPerspective(1.2f, 1f, 1000f, 0.1f, true)
+            initialize(16); producer.invalidate(); mask(rrFrame(59, projection = reversed))
+            initialize(17)
+            val reversedSeparated = mask(rrFrame(60, projection = reversed))
+            for (y in 0 until 64) for (x in 0 until 64) expect(reversedSeparated, x, y, true)
+            assertTrue(mask(rrFrame(61, projection = reversed)).all { it == 0.toByte() })
+            initialize(0)
             // Resize and close while engine completion callbacks remain pending, including mask consumers.
             val oldDepth = retainedDepth()
             var replacementDepth: DeviceBuffer? = null
             withPendingTokens {
                 fun recordAndConsume(frame: GiverTakerFrame) {
                     val command = context.allocateRecordingCommandBuffer()
-                    val binding = checkNotNull(producer.record(command, frame, depth, diffuse, optical,
+                    val binding = checkNotNull(producer.record(command, frame, depth, diffuse, optical, geometricNormal,
                         frame.frameIndex % me.snowmii.lumina.engine.HardwareRayPipeline.SETTINGS_RING))
                     val produced = context.enqueueOnEngineEncoder(command)
                     producer.submitted(produced)
@@ -264,16 +441,17 @@ internal object RrDisocclusionVulkanChecks {
                     assertTrue(consumed.value() > produced.value())
                     assertTrue(!context.isComplete(consumed))
                 }
-                recordAndConsume(rrFrame(29))
-                recordAndConsume(rrFrame(30, 32, 32))
+                recordAndConsume(rrFrame(62))
+                recordAndConsume(rrFrame(63, 32, 32))
                 assertTrue(oldDepth.handle() != 0L) // Replacement cannot retire through only producer token.
                 replacementDepth = retainedDepth()
                 producer.close()
-                assertTrue(checkNotNull(replacementDepth).handle() != 0L)
+                assertTrue(replacementDepth.handle() != 0L)
             }
             assertEquals(0L, oldDepth.handle())
             assertEquals(0L, checkNotNull(replacementDepth).handle())
-            println("GPU M0A disocclusion: cold=0, closed 0.5 -> background 0.1=1 immediately, unchanged=0; neighboring pixels=0; jitter/rotation/anchor/camera/poison/virtual/gap/reset/resize/failed-submit checked; resize/close retained through consumer completion")
+            println("GPU RR disocclusion: doorway, equal-depth corners, mixed taps, parallel planes, " +
+                "sloped jitter, packed normals and invalid surfaces checked; lifecycle and consumer completion preserved")
         } finally { producer.close(); readback.destroy(device) }
     }
 }

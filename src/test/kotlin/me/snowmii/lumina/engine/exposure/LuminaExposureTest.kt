@@ -97,6 +97,19 @@ class LuminaExposureTest {
     }
 
     @Test
+    fun centreWeightingFavoursTheMiddleAndMatchesUniformMetering() {
+        // Bright sky across the top third, a dim room below.
+        val width = 64
+        val values = FloatArray(width * 36) { if (it / width < 12) log2(5f) else log2(0.02f) }
+        val uniform = centerWeightedLuminance(values, width, 0f)!!
+        val centred = centerWeightedLuminance(values, width, 0.9f)!!
+        assertTrue(centred < uniform, "The dim centre must pull exposure toward the room")
+        val flat = FloatArray(width * 36) { log2(0.3f) }
+        assertEquals(0.3f, centerWeightedLuminance(flat, width, 0.6f)!!, 1e-4f)
+        assertNull(centerWeightedLuminance(FloatArray(width) { Float.NaN }, width, 0.6f))
+    }
+
+    @Test
     fun adaptationUsesStopsAndRespondsFasterToBrightLight() {
         val bright = step(4f, 1f, 0.2f)
         val dark = step(1f, 4f, 0.2f)

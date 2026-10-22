@@ -123,6 +123,59 @@ class LabPbr13AdapterTest {
         assertEquals(argb(128, 128, 128, 128), mip)
     }
 
+    @Test
+    fun decodesSubsurfaceScatteringFromSpecularBlue() {
+        // LabPBR 1.3: channel B < 65 is 0.0 (subsurface disabled)
+        val sss0 = translate(white, null, Rgba8(128, 51, 0, 255))
+        val sss64 = translate(white, null, Rgba8(128, 51, 64, 255))
+        val sss65 = translate(white, null, Rgba8(128, 51, 65, 255))
+        // 160: (160 - 65) / 190 = 95 / 190 = 0.5
+        val sss160 = translate(white, null, Rgba8(128, 51, 160, 255))
+        // 255: (255 - 65) / 190 = 190 / 190 = 1.0
+        val sss255 = translate(white, null, Rgba8(128, 51, 255, 255))
+
+        assertEquals(0f, sss0.subsurface)
+        assertEquals(0f, sss64.subsurface)
+        assertEquals(0f, sss65.subsurface)
+        assertEquals(0.5f, sss160.subsurface, 1e-4f)
+        assertEquals(1f, sss255.subsurface, 1e-4f)
+
+        // Metals (G >= 230) never have SSS even if channel B is non-zero
+        val metallicWithB = translate(white, null, Rgba8(128, 235, 255, 255))
+        assertEquals(0f, metallicWithB.subsurface)
+    }
+
+    @Test
+    fun foliageSpriteClassifierMatchesThinPlantsAndRejectsSolidsAndDoors() {
+        val leaves = net.minecraft.resources.Identifier.parse("minecraft:block/oak_leaves")
+        val grass = net.minecraft.resources.Identifier.parse("minecraft:block/short_grass")
+        val tallGrass = net.minecraft.resources.Identifier.parse("minecraft:block/tall_grass_top")
+        val fern = net.minecraft.resources.Identifier.parse("minecraft:block/fern")
+        val dandelion = net.minecraft.resources.Identifier.parse("minecraft:block/dandelion")
+
+        val grassBlockTop = net.minecraft.resources.Identifier.parse("minecraft:block/grass_block_top")
+        val grassBlockSide = net.minecraft.resources.Identifier.parse("minecraft:block/grass_block_side")
+        val door = net.minecraft.resources.Identifier.parse("minecraft:block/oak_door_top")
+        val trapdoor = net.minecraft.resources.Identifier.parse("minecraft:block/oak_trapdoor")
+        val ladder = net.minecraft.resources.Identifier.parse("minecraft:block/ladder")
+        val bars = net.minecraft.resources.Identifier.parse("minecraft:block/iron_bars")
+        val stone = net.minecraft.resources.Identifier.parse("minecraft:block/stone")
+
+        assertTrue(me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(leaves))
+        assertTrue(me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(grass))
+        assertTrue(me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(tallGrass))
+        assertTrue(me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(fern))
+        assertTrue(me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(dandelion))
+
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(grassBlockTop))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(grassBlockSide))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(door))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(trapdoor))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(ladder))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(bars))
+        assertEquals(false, me.snowmii.lumina.engine.material.PbrMaterialAtlases.isFoliageSprite(stone))
+    }
+
     private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
 
     private fun translate(baseColor: Rgb, normal: Rgba8?, specular: Rgba8?) =

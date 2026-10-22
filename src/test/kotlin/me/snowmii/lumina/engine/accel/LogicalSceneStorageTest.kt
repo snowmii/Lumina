@@ -5,7 +5,7 @@ import me.snowmii.lumina.engine.accel.ring.CircularMutationLog
 import me.snowmii.lumina.engine.accel.ring.DeferredBlasReclaimer
 import me.snowmii.lumina.engine.accel.ring.VersionedFrameRing
 import me.snowmii.lumina.engine.accel.slot.PersistentLogicalSceneRegistry
-import me.snowmii.vklib.api.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuCompletionToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

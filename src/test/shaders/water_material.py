@@ -14,10 +14,10 @@ SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
 
 def expand(source):
     return re.sub(r'#include ["<](?:lumina:|include/)?([^">]+)[">]',
-                  lambda m: expand((SHADERS / "include" / m[1]).read_text()), source)
+                  lambda m: expand((SHADERS / "include" / m[1]).read_text(encoding="utf-8")), source)
 
 
-source = expand((Path(__file__).parent / "test_raster_surface.frag").read_text())
+source = expand((Path(__file__).parent / "test_raster_surface.frag").read_text(encoding="utf-8"))
 source = source.replace("#version 450", "#version 450\n#define LUMINA_TRANSLUCENT_LAYER")
 source = source.replace("layout(location = 0)", "uniform float packedIor, ripple;\nlayout(location = 0)", 1)
 source = source.replace("material.tangentNormal = vec3(0.0, 0.0, 1.0);", "material.tangentNormal = normalize(vec3(ripple, 0, 1));")
@@ -33,7 +33,7 @@ void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-
 program["LuminaMaterialSettings"].binding = 0
 ubo = ctx.buffer(reserve=16)
 ubo.bind_to_uniform_block(0)
-textures = [ctx.texture((4,4),4,dtype="f4") for _ in range(7)]
+textures = [ctx.texture((4,4),4,dtype="f4") for _ in range(8)]
 framebuffer = ctx.framebuffer(textures)
 framebuffer.use()
 vao = ctx.vertex_array(program, [])
@@ -76,10 +76,11 @@ for water, ior in ((True, 1.333), (False, 1.5)):
 print("Animated water normals move raster guides; glass and geometry remain stable")
 
 # Ray-hit interfaces must use the same animated atlas, on both sides of the sheet.
-ray_source = (SHADERS / "include/rt_query.glsl").read_text()
+ray_source = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
 hit_type = ray_source[ray_source.index("struct LuminaBounceHit {"):ray_source.index("LuminaBounceHit luminaEmptyBounceHit()")]
-interface = ray_source[ray_source.index("vec3 luminaDielectricInterfaceNormal("):ray_source.index("bool luminaTraceSunVisibility(")]
-bsdf = expand((SHADERS / "include/bsdf.glsl").read_text()).replace("set = 0, ", "")
+interface_start = ray_source.index("vec3 luminaDielectricInterfaceNormal(")
+interface = ray_source[interface_start:ray_source.index("#endif", interface_start)]
+bsdf = expand((SHADERS / "include/bsdf.glsl").read_text(encoding="utf-8")).replace("set = 0, ", "")
 compute = ctx.compute_shader("""#version 430
 layout(local_size_x=1) in;
 layout(std430,binding=0) buffer Output { vec4 normals[]; };

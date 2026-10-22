@@ -65,16 +65,30 @@ class OpacityMicromapDataTest {
                 val state = (data[index / 4].toInt() ushr ((index % 4) * 2)) and 3
                 if (state < 2) {
                     classified++
-                    val u = uv[0] * (1f - b - c) + uv[2] * b + uv[4] * c
-                    val v = uv[1] * (1f - b - c) + uv[3] * b + uv[5] * c
-                    val alpha = mask.opacity((u * mask.width).toInt().coerceIn(0, mask.width - 1),
-                        (v * mask.height).toInt().coerceIn(0, mask.height - 1))
+                    val u = (uv[0] * (1f - b - c) + uv[2] * b + uv[4] * c) * mask.width
+                    val v = (uv[1] * (1f - b - c) + uv[3] * b + uv[5] * c) * mask.height
+                    // Texel edges may shift by the bake tolerance.
+                    fun nearEdge(t: Float) = minOf(t - kotlin.math.floor(t), kotlin.math.ceil(t) - t) <
+                        OpacityMicromapData.TEXEL_TOLERANCE
+                    if (nearEdge(u) || nearEdge(v)) return@repeat
+                    val alpha = mask.opacity(u.toInt().coerceIn(0, mask.width - 1),
+                        v.toInt().coerceIn(0, mask.height - 1))
                     assertTrue(alpha <= 255)
                     assertEquals(if (alpha >= 26) 1 else 0, state)
                 }
             }
         }
         assertTrue(classified > 30000, "Samples should bypass shader alpha tests: $classified / 80000")
+    }
+
+    @Test
+    fun blockFaceCutoutEdgesNeedNoShaderAlphaTest() {
+        // A 16-texel sprite on a block face, shrunk toward its centre the way Minecraft bakes UVs.
+        val shrink = 4f / 16384f
+        val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f).map { it + (0.5f - it) * shrink }.toFloatArray()
+        val data = OpacityMicromapData.bakeTriangle(mask { x, y -> if ((x + y) % 2 == 0) 255 else 0 }, uv)
+        val n = 1 shl OpacityMicromapData.LEVEL
+        for (index in 0 until n * n) assertTrue((data[index / 4].toInt() ushr ((index % 4) * 2)) and 3 < 2, "microtriangle $index")
     }
 
     @Test

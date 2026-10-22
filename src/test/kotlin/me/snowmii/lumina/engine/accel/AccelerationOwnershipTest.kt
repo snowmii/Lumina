@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.vklib.api.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuCompletionToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

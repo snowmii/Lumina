@@ -1,12 +1,11 @@
 package me.snowmii.lumina
 
 import com.google.gson.JsonParser
-import me.snowmii.lumina.engine.gi.TAKER_PROFILE_QUERY_STEP_BASE
 import me.snowmii.lumina.engine.gi.TAKER_PROFILE_RECORDS
 import me.snowmii.lumina.engine.gi.decodeTakerSample
-import me.snowmii.vklib.api.ProfileLabel
-import me.snowmii.vklib.api.ProfileSnapshot
-import me.snowmii.vklib.api.ProfileSpan
+import me.snowmii.lumina.vk.ProfileLabel
+import me.snowmii.lumina.vk.ProfileSnapshot
+import me.snowmii.lumina.vk.ProfileSpan
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -43,7 +42,7 @@ class PipelineCaptureTest {
         assertEquals("Settling: 5s remaining", capture.status())
         now = 5_000_000_000L
         capture.accept(giSnapshot(2)) { begin, end -> end - begin }
-        assertEquals("Warmup: 1 / 2 GI frames", capture.status())
+        assertEquals("Warmup: 1 / 2 world frames", capture.status())
         requireNotNull(capture.finish("Client stopped")).join(10_000)
         val report = readCapture(directory)
         assertEquals(0, report["frames"].asJsonArray.size())
@@ -69,7 +68,7 @@ class PipelineCaptureTest {
         val capture = PipelineCapture(directory, 1, 0, delayNanos = 0)
         requireNotNull(capture.finish("Client stopped")).join(10_000)
         val report = readCapture(directory)
-        assertTrue(report["completionReason"].asString.contains("Waiting for GI frames"))
+        assertTrue(report["completionReason"].asString.contains("Waiting for world frames"))
         assertEquals(0, report["frames"].asJsonArray.size())
     }
 
@@ -79,6 +78,25 @@ class PipelineCaptureTest {
         val capture = PipelineCapture(blockedDirectory, 1, 0, delayNanos = 0)
         requireNotNull(capture.finish("Client stopped")).join(10_000)
         assertTrue(capture.status().startsWith("Save failed:"))
+    }
+
+    @Test
+    fun skipsMenusAndRecordsTheFirstWorldFrameBeforeGiIsReady() = withCaptureDirectory { directory ->
+        val capture = PipelineCapture(directory, 2, 0, delayNanos = 0)
+        fun snapshot(frame: Long, vararg stages: String) = ProfileSnapshot(frame, 1.0,
+            stages.mapIndexed { index, stage ->
+                ProfileSpan(frame * 10 + index, frame, ProfileLabel(index, stage),
+                    ProfileSpan.Domain.GPU, 1, 0, 100, 1000)
+            }, 0, 0)
+        capture.accept(snapshot(0, "g-frame")) { begin, end -> end - begin }
+        assertEquals("Waiting for world frames (enter a world)", capture.status())
+        capture.accept(snapshot(1, "g-frame", "g-world")) { begin, end -> end - begin }
+        assertEquals("Recording: 1 / 2 frames", capture.status())
+        capture.accept(snapshot(2, "g-frame", "g-world", "g-gi")) { begin, end -> end - begin }
+        requireNotNull(capture.finish()).join(10_000)
+        val frames = readCapture(directory)["frames"].asJsonArray
+        assertEquals(listOf(1L, 2L), frames.map { it.asJsonObject["id"].asLong })
+        assertTrue(frames[0].asJsonObject["spans"].asJsonArray.none { it.asJsonObject["name"].asString == "g-gi" })
     }
 
     private fun giSnapshot(frame: Long) = ProfileSnapshot(frame, 1.0, listOf(
@@ -131,8 +149,8 @@ class PipelineCaptureTest {
             ProfileSpan(2, 9, ProfileLabel(2, "g-taker"), ProfileSpan.Domain.GPU, 1, 1, 120, 400),
         )
         val frame = captureFrame(9, spans, 2.5).copy(
-            settings = GpuCaptureSettings(1707, 960, 4, 1, 2.5f, 128f, sunRayBounces = 2, rrGuides = false,
-                halfResolutionBounces = true),
+            settings = GpuCaptureSettings(1707, 960, 4, 1, 2.5f, 128f, rrGuides = false,
+                diffuseBounces = 2, neeAt = true, neeCandidates = 4),
             cpu = CaptureCpuFrame(listOf(GpuCaptureSpan(3, 0, "frame", "100", 0, 18_000_000)), 21_000_000),
         )
         assertEquals(50L, frame.spans[1].offsetNs)
@@ -146,10 +164,11 @@ class PipelineCaptureTest {
         assertEquals(TAKER_PROFILE_RECORDS, sample.stages.size)
         assertEquals(8_589_934_601L, sample.stages[0].ticks)
         assertEquals(5L, sample.stages[0].calls)
-        assertEquals("  Ray query initialize", sample.stages[16].name)
-        assertEquals("  Candidate geometry / acceptance", sample.stages[17].name)
-        assertEquals("  Confirm intersection", sample.stages[18].name)
-        assertEquals("Query step 1 (inclusive)", sample.stages[TAKER_PROFILE_QUERY_STEP_BASE].name)
+        assertEquals("  Ray query initialize", sample.stages[5].name)
+        assertEquals("  Candidate geometry / acceptance", sample.stages[6].name)
+        assertEquals("  Confirm intersection", sample.stages[7].name)
+        assertEquals("NEE-AT evaluation (inclusive)", sample.stages[9].name)
+        assertEquals("    Shadow distant connection (inclusive)", sample.stages[13].name)
         assertEquals(0L, sample.stages.last().ticks)
         val directory = Files.createTempDirectory("lumina-profile-test")
         try {
@@ -162,9 +181,10 @@ class PipelineCaptureTest {
                 val report = JsonParser.parseString(Files.readString(json)).asJsonObject
                 assertEquals(400L, report["frames"].asJsonArray[0].asJsonObject["spans"].asJsonArray[1].asJsonObject["durationNs"].asLong)
                 val settings = report["frames"].asJsonArray[0].asJsonObject["settings"].asJsonObject
-                assertEquals(2, settings["sunRayBounces"].asInt)
+                assertEquals(2, settings["diffuseBounces"].asInt)
                 assertEquals(false, settings["rrGuides"].asBoolean)
-                assertEquals(true, settings["halfResolutionBounces"].asBoolean)
+                assertEquals(true, settings["neeAt"].asBoolean)
+                assertEquals(4, settings["neeCandidates"].asInt)
                 val cpu = report["frames"].asJsonArray[0].asJsonObject["cpu"].asJsonObject
                 assertEquals(21_000_000L, cpu["frameIntervalNs"].asLong)
                 assertEquals(18_000_000L, cpu["spans"].asJsonArray[0].asJsonObject["durationNs"].asLong)

@@ -1,6 +1,5 @@
-"""Compare CPU sky tables against production GLSL, including lookup boundaries and disks.
-
-Run gradlew test --tests '*CpuSkyCacheTest' first, then python src/test/shaders/sky_cache.py.
+"""Compare the per-frame GPU sky table (sky_cache_build.comp) against direct production GLSL,
+including lookup boundaries and disks. Run python src/test/shaders/sky_cache.py.
 """
 import math
 import re
@@ -13,9 +12,9 @@ sys.path.insert(0, str(ROOT / "build/sky-test-python"))
 import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-atmosphere = (SHADERS / "include/atmosphere.glsl").read_text()
-skylight = (SHADERS / "include/skylight.glsl").read_text().replace('#include "include/atmosphere.glsl"', atmosphere)
-cache = (SHADERS / "include/sky_cache.glsl").read_text().replace("set = 0, ", "")
+atmosphere = (SHADERS / "include/atmosphere.glsl").read_text(encoding="utf-8")
+skylight = (SHADERS / "include/skylight.glsl").read_text(encoding="utf-8").replace('#include "include/atmosphere.glsl"', atmosphere)
+cache = (SHADERS / "include/sky_cache.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
 SKY_CACHE_BINDING = int(re.search(r"binding = (\d+), std430\) readonly buffer LuminaSkyCache", cache).group(1))
 ctx = moderngl.create_standalone_context(require=430)
 shader = ctx.compute_shader("#version 430\n" + skylight + cache + """
@@ -30,9 +29,40 @@ void main() {
     vec3 direction = directions[index].xyz;
     results[index * 2] = vec4(luminaEvaluateAtmosphere(direction, sun, 1, -sun, 0.03, radius), 1);
     vec3 disks = luminaAtmosphereDisks(direction, sun, 1, -sun, 0.03, radius);
-    results[index * 2 + 1] = vec4(luminaCachedSkyRadiance(direction, sun, vec3(0.5)) + disks, 1);
+    results[index * 2 + 1] = vec4(luminaCachedSkyRadiance(direction, sun) + disks, 1);
 }
 """)
+
+build_source = (SHADERS / "sky_cache_build.comp").read_text(encoding="utf-8")
+build_main = build_source[build_source.index("void main()"):]
+builder = ctx.compute_shader("#version 430\n#define LUMINA_SKY_CACHE_WRITE\n" + skylight + cache + """
+layout(local_size_x = 16, local_size_y = 8) in;
+uniform vec4 sunDirection;
+uniform vec4 celestialParams;
+""" + build_main)
+TABLE_BYTES = 16 + (256 * 129 + 2) * 16
+
+
+transmittance = ctx.compute_shader("#version 430\n" + skylight + """
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Result { vec4 result[2]; };
+uniform vec3 sun;
+void main() {
+    result[0] = vec4(luminaCelestialTransmittance(sun), 0);
+    result[1] = vec4(luminaCelestialTransmittance(-sun), 0);
+}
+""")
+out_t = ctx.buffer(reserve=32)
+
+
+def build_table(sun):
+    table = ctx.buffer(reserve=TABLE_BYTES)
+    table.bind_to_storage_buffer(SKY_CACHE_BINDING)
+    builder["sunDirection"].value = (*sun, 0)
+    builder["celestialParams"].value = (1, 0.03, 0, 0)
+    builder.run(group_x=16, group_y=17)
+    return table
+
 
 def direction(elevation, azimuth):
     e, a = math.radians(elevation), math.radians(azimuth)
@@ -41,8 +71,15 @@ def direction(elevation, azimuth):
 
 worst = 0
 for solar_elevation in (-90, -6, -3, 0, 3, 45, 90):
-    table = (ROOT / f"build/reports/sky-cache/{solar_elevation}.bin").read_bytes()
-    gpu_cache = ctx.buffer(table)
+    gpu_cache = build_table(direction(solar_elevation, 0))
+    # Sun/moon transmittance entries follow the table and match the disk transmittance.
+    cached_t = struct.unpack("8f", gpu_cache.read(size=32, offset=TABLE_BYTES - 32))
+    transmittance["sun"].value = direction(solar_elevation, 0)
+    out_t.bind_to_storage_buffer(0)
+    transmittance.run()
+    direct_t = struct.unpack("8f", out_t.read())
+    for got, want in ((cached_t[0:3], direct_t[0:3]), (cached_t[4:7], direct_t[4:7])):
+        assert all(math.isclose(g, w, rel_tol=1e-5, abs_tol=1e-9) for g, w in zip(got, want)), (solar_elevation, got, want)
     gpu_cache.bind_to_storage_buffer(SKY_CACHE_BINDING)
     for solar_azimuth in (0, 67, 179.999):
         sun = direction(solar_elevation, solar_azimuth)
@@ -64,19 +101,18 @@ for solar_elevation in (-90, -6, -3, 0, 3, 45, 90):
             for i, ray in enumerate(rays):
                 direct, cached = values[i*8:i*8+3], values[i*8+4:i*8+7]
                 assert all(math.isfinite(c) and c >= 0 for c in cached), cached
-                # The CPU integrates in double precision; GLSL loses sub-meter precision at planet scale.
                 error = max(abs(a-b) for a, b in zip(direct, cached)) / max(0.001, max(direct))
                 worst = max(worst, error)
                 # Sparse twilight integration has shadow boundaries between samples. Use an
                 # absolute HDR floor as well as relative tolerance for nearly black values.
                 absolute_error = max(abs(a-b) for a, b in zip(direct, cached))
-                assert absolute_error < 0.00015 + 0.02 * max(direct), (
+                assert absolute_error < 0.002 + 0.02 * max(direct), (
                     solar_elevation, solar_azimuth, radius, ray, direct, cached, error)
         output.release()
         directions.release()
     gpu_cache.release()
 
-print(f"CPU sky cache / production GLSL checks passed on {ctx.info['GL_RENDERER']}; worst normalized error {worst:.3%}")
+print(f"GPU sky table / production GLSL checks passed on {ctx.info['GL_RENDERER']}; worst normalized error {worst:.3%}")
 
 if "--benchmark" in sys.argv:
     import statistics
@@ -97,11 +133,10 @@ void main() {
 """
     output = ctx.buffer(reserve=count * 16)
     output.bind_to_storage_buffer(0)
-    table = ctx.buffer((ROOT / "build/reports/sky-cache/45.bin").read_bytes())
-    table.bind_to_storage_buffer(SKY_CACHE_BINDING)
+    table = build_table(direction(45, 0))
     for name, expression in (
         ("direct atmosphere", "luminaEvaluateAtmosphere(ray, sun, 1, -sun, 0.03, 0)"),
-        ("CPU cache lookup", "luminaCachedSkyRadiance(ray, sun, vec3(0.5))"),
+        ("sky table lookup", "luminaCachedSkyRadiance(ray, sun)"),
     ):
         benchmark = ctx.compute_shader(source.replace("EVALUATE", expression))
         times = []

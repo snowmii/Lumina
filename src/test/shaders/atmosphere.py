@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "build/sky-test-python"))
 import moderngl
 
 shaders = ROOT / "src/main/resources/assets/lumina/shaders"
-atmosphere = (shaders / "include/atmosphere.glsl").read_text()
+atmosphere = (shaders / "include/atmosphere.glsl").read_text(encoding="utf-8")
 ctx = moderngl.create_standalone_context(require=430)
 ctx.disable_direct(0x0BD0)  # GL_DITHER: test shader dithering, matching the Vulkan path.
 compute = ctx.compute_shader("#version 430\n" + atmosphere + """
@@ -61,7 +61,7 @@ for elevation in (-6, -3, 0, 3, 45, 90):
         evaluate((1, y, 0), sun=sun)
 
 # Compile and draw the actual raster fragment shader, with equivalent standalone uniforms.
-fragment = (shaders / "sky_atmosphere.fsh").read_text()
+fragment = (shaders / "sky_atmosphere.fsh").read_text(encoding="utf-8")
 fragment = fragment.replace("#version 330", "#version 430")
 fragment = fragment.replace("#include <lumina:atmosphere.glsl>", atmosphere)
 fragment = re.sub(r"#include <minecraft:[^>]+>", "", fragment)
@@ -112,8 +112,8 @@ assert len({pixels[(y * 101 + 50)*4+2] for y in range(5, 20)}) > 10
 assert 0 < pixel(50, 10)[2] < 1 / 255
 
 # Scene preservation passes sky HDR unchanged, while opaque raster draws cover it.
-surface = (shaders / "pt_surface.fsh").read_text().replace("#version 330", "#version 430")
-surface = surface.replace("#include <lumina:scene_radiance.glsl>", (shaders / "include/scene_radiance.glsl").read_text())
+surface = (shaders / "pt_surface.fsh").read_text(encoding="utf-8").replace("#version 330", "#version 430")
+surface = surface.replace("#include <lumina:scene_radiance.glsl>", (shaders / "include/scene_radiance.glsl").read_text(encoding="utf-8"))
 compositor = ctx.program(vertex_shader=vertex, fragment_shader=surface)
 # Deliberately opaque alpha on uncovered background: alpha is not geometry coverage.
 raster = ctx.texture((6, 1), 4, struct.pack("24f", 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,0.5, 0.5,0.5,0.5,0, 0.5,0.5,0.5,0), dtype="f4")

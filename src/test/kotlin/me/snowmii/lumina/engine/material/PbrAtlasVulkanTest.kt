@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.material
 
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.VulkanMemory
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil

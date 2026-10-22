@@ -24,7 +24,7 @@ def function(source, signature):
     return source[start:end + 1]
 
 
-lookup = function((SHADERS / "rt_query.glsl").read_text(), "float luminaCandidateAlpha(")
+lookup = function((SHADERS / "rt_query.glsl").read_text(encoding="utf-8"), "float luminaCandidateAlpha(")
 lookup = lookup.replace("meshes.alphaMask.words", "words")
 accept = function((SHADERS / "lumina_atlas_hit.glsl").read_text(encoding="utf-8"), "void luminaHitOpacity(vec4 texel, float layerType")
 header = """#version 430

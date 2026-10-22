@@ -10,10 +10,10 @@ import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
 NATIVE = ROOT.parent / "mc-dlss/streamline/native"
-common = (SHADERS / "include/highlight_compression.glsl").read_text()
-assert common == (NATIVE / "highlight_compression.glsl").read_text(), "Output paths have drifted"
+common = (SHADERS / "include/highlight_compression.glsl").read_text(encoding="utf-8")
+assert common == (NATIVE / "highlight_compression.glsl").read_text(encoding="utf-8"), "Output paths have drifted"
 ctx = moderngl.create_standalone_context(require=450)
-native = (NATIVE / "mc_dlss_tonemap.comp").read_text()
+native = (NATIVE / "mc_dlss_tonemap.comp").read_text(encoding="utf-8")
 native = native.replace("#extension GL_GOOGLE_include_directive : require", "")
 native = native.replace('#include "highlight_compression.glsl"', common).replace("set = 0, ", "")
 native = native.replace("layout(push_constant)", "layout(std140, binding = 1)")
@@ -25,7 +25,7 @@ void main() {
     gl_Position = vec4(texCoord * 2.0 - 1.0, 0.0, 1.0);
 }
 """
-fragment = (SHADERS / "pt_preview.fsh").read_text()
+fragment = (SHADERS / "pt_preview.fsh").read_text(encoding="utf-8")
 fragment = fragment.replace("#include <lumina:highlight_compression.glsl>", common)
 preview = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
 preview["ColorTexture"] = 0

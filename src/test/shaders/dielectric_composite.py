@@ -8,9 +8,9 @@ sys.path.insert(0, str(ROOT / 'build/sky-test-python'))
 import moderngl
 
 native = ROOT.parent / 'mc-dlss/streamline/native'
-source = (native / 'mc_dlss_tonemap.comp').read_text()
+source = (native / 'mc_dlss_tonemap.comp').read_text(encoding="utf-8")
 source = source.replace('#version 450', '#version 430').replace('#extension GL_GOOGLE_include_directive : require', '')
-source = source.replace('#include "highlight_compression.glsl"', (native / 'highlight_compression.glsl').read_text())
+source = source.replace('#include "highlight_compression.glsl"', (native / 'highlight_compression.glsl').read_text(encoding="utf-8"))
 source = source.replace('set = 0, ', '').replace('layout(push_constant)', 'layout(std140, binding = 3)')
 ctx = moderngl.create_standalone_context(require=430)
 program = ctx.compute_shader(source)

@@ -3,9 +3,9 @@ package me.snowmii.lumina.engine.accel
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.geometry.SectionGeometry
-import me.snowmii.vklib.api.VulkanAlignments
-import me.snowmii.vklib.api.VulkanContext
-import me.snowmii.vklib.api.DeviceBuffer
+import me.snowmii.lumina.vk.VulkanAlignments
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.*
@@ -155,6 +155,16 @@ class DynamicSceneVulkanTest {
                         if (!overlapSubmissions) completePending()
                     },
                 )
+                me.snowmii.lumina.engine.gi.RrDisocclusionVulkanChecks.runWithInputs(context,
+                    { vkFreeCommandBuffers(device, pool, it) },
+                    { body ->
+                        overlapSubmissions = true
+                        try { body() } finally {
+                            assertEquals(VK_SUCCESS, vkQueueWaitIdle(queue))
+                            overlapSubmissions = false
+                            completePending()
+                        }
+                    })
                 // A 32-chunk scene must fit when sparse, without reserving a full cube's TLAS tables.
                 val scene = SceneAcceleration(context, persistentArenaBytes = 64L * 1024 * 1024,
                     terrainRecordBudgetNanos = Long.MAX_VALUE, initialTerrainCapacity = 64)
@@ -377,7 +387,7 @@ class DynamicSceneVulkanTest {
                     sync(emptyList(), listOf(packet(true, 81 + it, 3f)), cameraX = 1)
                     assertTrue(instanceDescriptor(144).any { byte -> byte != 0.toByte() })
                 }
-                // ReGIR visits unused terrain descriptors before the dynamic suffix too.
+                // Unused terrain descriptors before the dynamic suffix must stay initialized too.
                 // Poison the gap in every ring slot; full synchronization must clear it.
                 repeat(SceneAcceleration.TLAS_RING_SIZE) {
                     val command = context.allocateRecordingCommandBuffer()

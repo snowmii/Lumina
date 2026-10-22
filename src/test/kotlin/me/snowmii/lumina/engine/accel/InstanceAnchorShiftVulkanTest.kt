@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.accel.anchor.InstanceAnchorShift
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.VulkanContext
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.VulkanContext
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.*

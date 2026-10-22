@@ -1,9 +1,9 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
-import me.snowmii.vklib.api.AccelerationStructure
-import me.snowmii.vklib.api.DeviceBuffer
-import me.snowmii.vklib.api.VulkanAlignments
+import me.snowmii.lumina.vk.AccelerationStructure
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.VulkanAlignments
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
