@@ -4,9 +4,9 @@ Terrain ray acceleration architecture, lifetime invariants and regular-world str
 
 ## Setup
 
-Use JDK 25 and keep the sibling `mc-dlss` and `vk-lib` checkouts beside Lumina for the current composite build. Install a Vulkan SDK providing `glslc` (or set `VULKAN_SDK`). The mc-dlss build provisions its Streamline SDK and native bridge. Run `gradlew.bat check` before `gradlew.bat runClient`.
+Use JDK 25 and keep the sibling `mc-dlss` checkout beside Lumina for the current composite build. Install a Vulkan SDK providing `glslc` (or set `VULKAN_SDK`). The mc-dlss build provisions its Streamline SDK and native bridge. Run `gradlew.bat check` before `gradlew.bat runClient`.
 
-At runtime mc-dlss is optional: Lumina renders through the Vulkan backend without it. When installed, mc-dlss adds DLSS ray reconstruction. vk-lib remains required.
+At runtime mc-dlss supplies the shared `ImageBinding` API and Vulkan image helper, so it must be installed. DLSS upscaling and ray reconstruction can remain disabled; Lumina owns its Vulkan context, memory helpers, acceleration structures and profiler.
 
 ## PBR surface relief
 
@@ -21,13 +21,11 @@ A raised one-texel sprite/frame rim prevents atlas bleed, and relief fades at gr
 and when the sampling budget is exceeded. Silhouettes, cast shadows, and hit distances
 still use the actual triangles, preserving the existing acceleration and depth contracts.
 
-Check with `gradlew.bat test compileHwReflectionShader compileHwTakerShader compileHwResolveShader`.
+Check with `gradlew.bat test compileHwTakerShader compileNeeAtPrepareShader compileNeeAtEnvironmentShader`.
 
 ## Tracer
 
-The production tracer uses ordinary BSDF-sampled taker paths plus one fresh direct sun NEE sample at each eligible surface. Sun disk endpoints and NEE use complementary power-heuristic MIS. Block emitters are discovered by taker rays and retain their full emission. There is no emitter catalog, spatial selection, reservoir history, or discovery probability. Sampling experiments are deferred to the sibling tracer-test project.
-
-Checkerboard GI and half-resolution later bounces remain optional reconstruction modes. The default traces every pixel and all configured bounces. Reduced-rate modes reconstruct the current frame from neighbouring samples and can lose detail at geometry boundaries; they do not carry GI history across frames. Glass, sharp reflections and emitters remain full rate.
+The production tracer uses BSDF-sampled taker paths plus NEE-AT candidate sampling. Sun disk endpoints and NEE use complementary power-heuristic MIS. Emissive triangles are discovered both via NEE-AT and taker rays.
 
 Run `python src/test/shaders/path_selection.py` for independent sun/BSDF MIS integral checks. Supplemental shader scripts require ModernGL; `gradlew.bat check` runs the headless JVM suite and compiles production shaders.
 
@@ -67,12 +65,13 @@ inspecting a single frame’s dispatches, barriers, and resources.
 
 ## GPU profiling
 
-Run `gradlew.bat profilePipeline`. It uses the normal Loom `runClient` task and its
-existing `run/` directory, world, resource packs and DLSS settings. After 20 seconds
-in the world with zero extra RT warmup frames, it captures 600 RT frames and writes a self-contained HTML report,
+Run `gradlew.bat profilePipeline`. It opens the client with the existing `run/`
+directory, resource packs and DLSS settings; choose and enter a world manually.
+Capture starts with the first rendered world frame, including frames before GI is ready,
+with no delay or warmup. It records 6,000 world frames and writes a self-contained HTML report,
 raw JSON and CSV under `build/reports/gpu/`. The game closes automatically after capture. Open the HTML to see
 stage averages/p95/max, frame history and nested intervals; load another JSON with
-the report's file picker. Override counts with `-Pprofile.frames=1200 -Pprofile.warmup=300`
+the report's file picker. Override counts with `-Pprofile.frames=12000 -Pprofile.warmup=300`
 and the startup delay with `-Pprofile.delaySeconds=60`. Frame data includes render
 resolution, bounce/sample counts, relief multiplier and trace distance.
 
@@ -105,7 +104,7 @@ ticks and call counts. Use `-Pprofile.taker=false` for query-only profiling or d
 without shader-clock support. Ordinary `runClient` uses the original shader.
 
 Checks: `gradlew.bat test --tests me.snowmii.lumina.PipelineCaptureTest` and, with
-`VKLIB_TEST_GPU=1`, `gradlew.bat :vk-lib:test --tests me.snowmii.vklib.ProfilerGpuTest`.
+`LUMINA_TEST_GPU=1`, `gradlew.bat test --tests me.snowmii.lumina.vk.ProfilerGpuTest`.
 
 ### Nsight Graphics GPU Trace
 Run `gradlew.bat profileNsight` to launch the client directly under the NVIDIA Nsight Graphics GPU Trace Profiler.
