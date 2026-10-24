@@ -261,16 +261,18 @@ object DynamicGeometryCapture {
             uvs[i * 2] = (uvs[i * 2] - material.u0) * material.uScale
             uvs[i * 2 + 1] = (uvs[i * 2 + 1] - material.v0) * material.vScale
         }
+        // Block quads (moving, falling and piston blocks) carry their emission in the light's low nibble.
+        val emissionLevel = (lights[0] and 15) / 15f
         val cov0 = ((alpha[0] + alpha[1] + alpha[2]) * 85f).toInt().coerceIn(0, 255)
         if (cov0 >= 26) {
             builder.appendTri(positions, uvs, colors, 0, 1, 2,
-                opaque = false, translucent = false, emissionLevel = 0f, cellIndex = cov0, cutout = true)
+                opaque = false, translucent = false, emissionLevel = emissionLevel, cellIndex = cov0, cutout = true)
         }
         if (vertices == 4) {
             val cov1 = ((alpha[2] + alpha[3] + alpha[0]) * 85f).toInt().coerceIn(0, 255)
             if (cov1 >= 26) {
                 builder.appendTri(positions, uvs, colors, 2, 3, 0,
-                    opaque = false, translucent = false, emissionLevel = 0f, cellIndex = cov1, cutout = true)
+                    opaque = false, translucent = false, emissionLevel = emissionLevel, cellIndex = cov1, cutout = true)
             }
         }
         triangleCount += count

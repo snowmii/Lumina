@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
@@ -26,6 +27,7 @@ public class BlockRenderMixin {
         BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
         BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
     ) {
+        if (!LuminaConfig.INSTANCE.getEnabled()) return;
         ambientOcclusion = false;
         LuminaRenderState.setLightEmission(blockState.getLightEmission());
     }

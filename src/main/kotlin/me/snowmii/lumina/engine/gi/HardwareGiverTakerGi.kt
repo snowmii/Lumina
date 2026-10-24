@@ -234,8 +234,8 @@ object HardwareGiverTakerGi : AutoCloseable {
                             val lights = activeState.neeAtLights
                             val groups = (lights.lightCount + 64) / 64
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
+                                // Phase 0 neither reads nor writes the environment records; its barrier orders them for phase 2.
                                 environment.dispatchGroups(commandBuffer, 1, 1)
-                                recordComputeBarrier(commandBuffer)
                             }
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-histogram").use {
                                 neeAtPrepare.specialization = 0
@@ -508,7 +508,10 @@ object HardwareGiverTakerGi : AutoCloseable {
                 .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
             VK10.vkCmdPipelineBarrier(
                 commandBuffer,
-                VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or
+                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT or VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT or
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT or VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT or
+                    VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier, null, null,
             )
         }

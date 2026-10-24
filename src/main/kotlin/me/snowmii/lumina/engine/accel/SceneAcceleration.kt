@@ -188,7 +188,7 @@ internal class SceneAcceleration(
     fun geometryTableHandle(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.handle() ?: 0L
     fun geometryTableOffset(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.offset ?: 0L
     fun geometryTableSize(): Long = frameSlots.getOrNull(committedFrameSlot)?.activeGeometryTableSize ?: 0L
-    internal fun dynamicGeometryTableOffset(): Long = registry.capacity * SLOT_GEOMETRY_BYTES
+    internal fun dynamicGeometryTableOffset(): Long = registry.highWaterMark * SLOT_GEOMETRY_BYTES
     internal fun dynamicBlasAddress(key: Long): Long = committedDynamicScene.sections[key]?.address ?: 0L
 
     fun debugSnapshot(): AccelDebugSnapshot {
@@ -760,6 +760,10 @@ internal class SceneAcceleration(
         val needFullSync = !isPartial || !slot.tablesValid ||
             registry.capacity != slot.initializedTerrainDescriptors
         slot.tablesValid = false
+        // Dynamic instances follow the terrain high-water mark. Slots it grew over may still hold this
+        // slot's previous dynamic descriptors, so they are rewritten (or zeroed) before any anchor shift.
+        if (!needFullSync) for (s in slot.previousHighWaterMark until registry.highWaterMark) dirtyCatchUpScratch.add(s)
+        dirtyCatchUpScratch.sort(null)
 
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TABLES).use {
             LuminaFrameProfiler.gpu(cmd, LuminaFrameProfiler.Zone.GPU_ACCEL_METADATA).use {
@@ -770,8 +774,7 @@ internal class SceneAcceleration(
                 }
             }
         }
-        txGeometryTableBytes = (if (txDynamicBlas.isNotEmpty()) registry.capacity + txDynamicBlas.size
-            else registry.highWaterMark) * SLOT_GEOMETRY_BYTES
+        txGeometryTableBytes = (registry.highWaterMark + txDynamicBlas.size) * SLOT_GEOMETRY_BYTES
 
         val originX = SectionPos.sectionToBlockCoord(cameraSectionX)
         val originY = SectionPos.sectionToBlockCoord(cameraSectionY)
@@ -808,25 +811,27 @@ internal class SceneAcceleration(
                     }
                 }
             } else if (dirtyCatchUpScratch.isNotEmpty()) {
-                for (i in 0 until dirtyCatchUpScratch.size) {
-                    val s = dirtyCatchUpScratch.getInt(i)
-                    if (s < 0 || s >= registry.capacity) continue
-                    val blas = registry.getBlas(s)
-                    uploadInto(cmd, slot.instancesSlice, s * 64L, 64L) { host ->
-                        writeInstanceDescriptor(MemoryUtil.memAddress(host), s, blas, originX, originY, originZ)
-                        host.position(64)
+                forEachDirtyRun(dirtyCatchUpScratch) { first, end ->
+                    val bytes = (end - first) * 64L
+                    uploadInto(cmd, slot.instancesSlice, first * 64L, bytes) { host ->
+                        var addr = MemoryUtil.memAddress(host)
+                        for (s in first until end) {
+                            writeInstanceDescriptor(addr, s, registry.getBlas(s), originX, originY, originZ)
+                            addr += 64
+                        }
+                        host.position(bytes.toInt())
                     }
                 }
             }
 
             if (txDynamicBlas.isNotEmpty()) {
                 val dynBytes = txDynamicBlas.size * 64L
-                val dynOffset = registry.capacity * 64L
+                val dynOffset = registry.highWaterMark * 64L
                 uploadInto(cmd, slot.instancesSlice, dynOffset, dynBytes) { host ->
                     var addr = MemoryUtil.memAddress(host)
                     var d = 0
                     for ((key, dynBlas) in txDynamicBlas) {
-                        val slotId = registry.capacity + d
+                        val slotId = registry.highWaterMark + d
                         writeInstanceDescriptor(addr, slotId, dynBlas, originX, originY, originZ)
                         txDynamicInputs[key]?.let { input ->
                             input.dynamicTransform?.let { transform ->
@@ -848,11 +853,7 @@ internal class SceneAcceleration(
             GpuBarriers.afterTransfer(cmd)
         }
 
-        var activePrimitiveCount = if (txDynamicBlas.isNotEmpty()) {
-            registry.capacity + txDynamicBlas.size
-        } else {
-            registry.highWaterMark
-        }
+        var activePrimitiveCount = registry.highWaterMark + txDynamicBlas.size
         val instanceLimit = System.getenv(TLAS_INSTANCE_LIMIT_ENV)?.toIntOrNull()
         if (instanceLimit != null && instanceLimit in 0 until activePrimitiveCount) {
             activePrimitiveCount = instanceLimit
@@ -901,6 +902,7 @@ internal class SceneAcceleration(
         slot.originY = cameraSectionY
         slot.originZ = cameraSectionZ
         slot.initializedTerrainDescriptors = registry.capacity
+        slot.previousHighWaterMark = registry.highWaterMark
         txInstanceCount = totalActive
     }
 
@@ -973,8 +975,7 @@ internal class SceneAcceleration(
             }
             val mediumCells = input.accel.mediumCells
             if (input.accel.triangleCount > 0) {
-                fallbackAttrs = uploadTriangleRecords(cmd,
-                    if (mediumCells == null) input.accel.attrs else input.accel.attrs + mediumCells)
+                fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs, mediumCells)
             }
             positionsDevice = uploadTransientFloatArray(
                 cmd,
@@ -991,9 +992,9 @@ internal class SceneAcceleration(
                 input.sizing.storageBytes,
                 alignments.accelerationStructureStorage(),
             )
+            // The arena already aligned the range; the physical-device overload creates throwaway buffers to re-check it.
             acceleration = AccelerationStructure.createOnRange(
                 device,
-                physicalDevice,
                 accelerationStorage.range,
                 KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
             )
@@ -1303,12 +1304,14 @@ internal class SceneAcceleration(
     }
 
     /** Packed [TriangleRecord] stream; the shader loads it as 16-byte aligned uvec4s. */
-    private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray): GpuBufferArena.Slice {
-        val size = (records.size * Int.SIZE_BYTES).coerceAtLeast(TriangleRecord.BYTES).toLong()
+    /** Medium cells follow the records in the same slice, written straight into the staging ring. */
+    private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray, mediumCells: IntArray?): GpuBufferArena.Slice {
+        val words = records.size + (mediumCells?.size ?: 0)
+        val size = (words * Int.SIZE_BYTES).coerceAtLeast(TriangleRecord.BYTES).toLong()
         val slice = persistentArena.allocate(size, recordAlignment())
         uploadInto(cmd, slice, 0L, size) { dst ->
-            dst.asIntBuffer().put(records)
-            dst.position(records.size * Int.SIZE_BYTES)
+            dst.asIntBuffer().put(records).apply { mediumCells?.let(::put) }
+            dst.position(words * Int.SIZE_BYTES)
         }
         return slice
     }
@@ -1430,7 +1433,6 @@ internal class SceneAcceleration(
         val tlas = try {
             AccelerationStructure.createOnRange(
                 device,
-                physicalDevice,
                 storage.range,
                 KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
             )
@@ -1552,32 +1554,33 @@ internal class SceneAcceleration(
                 }
             }
         } else {
-            for (i in 0 until dirtySlots.size) {
-                val s = dirtySlots.getInt(i)
-                if (s < 0 || s >= registry.capacity) continue
-                val blas = registry.getBlas(s)
-                val byteOffset = s * SLOT_GEOMETRY_BYTES
-                uploadInto(cmd, slot.geometryTableSlice, byteOffset, SLOT_GEOMETRY_BYTES) { host ->
-                    val addr = MemoryUtil.memAddress(host)
-                    if (blas != null) {
-                        val records = blas.tableRecords
-                        for (r in 0 until minOf(records.size, GEOMETRIES_PER_SLOT)) {
-                            writeGeometryRecordToAddr(addr + r * GEOMETRY_INFO_BYTES, records[r])
+            forEachDirtyRun(dirtySlots) { first, end ->
+                val bytes = (end - first) * SLOT_GEOMETRY_BYTES
+                uploadInto(cmd, slot.geometryTableSlice, first * SLOT_GEOMETRY_BYTES, bytes) { host ->
+                    var addr = MemoryUtil.memAddress(host)
+                    for (s in first until end) {
+                        val blas = registry.getBlas(s)
+                        if (blas != null) {
+                            val records = blas.tableRecords
+                            for (r in 0 until minOf(records.size, GEOMETRIES_PER_SLOT)) {
+                                writeGeometryRecordToAddr(addr + r * GEOMETRY_INFO_BYTES, records[r])
+                            }
+                            if (records.size < GEOMETRIES_PER_SLOT) {
+                                MemoryUtil.memSet(addr + GEOMETRY_INFO_BYTES, 0, GEOMETRY_INFO_BYTES)
+                            }
+                        } else {
+                            MemoryUtil.memSet(addr, 0, SLOT_GEOMETRY_BYTES)
                         }
-                        if (records.size < GEOMETRIES_PER_SLOT) {
-                            MemoryUtil.memSet(addr + GEOMETRY_INFO_BYTES, 0, GEOMETRY_INFO_BYTES)
-                        }
-                    } else {
-                        MemoryUtil.memSet(addr, 0, SLOT_GEOMETRY_BYTES)
+                        addr += SLOT_GEOMETRY_BYTES
                     }
-                    host.position(SLOT_GEOMETRY_BYTES.toInt())
+                    host.position(bytes.toInt())
                 }
             }
         }
 
         if (txDynamicBlas.isNotEmpty()) {
             val dynBytes = txDynamicBlas.size * SLOT_GEOMETRY_BYTES
-            val dynOffset = registry.capacity * SLOT_GEOMETRY_BYTES
+            val dynOffset = registry.highWaterMark * SLOT_GEOMETRY_BYTES
             uploadInto(cmd, slot.geometryTableSlice, dynOffset, dynBytes) { host ->
                 var addr = MemoryUtil.memAddress(host)
                 for ((_, dynBlas) in txDynamicBlas) {
@@ -1595,6 +1598,23 @@ internal class SceneAcceleration(
             txGeometryTableBytes = dynOffset + dynBytes
         } else {
             txGeometryTableBytes = registry.highWaterMark * SLOT_GEOMETRY_BYTES
+        }
+    }
+
+    /** Sorted dirty slots below capacity as contiguous [first, end) runs, one staging copy each. */
+    private inline fun forEachDirtyRun(sortedSlots: IntList, run: (first: Int, end: Int) -> Unit) {
+        var i = 0
+        while (i < sortedSlots.size) {
+            val first = sortedSlots.getInt(i)
+            var end = first + 1
+            i++
+            while (i < sortedSlots.size && sortedSlots.getInt(i) <= end) {
+                end = maxOf(end, sortedSlots.getInt(i) + 1)
+                i++
+            }
+            val lo = maxOf(first, 0)
+            val hi = minOf(end, registry.capacity)
+            if (lo < hi) run(lo, hi)
         }
     }
 
@@ -1711,6 +1731,7 @@ internal class SceneAcceleration(
         private var pinnedDynamicSnapshot: SceneSnapshot.Pin<CachedBlas>? = null
         var tablesValid = false
         var initializedTerrainDescriptors = 0
+        var previousHighWaterMark = 0
         var scratchSlice: GpuBufferArena.Slice? = null
         var scratchCapacity = 0L
         var terrainInstanceCount = 0

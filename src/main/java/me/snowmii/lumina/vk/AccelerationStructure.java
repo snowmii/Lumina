@@ -69,21 +69,6 @@ public final class AccelerationStructure implements AutoCloseable {
 		return createOnRange(device, storage.buffer(), storage.offset(), storage.size(), type, false);
 	}
 
-	/**
-	 * Like {@link #createOnRange(VkDevice, BufferRange, int)} with queried AS-storage alignment.
-	 * Prefer this when {@link VkPhysicalDevice} is available.
-	 */
-	public static AccelerationStructure createOnRange(
-		final VkDevice device,
-		final VkPhysicalDevice physicalDevice,
-		final BufferRange storage,
-		final int type
-	) {
-		Objects.requireNonNull(physicalDevice, "physicalDevice");
-		VulkanAlignments.query(device, physicalDevice).requireAccelerationStructureStorageOffset(storage.offset());
-		return createOnRange(device, storage, type);
-	}
-
 	/** Creates an acceleration structure on caller-owned buffer storage. */
 	public static AccelerationStructure createOnRange(
 		final VkDevice device,
