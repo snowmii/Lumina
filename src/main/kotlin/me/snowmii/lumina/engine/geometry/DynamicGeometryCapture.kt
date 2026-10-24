@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.resources.Identifier
 import net.minecraft.world.phys.Vec3
 import net.fabricmc.fabric.api.client.rendering.v1.RenderStateDataKey
+import net.minecraft.client.renderer.entity.state.AvatarRenderState
 import org.joml.Matrix4f
 import org.joml.Matrix4fc
 import kotlin.math.floor
@@ -78,6 +79,7 @@ object DynamicGeometryCapture {
 
     @JvmStatic fun beginModel(source: Any, state: Any?, pose: Matrix4fc) {
         if (DynamicEntityClassifier.isRigidCandidate(state)) beginRigid(source, pose) else endObject()
+        avatar = state is AvatarRenderState
     }
 
     private fun recycleBatches() {
@@ -108,6 +110,7 @@ object DynamicGeometryCapture {
         finishConsumers()
         rigidScope = null
         captureOnly = false
+        avatar = false
         objectEmission = 0
     }
 
@@ -116,6 +119,8 @@ object DynamicGeometryCapture {
     private var submittingCaptureOnly = false
     private val captureOnlySubmits: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
     private var captureOnly = false
+    /** A player model, which draws with entityTranslucent; its transparent skin texels are cut out by coverage. */
+    private var avatar = false
 
     @JvmStatic fun submittingCaptureOnly(value: Boolean) { submittingCaptureOnly = value }
 
@@ -146,8 +151,7 @@ object DynamicGeometryCapture {
     }
 
     private fun wrapCaptured(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
-        // Player models draw with entityTranslucent; the capture-only body keeps it, cut out by coverage.
-        if (!active || type.isOutline || (type.hasBlending() && !captureOnly)) return delegate
+        if (!active || type.isOutline || (type.hasBlending() && !captureOnly && !avatar)) return delegate
         if (renderer !is ModelFeatureRenderer && renderer !is ItemFeatureRenderer &&
             renderer !is BlockModelFeatureRenderer && renderer !is MovingBlockFeatureRenderer) return delegate
         val topology = type.primitiveTopology()

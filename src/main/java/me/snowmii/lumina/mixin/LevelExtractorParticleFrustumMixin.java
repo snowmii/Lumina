@@ -108,7 +108,10 @@ public abstract class LevelExtractorParticleFrustumMixin {
         if (!LuminaConfig.INSTANCE.getEnabled() || !LuminaConfig.INSTANCE.getDynamicGeometryTracing()) return;
         if (camera.isDetached() || !(camera.entity() instanceof LivingEntity entity) || entity.isSleeping()) return;
         if (entity.isSpectator() || entity.isInvisible()) return;
-        EntityRenderState state = levelRenderer.entityRenderDispatcher().extractEntity(entity, worldPartialTicks);
+        // As vanilla's extractVisibleEntities: worldPartialTicks pins to 1 while the game is frozen, which the player is not.
+        boolean frozen = level != null && level.tickRateManager().isEntityFrozen(entity);
+        float partialTicks = deltaTracker.getGameTimeDeltaPartialTick(!frozen);
+        EntityRenderState state = levelRenderer.entityRenderDispatcher().extractEntity(entity, partialTicks);
         state.nameTag = null;
         state.shadowRadius = 0.0F;
         state.shadowPieces.clear();
