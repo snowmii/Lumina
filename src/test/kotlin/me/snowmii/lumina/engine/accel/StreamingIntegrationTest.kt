@@ -16,6 +16,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
+// Edit batches only gather neighbours with geometry, so batching fixtures carry one triangle.
+private fun oneTriangle() = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI).also {
+    it[3] = 2f
+    it[7] = 3f
+}, intArrayOf(PackedTriangles.META_OPAQUE))
+
 class StreamingIntegrationTest {
     private fun packet(x: Int, triangles: Int, bytes: Long = 0L) = SectionBuildPacket(
         key = SectionPos.asLong(x, 0, 0), epoch = 1L, sectionX = x, sectionY = 0, sectionZ = 0,
@@ -100,7 +106,7 @@ class StreamingIntegrationTest {
         assertEquals(4, positions.size)
         val epoch = GeometryStore.epoch()
         fun capture(source: Long, connectivity: Long = 0L) = SectionCapture(
-            epoch, connectivity, PackedTriangles.EMPTY,
+            epoch, connectivity, oneTriangle(),
             CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, source),
         )
         for (pos in positions) {
@@ -133,7 +139,7 @@ class StreamingIntegrationTest {
         val neighbor = SectionPos.of(1, 0, 0)
         fun publish(pos: SectionPos, source: Long) {
             scene.markCaptureStarted(pos.asLong(), source)
-            scene.capture(pos, SectionCapture(epoch, 0L, PackedTriangles.EMPTY,
+            scene.capture(pos, SectionCapture(epoch, 0L, oneTriangle(),
                 CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, source)))
         }
         publish(target, 1)

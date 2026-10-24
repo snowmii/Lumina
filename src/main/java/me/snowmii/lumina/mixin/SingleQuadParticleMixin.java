@@ -31,15 +31,7 @@ public abstract class SingleQuadParticleMixin {
     )
     private int lumina$modifyParticleLightCoords(SingleQuadParticle instance, float partialTick, Operation<Integer> original) {
         int lightCoords = original.call(instance, partialTick);
-        if (lumina$isEmissive(instance)) {
-            int blockLight = (lightCoords >>> 4) & 15;
-            if (blockLight == 0) {
-                blockLight = 15;
-            }
-            return (lightCoords & ~15) | blockLight;
-        } else {
-            return lightCoords & ~15;
-        }
+        return (lightCoords & ~15) | (lumina$isEmissive(instance) ? 15 : 0);
     }
 
     @Unique

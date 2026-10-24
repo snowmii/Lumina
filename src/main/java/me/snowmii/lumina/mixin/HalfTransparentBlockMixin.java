@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.LuminaConfig;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HalfTransparentBlock;
@@ -21,6 +22,7 @@ public abstract class HalfTransparentBlockMixin extends Block {
     private void lumina$skipRenderingBetweenGlass(
         BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
     ) {
+        if (!LuminaConfig.INSTANCE.getEnabled()) return;
         if (state.getBlock() instanceof TransparentBlock && neighborState.getBlock() instanceof TransparentBlock) {
             if (!(state.getBlock() instanceof TintedGlassBlock) && !(neighborState.getBlock() instanceof TintedGlassBlock)) {
                 cir.setReturnValue(true);

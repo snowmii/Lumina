@@ -139,7 +139,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             reachability.invalidateCamera()
         }
         synchronized(publicationLock) {
-            val keys = affected.filter { cachedSections.containsKey(it) }
+            // An empty neighbour may never be remeshed, which would hold the batch forever; its mesh can't change anyway.
+            val own = SectionPos.asLong(pos)
+            val keys = affected.filter { key ->
+                cachedSections[key]?.let { key == own || it.accel.triangleCount > 0 } == true
+            }
             if (keys.isEmpty()) return
             val merged = EditBatch(++nextEditBatch)
             for (key in keys) {
@@ -285,7 +289,9 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             }
             val identical = key !in editBatches && observed.epoch == capture.epoch &&
                 observed.fallbackSignature == fallbackSignature &&
-                observed.connectivity == capture.connectivity
+                observed.connectivity == capture.connectivity &&
+                // Stained glass next door changes only the medium cells, not the triangles.
+                (observed.accel.triangleCount == 0 || observed.accel.mediumCells.contentEquals(capture.mediumCells))
             if (identical) {
                 observed.sourceRevision = maxOf(observed.sourceRevision, capture.canonical.sourceRevision)
                 observed.needsRebuild = false
@@ -809,7 +815,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             me.snowmii.lumina.engine.material.AtlasAlphaMask.current)
         val sizing = BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, opacity = opacity)
         val cost = BlasSizer.computeCost(
-            prepared, accel.attrs.size, sizing, opacity = opacity,
+            prepared, accel.attrs.size + (accel.mediumCells?.size ?: 0), sizing, opacity = opacity,
         )
         return SectionBuildPacket(
             key = key,

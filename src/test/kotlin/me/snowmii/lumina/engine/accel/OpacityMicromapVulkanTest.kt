@@ -173,7 +173,7 @@ class OpacityMicromapVulkanTest {
                         info[0], stack.ints(1), sizes)
                     assertTrue(sizes.buildScratchSize() <= scratch.size)
                     val storage = alloc(sizes.accelerationStructureSize(), alignments.accelerationStructureStorage())
-                    val result = AccelerationStructure.createOnRange(device, physical, storage.range, type)
+                    val result = AccelerationStructure.createOnRange(device, storage.range, type)
                     cleanup.addFirst { result.destroy() }
                     info[0].dstAccelerationStructure(result.handle())
                     info[0].scratchData().deviceAddress(scratch.deviceAddress())
