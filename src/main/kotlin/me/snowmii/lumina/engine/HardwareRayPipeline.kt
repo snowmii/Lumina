@@ -113,13 +113,14 @@ class HardwareRayPipeline(
                 VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                 VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 false,
-            )
+            ).also { it.mapPersistently(device) }
         }
     }
 
     fun writeSettings(data: ByteBuffer, slot: Int) {
         require(slot in 0..<SETTINGS_RING) { "invalid descriptor ring slot $slot" }
         frameSlot = slot
+        // Mapped once at creation: a bounds-checked memCopy, no per-dispatch vkMapMemory/vkUnmapMemory.
         settingsRing[frameSlot].write(device, data)
         settingsBinding = settingsRing[frameSlot].handle()
     }

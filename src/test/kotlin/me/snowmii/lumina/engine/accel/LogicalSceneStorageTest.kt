@@ -113,4 +113,17 @@ class LogicalSceneStorageTest {
         assertEquals(1, closed)
         reclaimer.close()
     }
+
+    @Test
+    fun reclaimerGrowsAndRetiresBatchOnLatestDeferredUse() {
+        val reclaimer = DeferredBlasReclaimer(maxPendingItems = 2)
+        var closed = 0
+        reclaimer.defer(AutoCloseable { closed++ }, GpuCompletionToken(2L, 5L))
+        reclaimer.defer(AutoCloseable { closed++ }, GpuCompletionToken(2L, 3L))
+        reclaimer.defer(AutoCloseable { closed++ })
+        reclaimer.sealFrame(GpuCompletionToken(2L, 1L))
+        assertEquals(0, reclaimer.pollReclamations(GpuCompletionToken(2L, 4L)))
+        assertEquals(3, reclaimer.pollReclamations(GpuCompletionToken(2L, 5L)))
+        assertEquals(3, closed)
+    }
 }

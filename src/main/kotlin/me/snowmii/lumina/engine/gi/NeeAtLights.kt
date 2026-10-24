@@ -4,6 +4,7 @@ import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -18,10 +19,20 @@ import java.util.concurrent.Future
 internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val physical = context.requireVkPhysicalDevice()
-    private val staging = arrayOfNulls<DeviceBuffer>(HardwareRayPipeline.SETTINGS_RING)
+    /** Persistently mapped header staging; the descriptor completion ring owns each slot. */
+    private val staging = Array(HardwareRayPipeline.SETTINGS_RING) {
+        DeviceBuffer.createStaging(device, physical, HEADER_WORDS * 4L)
+    }
     private var buffer: DeviceBuffer? = null
-    private var catalogStaging: DeviceBuffer? = null
-    private var catalogWordsStaged = false
+    /**
+     * Two persistently mapped catalogue slots. The worker only fills the slot no in-flight copy
+     * reads ([catalogStagingUse] complete), and a staged catalogue is re-copied without rewriting.
+     */
+    private val catalogStaging = arrayOfNulls<DeviceBuffer>(2)
+    private val catalogStagingUse = arrayOfNulls<GpuCompletionToken>(2)
+    private val catalogStaged = arrayOfNulls<NeeAtCatalog>(2)
+    private var catalogSlot = 0
+    private var catalogCopySlot = -1
     private var width = 0
     private var height = 0
     private var capacity = 0
@@ -51,14 +62,14 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     fun tilesX(width: Int) = (width + 14) / 8 // accommodates the positive [0,7] tile jitter
     fun tilesY(height: Int) = (height + 14) / 8
 
-    private fun ensureCatalogStaging(requiredBytes: Long): DeviceBuffer {
-        val existing = catalogStaging
+    private fun ensureCatalogStaging(slot: Int, requiredBytes: Long): DeviceBuffer {
+        val existing = catalogStaging[slot]
         if (existing != null && existing.size() >= requiredBytes) {
             return existing
         }
         existing?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
         val replacement = DeviceBuffer.createStaging(device, physical, requiredBytes)
-        catalogStaging = replacement
+        catalogStaging[slot] = replacement
         return replacement
     }
 
@@ -72,10 +83,15 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         originX = Int.MIN_VALUE; originY = Int.MIN_VALUE; originZ = Int.MIN_VALUE
         job?.cancel(false)
         job = null
-        catalogWordsStaged = false
+        catalogCopySlot = -1
     }
 
-    fun submitted() { historyReady = true; parity = parity xor 1 }
+    fun submitted(token: GpuCompletionToken) {
+        historyReady = true
+        parity = parity xor 1
+        if (catalogCopySlot >= 0) catalogStagingUse[catalogCopySlot] = token
+        catalogCopySlot = -1
+    }
     fun suspendHistory() { historyReady = false }
 
     private fun poll() {
@@ -88,7 +104,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                     // a whole-screen reset fell back to power-only sampling and flashed the frame dark.
                     pendingRemap = ready.remap
                     catalog = ready.catalog
-                    catalogWordsStaged = ready.stagedOnWorker
+                    catalogSlot = ready.stagingSlot
+                    if (ready.stagedOnWorker) catalogStaged[catalogSlot] = catalog
                 }
             }
             revision = ready.requestedRevision
@@ -105,13 +122,17 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 revision = requestedRevision
                 return
             }
+            // The other slot may still feed a submitted copy; retry next frame rather than overwrite it.
+            val stagingSlot = catalogSlot xor 1
+            if (catalogStagingUse[stagingSlot]?.let(context::isComplete) == false) return
             requestedEmissiveRevision = currentEmissiveRev
             val snapshot = ArrayList<Section>()
             scene.forEachSectionNeeAtTriangles { x, y, z, data -> snapshot += Section(x, y, z, data) }
             val previous = catalog
             val prevSnapshot = sectionSnapshot
             val emissiveRev = requestedEmissiveRevision
-            val stagingBuf = ensureCatalogStaging(maxOf(previous.words.size.toLong() * 6L * 4L, 8L * 1024 * 1024))
+            catalogStaged[stagingSlot] = null
+            val stagingBuf = ensureCatalogStaging(stagingSlot, maxOf(previous.words.size.toLong() * 6L * 4L, 8L * 1024 * 1024))
             job = WORKER.submit<CatalogJob> {
                 snapshot.sortWith { a, b ->
                     val cx = a.x.compareTo(b.x)
@@ -121,20 +142,20 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                     }
                 }
                 if (sameSections(prevSnapshot, snapshot)) {
-                    CatalogJob(requestedRevision, emissiveRev, previous, null, snapshot, unchanged = true, stagedOnWorker = false)
+                    CatalogJob(requestedRevision, emissiveRev, previous, null, snapshot, unchanged = true, stagingSlot, stagedOnWorker = false)
                 } else {
                     val next = NeeAtCatalog.build { consume ->
                         for (section in snapshot) consume(section.x, section.y, section.z, section.data)
                     }
                     val remap = NeeAtCatalog.remap(previous, next)
                     val wordsBytes = (next.words.size.toLong() + remap.size.toLong()) * 4L
-                    val staged = if (stagingBuf.isMapped && stagingBuf.size() >= wordsBytes) {
+                    val staged = if (stagingBuf.size() >= wordsBytes) {
                         val buf = MemoryUtil.memIntBuffer(stagingBuf.mappedAddress(), next.words.size + remap.size)
                         buf.put(next.words)
                         buf.put(remap)
                         true
                     } else false
-                    CatalogJob(requestedRevision, emissiveRev, next, remap, snapshot, unchanged = false, stagedOnWorker = staged)
+                    CatalogJob(requestedRevision, emissiveRev, next, remap, snapshot, unchanged = false, stagingSlot, stagedOnWorker = staged)
                 }
             }
             lastRequest = frameIndex
@@ -142,6 +163,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun prepare(command: VkCommandBuffer, slot: Int, frame: GiverTakerFrame, scene: HardwareRayScene): Long {
+        catalogCopySlot = -1
         poll()
         schedule(scene, frame.frameIndex)
         // An absent DLSS motion state reports reset=true. It must not reset our independent history.
@@ -193,29 +215,21 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         header[30] = offsets[16]; header[31] = requestSlots
 
         val catStaging = if (changed) {
-            val catWords = catalog.words.size
-            val remapWords = remap?.size ?: 0
-            val totalCatWords = catWords + remapWords
-            val stagingBuf = ensureCatalogStaging(totalCatWords.toLong() * 4)
-            if (!catalogWordsStaged) {
-                val addr = if (stagingBuf.isMapped) stagingBuf.mappedAddress() else stagingBuf.mapPersistently(device)
-                val buf = MemoryUtil.memIntBuffer(addr, totalCatWords)
+            // A new catalogue's slot was free when its job was scheduled and no copy has read it since.
+            if (catalogStaged[catalogSlot] !== catalog) {
+                val totalCatWords = catalog.words.size + (remap?.size ?: 0)
+                val stagingBuf = ensureCatalogStaging(catalogSlot, totalCatWords.toLong() * 4)
+                val buf = MemoryUtil.memIntBuffer(stagingBuf.mappedAddress(), totalCatWords)
                 buf.put(catalog.words)
                 if (remap != null) buf.put(remap)
+                catalogStaged[catalogSlot] = catalog
             }
-            catalogWordsStaged = false
-            stagingBuf
+            catalogCopySlot = catalogSlot
+            catalogStaging[catalogSlot]
         } else null
 
-        var upload = staging[slot]
-        if (upload == null || upload.size() < HEADER_WORDS * 4L) {
-            upload?.destroy(device) // the descriptor completion ring owns this slot
-            upload = DeviceBuffer.createStaging(device, physical, 4096L)
-            staging[slot] = upload
-        }
-        val targetAddr = if (upload.isMapped) upload.mappedAddress() else upload.mapPersistently(device)
-        val targetBuf = MemoryUtil.memIntBuffer(targetAddr, HEADER_WORDS)
-        targetBuf.put(header)
+        val upload = staging[slot]
+        MemoryUtil.memIntBuffer(upload.mappedAddress(), HEADER_WORDS).put(header)
 
         barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
@@ -279,9 +293,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         emissiveRevision = -1L
         requestedEmissiveRevision = -1L
         buffer?.destroy(device); buffer = null
-        staging.forEach { it?.destroy(device) }; staging.fill(null)
-        catalogStaging?.destroy(device); catalogStaging = null
-        catalogWordsStaged = false
+        staging.forEach { it.destroy(device) }
+        catalogStaging.forEach { it?.destroy(device) }; catalogStaging.fill(null)
+        catalogStaged.fill(null)
     }
 
     private class CatalogJob(
@@ -291,6 +305,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val remap: IntArray?,
         val snapshot: List<Section>,
         val unchanged: Boolean,
+        val stagingSlot: Int,
         val stagedOnWorker: Boolean,
     )
 

@@ -6,9 +6,9 @@ import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.vk.AccelerationStructure
 import me.snowmii.lumina.vk.BufferRange
-import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuRingArena
 import me.snowmii.lumina.vk.GpuUploadArena
 import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
@@ -112,11 +112,8 @@ internal class SceneAcceleration(
     private val persistentArena = GpuBufferArena(
         device, physicalDevice, PERSISTENT_ARENA_CHUNK_BYTES, arenaUsage, true, persistentArenaBytes,
     )
-    private val transientArena = GpuBufferArena(
-        device, physicalDevice, TRANSIENT_ARENA_BYTES, arenaUsage, true, TRANSIENT_ARENA_BYTES,
-    )
-    private val freeList = TokenFreeList()
-    private val transientPlanner = TransientArenaPlanner(TRANSIENT_ARENA_BYTES)
+    /** Submission-lifetime build inputs: bump-allocated, sealed per enqueue, reclaimed in FIFO order. */
+    private val transientArena = GpuRingArena(context, TRANSIENT_ARENA_BYTES, arenaUsage)
     private val completionRing = CompletionRing(TLAS_RING_SIZE)
     private val frameSlots = arrayOfNulls<FrameSlot>(TLAS_RING_SIZE)
     private val mutationLog = CircularMutationLog()
@@ -153,7 +150,7 @@ internal class SceneAcceleration(
     private var txRingSlot = -1
     private var txInstanceCount = 0
     private var txGeometryTableBytes = 0L
-    private var txScratch: GpuBufferArena.Slice? = null
+    private var txScratchAddress = 0L
     private var txScratchBytes = 0L
     private var txScratchPooled = false
     private var scratchPoolBytes = 0L
@@ -164,7 +161,6 @@ internal class SceneAcceleration(
     private var txEnqueued = false
     private var txCompletionToken: GpuCompletionToken? = null
     private var txUploadCount = 0
-    private var txPlannedTransientBytes = 0L
     private var txRebuilt = ArrayList<SectionAccelBuild>(64)
     private var txCulled = ArrayList<Long>(64)
     private var cameraSectionX = Int.MIN_VALUE
@@ -175,9 +171,6 @@ internal class SceneAcceleration(
     private val traceAsPhases = System.getenv(TRACE_AS_PHASE_ENV) == "1"
     private val rebuiltKeysScratch = ArrayList<SectionAccelBuild>(64)
     private val culledKeysScratch = ArrayList<Long>(64)
-    private val txSupersededScratchBuffers = ArrayList<GpuBufferArena.Slice>()
-    private val txTransientBuffers = ArrayList<GpuBufferArena.Slice>()
-    private val txStagingBuffers = ArrayList<DeviceBuffer>()
     private val txPendingMicromaps = ArrayList<OpacityMicromap>()
     /** Dynamic texture slices cached by this transaction; their uploads die with an unsubmitted one. */
     private val txDynamicTextures = ArrayList<IntArray>()
@@ -206,9 +199,10 @@ internal class SceneAcceleration(
     }
     fun beginFrame() {
         val completed = context.completedToken()
-        freeList.collect(completed)
+        // Retirements outside a transaction (snapshot pins, invalidation) join the last submission.
+        blasReclaimer.sealFrame(context.lastSubmittedToken())
         blasReclaimer.pollReclamations(completed)
-        transientPlanner.reclaim(completed)
+        transientArena.reclaim(completed)
     }
 
     fun pinCommittedScene(): SceneUse {
@@ -247,19 +241,14 @@ internal class SceneAcceleration(
             SceneSnapshot(txDynamicBlas, copy = true)
         }
         successorDynamicScene.markUsed(completionToken)
-        if (!txScratchPooled) retireBuffer(txScratch)
-        for (buf in txTransientBuffers) retireBuffer(buf)
-        retireStagingBuffers()
         retirePendingMicromaps()
-        blasReclaimer.sealFrame(completionToken)
-        for (scratch in txSupersededScratchBuffers) retireBuffer(scratch)
         committedScene = successorScene
         committedDynamicScene = successorDynamicScene
         committedDynamicInputs.clear()
         committedDynamicInputs.putAll(txDynamicInputs)
         committedVisibleKeys = requireNotNull(txVisibleKeys)
-        if (successorScene !== previousScene) previousScene.release(freeList)
-        if (successorDynamicScene !== previousDynamicScene) previousDynamicScene.release(freeList)
+        if (successorScene !== previousScene) previousScene.release(blasReclaimer)
+        if (successorDynamicScene !== previousDynamicScene) previousDynamicScene.release(blasReclaimer)
         if (txRingSlot >= 0) {
             if (txInstanceCount > 0) {
                 val slot = requireNotNull(frameSlots[txRingSlot]) { "TLAS ring slot $txRingSlot missing" }
@@ -274,6 +263,7 @@ internal class SceneAcceleration(
                 committedFrameSlot = -1
             }
         }
+        blasReclaimer.sealFrame(completionToken)
         cameraSectionX = txCameraSectionX
         cameraSectionY = txCameraSectionY
         cameraSectionZ = txCameraSectionZ
@@ -291,10 +281,9 @@ internal class SceneAcceleration(
     fun abandonUploads() {
         val next = txBlas ?: run {
             uploadArena.abortPending()
-            transientPlanner.abort()
+            transientArena.abortPending()
             return
         }
-        transientPlanner.abort()
         if (txEnqueued) {
             retireEnqueuedTransaction(next)
             registry.rollbackTransaction()
@@ -307,16 +296,13 @@ internal class SceneAcceleration(
             return
         }
         uploadArena.abortPending()
+        transientArena.abortPending()
         for ((key, value) in next) if (committedBlas[key] !== value) value.close()
         for ((key, blas) in txDynamicBlas) {
             if (committedDynamicScene.sections[key] !== blas) blas.close()
         }
-        if (!txScratchPooled) txScratch?.close()
-        for (buf in txTransientBuffers) buf.close()
-        for (buf in txStagingBuffers) buf.destroy(device)
         for (micromap in txPendingMicromaps) micromap.close()
         for (words in txDynamicTextures) cachedDynamicTextures.remove(words)?.close()
-        for (scratch in txSupersededScratchBuffers) scratch.destroy(device)
         registry.rollbackTransaction()
         clearTx()
         versionedRing.invalidateAll()
@@ -327,7 +313,6 @@ internal class SceneAcceleration(
     }
 
     private fun retireEnqueuedTransaction(next: Map<Long, CachedBlas>) {
-        retireStagingBuffers()
         retirePendingMicromaps()
         for ((key, value) in next) if (committedBlas[key] !== value) retireBlas(value)
         committedDynamicScene.markUsed(requireNotNull(txCompletionToken))
@@ -341,18 +326,12 @@ internal class SceneAcceleration(
         if (txRingSlot >= 0 && token != null) {
             completionRing.markUsed(txRingSlot, token)
         }
-        if (!txScratchPooled) retireBuffer(txScratch)
-        for (buf in txTransientBuffers) retireBuffer(buf)
-        for (scratch in txSupersededScratchBuffers) retireBuffer(scratch)
     }
 
     fun markTransactionEnqueued(token: GpuCompletionToken) {
         check(txBlas != null) { "cannot mark an empty acceleration transaction as enqueued" }
         sealUploadsIfAny(txUploadCount) { uploadArena.seal(token) }
-        if (txPlannedTransientBytes > 0L) {
-            transientPlanner.reserve(TransientClass.SCRATCH, txPlannedTransientBytes, 1L)
-            transientPlanner.seal(token)
-        }
+        transientArena.seal(token)
         txEnqueued = true
         txCompletionToken = token
     }
@@ -367,19 +346,15 @@ internal class SceneAcceleration(
         txRingSlot = -1
         txInstanceCount = 0
         txGeometryTableBytes = 0L
-        txScratch = null
+        txScratchAddress = 0L
         txScratchBytes = 0L
         txScratchPooled = false
         txQuickStamp = Long.MIN_VALUE
         txEnqueued = false
         txCompletionToken = null
         txUploadCount = 0
-        txPlannedTransientBytes = 0L
         txRebuilt.clear()
         txCulled.clear()
-        txSupersededScratchBuffers.clear()
-        txTransientBuffers.clear()
-        txStagingBuffers.clear()
         txPendingMicromaps.clear()
         txDynamicTextures.clear()
     }
@@ -422,7 +397,7 @@ internal class SceneAcceleration(
         txRingSlot = -1
         txInstanceCount = 0
         txGeometryTableBytes = 0L
-        txScratch = null
+        txScratchAddress = 0L
         txScratchBytes = 0L
         txScratchPooled = false
         txRebuilt.clear()
@@ -448,7 +423,7 @@ internal class SceneAcceleration(
         val buildPlanner = AccelerationBuildPlanner(
             MAX_BLAS_BUILDS_PER_FRAME,
             MAX_BLAS_TRIANGLES_PER_FRAME,
-            (TRANSIENT_ARENA_BYTES - transientPlanner.liveBytes()).coerceAtLeast(0L),
+            (TRANSIENT_ARENA_BYTES - transientArena.liveBytes()).coerceAtLeast(0L),
         )
         val maximumNewInstances = pendingUploads.size
         var plannedTerrainCapacity = registry.capacity
@@ -632,7 +607,6 @@ internal class SceneAcceleration(
         txCameraSectionY = cameraSectionY
         txCameraSectionZ = cameraSectionZ
         txQuickStamp = quickStamp(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius)
-        txPlannedTransientBytes = buildPlanner.transientBytes
         return true
     }
 
@@ -649,12 +623,13 @@ internal class SceneAcceleration(
         }
         cachedDynamicTextures.clear()
         cachedDynamicTexturesEpoch = -1L
-        previousDynamicScene.release(freeList)
+        previousDynamicScene.release(blasReclaimer)
         committedVisibleKeys = emptySet()
-        previousScene.release(freeList)
+        previousScene.release(blasReclaimer)
         for (slot in frameSlots) {
             slot?.releaseSnapshot()
         }
+        blasReclaimer.sealFrame(retirementToken())
         committedFrameSlot = -1
         registry.clear()
         versionedRing.invalidateAll()
@@ -667,9 +642,10 @@ internal class SceneAcceleration(
     /** Atlas/model reload: drop in-flight builds and retire GPU sources on their completion tokens. */
     fun prepareResourceReload() {
         if (txBlas != null) abandonUploads()
-        freeList.collect(context.completedToken())
+        blasReclaimer.pollReclamations(context.completedToken())
         invalidateAll()
         destroyRingSlots()
+        blasReclaimer.sealFrame(retirementToken())
     }
 
     /** Section keys whose BLAS was (re)built or retired empty this sync — CPU may drop those meshes. */
@@ -708,7 +684,7 @@ internal class SceneAcceleration(
             me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.MAX_BATCHES, 1)
         val plannedTlas = queryTlasSizing(plannedInstanceCount)
         val reserved = budgetAligned(plannedTlas.scratchBytes, scratchAlign)
-        return (TRANSIENT_ARENA_BYTES - transientPlanner.liveBytes() - reserved).coerceAtLeast(0L)
+        return (TRANSIENT_ARENA_BYTES - transientArena.liveBytes() - reserved).coerceAtLeast(0L)
     }
 
     fun needsSync(
@@ -914,7 +890,6 @@ internal class SceneAcceleration(
     private inner class PreparedBlasBuild(
         val rebuild: BlasRebuild,
         var fallbackAttrs: GpuBufferArena.Slice?,
-        var positionsDevice: GpuBufferArena.Slice?,
         var textureDevice: GpuBufferArena.Slice?,
         var accelerationStorage: GpuBufferArena.Slice?,
         var acceleration: AccelerationStructure?,
@@ -922,14 +897,10 @@ internal class SceneAcceleration(
         val positionAddress: Long,
         var opacityIndexAddress: Long = 0L,
     ) {
-        fun release(device: VkDevice, txTransientBuffers: MutableList<GpuBufferArena.Slice>) {
+        fun release() {
             acceleration?.destroy()
             accelerationStorage?.close()
             fallbackAttrs?.close()
-            positionsDevice?.let {
-                txTransientBuffers.remove(it)
-                it.close()
-            }
             if (!rebuild.input.dynamic) {
                 textureDevice?.close()
             }
@@ -954,7 +925,6 @@ internal class SceneAcceleration(
             acceleration = null
             accelerationStorage = null
             fallbackAttrs = null
-            positionsDevice = null
             textureDevice = null
             return cached
         }
@@ -967,7 +937,6 @@ internal class SceneAcceleration(
         val input = rebuild.input
         check(GeometryStore.epoch() == input.epoch) { "geometry epoch changed before building section ${input.key}" }
         var fallbackAttrs: GpuBufferArena.Slice? = null
-        var positionsDevice: GpuBufferArena.Slice? = null
         var accelerationStorage: GpuBufferArena.Slice? = null
         var acceleration: AccelerationStructure? = null
         var textureDevice: GpuBufferArena.Slice? = null
@@ -982,14 +951,8 @@ internal class SceneAcceleration(
             if (input.accel.triangleCount > 0) {
                 fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs, mediumCells)
             }
-            positionsDevice = uploadTransientFloatArray(
-                cmd,
-                flattened.vertices,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-                    VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or
-                    KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
-            )
-            txTransientBuffers += positionsDevice
+            // Ring ranges need no per-build release; an unsubmitted batch aborts as a whole.
+            val positionAddress = uploadTransientFloatArray(cmd, flattened.vertices)
             val fallbackAddress = fallbackAttrs?.deviceAddress(device) ?: 0L
             val mediumCellsAddress = if (mediumCells == null || fallbackAddress == 0L) 0L
                 else fallbackAddress + input.accel.attrs.size * Int.SIZE_BYTES.toLong()
@@ -1003,7 +966,6 @@ internal class SceneAcceleration(
                 accelerationStorage.range,
                 KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
             )
-            val positionAddress = requireNotNull(positionsDevice).deviceAddress(device)
             val geometryCount = flattened.geometryCounts.size
             val tableRecords = ArrayList<GeometryTableRecord>(geometryCount)
             var refBase = 0
@@ -1036,7 +998,6 @@ internal class SceneAcceleration(
             return PreparedBlasBuild(
                 rebuild,
                 fallbackAttrs,
-                positionsDevice,
                 textureDevice,
                 accelerationStorage,
                 acceleration,
@@ -1048,10 +1009,6 @@ internal class SceneAcceleration(
             acceleration?.destroy()
             accelerationStorage?.close()
             fallbackAttrs?.close()
-            positionsDevice?.let {
-                txTransientBuffers.remove(it)
-                it.close()
-            }
             if (!rebuild.input.dynamic) {
                 textureDevice?.close()
             }
@@ -1103,10 +1060,9 @@ internal class SceneAcceleration(
                             if (input.opacity.indices.isNotEmpty()) {
                                 val buildScratchAddress = scratchAddress(prep.rebuild.scratchOffset)
                                 prep.opacityIndexAddress = prep.rebuild.micromap.record(cmd, input.opacity, buildScratchAddress) { size, fill ->
-                                    val buffer = allocTransient(size, 256L)
-                                    txTransientBuffers += buffer
-                                    uploadInto(cmd, buffer, 0L, size, fill)
-                                    buffer
+                                    val range = transientArena.allocate(size, 256L)
+                                    uploadInto(cmd, range, fill)
+                                    transientArena.deviceAddress(range)
                                 }
                             }
                         }
@@ -1203,7 +1159,7 @@ internal class SceneAcceleration(
             }
         } finally {
             for (prep in preparedBuilds) {
-                prep.release(device, txTransientBuffers)
+                prep.release()
             }
         }
     }
@@ -1272,18 +1228,14 @@ internal class SceneAcceleration(
 
 
 
-    private fun uploadTransientFloatArray(
-        cmd: VkCommandBuffer,
-        data: FloatArray,
-        @Suppress("UNUSED_PARAMETER") usage: Int,
-    ): GpuBufferArena.Slice {
+    private fun uploadTransientFloatArray(cmd: VkCommandBuffer, data: FloatArray): Long {
         val size = (data.size * Float.SIZE_BYTES).coerceAtLeast(Float.SIZE_BYTES).toLong()
-        val slice = allocTransient(size, alignments.bufferDeviceAddress())
-        uploadInto(cmd, slice, 0L, size) { dst ->
+        val range = transientArena.allocate(size, alignments.bufferDeviceAddress())
+        uploadInto(cmd, range) { dst ->
             dst.asFloatBuffer().put(data)
             dst.position(data.size * Float.SIZE_BYTES)
         }
-        return slice
+        return transientArena.deviceAddress(range)
     }
 
     private fun uploadIntArray(cmd: VkCommandBuffer, data: IntArray, usage: Int): GpuBufferArena.Slice =
@@ -1329,13 +1281,10 @@ internal class SceneAcceleration(
         offset: Long,
         size: Long,
         fill: (ByteBuffer) -> Unit,
-    ) {
-        uploadArena.upload(
-            cmd,
-            BufferRange(buffer.buffer, buffer.offset + offset, size),
-            Int.SIZE_BYTES.toLong(),
-            fill,
-        )
+    ) = uploadInto(cmd, BufferRange(buffer.buffer, buffer.offset + offset, size), fill)
+
+    private fun uploadInto(cmd: VkCommandBuffer, destination: BufferRange, fill: (ByteBuffer) -> Unit) {
+        uploadArena.upload(cmd, destination, Int.SIZE_BYTES.toLong(), fill)
         txUploadCount++
     }
 
@@ -1353,47 +1302,40 @@ internal class SceneAcceleration(
         if (neededWithAlign > MAX_SCRATCH_BYTES) {
             error("AS scratch needed ${neededWithAlign}B exceeds cap ${MAX_SCRATCH_BYTES}B")
         }
-        if (txScratch != null && txScratchBytes >= neededWithAlign) return
+        if (txScratchAddress != 0L && txScratchBytes >= neededWithAlign) return
         val slot = requireNotNull(frameSlots.getOrNull(txRingSlot)) { "scratch needs an acquired FIF slot" }
-        if (slot.scratchCapacity >= neededWithAlign) {
-            txScratch = slot.scratchSlice
+        val pooled = slot.scratchSlice
+        if (pooled != null && slot.scratchCapacity >= neededWithAlign) {
+            txScratchAddress = pooled.deviceAddress(device)
             txScratchBytes = slot.scratchCapacity
             txScratchPooled = true
             return
         }
         val grown = max(neededWithAlign, max(txScratchBytes, 256L * 1024L))
         txScratchBytes = grown.coerceAtMost(MAX_SCRATCH_BYTES)
-        val previousTxScratch = txScratch
-        // Retain at most 32 MiB across the FIF ring. Oversized exceptional terrain
-        // builds still use the budgeted transient arena and retire on their token.
-        val canPool = slot.scratchSlice == null && scratchPoolBytes + txScratchBytes <= MAX_DYNAMIC_TRANSIENT_BYTES
-        val replacement = if (canPool) allocPersistent(txScratchBytes, scratchAlign)
-            else allocTransient(txScratchBytes, scratchAlign)
-        txScratch = replacement
+        // Retain at most 32 MiB across the FIF ring. Oversized exceptional terrain builds use
+        // the transient ring; superseded ring scratch stays live until its batch completes.
+        val canPool = pooled == null && scratchPoolBytes + txScratchBytes <= MAX_DYNAMIC_TRANSIENT_BYTES
         txScratchPooled = canPool
-        if (canPool) {
+        txScratchAddress = if (canPool) {
+            val replacement = allocPersistent(txScratchBytes, scratchAlign)
             slot.scratchSlice = replacement
             slot.scratchCapacity = txScratchBytes
             scratchPoolBytes += txScratchBytes
-        }
-        if (previousTxScratch != null) {
-            // Earlier commands in this transaction may still reference this scratch
-            // allocation. Keep it alive until the transaction's submission completes.
-            if (previousTxScratch !== slot.scratchSlice) txSupersededScratchBuffers += previousTxScratch
+            replacement.deviceAddress(device)
+        } else {
+            transientArena.deviceAddress(transientArena.allocate(txScratchBytes, scratchAlign))
         }
     }
 
     /** Scratch BDA aligned to minAccelerationStructureScratchOffsetAlignment. */
     private fun scratchAddress(offset: Long = 0L): Long {
-        val buf = txScratch ?: error("AS scratch buffer missing")
-        return (buf.deviceAddress(device) + offset).also(alignments::requireScratchAddress)
+        check(txScratchAddress != 0L) { "AS scratch buffer missing" }
+        return (txScratchAddress + offset).also(alignments::requireScratchAddress)
     }
 
     private fun allocDevice(size: Long, @Suppress("UNUSED_PARAMETER") usage: Int): GpuBufferArena.Slice =
         persistentArena.allocate(size, alignments.bufferDeviceAddress())
-
-    private fun allocTransient(size: Long, alignment: Long): GpuBufferArena.Slice =
-        transientArena.allocate(size, alignment)
 
     private inline fun traceCommandPhase(phase: String, details: () -> String) {
         if (!traceAsPhases) return
@@ -1413,7 +1355,7 @@ internal class SceneAcceleration(
         frameSlots[index] = replacement
         if (current != null) {
             versionedRing.invalidateRingSlot(index)
-            freeList.retire(retirementToken(), current::close)
+            blasReclaimer.defer(current, retirementToken())
         }
     }
 
@@ -1421,9 +1363,7 @@ internal class SceneAcceleration(
         for (i in 0..<TLAS_RING_SIZE) {
             val slot = frameSlots[i]
             frameSlots[i] = null
-            if (slot != null) {
-                freeList.retire(retirementToken()) { slot.close() }
-            }
+            if (slot != null) blasReclaimer.defer(slot, retirementToken())
         }
         committedFrameSlot = -1
     }
@@ -1625,12 +1565,6 @@ internal class SceneAcceleration(
 
     private fun retirementToken(): GpuCompletionToken = txCompletionToken ?: context.lastSubmittedToken()
 
-    private fun retireStagingBuffers() {
-        for (buffer in txStagingBuffers) {
-            freeList.retire(retirementToken()) { buffer.destroy(device) }
-        }
-    }
-
     private fun retirePendingMicromaps() {
         for (micromap in txPendingMicromaps) {
             blasReclaimer.defer(micromap)
@@ -1641,8 +1575,8 @@ internal class SceneAcceleration(
         blasReclaimer.defer(blas)
     }
 
-    private fun retireBuffer(buf: GpuBufferArena.Slice?) {
-        if (buf != null) freeList.retire(retirementToken()) { buf.close() }
+    private fun retireBuffer(buf: GpuBufferArena.Slice) {
+        blasReclaimer.defer(buf, retirementToken())
     }
 
     override fun close() {
@@ -1656,7 +1590,7 @@ internal class SceneAcceleration(
         context.completeAfterDeviceIdle()
         val previousScene = committedScene
         committedScene = SceneSnapshot(emptyMap(), copy = false)
-        previousScene.release(freeList)
+        previousScene.release(blasReclaimer)
         val previousDynamicScene = committedDynamicScene
         committedDynamicScene = SceneSnapshot(emptyMap(), copy = false)
         committedDynamicInputs.clear()
@@ -1665,15 +1599,13 @@ internal class SceneAcceleration(
         }
         cachedDynamicTextures.clear()
         cachedDynamicTexturesEpoch = -1
-        previousDynamicScene.release(freeList)
-        freeList.collect(context.completedToken())
+        previousDynamicScene.release(blasReclaimer)
         for (i in 0..<TLAS_RING_SIZE) {
             val slot = frameSlots[i]
             frameSlots[i] = null
             slot?.close()
         }
         committedFrameSlot = -1
-        freeList.collect(context.completedToken())
         blasReclaimer.close()
         instanceAnchorShift?.close()
         instanceAnchorShift = null
@@ -1698,7 +1630,7 @@ internal class SceneAcceleration(
         private val micromap: OpacityMicromap,
         private val texture: GpuBufferArena.Slice? = null,
         val glass: Boolean = true,
-    ) : SnapshotResource(context.lastSubmittedToken()), AutoCloseable {
+    ) : SnapshotResource(context.lastSubmittedToken()) {
         val sourceSections: Set<Long> = debugBounds.sourceSections.ifEmpty {
             setOf(SectionPos.asLong(SectionPos.blockToSectionCoord(debugBounds.minBlockX),
                 SectionPos.blockToSectionCoord(debugBounds.minBlockY), SectionPos.blockToSectionCoord(debugBounds.minBlockZ)))
@@ -1707,8 +1639,6 @@ internal class SceneAcceleration(
         private var storage: GpuBufferArena.Slice? = storage
         val handle: Long get() = requireNotNull(acceleration).handle()
         val address: Long = requireNotNull(acceleration).deviceAddress()
-
-        override fun destroyResource() = close()
 
         override fun close() {
             val ownedAcceleration = acceleration ?: return
@@ -1775,8 +1705,8 @@ internal class SceneAcceleration(
             check(!closed) { "TLAS ring slot is closed" }
             val oldPin = pinnedSnapshot
             pinnedSnapshot = newPin
-            oldPin?.close(freeList)
-            pinnedDynamicSnapshot?.close(freeList)
+            oldPin?.close(blasReclaimer)
+            pinnedDynamicSnapshot?.close(blasReclaimer)
             pinnedDynamicSnapshot = newDynamicPin
             activeGeometryTableSize = geomTableSize
             completionRing.markUsed(index, token)
@@ -1788,8 +1718,8 @@ internal class SceneAcceleration(
             tablesValid = false
             val oldPin = pinnedSnapshot
             pinnedSnapshot = null
-            oldPin?.close(freeList)
-            pinnedDynamicSnapshot?.close(freeList)
+            oldPin?.close(blasReclaimer)
+            pinnedDynamicSnapshot?.close(blasReclaimer)
             pinnedDynamicSnapshot = null
         }
         @Synchronized override fun close() {

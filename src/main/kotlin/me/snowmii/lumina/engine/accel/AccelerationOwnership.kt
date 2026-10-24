@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.accel
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import me.snowmii.lumina.engine.accel.ring.DeferredBlasReclaimer
 import me.snowmii.lumina.vk.BufferRange
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
@@ -166,8 +167,6 @@ internal class GpuBufferArena(
     )
 }
 
-internal enum class TransientClass { STAGING, EXPANDED_VERTICES, METADATA, AS_STORAGE, INSTANCES, SCRATCH }
-
 /** Fixed ring admission. Busy slots defer work; callers never wait for GPU progress. */
 class CompletionRing(private val size: Int) {
     private val lastUse = arrayOfNulls<GpuCompletionToken>(size)
@@ -196,132 +195,8 @@ class CompletionRing(private val size: Int) {
     }
 }
 
-/** Full-accounting planner with linear bump cursor and token completion ring. Zero TreeMap heap allocations. */
-internal class TransientArenaPlanner(private val capacity: Long) {
-    data class Reservation(val kind: TransientClass, val offset: Long, val size: Long)
-    data class Batch(val reservations: List<Reservation>, val bytes: Long)
-
-    private class InFlightBatch(
-        val token: GpuCompletionToken,
-        val reservations: List<Reservation>,
-        val bytes: Long,
-    )
-
-    private var bumpCursor = 0L
-    private var pendingStartCursor = 0L
-    private var liveBytes = 0L
-    private val pending = ArrayList<Reservation>()
-    private val inFlight = ArrayDeque<InFlightBatch>()
-
-    fun reserve(kind: TransientClass, size: Long, alignment: Long = 1L): Reservation {
-        require(size > 0L) { "size must be positive" }
-        val alignedOffset = alignUp(bumpCursor, alignment)
-        if (alignedOffset + size > capacity) {
-            val wrappedAligned = 0L
-            if (wrappedAligned + size > capacity || liveBytes + size > capacity) {
-                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
-            }
-            if (inFlight.any { batch -> batch.reservations.any { it.offset < wrappedAligned + size } }) {
-                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
-            }
-            bumpCursor = wrappedAligned + size
-            liveBytes += size
-            val reservation = Reservation(kind, wrappedAligned, size)
-            pending += reservation
-            return reservation
-        }
-        if (liveBytes + size > capacity) {
-            error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
-        }
-        if (bumpCursor < (inFlight.lastOrNull()?.reservations?.lastOrNull()?.let { it.offset + it.size } ?: 0L)) {
-            val end = alignedOffset + size
-            if (inFlight.any { batch -> batch.reservations.any { res -> res.offset < end && res.offset + res.size > alignedOffset } }) {
-                error("transient arena exhausted: requested=$size live=$liveBytes capacity=$capacity")
-            }
-        }
-        bumpCursor = alignedOffset + size
-        liveBytes += size
-        val reservation = Reservation(kind, alignedOffset, size)
-        pending += reservation
-        return reservation
-    }
-
-    fun seal(token: GpuCompletionToken): Batch {
-        val reservations = ArrayList(pending)
-        val bytes = reservations.sumOf(Reservation::size)
-        pending.clear()
-        pendingStartCursor = bumpCursor
-        if (reservations.isNotEmpty()) {
-            inFlight += InFlightBatch(token, reservations, bytes)
-        }
-        return Batch(reservations, bytes)
-    }
-
-    fun abort() {
-        liveBytes -= pending.sumOf(Reservation::size)
-        bumpCursor = pendingStartCursor
-        pending.clear()
-        if (inFlight.isEmpty() && pending.isEmpty()) {
-            bumpCursor = 0L
-            pendingStartCursor = 0L
-            liveBytes = 0L
-        }
-    }
-
-    fun reclaim(completed: GpuCompletionToken) {
-        while (inFlight.firstOrNull()?.token?.let { it <= completed } == true) {
-            val batch = inFlight.removeFirst()
-            liveBytes -= batch.bytes
-        }
-        if (inFlight.isEmpty() && pending.isEmpty()) {
-            bumpCursor = 0L
-            pendingStartCursor = 0L
-            liveBytes = 0L
-        }
-    }
-
-    fun liveBytes(): Long = liveBytes
-
-    private fun alignUp(value: Long, alignment: Long): Long =
-        if (alignment <= 1L) value else ((value + alignment - 1L) / alignment) * alignment
-}
-
-/** CPU-testable token-keyed free list mirroring VulkanContext retirement. */
-internal class TokenFreeList {
-    private var contextId: Long? = null
-    private var completedValue = -1L
-    private val pending = TreeMap<Long, MutableList<() -> Unit>>()
-
-    @Synchronized
-    fun retire(token: GpuCompletionToken, free: () -> Unit) {
-        requireContext(token)
-        pending.getOrPut(token.value()) { ArrayList() } += free
-    }
-
-    @Synchronized
-    fun collect(completed: GpuCompletionToken) {
-        requireContext(completed)
-        completedValue = maxOf(completedValue, completed.value())
-        val completedEntries = pending.headMap(completedValue, true)
-        val ready = completedEntries.values.toList()
-        completedEntries.clear()
-        for (callbacks in ready) {
-            for (callback in callbacks) callback()
-        }
-    }
-
-    private fun requireContext(token: GpuCompletionToken) {
-        val expected = contextId
-        require(expected == null || expected == token.contextId()) { "completion token belongs to another context" }
-        contextId = token.contextId()
-    }
-
-    @Synchronized
-    fun size(): Int = pending.values.sumOf(List<*>::size)
-}
-
 /** Resource freed only after every CPU snapshot drops it and its last GPU use completes. */
-internal abstract class SnapshotResource(initialToken: GpuCompletionToken) {
+internal abstract class SnapshotResource(initialToken: GpuCompletionToken) : AutoCloseable {
     private var references = 0
     private var lastUse = initialToken
     private var retirementQueued = false
@@ -339,15 +214,13 @@ internal abstract class SnapshotResource(initialToken: GpuCompletionToken) {
     }
 
     @Synchronized
-    fun release(freeList: TokenFreeList) {
+    fun release(reclaimer: DeferredBlasReclaimer) {
         check(references > 0) { "resource has no snapshot reference" }
         references--
         if (references != 0) return
         retirementQueued = true
-        freeList.retire(lastUse, ::destroyResource)
+        reclaimer.defer(this, lastUse)
     }
-
-    protected abstract fun destroyResource()
 }
 
 /** Immutable section-key to resource value. Owner and pins hold independent CPU references. */
@@ -403,19 +276,19 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
     }
 
     @Synchronized
-    fun release(freeList: TokenFreeList) {
+    fun release(reclaimer: DeferredBlasReclaimer) {
         check(ownerLive) { "snapshot owner was already released" }
         ownerLive = false
-        releaseReference(freeList)
+        releaseReference(reclaimer)
     }
 
     @Synchronized
-    private fun releaseReference(freeList: TokenFreeList) {
+    private fun releaseReference(reclaimer: DeferredBlasReclaimer) {
         check(references > 0) { "snapshot is released" }
         if (--references != 0) return
         // Pins retain the immutable snapshot, not each terrain BLAS on every frame.
         // Publish the latest use before dropping its single resource reference.
-        for (group in groups.values) group.release(freeList, lastUse)
+        for (group in groups.values) group.release(reclaimer, lastUse)
     }
 
     private class ResourceGroup<R : SnapshotResource>(val resources: Map<Long, R>) {
@@ -428,13 +301,13 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         fun retain() { references++ }
 
         @Synchronized
-        fun release(freeList: TokenFreeList, token: GpuCompletionToken?) {
+        fun release(reclaimer: DeferredBlasReclaimer, token: GpuCompletionToken?) {
             if (token != null && lastUse?.let { it < token } != false) lastUse = token
             check(references > 0) { "resource group is released" }
             if (--references != 0) return
             for (resource in resources.values) {
                 lastUse?.let(resource::markUsed)
-                resource.release(freeList)
+                resource.release(reclaimer)
             }
         }
     }
@@ -490,10 +363,10 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         }
 
         @Synchronized
-        fun close(freeList: TokenFreeList) {
+        fun close(reclaimer: DeferredBlasReclaimer) {
             if (!live) return
             live = false
-            snapshot.releaseReference(freeList)
+            snapshot.releaseReference(reclaimer)
         }
     }
 }

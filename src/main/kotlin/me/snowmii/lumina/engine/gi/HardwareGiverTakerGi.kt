@@ -360,7 +360,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 me.snowmii.lumina.ReferenceScenario.rendered(frame.width, frame.height)
                 descriptorRing.markUsed(descriptorSlot, token)
                 accelerationBindings.markSubmitted(token)
-                if (LuminaConfig.neeAt) activeState.neeAtLights.submitted()
+                if (LuminaConfig.neeAt) activeState.neeAtLights.submitted(token)
                 if (LuminaConfig.referenceMode) activeState.reference.progress.submitted(LuminaConfig.referenceSamples)
                 neeAtReprojection.submitted(frame)
                 activeState.rrDisocclusion.submitted(token)
