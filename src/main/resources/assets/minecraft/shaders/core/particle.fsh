@@ -63,7 +63,7 @@ void main() {
     fragColor = calculateFinalColor(color);
 #ifdef LUMINA_NORMALS
     // Billboards turn with the camera; world up keeps shading view-independent and
-    // full two-sided diffuse makes the up/down choice irrelevant.
+    // full two-sided diffuse makes the up/down choice irrelevant. Primary decode keeps it up.
     vec3 normal = normalize(mat3(ModelViewMat) * vec3(0.0, 1.0, 0.0));
     LuminaMaterial material = luminaDefaultMaterial();
     material.transmissionWeight = (luminaVanillaEmission > 0.001) ? 0.0 : 1.0;
@@ -77,8 +77,9 @@ void main() {
         luminaVanillaEmission,
         luminaSkyExposure
     );
-    // Cutout marker makes primary decode honour the particle's transmission.
-    luminaGeometricNormal.w += 1.0;
+    // Particle marker (>= 3, still a cutout): primary decode honours the particle's transmission
+    // and keeps its normal world up instead of facing it to the eye per pixel.
+    luminaGeometricNormal.w += 2.0;
     luminaPrimaryOptical.x = -material.transmissionWeight;
     if (color.a < 0.99) {
         luminaPrimaryOptical = vec4(-1.0 - clamp(color.a, 0.01, 0.99), material.specularF0);

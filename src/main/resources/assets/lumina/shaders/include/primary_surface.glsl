@@ -56,6 +56,16 @@ bool reconstructPrimarySurface(ivec2 pixel, vec2 uv, out PrimarySurface surface)
         surface.shadingNormal = -surface.shadingNormal;
         shadingNormal = -shadingNormal;
     }
+    // Particles keep world up: their billboards turn with the camera, and an eye-facing flip
+    // split each one at eye height into sky- and ground-lit halves. Their two-sided diffuse is
+    // symmetric in the eye's side, so mirror the eye into the up hemisphere for the front-only
+    // BSDF sampler. The camera ray itself is taken from the eye, not this direction.
+    if (!isDielectric && geoTexel.w >= 3.0) {
+        surface.geometricNormal = vec3(0.0, 1.0, 0.0);
+        surface.shadingNormal = vec3(0.0, 1.0, 0.0);
+        surface.outgoingDirection.y = abs(surface.outgoingDirection.y);
+        surface.frontFace = true;
+    }
 
     // Raster normals face the eye, and fluid meshes include reverse-wound faces.
     // Neither normal sign nor gl_FrontFacing identifies a submerged camera's exit.
