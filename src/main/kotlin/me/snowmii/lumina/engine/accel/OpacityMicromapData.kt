@@ -6,7 +6,7 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor
 
-/** Four-state, level-4 opacity: 256 microtriangles / 64 bytes per distinct UV triangle. */
+/** Four-state, level-5 opacity: 1024 microtriangles / 256 bytes per distinct UV triangle. */
 internal class OpacityMicromapData(
     val indices: IntArray,
     /** Published arrays are immutable and may be shared between section packets. */
@@ -14,6 +14,14 @@ internal class OpacityMicromapData(
     val geometryUsage: IntArray,
     val geometryEnabled: BooleanArray,
 ) {
+    init {
+        // A bad index or usage count makes the driver's BLAS build read outside the micromap (device lost).
+        require(indices.isEmpty() || triangles.isNotEmpty()) { "opacity indices without micromap triangles" }
+        require(geometryUsage.size == geometryEnabled.size) { "opacity geometry arrays differ" }
+        require(indices.all { it in UNKNOWN..<triangles.size }) { "opacity index outside ${triangles.size} triangles" }
+        require(geometryUsage.sum() == indices.count { it >= 0 }) { "opacity usage counts differ from indices" }
+    }
+
     val uploadBytes: Long get() = if (indices.isEmpty()) 0L else
         budgetAligned(indices.size * Int.SIZE_BYTES.toLong(), ALIGNMENT) +
             budgetAligned(triangles.size * BYTES_PER_TRIANGLE.toLong(), ALIGNMENT) +
@@ -92,7 +100,8 @@ internal class OpacityMicromapData(
                     primitive++
                 }
             }
-            return if (enabled.none { it }) EMPTY else OpacityMicromapData(indices, triangles, usage, enabled)
+            // Uniform-only packets skip the micromap: a null-micromap index buffer faulted NVIDIA BLAS builds.
+            return if (triangles.isEmpty()) EMPTY else OpacityMicromapData(indices, triangles, usage, enabled)
         }
 
         private fun uniformState(data: ByteArray): Int = when {

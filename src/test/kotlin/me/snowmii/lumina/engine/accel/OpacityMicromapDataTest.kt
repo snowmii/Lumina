@@ -113,7 +113,7 @@ class OpacityMicromapDataTest {
     }
 
     @Test
-    fun uniformTrianglesUseSpecialIndicesWithoutAllocatingMicromapData() {
+    fun uniformOnlyPacketsSkipOpacityMicromaps() {
         val attrs = IntArray(TriangleRecord.UINTS)
         attrs[2] = 1f.toBits()
         attrs[5] = 1f.toBits()
@@ -121,11 +121,9 @@ class OpacityMicromapDataTest {
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
         val geometry = SectionGeometry.EMPTY
         val prepared = prepareBlas(fallback)
-        for ((alpha, expected) in listOf(0 to -1, 255 to -2, 256 to -3)) {
-            val opacity = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> alpha })
-            assertContentEquals(intArrayOf(expected), opacity.indices)
-            assertTrue(opacity.triangles.isEmpty())
-            assertEquals(0, opacity.geometryUsage.single())
+        // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
+        for (alpha in listOf(0, 255, 256)) {
+            assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> alpha }))
         }
     }
 
@@ -155,8 +153,7 @@ class OpacityMicromapDataTest {
                 floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)), results.first())
         }
         val replacement = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> 255 })
-        assertContentEquals(intArrayOf(OpacityMicromapData.OPAQUE), replacement.indices)
-        assertTrue(replacement.triangles.isEmpty())
+        assertSame(OpacityMicromapData.EMPTY, replacement)
     }
 
     private fun mask(alpha: (Int, Int) -> Int): AtlasAlphaMask {

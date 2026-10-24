@@ -1090,8 +1090,6 @@ internal class SceneAcceleration(
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_OPACITY_RECORD).use {
                         for (prep in preparedBuilds) {
                             val input = prep.rebuild.input
-                            // Special-index-only packets have no micromap object, but the BLAS
-                            // still consumes their opaque/transparent/unknown index buffer.
                             if (input.opacity.indices.isNotEmpty()) {
                                 val buildScratchAddress = scratchAddress(prep.rebuild.scratchOffset)
                                 prep.opacityIndexAddress = prep.rebuild.micromap.record(cmd, input.opacity, buildScratchAddress) { size, fill ->
