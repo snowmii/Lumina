@@ -32,6 +32,12 @@ object LuminaVkBootstrap {
             VulkanFeatureContributions.register(listOf(VulkanFeature(
                 VulkanPNextStruct(org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR::class.java), "shaderDeviceClock")))
         }
+        // Opt-in: device-lost reports then name the fault (page fault vs. timeout) and faulting addresses.
+        if (java.lang.Boolean.getBoolean("lumina.debug.deviceFault")) {
+            extensions.add("VK_EXT_device_fault")
+            VulkanFeatureContributions.register(listOf(VulkanFeature(VulkanPNextStruct(
+                org.lwjgl.vulkan.VkPhysicalDeviceFaultFeaturesEXT::class.java), "deviceFault")))
+        }
         if (java.lang.Boolean.getBoolean("lumina.profile.pipelineStats")) {
             extensions.add("VK_KHR_pipeline_executable_properties")
             VulkanFeatureContributions.register(listOf(VulkanFeature(VulkanPNextStruct(

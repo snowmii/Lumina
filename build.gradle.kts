@@ -224,6 +224,8 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	providers.gradleProperty("devauth.enabled").orNull?.let { systemProperty("devauth.enabled", it) }
 	// Driver register/spill statistics per Lumina compute pipeline, logged as "lumina-pipeline".
 	providers.gradleProperty("profile.pipelineStats").orNull?.let { systemProperty("lumina.profile.pipelineStats", it) }
+	// VK_EXT_device_fault details in device-lost reports (GpuBreadcrumbs).
+	providers.gradleProperty("lumina.debug.deviceFault").orNull?.let { systemProperty("lumina.debug.deviceFault", it) }
 	providers.gradleProperty("devauth.account").orNull?.let { systemProperty("devauth.account", it) }
 	providers.gradleProperty("devauth.microsoft.oauth2.grant-flow").orNull?.let {
 		systemProperty("devauth.microsoft.oauth2.grant-flow", it)

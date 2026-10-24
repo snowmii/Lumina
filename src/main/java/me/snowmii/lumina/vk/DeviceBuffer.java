@@ -15,7 +15,11 @@ import org.lwjgl.vulkan.VkPhysicalDevice;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.Deque;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * One Vulkan buffer + dedicated memory allocation.
@@ -84,8 +88,42 @@ public final class DeviceBuffer {
 			VulkanAlignments.requireAligned(
 				address, VulkanAlignments.MIN_BUFFER_DEVICE_ADDRESS, "Buffer device address"
 			);
+			if (TRACK_ADDRESSES) {
+				LIVE_ADDRESSES.put(buffer, new long[] {address, size});
+			}
 			return address;
 		}
+	}
+
+	// Opt-in (-Dlumina.debug.deviceFault=true): lets a device fault name the buffer it hit.
+	private static final boolean TRACK_ADDRESSES = Boolean.getBoolean("lumina.debug.deviceFault");
+	private static final Map<Long, long[]> LIVE_ADDRESSES = new ConcurrentHashMap<>();
+	private static final Deque<long[]> DESTROYED_ADDRESSES = new ConcurrentLinkedDeque<>();
+
+	/** Which device-address buffer, live or recently destroyed, holds {@code address}. */
+	public static String describeAddress(final long address) {
+		if (!TRACK_ADDRESSES) {
+			return "address tracking off";
+		}
+		long[] below = null;
+		for (final long[] range : LIVE_ADDRESSES.values()) {
+			if (Long.compareUnsigned(range[0], address) <= 0) {
+				if (Long.compareUnsigned(address - range[0], range[1]) < 0) {
+					return "inside live buffer 0x" + Long.toHexString(range[0]) + " size " + range[1];
+				}
+				if (below == null || Long.compareUnsigned(range[0], below[0]) > 0) {
+					below = range;
+				}
+			}
+		}
+		for (final long[] range : DESTROYED_ADDRESSES) {
+			if (Long.compareUnsigned(address - range[0], range[1]) < 0) {
+				return "inside DESTROYED buffer 0x" + Long.toHexString(range[0]) + " size " + range[1];
+			}
+		}
+		return "outside " + LIVE_ADDRESSES.size() + " live buffers" + (below == null ? "" :
+			"; nearest below 0x" + Long.toHexString(below[0]) + " size " + below[1] +
+				", past its end by 0x" + Long.toHexString(address - below[0] - below[1]));
 	}
 
 	/**
@@ -193,6 +231,13 @@ public final class DeviceBuffer {
 		}
 		if (bufferToDestroy != 0L) {
 			VK10.vkDestroyBuffer(device, bufferToDestroy, null);
+			final long[] range = TRACK_ADDRESSES ? LIVE_ADDRESSES.remove(bufferToDestroy) : null;
+			if (range != null) {
+				DESTROYED_ADDRESSES.addFirst(range);
+				while (DESTROYED_ADDRESSES.size() > 256) {
+					DESTROYED_ADDRESSES.pollLast();
+				}
+			}
 		}
 		if (ownsMemory && memoryToFree != 0L) {
 			VK10.vkFreeMemory(device, memoryToFree, null);
