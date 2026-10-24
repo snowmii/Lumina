@@ -182,8 +182,9 @@ def water_boundary_regressions():
             if dielectric and hops < 8:
                 hops += 1
         assert vertex == expected
-    # The deferred NEE pass restores water's canonical IOR after the half-precision request.
-    assert "(flags & 8u) != 0u ? LUMINA_WATER_IOR : bIor.y" in taker
+    # The deferred NEE pass reads the medium IOR at full precision, so water keeps its canonical IOR.
+    assert "at[b + 12u * stride] = floatBitsToUint(mediumIor);" in taker
+    assert "uintBitsToFloat(at[b + 12u * stride])," in taker
     assert taker.index("sampleRadiance += throughput * atDirect(") < taker.index("if (!continuation) break")
     for limit in (0, 1, 2, 4):
         vertices = list(range(limit + 1))
@@ -473,7 +474,7 @@ float luminaResolveEmissionLevel(float level, vec2 uv) {
     return level >= 0.0 ? level : -level * textureLod(luminaMaterialAtlas, vec3(uv, 2.0), 0.0).g;
 }
 vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
-    return luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * level * 3.5;
+    return luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * level;
 }
 vec3 luminaCachedSkyRadiance(vec3 d, vec3 sun) {
     return skyColor.rgb * (.1 + 3.0 * max(d.y, 0.0)) * (1.0 + 5.0 * pow(max(dot(d, sun), 0.0), 24.0));
@@ -577,7 +578,7 @@ vec3 luminaAtmosphereDisks(vec3 d, vec3 a, float b, vec3 c, float e, float f) { 
                 assert packed[4:11] == (1, 0, 0, 0, 0, 1, 0), packed
                 for channel, srgb in enumerate((.8, .4, .2)):
                     baked = struct.unpack("f", struct.pack("I", values[offsets[0] + triangle*28 + 25 + channel]))[0]
-                    assert isclose(baked, ((srgb+.055)/1.055)**2.4 * 3.5, rel_tol=1e-5)
+                    assert isclose(baked, ((srgb+.055)/1.055)**2.4, rel_tol=1e-5)
                     if channel == 0: assert isclose(packed[11], baked*.5, rel_tol=1e-6)
             assert values[cursor:] == (0xDEADBEEF,) * 16
             proxy_count = values[7]

@@ -11,12 +11,9 @@ layout(location = 0) out vec4 fragColor;
 
 void main() {
     // screenquad emits clip XY = texCoord * 2 - 1; ProjMat already contains
-    // the backend's Y convention. Two points also handle jitter and view bobbing.
+    // the backend's Y convention. The view ray at z = -1 keeps the jitter terms [2][0] / [2][1].
     vec2 ndc = texCoord * 2.0 - 1.0;
-    mat4 inverseProjection = inverse(ProjMat);
-    vec4 nearPoint = inverseProjection * vec4(ndc, 1.0, 1.0);
-    vec4 farPoint = inverseProjection * vec4(ndc, 0.5, 1.0);
-    vec3 viewRay = farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w;
+    vec3 viewRay = vec3((ndc.x + ProjMat[2][0]) / ProjMat[0][0], (ndc.y + ProjMat[2][1]) / ProjMat[1][1], -1.0);
 
     // Transform view ray to world space using camera view rotation.
     // ModelViewMat is the camera view rotation; its transpose is its inverse.
@@ -49,5 +46,6 @@ void main() {
         diskRadius
     );
 
-    fragColor = vec4(skyRadiance, 1.0);
+    // The sun disk exceeds half-float range; +Inf would poison the sky texture, DLSS and exposure.
+    fragColor = vec4(clamp(skyRadiance, vec3(0.0), vec3(65504.0)), 1.0);
 }

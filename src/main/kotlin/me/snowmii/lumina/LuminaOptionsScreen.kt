@@ -259,7 +259,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private fun intensityOption(key: String, initial: Double, setter: (Double) -> Unit) = OptionInstance(
         key,
         OptionInstance.noTooltip(),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 19.9 + 0.1) * 20.0).roundToInt() / 10.0}")) },
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 19.9 + 0.1) * 10.0).roundToInt() / 10.0}")) },
         OptionInstance.UnitDouble.INSTANCE,
         (initial - 0.1) / 19.9,
         { setter(it * 19.9 + 0.1) },

@@ -40,16 +40,15 @@ layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMot
 #include "rt_query.glsl"
 
 bool luminaFinite(vec3 value) { return !any(isnan(value)) && !any(isinf(value)); }
-const float LUMINA_BLOCK_LIGHT_SCALE = 3.5;
 // Block emitter radiance at one atlas point, before block-light intensity. BSDF hits, NEE samples and the
 // NEE power bake all evaluate this, so MIS partners and light selection see the same per-texel emitter.
 vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
-    return luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0))) * texel.a * level * LUMINA_BLOCK_LIGHT_SCALE;
+    return luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0))) * texel.a * level;
 }
 vec3 evaluateHitEmission(LuminaBounceHit hit, vec3 rayDirection, float blockLightIntensity) {
     if (!luminaHasBrightness(hit.emissionLevel)) return vec3(0.0);
     if (hit.blockMaterial) return luminaBlockEmission(hit.texel, hit.tint, hit.emissionLevel) * blockLightIntensity;
-    return luminaDirectBrightness(hit.texel, hit.emissionLevel, blockLightIntensity * LUMINA_BLOCK_LIGHT_SCALE);
+    return luminaDirectBrightness(hit.texel, hit.emissionLevel, blockLightIntensity);
 }
 
 float luminaPixelConeSpread(mat4 proj, vec2 size) {

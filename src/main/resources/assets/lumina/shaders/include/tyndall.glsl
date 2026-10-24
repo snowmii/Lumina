@@ -5,10 +5,8 @@
 
 vec3 luminaCameraRayDirection(vec2 uv) {
     vec2 ndc = uv * 2.0 - 1.0;
-    mat4 invProj = inverse(projection);
-    vec4 nearPoint = invProj * vec4(ndc, 1.0, 1.0);
-    vec4 farPoint = invProj * vec4(ndc, 0.5, 1.0);
-    vec3 viewRay = farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w;
+    // View ray at z = -1; [2][0] / [2][1] carry the sub-pixel jitter.
+    vec3 viewRay = vec3((ndc.x + projection[2][0]) / projection[0][0], (ndc.y + projection[2][1]) / projection[1][1], -1.0);
     return normalize(mat3(viewToWorld) * viewRay);
 }
 

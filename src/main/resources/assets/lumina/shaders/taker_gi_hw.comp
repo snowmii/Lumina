@@ -129,8 +129,8 @@ vec3 atUnpackDirection(uint packed) {
 }
 
 // Request region (NeeAtLights header 30/31): one count word per pixel (bit 31: valid primary),
-// then `slots` 16-word requests, word-major across pixels so a warp's stores and loads coalesce.
-const uint AT_REQUEST_WORDS = 16u;
+// then `slots` 14-word requests, word-major across pixels so a warp's stores and loads coalesce.
+const uint AT_REQUEST_WORDS = 14u;
 uint atRequestBase(uint pixelIndex, uint slot) {
     uint pixels = atHdr(16) * atHdr(17);
     return atHdr(30) + pixels + slot * AT_REQUEST_WORDS * pixels + pixelIndex;
@@ -150,12 +150,13 @@ void atStoreRequest(uint pixelIndex, uint slot, vec3 position, vec3 normal, vec3
     at[b + 4u * stride] = atPackDirection(geometricNormal);
     at[b + 5u * stride] = atPackDirection(outgoing);
     at[b + 6u * stride] = packHalf2x16(t.rg);
-    at[b + 7u * stride] = packHalf2x16(vec2(t.b, mediumIor));
+    at[b + 7u * stride] = packHalf2x16(vec2(t.b, 0.0));
     at[b + 8u * stride] = floatBitsToUint(remaining);
     at[b + 9u * stride] = packUnorm4x8(vec4(material.diffuseAlbedo, material.transmissionWeight));
     at[b + 10u * stride] = packUnorm4x8(vec4(material.specularF0, 0.0)) | (flags << 24u);
     at[b + 11u * stride] = packUnorm2x16(vec2(material.linearRoughness, material.diffuseWeight));
-    at[b + 12u * stride] = floatBitsToUint(material.ior);
+    // NEE vertices are never dielectric, so the medium IOR takes the surface IOR's word at full precision.
+    at[b + 12u * stride] = floatBitsToUint(mediumIor);
     at[b + 13u * stride] = packUnorm4x8(vec4(mediumColor, 0.0)) | (uint(clamp(continuationRays, 0, 255)) << 24u);
 }
 
@@ -188,8 +189,7 @@ void atNeeMain() {
         vec3 geometricNormal = atUnpackDirection(at[b + 4u * stride]);
         vec3 outgoing = atUnpackDirection(at[b + 5u * stride]);
         vec2 rg = unpackHalf2x16(at[b + 6u * stride]);
-        vec2 bIor = unpackHalf2x16(at[b + 7u * stride]);
-        vec3 throughput = vec3(rg, bIor.x);
+        vec3 throughput = vec3(rg, unpackHalf2x16(at[b + 7u * stride]).x);
         vec4 albedo = unpackUnorm4x8(at[b + 9u * stride]);
         uint word10 = at[b + 10u * stride];
         uint flags = word10 >> 24u;
@@ -201,15 +201,14 @@ void atNeeMain() {
         material.specularF0 = unpackUnorm4x8(word10).rgb;
         material.linearRoughness = roughness.x;
         material.diffuseWeight = roughness.y;
-        material.ior = uintBitsToFloat(at[b + 12u * stride]);
+        material.ior = 1.5;
         LuminaSurface continuationMaterial = material;
         if ((flags & 1u) != 0u) continuationMaterial.diffuseWeight = 0.0;
         // Stage 9 must enclose stages 10-12 here too, or the inclusive row reads below its children.
         LUMINA_PROFILE_BEGIN(nee);
         radiance += throughput * atDirect(position, normal, geometricNormal, outgoing, material, continuationMaterial,
             int(word13 >> 24u), tile, (flags & 2u) != 0u, uintBitsToFloat(at[b + 8u * stride]), 0.0, 0.0,
-            // Half precision moves water's IOR off the canonical value the surface hit must match.
-            (flags & 4u) != 0u, (flags & 8u) != 0u, (flags & 8u) != 0u ? LUMINA_WATER_IOR : bIor.y,
+            (flags & 4u) != 0u, (flags & 8u) != 0u, uintBitsToFloat(at[b + 12u * stride]),
             unpackUnorm4x8(word13).rgb, throughput, 1.0, feedback, seed);
         LUMINA_PROFILE_END(9, nee);
     }
@@ -297,6 +296,7 @@ void main() {
     // A glass/water or mirror primary takes its guides from the receiver of the first radiance
     // segment (sample 0, transmission branch), which is deterministic; otherwise they're traced after.
     bool guidePending = (atMode & 2u) != 0u && valid && (primarySplit || luminaExactDelta(primary.material));
+    uint packedShaft = 0u;
     for (int sampleIndex = 0; valid && sampleIndex < spp; ++sampleIndex) {
     for (int branch = 0; branch < (primarySplit ? 2 : 1); ++branch) {
         // Branch 0 is the ordinary radiance path (transmission at a dielectric primary).
@@ -418,6 +418,17 @@ void main() {
                         throughput *= clamp(material.transmissionWeight, 0.0, 1.0) * (1.0 - primaryReflectance);
                         refracted = true;
                     }
+                } else if (vertex == 0 && primarySplit && !reflectionBranch && inMedium && !water && !frontFace) {
+                    vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4));
+                    if (dot(transmitted, transmitted) > 1.0e-8) {
+                        float exitReflectance = luminaDielectricFresnel(clamp(dot(normal, outgoing), 0.0, 1.0), n1, n2);
+                        direction = normalize(transmitted);
+                        throughput *= clamp(material.transmissionWeight, 0.0, 1.0) * (1.0 - exitReflectance);
+                        refracted = true;
+                    } else {
+                        direction = reflect(-outgoing, normal);
+                        refracted = false;
+                    }
                 } else {
                     LuminaDielectricSample event = luminaSampleDielectric(-outgoing, normal, n1, n2,
                         material.transmissionWeight, seed);
@@ -455,8 +466,10 @@ void main() {
                 if (glass.distance > 0.0 && glass.distance < remaining) {
                     bool intoWater = glass.exitCell == LUMINA_CELL_WATER;
                     float outsideIor = intoWater ? LUMINA_WATER_IOR : 1.0;
-                    // Absorption, exit Fresnel and the exit radiance scale.
+                    // Absorption, the exit face's transmission weight and Fresnel (weight squared across
+                    // the slab, as atVisibleThroughGlass), and the exit radiance scale.
                     throughput *= luminaBeerLambert(mediumColor, glass.distance) * glass.transmission *
+                        clamp(material.transmissionWeight, 0.0, 1.0) *
                         (material.ior * material.ior) / (outsideIor * outsideIor);
                     // Parallel slabs into air, and glass floors under water, have a distant-light NEE
                     // counterpart (atVisibleThroughGlass); side exits stay BSDF-owned.
@@ -518,6 +531,12 @@ void main() {
                 luminaResolveDielectricContact(direction, coneWidth, coneSpread, hit);
             LUMINA_PROFILE_SCOPE_END(1, bsdfRay, TAKER_SCOPE_QUERY);
             float segment = hasHit ? hit.distance : remaining;
+            // Shafts seen through a primary water surface or glass: panes/water resolve at depth 0,
+            // while full glass blocks exit at depth 1 (still vertex 0). Pack (travelled, segment) into
+            // one uint so only a single 32-bit register stays live across the bounce loop.
+            if (fogEnabled && packedShaft == 0u && vertex == 0 && sampleIndex == 0 && primarySplit && !reflectionBranch && (!inMedium || mediumWater)) {
+                packedShaft = packHalf2x16(vec2(travelled, segment));
+            }
             if (inMedium && !mediumWater) throughput *= luminaBeerLambert(mediumColor, segment);
             else if (fogEnabled) throughput *= luminaTyndallTransmittance(origin, direction, segment, inMedium && mediumWater);
             else if (inMedium) throughput *= luminaWaterBeerLambert(segment);
@@ -638,8 +657,30 @@ void main() {
     if (fogEnabled) {
         // Sky and surface pixels share the same foreground-medium transport. The sky
         // supplies boundary radiance beyond the local ray-scene extent.
-        radiance += luminaEvaluateSegmentTyndall(eye, viewDirection, cameraDistance,
-            luminaTyndallDensity(), cameraWater, seed);
+        vec2 shaftSpan = unpackHalf2x16(packedShaft);
+        vec3 shaftOrigin = eye, shaftDirection = viewDirection, shaftWeight = vec3(1.0);
+        bool shaftWater = cameraWater;
+        if (packedShaft != 0u) {
+            bool primaryWater = primary.opticalTexel.x > 1.5;
+            shaftWater = primaryWater ? primary.frontFace : cameraWater;
+            float n1 = cameraWater ? LUMINA_WATER_IOR : (primary.frontFace ? 1.0 : primary.material.ior);
+            float n2 = primary.frontFace ? primary.material.ior : 1.0;
+            vec3 insideDir = refract(-primary.outgoingDirection, primary.shadingNormal, n1 / max(n2, 1.0e-4));
+            insideDir = dot(insideDir, insideDir) > 1.0e-8 ? normalize(insideDir) : viewDirection;
+            shaftDirection = primaryWater ? insideDir : viewDirection;
+            vec3 exitPos = primaryWater ? primary.surfacePos : primary.surfacePos + insideDir * (shaftSpan.x + 0.003);
+            shaftOrigin = luminaOffsetRayOrigin(exitPos, primary.geometricNormal, shaftDirection);
+            float tWeight = clamp(primary.material.transmissionWeight, 0.0, 1.0) * (1.0 - primaryReflectance);
+            shaftWeight = primaryWater
+                ? cameraTransmission * tWeight * (n1 * n1) / (n2 * n2)
+                : cameraTransmission * luminaBeerLambert(luminaTranslucentTransmittance(primary.material.diffuseAlbedo, primary.opticalTexel.w), max(shaftSpan.x, 1.0)) * (tWeight * tWeight);
+        }
+        for (int segmentIndex = 0; segmentIndex < (packedShaft != 0u && shaftSpan.y > 0.0 ? 2 : 1); ++segmentIndex) {
+            bool shaft = segmentIndex == 1;
+            radiance += (shaft ? shaftWeight : vec3(1.0)) * luminaEvaluateSegmentTyndall(shaft ? shaftOrigin : eye,
+                shaft ? shaftDirection : viewDirection, shaft ? shaftSpan.y : cameraDistance,
+                luminaTyndallDensity(), shaft ? shaftWater : cameraWater, seed);
+        }
     }
     if (deferNee()) {
         // The NEE pass adds direct light, then clamps, accumulates and writes feedback.

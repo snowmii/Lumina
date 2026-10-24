@@ -305,7 +305,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     companion object {
         const val HEADER_WORDS = 32
         /** Must match AT_REQUEST_WORDS in taker_gi_hw.comp. */
-        const val REQUEST_WORDS = 16L
+        const val REQUEST_WORDS = 14L
         private val WORKER = java.util.concurrent.Executors.newSingleThreadExecutor {
             Thread(it, "lumina-nee-at-catalog").apply { isDaemon = true }
         }

@@ -163,7 +163,9 @@ vec3 luminaAtmosphereDisks(vec3 viewDir, vec3 sunDir, float sunIntensity,
             // When sun center dips below horizon, visible top rim still transmits through horizon air
             vec3 safeSunDir = atSun.y < 0.0 ? normalize(vec3(atSun.x, 0.0, atSun.z)) : atSun;
             vec3 sunTransmittance = exp(-luminaOpticalDepthToSun(ro, safeSunDir));
-            skyRadiance += sunTransmittance * (sunIntensity * sunOverlap * horizonFade) * (150.0 * limb);
+            // Same solid-angle normalization as luminaSunDiskRadiance, so the visible disk matches its reflections.
+            float projectedRadiusSquared = max(sin2Max, 1.0e-8);
+            skyRadiance += sunTransmittance * (sunIntensity * sunOverlap * horizonFade) * limb / (LUMINA_PI * projectedRadiusSquared * 0.8);
         }
     }
 

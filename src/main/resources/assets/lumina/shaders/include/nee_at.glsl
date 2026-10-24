@@ -99,6 +99,10 @@ bool atTraceDistantConnection(vec3 origin, vec3 internal, float reach, float wat
     if (!atVisibleThroughGlass(exitOrigin, light, externalDirection, reach - boundary, outside, externalRays)) return false;
     connectionRays = 1 + externalRays;
     transmission = outside * water * (waterIor * waterIor);
+#ifdef LUMINA_TYNDALL_MEDIUM
+    // Above the surface the BSDF continuation crosses height fog; the connection must too.
+    if ((samplingInfo.z & 32) != 0) transmission *= luminaTyndallTransmittance(exitOrigin, externalDirection, reach - boundary, false);
+#endif
     return true;
 }
 
@@ -201,8 +205,9 @@ vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
     if (!visible) return vec3(0.0);
     LUMINA_PROFILE_BEGIN(selectedShading);
     if (chosen.light > 0u && chosen.light < AT_DISTANT) emitted = atSky(chosen.direction) * transmission;
+    // The sun's horizon overlap matches atSunTargetDirect and the BSDF sky miss.
     else if (chosen.light == 0u) emitted = luminaSunDiskRadiance(chosen.direction, sunDirection.xyz,
-        celestialParams.x, celestialParams.z) * luminaCachedCelestialTransmittance(false) * transmission;
+        atSunTargetDirect(), celestialParams.z) * luminaCachedCelestialTransmittance(false) * transmission;
     // RTXPT late WRS MIS: do the source lookup and BSDF evaluation only after visibility.
     // Candidate count is not a fabricated directional PDF.
     float chosenGlobalPdf = chosen.globalPdf >= 0.0 ? chosen.globalPdf : atGlobalPdf(chosen.light);

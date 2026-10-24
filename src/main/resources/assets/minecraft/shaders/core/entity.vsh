@@ -66,11 +66,15 @@ void main() {
     sphericalVertexDistance = fog_spherical_distance(Position);
     cylindricalVertexDistance = fog_cylindrical_distance(Position);
 
-#ifdef PER_FACE_LIGHTING
+// Lumina shades entities itself; vanilla's directional light would bake into the G-buffer albedo.
+#if defined(PER_FACE_LIGHTING) && defined(LUMINA_NORMALS)
+    vertexPerFaceColorBack = Color;
+    vertexPerFaceColorFront = Color;
+#elif defined(PER_FACE_LIGHTING)
     vec2 light = minecraft_compute_light(Light0_Direction, Light1_Direction, Normal);
     vertexPerFaceColorBack = minecraft_mix_light_separate(-light, Color);
     vertexPerFaceColorFront = minecraft_mix_light_separate(light, Color);
-#elif defined(NO_CARDINAL_LIGHTING)
+#elif defined(NO_CARDINAL_LIGHTING) || defined(LUMINA_NORMALS)
     vertexColor = Color;
 #else
     vertexColor = minecraft_mix_light(Light0_Direction, Light1_Direction, Normal, Color);

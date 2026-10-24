@@ -122,6 +122,7 @@ void main() {
         barrier();
         // Aggregate equal indices before global atomics. A single dominant sun must
         // not serialize millions of atomic increments to one global cache line.
+        // ponytail: an O(64) shared scan per lane measured faster than a subgroup leader-election loop.
         if (lane == 0u) {
             uint valid = 0u;
             for (uint i = 0u; i < 64u; ++i) valid += scan[i] < count ? 1u : 0u;
@@ -140,8 +141,10 @@ void main() {
     }
     if (phase == 2) {
         float blockScale = pow(max(cameraOffset.w, 0.0), 0.8);
-        float sunPower = sunDirection.y > 0.0 ? pow(max(celestialParams.x
-            * dot(luminaCachedCelestialTransmittance(false), vec3(0.2126, 0.7152, 0.0722)), 0.0), 0.8) : 0.0;
+        // Twilight keeps the sun while its disk overlaps the horizon, like atDirect and the sky miss.
+        float sunOverlap = luminaSunHorizonOverlap(asin(clamp(sunDirection.y, -1.0, 1.0)), LUMINA_HORIZON_OFFSET, celestialParams.z);
+        float sunPower = pow(max(celestialParams.x * sunOverlap
+            * dot(luminaCachedCelestialTransmittance(false), vec3(0.2126, 0.7152, 0.0722)), 0.0), 0.8);
         float blockPower = uintBitsToFloat(at[8]) * blockScale;
         float skyPower = uintBitsToFloat(at[24]);
         float sum = blockPower + skyPower + sunPower;
