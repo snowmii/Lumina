@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.SectionBuildPacket
+import me.snowmii.lumina.engine.accel.compensateSmallEmitters
 import me.snowmii.lumina.engine.accel.packHwSectionAccel
 import me.snowmii.lumina.engine.accel.prepareBlas
 import me.snowmii.lumina.engine.material.DynamicRayMaterial
@@ -165,6 +166,7 @@ object DynamicGeometryCapture {
                     dynamicTransform = batch.transform)
             }
             val accel = packHwSectionAccel(packed)
+            compensateSmallEmitters(accel.vertices, accel.attrs, accel.triangleCount)
             // Dynamic captures are all non-opaque, so packHwSectionAccel preserves primitive order.
             // The otherwise unused tint alpha byte carries average vertex coverage.
             for (i in 0..<packed.count) {

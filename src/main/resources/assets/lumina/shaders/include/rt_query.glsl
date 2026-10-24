@@ -91,10 +91,11 @@ LuminaTriangle luminaLoadTriangle(uvec2 attr) {
     return luminaLoadTriangle(geometry[attr.x], attr.y);
 }
 
+// Negative levels are per texel: |level| times the atlas emission weight (LabPBR or the vanilla rule).
 float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
     if (encodedLevel >= 0.0) return encodedLevel;
 #ifdef LUMINA_PBR_EMISSION_ATLAS
-    return textureLod(LUMINA_PBR_EMISSION_ATLAS, vec3(uv, 2.0), 0.0).g;
+    return -encodedLevel * textureLod(LUMINA_PBR_EMISSION_ATLAS, vec3(uv, 2.0), 0.0).g;
 #else
     return 0.0;
 #endif
@@ -307,7 +308,7 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
     hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
     hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
-        : textureLod(luminaMaterialAtlas, vec3(hit.uv, 2.0), hit.lod).g;
+        : -tri.emissionLevel * textureLod(luminaMaterialAtlas, vec3(hit.uv, 2.0), hit.lod).g;
 }
 
 bool luminaRayQueryNearestMaterial(
@@ -492,7 +493,7 @@ bool luminaRayQueryNearestMaterial(
         result.isWater = materialIor < 1.38;
         result.ior = result.isWater ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
         if (tri.emissionLevel < 0.0) {
-            result.emissionLevel = properties.g;
+            result.emissionLevel = -tri.emissionLevel * properties.g;
         }
     }
 #ifdef LUMINA_PROFILE_TAKER

@@ -3,7 +3,8 @@ package me.snowmii.lumina
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.geometry.EmissiveCellResolver
-import me.snowmii.lumina.engine.geometry.normalizedLightLevel
+import me.snowmii.lumina.engine.geometry.EmitterCells
+import me.snowmii.lumina.engine.material.vanillaEmissionWeight
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -59,14 +60,40 @@ class TriangleTest {
 
 
     @Test
-    fun `pbr emission is encoded separately from vanilla fallback`() {
-        assertEquals(14f / 15f, normalizedLightLevel(0f, 14f), 1e-6f)
-        val encodedPbr = normalizedLightLevel(0.35f, 15f)
-        assertEquals(-0.35f, encodedPbr, 1e-6f)
+    fun `emission resolves per texel and partial models carry their light level's flux`() {
+        val cells = EmitterCells()
+        // Torch: inner faces, flame covers 30% -> per texel, boosted to 14/15 of a glowstone's emissive area.
+        cells.add(1, 14f / 15f, false, 0.078f, 0.3f, onBoundary = false)
+        cells.add(1, 14f / 15f, false, 0.078f, 0.3f, onBoundary = false)
+        val torch = cells.emission(1)
+        assertTrue(torch < 0f)
+        assertEquals(14f / 15f * 6f * 0.277f, -torch * 2f * 0.078f * 0.3f, 1e-4f)
+        // Full cube (jack o'lantern): face texels only, never boosted, sides carry no weight.
+        cells.add(2, 1f, false, 1f, 0.26f, onBoundary = true)
+        cells.add(2, 1f, false, 1f, 0f, onBoundary = true)
+        assertEquals(-1f, cells.emission(2))
+        // Dark vanilla emitter (magma): no glow texels -> uniform.
+        cells.add(3, 0.2f, false, 1f, 0.001f, onBoundary = true)
+        assertEquals(0.2f, cells.emission(3))
+        // LabPBR on a block without light: per texel at x1, even when sparse.
+        cells.add(4, 0f, true, 1f, 0.001f, onBoundary = false)
+        assertEquals(-1f, cells.emission(4))
+        cells.clear()
+        cells.add(1, 1f, false, 1f, 0.5f, onBoundary = true)
+        assertEquals(-1f, cells.emission(1))
 
         val builder = PackedTrianglesBuilder()
-        builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, true, false, encodedPbr, 0)
-        assertEquals(encodedPbr, builder.buildHw().posUvLight[15])
+        builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, true, false, 1f, 1)
+        builder.resolveEmission { -0.5f }
+        assertEquals(-0.5f, builder.buildHw().posUvLight[15])
+    }
+
+    @Test
+    fun `vanilla rule keeps pumpkin dark and flames bright`() {
+        assertEquals(0f, vanillaEmissionWeight(0xFFE3901D.toInt())) // pumpkin_side orange
+        assertEquals(0f, vanillaEmissionWeight(0xFF6B5132.toInt())) // campfire log brown
+        assertEquals(1f, vanillaEmissionWeight(0xFFFFF5B0.toInt())) // torch flame
+        assertEquals(0f, vanillaEmissionWeight(0x00FFFFFF)) // transparent
     }
 
     @Test

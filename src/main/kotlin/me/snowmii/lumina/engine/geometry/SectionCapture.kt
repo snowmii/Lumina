@@ -71,6 +71,7 @@ private class CaptureScratch {
     val quadUvs = FloatArray(8)
     val quadColors = FloatArray(12)
     val builder = PackedTrianglesBuilder()
+    val emitters = EmitterCells()
 }
 
 /** Per-worker scratch — SectionCompiler captures on ForkJoin threads. */
@@ -98,15 +99,20 @@ fun captureSectionQuads(
 ): SectionCapture {
     val scratch = captureScratch.get()
     val builder = scratch.builder
+    val emitters = scratch.emitters
     builder.clear()
+    emitters.clear()
     var hasTranslucent = false
     walkQuads(SectionQuadConsumer { layer, vertices, uvs, colors, meshEmission ->
         val opaque = layer == ChunkSectionLayer.SOLID
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
         hasTranslucent = hasTranslucent || translucent
         val cell = EmissiveCellResolver.cellIndexFromQuad(vertices)
-        val emission = normalizedLightLevel(PbrMaterialAtlases.emissionCandidateStrength(uvs),
-            meshEmission.toFloat())
+        val mapped = PbrMaterialAtlases.emissionMapped(uvs)
+        // Placeholder until the cell resolves; see EmitterCells.
+        val emission = if (meshEmission > 0 || mapped) 1f else 0f
+        if (emission != 0f) emitters.add(cell, meshEmission / 15f, mapped, quadArea(vertices),
+            PbrMaterialAtlases.emissiveCoverage(uvs), quadOnCellBoundary(vertices))
         if (translucent &&
             (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))) {
             colors.fill(1f)
@@ -115,6 +121,7 @@ fun captureSectionQuads(
         builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout)
         builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout)
     })
+    builder.resolveEmission(emitters::emission)
     val fallback = builder.buildHw()
     return SectionCapture(epoch, connectivity, fallback,
         CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),

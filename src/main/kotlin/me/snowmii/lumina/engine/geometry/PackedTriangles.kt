@@ -83,6 +83,14 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         count++
     }
 
+    /** Replace each emissive triangle's placeholder level with its cell's resolved level. */
+    fun resolveEmission(level: (cell: Int) -> Float) {
+        for (i in 0..<count) {
+            val index = i * PackedTriangles.FLOATS_PER_TRI + 15
+            if (posUvLight[index] != 0f) posUvLight[index] = level(PackedTriangles.cellIndex(meta[i]))
+        }
+    }
+
     fun clear() {
         count = 0
         trianglePositions.clear()

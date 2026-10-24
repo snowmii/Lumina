@@ -72,7 +72,9 @@ void luminaWriteTerrainSurface(
     if (material.ambientOcclusion < 0.999) {
         baseColor *= clamp(material.ambientOcclusion, 0.15, 1.0);
     }
-    float emissionStrength = material.emissionMapped ? material.emissionStrength : vanillaEmissionLevel;
+    // Per-texel weight: LabPBR emission as is, or the vanilla bright-texel rule scaled by the block light level.
+    float emissionStrength = material.emissionMapped ? material.emissionStrength
+        : material.emissionStrength * vanillaEmissionLevel;
     // Keep the raster depth at FP32 precision so later foreground draws can invalidate this surface.
     luminaPosition = vec4(viewPosition, gl_FragCoord.z);
     luminaPrimaryMaterial = vec4(baseColor, material.diffuseWeight);

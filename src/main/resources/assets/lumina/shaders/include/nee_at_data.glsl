@@ -194,6 +194,17 @@ void atWriteFeedback(uint base, uint index, uint stride, AtFeedback r) {
 uint atHash(ivec3 c) { return uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u; }
 uint atTriangleBase(uint light) { return atHdr(1) + (light - AT_DISTANT) * 28u; }
 vec3 atVec(uint b) { return vec3(uintBitsToFloat(at[b]), uintBitsToFloat(at[b + 1u]), uintBitsToFloat(at[b + 2u])); }
+// Radiance at a triangle point before block-light intensity: the same per-texel evaluation as a BSDF hit,
+// so NEE, its MIS partner and the power bake agree. Barycentric weights uv1 by x and uv2 by y.
+vec3 atEmitterRadiance(uint light, vec2 barycentric) {
+    uint b = atTriangleBase(light);
+    vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
+    vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
+    vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
+    vec2 uv = uv0 * (1.0 - barycentric.x - barycentric.y) + uv1 * barycentric.x + uv2 * barycentric.y;
+    float level = luminaResolveEmissionLevel(uintBitsToFloat(at[b + 7u]), uv);
+    return luminaBlockEmission(textureLod(blockAtlas, uv, 0.0), unpackUnorm4x8(at[b + 11u]).rgb, level);
+}
 vec3 atTriangleOrigin(uint b) {
     return vec3(ivec3(at[b], at[b + 1u], at[b + 2u]) - sceneData.xyz) * 16.0 + atVec(b + 4u);
 }

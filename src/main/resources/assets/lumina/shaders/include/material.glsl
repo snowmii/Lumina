@@ -83,7 +83,7 @@ LuminaMaterial luminaDefaultMaterial() {
     material.specularF0 = vec3(0.04);
     material.linearRoughness = 1.0;
     material.diffuseWeight = 1.0;
-    material.emissionStrength = 0.0;
+    material.emissionStrength = 1.0; // Untextured entities and particles emit their vanilla level uniformly.
     material.emissionMapped = false;
     material.transmissionWeight = 0.0;
     material.ior = 1.5;

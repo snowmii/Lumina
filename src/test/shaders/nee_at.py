@@ -26,9 +26,9 @@ def nee_at_gl43_source():
 def preparation_scaling_checks():
     shader = (SHADERS / "nee_at_prepare.comp").read_text(encoding="utf-8")
     bake = shader[shader.index("void bakeTriangleRadiance"):shader.index("bool reproject")]
-    assert "clamp(int(ceil(sqrt(sqrt(uvArea * atlasSize.x * atlasSize.y)))), 1, 4)" in bake
+    assert "clamp(int(ceil(sqrt(uvArea * atlasSize.x * atlasSize.y))), 1, 8)" in bake
     assert "int sampleCount = side * side" in bake
-    assert "if (encoded < 0.0) emission = textureLod(luminaMaterialAtlas" in bake
+    assert "atEmitterRadiance(light" in bake
     assert "i < sampleCount" in bake and "i < 64" not in bake
     assert "index < count && (at[25] != 0u || at[26] != 0u)" in shader
     assert "at[25] != 0u && all(equal(gl_WorkGroupID.xy, uvec2(0)))" in shader
@@ -36,8 +36,8 @@ def preparation_scaling_checks():
     assert "left.data === right.data" in source
     assert source.index("val requestedRevision = scene.sceneRevision") < source.index("scene.forEachSectionNeeAtTriangles")
     assert "srcOffset(9L * 4).dstOffset(9L * 4).size(15L * 4)" in source # preserve baked power
-    for footprint, expected in ((0.01, 1), (1.0, 1), (16.0, 4), (128.0, 16), (1e6, 16)):
-        side = max(1, min(4, ceil(sqrt(sqrt(footprint)))))
+    for footprint, expected in ((0.01, 1), (1.0, 1), (16.0, 16), (128.0, 64), (1e6, 64)):
+        side = max(1, min(8, ceil(sqrt(footprint))))
         assert side * side == expected
         # Every stratum of the area-preserving square-to-triangle map participates.
         cells = [((i % side + .5) / side, (i // side + .5) / side) for i in range(side * side)]
@@ -469,6 +469,12 @@ uint luminaPixelSeed(uvec2 p, uint width, uint frame, uint passIndex) {
 float luminaNextFloat(inout uint seed) { seed = luminaWangHash(seed); return float(seed >> 8u) / 16777216.0; }
 float luminaLuminance(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
 vec3 luminaSrgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(vec3(.04045), c)); }
+float luminaResolveEmissionLevel(float level, vec2 uv) {
+    return level >= 0.0 ? level : -level * textureLod(luminaMaterialAtlas, vec3(uv, 2.0), 0.0).g;
+}
+vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
+    return luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * level * 3.5;
+}
 vec3 luminaCachedSkyRadiance(vec3 d, vec3 sun) {
     return skyColor.rgb * (.1 + 3.0 * max(d.y, 0.0)) * (1.0 + 5.0 * pow(max(dot(d, sun), 0.0), 24.0));
 }

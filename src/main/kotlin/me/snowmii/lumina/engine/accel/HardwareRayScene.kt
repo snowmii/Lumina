@@ -885,11 +885,9 @@ private const val FULL_BLOCK_AREA = 6f
 internal const val MAX_EMITTER_BOOST = 16f
 
 /**
- * Radiance is per area, so a torch or lantern (a few % of a block's surface) lit the world far less than a
- * glowstone of nearly the same light level. Emitters that are not full cubes get their ray-hit emission scaled
- * by full-cube area / their emissive bounding-box area (capped), so a light level carries roughly the same
- * flux whatever the model. Full cubes (every emissive face on the cell boundary, culled faces or not) keep 1.
- * PBR-atlas emission (negative level: the shader reads the texel) is left as is.
+ * Dynamic geometry only (section terrain resolves per texel in EmitterCells): uniform emitters that are not full
+ * cubes get their ray-hit emission scaled by full-cube area / their emissive bounding-box area (capped), so a
+ * light level carries roughly the same flux whatever the model.
  */
 internal fun compensateSmallEmitters(vertices: FloatArray, attrs: IntArray, triangleCount: Int) {
     var bounds: FloatArray? = null // per cell: min xyz, max xyz (block units), +inf when unused
@@ -971,6 +969,5 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
         )
         TriangleRecord.writeTangent(attrs, out * TriangleRecord.UINTS, d, base)
     }
-    compensateSmallEmitters(vertices, attrs, opaqueCount + nonOpaqueCount)
     return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)
 }

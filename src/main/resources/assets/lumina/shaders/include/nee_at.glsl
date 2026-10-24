@@ -16,6 +16,7 @@ struct AtLightSample {
     float radianceOverPdf;
     bool localSource;
     float globalPdf;
+    vec2 emitterBarycentric;
 };
 
 // Frame constant; the taker reads it from the workgroup cache instead of per sun candidate.
@@ -35,6 +36,7 @@ AtLightSample atSampleLight(uint light, vec3 position, inout uint seed) {
     s.radianceOverPdf = 0.0;
     s.localSource = false;
     s.globalPdf = -1.0;
+    s.emitterBarycentric = vec2(0.0);
     if (light == 0u) {
         s.direction = luminaSampleSunDirection(sunDirection.xyz, celestialParams.z, seed);
         // A constant positive disk target avoids evaluating its limb profile for every
@@ -53,6 +55,7 @@ AtLightSample atSampleLight(uint light, vec3 position, inout uint seed) {
         float r = sqrt(luminaNextFloat(seed));
         float u = r * (1.0 - luminaNextFloat(seed));
         float v = r - u;
+        s.emitterBarycentric = vec2(u, v);
         vec3 point = p0.xyz + e1.xyz * u + e2.xyz * v;
         vec3 d = point - position;
         float distance2 = dot(d, d);
@@ -185,7 +188,7 @@ vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
     if (chosen.light >= AT_DISTANT) {
         float shadowDistance = min(remaining, max(chosen.distance * 0.9985, chosen.distance - 0.005));
         visible = atVisible(origin, chosen.direction, shadowDistance);
-        if (visible) emitted = atVec(atTriangleBase(chosen.light) + 25u) * max(cameraOffset.w, 0.0);
+        if (visible) emitted = atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * max(cameraOffset.w, 0.0);
     } else {
         // Underwater, the connection crosses the surface along its flat mapping; ripples only scale it.
         LUMINA_PROFILE_BEGIN(distantShadow);

@@ -22,6 +22,8 @@ import org.slf4j.LoggerFactory
 import org.lwjgl.system.MemoryStack
 import java.util.Optional
 import kotlin.collections.iterator
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -37,6 +39,26 @@ internal fun encodeCanonicalIor(ior: Float): Float =
 
 internal fun packMaterialIor(ior: Float, emissionMapped: Boolean): Int =
     (encodeCanonicalIor(ior) * 127f).roundToInt() or if (emissionMapped) 128 else 0
+
+private fun srgb(channel: Int): Float {
+    val value = channel / 255f
+    return if (value <= 0.04045f) value / 12.92f else ((value + 0.055f) / 1.055f).pow(2.4f)
+}
+
+/**
+ * Per-texel emission weight for sprites without LabPBR emission, scaled by the block's light level.
+ * Only bright texels glow: smoothstep(0.45, 0.70) of linear luminance. On vanilla 26.3 textures this gives
+ * 0 for pumpkin_side/top (max 0.44/0.45) and campfire_log (0.36), while the jack o'lantern face (26% of the
+ * sprite), campfire_fire (22%), the embers of campfire_log_lit (4%), the torch flame and the bright 28% of
+ * glowstone pass. Cells with almost no passing texels (lava, magma) fall back to uniform in EmitterCells.
+ */
+internal fun vanillaEmissionWeight(argb: Int): Float {
+    if ((argb ushr 24) < 26) return 0f
+    val luminance = 0.2126f * srgb(argb shr 16 and 255) + 0.7152f * srgb(argb shr 8 and 255) +
+        0.0722f * srgb(argb and 255)
+    val t = ((luminance - 0.45f) / 0.25f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
 
 internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     fun average(shift: Int) = pixels.sumOf { it ushr shift and 255 }.div(pixels.size.toFloat()).roundToInt()
@@ -233,23 +255,28 @@ object PbrMaterialAtlases {
         waterBounds.clear()
     }
 
-    /** Sprite-level maximum used only to admit triangles; shaders resolve actual emission per texel. */
-    fun emissionCandidateStrength(uvs: FloatArray): Float {
+    /** The quad's sprite has LabPBR emission, which glows whatever the block's light level. */
+    fun emissionMapped(uvs: FloatArray): Boolean =
+        emissionAtlas.sample((uvs[0] + uvs[4]) * 0.5f, (uvs[1] + uvs[5]) * 0.5f) >= 128
+
+    /** Mean alpha x emission weight over a quad, one sample per covered texel (capped at 16 x 16). */
+    fun emissiveCoverage(uvs: FloatArray): Float {
         val atlas = emissionAtlas
-        var result = 0
-        for (vertex in 0..<uvs.size / 2) {
-            result = maxOf(result, atlas.sample(uvs[vertex * 2], uvs[vertex * 2 + 1]))
+        if (atlas.width == 0) return 0f
+        fun texels(a: Int, b: Int) = maxOf(abs(uvs[b * 2] - uvs[a * 2]) * atlas.width,
+            abs(uvs[b * 2 + 1] - uvs[a * 2 + 1]) * atlas.height)
+        val ns = ceil(texels(0, 1)).toInt().coerceIn(1, 16)
+        val nt = ceil(texels(0, 3)).toInt().coerceIn(1, 16)
+        var sum = 0
+        for (j in 0..<nt) for (i in 0..<ns) {
+            val s = (i + 0.5f) / ns
+            val t = (j + 0.5f) / nt
+            // Bilinear over the quad's corners 0, 1, 2, 3.
+            val u = (uvs[0] + (uvs[2] - uvs[0]) * s) * (1f - t) + (uvs[6] + (uvs[4] - uvs[6]) * s) * t
+            val v = (uvs[1] + (uvs[3] - uvs[1]) * s) * (1f - t) + (uvs[7] + (uvs[5] - uvs[7]) * s) * t
+            sum += atlas.sample(u, v) and 127
         }
-        if (uvs.size >= 6) {
-            result = maxOf(
-                result,
-                atlas.sample(
-                    (uvs[0] + uvs[2] + uvs[4]) / 3f,
-                    (uvs[1] + uvs[3] + uvs[5]) / 3f,
-                ),
-            )
-        }
-        return result / 255f
+        return sum / (127f * ns * nt)
     }
 
     private fun areAllFramesIdentical(
@@ -324,6 +351,8 @@ object PbrMaterialAtlases {
         }
 
         var maxEmission = 0
+        val pbrWeights = FloatArray(basePixels.size)
+        val vanillaWeights = FloatArray(basePixels.size)
         val normalSource = loadCompanion(resources, id, "_n", width, height, frameWidth, frameHeight)
         val specularSource = loadCompanion(resources, id, "_s", width, height, frameWidth, frameHeight)
         val isWater = id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))
@@ -351,11 +380,28 @@ object PbrMaterialAtlases {
                 images[1].setPixel(x, y, specularRoughnessPixel(sample))
                 images[2].setPixel(x, y, propertiesPixel(sample, isTranslucent))
                 maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
+                pbrWeights[index] = sample.emissionStrength
+                vanillaWeights[index] = vanillaEmissionWeight(basePixels[index])
             }
             if (maxEmission > 0) markEmissionMapped(images[2])
+            else for (index in basePixels.indices) {
+                val x = index % width
+                val y = index / width
+                val pixel = images[2].getPixel(x, y)
+                images[2].setPixel(x, y, (pixel and 0xFFFF00FF.toInt()) or (byte(vanillaWeights[index]) shl 8))
+            }
         } finally {
             normalSource?.close()
             specularSource?.close()
+        }
+
+        val mapped = maxEmission > 0
+        val weights = if (mapped) pbrWeights else vanillaWeights
+        // CPU copy of frame 0: bit 7 LabPBR-mapped, bits 0-6 alpha x emission weight.
+        val emission = ByteArray(frameWidth * frameHeight) { index ->
+            val source = index % frameWidth + index / frameWidth * width
+            ((weights[source] * (basePixels[source] ushr 24) / 255f * 127f).roundToInt() or
+                if (mapped) 128 else 0).toByte()
         }
 
         val outputs = Array(3) { i ->
@@ -387,7 +433,7 @@ object PbrMaterialAtlases {
             }
         }
 
-        return TranslatedSprite(outputs[0], outputs[1], outputs[2], maxEmission, nonInterpolatedAnim)
+        return TranslatedSprite(outputs[0], outputs[1], outputs[2], emission, nonInterpolatedAnim)
     }
 
     private fun loadCompanion(
@@ -437,7 +483,7 @@ object PbrMaterialAtlases {
                 FrameSize(width, height),
                 image(argb(packMaterialIor(1.5f, false), 255, 0, 255)),
             ),
-            0,
+            ByteArray(0),
         )
     }
 
@@ -485,11 +531,6 @@ object PbrMaterialAtlases {
         srgb(pixel and 255),
     )
 
-    private fun srgb(channel: Int): Float {
-        val value = channel / 255f
-        return if (value <= 0.04045f) value / 12.92f else ((value + 0.055f) / 1.055f).pow(2.4f)
-    }
-
     private fun normalAoPixel(sample: CanonicalMaterialSample) = argb(
         byte(sample.ambientOcclusion),
         byte(sample.tangentNormal.r * 0.5f + 0.5f),
@@ -528,7 +569,7 @@ object PbrMaterialAtlases {
         byte(if (isTranslucent || sample.ior < 1.38f) sample.transmissionWeight else sample.subsurface),
     )
 
-    /** Mark whole sprite as a candidate; this atlas must never drive final radiance. */
+    /** CPU emission atlas for capture-time admission and flux; shaders evaluate radiance from the GPU atlas. */
     private fun copyEmission(
         translated: TranslatedSprite,
         base: TextureAtlasSprite,
@@ -536,7 +577,7 @@ object PbrMaterialAtlases {
         atlasHeight: Int,
         destination: ByteArray,
     ) {
-        if (translated.maxEmission == 0) return
+        if (translated.emission.isEmpty()) return
         val frameWidth = base.contents().width()
         val frameHeight = base.contents().height()
         val x0 = (base.u0 * atlasWidth).roundToInt()
@@ -545,7 +586,7 @@ object PbrMaterialAtlases {
             val destinationX = x0 + x
             val destinationY = y0 + y
             if (destinationX in 0..<atlasWidth && destinationY in 0..<atlasHeight) {
-                destination[destinationX + destinationY * atlasWidth] = translated.maxEmission.toByte()
+                destination[destinationX + destinationY * atlasWidth] = translated.emission[x + y * frameWidth]
             }
         }
     }
@@ -563,7 +604,8 @@ object PbrMaterialAtlases {
         val normalAo: SpriteContents,
         val specularRoughness: SpriteContents,
         val properties: SpriteContents,
-        val maxEmission: Int,
+        /** Frame 0, see [translateSprite]; empty when nothing emits. */
+        val emission: ByteArray,
         val animation: AnimationMetadataSection? = null,
     )
 

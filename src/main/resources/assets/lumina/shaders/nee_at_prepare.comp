@@ -17,24 +17,17 @@ void bakeTriangleRadiance(uint light) {
     vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
     vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
     vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
-    vec3 tint = unpackUnorm4x8(at[b + 11u]).rgb;
-    float encoded = uintBitsToFloat(at[b + 7u]);
-    // Alpha-weighted area average: 1 sample for <=1 atlas texel, up to 16 for a block face.
-    // Keep complete square strata; a truncated last row would bias the triangle's sampled area.
+    // Area average of the per-texel radiance, about one sample per atlas texel (up to 64), so a torch's
+    // few flame texels are not missed. Complete square strata; a truncated row would bias the area.
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
     float uvArea = abs((uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv1.y - uv0.y) * (uv2.x - uv0.x)) * 0.5;
-    int side = clamp(int(ceil(sqrt(sqrt(uvArea * atlasSize.x * atlasSize.y)))), 1, 4);
+    int side = clamp(int(ceil(sqrt(uvArea * atlasSize.x * atlasSize.y))), 1, 8);
     int sampleCount = side * side;
     vec3 average = vec3(0.0);
     for (int i = 0; i < sampleCount; ++i) {
         vec2 cell = (vec2(i % side, i / side) + 0.5) / float(side);
         float r = sqrt(cell.x);
-        vec3 bary = vec3(1.0 - r, r * (1.0 - cell.y), r * cell.y);
-        vec2 uv = uv0 * bary.x + uv1 * bary.y + uv2 * bary.z;
-        vec4 texel = textureLod(blockAtlas, uv, 0.0);
-        float emission = encoded;
-        if (encoded < 0.0) emission = textureLod(luminaMaterialAtlas, vec3(uv, 2.0), 0.0).g;
-        average += luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * emission * (3.5 / float(sampleCount));
+        average += atEmitterRadiance(light, vec2(r * (1.0 - cell.y), r * cell.y)) / float(sampleCount);
     }
     at[b + 25u] = floatBitsToUint(average.r);
     at[b + 26u] = floatBitsToUint(average.g);
