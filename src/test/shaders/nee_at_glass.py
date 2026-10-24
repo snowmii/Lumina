@@ -70,6 +70,7 @@ def gpu_checks(ctx):
                             ("vec3 luminaBeerLambert(", bsdf)):
         source += function(text, signature) + "\n"
     source += bsdf[bsdf.index("const float LUMINA_WATER_IOR"):bsdf.index("const vec3 LUMINA_WATER_ABSORPTION")]
+    source += "const vec3 LUMINA_WATER_ABSORPTION = vec3(0.0);\n" + function(bsdf, "vec3 luminaWaterBeerLambert(") + "\n"
     source += r'''
 #define LUMINA_PROFILE_BEGIN(name)
 #define LUMINA_PROFILE_END(stage, name)
@@ -92,6 +93,8 @@ LuminaGeometryInfo geometry[1];
 // Crossing modes 0-6, visibility modes 7-14.
 const int SLAB = 0, SLAB2 = 1, SIDE = 2, WATER = 3, OTHER = 4, PANE = 5, PIPE = 6;
 const int CLEAR = 7, BELOW = 8, ABOVE = 9, BENT_HOLE = 10, STRAIGHT_HOLE = 11, SIDE_VIS = 12, NO_GLASS = 13, WATER_VIS = 14;
+const int DEEP_VIS = 15; // three water cells: two walked, the probe capped to the last
+float probeReach, probeY;
 int mode, queries;
 vec3 candidate;
 float bentX, straightX;
@@ -99,6 +102,7 @@ uint luminaMediumCell(LuminaGeometryInfo info, ivec3 c) {
     if (mode == SIDE || mode == SIDE_VIS) return c.y == 2 && c.x == 3 ? 2u : 0u;
     if (mode == PIPE) return c.y == 2 && c.x >= 3 && c.x <= 10 ? 2u : 0u;
     if (c.y == 2) return 2u;
+    if (mode == DEEP_VIS) return c.y >= 3 && c.y <= 5 ? 1u : 0u;
     if (c.y == 3) return mode == SLAB2 ? 2u : mode == WATER || mode == WATER_VIS ? 1u : mode == OTHER ? 255u : 0u;
     return 0u;
 }
@@ -142,12 +146,12 @@ vec4 testTextureLod(int atlas, vec3 uv, float lod) { return vec4(0, 0, 1, 32.0 /
 vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p + d * 1e-4; }
 // The water surface sits one block above the glass floor and keeps the direction.
 bool atWaterExit(vec3 p, vec3 w, float reach, float ior, float below, vec3 d, out vec3 o, out float t, out vec3 tr) {
-    queries++; t = 1.0 / w.y; o = p + w * t; tr = vec3(.5); return true;
+    queries++; probeReach = reach; probeY = p.y; t = 1.0 / w.y; o = p + w * t; tr = vec3(.5); return true;
 }
 ''' + connection + r'''
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
-    uint id = gl_LocalInvocationIndex; mode = int(id); queries = 0;
+    uint id = gl_LocalInvocationIndex; mode = int(id); queries = 0; probeReach = -1.0; probeY = -1.0;
     geometry[0].flags = 0u; geometry[0].primitiveRefBase = 0u; geometry[0].mediumCells = 1u;
     geometry[0].sectionX = 0; geometry[0].sectionY = 0; geometry[0].sectionZ = 0;
     geometry[0].fallbackRecords.ptr = 1u;
@@ -177,7 +181,7 @@ void main() {
         vec3 light = d;
         bool visible = atVisibleThroughGlass(vec3(0), 0u, light, 64.0, tr, rays);
         results[id * 4u] = vec4(tr, visible ? 1 : 0);
-        results[id * 4u + 1u] = vec4(float(rays), float(queries), 0, 0);
+        results[id * 4u + 1u] = vec4(float(rays), float(queries), probeY, probeReach);
     }
 }
 '''
@@ -216,11 +220,17 @@ void main() {
         # Visibility: (visible, rays, transmission)
         for mode, visible, rays, transmission in ((7, 1, 2, energy), (8, 0, 1, None), (9, 0, 2, None),
                                                   (10, 1, 2, energy), (11, 0, 2, None), (12, 0, 1, None),
-                                                  (13, 1, 1, 1.0), (14, 1, 3, None)):
+                                                  (13, 1, 1, 1.0), (14, 1, 3, None), (15, 1, 3, None)):
             r = row(mode)
             assert r[3] == visible and r[4] == rays == r[5], (mode, r)
             if transmission is not None:
                 assert all(isclose(x, transmission, rel_tol=2e-4) for x in r[:3]), (mode, r, transmission)
+        # Water probes start in the last water cell, capped to its top face: one cell (14), or after
+        # walking the two cells below it (15).
+        water_y = sqrt(1 - (sin(a) / (1 + 2 * 21 / 127)) ** 2)
+        for mode, top in ((14, 4), (15, 6)):
+            r = row(mode)
+            assert top - 1 <= r[6] < top and isclose(r[7], (top - r[6]) / water_y + .01, rel_tol=1e-4), (mode, r)
     finally:
         output.release()
         program.release()

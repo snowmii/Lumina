@@ -74,12 +74,51 @@ bool atWaterExit(vec3 origin, vec3 inWater, float reach, float waterIor, float b
 
 const int AT_GLASS_CROSSINGS = 4;
 
+// Walks still water cells of `table`'s map from `origin` toward the surface. Leaves `origin` in the
+// last water cell and returns the distance walked; `probe` caps atWaterExit's ray to that cell
+// when air lies beyond it, else it keeps the remaining reach.
+// ponytail: the map holds no entities, so a mob or player in a walked water cell casts no shadow;
+// only the last cell's probe meets them. Trace the whole column if that shows.
+float atWalkWater(inout vec3 origin, vec3 dir, uint table, float reach, out float probe) {
+    probe = reach;
+    LuminaGeometryInfo info = geometry[table];
+    if (uint64_t(info.mediumCells) == 0ul) return 0.0;
+    vec3 base = vec3((ivec3(info.sectionX, info.sectionY, info.sectionZ) - sceneData.xyz) * 16);
+    vec3 p = origin - base;
+    ivec3 cell = ivec3(floor(p));
+    if (any(lessThan(cell, ivec3(-1))) || any(greaterThan(cell, ivec3(16))) ||
+        luminaMediumCell(info, cell) != LUMINA_CELL_WATER) return 0.0;
+    float walked = 0.0;
+    for (int i = 0; i < 48; ++i) {
+        vec3 far = vec3(cell) + step(vec3(0.0), dir);
+        vec3 t = mix((far - p) / dir, vec3(1.0e30), lessThan(abs(dir), vec3(1.0e-6)));
+        int axis = t.x < t.y ? (t.x < t.z ? 0 : 2) : (t.y < t.z ? 1 : 2);
+        float segment = max(t[axis], 0.0);
+        ivec3 next = cell;
+        next[axis] += dir[axis] > 0.0 ? 1 : -1;
+        uint code = any(lessThan(next, ivec3(-1))) || any(greaterThan(next, ivec3(16)))
+            ? LUMINA_CELL_OTHER : luminaMediumCell(info, next);
+        if (code != LUMINA_CELL_WATER) {
+            if (code == LUMINA_CELL_AIR) probe = min(reach - walked, segment + 0.01);
+            else probe = reach - walked;
+            break;
+        }
+        p += dir * segment;
+        walked += segment;
+        cell = next;
+        probe = reach - walked;
+    }
+    origin = base + p;
+    return walked;
+}
+
 // Distant-light visibility through glass: first-hit queries in which translucent faces never
 // commit, they are only recorded. A blocker ends the connection unless a recorded face lies
 // before it. That face's glass is crossed through the cells without a ray, and one query
 // continues from its displaced exit. A side exit bends away from the light and ends it.
-// A glass floor under water continues through the water's surface (atWaterExit) along its
-// flat mapping. Water met from air keeps the straight-through Fresnel approximation.
+// A glass floor under water walks its water cells (atWalkWater), then continues through the
+// water's surface (atWaterExit) along its flat mapping. Water met from air keeps the
+// straight-through Fresnel approximation.
 // ponytail: a glass face that traversal has not reported before the first blocker reads as occluded;
 // an ordered nearest query would fix it at the cost of terminate-on-first-hit for every blocked ray.
 bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float reach,
@@ -181,12 +220,14 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
         origin = luminaOffsetRayOrigin(glass.position, glass.exitNormal, glass.direction);
         if (intoWater) {
             vec3 water;
-            float inWater;
+            float inWater, probe;
+            float walked = atWalkWater(origin, glass.direction, faceTable, reach, probe);
+            below += walked * abs(glass.direction.y);
             rays++;
-            if (!atWaterExit(origin, glass.direction, reach, LUMINA_WATER_IOR, below, direction, origin, inWater, water))
+            if (!atWaterExit(origin, glass.direction, probe, LUMINA_WATER_IOR, below, direction, origin, inWater, water))
                 return false;
-            transmission *= water;
-            reach -= inWater;
+            transmission *= water * luminaWaterBeerLambert(walked);
+            reach -= walked + inWater;
         }
     }
     return false;

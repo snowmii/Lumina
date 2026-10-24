@@ -538,8 +538,9 @@ float luminaGlassThickness(vec3 position, vec3 faceNormal) {
     return 0.0;
 }
 
-// Medium cell codes, matching SectionCapture.mediumCells. Only glass is walked: water cells
-// can hold entities and partial blocks that the map cannot see, so water is always traced.
+// Medium cell codes, matching SectionCapture.mediumCells. Waterlogged and partial blocks read as
+// OTHER; water cells can still hold entities the map cannot see, so only glass shadow
+// connections walk water (atWalkWater), and paths always trace it.
 const uint LUMINA_CELL_AIR = 0u;
 const uint LUMINA_CELL_WATER = 1u;
 const uint LUMINA_CELL_GLASS = 2u; // 2..18: one code per glass block type
