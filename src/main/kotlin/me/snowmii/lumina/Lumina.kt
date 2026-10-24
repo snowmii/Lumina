@@ -53,6 +53,7 @@ object Lumina : ClientModInitializer {
         HardwareRayAcceleration.install()
         HardwareGiverTakerGi.install()
         LuminaFrameProfiler.install()
+        MemoryLog.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TRIANGLES_DEBUG, LuminaBlasTrianglesDebugEntry)
