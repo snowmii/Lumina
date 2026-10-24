@@ -128,7 +128,7 @@ class OpacityMicromapVulkanTest {
                     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                         0, memory, null, null)
                 }
-                fun upload(size: Long, fill: (ByteBuffer) -> Unit): GpuBufferArena.Slice {
+                fun upload(size: Long, fill: (ByteBuffer) -> Unit): Long {
                     val slice = alloc(size, 256L)
                     val staging = DeviceBuffer.createStaging(device, physical, size)
                     cleanup.addFirst { staging.destroy(device) }
@@ -141,7 +141,7 @@ class OpacityMicromapVulkanTest {
                     val copy = VkBufferCopy.calloc(1, stack)
                     copy[0].srcOffset(0).dstOffset(slice.offset).size(size)
                     vkCmdCopyBuffer(cmd, staging.handle(), slice.handle(), copy)
-                    return slice
+                    return slice.deviceAddress()
                 }
                 val alpha = IntArray(128)
                 for (i in 0 until 256) {
@@ -184,7 +184,7 @@ class OpacityMicromapVulkanTest {
                 }
                 fun scene(withOpacity: Boolean): AccelerationStructure {
                     val geometries = VkAccelerationStructureGeometryKHR.calloc(1, stack)
-                    fillTriangleGeom(stack, geometries[0], vertices.deviceAddress(), 2, false)
+                    fillTriangleGeom(stack, geometries[0], vertices, 2, false)
                     if (withOpacity) attachOpacityMicromap(stack, geometries[0].geometry().triangles(), opacity, 0,
                         micromap.handle, indices)
                     val blas = build(geometries, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
@@ -197,7 +197,7 @@ class OpacityMicromapVulkanTest {
                     top[0].sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
                         .geometryType(VK_GEOMETRY_TYPE_INSTANCES_KHR)
                     top[0].geometry().instances().sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR)
-                        .data().deviceAddress(instances.deviceAddress())
+                        .data().deviceAddress(instances)
                     return build(top, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
                 }
                 val mapped = scene(true)

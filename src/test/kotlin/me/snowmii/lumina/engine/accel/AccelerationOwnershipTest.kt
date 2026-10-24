@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.accel.ring.DeferredBlasReclaimer
 import me.snowmii.lumina.vk.GpuCompletionToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AccelerationOwnershipTest {
+    /** Seals with an old token: each batch must still wait for its resources' last use. */
+    private fun DeferredBlasReclaimer.collect(completed: GpuCompletionToken) {
+        sealFrame(GpuCompletionToken(1, 0))
+        pollReclamations(completed)
+    }
+
     @Test
     fun bestFitUsesSmallestSufficientHole() {
         val allocator = BestFitSuballocator(128)
@@ -133,21 +140,6 @@ class AccelerationOwnershipTest {
     }
 
     @Test
-    fun transientPlannerAccountsEveryClassUntilTokenCompletes() {
-        val planner = TransientArenaPlanner(128)
-        val token = GpuCompletionToken(1, 2)
-        TransientClass.entries.forEach { planner.reserve(it, 8, 8) }
-        val batch = planner.seal(token)
-        assertEquals(48, batch.bytes)
-        assertEquals(TransientClass.entries.toSet(), batch.reservations.map { it.kind }.toSet())
-
-        planner.reclaim(GpuCompletionToken(1, 1))
-        assertEquals(48, planner.liveBytes())
-        planner.reclaim(token)
-        assertEquals(0, planner.liveBytes())
-    }
-
-    @Test
     fun opacityWorkHasAnIndependentBudgetAndRejectedWorkDoesNotConsumeIt() {
         val planner = AccelerationBuildPlanner(8, 100, 1000, maxOpacityMicrotriangles = 100)
         val cost = AccelerationBuildCost(1, 10, 0, 0, 0, 0, 0, opacityMicrotriangles = 60)
@@ -170,45 +162,6 @@ class AccelerationOwnershipTest {
     }
 
     @Test
-    fun tokenFreeListNeverCollectsBeforeCompletion() {
-        val freed = ArrayList<Int>()
-        val list = TokenFreeList()
-        list.retire(GpuCompletionToken(1, 4)) { freed += 4 }
-        list.retire(GpuCompletionToken(1, 2)) { freed += 2 }
-
-        list.collect(GpuCompletionToken(1, 3))
-        assertEquals(listOf(2), freed)
-        assertEquals(1, list.size())
-        list.collect(GpuCompletionToken(1, 4))
-        assertEquals(listOf(2, 4), freed)
-    }
-
-    @Test
-    fun tokenFreeListDefersReentrantRetirementsUntilTheNextCollection() {
-        val freed = ArrayList<Int>()
-        val list = TokenFreeList()
-        val completedToken = GpuCompletionToken(1, 3)
-        list.retire(GpuCompletionToken(1, 2)) {
-            freed += 2
-            list.retire(GpuCompletionToken(1, 2)) { freed += 3 }
-        }
-        list.retire(GpuCompletionToken(1, 2)) { freed += 4 }
-        list.retire(GpuCompletionToken(1, 4)) { freed += 5 }
-
-        list.collect(completedToken)
-        assertEquals(listOf(2, 4), freed)
-        assertEquals(2, list.size())
-
-        list.collect(completedToken)
-        assertEquals(listOf(2, 4, 3), freed)
-        assertEquals(1, list.size())
-
-        list.collect(GpuCompletionToken(1, 4))
-        assertEquals(listOf(2, 4, 3, 5), freed)
-        assertEquals(0, list.size())
-    }
-
-    @Test
     fun completionRingDefersInsteadOfReusingBusySlots() {
         val ring = CompletionRing(3)
         val completed = GpuCompletionToken(1, 0)
@@ -227,28 +180,28 @@ class AccelerationOwnershipTest {
     fun sceneSnapshotRetiresOnlyWhenLastUseCompletesAndPinCloses() {
         var destroyed = false
         val resource = object : SnapshotResource(GpuCompletionToken(1, 2)) {
-            override fun destroyResource() {
+            override fun close() {
                 destroyed = true
             }
         }
-        val freeList = TokenFreeList()
+        val reclaimer = DeferredBlasReclaimer()
         val snapshot = SceneSnapshot(mapOf(42L to resource))
         val pin = snapshot.pin()
         val otherPin = snapshot.pin()
-        snapshot.release(freeList)
+        snapshot.release(reclaimer)
         assertFalse(destroyed)
 
         pin.markSubmitted(GpuCompletionToken(1, 5))
         pin.markSubmitted(GpuCompletionToken(1, 3))
-        pin.close(freeList)
+        pin.close(reclaimer)
         otherPin.markSubmitted(GpuCompletionToken(1, 4))
-        otherPin.close(freeList)
+        otherPin.close(reclaimer)
         assertFalse(destroyed)
 
-        freeList.collect(GpuCompletionToken(1, 4))
+        reclaimer.collect(GpuCompletionToken(1, 4))
         assertFalse(destroyed)
 
-        freeList.collect(GpuCompletionToken(1, 5))
+        reclaimer.collect(GpuCompletionToken(1, 5))
         assertTrue(destroyed)
     }
 
@@ -256,24 +209,24 @@ class AccelerationOwnershipTest {
     fun sharedResourceWaitsForBothSnapshotsAndLatestOwnerUse() {
         var destroyed = 0
         val resource = object : SnapshotResource(GpuCompletionToken(1, 0)) {
-            override fun destroyResource() { destroyed++ }
+            override fun close() { destroyed++ }
         }
-        val freeList = TokenFreeList()
+        val reclaimer = DeferredBlasReclaimer()
         val first = SceneSnapshot(mapOf(1L to resource))
         val second = SceneSnapshot(mapOf(1L to resource))
         val pin = first.pin()
         first.markUsed(GpuCompletionToken(1, 9))
         pin.markSubmitted(GpuCompletionToken(1, 4))
-        pin.close(freeList)
-        pin.close(freeList)
-        first.release(freeList)
-        freeList.collect(GpuCompletionToken(1, 8))
+        pin.close(reclaimer)
+        pin.close(reclaimer)
+        first.release(reclaimer)
+        reclaimer.collect(GpuCompletionToken(1, 8))
         assertEquals(0, destroyed)
         second.markUsed(GpuCompletionToken(1, 6))
-        second.release(freeList)
-        freeList.collect(GpuCompletionToken(1, 8))
+        second.release(reclaimer)
+        reclaimer.collect(GpuCompletionToken(1, 8))
         assertEquals(0, destroyed)
-        freeList.collect(GpuCompletionToken(1, 9))
+        reclaimer.collect(GpuCompletionToken(1, 9))
         assertEquals(1, destroyed)
     }
 
@@ -281,32 +234,32 @@ class AccelerationOwnershipTest {
     fun successorPreservesPinnedResourcesAndLatestSharedGroupUse() {
         val destroyed = ArrayList<Int>()
         fun resource(id: Int) = object : SnapshotResource(GpuCompletionToken(1, 0)) {
-            override fun destroyResource() { destroyed += id }
+            override fun close() { destroyed += id }
         }
         val original = resource(1)
         val unchanged = resource(2)
         val replacement = resource(3)
-        val freeList = TokenFreeList()
+        val reclaimer = DeferredBlasReclaimer()
         val first = SceneSnapshot(mapOf(1L to original, 2L to unchanged))
         val pin = first.pin()
         val second = first.successor(mapOf(1L to replacement, 2L to unchanged), setOf(1L))
-        first.release(freeList)
+        first.release(reclaimer)
         second.markUsed(GpuCompletionToken(1, 8))
         pin.markSubmitted(GpuCompletionToken(1, 10))
-        pin.close(freeList)
-        freeList.collect(GpuCompletionToken(1, 9))
+        pin.close(reclaimer)
+        reclaimer.collect(GpuCompletionToken(1, 9))
         assertTrue(destroyed.isEmpty())
-        freeList.collect(GpuCompletionToken(1, 10))
+        reclaimer.collect(GpuCompletionToken(1, 10))
         assertEquals(listOf(1), destroyed)
         val third = second.successor(mapOf(2L to unchanged), setOf(1L))
-        second.release(freeList)
-        freeList.collect(GpuCompletionToken(1, 10))
+        second.release(reclaimer)
+        reclaimer.collect(GpuCompletionToken(1, 10))
         assertEquals(setOf(1, 3), destroyed.toSet())
         third.markUsed(GpuCompletionToken(1, 12))
-        third.release(freeList)
-        freeList.collect(GpuCompletionToken(1, 11))
+        third.release(reclaimer)
+        reclaimer.collect(GpuCompletionToken(1, 11))
         assertEquals(setOf(1, 3), destroyed.toSet())
-        freeList.collect(GpuCompletionToken(1, 12))
+        reclaimer.collect(GpuCompletionToken(1, 12))
         assertEquals(setOf(1, 2, 3), destroyed.toSet())
     }
 }

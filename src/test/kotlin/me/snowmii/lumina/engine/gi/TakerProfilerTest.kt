@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.vk.prepareReadback
+import me.snowmii.lumina.vk.readbackMemoryProperties
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.lwjgl.vulkan.VK10
@@ -16,7 +18,7 @@ class TakerProfilerTest {
         val cleanup = IllegalStateException("cleanup failure")
         val released = ArrayList<Any>()
         val thrown = assertFailsWith<IllegalStateException> {
-            prepareTakerReadback(replacement, { throw original }, {
+            prepareReadback(replacement, { throw original }, {
                 released.add(it)
                 throw cleanup
             })
@@ -24,16 +26,16 @@ class TakerProfilerTest {
         assertEquals(listOf(replacement), released)
         assertSame(original, thrown)
         assertEquals(listOf(cleanup), thrown.suppressed.toList())
-        assertEquals("ready", prepareTakerReadback(replacement, { "ready" }, { error("Released live replacement") }))
+        assertEquals("ready", prepareReadback(replacement, { "ready" }, { error("Released live replacement") }))
     }
 
     @Test
     fun cachedReadbackAlwaysRequiresHostVisibilityAndCoherence() {
         val coherent = VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         val cached = coherent or VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT
-        assertEquals(cached, takerReadbackMemoryProperties(intArrayOf(coherent, cached)))
-        assertEquals(coherent, takerReadbackMemoryProperties(intArrayOf(coherent)))
-        assertEquals(coherent, takerReadbackMemoryProperties(intArrayOf(
+        assertEquals(cached, readbackMemoryProperties(intArrayOf(coherent, cached)))
+        assertEquals(coherent, readbackMemoryProperties(intArrayOf(coherent)))
+        assertEquals(coherent, readbackMemoryProperties(intArrayOf(
             VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
         )))
     }

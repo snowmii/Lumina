@@ -76,18 +76,18 @@ internal class OpacityMicromap private constructor(
 ) : AutoCloseable {
     private var closed = false
 
-    /** Upload indices + descriptors + states once. Inputs retire with the build submission. */
+    /** Upload indices + descriptors + states once; [upload] returns the input's device address. */
     fun record(
         cmd: VkCommandBuffer,
         data: OpacityMicromapData,
         scratchAddress: Long,
-        upload: (Long, (ByteBuffer) -> Unit) -> GpuBufferArena.Slice,
+        upload: (Long, (ByteBuffer) -> Unit) -> Long,
     ): Long {
         if (data.indices.isEmpty()) return 0L
         val triangleOffset = budgetAligned(data.indices.size * Int.SIZE_BYTES.toLong(), OpacityMicromapData.ALIGNMENT)
         val dataOffset = triangleOffset + budgetAligned(
             data.triangles.size * OpacityMicromapData.DESCRIPTOR_BYTES, OpacityMicromapData.ALIGNMENT)
-        val input = upload(data.uploadBytes) { host ->
+        val address = upload(data.uploadBytes) { host ->
             host.asIntBuffer().put(data.indices)
             host.position(triangleOffset.toInt())
             for (i in data.triangles.indices) {
@@ -99,7 +99,6 @@ internal class OpacityMicromap private constructor(
             for (triangle in data.triangles) host.put(triangle)
             host.position(data.uploadBytes.toInt())
         }
-        val address = input.deviceAddress(device)
         if (handle == 0L) return address
         MemoryStack.stackPush().use { stack ->
             // Micromap build is an extension stage, absent from the shared AS transfer helper.

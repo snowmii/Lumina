@@ -9,7 +9,9 @@ import org.slf4j.LoggerFactory
  *
  * Uses a flat circular ring buffer for retired resources and a frame batch ring
  * for tracking GPU completion tokens. Resources are only closed once their
- * retirement token has been completed by the GPU.
+ * retirement token has been completed by the GPU. A batch retires on the latest
+ * token deferred into it, so per-resource last uses never complete early. The item
+ * ring doubles when full: a whole-scene release must never fail mid-retirement.
  */
 class DeferredBlasReclaimer(
     val maxFrameBatches: Int = DEFAULT_MAX_FRAME_BATCHES,
@@ -21,8 +23,8 @@ class DeferredBlasReclaimer(
     }
     private val logger = LoggerFactory.getLogger("DeferredBlasReclaimer")
 
-    // Flat pre-allocated item ring
-    private val items = arrayOfNulls<AutoCloseable>(maxPendingItems)
+    // Flat pre-allocated item ring; maxPendingItems is its initial capacity.
+    private var items = arrayOfNulls<AutoCloseable>(maxPendingItems)
     private var itemHead = 0
     private var itemTail = 0
 
@@ -32,6 +34,7 @@ class DeferredBlasReclaimer(
     private var batchHead = 0
     private var batchTail = 0
     private var currentBatchItemCount = 0
+    private var currentBatchToken: GpuCompletionToken? = null
 
     var totalEnqueued: Long = 0L
         private set
@@ -42,19 +45,17 @@ class DeferredBlasReclaimer(
 
     @Synchronized
     fun defer(resource: AutoCloseable) {
-        check(items[itemTail] == null) {
-            "DeferredBlasReclaimer item capacity exhausted ($maxPendingItems)"
-        }
+        if (items[itemTail] != null) growItems()
         items[itemTail] = resource
-        itemTail = (itemTail + 1) % maxPendingItems
+        itemTail = (itemTail + 1) % items.size
         currentBatchItemCount++
         totalEnqueued++
     }
 
     @Synchronized
-    fun defer(resource: AutoCloseable, token: GpuCompletionToken) {
+    fun defer(resource: AutoCloseable, lastUse: GpuCompletionToken) {
         defer(resource)
-        sealFrame(token)
+        if (currentBatchToken?.let { it < lastUse } != false) currentBatchToken = lastUse
     }
 
     @Synchronized
@@ -64,10 +65,11 @@ class DeferredBlasReclaimer(
         check(nextTail != batchHead) {
             "DeferredBlasReclaimer batch capacity exhausted ($maxFrameBatches)"
         }
-        frameTokens[batchTail] = token
+        frameTokens[batchTail] = currentBatchToken?.takeIf { it > token } ?: token
         frameItemCounts[batchTail] = currentBatchItemCount
         batchTail = nextTail
         currentBatchItemCount = 0
+        currentBatchToken = null
     }
 
     @Synchronized
@@ -85,7 +87,7 @@ class DeferredBlasReclaimer(
             for (i in 0 until count) {
                 val item = items[itemHead]
                 items[itemHead] = null
-                itemHead = (itemHead + 1) % maxPendingItems
+                itemHead = (itemHead + 1) % items.size
                 try {
                     item?.close()
                 } catch (t: Throwable) {
@@ -105,7 +107,7 @@ class DeferredBlasReclaimer(
         while (totalReclaimed < totalEnqueued) {
             val item = items[itemHead]
             items[itemHead] = null
-            itemHead = (itemHead + 1) % maxPendingItems
+            itemHead = (itemHead + 1) % items.size
             try {
                 item?.close()
             } catch (t: Throwable) {
@@ -117,6 +119,15 @@ class DeferredBlasReclaimer(
         batchTail = 0
         frameTokens.fill(null)
         currentBatchItemCount = 0
+        currentBatchToken = null
+    }
+
+    private fun growItems() {
+        val grown = arrayOfNulls<AutoCloseable>(items.size * 2)
+        for (i in items.indices) grown[i] = items[(itemHead + i) % items.size]
+        itemHead = 0
+        itemTail = items.size
+        items = grown
     }
 
     companion object {

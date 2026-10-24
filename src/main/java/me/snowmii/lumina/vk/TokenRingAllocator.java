@@ -73,8 +73,15 @@ public final class TokenRingAllocator {
 	public synchronized boolean isEmpty() { return live.isEmpty(); }
 	public synchronized boolean hasPending() { return !pending.isEmpty(); }
 
+	/** Bytes new allocations cannot use, including tail padding skipped by a wrap. */
+	public synchronized long liveBytes() {
+		if (live.isEmpty()) return 0L;
+		final long tail = live.getFirst().offset;
+		return head > tail ? head - tail : capacity - tail + head;
+	}
+
 	private IllegalStateException exhausted(final long size) {
-		return new IllegalStateException("Upload ring exhausted for " + size + " bytes; wait for completion or grow arena");
+		return new IllegalStateException("Ring exhausted for " + size + " bytes; wait for completion or grow arena");
 	}
 
 	private static long alignUp(final long value, final long alignment) {
