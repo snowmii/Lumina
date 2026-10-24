@@ -68,6 +68,9 @@ object DynamicGeometryCapture {
         consumers.clear()
         recycleBatches()
         rigidScope = null
+        captureOnly = false
+        captureOnlySubmits.clear()
+        captureOnlyState = null
     }
 
     @JvmStatic fun beginModel(source: Any, state: Any?, pose: Matrix4fc) {
@@ -101,10 +104,32 @@ object DynamicGeometryCapture {
     @JvmStatic fun endObject() {
         finishConsumers()
         rigidScope = null
+        captureOnly = false
     }
 
+    /** The first-person camera entity's render state, extracted for the ray scene only (never rasterized). */
+    @JvmStatic var captureOnlyState: Any? = null
+    private var submittingCaptureOnly = false
+    private val captureOnlySubmits: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+    private var captureOnly = false
+
+    @JvmStatic fun submittingCaptureOnly(value: Boolean) { submittingCaptureOnly = value }
+
+    /** Feature submits created while the capture-only state is submitted. */
+    @JvmStatic fun tagSubmit(submit: Any) { if (submittingCaptureOnly) captureOnlySubmits.add(submit) }
+
+    /** Call after beginModel/beginRigid: the object's vertices reach the TLAS but not the raster target. */
+    @JvmStatic fun markCaptureOnly(submit: Any) { captureOnly = captureOnlySubmits.contains(submit) }
+
     @JvmStatic fun wrap(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
-        if (!active || type.isOutline || type.hasBlending()) return delegate
+        val wrapped = wrapCaptured(renderer, type, delegate)
+        // Parts the TLAS skips (outlines, translucent layers) of a capture-only body are dropped, as vanilla does.
+        return if (captureOnly && wrapped === delegate) newConsumer(delegate, 4, true) { _, _, _, _, _ -> } else wrapped
+    }
+
+    private fun wrapCaptured(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
+        // Player models draw with entityTranslucent; the capture-only body keeps it, cut out by coverage.
+        if (!active || type.isOutline || (type.hasBlending() && !captureOnly)) return delegate
         if (renderer !is ModelFeatureRenderer && renderer !is ItemFeatureRenderer &&
             renderer !is BlockModelFeatureRenderer && renderer !is MovingBlockFeatureRenderer) return delegate
         val topology = type.primitiveTopology()
@@ -122,10 +147,15 @@ object DynamicGeometryCapture {
         val emit = { positions: FloatArray, uvs: FloatArray, colors: FloatArray, alpha: FloatArray, lights: IntArray ->
             append(texture, positions, uvs, colors, alpha, lights, scope)
         }
+        return newConsumer(delegate, primitiveSize, captureOnly, emit)
+    }
+
+    private fun newConsumer(delegate: VertexConsumer, primitiveSize: Int, captureOnly: Boolean,
+                            emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit): VertexConsumer {
         val consumer = if (me.snowmii.lumina.Lumina.sodiumLoaded) {
-            me.snowmii.lumina.compat.sodium.SodiumVertexConsumerFactory.create(delegate, primitiveSize, emit)
+            me.snowmii.lumina.compat.sodium.SodiumVertexConsumerFactory.create(delegate, primitiveSize, captureOnly, emit)
         } else {
-            DynamicVertexConsumer(delegate, primitiveSize, emit)
+            DynamicVertexConsumer(delegate, primitiveSize, captureOnly, emit)
         }
         return consumer.also(consumers::add)
     }
@@ -136,7 +166,7 @@ object DynamicGeometryCapture {
         val emit = { positions: FloatArray, uvs: FloatArray, colors: FloatArray, alpha: FloatArray, lights: IntArray ->
             appendParticle(texture, positions, uvs, colors, alpha, lights, translucent)
         }
-        val consumer = DynamicVertexConsumer(delegate, primitiveSize, emit)
+        val consumer = DynamicVertexConsumer(delegate, primitiveSize, emit = emit)
         return consumer.also(consumers::add)
     }
 
@@ -188,6 +218,7 @@ object DynamicGeometryCapture {
                 ), dynamic = true, textureWords = textureWords, dynamicRigid = !batch.isParticle,
                 dynamicTransform = batch.transform,
                 particle = batch.isParticle,
+                shadowOnly = batch.shadowOnly,
             )
             rigidPackets[cached.key] = packet
             packet
@@ -232,14 +263,14 @@ object DynamicGeometryCapture {
             previousBatch != null && scope.lastMaterial === material -> previousBatch
             else -> run {
                 val key = if (scope == null) BatchKey(x, y, z, material) else
-                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence)
+                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence, shadowOnly = captureOnly)
                 batches[key] ?: run {
                     if (batches.size >= MAX_BATCHES) return
                     val transform = scope?.pose?.let { pose ->
                         rigidSectionTransform(pose, camera.x, camera.y, camera.z, x, y, z)
                     }
                     val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
-                    CaptureBatch(x, y, z, transform, builder).also { batches[key] = it }
+                    CaptureBatch(x, y, z, transform, builder, shadowOnly = captureOnly).also { batches[key] = it }
                 }
             }
         }
@@ -331,7 +362,8 @@ object DynamicGeometryCapture {
     }
 
     internal class BatchKey(val x: Int, val y: Int, val z: Int, val material: DynamicRayMaterial,
-                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false) {
+                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false,
+                            val shadowOnly: Boolean = false) {
         // Sources include lists of quad records. Structural hashing walks every quad for
         // every emitted primitive; renderer identity plus occurrence identifies this object.
         override fun hashCode(): Int {
@@ -339,15 +371,17 @@ object DynamicGeometryCapture {
             hash = 31 * hash + System.identityHashCode(material)
             hash = 31 * hash + System.identityHashCode(source)
             hash = 31 * hash + occurrence
-            return 31 * hash + if (isParticle) 1 else 0
+            return 31 * hash + (if (isParticle) 1 else 0) + (if (shadowOnly) 2 else 0)
         }
 
         override fun equals(other: Any?): Boolean = other is BatchKey &&
             x == other.x && y == other.y && z == other.z && material === other.material &&
-            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle
+            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle &&
+            shadowOnly == other.shadowOnly
     }
     private class CaptureBatch(val x: Int, val y: Int, val z: Int, val transform: FloatArray?,
-                               val builder: PackedTrianglesBuilder, val isParticle: Boolean = false)
+                               val builder: PackedTrianglesBuilder, val isParticle: Boolean = false,
+                               val shadowOnly: Boolean = false)
     private class RigidScope(val source: Any, val occurrence: Int, val pose: Matrix4f, val inverse: Matrix4f) {
         var lastMaterial: DynamicRayMaterial? = null
         var lastBatch: CaptureBatch? = null
@@ -358,8 +392,11 @@ object DynamicGeometryCapture {
 internal open class DynamicVertexConsumer(
     val delegate: VertexConsumer,
     val primitiveSize: Int,
+    captureOnly: Boolean = false,
     val emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
 ) : VertexConsumer {
+    /** Null for capture-only objects, which reach the TLAS but not the raster target. */
+    protected val sink: VertexConsumer? = if (captureOnly) null else delegate
     protected val positions = FloatArray(primitiveSize * 3)
     protected val uvs = FloatArray(primitiveSize * 2)
     protected val colors = FloatArray(primitiveSize * 3)
@@ -383,7 +420,7 @@ internal open class DynamicVertexConsumer(
         alpha[vertex] = (color ushr 24) / 255f
         lights[vertex] = lightCoords
         // Preserve the delegate's bulk path instead of replaying all fluent setters.
-        delegate.addVertex(x, y, z, color, u, v, overlayCoords, lightCoords, nx, ny, nz)
+        sink?.addVertex(x, y, z, color, u, v, overlayCoords, lightCoords, nx, ny, nz)
     }
 
     override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
@@ -397,7 +434,7 @@ internal open class DynamicVertexConsumer(
         for (i in 0..2) colors[vertex * 3 + i] = 1f
         alpha[vertex] = 1f
         lights[vertex] = 0
-        delegate.addVertex(x, y, z)
+        sink?.addVertex(x, y, z)
         return this
     }
 
@@ -419,28 +456,28 @@ internal open class DynamicVertexConsumer(
             colors[vertex * 3 + 2] = b / 255f
             alpha[vertex] = a / 255f
         }
-        delegate.setColor(r, g, b, a)
+        sink?.setColor(r, g, b, a)
         return this
     }
     override fun setColor(color: Int): VertexConsumer =
         setColor((color ushr 16) and 255, (color ushr 8) and 255, color and 255, color ushr 24)
     override fun setUv(u: Float, v: Float): VertexConsumer {
         if (vertex >= 0) { uvs[vertex * 2] = u; uvs[vertex * 2 + 1] = v }
-        delegate.setUv(u, v)
+        sink?.setUv(u, v)
         return this
     }
-    override fun setUv1(u: Int, v: Int): VertexConsumer { delegate.setUv1(u, v); return this }
+    override fun setUv1(u: Int, v: Int): VertexConsumer { sink?.setUv1(u, v); return this }
     override fun setUv2(u: Int, v: Int): VertexConsumer {
         if (vertex >= 0) { lights[vertex] = (u and 0xFFFF) or ((v and 0xFFFF) shl 16) }
-        delegate.setUv2(u, v)
+        sink?.setUv2(u, v)
         return this
     }
     override fun setLight(light: Int): VertexConsumer {
         if (vertex >= 0) { lights[vertex] = light }
-        delegate.setLight(light)
+        sink?.setLight(light)
         return this
     }
-    override fun setUv3(u: Float, v: Float): VertexConsumer { delegate.setUv3(u, v); return this }
-    override fun setNormal(x: Float, y: Float, z: Float): VertexConsumer { delegate.setNormal(x, y, z); return this }
-    override fun setLineWidth(width: Float): VertexConsumer { delegate.setLineWidth(width); return this }
+    override fun setUv3(u: Float, v: Float): VertexConsumer { sink?.setUv3(u, v); return this }
+    override fun setNormal(x: Float, y: Float, z: Float): VertexConsumer { sink?.setNormal(x, y, z); return this }
+    override fun setLineWidth(width: Float): VertexConsumer { sink?.setLineWidth(width); return this }
 }

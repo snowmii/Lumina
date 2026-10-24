@@ -11,6 +11,7 @@ public abstract class DynamicItemFeatureRendererMixin {
     @WrapMethod(method = "prepareMainSubmit")
     private void lumina$captureItem(ItemFeatureRenderer.Submit submit, Operation<Void> original) {
         DynamicGeometryCapture.beginRigid(submit.quads(), submit.pose().pose());
+        DynamicGeometryCapture.markCaptureOnly(submit);
         try {
             original.call(submit);
         } finally {

@@ -18,18 +18,19 @@ import org.lwjgl.system.MemoryUtil
 internal class SodiumDynamicVertexConsumer(
     delegate: VertexConsumer,
     primitiveSize: Int,
+    captureOnly: Boolean = false,
     emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
-) : DynamicVertexConsumer(delegate, primitiveSize, emit), VertexBufferWriter {
+) : DynamicVertexConsumer(delegate, primitiveSize, captureOnly, emit), VertexBufferWriter {
 
     override fun canUseIntrinsics(): Boolean {
-        val writer = VertexBufferWriter.tryOf(delegate)
+        // A capture-only consumer has no downstream writer; push() only reads the vertices.
+        val writer = VertexBufferWriter.tryOf(sink ?: return true)
         return writer != null && writer.canUseIntrinsics()
     }
 
     override fun push(stack: MemoryStack, ptr: Long, count: Int, format: VertexFormat) {
         // 1. Forward directly to downstream writer
-        val writer = VertexBufferWriter.of(delegate)
-        writer.push(stack, ptr, count, format)
+        sink?.let { VertexBufferWriter.of(it).push(stack, ptr, count, format) }
 
         // 2. Intercept geometry for Lumina RT capture
         val stride = format.vertexSize.toLong()
@@ -98,8 +99,9 @@ internal object SodiumVertexConsumerFactory {
     fun create(
         delegate: VertexConsumer,
         primitiveSize: Int,
+        captureOnly: Boolean = false,
         emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
     ): DynamicVertexConsumer {
-        return SodiumDynamicVertexConsumer(delegate, primitiveSize, emit)
+        return SodiumDynamicVertexConsumer(delegate, primitiveSize, captureOnly, emit)
     }
 }

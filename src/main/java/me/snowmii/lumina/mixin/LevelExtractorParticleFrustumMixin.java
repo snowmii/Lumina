@@ -3,7 +3,10 @@ package me.snowmii.lumina.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.engine.geometry.DynamicGeometryCapture;
 import me.snowmii.lumina.engine.render.ParticleFrustumScratch;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.world.entity.Entity;
@@ -87,6 +90,30 @@ public abstract class LevelExtractorParticleFrustumMixin {
                 }
             }
         }
+    }
+
+    /**
+     * Vanilla skips the first-person camera entity. Extract it for the ray scene only, so the player's body
+     * casts shadows; its submits never reach the raster target, and path rays skip it by instance mask.
+     */
+    @Inject(
+        method = "extract",
+        at = @At(value = "INVOKE", shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractVisibleEntities(Lnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/culling/Frustum;Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V")
+    )
+    private void lumina$extractFirstPersonBody(
+        DeltaTracker deltaTracker, Camera camera, float worldPartialTicks, CallbackInfo ci
+    ) {
+        DynamicGeometryCapture.setCaptureOnlyState(null);
+        if (!LuminaConfig.INSTANCE.getEnabled() || !LuminaConfig.INSTANCE.getDynamicGeometryTracing()) return;
+        if (camera.isDetached() || !(camera.entity() instanceof LivingEntity entity) || entity.isSleeping()) return;
+        if (entity.isSpectator() || entity.isInvisible()) return;
+        EntityRenderState state = levelRenderer.entityRenderDispatcher().extractEntity(entity, worldPartialTicks);
+        state.nameTag = null;
+        state.shadowRadius = 0.0F;
+        state.shadowPieces.clear();
+        DynamicGeometryCapture.setCaptureOnlyState(state);
+        levelRenderState.entityRenderStates.add(state);
     }
 
     @Unique

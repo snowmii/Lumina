@@ -144,6 +144,8 @@ internal data class SectionBuildPacket(
     val publicationBatch: Long = 0L,
     val publicationBatchSize: Int = 1,
     val particle: Boolean = false,
+    /** The first-person body: light-visibility rays see it, path rays skip it. */
+    val shadowOnly: Boolean = false,
 ) {
     val sourceSections: Set<Long> = if (geometrySources.isEmpty())
         setOf(SectionPos.asLong(sectionX, sectionY, sectionZ)) else geometrySources.mapTo(HashSet()) { it.sectionKey }

@@ -15,6 +15,8 @@ layout(constant_id = 0) const uint atMode = 0u; // bits 0-3: NEE, RR guides, ref
 #include "include/nee_at.glsl"
 #include "include/reference_accumulation.glsl"
 #include "include/tyndall.glsl"
+// Clears the first-person head (about 0.25 m around the eye) so its shadow doesn't darken camera fog.
+const float LUMINA_CAMERA_FOG_START = 0.35;
 
 // Guide-only delta traversal, independent of radiance sampling, roulette and bounce limits.
 // Only the receiver needs full material decoding; dielectric faces need interface normals/IOR.
@@ -677,8 +679,10 @@ void main() {
         }
         for (int segmentIndex = 0; segmentIndex < (packedShaft != 0u && shaftSpan.y > 0.0 ? 2 : 1); ++segmentIndex) {
             bool shaft = segmentIndex == 1;
-            radiance += (shaft ? shaftWeight : vec3(1.0)) * luminaEvaluateSegmentTyndall(shaft ? shaftOrigin : eye,
-                shaft ? shaftDirection : viewDirection, shaft ? shaftSpan.y : cameraDistance,
+            // The camera segment starts past the first-person body, which is in the TLAS for shadows.
+            radiance += (shaft ? shaftWeight : vec3(1.0)) * luminaEvaluateSegmentTyndall(
+                shaft ? shaftOrigin : eye + viewDirection * min(LUMINA_CAMERA_FOG_START, cameraDistance),
+                shaft ? shaftDirection : viewDirection, shaft ? shaftSpan.y : max(cameraDistance - LUMINA_CAMERA_FOG_START, 0.0),
                 luminaTyndallDensity(), shaft ? shaftWater : cameraWater, seed);
         }
     }
