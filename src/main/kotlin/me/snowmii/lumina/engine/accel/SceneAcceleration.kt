@@ -179,6 +179,8 @@ internal class SceneAcceleration(
     private val txTransientBuffers = ArrayList<GpuBufferArena.Slice>()
     private val txStagingBuffers = ArrayList<DeviceBuffer>()
     private val txPendingMicromaps = ArrayList<OpacityMicromap>()
+    /** Dynamic texture slices cached by this transaction; their uploads die with an unsubmitted one. */
+    private val txDynamicTextures = ArrayList<IntArray>()
     @Volatile
     var ready: Boolean = false
         private set
@@ -313,6 +315,7 @@ internal class SceneAcceleration(
         for (buf in txTransientBuffers) buf.close()
         for (buf in txStagingBuffers) buf.destroy(device)
         for (micromap in txPendingMicromaps) micromap.close()
+        for (words in txDynamicTextures) cachedDynamicTextures.remove(words)?.close()
         for (scratch in txSupersededScratchBuffers) scratch.destroy(device)
         registry.rollbackTransaction()
         clearTx()
@@ -378,6 +381,7 @@ internal class SceneAcceleration(
         txTransientBuffers.clear()
         txStagingBuffers.clear()
         txPendingMicromaps.clear()
+        txDynamicTextures.clear()
     }
 
     internal var terrainBuildTriangles = 0
@@ -1294,6 +1298,7 @@ internal class SceneAcceleration(
         if (existing != null) return existing
         val slice = uploadIntArray(cmd, words, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
         cachedDynamicTextures[words] = slice
+        txDynamicTextures += words
         return slice
     }
 
