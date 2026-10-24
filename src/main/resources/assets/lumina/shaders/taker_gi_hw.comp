@@ -347,8 +347,9 @@ void main() {
                     primaryPassThrough = true;
                 }
             }
-            // Opaque receivers reached directly or via reflection/refraction evaluate NEE.
-            bool neeVertex = vertex <= neeMaxVertex;
+            // Opaque receivers reached directly or through refraction evaluate NEE. The primary
+            // dielectric's Fresnel reflection (a few % of the pixel) stays BSDF-only: misPdf stays 0.
+            bool neeVertex = vertex <= neeMaxVertex && !reflectionBranch;
             if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex) {
                 LUMINA_PROFILE_BEGIN(nee);
                 if (deferNee()) {

@@ -174,7 +174,7 @@ def water_boundary_regressions():
     # Dielectric hops consume the bounce budget but never the NEE vertex index: a glass cube needing two
     # TIR bounces still reaches its receiver at vertex 0, and ground lit above water, seen from the
     # floor below through the surface, is vertex 1 and keeps NEE.
-    assert "bool neeVertex = vertex <= neeMaxVertex;" in taker and "if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex)" in taker and "if (dielectricHops < 8) dielectricHops++" in taker
+    assert "bool neeVertex = vertex <= neeMaxVertex && !reflectionBranch;" in taker and "if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex)" in taker and "if (dielectricHops < 8) dielectricHops++" in taker
     for events, expected in (((True, True, True, False), 0), ((True, False, True, False), 1)):
         hops = 0
         for depth, dielectric in enumerate(events):
