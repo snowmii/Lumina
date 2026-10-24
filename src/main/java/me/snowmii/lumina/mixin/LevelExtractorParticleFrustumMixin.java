@@ -94,7 +94,7 @@ public abstract class LevelExtractorParticleFrustumMixin {
 
     /**
      * Vanilla skips the first-person camera entity. Extract it for the ray scene only, so the player's body
-     * casts shadows; its submits never reach the raster target, and path rays skip it by instance mask.
+     * casts shadows and shows in reflections; its submits never reach the raster target.
      */
     @Inject(
         method = "extract",

@@ -236,7 +236,6 @@ object DynamicGeometryCapture {
                 ), dynamic = true, textureWords = textureWords, dynamicRigid = !batch.isParticle,
                 dynamicTransform = batch.transform,
                 particle = batch.isParticle,
-                shadowOnly = batch.shadowOnly,
             )
             rigidPackets[cached.key] = packet
             packet
@@ -272,8 +271,6 @@ object DynamicGeometryCapture {
         val x = if (scope == null) camSecX else floor((camera.x + scope.pose.m30()) / 16.0).toInt()
         val y = if (scope == null) camSecY else floor((camera.y + scope.pose.m31()) / 16.0).toInt()
         val z = if (scope == null) camSecZ else floor((camera.z + scope.pose.m32()) / 16.0).toInt()
-        // Path rays skip the first-person body for cost; a held light stays visible to them, since they find its emission.
-        val shadowOnly = captureOnly && objectEmission == 0
         val previousBatch = scope?.lastBatch
         val previousStaticBatch = lastStaticBatch
         val batch = when {
@@ -283,14 +280,14 @@ object DynamicGeometryCapture {
             previousBatch != null && scope.lastMaterial === material -> previousBatch
             else -> run {
                 val key = if (scope == null) BatchKey(x, y, z, material) else
-                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence, shadowOnly = shadowOnly)
+                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence)
                 batches[key] ?: run {
                     if (batches.size >= MAX_BATCHES) return
                     val transform = scope?.pose?.let { pose ->
                         rigidSectionTransform(pose, camera.x, camera.y, camera.z, x, y, z)
                     }
                     val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
-                    CaptureBatch(x, y, z, transform, builder, shadowOnly = shadowOnly).also { batches[key] = it }
+                    CaptureBatch(x, y, z, transform, builder).also { batches[key] = it }
                 }
             }
         }
@@ -382,8 +379,7 @@ object DynamicGeometryCapture {
     }
 
     internal class BatchKey(val x: Int, val y: Int, val z: Int, val material: DynamicRayMaterial,
-                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false,
-                            val shadowOnly: Boolean = false) {
+                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false) {
         // Sources include lists of quad records. Structural hashing walks every quad for
         // every emitted primitive; renderer identity plus occurrence identifies this object.
         override fun hashCode(): Int {
@@ -391,17 +387,15 @@ object DynamicGeometryCapture {
             hash = 31 * hash + System.identityHashCode(material)
             hash = 31 * hash + System.identityHashCode(source)
             hash = 31 * hash + occurrence
-            return 31 * hash + (if (isParticle) 1 else 0) + (if (shadowOnly) 2 else 0)
+            return 31 * hash + if (isParticle) 1 else 0
         }
 
         override fun equals(other: Any?): Boolean = other is BatchKey &&
             x == other.x && y == other.y && z == other.z && material === other.material &&
-            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle &&
-            shadowOnly == other.shadowOnly
+            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle
     }
     private class CaptureBatch(val x: Int, val y: Int, val z: Int, val transform: FloatArray?,
-                               val builder: PackedTrianglesBuilder, val isParticle: Boolean = false,
-                               val shadowOnly: Boolean = false)
+                               val builder: PackedTrianglesBuilder, val isParticle: Boolean = false)
     private class RigidScope(val source: Any, val occurrence: Int, val pose: Matrix4f, val inverse: Matrix4f) {
         var lastMaterial: DynamicRayMaterial? = null
         var lastBatch: CaptureBatch? = null

@@ -329,7 +329,7 @@ bool luminaRayQueryNearestMaterial(
     // Contact probes must inspect material layers even for hardware-opaque geometry.
     if (skipDielectrics) queryFlags |= gl_RayFlagsNoOpaqueEXT;
     rayQueryInitializeEXT(
-        query, sceneTlas, queryFlags, 0xDFu, // 0x20: the first-person body only blocks light
+        query, sceneTlas, queryFlags, 0xFFu,
         worldOrigin, LUMINA_RAY_T_MIN, direction, maxDistance
     );
 #ifdef LUMINA_PROFILE_TAKER
