@@ -34,6 +34,8 @@ bool luminaTraceGuidePlane(PrimarySurface primary, float primaryDistance, float 
     bool inMedium = cameraInWater || (dielectric && !frontFace);
     float ior = primary.material.ior;
     float mediumIor = cameraInWater ? LUMINA_WATER_IOR : (inMedium ? ior : 1.0);
+    bool water = primary.opticalTexel.x > 1.5;
+    uint table = 0xFFFFFFFFu;
     travelled = 0.0;
     // ponytail: eight guide events bound TIR/stacked-glass cost; raise only for proven guide gaps.
     for (int eventIndex = 0; eventIndex < 8; ++eventIndex) {
@@ -43,16 +45,32 @@ bool luminaTraceGuidePlane(PrimarySurface primary, float primaryDistance, float 
             float n2 = frontFace ? ior : 1.0;
             vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4));
             if (dot(transmitted, transmitted) > 1.0e-8) {
+                bool enteredFromAir = frontFace && !inMedium && !water;
                 direction = normalize(transmitted);
                 inMedium = frontFace;
                 mediumIor = n2;
+                // Same glass crossing as the radiance path: the cells resolve it without a ray.
+                LuminaGlassCrossing glass;
+                glass.distance = 0.0;
+                if (enteredFromAir) glass = luminaCrossGlass(position, geometricNormal, direction, ior, table);
+                if (glass.distance > 0.0 && glass.distance < remaining) {
+                    bool intoWater = glass.exitCell == LUMINA_CELL_WATER;
+                    travelled += glass.distance;
+                    remaining -= glass.distance;
+                    position = glass.position;
+                    direction = glass.direction;
+                    geometricNormal = glass.exitNormal;
+                    inMedium = intoWater;
+                    mediumIor = intoWater ? LUMINA_WATER_IOR : 1.0;
+                }
             } // TIR reflects without changing the medium.
         } else if (dot(geometricNormal, direction) <= 0.0) return false;
         vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, direction);
         LuminaBounceHit hit;
         LUMINA_PROFILE_SCOPE_BEGIN(guideRay, TAKER_SCOPE_QUERY);
         bool hasHit = luminaRayQueryNearestMaterial(origin, direction, remaining, coneWidth, coneSpread, hit);
-        if (hasHit && hit.translucentLayer) luminaResolveDielectricContact(direction, coneWidth, coneSpread, hit);
+        if (hasHit && hit.translucentLayer && (inMedium || !luminaWalkableGlass(hit, direction)))
+            luminaResolveDielectricContact(direction, coneWidth, coneSpread, hit);
         LUMINA_PROFILE_SCOPE_END(1, guideRay, TAKER_SCOPE_QUERY);
         if (!hasHit) {
             travelled = 65504.0;
@@ -84,6 +102,8 @@ bool luminaTraceGuidePlane(PrimarySurface primary, float primaryDistance, float 
         normal = luminaDielectricInterfaceNormal(hit, direction);
         dielectric = true;
         ior = hit.ior;
+        water = hit.isWater;
+        table = hit.triangleId.x;
     }
     // No receiver within the bound/radius: retain the deterministic primary-surface guides.
     return false;

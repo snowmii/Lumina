@@ -62,7 +62,7 @@ def guide_and_prefix_checks():
     assert "vec3 direction = reflect(-outgoing, normal)" in guide
     assert "vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4))" in guide
     assert "if (dot(transmitted, transmitted) > 1.0e-8)" in guide
-    for name in ("luminaRayQueryNearestMaterial(", "luminaResolveDielectricContact(",
+    for name in ("luminaRayQueryNearestMaterial(", "luminaResolveDielectricContact(", "luminaCrossGlass(",
                  "luminaSurfaceFromRayHit(", "luminaDielectricInterfaceNormal("):
         assert name in guide and name in radiance
     assert "specularDistance" not in guide
