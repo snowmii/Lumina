@@ -31,6 +31,8 @@
     "FrontendRenderPassMixin",
     "GameRendererMixin",
     "LevelExtractorAccessor",
+    "ItemLightEmissionMixin",
+    "ItemStackRenderStateEmissionMixin",
     "LevelExtractorParticleFrustumMixin",
     "LevelRendererChunkLayerValuesMixin",
     "LevelRendererIndexedDrawMixin",

@@ -11,7 +11,7 @@ public abstract class DynamicModelFeatureRendererMixin {
     @WrapMethod(method = "prepareModel")
     private <S> void lumina$captureModel(ModelFeatureRenderer.Submit<S> submit, Operation<Void> original) {
         DynamicGeometryCapture.beginModel(submit.model(), submit.state(), submit.pose().pose());
-        DynamicGeometryCapture.markCaptureOnly(submit);
+        DynamicGeometryCapture.markSubmit(submit);
         try {
             original.call(submit);
         } finally {

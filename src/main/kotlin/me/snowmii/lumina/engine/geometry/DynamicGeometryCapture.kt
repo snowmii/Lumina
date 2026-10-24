@@ -20,6 +20,7 @@ import net.minecraft.client.renderer.feature.MovingBlockFeatureRenderer
 import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.resources.Identifier
 import net.minecraft.world.phys.Vec3
+import net.fabricmc.fabric.api.client.rendering.v1.RenderStateDataKey
 import org.joml.Matrix4f
 import org.joml.Matrix4fc
 import kotlin.math.floor
@@ -71,6 +72,8 @@ object DynamicGeometryCapture {
         captureOnly = false
         captureOnlySubmits.clear()
         captureOnlyState = null
+        objectEmission = 0
+        submitEmission.clear()
     }
 
     @JvmStatic fun beginModel(source: Any, state: Any?, pose: Matrix4fc) {
@@ -105,6 +108,7 @@ object DynamicGeometryCapture {
         finishConsumers()
         rigidScope = null
         captureOnly = false
+        objectEmission = 0
     }
 
     /** The first-person camera entity's render state, extracted for the ray scene only (never rasterized). */
@@ -115,11 +119,25 @@ object DynamicGeometryCapture {
 
     @JvmStatic fun submittingCaptureOnly(value: Boolean) { submittingCaptureOnly = value }
 
-    /** Feature submits created while the capture-only state is submitted. */
-    @JvmStatic fun tagSubmit(submit: Any) { if (submittingCaptureOnly) captureOnlySubmits.add(submit) }
+    /** Block light level of the item stack being submitted (a held or dropped torch); 0 for none. */
+    @JvmField val ITEM_EMISSION: RenderStateDataKey<Int> = RenderStateDataKey.create { "lumina:item_emission" }
+    private var submittingEmission = 0
+    private val submitEmission = java.util.IdentityHashMap<Any, Int>()
+    private var objectEmission = 0
 
-    /** Call after beginModel/beginRigid: the object's vertices reach the TLAS but not the raster target. */
-    @JvmStatic fun markCaptureOnly(submit: Any) { captureOnly = captureOnlySubmits.contains(submit) }
+    @JvmStatic fun submittingEmission(level: Int) { submittingEmission = level }
+
+    /** Feature submits created while the capture-only state is submitted. */
+    @JvmStatic fun tagSubmit(submit: Any) {
+        if (submittingCaptureOnly) captureOnlySubmits.add(submit)
+        if (submittingEmission > 0) submitEmission[submit] = submittingEmission
+    }
+
+    /** Call after beginModel/beginRigid: applies the submit's tags (capture-only, item emission) to the object. */
+    @JvmStatic fun markSubmit(submit: Any) {
+        captureOnly = captureOnlySubmits.contains(submit)
+        objectEmission = submitEmission[submit] ?: 0
+    }
 
     @JvmStatic fun wrap(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
         val wrapped = wrapCaptured(renderer, type, delegate)
@@ -254,6 +272,8 @@ object DynamicGeometryCapture {
         val x = if (scope == null) camSecX else floor((camera.x + scope.pose.m30()) / 16.0).toInt()
         val y = if (scope == null) camSecY else floor((camera.y + scope.pose.m31()) / 16.0).toInt()
         val z = if (scope == null) camSecZ else floor((camera.z + scope.pose.m32()) / 16.0).toInt()
+        // Path rays skip the first-person body for cost; a held light stays visible to them, since they find its emission.
+        val shadowOnly = captureOnly && objectEmission == 0
         val previousBatch = scope?.lastBatch
         val previousStaticBatch = lastStaticBatch
         val batch = when {
@@ -263,14 +283,14 @@ object DynamicGeometryCapture {
             previousBatch != null && scope.lastMaterial === material -> previousBatch
             else -> run {
                 val key = if (scope == null) BatchKey(x, y, z, material) else
-                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence, shadowOnly = captureOnly)
+                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence, shadowOnly = shadowOnly)
                 batches[key] ?: run {
                     if (batches.size >= MAX_BATCHES) return
                     val transform = scope?.pose?.let { pose ->
                         rigidSectionTransform(pose, camera.x, camera.y, camera.z, x, y, z)
                     }
                     val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
-                    CaptureBatch(x, y, z, transform, builder, shadowOnly = captureOnly).also { batches[key] = it }
+                    CaptureBatch(x, y, z, transform, builder, shadowOnly = shadowOnly).also { batches[key] = it }
                 }
             }
         }
@@ -293,7 +313,7 @@ object DynamicGeometryCapture {
             uvs[i * 2 + 1] = (uvs[i * 2 + 1] - material.v0) * material.vScale
         }
         // Block quads (moving, falling and piston blocks) carry their emission in the light's low nibble.
-        val emissionLevel = (lights[0] and 15) / 15f
+        val emissionLevel = maxOf(lights[0] and 15, objectEmission) / 15f
         val cov0 = ((alpha[0] + alpha[1] + alpha[2]) * 85f).toInt().coerceIn(0, 255)
         if (cov0 >= 26) {
             builder.appendTri(positions, uvs, colors, 0, 1, 2,
