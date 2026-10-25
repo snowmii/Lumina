@@ -254,7 +254,6 @@ object DynamicGeometryCapture {
                 ), dynamic = true, textureWords = textureWords, dynamicRigid = !batch.isParticle,
                 dynamicTransform = batch.transform,
                 particle = batch.isParticle,
-                player = key.player,
             )
             rigidPackets[cached.key] = packet
             packet
@@ -298,8 +297,8 @@ object DynamicGeometryCapture {
                 lastStaticMaterial === material -> previousStaticBatch
             previousBatch != null && scope.lastMaterial === material -> previousBatch
             else -> run {
-                val key = if (scope == null) BatchKey(x, y, z, material, player = avatar) else
-                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence, player = avatar)
+                val key = if (scope == null) BatchKey(x, y, z, material) else
+                    BatchKey(0, 0, 0, material, scope.source, scope.occurrence)
                 batches[key] ?: run {
                     if (batches.size >= MAX_BATCHES * CAPTURE_SCALE) return
                     val transform = scope?.pose?.let { pose ->
@@ -398,8 +397,7 @@ object DynamicGeometryCapture {
     }
 
     internal class BatchKey(val x: Int, val y: Int, val z: Int, val material: DynamicRayMaterial,
-                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false,
-                            val player: Boolean = false) {
+                            val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false) {
         // Sources include lists of quad records. Structural hashing walks every quad for
         // every emitted primitive; renderer identity plus occurrence identifies this object.
         override fun hashCode(): Int {
@@ -407,14 +405,12 @@ object DynamicGeometryCapture {
             hash = 31 * hash + System.identityHashCode(material)
             hash = 31 * hash + System.identityHashCode(source)
             hash = 31 * hash + occurrence
-            hash = 31 * hash + if (player) 1 else 0
             return 31 * hash + if (isParticle) 1 else 0
         }
 
         override fun equals(other: Any?): Boolean = other is BatchKey &&
             x == other.x && y == other.y && z == other.z && material === other.material &&
-            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle &&
-            player == other.player
+            source === other.source && occurrence == other.occurrence && isParticle == other.isParticle
     }
     /** Camera-relative positions: the first vertex stands for the batch. */
     private fun distanceSq(positions: FloatArray): Float =

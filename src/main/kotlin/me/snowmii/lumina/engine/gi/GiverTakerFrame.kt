@@ -44,6 +44,4 @@ data class GiverTakerFrame(
     /** Immutable captured triangles for the NEE-AT light catalogue. */
     val neeAtScene: HardwareRayScene? = null,
     val cameraInWater: Boolean = false,
-    /** Camera player's box in ray space (min xyz, max xyz); null when there is none. */
-    val playerBox: FloatArray? = null,
 )

@@ -6,7 +6,7 @@ bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
     LUMINA_PROFILE_BEGIN(shadowInit);
     rayQueryInitializeEXT(query, sceneTlas,
         gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        luminaRayMask(origin, 0x7fu), origin, LUMINA_RAY_T_MIN, direction, maxDistance); // 0x80: particles cast no shadow
+        0x7fu, origin, LUMINA_RAY_T_MIN, direction, maxDistance); // 0x80: particles cast no shadow
     LUMINA_PROFILE_END(17, shadowInit);
     uint lastTableIndex = 0xffffffffu;
     uint curFlags = 0u;
@@ -133,7 +133,7 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
         LUMINA_PROFILE_BEGIN(shadowInit);
         rayQueryInitializeEXT(query, sceneTlas,
             gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-            luminaRayMask(origin, 0x7fu), origin, LUMINA_RAY_T_MIN, direction, reach);
+            0x7fu, origin, LUMINA_RAY_T_MIN, direction, reach);
         LUMINA_PROFILE_END(17, shadowInit);
         uint lastTable = 0xffffffffu, curFlags = 0u, curBase = 0u;
         LuminaTriangleRecordBuffer records;

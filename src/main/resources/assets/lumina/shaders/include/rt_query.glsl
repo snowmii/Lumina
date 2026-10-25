@@ -115,13 +115,6 @@ vec3 luminaOffsetRayOrigin(vec3 surfacePos, vec3 worldNormal, vec3 direction) {
     return surfacePos + worldNormal * side * scale;
 }
 
-// Instance mask 0x20 is the player model. A ray starting inside the camera player's box (a held item,
-// an object clipping into the body, the body itself) skips it instead of going black inside its boxes.
-uint luminaRayMask(vec3 origin, uint mask) {
-    return all(greaterThanEqual(origin, playerBoxMin.xyz)) && all(lessThanEqual(origin, playerBoxMax.xyz))
-        ? mask & ~0x20u : mask;
-}
-
 float luminaCandidateAlpha(LuminaGeometryInfo info, vec2 uv) {
     if ((info.flags & 1u) != 0u) {
         uint width = info.texturePixels.words[0];
@@ -336,7 +329,7 @@ bool luminaRayQueryNearestMaterial(
     // Contact probes must inspect material layers even for hardware-opaque geometry.
     if (skipDielectrics) queryFlags |= gl_RayFlagsNoOpaqueEXT;
     rayQueryInitializeEXT(
-        query, sceneTlas, queryFlags, luminaRayMask(worldOrigin, 0xFFu),
+        query, sceneTlas, queryFlags, 0xFFu,
         worldOrigin, LUMINA_RAY_T_MIN, direction, maxDistance
     );
 #ifdef LUMINA_PROFILE_TAKER
