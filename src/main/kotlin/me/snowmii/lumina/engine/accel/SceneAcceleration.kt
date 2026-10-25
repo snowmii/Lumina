@@ -416,9 +416,11 @@ internal class SceneAcceleration(
         var maxScratch = 0L
         // Reserve a chunk for dynamic replacements and growing frame tables. Admission
         // must leave deferred terrain queued, rather than upload it and roll back on OOM.
+        // Only terrain is held back by the reserve: once streaming fills the arena, dynamic
+        // inputs charged against it would drop out of the scene and never come back.
+        val persistentReserve = minOf(PERSISTENT_ARENA_CHUNK_BYTES, persistentArenaBytes / 8)
         var persistentBytesRemaining = (persistentArenaBytes / PERSISTENT_ARENA_CHUNK_BYTES *
-            PERSISTENT_ARENA_CHUNK_BYTES - persistentArena.liveBytes() -
-            minOf(PERSISTENT_ARENA_CHUNK_BYTES, persistentArenaBytes / 8)).coerceAtLeast(0L)
+            PERSISTENT_ARENA_CHUNK_BYTES - persistentArena.liveBytes()).coerceAtLeast(0L)
         val pendingRebuilds = ArrayList<BlasRebuild>(minOf(pendingUploads.size, MAX_BLAS_BUILDS_PER_FRAME))
         val buildPlanner = AccelerationBuildPlanner(
             MAX_BLAS_BUILDS_PER_FRAME,
@@ -469,6 +471,7 @@ internal class SceneAcceleration(
                     pendingRebuilds += BlasRebuild(input.key, input, input.revision, input.debugBounds, scratchOffset, micromap)
                 }
                 val dynamicBuilds = pendingRebuilds.size
+                persistentBytesRemaining = (persistentBytesRemaining - persistentReserve).coerceAtLeast(0L)
                 var uploadIndex = 0
                 while (uploadIndex < pendingUploads.size) {
                     if (pendingRebuilds.size - dynamicBuilds >= MAX_BLAS_BUILDS_PER_FRAME) break
