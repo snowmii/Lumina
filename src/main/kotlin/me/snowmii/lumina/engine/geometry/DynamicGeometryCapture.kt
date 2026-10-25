@@ -28,12 +28,16 @@ import kotlin.math.floor
 
 /** Posed, camera-relative world submits only. Publication replaces the complete previous frame. */
 object DynamicGeometryCapture {
-    // Published caps. Capture runs to CAPTURE_SCALE times them, then the nearest batches are kept, so
-    // block entities submitted first cannot crowd out mobs and the player's body near the camera.
+    // Published caps. Objects past the previous frame's cutoff are not captured at all; the rest run to
+    // CAPTURE_SCALE times the caps, then the nearest batches are kept, so block entities submitted first
+    // cannot crowd out mobs and the player's body near the camera.
     // ponytail: first-come past the capture ceiling; raise CAPTURE_SCALE if crowded scenes still drop nearby objects.
     internal const val MAX_BATCHES = 256
     internal const val MAX_TRIANGLES = 32_768
     private const val CAPTURE_SCALE = 4
+    private const val CUTOFF_MARGIN_SQ = 1.5f * 1.5f
+    private const val CUTOFF_GROWTH_SQ = 1.25f * 1.25f
+    private const val MIN_CUTOFF_SQ = 16f * 16f
     private var active = false
     private var camera = Vec3.ZERO
     private var triangleCount = 0
@@ -44,6 +48,9 @@ object DynamicGeometryCapture {
     private val rigidPackets = HashMap<Long, SectionBuildPacket>()
     private val occurrences = java.util.IdentityHashMap<Any, Int>()
     private var rigidScope: RigidScope? = null
+    /** Squared camera distance past which models and items are skipped; derived from the last trim. */
+    private var cutoffSq = Float.POSITIVE_INFINITY
+    private var skipObject = false
     // This only skips a repeated map-key lookup after the current primitive's UVs
     // have resolved to the same material and section as the previous static batch.
     private var lastStaticMaterial: DynamicRayMaterial? = null
@@ -80,7 +87,10 @@ object DynamicGeometryCapture {
     }
 
     @JvmStatic fun beginModel(source: Any, state: Any?, pose: Matrix4fc) {
-        if (DynamicEntityClassifier.isRigidCandidate(state)) beginRigid(source, pose) else endObject()
+        if (DynamicEntityClassifier.isRigidCandidate(state)) beginRigid(source, pose) else {
+            endObject()
+            skipObject = beyondCutoff(pose)
+        }
         avatar = state is AvatarRenderState
     }
 
@@ -102,7 +112,8 @@ object DynamicGeometryCapture {
     @JvmStatic fun beginRigid(source: Any, pose: Matrix4fc) {
         finishConsumers()
         rigidScope = null
-        if (!active || !pose.isFinite || !pose.isAffine || kotlin.math.abs(pose.determinant()) < 1e-8f) return
+        skipObject = beyondCutoff(pose)
+        if (skipObject || !active || !pose.isFinite || !pose.isAffine || kotlin.math.abs(pose.determinant()) < 1e-8f) return
         val occurrence = occurrences[source] ?: 0
         occurrences[source] = occurrence + 1
         rigidScope = RigidScope(source, occurrence, Matrix4f(pose), Matrix4f(pose).invert())
@@ -111,6 +122,7 @@ object DynamicGeometryCapture {
     @JvmStatic fun endObject() {
         finishConsumers()
         rigidScope = null
+        skipObject = false
         captureOnly = false
         avatar = false
         objectEmission = 0
@@ -153,7 +165,7 @@ object DynamicGeometryCapture {
     }
 
     private fun wrapCaptured(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
-        if (!active || type.isOutline || (type.hasBlending() && !captureOnly && !avatar)) return delegate
+        if (!active || skipObject || type.isOutline || (type.hasBlending() && !captureOnly && !avatar)) return delegate
         if (renderer !is ModelFeatureRenderer && renderer !is ItemFeatureRenderer &&
             renderer !is BlockModelFeatureRenderer && renderer !is MovingBlockFeatureRenderer) return delegate
         val topology = type.primitiveTopology()
@@ -404,9 +416,20 @@ object DynamicGeometryCapture {
     private fun distanceSq(positions: FloatArray): Float =
         positions[0] * positions[0] + positions[1] * positions[1] + positions[2] * positions[2]
 
-    /** All batches when they fit the published caps, else the nearest that do. */
+    /** Capture-only bodies are the camera entity, never past the cutoff. Pose translation is camera-relative. */
+    private fun beyondCutoff(pose: Matrix4fc): Boolean =
+        pose.m30() * pose.m30() + pose.m31() * pose.m31() + pose.m32() * pose.m32() > cutoffSq
+
+    /**
+     * All batches when they fit the published caps, else the nearest that do. A trim sets the next frame's
+     * cutoff a margin past the farthest kept batch; without one it widens gradually, so the captured set
+     * does not alternate between full and cut frames.
+     */
     private fun publishedBatches(): Collection<Map.Entry<BatchKey, CaptureBatch>> {
-        if (batches.size <= MAX_BATCHES && triangleCount <= MAX_TRIANGLES) return batches.entries
+        if (batches.size <= MAX_BATCHES && triangleCount <= MAX_TRIANGLES) {
+            cutoffSq *= CUTOFF_GROWTH_SQ
+            return batches.entries
+        }
         val kept = ArrayList<Map.Entry<BatchKey, CaptureBatch>>(MAX_BATCHES)
         var triangles = 0
         for (entry in batches.entries.sortedBy { it.value.distanceSq }) {
@@ -416,6 +439,7 @@ object DynamicGeometryCapture {
             triangles += count
             if (kept.size == MAX_BATCHES) break
         }
+        cutoffSq = maxOf((kept.lastOrNull()?.value?.distanceSq ?: 0f) * CUTOFF_MARGIN_SQ, MIN_CUTOFF_SQ)
         return kept
     }
 
