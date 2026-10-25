@@ -28,11 +28,12 @@ import kotlin.math.floor
 
 /** Posed, camera-relative world submits only. Publication replaces the complete previous frame. */
 object DynamicGeometryCapture {
-    // ponytail: first-come caps; objects past them drop in submission order. Each rigid model part is
-    // its own batch, so 64 let a few dozen block entities crowd out mobs and the player's body. Rigid
-    // parts reuse their BLAS, so only deforming geometry rebuilds. Distance priority if 256 runs out.
+    // Published caps. Capture runs to CAPTURE_SCALE times them, then the nearest batches are kept, so
+    // block entities submitted first cannot crowd out mobs and the player's body near the camera.
+    // ponytail: first-come past the capture ceiling; raise CAPTURE_SCALE if crowded scenes still drop nearby objects.
     internal const val MAX_BATCHES = 256
     internal const val MAX_TRIANGLES = 32_768
+    private const val CAPTURE_SCALE = 4
     private var active = false
     private var camera = Vec3.ZERO
     private var triangleCount = 0
@@ -203,7 +204,7 @@ object DynamicGeometryCapture {
         if (!active) return
         val epoch = GeometryStore.epoch()
         val geometry = SectionGeometry.EMPTY
-        frame = batches.entries.mapNotNull { (key, batch) ->
+        frame = publishedBatches().mapNotNull { (key, batch) ->
             if (batch.builder.count == 0) return@mapNotNull null
             // Deforming captures still run every frame. Reuse only exact section-local
             // content; the small positional tolerance is exclusive to inverted rigid poses.
@@ -263,7 +264,7 @@ object DynamicGeometryCapture {
                        alpha: FloatArray, lights: IntArray, scope: RigidScope?) {
         val vertices = positions.size / 3
         val count = if (vertices == 4) 2 else 1
-        if (triangleCount + count > MAX_TRIANGLES || positions.any { !it.isFinite() } || uvs.any { !it.isFinite() }) return
+        if (triangleCount + count > MAX_TRIANGLES * CAPTURE_SCALE || positions.any { !it.isFinite() } || uvs.any { !it.isFinite() }) return
         var u = 0f
         var v = 0f
         for (i in 0..<vertices) { u += uvs[i * 2]; v += uvs[i * 2 + 1] }
@@ -287,12 +288,12 @@ object DynamicGeometryCapture {
                 val key = if (scope == null) BatchKey(x, y, z, material) else
                     BatchKey(0, 0, 0, material, scope.source, scope.occurrence)
                 batches[key] ?: run {
-                    if (batches.size >= MAX_BATCHES) return
+                    if (batches.size >= MAX_BATCHES * CAPTURE_SCALE) return
                     val transform = scope?.pose?.let { pose ->
                         rigidSectionTransform(pose, camera.x, camera.y, camera.z, x, y, z)
                     }
                     val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
-                    CaptureBatch(x, y, z, transform, builder).also { batches[key] = it }
+                    CaptureBatch(x, y, z, transform, builder, distanceSq(positions)).also { batches[key] = it }
                 }
             }
         }
@@ -342,7 +343,7 @@ object DynamicGeometryCapture {
     ) {
         val vertices = positions.size / 3
         val count = if (vertices == 4) 2 else 1
-        if (triangleCount + count > MAX_TRIANGLES || positions.any { !it.isFinite() } || uvs.any { !it.isFinite() }) return
+        if (triangleCount + count > MAX_TRIANGLES * CAPTURE_SCALE || positions.any { !it.isFinite() } || uvs.any { !it.isFinite() }) return
         var u = 0f
         var v = 0f
         for (i in 0..<vertices) { u += uvs[i * 2]; v += uvs[i * 2 + 1] }
@@ -354,9 +355,9 @@ object DynamicGeometryCapture {
         val camSecZ = floor(camera.z / 16.0).toInt()
         val key = BatchKey(camSecX, camSecY, camSecZ, material, isParticle = true)
         val batch = batches.getOrPut(key) {
-            if (batches.size >= MAX_BATCHES) return
+            if (batches.size >= MAX_BATCHES * CAPTURE_SCALE) return
             val builder = builderPool.removeLastOrNull() ?: PackedTrianglesBuilder(128)
-            CaptureBatch(camSecX, camSecY, camSecZ, transform = null, builder, isParticle = true)
+            CaptureBatch(camSecX, camSecY, camSecZ, transform = null, builder, distanceSq(positions), isParticle = true)
         }
         val builder = batch.builder
         for (i in 0..<vertices) {
@@ -399,8 +400,28 @@ object DynamicGeometryCapture {
             x == other.x && y == other.y && z == other.z && material === other.material &&
             source === other.source && occurrence == other.occurrence && isParticle == other.isParticle
     }
+    /** Camera-relative positions: the first vertex stands for the batch. */
+    private fun distanceSq(positions: FloatArray): Float =
+        positions[0] * positions[0] + positions[1] * positions[1] + positions[2] * positions[2]
+
+    /** All batches when they fit the published caps, else the nearest that do. */
+    private fun publishedBatches(): Collection<Map.Entry<BatchKey, CaptureBatch>> {
+        if (batches.size <= MAX_BATCHES && triangleCount <= MAX_TRIANGLES) return batches.entries
+        val kept = ArrayList<Map.Entry<BatchKey, CaptureBatch>>(MAX_BATCHES)
+        var triangles = 0
+        for (entry in batches.entries.sortedBy { it.value.distanceSq }) {
+            val count = entry.value.builder.count
+            if (triangles + count > MAX_TRIANGLES) continue
+            kept += entry
+            triangles += count
+            if (kept.size == MAX_BATCHES) break
+        }
+        return kept
+    }
+
     private class CaptureBatch(val x: Int, val y: Int, val z: Int, val transform: FloatArray?,
-                               val builder: PackedTrianglesBuilder, val isParticle: Boolean = false)
+                               val builder: PackedTrianglesBuilder, val distanceSq: Float,
+                               val isParticle: Boolean = false)
     private class RigidScope(val source: Any, val occurrence: Int, val pose: Matrix4f, val inverse: Matrix4f) {
         var lastMaterial: DynamicRayMaterial? = null
         var lastBatch: CaptureBatch? = null
