@@ -144,6 +144,8 @@ internal data class SectionBuildPacket(
     val publicationBatch: Long = 0L,
     val publicationBatchSize: Int = 1,
     val particle: Boolean = false,
+    /** A player model: rays starting inside the camera player's box skip it. */
+    val player: Boolean = false,
 ) {
     val sourceSections: Set<Long> = if (geometrySources.isEmpty())
         setOf(SectionPos.asLong(sectionX, sectionY, sectionZ)) else geometrySources.mapTo(HashSet()) { it.sectionKey }

@@ -90,6 +90,17 @@ class LuminaRenderer {
         }
     }
 
+    /** The camera player's interpolated box relative to the TLAS anchor, padded to cover a held item's base. */
+    private fun playerBox(mc: Minecraft, anchorX: Long, anchorY: Long, anchorZ: Long): FloatArray? {
+        val entity = mc.getCameraEntity() as? net.minecraft.world.entity.player.Player ?: return null
+        val position = entity.getPosition(mc.deltaTracker.getGameTimeDeltaPartialTick(true))
+        val box = entity.boundingBox.move(position.subtract(entity.position())).inflate(0.1)
+        return floatArrayOf(
+            (box.minX - anchorX).toFloat(), (box.minY - anchorY).toFloat(), (box.minZ - anchorZ).toFloat(),
+            (box.maxX - anchorX).toFloat(), (box.maxY - anchorY).toFloat(), (box.maxZ - anchorZ).toFloat(),
+        )
+    }
+
     private fun renderProfiled() {
         Lumina.guides = null
         val target = mc.gameRenderer.mainRenderTarget()
@@ -189,6 +200,7 @@ class LuminaRenderer {
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
                         neeAtScene = hwRayScene,
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
+                        playerBox = playerBox(mc, anchor.blockX, anchor.blockY, anchor.blockZ),
                     )
                 )
             }

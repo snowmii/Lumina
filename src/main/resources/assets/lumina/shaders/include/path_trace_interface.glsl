@@ -11,6 +11,8 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 celestialParams; // x: sun intensity, y: moon intensity, z: disk radius, w: reserved
     mat4 specularReprojection;
     ivec4 lightParams; // x: NEE enabled, y: candidates, z: local/global percentages + RR start + max NEE vertex (bytes), w: history dropoff bits
+    vec4 playerBoxMin; // xyz: camera player's box in ray space; min above max when there is none
+    vec4 playerBoxMax;
 };
 
 layout(set = 0, binding = 2) uniform sampler2D normalTex;

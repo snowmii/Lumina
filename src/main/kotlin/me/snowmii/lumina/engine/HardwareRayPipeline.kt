@@ -537,7 +537,7 @@ class HardwareRayPipeline(
     companion object {
         // Leave headroom beyond the engine's submit ring and deferred destruction callbacks.
         const val SETTINGS_RING = 8
-        const val SETTINGS_SIZE = 400
+        const val SETTINGS_SIZE = 432
     }
 }
 

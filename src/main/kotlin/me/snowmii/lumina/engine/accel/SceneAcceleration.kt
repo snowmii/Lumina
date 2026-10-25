@@ -815,6 +815,9 @@ internal class SceneAcceleration(
                             // Particles never block light: shadow rays skip their instances by mask.
                             if (input.particle) MemoryUtil.memPutInt(addr + 48,
                                 (PARTICLE_INSTANCE_MASK shl 24) or (MemoryUtil.memGetInt(addr + 48) and 0x00FFFFFF))
+                            // Rays starting inside the camera player's box drop this bit (luminaRayMask).
+                            if (input.player) MemoryUtil.memPutInt(addr + 48,
+                                (PLAYER_INSTANCE_MASK shl 24) or (MemoryUtil.memGetInt(addr + 48) and 0x00FFFFFF))
                         }
                         addr += 64
                         d++
@@ -1785,7 +1788,8 @@ internal class SceneAcceleration(
         internal const val PARTICLE_INSTANCE_MASK = 0x80
         /** Instances holding glass/water also carry 0x40, so glass-only probes skip the rest. */
         internal const val GLASS_INSTANCE_MASK = 0x40
-        internal const val TERRAIN_INSTANCE_MASK = 0x3F
+        internal const val TERRAIN_INSTANCE_MASK = 0x1F
+        internal const val PLAYER_INSTANCE_MASK = 0x20
         /** Opaque and non-opaque are the only normal section BLAS geometries. */
         internal const val GEOMETRIES_PER_SLOT = 2
         internal const val MAX_SECTION_GEOMETRIES = 2

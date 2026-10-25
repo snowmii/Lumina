@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Taker specialization bit: the NEE-AT pass over the path pass's stored requests (atMode bit 5). */
 private const val NEE_PASS = 32
+private val EMPTY_BOX = floatArrayOf(1f, 1f, 1f, -1f, -1f, -1f)
 
 /** Primary-surface BSDF transport, NEE-AT and reference accumulation. */
 object HardwareGiverTakerGi : AutoCloseable {
@@ -483,6 +484,11 @@ object HardwareGiverTakerGi : AutoCloseable {
                         (LuminaConfig.russianRouletteStart shl 16) or (LuminaConfig.neeAtMaxVertex shl 24),
                     LuminaConfig.neeAtHistoryDropoff.toFloat().toRawBits(),
                 )
+                .also { builder ->
+                    // An empty box (min above max) contains no ray origin.
+                    val box = frame.playerBox ?: EMPTY_BOX
+                    builder.putVec4(box[0], box[1], box[2], 0f).putVec4(box[3], box[4], box[5], 0f)
+                }
                 .get()
             buffer.put(settings).flip()
         }
