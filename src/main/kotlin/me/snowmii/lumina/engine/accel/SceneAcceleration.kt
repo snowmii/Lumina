@@ -149,7 +149,6 @@ internal class SceneAcceleration(
     private var txVisibleKeys: Set<Long>? = null
     private var txRingSlot = -1
     private var txInstanceCount = 0
-    private var txGeometryTableBytes = 0L
     private var txScratchAddress = 0L
     private var txScratchBytes = 0L
     private var txScratchPooled = false
@@ -180,7 +179,8 @@ internal class SceneAcceleration(
     fun tlasHandle(): Long = frameSlots.getOrNull(committedFrameSlot)?.tlasHandle ?: 0L
     fun geometryTableHandle(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.handle() ?: 0L
     fun geometryTableOffset(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.offset ?: 0L
-    fun geometryTableSize(): Long = frameSlots.getOrNull(committedFrameSlot)?.activeGeometryTableSize ?: 0L
+    // The whole slot table: binding only the active prefix cut entity records off from the shaders.
+    fun geometryTableSize(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.size ?: 0L
     internal fun dynamicGeometryTableOffset(): Long = registry.highWaterMark * SLOT_GEOMETRY_BYTES
     internal fun dynamicBlasAddress(key: Long): Long = committedDynamicScene.sections[key]?.address ?: 0L
 
@@ -256,7 +256,6 @@ internal class SceneAcceleration(
                     successorScene.pin(),
                     successorDynamicScene.pin(),
                     completionToken,
-                    txGeometryTableBytes,
                 )
                 committedFrameSlot = txRingSlot
             } else {
@@ -345,7 +344,6 @@ internal class SceneAcceleration(
         txVisibleKeys = null
         txRingSlot = -1
         txInstanceCount = 0
-        txGeometryTableBytes = 0L
         txScratchAddress = 0L
         txScratchBytes = 0L
         txScratchPooled = false
@@ -396,7 +394,6 @@ internal class SceneAcceleration(
         txVisibleKeys = committedVisibleKeys
         txRingSlot = -1
         txInstanceCount = 0
-        txGeometryTableBytes = 0L
         txScratchAddress = 0L
         txScratchBytes = 0L
         txScratchPooled = false
@@ -753,7 +750,6 @@ internal class SceneAcceleration(
                 }
             }
         }
-        txGeometryTableBytes = (registry.highWaterMark + txDynamicBlas.size) * SLOT_GEOMETRY_BYTES
 
         val originX = SectionPos.sectionToBlockCoord(cameraSectionX)
         val originY = SectionPos.sectionToBlockCoord(cameraSectionY)
@@ -772,18 +768,15 @@ internal class SceneAcceleration(
                 }
             }
             if (needFullSync) {
-                val targetCount = registry.capacity
-                val bytes = targetCount * 64L
+                // As the geometry table: the dynamic suffix written below must not share a copy range.
+                zeroSlotTail(cmd, slot.instancesSlice, 64L)
+                val bytes = registry.highWaterMark * 64L
                 if (bytes > 0L) {
                     uploadInto(cmd, slot.instancesSlice, 0L, bytes) { host ->
                         var addr = MemoryUtil.memAddress(host)
                         for (s in 0 until registry.highWaterMark) {
                             val blas = registry.getBlas(s)
                             writeInstanceDescriptor(addr, s, blas, originX, originY, originZ)
-                            addr += 64
-                        }
-                        for (s in registry.highWaterMark until targetCount) {
-                            MemoryUtil.memSet(addr, 0, 64)
                             addr += 64
                         }
                         host.position(bytes.toInt())
@@ -1472,8 +1465,10 @@ internal class SceneAcceleration(
         isFullSync: Boolean,
     ) {
         if (isFullSync) {
-            // Initialize the entire descriptor prefix before the dynamic suffix, including unused slots.
-            val totalSlots = registry.capacity
+            // Initialize the terrain prefix and the unused tail, but never the dynamic suffix: copies into
+            // one buffer are unordered, so zeroes could land over the dynamic records written below.
+            zeroSlotTail(cmd, slot.geometryTableSlice, SLOT_GEOMETRY_BYTES)
+            val totalSlots = registry.highWaterMark
             val bytes = totalSlots * SLOT_GEOMETRY_BYTES
             if (bytes > 0L) {
                 uploadInto(cmd, slot.geometryTableSlice, 0L, bytes) { host ->
@@ -1538,13 +1533,25 @@ internal class SceneAcceleration(
                 }
                 host.position(dynBytes.toInt())
             }
-            txGeometryTableBytes = dynOffset + dynBytes
-        } else {
-            txGeometryTableBytes = registry.highWaterMark * SLOT_GEOMETRY_BYTES
         }
     }
 
-    /** Sorted dirty slots below capacity as contiguous [first, end) runs, one staging copy each. */
+    /** Zeroes the slots past the dynamic suffix, up to terrain capacity. */
+    private fun zeroSlotTail(cmd: VkCommandBuffer, target: GpuBufferArena.Slice, slotBytes: Long) {
+        val first = minOf(registry.highWaterMark + txDynamicBlas.size, registry.capacity)
+        val bytes = (registry.capacity - first) * slotBytes
+        if (bytes <= 0L) return
+        uploadInto(cmd, target, first * slotBytes, bytes) { host ->
+            MemoryUtil.memSet(MemoryUtil.memAddress(host), 0, bytes)
+            host.position(bytes.toInt())
+        }
+    }
+
+    /**
+     * Sorted dirty slots below the high-water mark as contiguous [first, end) runs, one staging copy each.
+     * The mark drops when its top slot is freed; slots past it hold the dynamic suffix, and an unordered
+     * copy of a freed slot's zeroes would erase those entities. Growth rewrites them through catch-up.
+     */
     private inline fun forEachDirtyRun(sortedSlots: IntList, run: (first: Int, end: Int) -> Unit) {
         var i = 0
         while (i < sortedSlots.size) {
@@ -1556,7 +1563,7 @@ internal class SceneAcceleration(
                 i++
             }
             val lo = maxOf(first, 0)
-            val hi = minOf(end, registry.capacity)
+            val hi = minOf(end, registry.highWaterMark)
             if (lo < hi) run(lo, hi)
         }
     }
@@ -1672,9 +1679,6 @@ internal class SceneAcceleration(
         var originY = 0
         var originZ = 0
 
-        var activeGeometryTableSize: Long = 0L
-            private set
-
         val tlasHandle: Long get() = tlasAs.handle()
         val instancesSlice: GpuBufferArena.Slice get() = instancesBuf
         val geometryTableSlice: GpuBufferArena.Slice get() = geometryTableBuf
@@ -1698,7 +1702,6 @@ internal class SceneAcceleration(
             newPin: SceneSnapshot.Pin<CachedBlas>,
             newDynamicPin: SceneSnapshot.Pin<CachedBlas>,
             token: GpuCompletionToken,
-            geomTableSize: Long,
         ) {
             check(!closed) { "TLAS ring slot is closed" }
             val oldPin = pinnedSnapshot
@@ -1706,7 +1709,6 @@ internal class SceneAcceleration(
             oldPin?.close(blasReclaimer)
             pinnedDynamicSnapshot?.close(blasReclaimer)
             pinnedDynamicSnapshot = newDynamicPin
-            activeGeometryTableSize = geomTableSize
             completionRing.markUsed(index, token)
             newPin.markSubmitted(token)
             newDynamicPin.markSubmitted(token)
