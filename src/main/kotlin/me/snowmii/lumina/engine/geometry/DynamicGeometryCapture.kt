@@ -28,9 +28,10 @@ import kotlin.math.floor
 
 /** Posed, camera-relative world submits only. Publication replaces the complete previous frame. */
 object DynamicGeometryCapture {
-    // ponytail: first-come caps; objects past them drop in submission order. Raising them to 256
-    // cost a deforming BLAS build per player in crowded servers. Distance priority if it matters.
-    internal const val MAX_BATCHES = 64
+    // ponytail: first-come caps; objects past them drop in submission order. Each rigid model part is
+    // its own batch, so 64 let a few dozen block entities crowd out mobs and the player's body. Rigid
+    // parts reuse their BLAS, so only deforming geometry rebuilds. Distance priority if 256 runs out.
+    internal const val MAX_BATCHES = 256
     internal const val MAX_TRIANGLES = 32_768
     private var active = false
     private var camera = Vec3.ZERO
