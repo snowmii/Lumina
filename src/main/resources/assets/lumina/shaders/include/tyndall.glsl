@@ -86,9 +86,10 @@ vec3 luminaEvaluateSegmentTyndall(
     vec3 transmission;
     float boundary;
     int rays;
+    bool inGlass;
     if (!atTraceDistantConnection(samplePos, internalDirection, traceParams.x,
         inWater ? LUMINA_WATER_IOR : 0.0, moon ? 1u : 0u, externalDirection,
-        transmission, boundary, rays)) return vec3(0.0);
+        transmission, boundary, rays, inGlass)) return vec3(0.0);
 
     if (inWater) {
         transmission *= vec3(exp(-luminaWaterTyndallDensity() * boundary));

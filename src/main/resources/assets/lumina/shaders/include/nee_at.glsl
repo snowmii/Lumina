@@ -83,20 +83,20 @@ bool atWaterDirection(vec3 externalDirection, vec3 n, float ior, out vec3 intern
     return jacobian > 1e-8 && dot(internal, internal) > 1e-8;
 }
 
-// Distant light: glass-aware visibility, which may cross a water surface along its flat mapping.
+// Glass-aware visibility; a distant light may also cross a water surface along its flat mapping.
 // Underwater, atWaterExit starts along the flat-surface internal direction.
 // ponytail: one horizontal water exit; nested media/sloped water need a multi-interface connector.
 bool atTraceDistantConnection(vec3 origin, vec3 internal, float reach, float waterIor, uint light,
-    inout vec3 externalDirection, out vec3 transmission, out float boundary, out int connectionRays) {
+    inout vec3 externalDirection, out vec3 transmission, out float boundary, out int connectionRays, out bool inGlass) {
     boundary = reach;
-    if (!(waterIor > 0.0)) return atVisibleThroughGlass(origin, light, externalDirection, reach, transmission, connectionRays);
+    if (!(waterIor > 0.0)) return atVisibleThroughGlass(origin, light, externalDirection, reach, transmission, connectionRays, inGlass);
     connectionRays = 1;
     transmission = vec3(0.0);
     vec3 exitOrigin, water;
     if (!atWaterExit(origin, internal, reach, waterIor, 0.0, externalDirection, exitOrigin, boundary, water)) return false;
     vec3 outside;
     int externalRays;
-    if (!atVisibleThroughGlass(exitOrigin, light, externalDirection, reach - boundary, outside, externalRays)) return false;
+    if (!atVisibleThroughGlass(exitOrigin, light, externalDirection, reach - boundary, outside, externalRays, inGlass)) return false;
     connectionRays = 1 + externalRays;
     transmission = outside * water * (waterIor * waterIor);
 #ifdef LUMINA_TYNDALL_MEDIUM
@@ -113,10 +113,7 @@ float atSampleSolidAnglePdf(AtLightSample s) {
         return float(n.x * n.x) / (4.0 * AT_PI * s.jacobian);
     }
     uint b = atTriangleBase(s.light);
-    vec3 normal = normalize(cross(atVec(b + 8u), atVec(b + 12u)));
-    float cosTheta = -dot(normal, s.direction);
-    if (cosTheta <= 0.0) return 0.0;
-    return s.distance * s.distance / max(uintBitsToFloat(at[b + 15u]) * cosTheta, 1e-20);
+    return atTrianglePdf(b, cross(atVec(b + 8u), atVec(b + 12u)), s.direction, s.distance * s.distance);
 }
 
 float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint tile, bool localAvailable) {
@@ -125,17 +122,16 @@ float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint tile
     return bsdfPdf / max(bsdfPdf + q, 1e-30); // RTXPT's balance heuristic, complementary to the light sample
 }
 
-vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
-    LuminaSurface material, LuminaSurface continuationMaterial, int continuationRays,
-    uint tile, bool screenCoherent, float remaining, float coneWidth, float coneSpread,
-    bool inMedium, bool water, float mediumIor, vec3 mediumColor, vec3 throughput, float invSpp,
-    inout AtFeedback feedback, inout uint seed) {
-    if (!atEnabled() || luminaExactDelta(material)) return vec3(0.0);
+// Candidate RIS at a vertex. `ratio` is the reservoir's sum over the chosen weight.
+bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
+    uint tile, bool screenCoherent, float remaining, bool inMedium, bool water, float mediumIor,
+    out AtLightSample chosen, out float ratio, inout uint seed) {
+    chosen.light = AT_NONE;
+    ratio = 0.0;
+    if (!atEnabled() || luminaExactDelta(material)) return false;
     int count = clamp(lightParams.y, 1, 32);
     int localCount = atLocalCount(screenCoherent);
     int globalCount = count - localCount;
-    AtLightSample chosen;
-    chosen.light = AT_NONE;
     float sum = 0.0, chosenWeight = 0.0;
 #ifdef LUMINA_BSDF_GLSL
     LuminaBsdfVertex bsdfVertex = luminaPrepareBsdfVertex(material, normal, outgoing);
@@ -153,11 +149,10 @@ vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
             sourcePdf = float(proxy.y) / float(atHdr(7));
             candGlobalPdf = sourcePdf;
         }
-        if (!(sourcePdf > 0.0)) continue;
+        // An opaque receiver embedded in glass needs a different, single-interface mapping.
+        if (!(sourcePdf > 0.0) || (inMedium && !water && light < AT_DISTANT)) continue;
         AtLightSample candidate = atSampleLight(light, position, seed);
         candidate.globalPdf = candGlobalPdf;
-        // An opaque receiver embedded in glass needs a different, single-interface mapping.
-        if (inMedium && !water && light < AT_DISTANT) continue;
         if (inMedium && water && light < AT_DISTANT) {
             if (!atWaterDirection(candidate.direction, vec3(0, 1, 0), mediumIor,
                 candidate.vertexDirection, candidate.jacobian)) continue;
@@ -182,39 +177,58 @@ vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
         if (luminaNextFloat(seed) < weight / sum) { chosen = candidate; chosenWeight = weight; }
     }
     LUMINA_PROFILE_END(10, candidates);
-    if (chosen.light == AT_NONE || !(chosenWeight > 0.0)) return vec3(0.0);
-    vec3 emitted = vec3(0.0);
-    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, chosen.vertexDirection);
-    bool visible;
-    int connectionRays = 1;
-    vec3 transmission = vec3(1.0);
-    LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
-    if (chosen.light >= AT_DISTANT) {
-        float shadowDistance = min(remaining, max(chosen.distance * 0.9985, chosen.distance - 0.005));
-        visible = atVisible(origin, chosen.direction, shadowDistance);
-        if (visible) emitted = atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * max(cameraOffset.w, 0.0);
-    } else {
-        // Underwater, the connection crosses the surface along its flat mapping; ripples only scale it.
-        LUMINA_PROFILE_BEGIN(distantShadow);
-        visible = atTraceDistantConnection(origin, chosen.vertexDirection, remaining,
-            inMedium && water ? mediumIor : 0.0, chosen.light, chosen.direction, transmission,
-            chosen.distance, connectionRays);
-        LUMINA_PROFILE_END(13, distantShadow);
-    }
-    LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
-    if (!visible) return vec3(0.0);
+    ratio = sum / max(chosenWeight, 1e-30);
+    return chosen.light != AT_NONE && chosenWeight > 0.0;
+}
+
+float atShadowDistance(AtLightSample chosen, float remaining) {
+    return min(remaining, max(chosen.distance * 0.9985, chosen.distance - 0.005));
+}
+
+// Visibility of the chosen light, through glass and out of water.
+bool atTraceChosen(vec3 origin, inout AtLightSample chosen, float remaining, bool inMedium, bool water, float mediumIor,
+    out vec3 transmission, out int connectionRays, out bool inGlass) {
+    connectionRays = 1;
+    transmission = vec3(1.0);
+    inGlass = false;
+    bool local = chosen.light >= AT_DISTANT;
+    float shadowDistance = atShadowDistance(chosen, remaining);
+    if (local && inMedium) return atVisible(origin, chosen.direction, shadowDistance);
+    // Block lights cross glass; underwater distant lights cross the surface along its flat mapping,
+    // ripples only scale it. One call site keeps the glass walk inlined once.
+    LUMINA_PROFILE_BEGIN(distantShadow);
+    float boundary;
+    bool visible = atTraceDistantConnection(origin, chosen.vertexDirection, local ? shadowDistance : remaining,
+        inMedium && water && !local ? mediumIor : 0.0, chosen.light, chosen.direction, transmission,
+        boundary, connectionRays, inGlass);
+    if (!local) chosen.distance = boundary;
+    LUMINA_PROFILE_END(13, distantShadow);
+    return visible;
+}
+
+// The chosen light's contribution once it is visible.
+vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 transmission, int connectionRays, bool inGlass,
+    vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
+    LuminaSurface material, LuminaSurface continuationMaterial, int continuationRays,
+    uint tile, bool screenCoherent, bool inMedium, bool water, vec3 mediumColor, vec3 throughput, float invSpp,
+    inout AtFeedback feedback, inout uint seed) {
     LUMINA_PROFILE_BEGIN(selectedShading);
-    if (chosen.light > 0u && chosen.light < AT_DISTANT) emitted = atSky(chosen.direction) * transmission;
-    // The sun's horizon overlap matches atSunTargetDirect and the BSDF sky miss.
-    else if (chosen.light == 0u) emitted = luminaSunDiskRadiance(chosen.direction, sunDirection.xyz,
-        atSunTargetDirect(), celestialParams.z) * luminaCachedCelestialTransmittance(false) * transmission;
+    int localCount = atLocalCount(screenCoherent);
+    int globalCount = clamp(lightParams.y, 1, 32) - localCount;
+    vec3 emitted;
+    if (chosen.light >= AT_DISTANT)
+        emitted = atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * max(cameraOffset.w, 0.0) * transmission;
+    else if (chosen.light > 0u) emitted = atSky(chosen.direction) * transmission;
+    // The sun's horizon overlap matches the BSDF sky miss.
+    else emitted = luminaSunDiskRadiance(chosen.direction, sunDirection.xyz,
+        atSunTarget(), celestialParams.z) * luminaCachedCelestialTransmittance(false) * transmission;
     // RTXPT late WRS MIS: do the source lookup and BSDF evaluation only after visibility.
     // Candidate count is not a fabricated directional PDF.
     float chosenGlobalPdf = chosen.globalPdf >= 0.0 ? chosen.globalPdf : atGlobalPdf(chosen.light);
     float selectionSum = chosenGlobalPdf + (localCount > 0 ? atLocalPdf(tile, chosen.light) : 0.0);
     float sourceCount = float(chosen.localSource ? localCount : globalCount);
     float solidAnglePdf = atSampleSolidAnglePdf(chosen);
-    float coefficient = (sum / chosenWeight) / max(sourceCount * selectionSum * solidAnglePdf, 1e-30);
+    float coefficient = ratio / max(sourceCount * selectionSum * solidAnglePdf, 1e-30);
     if (inMedium && (!water || chosen.light >= AT_DISTANT))
         emitted *= water ? luminaWaterBeerLambert(chosen.distance) : luminaBeerLambert(mediumColor, chosen.distance);
 #ifdef LUMINA_TYNDALL_MEDIUM
@@ -222,23 +236,47 @@ vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
         emitted *= exp(-luminaWaterTyndallDensity() * chosen.distance);
     } else if ((samplingInfo.z & 32) != 0 && !inMedium) {
         // Same air extinction the BSDF continuation applies over this distance (MIS partners must agree).
+        vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, chosen.vertexDirection);
         emitted *= luminaTyndallTransmittance(origin, chosen.direction, chosen.distance, false);
     }
 #endif
     // The BSDF technique needs enough rays for every boundary and the environment escape.
     bool hasCompetitor = continuationRays >= connectionRays;
-    float bsdfPdf = hasCompetitor ? luminaBsdfPdf(continuationMaterial, normal, outgoing, chosen.vertexDirection) : 0.0;
+    float bsdfPdf = hasCompetitor && !inGlass ? luminaBsdfPdf(continuationMaterial, normal, outgoing, chosen.vertexDirection) : 0.0;
     float lightPdf = selectionSum * solidAnglePdf;
     // Underwater the BSDF technique never counts the sun (taker_gi_hw), so NEE takes full weight.
     float mis = inMedium && water && chosen.light == 0u ? 1.0 : lightPdf / max(lightPdf + bsdfPdf, 1e-30);
-    vec3 direct = emitted * luminaEvaluateBsdf(material, normal, outgoing, chosen.vertexDirection) *
-        abs(dot(normal, chosen.vertexDirection)) * coefficient * mis;
+    vec3 f = luminaEvaluateBsdf(material, normal, outgoing, chosen.vertexDirection);
+    // An emitter inside glass is BSDF-owned at full weight: NEE keeps only the lobes the continuation drops.
+    if (inGlass && hasCompetitor) f = max(f - luminaEvaluateBsdf(continuationMaterial, normal, outgoing, chosen.vertexDirection), vec3(0.0));
+    vec3 direct = emitted * f * abs(dot(normal, chosen.vertexDirection)) * coefficient * mis;
     // RTXPT InsertFeedbackFromNEE: favour globally improbable lights so small emitters stay in tile lists.
     float score = luminaLuminance(max(direct * throughput, vec3(0.0))) * invSpp /
         pow(max(chosenGlobalPdf, 1e-12), 0.65);
     atFeedbackAdd(feedback, chosen.light | (screenCoherent ? AT_COHERENT : 0u), score, seed);
     LUMINA_PROFILE_END(11, selectedShading);
     return direct;
+}
+
+vec3 atDirect(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing,
+    LuminaSurface material, LuminaSurface continuationMaterial, int continuationRays,
+    uint tile, bool screenCoherent, float remaining, bool inMedium, bool water, float mediumIor, vec3 mediumColor, vec3 throughput, float invSpp,
+    inout AtFeedback feedback, inout uint seed) {
+    AtLightSample chosen;
+    float ratio;
+    if (!atChooseLight(position, normal, geometricNormal, outgoing, material, tile, screenCoherent, remaining,
+        inMedium, water, mediumIor, chosen, ratio, seed)) return vec3(0.0);
+    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, chosen.vertexDirection);
+    vec3 transmission;
+    int connectionRays;
+    bool inGlass;
+    LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
+    bool visible = atTraceChosen(origin, chosen, remaining, inMedium, water, mediumIor, transmission, connectionRays, inGlass);
+    LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
+    if (!visible) return vec3(0.0);
+    return atShadeChosen(chosen, ratio, transmission, connectionRays, inGlass, position, normal, geometricNormal, outgoing,
+        material, continuationMaterial, continuationRays, tile, screenCoherent, inMedium, water, mediumColor,
+        throughput, invSpp, feedback, seed);
 }
 
 #endif

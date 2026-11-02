@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.vk.VulkanContextRegistry
@@ -78,6 +79,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         metadata: Map<Identifier, AnimationMetadataSection>,
     ) {
         close()
+        Lumina.luminaRenderer.waitForRenderPearl()
         val device = RenderSystem.getDevice()
         val mipLevels = preparations.mipLevel() + 1
         var uploaded = false
@@ -93,6 +95,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                 uploadSprite(sprite, metadata[sprite.contents().name()], preparations.width(), layer)
             }
             uploaded = true
+            Lumina.luminaRenderer.waitForRenderPearl()
         } finally {
             if (!uploaded) close()
             // The encoder owns staging copies now; neither ticks nor GPU frames need CPU mip sheets.

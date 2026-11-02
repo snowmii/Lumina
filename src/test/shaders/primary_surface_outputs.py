@@ -2,9 +2,14 @@
 from pathlib import Path
 import re
 import struct
-import moderngl
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+try:
+    import moderngl
+except ImportError:
+    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
+    import moderngl
 SHADERS = ROOT / 'src/main/resources/assets/lumina/shaders/include'
 
 
@@ -84,9 +89,9 @@ layout(std430,binding=0) buffer Results { vec4 result[]; };
 void main() {
     uint i = gl_GlobalInvocationID.x;
     vec2 du = i == 0u ? vec2(0) : vec2(0.0, 0.25);
-    vec4 a, b, c;
-    luminaSampleMaterialLayers(materials, vec2(0.5), vec2(0.5), false, a, b, c, du, vec2(0));
-    result[i] = (a + b + c) / 3.0;
+    vec4 a, b;
+    luminaSampleMaterialLayers(materials, vec2(0.5), vec2(0.5), false, a, b, du, vec2(0));
+    result[i] = (a + b) / 2.0;
 }
 ''')
 constant = ctx.texture_array((2, 2, 3), 4, bytes((50,100,150,200)) * 12)

@@ -64,7 +64,8 @@ class TakerProfilerTest {
             assertEquals("Primary G-buffer decode", sample.stages.first().name)
             assertEquals("NEE-AT evaluation (inclusive)", sample.stages[9].name)
             assertEquals("  Shadow query (inclusive)", sample.stages[12].name)
-            assertEquals("NEE request store", sample.stages.last().name)
+            assertEquals("NEE request store", sample.stages[19].name)
+            assertEquals("PROBE requests warp mean x100", sample.stages.last().name)
             assertEquals(7, bytes.position())
         }
     }

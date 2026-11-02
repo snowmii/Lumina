@@ -20,7 +20,7 @@ water_coefficients = bsdf[bsdf.index("const float LUMINA_WATER_IOR"):bsdf.index(
 height_fog = (SHADERS / "include/height_fog.glsl").read_text(encoding="utf-8")
 tyndall = (SHADERS / "include/tyndall.glsl").read_text(encoding="utf-8").replace('#include "height_fog.glsl"', height_fog)
 nee_at = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
-water_direction = nee_at[nee_at.index("bool atWaterDirection"):nee_at.index("// Distant light:")]
+water_direction = nee_at[nee_at.index("bool atWaterDirection"):nee_at.index("// Glass-aware visibility")]
 ctx = moderngl.create_standalone_context(require=430)
 prefix = r"""
 layout(local_size_x = 64) in;
@@ -41,8 +41,8 @@ bool luminaFinite(vec3 x) { return !any(isnan(x)) && !any(isinf(x)); }
 vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
 // Deterministic connection fixture: a lit slab of the view ray, no boundary medium beyond it.
 bool atTraceDistantConnection(vec3 p, vec3 internal, float reach, float waterIor, uint light,
-    inout vec3 externalDirection, out vec3 transmission, out float boundary, out int rays) {
-    transmission = vec3(1); boundary = 0.0; rays = 1;
+    inout vec3 externalDirection, out vec3 transmission, out float boundary, out int rays, out bool inGlass) {
+    transmission = vec3(1); boundary = 0.0; rays = 1; inGlass = false;
     return !blocked && p.y >= litStart && p.y < litEnd;
 }
 

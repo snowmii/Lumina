@@ -95,7 +95,7 @@ LuminaTriangle luminaLoadTriangle(uvec2 attr) {
 float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
     if (encodedLevel >= 0.0) return encodedLevel;
 #ifdef LUMINA_PBR_EMISSION_ATLAS
-    return -encodedLevel * textureLod(LUMINA_PBR_EMISSION_ATLAS, vec3(uv, 2.0), 0.0).g;
+    return -encodedLevel * textureLod(LUMINA_PBR_EMISSION_ATLAS, vec3(uv, 1.0), 0.0).g;
 #else
     return 0.0;
 #endif
@@ -308,7 +308,7 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
     hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
     hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
-        : -tri.emissionLevel * textureLod(luminaMaterialAtlas, vec3(hit.uv, 2.0), hit.lod).g;
+        : -tri.emissionLevel * textureLod(luminaMaterialAtlas, vec3(hit.uv, 1.0), hit.lod).g;
 }
 
 bool luminaRayQueryNearestMaterial(
@@ -486,11 +486,11 @@ bool luminaRayQueryNearestMaterial(
         result.emissionLevel = tri.emissionLevel;
     }
     if (result.translucentLayer && result.blockMaterial) {
-        vec4 properties = textureLod(luminaMaterialAtlas, vec3(result.uv, 2.0), result.lod);
-        result.transmissionWeight = clamp(properties.b, 0.0, 1.0);
+        vec4 properties = textureLod(luminaMaterialAtlas, vec3(result.uv, 1.0), result.lod);
         uint packedProperties = uint(round(properties.a * 255.0));
-        float materialIor = mix(1.0, 3.0, float(packedProperties & 127u) / 127.0);
-        result.isWater = materialIor < 1.38;
+        result.isWater = (packedProperties & 64u) != 0u;
+        float materialIor = result.isWater ? LUMINA_WATER_IOR : 1.5;
+        result.transmissionWeight = result.isWater ? 1.0 : float(packedProperties & 63u) / 63.0;
         result.ior = result.isWater ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
         if (tri.emissionLevel < 0.0) {
             result.emissionLevel = -tri.emissionLevel * properties.g;
@@ -558,6 +558,7 @@ struct LuminaGlassCrossing {
     vec3 direction;     // refracted out of the exit face
     float transmission; // exit Fresnel transmission
     uint exitCell;      // LUMINA_CELL_AIR or LUMINA_CELL_WATER
+    float stop;         // a glass block's walk met a solid cell after this distance; 0: it did not
 };
 
 // Crosses glass from its entry face without a ray. Panes exit their far face; glass blocks walk
@@ -568,6 +569,7 @@ LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 inside
     LuminaGlassCrossing crossing;
     crossing.distance = 0.0;
     crossing.exitCell = LUMINA_CELL_AIR;
+    crossing.stop = 0.0;
     float cosInside = dot(insideDirection, -faceNormal);
     float slab = luminaGlassThickness(position, faceNormal);
     if (slab <= 0.0 || cosInside <= 1.0e-3) return crossing;
@@ -601,6 +603,7 @@ LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 inside
             if (any(lessThan(next, ivec3(-1))) || any(greaterThan(next, ivec3(16)))) return crossing;
             uint code = luminaMediumCell(info, next);
             if (code == glass) { cell = next; continue; }
+            if (code == LUMINA_CELL_OTHER) crossing.stop = travelled;
             if (code != LUMINA_CELL_AIR && code != LUMINA_CELL_WATER) return crossing;
             exitNormal = vec3(0.0);
             exitNormal[axis] = sign(dir[axis]);

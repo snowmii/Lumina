@@ -1,3 +1,12 @@
+// A shadow candidate blocks unless its alpha cuts it out.
+bool atCandidateBlocks(uint table, uint flags, LuminaTriangleRecord record, vec2 barycentric, float layer) {
+    float alpha = luminaCandidateAlpha(geometry[table], luminaRecordBarycentricUv(record.uv01, record.uv2Meta, barycentric));
+    if ((flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
+    bool opaque, transmits;
+    luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layer, opaque, transmits);
+    return opaque || transmits;
+}
+
 // A light connection needs occlusion testing with gl_RayFlagsTerminateOnFirstHitEXT.
 // Hardware-opaque blockers terminate immediately without running any candidate code.
 bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
@@ -31,14 +40,11 @@ bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
         LUMINA_PROFILE_BEGIN(shadowCandidate);
         LuminaTriangleRecord record = curFallbackRecords.records[geometry[tableIndex].primitiveRefBase +
             rayQueryGetIntersectionPrimitiveIndexEXT(query, false)];
-        vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, rayQueryGetIntersectionBarycentricsEXT(query, false));
-        float alpha = luminaCandidateAlpha(geometry[tableIndex], uv);
-        if ((curFlags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
-        bool opaque, transmits;
-        luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), luminaRecordLayer(record.uv2Meta), opaque, transmits);
+        bool blocks = atCandidateBlocks(tableIndex, curFlags, record, rayQueryGetIntersectionBarycentricsEXT(query, false),
+            luminaRecordLayer(record.uv2Meta));
         LUMINA_PROFILE_END(15, shadowCandidate);
         // Visibility needs any blocker. Committing with TerminateOnFirstHit terminates the query immediately.
-        if (opaque || transmits) rayQueryConfirmIntersectionEXT(query);
+        if (blocks) rayQueryConfirmIntersectionEXT(query);
     }
     return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -118,14 +124,23 @@ float atWalkWater(inout vec3 origin, vec3 dir, uint table, float reach, out floa
 // continues from its displaced exit. A side exit bends away from the light and ends it.
 // A glass floor under water walks its water cells (atWalkWater), then continues through the
 // water's surface (atWaterExit) along its flat mapping. Water met from air keeps the
-// straight-through Fresnel approximation.
+// straight-through Fresnel approximation, with absorption inside it; a block light ending under
+// water also takes the paraxial radiance-and-apparent-size scale of its single entry. Glass met
+// inside water, and glass exiting into water, end block lights (their BSDF counterpart keeps full
+// weight there, misThroughWater). A block light against a glass block's far side ends the
+// connection inside the glass (`inGlass`).
+// ponytail: straight, unrefracted water crossing; an exact one needs a Snell root-find per surface.
 // ponytail: a glass face that traversal has not reported before the first blocker reads as occluded;
 // an ordered nearest query would fix it at the cost of terminate-on-first-hit for every blocked ray.
 bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float reach,
-    out vec3 transmission, out int rays) {
+    out vec3 transmission, out int rays, out bool inGlass) {
     transmission = vec3(1.0);
     rays = 0;
+    inGlass = false;
     float below = 0.0; // water-equivalent depth for atWaterExit's caustic
+    bool local = light >= AT_DISTANT;
+    bool submerged = false; // inside water entered from air along this connection
+    float travelled = 0.0, entered = 0.0; // connection length, and its length at the last water entry
     for (int crossing = 0; crossing <= AT_GLASS_CROSSINGS; ++crossing) {
         if (reach <= 0.0001) return true;
         rays++;
@@ -175,47 +190,72 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
                 LUMINA_PROFILE_END(16, shadowCandidate);
                 continue;
             }
-            float alpha = luminaCandidateAlpha(geometry[table], luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary));
-            if ((curFlags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
-            bool opaque, transmits;
-            luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layer, opaque, transmits);
+            bool blocks = atCandidateBlocks(table, curFlags, record, bary, layer);
             LUMINA_PROFILE_END(15, shadowCandidate);
-            if (opaque || transmits) rayQueryConfirmIntersectionEXT(query);
+            if (blocks) rayQueryConfirmIntersectionEXT(query);
         }
         bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-        if (faceT >= (blocked ? rayQueryGetIntersectionTEXT(query, true) : reach)) return !blocked;
+        if (faceT >= (blocked ? rayQueryGetIntersectionTEXT(query, true) : reach)) {
+            if (submerged && !blocked) {
+                transmission *= luminaWaterBeerLambert(reach);
+                // Seen from air, an emitter at depth d below a surface h away looks (h + d) / (h + d / n)
+                // times larger, and its radiance drops by n^2.
+                float h = entered, d = travelled + reach - entered;
+                if (local) transmission *= pow((h + d) / max(LUMINA_WATER_IOR * h + d, 1e-6), 2.0);
+            }
+            return !blocked;
+        }
         // Decode only the recorded face: its normal, optics and texel (the glass pattern).
         LuminaGeometryInfo info = geometry[faceTable];
         LuminaTriangleRecord record = info.fallbackRecords.records[info.primitiveRefBase + facePrim];
         vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, faceBary);
-        vec4 optical = textureLod(luminaMaterialAtlas, vec3(uv, 2.0), 0.0);
-        float materialIor = mix(1.0, 3.0, float(uint(round(optical.a * 255.0)) & 127u) / 127.0);
-        bool water = materialIor < 1.38;
+        vec4 optical = textureLod(luminaMaterialAtlas, vec3(uv, 1.0), 0.0);
+        uint packedOptical = uint(round(optical.a * 255.0));
+        bool water = (packedOptical & 64u) != 0u;
+        float materialIor = water ? LUMINA_WATER_IOR : 1.5;
         float ior = water ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
-        float weight = clamp(optical.b, 0.0, 1.0);
+        float weight = water ? 1.0 : float(packedOptical & 63u) / 63.0;
         vec3 n = normalize(vec3(unpackSnorm2x16(record.frame.x), unpackSnorm2x16(record.frame.y).x));
         if (dot(n, direction) > 0.0) n = -n;
         vec3 position = origin + direction * faceT;
         // Reciprocal air-side Fresnel stays stable at grazing incidence.
         float entry = 1.0 - luminaDielectricFresnel(clamp(-dot(n, direction), 0.0, 1.0), 1.0, ior);
         if (water) {
+            if (submerged) transmission *= luminaWaterBeerLambert(faceT);
+            else entered = travelled + faceT;
+            // Only block lights track the water they cross; sun and sky keep the bare surface weights.
+            submerged = local && !submerged;
             transmission *= weight * entry;
             origin = luminaOffsetRayOrigin(position, -n, direction);
             reach -= faceT;
+            travelled += faceT;
             continue;
         }
+        if (submerged) return false;
         LuminaGlassCrossing glass = luminaCrossGlass(position, n, normalize(refract(direction, n, 1.0 / ior)), ior, faceTable);
         bool intoWater = glass.exitCell == LUMINA_CELL_WATER;
-        if (glass.distance <= 0.0 || (intoWater ? glass.exitNormal.y < 0.999 : dot(glass.direction, direction) < 0.999))
-            return false;
         vec4 texel = luminaTextureTexel(info, uv);
         vec3 color = luminaTranslucentTransmittance(luminaSrgbToLinear(clamp(
             texel.rgb * unpackUnorm4x8(record.frame.w).rgb, vec3(0.0), vec3(1.0))), texel.a);
+        if (glass.distance <= 0.0 || (intoWater ? local || glass.exitNormal.y < 0.999 : dot(glass.direction, direction) < 0.999)) {
+            // A block light whose emitter face is the glass's far side: the straight connection stays
+            // in glass cells up to the sampled point. Its BSDF counterpart traces inside the glass with
+            // full weight (misInsideGlass), one ray more; the entry radiance scale matches it.
+            // ponytail: straight, unrefracted connection; the refracted one needs a Snell root-find.
+            if (!local) return false;
+            LuminaGlassCrossing straight = luminaCrossGlass(position, n, direction, ior, faceTable);
+            if (!(straight.stop > 0.0) || straight.stop < reach - faceT - 0.002) return false;
+            transmission *= weight * entry * luminaBeerLambert(color, straight.stop) / (ior * ior);
+            rays++;
+            inGlass = true;
+            return dot(transmission, transmission) > 1e-6;
+        }
         // Entry and exit faces share the texel. Radiance scales cancel across the slab, and across
         // glass, water and its surface together.
         transmission *= weight * weight * entry * glass.transmission * luminaBeerLambert(color, glass.distance);
         if (dot(transmission, transmission) <= 1e-6) return false;
         reach -= faceT + glass.distance;
+        travelled += faceT + glass.distance;
         below += (faceT * abs(direction.y) + abs(glass.position.y - position.y) / ior) * LUMINA_WATER_IOR;
         origin = luminaOffsetRayOrigin(glass.position, glass.exitNormal, glass.direction);
         if (intoWater) {
@@ -231,6 +271,58 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
         }
     }
     return false;
+}
+
+const int AT_SHADOW_BLOCKED = 0;
+const int AT_SHADOW_VISIBLE = 1;
+const int AT_SHADOW_THROUGH_GLASS = 2;
+
+// atVisibleThroughGlass's first query without its glass walk: a static translucent face before the
+// first blocker hands the connection to the glass-shadow pass.
+int atVisibleBeforeGlass(vec3 origin, vec3 direction, float reach) {
+    if (reach <= 0.0001) return AT_SHADOW_VISIBLE;
+    rayQueryEXT query;
+    LUMINA_PROFILE_BEGIN(shadowInit);
+    rayQueryInitializeEXT(query, sceneTlas,
+        gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        0x7fu, origin, LUMINA_RAY_T_MIN, direction, reach);
+    LUMINA_PROFILE_END(17, shadowInit);
+    uint lastTable = 0xffffffffu, curFlags = 0u, curBase = 0u;
+    LuminaTriangleRecordBuffer records;
+    float faceT = reach;
+    while (true) {
+        LUMINA_PROFILE_BEGIN(shadowTraversal);
+        bool proceed = rayQueryProceedEXT(query);
+        LUMINA_PROFILE_END(14, shadowTraversal);
+        if (!proceed) break;
+        if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        uint table = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xffffffu) +
+            rayQueryGetIntersectionGeometryIndexEXT(query, false);
+        if (table != lastTable) {
+            lastTable = table;
+            curFlags = geometry[table].flags;
+            curBase = geometry[table].primitiveRefBase;
+            records = geometry[table].fallbackRecords;
+        }
+        if (uint64_t(records) == 0ul) {
+            rayQueryConfirmIntersectionEXT(query);
+            continue;
+        }
+        LUMINA_PROFILE_BEGIN(shadowCandidate);
+        LuminaTriangleRecord record = records.records[curBase + rayQueryGetIntersectionPrimitiveIndexEXT(query, false)];
+        float layer = luminaRecordLayer(record.uv2Meta);
+        if (layer == 1.0) {
+            if ((curFlags & 8u) == 0u) faceT = min(faceT, rayQueryGetIntersectionTEXT(query, false));
+            LUMINA_PROFILE_END(16, shadowCandidate);
+            continue;
+        }
+        bool blocks = atCandidateBlocks(table, curFlags, record, rayQueryGetIntersectionBarycentricsEXT(query, false), layer);
+        LUMINA_PROFILE_END(15, shadowCandidate);
+        if (blocks) rayQueryConfirmIntersectionEXT(query);
+    }
+    bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    if (faceT < (blocked ? rayQueryGetIntersectionTEXT(query, true) : reach)) return AT_SHADOW_THROUGH_GLASS;
+    return blocked ? AT_SHADOW_BLOCKED : AT_SHADOW_VISIBLE;
 }
 
 const int AT_GLASS_BOUNDARIES = 8;

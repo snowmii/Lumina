@@ -6,8 +6,11 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+try:
+    import moderngl
+except ImportError:
+    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
+    import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
 version = re.search(r"^minecraft_version=(.*)$", (ROOT / "gradle.properties").read_text(encoding="utf-8"), re.M)[1]
@@ -27,7 +30,7 @@ header = """#version 430
 uniform int UseRgss;
 uniform float uvScale;
 uniform int selectedLayer;
-uniform sampler2D normalReference, specularReference, propertiesReference;
+uniform sampler2D normalReference, materialReference;
 layout(location=0) out vec4 sampled;
 layout(location=1) out vec4 expected;
 """ + vanilla_sampling + expand((SHADERS / "material.glsl").read_text(encoding="utf-8"))
@@ -41,18 +44,16 @@ void main() {
     vec2 uv = gl_FragCoord.xy / 16.0 * uvScale + vec2(0.031, 0.047);
     vec2 pixelSize = vec2(1.0 / 32.0);
     if (selectedLayer >= 0) {
-        vec4 l0, l1, l2;
-        luminaSampleMaterialLayers(LuminaMaterials, uv, pixelSize, UseRgss == 1, l0, l1, l2);
-        sampled = selectedLayer == 0 ? l0 : (selectedLayer == 1 ? l1 : l2);
+        vec4 l0, l1;
+        luminaSampleMaterialLayers(LuminaMaterials, uv, pixelSize, UseRgss == 1, l0, l1);
+        sampled = selectedLayer == 0 ? l0 : l1;
         if (selectedLayer == 0) expected = UseRgss == 1 ? sampleRGSS(normalReference, uv, pixelSize) : sampleNearest(normalReference, uv, pixelSize);
-        if (selectedLayer == 1) expected = UseRgss == 1 ? sampleRGSS(specularReference, uv, pixelSize) : sampleNearest(specularReference, uv, pixelSize);
-        if (selectedLayer == 2) expected = UseRgss == 1 ? sampleRGSS(propertiesReference, uv, pixelSize) : sampleNearest(propertiesReference, uv, pixelSize);
+        if (selectedLayer == 1) expected = UseRgss == 1 ? sampleRGSS(materialReference, uv, pixelSize) : sampleNearest(materialReference, uv, pixelSize);
     } else {
         LuminaMaterial a = luminaMaterialAtFiltered(uv, pixelSize);
         LuminaMaterial b = luminaDecodeMaterial(
             referenceSample(normalReference, uv, pixelSize),
-            referenceSample(specularReference, uv, pixelSize),
-            referenceSample(propertiesReference, uv, pixelSize));
+            referenceSample(materialReference, uv, pixelSize));
         sampled = vec4(length(a.tangentNormal - b.tangentNormal), abs(a.ambientOcclusion - b.ambientOcclusion),
             length(a.specularF0 - b.specularF0), abs(a.linearRoughness - b.linearRoughness));
         sampled += vec4(abs(a.diffuseWeight - b.diffuseWeight), abs(a.emissionStrength - b.emissionStrength),
@@ -66,15 +67,15 @@ program = ctx.program(vertex_shader="""#version 430
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}
 """, fragment_shader=header + body)
 layers = [bytes((37 * layer + 17 * x + 11 * y + 23 * channel) % 256
-               for y in range(32) for x in range(32) for channel in range(4)) for layer in range(3)]
-materials = ctx.texture_array((32, 32, 3), 4, b"".join(layers))
+               for y in range(32) for x in range(32) for channel in range(4)) for layer in range(2)]
+materials = ctx.texture_array((32, 32, 2), 4, b"".join(layers))
 references = [ctx.texture((32, 32), 4, pixels) for pixels in layers]
 for unit, texture in enumerate([materials] + references):
     texture.build_mipmaps()
     texture.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
     texture.repeat_x = texture.repeat_y = False
     texture.use(unit)
-for unit, name in enumerate(("LuminaMaterials", "normalReference", "specularReference", "propertiesReference")):
+for unit, name in enumerate(("LuminaMaterials", "normalReference", "materialReference")):
     program[name].value = unit
 outputs = [ctx.texture((16, 16), 4, dtype="f4") for _ in range(2)]
 fbo = ctx.framebuffer(outputs)
@@ -85,7 +86,7 @@ for scale in (.125, .5, .75, 1., 2., 4.):
     program["uvScale"].value = scale
     for rgss in (0, 1):
         program["UseRgss"].value = rgss
-        for layer in (-1, 0, 1, 2):
+        for layer in (-1, 0, 1):
             program["selectedLayer"].value = layer
             vao.render(vertices=3)
             actual, expected = [struct.unpack("1024f", texture.read()) for texture in outputs]

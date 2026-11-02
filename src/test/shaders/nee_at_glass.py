@@ -59,10 +59,11 @@ def gpu_checks(ctx):
     crossing = query[query.index("struct LuminaGlassCrossing"):query.index("// Crosses glass from its entry face")]
     crossing += function(query, "float luminaGlassThickness(") + "\n" + function(query, "LuminaGlassCrossing luminaCrossGlass(")
     visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
-    connection = visibility[visibility.index("const int AT_GLASS_CROSSINGS"):visibility.index("const int AT_GLASS_BOUNDARIES")]
+    connection = function(visibility, "bool atCandidateBlocks(") + "\n"
+    connection += visibility[visibility.index("const int AT_GLASS_CROSSINGS"):visibility.index("const int AT_GLASS_BOUNDARIES")]
     bsdf = (INCLUDE / "bsdf.glsl").read_text(encoding="utf-8")
     material = (INCLUDE / "material.glsl").read_text(encoding="utf-8")
-    source = "#version 430\nlayout(local_size_x=16) in;\n" + (INCLUDE / "surface_guides.glsl").read_text(encoding="utf-8")
+    source = "#version 430\nlayout(local_size_x=22) in;\n" + (INCLUDE / "surface_guides.glsl").read_text(encoding="utf-8")
     source += (INCLUDE / "triangle_record.glsl").read_text(encoding="utf-8")
     source += function((INCLUDE / "lumina_atlas_hit.glsl").read_text(encoding="utf-8"), "void luminaHitOpacity(vec4 texel, float layerType")
     for signature, text in (("vec3 luminaSrgbToLinear(", material),
@@ -94,6 +95,11 @@ LuminaGeometryInfo geometry[1];
 const int SLAB = 0, SLAB2 = 1, SIDE = 2, WATER = 3, OTHER = 4, PANE = 5, PIPE = 6;
 const int CLEAR = 7, BELOW = 8, ABOVE = 9, BENT_HOLE = 10, STRAIGHT_HOLE = 11, SIDE_VIS = 12, NO_GLASS = 13, WATER_VIS = 14;
 const int DEEP_VIS = 15; // three water cells: two walked, the probe capped to the last
+const int WATER_FACES = 16; // water surfaces at y = 2 and 3, met from air
+// Invocations 16, 17: a block light behind the CLEAR slab and behind WATER_VIS.
+// Invocations 18, 19: a block light and a distant light whose emitter face is the glass's far side.
+// Invocations 20, 21: a block light under the water face, and one past the water layer in air.
+const uint AT_DISTANT = 7u;
 float probeReach, probeY;
 int mode, queries;
 vec3 candidate;
@@ -141,7 +147,8 @@ float luminaCandidateAlpha(LuminaGeometryInfo g, vec2 uv) {
     return abs(candidate.x - hole) < .2 ? 0.0 : 1.0;
 }
 vec4 luminaTextureTexel(LuminaGeometryInfo g, vec2 uv) { return vec4(1); }
-vec4 testTextureLod(int atlas, vec3 uv, float lod) { return vec4(0, 0, 1, 32.0 / 255.0); }
+// Glass with full transmission weight, or water.
+vec4 testTextureLod(int atlas, vec3 uv, float lod) { return vec4(0, 0, 1, (mode == WATER_FACES ? 64.0 : 63.0) / 255.0); }
 #define textureLod testTextureLod
 vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p + d * 1e-4; }
 // The water surface sits one block above the glass floor and keeps the direction.
@@ -151,7 +158,7 @@ bool atWaterExit(vec3 p, vec3 w, float reach, float ior, float below, vec3 d, ou
 ''' + connection + r'''
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
-    uint id = gl_LocalInvocationIndex; mode = int(id); queries = 0; probeReach = -1.0; probeY = -1.0;
+    uint id = gl_LocalInvocationIndex; mode = id == 16u ? CLEAR : id == 17u ? WATER_VIS : id >= 20u ? WATER_FACES : id >= 18u ? OTHER : int(id); queries = 0; probeReach = -1.0; probeY = -1.0;
     geometry[0].flags = 0u; geometry[0].primitiveRefBase = 0u; geometry[0].mediumCells = 1u;
     geometry[0].sectionX = 0; geometry[0].sectionY = 0; geometry[0].sectionZ = 0;
     geometry[0].fallbackRecords.ptr = 1u;
@@ -169,7 +176,7 @@ void main() {
         n = vec3(-1, 0, 0);
         position = mode == PANE ? vec3(5.4375, .5, .5) : vec3(3, 2.5, .5);
     }
-    if (mode < CLEAR) {
+    if (mode < CLEAR && id < 18u) {
         vec3 inside = normalize(refract(d, n, 1.0 / 1.5));
         LuminaGlassCrossing glass = luminaCrossGlass(position, n, inside, 1.5, 0u);
         results[id * 4u] = vec4(glass.distance, glass.transmission, float(glass.exitCell), dot(inside, -n));
@@ -177,21 +184,24 @@ void main() {
         results[id * 4u + 2u] = vec4(glass.direction, 0);
         results[id * 4u + 3u] = vec4(glass.position, 0);
     } else {
-        vec3 tr; int rays;
+        vec3 tr; int rays; bool inGlass;
         vec3 light = d;
-        bool visible = atVisibleThroughGlass(vec3(0), 0u, light, 64.0, tr, rays);
+        // The emitter face sits at y = 3; the shadow distance stops just short of it.
+        bool visible = atVisibleThroughGlass(vec3(0), id >= 16u && id != 19u ? AT_DISTANT : 0u, light,
+            id == 20u ? 2.5 / d.y : id == 18u || id == 19u ? 3.0 / d.y - 0.01 : 64.0, tr, rays, inGlass);
         results[id * 4u] = vec4(tr, visible ? 1 : 0);
         results[id * 4u + 1u] = vec4(float(rays), float(queries), probeY, probeReach);
+        results[id * 4u + 2u] = vec4(inGlass ? 1 : 0, 0, 0, 0);
     }
 }
 '''
     program = ctx.compute_shader(source)
-    output = ctx.buffer(reserve=16 * 64)
+    output = ctx.buffer(reserve=22 * 64)
     try:
         output.bind_to_storage_buffer(26)
         program.run()
         ctx.memory_barrier()
-        rows = struct.unpack("256f", output.read())
+        rows = struct.unpack("352f", output.read())
         row = lambda mode: rows[mode * 16:(mode + 1) * 16]
         a = 60 * pi / 180
         ci, energy = slab(60)
@@ -220,11 +230,29 @@ void main() {
         # Visibility: (visible, rays, transmission)
         for mode, visible, rays, transmission in ((7, 1, 2, energy), (8, 0, 1, None), (9, 0, 2, None),
                                                   (10, 1, 2, energy), (11, 0, 2, None), (12, 0, 1, None),
-                                                  (13, 1, 1, 1.0), (14, 1, 3, None), (15, 1, 3, None)):
+                                                  (13, 1, 1, 1.0), (14, 1, 3, None), (15, 1, 3, None),
+                                                  # Block lights: through a slab into air, never into water.
+                                                  (16, 1, 2, energy), (17, 0, 1, None)):
             r = row(mode)
             assert r[3] == visible and r[4] == rays == r[5], (mode, r)
             if transmission is not None:
                 assert all(isclose(x, transmission, rel_tol=2e-4) for x in r[:3]), (mode, r, transmission)
+        # A block light against the glass: entry Fresnel and radiance scale, one query plus the inside
+        # segment its BSDF counterpart traces. A distant light never ends in the glass.
+        r = row(18)
+        entry = (1 - fresnel(cos(a), 1, 1.5)) / 1.5 ** 2
+        assert r[3] == 1 and r[4] == 2 and r[5] == 1 and r[8] == 1, r
+        assert all(isclose(x, entry, rel_tol=2e-4) for x in r[:3]), (r, entry)
+        r = row(19)
+        assert r[3] == 0 and r[8] == 0, r
+        # Block lights across water from air: straight through each face with reciprocal Fresnel. Ending
+        # under water (half a block below a surface four ray-units away) adds the paraxial scale.
+        water_ior = 1 + 2 * 21 / 127
+        entry = 1 - fresnel(cos(a), 1, water_ior)
+        for mode, rays, transmission in ((20, 2, entry * (5 / (water_ior * 4 + 1)) ** 2), (21, 3, entry * entry)):
+            r = row(mode)
+            assert r[3] == 1 and r[4] == rays == r[5], (mode, r)
+            assert all(isclose(x, transmission, rel_tol=2e-4) for x in r[:3]), (mode, r, transmission)
         # Water probes start in the last water cell, capped to its top face: one cell (14), or after
         # walking the two cells below it (15).
         water_y = sqrt(1 - (sin(a) / (1 + 2 * 21 / 127)) ** 2)

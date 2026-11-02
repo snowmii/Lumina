@@ -117,7 +117,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         "options.lumina.nee_at_global_feedback", "options.lumina.nee_at_global_feedback.tooltip", 0, 95, LuminaConfig.neeAtGlobalFeedback,
     ) { LuminaConfig.neeAtGlobalFeedback = it }
     private val neeAtMaxVertex = intOption(
-        "options.lumina.nee_at_max_vertex", "options.lumina.nee_at_max_vertex.tooltip", 0, 16, LuminaConfig.neeAtMaxVertex,
+        "options.lumina.nee_at_max_vertex", "options.lumina.nee_at_max_vertex.tooltip", 0, LuminaConfig.MAX_NEE_AT_VERTEX, LuminaConfig.neeAtMaxVertex,
     ) { LuminaConfig.neeAtMaxVertex = it }
     private val russianRouletteStart = intOption(
         "options.lumina.rr_start", "options.lumina.rr_start.tooltip", 1, 16, LuminaConfig.russianRouletteStart,

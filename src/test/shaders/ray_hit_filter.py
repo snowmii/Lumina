@@ -13,8 +13,11 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+try:
+    import moderngl
+except ImportError:
+    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
+    import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
 production = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
@@ -173,8 +176,8 @@ for unit in range(3):
     textures.append(texture)
     layer_values.append(values)
 
-materials = ctx.texture_array((32, 32, 3), 4, struct.pack("12288f",
-    *(layer_values[1] + [0.] * 4096 + layer_values[2])), dtype="f4")
+materials = ctx.texture_array((32, 32, 2), 4, struct.pack("8192f",
+    *(layer_values[1] + layer_values[2])), dtype="f4")
 materials.build_mipmaps()
 materials.filter = (moderngl.NEAREST_MIPMAP_NEAREST, moderngl.NEAREST)
 materials.use(3)

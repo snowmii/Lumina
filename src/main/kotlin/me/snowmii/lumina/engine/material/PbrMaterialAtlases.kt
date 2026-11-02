@@ -190,8 +190,7 @@ object PbrMaterialAtlases {
             return
         }
         val normalRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
-        val specularRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
-        val propertyRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
+        val materialRegions = HashMap<Identifier, TextureAtlasSprite>(blocks.regions().size)
         val animations = HashMap<Identifier, AnimationMetadataSection>()
         val emissionPixels = ByteArray(blocks.width() * blocks.height())
         waterBounds.clear()
@@ -205,14 +204,13 @@ object PbrMaterialAtlases {
                 .getOrElse { defaultSprite(id, baseSprite.contents().width(), baseSprite.contents().height()) }
             val padding = (baseSprite.u0 * blocks.width() - baseSprite.x).roundToInt()
             normalRegions[id] = sprite(materials.location(), translated.normalAo, blocks, baseSprite, padding)
-            specularRegions[id] = sprite(materials.location(), translated.specularRoughness, blocks, baseSprite, padding)
-            propertyRegions[id] = sprite(materials.location(), translated.properties, blocks, baseSprite, padding)
+            materialRegions[id] = sprite(materials.location(), translated.material, blocks, baseSprite, padding)
             translated.animation?.let { animations[id] = it }
             copyEmission(translated, baseSprite, blocks.width(), blocks.height(), emissionPixels)
         }
 
         // Layer order matches sampler2DArray coordinates in material.glsl and bsdf.glsl.
-        val layers = listOf(normalRegions, specularRegions, propertyRegions)
+        val layers = listOf(normalRegions, materialRegions)
         var generated = false
         try {
             for ((layer, regions) in layers.withIndex()) regions.values.forEach {
@@ -227,14 +225,12 @@ object PbrMaterialAtlases {
         emissionAtlas = EmissionAtlas(blocks.width(), blocks.height(), emissionPixels)
         alphaMask = AtlasAlphaMask.build(blocks)
         val normalAnimated = normalRegions.values.count { it.isAnimated }
-        val specularAnimated = specularRegions.values.count { it.isAnimated }
-        val propertiesAnimated = propertyRegions.values.count { it.isAnimated }
+        val materialAnimated = materialRegions.values.count { it.isAnimated }
         logger.info(
-            "Translated {} block sprites into Lumina material atlases: normalAo ({} static, {} animated), specularRoughness ({} static, {} animated), properties ({} static, {} animated)",
+            "Translated {} block sprites into Lumina material atlases: normalAo ({} static, {} animated), material ({} static, {} animated)",
             blocks.regions().size,
             blocks.regions().size - normalAnimated, normalAnimated,
-            blocks.regions().size - specularAnimated, specularAnimated,
-            blocks.regions().size - propertiesAnimated, propertiesAnimated,
+            blocks.regions().size - materialAnimated, materialAnimated,
         )
     }
 
@@ -329,9 +325,8 @@ object PbrMaterialAtlases {
         }
 
         val frameCount = if (frameHeight > 0) height / frameHeight else 1
-        val specularImage = NativeImage(width, height, true)
-        val propertiesImage = NativeImage(width, height, true)
-        val images = arrayOf(normalImage, specularImage, propertiesImage)
+        val materialImage = NativeImage(width, height, true)
+        val images = arrayOf(normalImage, materialImage)
 
         val animMetadata = runCatching {
             val fileId = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)
@@ -373,22 +368,30 @@ object PbrMaterialAtlases {
                 )
                 val sample = when {
                     isWater -> rawSample.copy(ior = 1.333f, transmissionWeight = 1f, diffuseWeight = 0f, subsurface = 0f)
+                    isTranslucent && specularSource == null -> rawSample.copy(
+                        ior = 1.5f, transmissionWeight = 1f, diffuseWeight = 0f, subsurface = 0f, linearRoughness = 0f
+                    )
                     defaultSss > 0f -> rawSample.copy(subsurface = defaultSss)
                     else -> rawSample
                 }
+                val specTex = specularSource?.rgba8(x, y)
+                val metalCode = when {
+                    specTex != null -> specTex.g
+                    sample.diffuseWeight < 0.5f -> 238
+                    else -> (sample.specularF0.r * 255f).roundToInt().coerceIn(0, 229)
+                }
                 images[0].setPixel(x, y, normalAoPixel(sample))
-                images[1].setPixel(x, y, specularRoughnessPixel(sample))
-                images[2].setPixel(x, y, propertiesPixel(sample, isTranslucent))
+                images[1].setPixel(x, y, materialPixel(sample, metalCode, isTranslucent, isWater))
                 maxEmission = maxOf(maxEmission, byte(sample.emissionStrength))
                 pbrWeights[index] = sample.emissionStrength
                 vanillaWeights[index] = vanillaEmissionWeight(basePixels[index])
             }
-            if (maxEmission > 0) markEmissionMapped(images[2])
+            if (maxEmission > 0) markEmissionMapped(images[1])
             else for (index in basePixels.indices) {
                 val x = index % width
                 val y = index / width
-                val pixel = images[2].getPixel(x, y)
-                images[2].setPixel(x, y, (pixel and 0xFFFF00FF.toInt()) or (byte(vanillaWeights[index]) shl 8))
+                val pixel = images[1].getPixel(x, y)
+                images[1].setPixel(x, y, (pixel and 0xFFFF00FF.toInt()) or (byte(vanillaWeights[index]) shl 8))
             }
         } finally {
             normalSource?.close()
@@ -404,7 +407,7 @@ object PbrMaterialAtlases {
                 if (mapped) 128 else 0).toByte()
         }
 
-        val outputs = Array(3) { i ->
+        val outputs = Array(2) { i ->
             val img = images[i]
             val isStatic = areAllFramesIdentical(img, frameWidth, frameHeight, frameCount)
             if (isStatic && frameCount > 1) {
@@ -433,7 +436,7 @@ object PbrMaterialAtlases {
             }
         }
 
-        return TranslatedSprite(outputs[0], outputs[1], outputs[2], emission, nonInterpolatedAnim)
+        return TranslatedSprite(outputs[0], outputs[1], emission, nonInterpolatedAnim)
     }
 
     private fun loadCompanion(
@@ -477,12 +480,7 @@ object PbrMaterialAtlases {
         }
         return TranslatedSprite(
             SpriteContents(id, FrameSize(width, height), image(argb(255, 128, 128, 255))),
-            SpriteContents(id, FrameSize(width, height), image(argb(255, 0, 0, 255))),
-            SpriteContents(
-                id,
-                FrameSize(width, height),
-                image(argb(packMaterialIor(1.5f, false), 255, 0, 255)),
-            ),
+            SpriteContents(id, FrameSize(width, height), image(argb(0, 255, 0, 10))),
             ByteArray(0),
         )
     }
@@ -538,12 +536,26 @@ object PbrMaterialAtlases {
         byte(sample.height), // RG: canonical normal XY, B: height, A: AO; reconstruct positive normal Z.
     )
 
-    private fun specularRoughnessPixel(sample: CanonicalMaterialSample) = argb(
-        byte(sample.linearRoughness),
-        byte(sample.specularF0.r),
-        byte(sample.specularF0.g),
-        byte(sample.specularF0.b),
-    )
+    private fun materialPixel(
+        sample: CanonicalMaterialSample,
+        metalCode: Int,
+        isTranslucent: Boolean,
+        isWater: Boolean,
+    ): Int {
+        val transmissionOrSubsurface = when {
+            isWater -> 1.0f
+            isTranslucent || sample.ior < 1.38f -> sample.transmissionWeight
+            else -> sample.subsurface
+        }
+        val packedExtra = (transmissionOrSubsurface.coerceIn(0f, 1f) * 63f).roundToInt() or
+            if (isWater) 64 else 0
+        return argb(
+            packedExtra,
+            byte(sample.linearRoughness),
+            byte(sample.emissionStrength),
+            metalCode.coerceIn(0, 255),
+        )
+    }
 
     internal fun isFoliageSprite(id: Identifier): Boolean {
         if (id.namespace != "minecraft") return false
@@ -561,13 +573,6 @@ object PbrMaterialAtlases {
         )
         return keywords.any { path.contains(it) }
     }
-
-    private fun propertiesPixel(sample: CanonicalMaterialSample, isTranslucent: Boolean = false) = argb(
-        packMaterialIor(sample.ior, false),
-        byte(sample.diffuseWeight),
-        byte(sample.emissionStrength),
-        byte(if (isTranslucent || sample.ior < 1.38f) sample.transmissionWeight else sample.subsurface),
-    )
 
     /** CPU emission atlas for capture-time admission and flux; shaders evaluate radiance from the GPU atlas. */
     private fun copyEmission(
@@ -602,8 +607,7 @@ object PbrMaterialAtlases {
 
     private data class TranslatedSprite(
         val normalAo: SpriteContents,
-        val specularRoughness: SpriteContents,
-        val properties: SpriteContents,
+        val material: SpriteContents,
         /** Frame 0, see [translateSprite]; empty when nothing emits. */
         val emission: ByteArray,
         val animation: AnimationMetadataSection? = null,

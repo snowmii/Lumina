@@ -20,6 +20,8 @@ object LuminaConfig {
     const val MAX_TAKER_MAX_BOUNCES = 16
     const val MIN_TAKER_SAMPLES = 1
     const val MAX_TAKER_SAMPLES = 16
+    /** Deferred NEE keeps one request per NEE vertex; each one costs 56 B per pixel. */
+    const val MAX_NEE_AT_VERTEX = 3
     const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
     const val MAX_ACCEL_SECTION_RADIUS = 32
@@ -91,7 +93,7 @@ object LuminaConfig {
         set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
     /** Last path vertex that runs NEE (0 = primary only); deeper vertices rely on BSDF hits. */
     var neeAtMaxVertex = 1
-        set(value) { field = value.coerceIn(0, MAX_TAKER_MAX_BOUNCES) }
+        set(value) { field = value.coerceIn(0, MAX_NEE_AT_VERTEX) }
     var russianRouletteStart = 3
         set(value) { field = value.coerceIn(1, MAX_TAKER_MAX_BOUNCES) }
     var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES

@@ -62,9 +62,11 @@ def guide_and_prefix_checks():
     assert "vec3 direction = reflect(-outgoing, normal)" in guide
     assert "vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4))" in guide
     assert "if (dot(transmitted, transmitted) > 1.0e-8)" in guide
-    for name in ("luminaRayQueryNearestMaterial(", "luminaResolveDielectricContact(", "luminaCrossGlass(",
+    for name in ("luminaTraceSegment(", "luminaCrossGlass(",
                  "luminaSurfaceFromRayHit(", "luminaDielectricInterfaceNormal("):
         assert name in guide and name in radiance
+    segment = taker[taker.index("bool luminaTraceSegment"):taker.index("bool luminaTraceGuidePlane")]
+    assert "luminaRayQueryNearestMaterial(" in segment and "luminaResolveDielectricContact(" in segment
     assert "specularDistance" not in guide
     # Invalid mirror hemisphere keeps raster motion; zero-distance contact still owns motion.
     for distance, valid in ((-1.0, False), (0.0, True), (3.0, True), (65504.0, True)):
@@ -74,8 +76,41 @@ def guide_and_prefix_checks():
     assert "if ((samplingInfo.z & 8) != 0 && !dielectric && vertex + 1 >= rrStart)" in radiance
     # Radiance writes guides only from the deterministic first segment.
     assert radiance.count("virtualGuide = true;") == 2 and radiance.count("if (guideSegment) {") == 2
-    assert "if (refracted) misThroughGlass = true" in radiance
-    assert "else { misPdf = 0.0; misThroughGlass = false; }" in radiance
+    # Block-light MIS holds across glass slabs into air and water entered from an air vertex; it drops
+    # once a path leaves water from an underwater vertex.
+    assert "else if (water && misWaterIor > 0.0) misThroughWater = true;" in radiance
+    assert "if (intoWater) misThroughWater = true;" in radiance
+    assert "misPdf > 0.0 && !misThroughWater && !misInsideGlass" in radiance
+    # A particle pass-through is a null event: NEE (whose shadows ignore particles) and the BSDF hit behind it
+    # must keep complementary weights, measured from the NEE vertex rather than the particle.
+    pass_through = radiance[radiance.index("if (primaryPassThrough) {"):radiance.index("} else if (dielectric) {")]
+    assert "misPdf" not in pass_through
+    assert "atHitLight(hit, hit.position - direction * (travelled - misTravelled), solidAnglePdf)" in radiance
+    assert "misTravelled = travelled;" in radiance
+    # Glass/water boundaries spend the total bounce budget, never the diffuse one, and never advance
+    # the NEE vertex index, without a cap.
+    assert "dielectricHops++;" in radiance and "dielectricHops < 8" not in radiance
+    assert "int bounces = depth - passThroughHops;" in radiance and "bool continuation = bounces < totalLimit;" in radiance
+    assert "if (continuation && !dielectric && diffuseEvents >= diffuseLimit)" in radiance
+    dielectric_branch = radiance[radiance.index("} else if (dielectric) {"):radiance.index("LuminaBsdfSample event = luminaSampleBsdf(")]
+    assert "diffuseEvents" not in dielectric_branch
+    # A last vertex without NEE skips its surface decode; guides and pass-through particles still continue.
+    skip = radiance.index("int nextBounces = depth + 1 - passThroughHops;")
+    assert radiance.index("secondaryPassThrough = true;") < skip < radiance.index("LuminaHitSurface surface = luminaSurfaceFromRayHit")
+    assert "nextBounces >= totalLimit && !guideSegment && (hit.translucentLayer || reflectionBranch || !atEnabled() ||" in radiance
+    assert "nextBounces - dielectricHops > neeMaxVertex)) break;" in radiance
+    # Stock BSDF feedback has no 1/pdf^0.65 boost; with it, rarely sampled lights fed themselves and pulsed.
+    assert "0.3 * luminaLuminance(throughput * emitted) / float(spp), seed);" in radiance
+    # BSDF-hit feedback (RTXPT InsertFeedbackFromBSDF) reaches the deferred NEE pass through the feedback output.
+    assert radiance.index("atFeedbackAdd(feedback, light") < radiance.index("emitted *= atEndpointWeight(light")
+    nee_pass = taker[taker.index("void atNeeMain()"):taker.index("// One ordinary BSDF path per sample.")]
+    assert "AtFeedback found = atReadFeedback(at[11], atPixel(pixel), 3u, false);" in nee_pass
+    assert "atWriteFeedback(at[11], atPixel(pixel), 3u, feedback);" in main[main.index("if (deferNee()) {\n        // The NEE pass"):]
+    # One deferred request per NEE vertex index; the option, config and buffer share one cap.
+    lights = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
+    config = (ROOT / "src/main/kotlin/me/snowmii/lumina/LuminaConfig.kt").read_text(encoding="utf-8")
+    assert "val slots = LuminaConfig.neeAtMaxVertex + 1" in lights
+    assert "field = value.coerceIn(0, MAX_NEE_AT_VERTEX)" in config
     # Unit-radiance slab: sum every later sampled internal reflection, not only direct transmission.
     # Enumerate event probabilities and roulette survival analytically (no Monte Carlo tolerance).
     fresnel = ((1.5 - 1) / (1.5 + 1)) ** 2
@@ -171,15 +206,16 @@ def water_boundary_regressions():
     # Last receiver still shades, with zero continuation rays and therefore no BSDF MIS competitor.
     assert "if (depth + 1 >= totalLimit) break" not in taker
     assert "depth - passThroughHops <= totalLimit" in taker and "bool continuation = bounces < totalLimit" in taker
-    # Dielectric hops consume the bounce budget but never the NEE vertex index: a glass cube needing two
+    # Dielectric hops consume the total bounce budget but never the NEE vertex index: a glass cube needing two
     # TIR bounces still reaches its receiver at vertex 0, and ground lit above water, seen from the
     # floor below through the surface, is vertex 1 and keeps NEE.
-    assert "bool neeVertex = vertex <= neeMaxVertex && !reflectionBranch;" in taker and "if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex)" in taker and "if (dielectricHops < 8) dielectricHops++" in taker
-    for events, expected in (((True, True, True, False), 0), ((True, False, True, False), 1)):
+    assert "bool neeVertex = vertex <= neeMaxVertex && !reflectionBranch;" in taker and "if (!dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex)" in taker and "dielectricHops++;" in taker
+    # Uncapped: a receiver behind ten boundaries is still vertex 0 (a cap of 8 made it vertex 2).
+    for events, expected in (((True, True, True, False), 0), ((True, False, True, False), 1), ((True,) * 10 + (False,), 0)):
         hops = 0
         for depth, dielectric in enumerate(events):
             vertex = depth - hops
-            if dielectric and hops < 8:
+            if dielectric:
                 hops += 1
         assert vertex == expected
     # The deferred NEE pass reads the medium IOR at full precision, so water keeps its canonical IOR.
@@ -271,6 +307,7 @@ def planar_optics_checks():
     assert "candidate.radianceOverPdf *= candidate.jacobian" in direct
     assert "luminaBsdfPdf(material, normal, outgoing, candidate.vertexDirection)" in direct
     assert "luminaEvaluateBsdf(material, normal, outgoing, chosen.vertexDirection)" in direct
+    assert "f - luminaEvaluateBsdf(continuationMaterial, normal, outgoing, chosen.vertexDirection)" in direct
     assert "atSunPdf() / s.jacobian" in direct
     assert "continuationRays >= connectionRays" in direct
     # One ray can hit the water exit but cannot continue to the distant endpoint.
@@ -343,6 +380,7 @@ uniform sampler2DArray luminaMaterialAtlas;
 int mode, queries;
 vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p; }
 vec3 luminaWaterBeerLambert(float d) { return exp(-vec3(.035, .005, .001) * d); }
+const float AT_WATER_CAUSTIC_STRENGTH = 0.8;
 vec4 sunDirection, celestialParams;
 vec3 luminaSunDiskRadiance(vec3 d, vec3 sun, float intensity, float radius) { return vec3(dot(d, sun) > .9999 ? 1.0 : 0.0); }
 // Flat interface facing the water side; mode 15 adds ripple focusing, which only scales brightness.
@@ -362,8 +400,8 @@ bool luminaRayQueryNearestMaterial(vec3 p, vec3 d, float reach, float width, flo
 }
 // This harness isolates the underwater connector. Glass visibility has its own
 // production-GLSL regression in nee_at_glass.py.
-bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, out vec3 tr, out int rays) {
-    queries++; rays = 1; tr = vec3(.8, .6, .4); return mode != 10;
+bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, out vec3 tr, out int rays, out bool inGlass) {
+    queries++; rays = 1; inGlass = false; tr = vec3(.8, .6, .4); return mode != 10;
 }
 uint atCount() { return 2u; }
 bool atEnabled() { return true; }
@@ -378,12 +416,12 @@ void main() {
     if (i == 5u) externalDirection.y = -externalDirection.y;
     vec3 internal; float jacobian;
     bool mapped = atWaterDirection(externalDirection, vec3(0, 1, 0), 4.0 / 3.0, internal, jacobian);
-    vec3 tr = vec3(0); float boundary = 0; int connectionRays;
+    vec3 tr = vec3(0); float boundary = 0; int connectionRays; bool inGlass;
     bool visible = false;
     sunDirection = vec4(externalDirection, 1); celestialParams = vec4(1, 0, .02, 0);
     vec3 lightDirection = externalDirection;
     if (mapped) visible = atTraceDistantConnection(vec3(0), internal, 32.0,
-        i == 12u ? 0.0 : 4.0 / 3.0, 0u, lightDirection, tr, boundary, connectionRays);
+        i == 12u ? 0.0 : 4.0 / 3.0, 0u, lightDirection, tr, boundary, connectionRays, inGlass);
     results[i * 4u] = vec4(internal, jacobian);
     results[i * 4u + 1u] = vec4(tr, visible ? 1 : 0);
     results[i * 4u + 2u] = vec4(float(queries), boundary, 0, 0);
@@ -471,7 +509,7 @@ float luminaNextFloat(inout uint seed) { seed = luminaWangHash(seed); return flo
 float luminaLuminance(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
 vec3 luminaSrgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(vec3(.04045), c)); }
 float luminaResolveEmissionLevel(float level, vec2 uv) {
-    return level >= 0.0 ? level : -level * textureLod(luminaMaterialAtlas, vec3(uv, 2.0), 0.0).g;
+    return level >= 0.0 ? level : -level * textureLod(luminaMaterialAtlas, vec3(uv, 1.0), 0.0).g;
 }
 vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
     return luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * level;
@@ -480,6 +518,9 @@ vec3 luminaCachedSkyRadiance(vec3 d, vec3 sun) {
     return skyColor.rgb * (.1 + 3.0 * max(d.y, 0.0)) * (1.0 + 5.0 * pow(max(dot(d, sun), 0.0), 24.0));
 }
 vec3 luminaAtmosphereDisks(vec3 d, vec3 a, float b, vec3 c, float e, float f) { return vec3(0.0); }
+const float LUMINA_HORIZON_OFFSET = -.07;
+float luminaSunHorizonOverlap(float elevation, float horizon, float radius) { return elevation > horizon - radius ? 1.0 : 0.0; }
+vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
 ''').replace('#include "include/nee_at_data.glsl"', data)
     program = ctx.compute_shader(shader)
     prefix = shader[:shader.index("shared uint scan[128];")]
@@ -669,10 +710,9 @@ void main() {
     # A finite remaining path radius must not suppress distant lights at later vertices.
     direct = nee_at_gl43_source()
     stubs = r'''
-const float LUMINA_HORIZON_OFFSET = -.07;
-float luminaSunHorizonOverlap(float elevation, float horizon, float radius) { return 1; }
 #define LUMINA_TYNDALL_MEDIUM
 const float LUMINA_WATER_SCATTERING = .005;
+const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
 #define LUMINA_PROFILE_BEGIN(name)
 #define LUMINA_PROFILE_END(stage, name)
 #define LUMINA_PROFILE_SCOPE_BEGIN(name, scope)
@@ -685,7 +725,7 @@ vec3 luminaEvaluateBsdf(LuminaSurface m, vec3 n, vec3 wo, vec3 wi) { return m.al
 vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p; }
 vec3 luminaSampleSunDirection(vec3 d, float r, inout uint seed) { return d; }
 vec3 luminaSunDiskRadiance(vec3 d, vec3 s, float a, float r) { return vec3(a); }
-bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, out vec3 tr, out int rays) { tr = vec3(1); rays = 1; return true; }
+bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, out vec3 tr, out int rays, out bool inGlass) { tr = vec3(1); rays = 1; inGlass = false; return true; }
 bool atWaterExit(vec3 p, vec3 w, float reach, float ior, float below, vec3 d, out vec3 o, out float t, out vec3 tr) { return false; }
 bool atVisible(vec3 p, vec3 d, float reach) { return true; }
 bool luminaRayQueryNearestMaterial(vec3 p, vec3 d, float reach, float width, float spread, out LuminaBounceHit hit) { return false; }
@@ -699,7 +739,7 @@ vec3 sampleAtRadius(float radius, uint seed) {
     AtFeedback feedback = atEmptyFeedback();
     LuminaSurface material = LuminaSurface(vec3(1), 0.0);
     return atDirect(vec3(0), vec3(0,1,0), vec3(0,1,0), vec3(0,1,0), material, material,
-        0, 0u, false, radius, 0.0, 0.0, false, false, 1.0, vec3(1), vec3(1), 1.0, feedback, seed);
+        0, 0u, false, radius, false, false, 1.0, vec3(1), vec3(1), 1.0, feedback, seed);
 }
 void main() {
     uint i = gl_LocalInvocationIndex;
@@ -711,7 +751,7 @@ void main() {
 ''')
     words = [0] * 128
     words[0] = 2; words[4] = 40; words[6] = 42; words[7] = 1; words[21] = 64
-    words[41] = 1; words[42] = 1
+    words[41] = 1; words[42] = 1; words[43] = 1  # proxy (light, count) pair
     words[64] = (2 << 28) | (1 << 14) | 1
     words[69] = floats(1)
     storage = ctx.buffer(struct.pack("128I", *words))
@@ -725,8 +765,8 @@ void main() {
     result = struct.unpack("512f", output.read())
     assert all(v > 0 for v in result[0::4]), result
     assert max(result[3::4]) == 0, result
-    # The distant connection reach is not a measured local aerosol path.
-    # Fog must not remove daylight merely because the remaining RT budget is long.
+    # A distant connection crosses the same air as the BSDF miss segment (the remaining radius), so the
+    # MIS partners agree: a longer reach attenuates more, never less.
     density = .01
     packed_density = (floats(density) & 0xffffff00) | 32
     direct_program["samplingInfo"].value = (0, 0, packed_density, 0)
@@ -736,7 +776,7 @@ void main() {
         for channel in range(3):
             full = attenuated[index * 4 + channel]
             short = attenuated[(index + 64) * 4 + channel]
-            assert isclose(full / short, 1.0, rel_tol=1e-5)
+            assert 0.0 < full < short, (index, channel, full, short)
     output.release(); storage.release()
     # Execute the same FP32 accumulation used by the production integrator. Startup ignores
     # poisoned history, warmup does not modify it, and completed targets keep the last mean.

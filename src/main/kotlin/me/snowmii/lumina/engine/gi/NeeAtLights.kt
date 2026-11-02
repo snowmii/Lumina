@@ -168,8 +168,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         schedule(scene, frame.frameIndex)
         // An absent DLSS motion state reports reset=true. It must not reset our independent history.
         if (frame.specularReprojection != null && frame.rrHistoryReset) historyReady = false
-        // ponytail: 64 B per slot per pixel (~210 MB at 1707x960, vertex 0); compact to a queue if memory matters.
-        val slots = 2 * (LuminaConfig.neeAtMaxVertex.coerceIn(0, 3) + 1)
+        // NEE vertices strictly advance the vertex index, so a sample stores at most one request per index.
+        // ponytail: 56 B per slot per pixel (~92 MB at 1707x960, vertex 1); compact to a queue if memory matters.
+        val slots = LuminaConfig.neeAtMaxVertex + 1
         val resized = width != frame.width || height != frame.height || capacity < catalog.lightCount || buffer == null ||
             requestSlots != slots
         if (resized) {
@@ -274,7 +275,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             take(tiles * 128L), take(lights + 1L), take(((lights + 64) / 64) * 2L),
             take(NeeAtCatalog.ENVIRONMENT_NODES * 8L), take(64L * 64), take(NeeAtCatalog.ENVIRONMENT_NODES.toLong()),
             take(lights * 12L, 4), take(lights.toLong()),
-            take(pixels * (1L + slots * REQUEST_WORDS), 4),
+            take(pixels * (1L + slots * REQUEST_WORDS) + 1L + pixels, 4), // requests, then the glass-shadow queue
             Math.toIntExact(cursor),
         )
     }
@@ -320,7 +321,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     companion object {
         const val HEADER_WORDS = 32
         /** Must match AT_REQUEST_WORDS in taker_gi_hw.comp. */
-        const val REQUEST_WORDS = 14L
+        const val REQUEST_WORDS = 19L
         private val WORKER = java.util.concurrent.Executors.newSingleThreadExecutor {
             Thread(it, "lumina-nee-at-catalog").apply { isDaemon = true }
         }

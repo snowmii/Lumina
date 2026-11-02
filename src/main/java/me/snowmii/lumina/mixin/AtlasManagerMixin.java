@@ -30,6 +30,12 @@ public abstract class AtlasManagerMixin {
         Lumina.luminaRenderer.invalidateGeometryEpoch();
     }
 
+    @Inject(method = "updateSpriteMaps", at = @At("HEAD"))
+    private void lumina$drainRenderPearlBeforeAtlasReload(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
+        PbrMaterialAtlases.close();
+        Lumina.luminaRenderer.waitForRenderPearl();
+    }
+
     @Inject(method = "updateSpriteMaps", at = @At("TAIL"))
     private void lumina$uploadPbrAtlases(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
         ResourceManager resources = lumina$resourceManager;
@@ -40,8 +46,8 @@ public abstract class AtlasManagerMixin {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void lumina$closePbrAtlases(CallbackInfo ci) {
-        Lumina.luminaRenderer.waitForGpuIdle();
         PbrMaterialAtlases.close();
+        Lumina.luminaRenderer.waitForRenderPearl();
         lumina$resourceManager = null;
     }
 }

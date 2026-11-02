@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.pipeline.ShaderType
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import com.mojang.renderpearl.frontend.FrontendCommandEncoder
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRayScene
@@ -295,6 +296,18 @@ class LuminaRenderer {
         encoder.clearColorTexture(t.geometricNormal.texture, clear)
         encoder.clearColorTexture(t.sceneColor.texture, clear)
         encoder.clearColorTexture(t.skyColor.texture, clear)
+    }
+
+    /**
+     * Submits pending RenderPearl commands and drains its deferred destruction queue,
+     * ensuring old textures/buffers are destroyed in VMA before new large allocations begin.
+     */
+    fun waitForRenderPearl() {
+        val device = runCatching { RenderSystem.getDevice() }.getOrNull() ?: return
+        val encoder = runCatching { device.createCommandEncoder() }.getOrNull() ?: return
+        if ((encoder as? FrontendCommandEncoder)?.isInRenderPass == true) return
+        encoder.submit()
+        waitForGpuIdle()
     }
 
     fun waitForGpuIdle() {

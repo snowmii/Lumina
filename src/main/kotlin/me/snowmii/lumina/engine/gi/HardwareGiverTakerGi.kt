@@ -30,8 +30,12 @@ import java.util.ArrayList
 import java.util.HashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Taker specialization bit: the RR guide pass after the path pass (atMode bit 4). */
+private const val GUIDE_PASS = 16
 /** Taker specialization bit: the NEE-AT pass over the path pass's stored requests (atMode bit 5). */
 private const val NEE_PASS = 32
+/** Taker specialization bit: the glass-shadow pass over the connections the NEE pass queued (atMode bit 6). */
+private const val GLASS_PASS = 64
 
 /** Primary-surface BSDF transport, NEE-AT and reference accumulation. */
 object HardwareGiverTakerGi : AutoCloseable {
@@ -86,7 +90,8 @@ object HardwareGiverTakerGi : AutoCloseable {
                 }
                 environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv")
                 skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv")
-                val takerSpecs = intArrayOf(0, 1, 2, 3, 16, 17, 18, 19, NEE_PASS or 1, NEE_PASS or 5)
+                val takerSpecs = intArrayOf(0, 1, 2, 3, GUIDE_PASS or 1, GUIDE_PASS or 3, NEE_PASS or 1, NEE_PASS or 5,
+                    GLASS_PASS or 1, GLASS_PASS or 5)
                 takerPipeline = createPipeline(registered, "assets/lumina/shaders/taker_gi_hw.spv").also { pipeline ->
                     for (spec in takerSpecs) pipeline.specialization = spec
                 }
@@ -283,19 +288,37 @@ object HardwareGiverTakerGi : AutoCloseable {
                     } else null
 
                     val activeTaker = if (profileBuffer != null && profilePipeline != null) profilePipeline else taker
-                    activeTaker.specialization = (if (LuminaConfig.neeAt) 1 else 0) or
-                        (if (frame.specularReprojection != null) 2 else 0) or (if (LuminaConfig.referenceMode) 4 else 0) or
+                    val rrGuides = frame.specularReprojection != null
+                    val pathSpec = (if (LuminaConfig.neeAt) 1 else 0) or
+                        (if (rrGuides) 2 else 0) or (if (LuminaConfig.referenceMode) 4 else 0) or
                         (if (!LuminaConfig.referenceMode && LuminaConfig.takerSamplesPerPixel > 1) 8 else 0)
+                    // Matches the shader's sample count (settings sunDirection.w); each sample is its own dispatch.
+                    val samples = if (pathSpec and 8 != 0) frame.takerSamplesPerPixel.coerceIn(1, 16) else 1
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         activeTaker.useSettingsOf(taker)
                         updateBindings(activeTaker, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides, profileBuffer)
-                        activeTaker.dispatch(commandBuffer, frame.width, frame.height)
-                        // Single-SPP NEE-AT runs as its own pass over the requests the path pass stored.
-                        if (LuminaConfig.neeAt && (LuminaConfig.referenceMode || LuminaConfig.takerSamplesPerPixel <= 1)) {
-                            recordComputeBarrier(commandBuffer)
-                            activeTaker.specialization = NEE_PASS or 1 or (if (LuminaConfig.referenceMode) 4 else 0)
-                            LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER_NEE).use {
+                        for (sample in 0 until samples) {
+                            if (sample > 0) recordComputeBarrier(commandBuffer)
+                            activeTaker.specialization = pathSpec
+                            activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                            // RR guides, and the camera fog when the NEE pass finishes the pixel.
+                            if (sample == 0 && (rrGuides || (LuminaConfig.neeAt && LuminaConfig.tyndallEffect))) {
+                                recordComputeBarrier(commandBuffer)
+                                activeTaker.specialization = pathSpec or GUIDE_PASS
                                 activeTaker.dispatch(commandBuffer, frame.width, frame.height)
+                            }
+                            // NEE-AT runs as its own pass over the requests the path pass stored.
+                            if (LuminaConfig.neeAt) {
+                                recordComputeBarrier(commandBuffer)
+                                activeTaker.specialization = NEE_PASS or (pathSpec and (1 or 4 or 8))
+                                LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER_NEE).use {
+                                    activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                    // Shadow rays the NEE pass found meeting glass or water; queue entries
+                                    // fill workgroups in order and the excess groups exit at once.
+                                    recordComputeBarrier(commandBuffer)
+                                    activeTaker.specialization = GLASS_PASS or (pathSpec and (1 or 4 or 8))
+                                    activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                }
                             }
                         }
                     }

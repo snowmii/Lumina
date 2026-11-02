@@ -21,8 +21,16 @@ const float AT_SKY_FLOOR = 0.10; // minimum baseline share of all sky quads toge
 shared uint atHeaderShared[32];
 shared uvec2 atEnvLeafShared[AT_ENV_COUNT];
 shared vec2 atSunShared; // x: sun candidate target, y: sun cone PDF; both frame constant
+// The (jittered) 8x8 light tiles an 8x8 workgroup touches: at most 2x2, 128 entries each.
+// atLocalPdf's binary search otherwise chains seven dependent global loads per BSDF-hit MIS weight.
+shared uint atTileShared[512];
 float atSunPdfDirect();
 float atSunTargetDirect();
+ivec2 atJitter();
+bool atTilesShared(); // false in a pass whose workgroups hold scattered pixels
+uvec2 atTileBase() {
+    return uvec2(max(ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) + atJitter(), ivec2(0))) / 8u;
+}
 void atInitSharedCache(uint lane) {
     if (lane < 32u) {
         atHeaderShared[lane] = at[lane];
@@ -39,6 +47,11 @@ void atInitSharedCache(uint lane) {
         uint idx = lane + 64u;
         uint b1 = envBase + idx * 8u;
         atEnvLeafShared[idx] = uvec2(at[b1], at[b1 + 5u]);
+    }
+    uvec2 base = atTileBase(), last = (uvec2(at[16], at[17]) + 6u) / 8u;
+    for (uint i = lane; atTilesShared() && i < 512u; i += gl_WorkGroupSize.x * gl_WorkGroupSize.y) {
+        uvec2 p = min(base + uvec2((i >> 7u) & 1u, i >> 8u), last);
+        atTileShared[i] = at[at[14] + (p.y * at[15] + p.x) * 128u + (i & 127u)];
     }
     barrier();
 }
@@ -143,16 +156,28 @@ ivec2 atJitter() {
     uint h = luminaWangHash(uint(samplingInfo.y) ^ 0xefa917u);
     return ivec2(h & 7u, (h >> 3u) & 7u);
 }
+#ifdef LUMINA_TAKER_SHARED_AT_CACHE
+// A tile is its offset in atTileShared.
+uint atTile(ivec2 pixel) {
+    uvec2 p = uvec2(max(pixel + atJitter(), ivec2(0))) / 8u;
+    if (!atTilesShared()) return atHdr(14) + (p.y * atHdr(15) + p.x) * 128u;
+    uvec2 d = p - atTileBase();
+    return (d.y * 2u + d.x) * 128u;
+}
+uint atTileEntry(uint tile, uint i) { return atTilesShared() ? atTileShared[tile + i] : at[tile + i]; }
+#else
 uint atTile(ivec2 pixel) {
     uvec2 p = uvec2(max(pixel + atJitter(), ivec2(0))) / 8u;
     return atHdr(14) + (p.y * atHdr(15) + p.x) * 128u;
 }
+uint atTileEntry(uint tile, uint i) { return at[tile + i]; }
+#endif
 float atLocalPdf(uint tile, uint light) {
     // Sorted 23-bit light indices and exact 9-bit multiplicities: O(log 128), two scalar loads per pick.
     int lo = 0, hi = 127;
     while (lo <= hi) {
         int m = (lo + hi) >> 1;
-        uint value = at[tile + uint(m)];
+        uint value = atTileEntry(tile, uint(m));
         uint index = value & 0x7fffffu;
         if (index == light) return float(value >> 23u) * (1.0 / 128.0);
         if (index < light) lo = m + 1; else hi = m - 1;
@@ -160,7 +185,7 @@ float atLocalPdf(uint tile, uint light) {
     return 0.0;
 }
 uint atSampleLocal(uint tile, float rnd, out float pdf) {
-    uint value = at[tile + min(uint(rnd * 128.0), 127u)];
+    uint value = atTileEntry(tile, min(uint(rnd * 128.0), 127u));
     pdf = float(value >> 23u) * (1.0 / 128.0);
     return value & 0x7fffffu;
 }
@@ -205,6 +230,11 @@ vec3 atEmitterRadiance(uint light, vec2 barycentric) {
     float level = luminaResolveEmissionLevel(uintBitsToFloat(at[b + 7u]), uv);
     return luminaBlockEmission(textureLod(blockAtlas, uv, 0.0), unpackUnorm4x8(at[b + 11u]).rgb, level);
 }
+// Solid-angle pdf of a uniform point on triangle `b` (any-length `normal`), seen along `direction`.
+float atTrianglePdf(uint b, vec3 normal, vec3 direction, float distance2) {
+    float cosine = -dot(normalize(normal), direction);
+    return cosine > 0.0 ? distance2 / max(uintBitsToFloat(at[b + 15u]) * cosine, 1e-20) : 0.0;
+}
 vec3 atTriangleOrigin(uint b) {
     return vec3(ivec3(at[b], at[b + 1u], at[b + 2u]) - sceneData.xyz) * 16.0 + atVec(b + 4u);
 }
@@ -233,9 +263,9 @@ uint atHitLight(LuminaBounceHit hit, vec3 previous, out float solidAnglePdf) {
         float u = dot(cross(p, e2), n) / nn;
         float v = dot(cross(e1, p), n) / nn;
         if (u < -1e-5 || v < -1e-5 || u + v > 1.00001) continue;
-        float cosine = -dot(normalize(n), normalize(d));
-        if (cosine <= 0.0) continue;
-        solidAnglePdf = dist2 / max(uintBitsToFloat(at[b + 15u]) * cosine, 1e-20);
+        float pdf = atTrianglePdf(b, n, normalize(d), dist2);
+        if (pdf <= 0.0) continue;
+        solidAnglePdf = pdf;
         return light;
     }
     return AT_NONE;
