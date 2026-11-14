@@ -3,7 +3,6 @@ package me.snowmii.lumina.vk;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 
-/** Contiguous ring ranges retained until their submission token completes. */
 public final class TokenRingAllocator {
 	private final long capacity;
 	private final ArrayDeque<Segment> live = new ArrayDeque<>();
@@ -73,7 +72,6 @@ public final class TokenRingAllocator {
 	public synchronized boolean isEmpty() { return live.isEmpty(); }
 	public synchronized boolean hasPending() { return !pending.isEmpty(); }
 
-	/** Bytes new allocations cannot use, including tail padding skipped by a wrap. */
 	public synchronized long liveBytes() {
 		if (live.isEmpty()) return 0L;
 		final long tail = live.getFirst().offset;

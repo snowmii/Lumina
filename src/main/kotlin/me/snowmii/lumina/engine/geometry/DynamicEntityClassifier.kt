@@ -14,7 +14,6 @@ import net.minecraft.client.renderer.entity.state.ThrownItemRenderState
 import net.minecraft.client.renderer.entity.state.ThrownTridentRenderState
 import net.minecraft.client.renderer.entity.state.TntRenderState
 
-/** Boats have articulated paddles; living models and unknown extension models rebuild by default. */
 internal object DynamicEntityClassifier {
     fun isRigidCandidate(state: Any?): Boolean =
         state !is EntityRenderState ||

@@ -5,24 +5,11 @@ import me.snowmii.lumina.engine.accel.slot.LogicalSceneRegistry
 import me.snowmii.lumina.engine.accel.slot.LogicalSlotAllocator
 import java.util.BitSet
 
-/**
- * High-speed dirty slot replay engine that reconciles frames-in-flight with
- * scene mutations using zero steady-state heap allocations.
- */
 internal class DirtySlotReplayEngine(
     val mutationLog: CircularMutationLog,
 ) {
     private val scratchBitSet = BitSet(LogicalSlotAllocator.MAX_CAPACITY_CEILING)
 
-    /**
-     * Reconciles dirty slots between [lastSyncedRevision] and [targetRevision].
-     *
-     * @param lastSyncedRevision the revision currently reflected in the active frame slot (-1L or 0L if invalid)
-     * @param targetRevision the latest global mutation revision
-     * @param registry the logical scene registry
-     * @param outDirtySlots destination list for slots requiring re-upload
-     * @return true if an incremental catch-up was performed, or false if a full resync fallback was required.
-     */
     fun collectDirtySlots(
         lastSyncedRevision: Long,
         targetRevision: Long,
@@ -31,7 +18,6 @@ internal class DirtySlotReplayEngine(
     ): Boolean {
         outDirtySlots.clear()
 
-        // Fast exit for steady state
         if (lastSyncedRevision == targetRevision && lastSyncedRevision >= 0L) {
             return true
         }

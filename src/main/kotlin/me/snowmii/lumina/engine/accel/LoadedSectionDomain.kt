@@ -11,16 +11,10 @@ import java.util.BitSet
 
 const val FULL_FACE_CONNECTIVITY = (1L shl 36) - 1L
 
-/** Increment this after chunk-cache contents or view bounds change. */
 internal interface LoadedChunkRevision {
     fun `lumina$getLoadedChunksRevision`(): Long
 }
 
-/**
- * Client-thread domain cache. Camera movement reuses overlapping column occupancy.
- * A chunk-cache revision change checks all columns, but retains the previous domain
- * object when the actual occupancy is unchanged.
- */
 internal class LoadedSectionDomainCache {
     private var world: Any? = null
     private var chunksRevision = Long.MIN_VALUE
@@ -62,7 +56,6 @@ internal class LoadedSectionDomainCache {
     }
 }
 
-/** Immutable bitmap of loaded chunk columns, with a dense section coordinate space. */
 internal class LoadedSectionDomain(
     cameraX: Int,
     cameraZ: Int,
@@ -99,7 +92,6 @@ internal class LoadedSectionDomain(
 
     internal fun columnLoaded(column: Int): Boolean = columns[column]
 
-    /** Dense index, including unloaded slots; -1 if the section is outside the loaded domain. */
     internal fun indexOf(x: Int, y: Int, z: Int): Int {
         val localX = x - minX
         val localY = y - minY
@@ -129,7 +121,6 @@ internal class LoadedSectionDomain(
         columns.contentEquals(other.columns)
 }
 
-/** Dense bitset-backed Set<Long>: provides 2 ns containment checks with zero heap allocation. */
 internal class DenseAirReachabilitySet(
     private val domain: LoadedSectionDomain,
     private val bits: BitSet,
@@ -162,7 +153,6 @@ internal class DenseAirReachabilitySet(
     }
 }
 
-/** Dense flat-array backed Long2IntMap: provides 2 ns distance lookups with zero hash table overhead. */
 internal class DenseAirDistancesMap(
     private val domain: LoadedSectionDomain,
     private val bits: BitSet,

@@ -19,7 +19,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Opt in with LUMINA_TEST_VULKAN=1; requires the Vulkan validation layer and compiled test shader. */
 class OpacityMicromapVulkanTest {
     @Test
     fun hardwareMicromapsPreserveCoverageAndReduceCandidateCallbacks() {
@@ -151,7 +150,6 @@ class OpacityMicromapVulkanTest {
                 val baked = OpacityMicromapData.bakeTriangle(AtlasAlphaMask(16, 16, alpha),
                     floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f))
                 val opacity = OpacityMicromapData(intArrayOf(0), listOf(baked), intArrayOf(1), booleanArrayOf(true))
-                // Workers size the packet before the render thread has created a micromap handle.
                 BlasSizer.querySizing(intArrayOf(1), 0, opacity = opacity)
                 val micromap = OpacityMicromap.create(device, opacity, arena::allocate)
                 cleanup.addFirst { micromap.close() }

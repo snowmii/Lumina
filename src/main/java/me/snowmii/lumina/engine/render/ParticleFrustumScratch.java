@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.render;
 
 import net.minecraft.client.renderer.culling.Frustum;
 
-/** Reuses the particle-only frustum copy while refreshing its source state each extraction. */
 public final class ParticleFrustumScratch {
     private Frustum frustum;
 

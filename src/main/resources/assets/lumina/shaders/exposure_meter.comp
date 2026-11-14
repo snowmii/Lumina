@@ -6,8 +6,6 @@ layout(set = 0, binding = 5, std430) writeonly buffer MeterSamples {
     float logLuminance[];
 };
 
-// Fixed cost at every render resolution. Average four samples per cell before
-// taking the logarithm so individual path-tracing misses do not dominate it.
 const ivec2 METER_SIZE = ivec2(64, 36);
 void main() {
     ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
@@ -19,7 +17,6 @@ void main() {
             vec2 uv = (vec2(cell) + (vec2(x, y) + 0.5) * 0.5) / vec2(METER_SIZE);
             ivec2 pixel = min(ivec2(uv * vec2(size)), size - 1);
             vec3 color = imageLoad(sceneRadiance, pixel).rgb;
-            // Invalid radiance must not poison the CPU adaptation state.
             if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
             luminance += dot(max(color, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) * 0.25;
         }

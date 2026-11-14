@@ -3,16 +3,6 @@ package me.snowmii.lumina.engine.accel.ring
 import me.snowmii.lumina.vk.GpuCompletionToken
 import org.slf4j.LoggerFactory
 
-/**
- * Token-based deferred memory reclaimer guaranteeing zero use-after-free
- * and zero steady-state heap allocations.
- *
- * Uses a flat circular ring buffer for retired resources and a frame batch ring
- * for tracking GPU completion tokens. Resources are only closed once their
- * retirement token has been completed by the GPU. A batch retires on the latest
- * token deferred into it, so per-resource last uses never complete early. The item
- * ring doubles when full: a whole-scene release must never fail mid-retirement.
- */
 class DeferredBlasReclaimer(
     val maxFrameBatches: Int = DEFAULT_MAX_FRAME_BATCHES,
     val maxPendingItems: Int = DEFAULT_MAX_PENDING_ITEMS,
@@ -23,12 +13,10 @@ class DeferredBlasReclaimer(
     }
     private val logger = LoggerFactory.getLogger("DeferredBlasReclaimer")
 
-    // Flat pre-allocated item ring; maxPendingItems is its initial capacity.
     private var items = arrayOfNulls<AutoCloseable>(maxPendingItems)
     private var itemHead = 0
     private var itemTail = 0
 
-    // Frame batch ring
     private val frameTokens = arrayOfNulls<GpuCompletionToken>(maxFrameBatches)
     private val frameItemCounts = IntArray(maxFrameBatches)
     private var batchHead = 0
@@ -79,7 +67,6 @@ class DeferredBlasReclaimer(
         while (batchHead != batchTail) {
             val batchToken = requireNotNull(frameTokens[batchHead])
             if (batchToken > completedToken) {
-                // Batch is still in flight on GPU
                 break
             }
 

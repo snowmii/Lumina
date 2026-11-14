@@ -11,7 +11,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AccelerationOwnershipTest {
-    /** Seals with an old token: each batch must still wait for its resources' last use. */
     private fun DeferredBlasReclaimer.collect(completed: GpuCompletionToken) {
         sealFrame(GpuCompletionToken(1, 0))
         pollReclamations(completed)
@@ -39,7 +38,6 @@ class AccelerationOwnershipTest {
         val tailGuard = assertNotNull(allocator.allocate(63))
         allocator.free(large)
         allocator.free(small)
-        // The 16-byte hole starts at 49 and cannot fit a 16-byte aligned allocation.
         val aligned = assertNotNull(allocator.allocate(16, 16))
         assertEquals(0L, aligned.offset)
         val exact = assertNotNull(allocator.allocate(16))

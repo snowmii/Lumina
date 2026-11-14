@@ -16,7 +16,6 @@ import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 
-/** Shifts a completed FIF slot in place; the owner never records into an in-flight slot. */
 internal class InstanceAnchorShift(context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private var layout = 0L
@@ -71,8 +70,6 @@ internal class InstanceAnchorShift(context: VulkanContext) : AutoCloseable {
         require(instanceCount >= 0)
         if (instanceCount == 0) return
         MemoryStack.stackPush().use { stack ->
-            // Previous transfers must be visible to the read/modify/write shift. An old TLAS
-            // build may have read the same descriptor data; complete it before overwriting.
             barrier(stack, command,
                 VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                 VK13.VK_ACCESS_2_MEMORY_READ_BIT or VK13.VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -83,8 +80,6 @@ internal class InstanceAnchorShift(context: VulkanContext) : AutoCloseable {
             VK10.vkCmdBindPipeline(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
             VK10.vkCmdPushConstants(command, layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push)
             VK10.vkCmdDispatch(command, (instanceCount + 63) / 64, 1, 1)
-            // Catch-up uploads may overwrite dirty descriptors after this dispatch. The TLAS
-            // consumes the remainder directly; both uses must wait for the compute writes.
             barrier(stack, command,
                 VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                 VK13.VK_ACCESS_2_SHADER_READ_BIT or VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
@@ -112,7 +107,6 @@ internal class InstanceAnchorShift(context: VulkanContext) : AutoCloseable {
         else KHRSynchronization2.vkCmdPipelineBarrier2KHR(command, dependency)
     }
 
-    /** SceneAcceleration waits for device idle before destroying this pipeline. */
     override fun close() {
         if (pipeline != 0L) VK10.vkDestroyPipeline(device, pipeline, null)
         if (layout != 0L) VK10.vkDestroyPipelineLayout(device, layout, null)

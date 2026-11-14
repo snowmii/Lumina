@@ -6,7 +6,6 @@ import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
 
-/** Opt-in frame-ID clock anchor for correlating pipeline scopes with JVM samples and pauses. */
 @Name("lumina.CpuFrame")
 @Label("Lumina CPU frame")
 @Category("Lumina")

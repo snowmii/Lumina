@@ -54,7 +54,6 @@ class HardwareRayPipeline(
     private val shaderModule: Long
     private val descriptorSetLayout: Long
     private val pipelineLayout: Long
-    /** One pipeline per specialization value (constant_id 0), kept until close; see [specialization]. */
     private val pipelines = HashMap<Int, Long>()
     private var pipeline = 0L
     private val descriptorPool: Long
@@ -120,12 +119,10 @@ class HardwareRayPipeline(
     fun writeSettings(data: ByteBuffer, slot: Int) {
         require(slot in 0..<SETTINGS_RING) { "invalid descriptor ring slot $slot" }
         frameSlot = slot
-        // Mapped once at creation: a bounds-checked memCopy, no per-dispatch vkMapMemory/vkUnmapMemory.
         settingsRing[frameSlot].write(device, data)
         settingsBinding = settingsRing[frameSlot].handle()
     }
 
-    /** GI stages consume identical settings; upload once and share the completed slot's buffer. */
     fun useSettingsOf(source: HardwareRayPipeline) {
         check(source.settingsBinding != 0L) { "source settings must be uploaded before sharing" }
         frameSlot = source.frameSlot
@@ -145,8 +142,6 @@ class HardwareRayPipeline(
         extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
     ) {
-        // Descriptor sets belong to completed ring slots. Settings contents can change
-        // without rewriting descriptors whose image/buffer handles are unchanged.
         val previous = cachedBindings[frameSlot]
         val uniformBuffer = settingsBinding.takeIf { it != 0L } ?: settingsRing[frameSlot].handle()
         if (previous != null && previous.uniformBuffer == uniformBuffer
@@ -195,7 +190,6 @@ class HardwareRayPipeline(
             }
             VK10.vkUpdateDescriptorSets(device, writes, null)
         }
-        // Callers reuse mutable lists/maps; keep independent copies for future comparisons.
         cachedBindings[frameSlot] = FrameBindings(uniformBuffer, albedo, normal, output, hitDistanceOutput, tlas,
             geometryTable, geometryTableOffset, geometryTableSize, extraTextures.toList(),
             extraStorageBuffers.toMap(), extraStorageImages.toMap())
@@ -396,10 +390,6 @@ class HardwareRayPipeline(
         }
     }
 
-    /**
-     * Specialization constant 0 for later dispatches (the taker's path-tracing flags or NEE-AT preparation phase). A new value builds its pipeline
-     * once (a one-time hitch when a setting changes); the driver then drops the code paths that value turns off.
-     */
     var specialization: Int = 0
         set(value) {
             field = value
@@ -416,7 +406,6 @@ class HardwareRayPipeline(
             stage[0].stage(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
             stage[0].module(shaderModule)
             stage[0].pName(entryPoint)
-            // Shaders without constant_id 0 ignore it.
             val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
             stage[0].pSpecializationInfo(VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
                 .pData(stack.malloc(4).putInt(0, specValue)))
@@ -434,7 +423,6 @@ class HardwareRayPipeline(
         }
     }
 
-    /** Driver statistics (registers, spills, ...) per executable; `-Dlumina.profile.pipelineStats=true`. */
     private fun logPipelineStatistics(pipeline: Long, specValue: Int) = MemoryStack.stackPush().use { stack ->
         val info = VkPipelineInfoKHR.calloc(stack).sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR)
             .pipeline(pipeline)
@@ -535,7 +523,6 @@ class HardwareRayPipeline(
     }
 
     companion object {
-        // Leave headroom beyond the engine's submit ring and deferred destruction callbacks.
         const val SETTINGS_RING = 8
         const val SETTINGS_SIZE = 400
     }

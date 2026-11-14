@@ -28,7 +28,6 @@ class SodiumSectionCaptureTest {
         val buffer = MemoryUtil.memAlloc(CompactChunkVertex.STRIDE * 4).order(ByteOrder.nativeOrder())
         try {
             CompactChunkVertex().encoder.write(MemoryUtil.memAddress(buffer), 5, quad, 255)
-            // Lumina's emission occupies spare bits; it must not affect any axis.
             for (i in quad.indices) {
                 val offset = i * CompactChunkVertex.STRIDE
                 buffer.putInt(offset, buffer.getInt(offset) or (3 shl 30))

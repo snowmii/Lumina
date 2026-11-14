@@ -15,7 +15,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Held and dropped block items (torches, lanterns, glowstone) emit their block's light in the ray scene. */
 @Mixin(ItemModelResolver.class)
 public abstract class ItemLightEmissionMixin {
     @Inject(method = "updateForTopItem", at = @At("TAIL"))

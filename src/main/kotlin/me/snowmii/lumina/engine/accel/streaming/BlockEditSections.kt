@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.accel.streaming
 
 import net.minecraft.core.SectionPos
 
-/** A single block can alter faces in one neighbor per boundary axis. */
 internal fun blockEditSections(x: Int, y: Int, z: Int): List<Long> {
     val sx = x shr 4
     val sy = y shr 4

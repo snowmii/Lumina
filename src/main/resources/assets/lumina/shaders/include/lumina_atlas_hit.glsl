@@ -1,10 +1,6 @@
 #ifndef LUMINA_ATLAS_HIT_GLSL
 #define LUMINA_ATLAS_HIT_GLSL
 
-// Hit flags:
-//   brightness (emissionLevel) - independent; direct radiance when > 0
-//   opaque / transmits     - mutually exclusive opacity
-
 bool luminaHasBrightness(float emissionLevel) {
     return emissionLevel > 0.001;
 }
@@ -23,17 +19,12 @@ vec3 luminaDirectBrightness(vec4 texel, float emissionLevel, float intensityScal
 
 void luminaHitOpacity(vec4 texel, float layerType, out bool opaque, out bool transmits) {
     if (layerType > 1.5) {
-        // Cutout layer (doors, trapdoors, foliage, bars, ladders):
-        // Binary alpha test: alpha >= 0.1 is solid/opaque surface; alpha < 0.1 is transparent cutout hole.
         opaque = texel.a >= 0.1;
         transmits = false;
     } else if (layerType > 0.5) {
-        // Clear texels still have a dielectric interface. Alpha controls tint,
-        // not coverage; skipping them loses glass entry/exit refraction.
         opaque = false;
         transmits = true;
     } else {
-        // Solid layer
         opaque = texel.a > 0.99;
         transmits = !opaque && texel.a >= 0.01;
     }

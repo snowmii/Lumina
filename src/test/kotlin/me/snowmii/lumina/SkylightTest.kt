@@ -20,7 +20,6 @@ class SkylightTest {
                         .rotateY(-Math.PI.toFloat() / 2f).rotateX(angle)
                         .transformDirection(Vector3f(0f, 1f, 0f))
                     val lighting = Skylight.forFrame(frame++, angle).sunDirection
-                    // JOML's cosine-from-sine loses a few ULPs near the horizon.
                     assertTrue(rendered.distance(lighting) < 1e-4f, "$azimuth / $angle: $rendered != $lighting")
                 }
             }

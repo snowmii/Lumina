@@ -56,7 +56,6 @@ void main() {
     cylindricalVertexDistance = fog_cylindrical_distance(Position);
     #endif
 #ifdef LUMINA_NORMALS
-    // Lumina shades items itself; vanilla's directional light would bake into the G-buffer albedo.
     vertexColor = Color;
 #else
     vertexColor = minecraft_mix_light(Light0_Direction, Light1_Direction, Normal, Color);

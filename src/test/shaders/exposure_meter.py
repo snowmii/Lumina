@@ -36,18 +36,15 @@ for width, height in ((1, 1), (17, 11), (256, 144)):
         expected = math.log2(max(luminance, 2**-16))
         assert max(abs(v - expected) for v in values) < 0.002, (width, height, luminance)
 
-# RGB luminance weights and alpha independence (RR alpha is not coverage).
 values = meter(1, 1, [1.0, 0.0, 0.0, 0.0])
 assert abs(values[0] - math.log2(0.2126)) < 0.0001
 values = meter(1, 1, [float("nan"), float("inf"), 1.0, 1.0])
 assert max(abs(v + 16.0) for v in values) < 0.0001, (min(values), max(values))
 
-# Sample the whole image rather than a fixed center or camera light value.
 pixels = [c for y in range(72) for x in range(128)
           for c in ([0.02, 0.02, 0.02, 1.0] if x < 64 else [2.0, 2.0, 2.0, 1.0])]
 values = meter(128, 72, pixels)
 assert sum(v < -1 for v in values) == 1152
 assert sum(v > 0 for v in values) == 1152
 print("Exposure meter GPU checks passed: HDR range, dimensions, RGB weights, invalid samples, spatial coverage")
-# Reflection is already composited; the meter must not add its old separate layer twice.
 assert abs(meter(1, 1, [2.0, 2.0, 2.0, 1.0], reflection_value=2.0)[0] - 1.0) < 0.0001

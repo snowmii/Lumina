@@ -2,12 +2,6 @@ package me.snowmii.lumina.engine.accel.ring
 
 import me.snowmii.lumina.engine.accel.slot.SlotMutation
 
-/**
- * High-performance, zero-allocation circular mutation log for slot change tracking.
- *
- * Backed by flat primitive arrays sized to a power-of-two. Tracks monotonic revisions
- * allowing frames-in-flight to replay only mutated slots since their previous execution.
- */
 class CircularMutationLog(val capacity: Int = DEFAULT_CAPACITY) {
     init {
         require(capacity > 0 && (capacity and (capacity - 1)) == 0) {
@@ -26,10 +20,6 @@ class CircularMutationLog(val capacity: Int = DEFAULT_CAPACITY) {
     var headRevision: Long = 1L
         private set
 
-    /**
-     * Appends a slot mutation to the log with zero heap allocation.
-     * @return The newly assigned monotonic revision.
-     */
     fun append(slot: Int, mutationType: SlotMutation): Long {
         val rev = ++globalRevision
         val idx = (rev and mask.toLong()).toInt()

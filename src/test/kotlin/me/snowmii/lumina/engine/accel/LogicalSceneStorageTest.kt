@@ -12,7 +12,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** Regressions exercise the production registry and replay, rather than the milestone simulations. */
 class LogicalSceneStorageTest {
     @Test
     fun rollbackPreservesHolesAndResidentSlotIndices() {

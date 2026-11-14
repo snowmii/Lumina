@@ -4,7 +4,6 @@ import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
 import net.minecraft.core.SectionPos
 import kotlin.math.abs
 
-/** Visits just the entering strips for a one-column step, without duplicate diagonal corners. */
 internal inline fun scanEnteringColumns(
     previousX: Int, previousZ: Int, cameraX: Int, cameraZ: Int, radius: Int,
     visit: (Int, Int) -> Unit,
@@ -26,7 +25,6 @@ internal inline fun scanEnteringColumns(
     }
 }
 
-/** Retains unfinished entering work, but removes leaving strips so continuous flight cannot grow the queue. */
 internal class EnteringColumnScan {
     private val pending = LongLinkedOpenHashSet()
     val isEmpty: Boolean get() = pending.isEmpty()
@@ -50,7 +48,6 @@ internal class EnteringColumnScan {
     fun clear() = pending.clear()
 }
 
-/** A radial rescan resumes across frames after world entry, teleport, or radius changes. */
 internal class RadialColumnScan {
     private var centerX = 0
     private var centerZ = 0

@@ -1,9 +1,5 @@
 package me.snowmii.lumina.vk;
 
-/**
- * Holds the captured Minecraft Vulkan context. Registered once at {@code VulkanDevice}
- * construction; read by consumers on the render thread.
- */
 public final class VulkanContextRegistry {
 	private static volatile VulkanContext currentContext;
 

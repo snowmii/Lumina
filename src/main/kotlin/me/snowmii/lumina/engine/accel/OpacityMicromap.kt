@@ -68,7 +68,6 @@ internal fun queryMicromapSizing(device: VkDevice, data: OpacityMicromapData): B
     }
 }
 
-/** Owned with its BLAS, including on drivers that retain micromap references after building. */
 internal class OpacityMicromap private constructor(
     private val device: VkDevice,
     val handle: Long,
@@ -76,7 +75,6 @@ internal class OpacityMicromap private constructor(
 ) : AutoCloseable {
     private var closed = false
 
-    /** Upload indices + descriptors + states once; [upload] returns the input's device address. */
     fun record(
         cmd: VkCommandBuffer,
         data: OpacityMicromapData,
@@ -101,7 +99,6 @@ internal class OpacityMicromap private constructor(
         }
         if (handle == 0L) return address
         MemoryStack.stackPush().use { stack ->
-            // Micromap build is an extension stage, absent from the shared AS transfer helper.
             barrier(cmd, stack, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT)
             val info = micromapBuildInfo(stack, data.triangles.size)
             info[0].dstMicromap(handle)
@@ -109,7 +106,6 @@ internal class OpacityMicromap private constructor(
             info[0].triangleArray().deviceAddress(address + triangleOffset)
             info[0].scratchData().deviceAddress(scratchAddress)
             vkCmdBuildMicromapsEXT(cmd, info)
-            // Orders micromap writes and scratch reuse before the dependent BLAS build.
             barrier(cmd, stack, VK10.VK_ACCESS_MEMORY_WRITE_BIT,
                 VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT)
         }

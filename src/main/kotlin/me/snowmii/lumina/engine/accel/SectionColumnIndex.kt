@@ -5,7 +5,6 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.core.SectionPos
 import kotlin.math.abs
 
-/** Publication-lock owned union of captured sections and started captures, indexed by horizontal column. */
 internal class SectionColumnIndex {
     private val columns = Long2ObjectOpenHashMap<LongOpenHashSet>()
 

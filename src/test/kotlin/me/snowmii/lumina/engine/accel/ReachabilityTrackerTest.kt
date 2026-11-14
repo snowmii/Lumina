@@ -137,7 +137,6 @@ class ReachabilityTrackerTest {
     ): ReachabilityResult {
         val pass = tracker.start(domain, root, index.relevantVersion, index)
         while (!pass.step(index, deadlineNanos = Long.MAX_VALUE) { 0L }) {
-            // keep stepping until finished
         }
         return pass.finish()
     }
@@ -168,7 +167,6 @@ class ReachabilityTrackerTest {
         val d = domain(radius = 2)
         val cameraKey = SectionPos.asLong(0, 0, 0)
 
-        // East-West tunnel
         val westFace = Direction.WEST.ordinal
         val eastFace = Direction.EAST.ordinal
         val tunnelX = (1L shl (westFace * 6 + eastFace)) or (1L shl (eastFace * 6 + westFace))
@@ -205,7 +203,6 @@ class ReachabilityTrackerTest {
         val farKey = SectionPos.asLong(2, 0, 0)
         val beyondKey = SectionPos.asLong(3, 0, 0)
 
-        // Middle section is completely solid (0 connectivity)
         index.put(middleKey, 0L)
 
         val result = runPassToCompletion(tracker, d, ReachRoot.Camera(cameraKey, 1 shl Direction.EAST.ordinal), index)
@@ -224,7 +221,6 @@ class ReachabilityTrackerTest {
         val d = domain(radius = 1)
         val cameraKey = SectionPos.asLong(0, 0, 0)
 
-        // All neighbors solid stone (0 connectivity)
         for (dir in Direction.entries) {
             index.put(SectionPos.asLong(dir.stepX, dir.stepY, dir.stepZ), 0L)
         }
@@ -264,7 +260,6 @@ class ReachabilityTrackerTest {
                 totalRuns++
                 val tracker = ReachabilityTracker()
 
-                // Populate some random connectivity
                 val numCustom = rng.nextInt(5, 25)
                 for (i in 0 until numCustom) {
                     val rx = rng.nextInt(d.minX, d.minX + d.width)
@@ -280,7 +275,6 @@ class ReachabilityTrackerTest {
 
                 val (oracleSections, oracleDistances) = referenceBfs(d, root, index)
 
-                // Run sliced pass with tiny budget (e.g. 1 nanos deadline forces early yield every 64 states)
                 val pass = tracker.start(d, root, index.relevantVersion, index)
                 var iterations = 0
                 while (!pass.step(index, deadlineNanos = 0L) { System.nanoTime() }) {
@@ -310,11 +304,9 @@ class ReachabilityTrackerTest {
         var d = domain(radius = 4, cameraX = 0, cameraZ = 0)
         index.focus(d)
 
-        // Initial view computes pass and finishes
         val initial = tracker.view(dummyLevel, 0.0, 0.0, 0.0, currentCamKey, d, index)
         assertNotNull(initial, "Initial view must be ready")
 
-        // 1,000 connected section crossings along X and Z
         var curX = 0
         var curZ = 0
         for (step in 1..1000) {
@@ -327,13 +319,10 @@ class ReachabilityTrackerTest {
             assertNotNull(view, "Crossing $step must report topologyReady via face continuity")
         }
 
-        // Teleport to disconnected underground sealed cave
         val sealedKey = SectionPos.asLong(1000, 0, 1000)
         val sealedDomain = domain(radius = 4, cameraX = 1000, cameraZ = 1000)
-        // Sealed section has 0 connectivity with outside
         index.put(sealedKey, 0L)
 
-        // Force slice budget to expire immediately so pass cannot finish in one step
         var clockCallCount = 0
         val sliceTracker = ReachabilityTracker(
             clock = {
@@ -343,10 +332,8 @@ class ReachabilityTrackerTest {
             sliceNanos = 10L,
         )
 
-        // Establish initial state
         sliceTracker.view(dummyLevel, 0.0, 0.0, 0.0, SectionPos.asLong(0, 0, 0), domain(radius = 4), index)
 
-        // Teleport into disconnected component
         clockCallCount = 0
         val teleportResult = sliceTracker.view(dummyLevel, 1000 * 16.0 + 8.0, 8.0, 1000 * 16.0 + 8.0, sealedKey, sealedDomain, index)
         assertNull(teleportResult, "Teleport to disconnected component must report not-ready while pass is in-flight")
@@ -361,15 +348,12 @@ class ReachabilityTrackerTest {
         val dummyLevel = EmptyBlockGetter.INSTANCE
         val camKey = SectionPos.asLong(0, 0, 0)
 
-        // Start pass
         val pass = tracker.start(d, ReachRoot.Camera(camKey, 0x3F), index.relevantVersion, index)
 
-        // Step pass while mutating in-domain connectivity at each step
         var stepCount = 0
         val clock = { System.nanoTime() }
         while (!pass.step(index, deadlineNanos = 0L, clock)) {
             stepCount++
-            // In-domain mutation
             index.put(SectionPos.asLong(1, 0, 0), if (stepCount % 2 == 0) 0L else FULL_FACE_CONNECTIVITY)
         }
 
@@ -377,7 +361,6 @@ class ReachabilityTrackerTest {
         val finished = pass.finish()
         assertNotNull(finished)
 
-        // Once mutations stop, new pass equals oracle
         index.put(SectionPos.asLong(1, 0, 0), 0L)
         val finalResult = runPassToCompletion(tracker, d, ReachRoot.Camera(camKey, 0x3F), index)
         val (oracleSections, oracleDists) = referenceBfs(d, ReachRoot.Camera(camKey, 0x3F), index)
@@ -396,22 +379,18 @@ class ReachabilityTrackerTest {
         val dummyLevel = EmptyBlockGetter.INSTANCE
         val camKey = SectionPos.asLong(0, 0, 0)
 
-        // Initial view finishes pass
         val initial = tracker.view(dummyLevel, 0.0, 0.0, 0.0, camKey, d, index)
         assertNotNull(initial)
         assertNull(tracker.pass, "Pass should be null after completion")
 
-        // Publish outside domain box (e.g. X=10, Z=10)
         index.put(SectionPos.asLong(10, 0, 10), 0L)
         tracker.view(dummyLevel, 0.0, 0.0, 0.0, camKey, d, index)
         assertNull(tracker.pass, "Publish outside domain box must not start a pass")
 
-        // Eviction outside domain box
         index.remove(SectionPos.asLong(10, 0, 10))
         tracker.view(dummyLevel, 0.0, 0.0, 0.0, camKey, d, index)
         assertNull(tracker.pass, "Eviction outside domain box must not start a pass")
 
-        // No-op republish inside domain box (FULL on absent key)
         index.put(SectionPos.asLong(1, 0, 1), FULL_FACE_CONNECTIVITY)
         tracker.view(dummyLevel, 0.0, 0.0, 0.0, camKey, d, index)
         assertNull(tracker.pass, "No-op republish must not start a pass")
@@ -421,7 +400,6 @@ class ReachabilityTrackerTest {
     fun zeroAllocationDuringInFlightPassSteps() {
         val tracker = ReachabilityTracker()
         val index = SectionConnectivityIndex()
-        // Radius 32 domain
         val d = domain(radius = 32, worldSections = -2..2)
         index.focus(d)
         val camKey = SectionPos.asLong(0, 0, 0)
@@ -432,7 +410,6 @@ class ReachabilityTrackerTest {
         val threadId = Thread.currentThread().threadId()
         val clock = { 0L }
 
-        // Step one chunk to warmup
         pass.step(index, deadlineNanos = 0L, clock)
 
         var totalAllocated = 0L
@@ -455,7 +432,6 @@ class ReachabilityTrackerTest {
     fun skyRootReachesSurfaceAndCullsSealedCaves() {
         val tracker = ReachabilityTracker()
         val index = SectionConnectivityIndex()
-        // World sections Y: 0..4 (maxWorldSectionY = 4)
         val d = domain(radius = 2, worldSections = 0..4)
         index.focus(d)
 
@@ -463,17 +439,14 @@ class ReachabilityTrackerTest {
         val sealedCaveKey = SectionPos.asLong(0, 1, 0)
         val wallKey = SectionPos.asLong(0, 2, 0)
 
-        // Seal the entire layer Y=2 between surface and cave with solid stone (connectivity 0L)
         for (x in -2..2) {
             for (z in -2..2) {
                 index.put(SectionPos.asLong(x, 2, z), 0L)
             }
         }
 
-        // Cave section Y=1 has open internal connectivity
         index.put(sealedCaveKey, FULL_FACE_CONNECTIVITY)
 
-        // Camera flying high in the SKY at Y=5 (above maxWorldSectionY = 4)
         val skyRoot = tracker.pocket.rootFor(EmptyBlockGetter.INSTANCE, 0.0, 100.0, 0.0, SectionPos.asLong(0, 5, 0), d)
         assertEquals(ReachRoot.Sky, skyRoot)
 
@@ -491,14 +464,12 @@ class ReachabilityTrackerTest {
     fun packingRegressionSupportsRadius32AndTallWorlds() {
         val tracker = ReachabilityTracker()
         val index = SectionConnectivityIndex()
-        // Radius 32 gives width 65. World height: -128..125 = 254 sections = 4064 blocks.
         val d = domain(radius = 32, worldSections = -128..125)
         index.focus(d)
 
         val camKey = SectionPos.asLong(0, 0, 0)
         val result = runPassToCompletion(tracker, d, ReachRoot.Camera(camKey, 0x3F), index)
 
-        // Check far corners
         val farCornerMax = SectionPos.asLong(32, 125, 32)
         val farCornerMin = SectionPos.asLong(-32, -128, -32)
 

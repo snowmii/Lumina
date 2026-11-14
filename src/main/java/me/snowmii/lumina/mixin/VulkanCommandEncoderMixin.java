@@ -9,7 +9,6 @@ import me.snowmii.lumina.vk.GpuBreadcrumbs;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Separate the frame-resource reuse wait from command submission CPU work. */
 @Mixin(VulkanCommandEncoder.class)
 public abstract class VulkanCommandEncoderMixin {
     @WrapOperation(

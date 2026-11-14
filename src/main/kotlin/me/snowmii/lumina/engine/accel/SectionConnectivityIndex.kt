@@ -17,7 +17,6 @@ internal fun symmetrizeConnectivity(conn: Long): Long {
     return result
 }
 
-/** Published face connectivity. Mutated and read only under HardwareRayScene.publicationLock. */
 internal class SectionConnectivityIndex {
     private val byKey = Long2LongOpenHashMap().apply { defaultReturnValue(FULL_FACE_CONNECTIVITY) }
     private var minX = 1
@@ -25,7 +24,6 @@ internal class SectionConnectivityIndex {
     private var minZ = 1
     private var maxZ = 0
 
-    /** Advances only for changes inside the focused domain box. */
     var relevantVersion = 0L
         private set
 

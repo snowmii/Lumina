@@ -18,8 +18,6 @@ public abstract class UberGpuBufferMixin {
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void lumina$useFlatAllocationMap(CallbackInfo ci) {
-        // Chunk setup queries this map for every drawable section/layer. Keep ordinary
-        // key equality and null semantics, with mixed hashes and no per-entry tree nodes.
         allocationMap = new Object2ObjectOpenHashMap<>(256);
     }
 }

@@ -10,7 +10,6 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.pow
 
-/** Meters unexposed, resolved HDR lighting. One readback in flight; never waits for the GPU. */
 internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable {
     private val pipeline = HardwareRayPipeline(
         context, "assets/lumina/shaders/exposure_meter.spv", SAMPLE_BINDING + 1, -1, -1,
@@ -49,7 +48,6 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
 
     fun submitted(token: GpuCompletionToken) = samples.onSubmitted(token)
 
-    /** The GI owner waits for device idle before closing its resources. */
     override fun close() {
         pipeline.close()
         samples.close()
@@ -68,7 +66,6 @@ private const val TRIM_FRACTION = 0.05f
 private const val MIN_LOG_LUMINANCE = -16f
 private const val MAX_LOG_LUMINANCE = 16f
 
-/** Trim both tails so a few sun/firefly samples or black misses cannot drive the entire view. */
 internal fun meteredLuminance(
     logLuminance: FloatArray,
     scratch: FloatArray = FloatArray(logLuminance.size),
@@ -96,11 +93,6 @@ internal fun meteredLuminance(
 
 private const val CENTER_SIGMA = 0.2f
 
-/**
- * [meteredLuminance] with a centre-weighted (Gaussian, sigma 0.2 of the frame) blend: weight is
- * (1 - [centerWeight]) + [centerWeight] * g(r). The same 5% trim is taken by weight from each end, so
- * looking toward a bright sky or a dark floor at the frame's edge moves exposure less.
- */
 internal fun centerWeightedLuminance(
     logLuminance: FloatArray, width: Int, centerWeight: Float,
     order: LongArray = LongArray(logLuminance.size),
@@ -112,7 +104,6 @@ internal fun centerWeightedLuminance(
     for (i in 0 until width * height) {
         val v = logLuminance[i]
         if (!v.isFinite()) continue
-        // Positive floats sort by their bits; the low word carries the cell index.
         val key = java.lang.Float.floatToIntBits(v.coerceIn(MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE) + 64f).toLong()
         order[count++] = (key shl 32) or i.toLong()
     }

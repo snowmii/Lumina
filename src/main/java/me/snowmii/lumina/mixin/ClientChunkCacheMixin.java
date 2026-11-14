@@ -11,7 +11,6 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Changes to both storage contents and view bounds invalidate loaded-column snapshots. */
 @Mixin(ClientChunkCache.class)
 public abstract class ClientChunkCacheMixin implements LoadedChunkRevision {
     @Unique

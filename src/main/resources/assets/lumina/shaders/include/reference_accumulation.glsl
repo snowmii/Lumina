@@ -1,4 +1,3 @@
-// RTXPT reference accumulation: one device-local FP32 mean per pixel, 1/(n+1).
 layout(std430, set = 0, binding = 13) buffer ReferenceStorage { vec4 referenceMean[]; };
 #ifndef LUMINA_REFERENCE_MODE
 #define LUMINA_REFERENCE_MODE true

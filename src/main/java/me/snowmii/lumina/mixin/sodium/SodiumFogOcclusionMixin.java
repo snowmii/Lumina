@@ -15,7 +15,6 @@ public abstract class SodiumFogOcclusionMixin {
 
     @Inject(method = "getEffectiveRenderDistance", at = @At("HEAD"), cancellable = true)
     private void lumina$keepTerrainBeyondFog(CallbackInfoReturnable<Float> cir) {
-        // Lumina omits raster fog; Sodium must not remove the terrain it would hide.
         if (LuminaConfig.INSTANCE.getEnabled()) {
             cir.setReturnValue(renderDistance * 16.0f);
         }

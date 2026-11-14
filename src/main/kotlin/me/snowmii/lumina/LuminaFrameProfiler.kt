@@ -17,7 +17,6 @@ import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDebugUtilsLabelEXT
 
-/** Shared render profiler with Minecraft lifecycle/display glue. */
 object LuminaFrameProfiler {
     enum class Zone(val text: String) {
         FRAME("frame"), ACQUIRE("swapchain-acquire"), UPDATE("update"), EXTRACT("extract"),
@@ -172,7 +171,6 @@ object LuminaFrameProfiler {
         frameEvent = null
     }
 
-    /** After the window blit/UI and immediately before the engine submits this frame. */
     @JvmStatic
     fun endGpuFrame() {
         val active = state ?: return
@@ -293,7 +291,6 @@ object LuminaFrameProfiler {
         }
     }
 
-    /** Brackets frontend work on the same engine queue without submitting or waiting. */
     fun gpu(zone: Zone): Profiler.Scope {
         val active = state ?: return Profiler.Scope {}
         val begin = active.context.allocateRecordingCommandBuffer()
@@ -517,13 +514,11 @@ object LuminaFrameProfiler {
 
 internal data class CpuZoneSummary(val meanNanos: Long, val maxFrameNanos: Long)
 
-/** Fixed millisecond precision for nonnegative durations, without constructing a Formatter per HUD value. */
 internal fun profilerMilliseconds(nanos: Long): String {
     val micros = nanos / 1_000L + if (nanos % 1_000L >= 500L) 1L else 0L
     return "${micros / 1_000L}.${(micros % 1_000L).toString().padStart(3, '0')}"
 }
 
-/** One entry per frame even when a poll interleaves IDs or delivers only part of a CPU frame. */
 internal class ProfileFrameWindow {
     private class Entry(val timestampNanos: Long) {
         val spans = ArrayList<ProfileSpan>()
@@ -538,12 +533,10 @@ internal class ProfileFrameWindow {
     }
 
     fun spans(): List<List<ProfileSpan>> = frames.values.map { it.spans }
-    // Render-thread views: each newly delivered span is aggregated once, including late children.
     fun values(): List<Object2LongMap<String>> = frames.values.map { it.values }
     fun latestFrameId(): Long? = frames.keys.maxOrNull()
     fun clear() = frames.clear()
     fun trim(now: Long) {
-        // Insertion order is first-observed time, even when frame IDs arrive out of order.
         val entries = frames.entries.iterator()
         while (entries.hasNext()) {
             if (entries.next().value.timestampNanos >= now - 3_000_000_000L) break
@@ -579,7 +572,6 @@ private fun summarizeValues(values: List<Object2LongMap<String>>): Map<String, C
     }
     val result = HashMap<String, CpuZoneSummary>(sums.size)
     for (entry in sums.object2LongEntrySet()) {
-        // Optional scopes still include absent frames as zero in the denominator.
         result[entry.key] = CpuZoneSummary(entry.longValue / values.size, peaks.getLong(entry.key))
     }
     return result
@@ -588,7 +580,6 @@ private fun summarizeValues(values: List<Object2LongMap<String>>): Map<String, C
 private fun summarizeFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> =
     summarizeValues(frames.map(::frameValues))
 
-/** Average includes zero for optional scopes; max is true peak across the sliding window. */
 internal fun summarizeCpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> {
     val complete = frames.filter { frame -> frame.any { it.label().name() == LuminaFrameProfiler.Zone.FRAME.text } }
     return summarizeFrames(complete)

@@ -11,7 +11,6 @@ import me.snowmii.lumina.LuminaFrameProfiler;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Scope to world submits: hands, menus, shadow decals and debug draws are not physical geometry. */
 @Mixin(LevelRenderer.class)
 public abstract class DynamicLevelRendererMixin {
     @WrapOperation(

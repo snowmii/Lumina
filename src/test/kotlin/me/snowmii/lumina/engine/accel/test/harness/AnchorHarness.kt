@@ -4,14 +4,6 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.ln
 
-/**
- * Requirement contracts and pure Kotlin reference implementations for
- * Feature 7 (Stationary World Anchor Invariance), Feature 8 (Monotonic AnchorVersion),
- * Feature 9 (Unified RayGen & Camera Contract), Feature 10 (Dynamic Entity Anchor Sync),
- * Feature 11 (Temporal Reprojection History Shift), Feature 12 (Compute Re-Anchoring Kernel),
- * and Feature 13 (Vulkan 1.3 Pipeline Barrier 2).
- */
-
 data class AnchorShift(
     val deltaX: Float,
     val deltaY: Float,
@@ -34,9 +26,6 @@ class StationaryWorldAnchor(
         }
     }
 
-    /**
-     * Checks Chebyshev distance ||P_cam - A||_inf > 2048 m
-     */
     fun shouldReanchor(camX: Double, camY: Double, camZ: Double): Boolean {
         val dx = abs(camX - anchorX.toDouble())
         val dy = abs(camY - anchorY.toDouble())
@@ -45,10 +34,6 @@ class StationaryWorldAnchor(
         return maxDist > REANCHOR_DISTANCE_THRESHOLD
     }
 
-    /**
-     * Snaps camera position to 16-block section grid, computes shift delta,
-     * and increments monotonic version.
-     */
     fun reanchor(camX: Double, camY: Double, camZ: Double): AnchorShift {
         val newX = snapToSectionGrid(camX)
         val newY = snapToSectionGrid(camY)
@@ -68,10 +53,6 @@ class StationaryWorldAnchor(
 }
 
 object AnchorCoordinateContract {
-    /**
-     * Precision step size in meters for IEEE-754 FP32 at a given absolute coordinate.
-     * epsilon(x) = 2^(floor(log2(|x|)) - 23)
-     */
     fun calculateFp32Precision(coordinate: Double): Double {
         val absX = abs(coordinate)
         if (absX < 1e-7) return 1.0 / (1 shl 23).toDouble()
@@ -80,10 +61,6 @@ object AnchorCoordinateContract {
         return Math.pow(2.0, power.toDouble())
     }
 
-    /**
-     * Ray generation origin in anchor coordinates:
-     * O_ray = P_cam - A
-     */
     fun computeRayGenOrigin(
         camWorldX: Double,
         camWorldY: Double,
@@ -110,9 +87,6 @@ object AnchorCoordinateContract {
         out[2] = camWorldZ - anchor.anchorZ.toDouble()
     }
 
-    /**
-     * Camera anchor-relative position passed into view matrix calculation
-     */
     fun computeCameraAnchorOffset(
         camWorldX: Double,
         camWorldY: Double,
@@ -126,10 +100,6 @@ object AnchorCoordinateContract {
         )
     }
 
-    /**
-     * Dynamic entity local origin relative to anchor:
-     * T_rel = T_world - A
-     */
     fun computeDynamicEntityOrigin(
         entityWorldX: Double,
         entityWorldY: Double,
@@ -143,14 +113,6 @@ object AnchorCoordinateContract {
         )
     }
 
-    /**
-     * TAA / Motion Vector history matrix adjustment across anchor transition:
-     * M'_prev = M_prev * T(Delta)
-     * where Delta = A_new - A_old.
-     * Formally in 4x4 row-major matrix:
-     * Column 3 (translation column) becomes:
-     * M'[r, 3] = M[r, 0]*DeltaX + M[r, 1]*DeltaY + M[r, 2]*DeltaZ + M[r, 3]
-     */
     fun adjustTemporalReprojectionMatrix(
         prevViewProjRowMajor: FloatArray,
         shift: AnchorShift
@@ -169,10 +131,6 @@ object AnchorCoordinateContract {
     }
 }
 
-/**
- * Simulator for cs_shift_instances.comp GPU compute kernel.
- * Shifts instance translation (tx, ty, tz) at offsets 3, 7, 11 of 16-float instance record.
- */
 object ComputeShiftKernelSimulator {
     fun dispatchShiftInstances(
         instances: FloatArray,
@@ -184,9 +142,6 @@ object ComputeShiftKernelSimulator {
         val totalInstances = minOf(instanceCount, instances.size / 16)
         for (idx in 0 until totalInstances) {
             val base = idx * 16
-            // row 0: tx at base + 3
-            // row 1: ty at base + 7
-            // row 2: tz at base + 11
             instances[base + 3] -= deltaX
             instances[base + 7] -= deltaY
             instances[base + 11] -= deltaZ
@@ -194,9 +149,6 @@ object ComputeShiftKernelSimulator {
     }
 }
 
-/**
- * Simulator for Vulkan 1.3 Pipeline Barrier 2 dependency validation.
- */
 object VulkanPipelineBarrier2Validator {
     const val VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT = 0x00000800L
     const val VK_ACCESS_2_SHADER_WRITE_BIT = 0x00000002L

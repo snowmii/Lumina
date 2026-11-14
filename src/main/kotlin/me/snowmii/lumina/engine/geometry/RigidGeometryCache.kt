@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.geometry
 
 import kotlin.math.abs
 
-/** Bounded render-thread cache. Geometry changes rebuild even for a nominally rigid renderer. */
 internal class RigidGeometryCache(
     private val maxEntries: Int = 64,
     private val maxBytes: Long = 8L * 1024 * 1024,
@@ -61,8 +60,6 @@ internal class RigidGeometryCache(
         for (index in a.posUvLight.indices) {
             val first = a.posUvLight[index]
             val second = b.posUvLight[index]
-            // Inverting the camera-relative pose introduces float roundoff. Only positions
-            // tolerate <0.1mm; material attributes must match exactly to retain old records.
             if (index % PackedTriangles.FLOATS_PER_TRI < 9) {
                 if (!first.isFinite() || !second.isFinite() || abs(first - second) > positionTolerance) return false
             } else if (first != second) return false

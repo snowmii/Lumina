@@ -6,17 +6,10 @@ import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkMemoryBarrier;
 
-/**
- * Common global memory barriers for compute / ray-query upload paths.
- */
 public final class GpuBarriers {
 	private GpuBarriers() {
 	}
 
-	/**
-	 * After {@code vkCmdCopyBuffer} (and friends): make TRANSFER writes visible to
-	 * acceleration-structure builds, later transfers, and compute shader reads.
-	 */
 	public static void afterTransfer(final VkCommandBuffer cmd) {
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			final VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack);

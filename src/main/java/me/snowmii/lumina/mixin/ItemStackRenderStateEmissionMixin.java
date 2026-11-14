@@ -8,7 +8,6 @@ import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 
-/** Item submits created here carry the emission ItemLightEmissionMixin recorded. */
 @Mixin(ItemStackRenderState.class)
 public abstract class ItemStackRenderStateEmissionMixin {
     @WrapMethod(method = "submit")

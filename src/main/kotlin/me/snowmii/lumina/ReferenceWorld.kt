@@ -3,7 +3,6 @@ package me.snowmii.lumina
 import net.minecraft.client.Minecraft
 import net.minecraft.server.MinecraftServer
 
-/** Keep single-player lighting and geometry stationary; restore the world's prior tick state on exit. */
 internal object ReferenceWorld {
     private class Hold(val server: MinecraftServer, var wasFrozen: Boolean = false)
     @Volatile private var held: Hold? = null
@@ -28,7 +27,6 @@ internal object ReferenceWorld {
         old.server.execute { old.server.tickRateManager().setFrozen(old.wasFrozen) }
     }
 
-    /** Server-thread shutdown hook runs before the world's final save. */
     fun stopping(server: MinecraftServer) {
         val old = held?.takeIf { it.server === server } ?: return
         held = null

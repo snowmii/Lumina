@@ -13,7 +13,6 @@ private const val MAX_CAPTURE_DELAY_SECONDS = 3600L
 private const val CAPTURE_PROGRESS_SECONDS = 5L
 private val CAPTURE_FRAME_STAGES = setOf("g-world", "g-gi")
 
-/** Bounded capture of world frames; file generation happens after sampling, off the render thread. */
 internal class PipelineCapture(
     private val directory: Path,
     private val frameCount: Int,
@@ -66,7 +65,6 @@ internal class PipelineCapture(
         if (firstRtNanos != null) finish("World left before capture completed")
     }
 
-    /** Snapshot on the render thread; only the immutable report crosses to the writer. */
     fun finish(reason: String? = null): Thread? {
         if (finished) return exportThread
         val completionReason = reason?.let { "$it. ${status()}" }
@@ -123,7 +121,6 @@ internal class PipelineCapture(
         }
         timings.trim()
         for ((id, spans) in gpuByFrame) {
-            // Startup world frames matter even while acceleration/GI is not ready yet.
             if (spans.none { it.label().name() in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
             val frameStreaming = streaming.remove(id)
@@ -159,7 +156,6 @@ internal data class StreamingFrameStats(val pending: Int, val ready: Int, val of
     val offeredTriangles: Long = 0L, val completedTriangles: Long = 0L)
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
 
-/** CPU scopes finish before delayed GPU queries; join by frame ID, never by snapshot order. */
 internal class CaptureFrameTimings {
     private val cpu = LinkedHashMap<Long, MutableList<ProfileSpan>>()
     private val intervals = LinkedHashMap<Long, Long>()

@@ -42,8 +42,6 @@ for i in range(count):
     assert (nx, ny, nz) == (ox, oy, oz), (i, 'view-dependent normal')
 print('Rounded normals: 2048 GPU samples retain authored rounding across both view horizons')
 
-# Exercise actual transport, not just the normal helper: visible proxy faces
-# must retain diffuse lighting when authored rounding crosses the view horizon.
 bsdf = (INCLUDE / 'bsdf.glsl').read_text()
 bsdf = re.sub(r'#include "([^"]+)"', lambda m: (INCLUDE / m[1]).read_text(), bsdf)
 bsdf = re.sub(r'set\s*=\s*\d+,\s*', '', bsdf)
@@ -81,9 +79,6 @@ for i in range(count):
         assert result[0] > 0.2 and result[2] > 0.0 and result[3] > 0.0, (i, 'black diffuse', result)
 print('Rounded normals: diffuse transport survives the back horizon with consistent finite PDFs')
 
-# The first reported image uses rounded bark. Sweep its characteristic curved
-# normal profile and both camera sides under a fixed frontal light. Lambert
-# illumination must depend on the authored normal/light, never the camera.
 lambert = ctx.compute_shader('''#version 430
 layout(local_size_x=64) in;
 layout(std430, binding=0) buffer Results { vec4 result[]; };

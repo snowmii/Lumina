@@ -23,7 +23,6 @@ class TokenRingAllocatorTest {
         ring.reclaim(GpuCompletionToken(1, 1))
         assertEquals(128, ring.liveBytes())
         assertEquals(0, ring.allocate(64, 16).offset())
-        // The wrapped batch also holds the skipped tail beyond the second range.
         assertEquals(192, ring.liveBytes())
         ring.abortPending()
         ring.reclaim(GpuCompletionToken(1, 2))

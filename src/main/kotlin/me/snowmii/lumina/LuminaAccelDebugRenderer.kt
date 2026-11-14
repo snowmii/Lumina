@@ -11,7 +11,6 @@ import net.minecraft.util.debug.DebugValueAccess
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 
-/** Draws TLAS origin and tight triangle bounds for each section BLAS. */
 class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
     override fun emitGizmos(
         camX: Double,

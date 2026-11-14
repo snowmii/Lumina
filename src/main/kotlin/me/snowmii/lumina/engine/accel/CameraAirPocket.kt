@@ -8,12 +8,6 @@ import net.minecraft.world.level.BlockGetter
 import java.util.BitSet
 import kotlin.math.floor
 
-/**
- * Local 16³ exact air flood for the camera pocket.
- * Validates whether camera is in SKY, VOID, or a world section air bubble.
- * Invalidated only by block changes affecting the camera section, republication of the camera's section,
- * or level changes.
- */
 internal class CameraAirPocket {
     private var lastCameraLevel: BlockGetter? = null
     private var lastCameraKey = Long.MIN_VALUE

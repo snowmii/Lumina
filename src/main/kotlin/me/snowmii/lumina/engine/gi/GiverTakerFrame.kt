@@ -6,7 +6,6 @@ import me.snowmii.lumina.SkylightFrame
 import org.joml.Matrix4f
 import org.joml.Vector3f
 
-/** Existing raster targets and camera state consumed by fresh taker transport. */
 data class GiverTakerFrame(
     val albedo: GpuTextureView,
     val normal: GpuTextureView,
@@ -41,7 +40,6 @@ data class GiverTakerFrame(
     val specularReprojection: Matrix4f? = null,
     val anchorVersion: Long = 0L,
     val rrHistoryReset: Boolean = false,
-    /** Immutable captured triangles for the NEE-AT light catalogue. */
     val neeAtScene: HardwareRayScene? = null,
     val cameraInWater: Boolean = false,
 )

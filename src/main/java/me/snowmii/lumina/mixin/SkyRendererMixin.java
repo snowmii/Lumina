@@ -64,8 +64,6 @@ public abstract class SkyRendererMixin {
         );
 
         GpuTextureView colorTexture = Lumina.luminaRenderer.skyColorTarget(activeColor.getWidth(0), activeColor.getHeight(0));
-        // Raster draws accumulate over transparent black; the HDR sky is composed
-        // underneath them in scene-color preservation before RR/final tonemapping.
         RenderSystem.getDevice().createCommandEncoder().clearColorTexture(mainColor, CLEAR_COLOR);
 
         try (RenderPass renderPass = RenderSystem.getDevice()
@@ -112,7 +110,6 @@ public abstract class SkyRendererMixin {
         if (!LuminaConfig.INSTANCE.getEnabled()) return pose;
         PoseStack rotated = new PoseStack();
         rotated.mulPose(pose.last().pose());
-        // Vanilla's sun is (-sin(angle), cos(angle), 0); yaw -azimuth matches Skylight.
         rotated.rotate(Skylight.skyRotation());
         return rotated;
     }

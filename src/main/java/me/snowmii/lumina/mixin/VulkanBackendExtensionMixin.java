@@ -11,7 +11,6 @@ import org.lwjgl.vulkan.VkDevice;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Adds Lumina's requirements while retaining vanilla and other mods' additions. */
 @Mixin(VulkanBackend.class)
 public abstract class VulkanBackendExtensionMixin {
     @WrapOperation(

@@ -12,11 +12,6 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 
-/**
- * Names the Lumina GPU zone a device loss happened in. Renderpearl's checkpoints only cover its
- * own render passes; Lumina's raw command buffers write zone markers here (VK_AMD_buffer_marker).
- * Slot 0: last zone that reached top of pipe. Slot 1: last zone whose work fully completed.
- */
 object GpuBreadcrumbs {
     private val logger = LoggerFactory.getLogger("lumina-breadcrumbs")
     private const val HISTORY = 4096
@@ -26,7 +21,6 @@ object GpuBreadcrumbs {
     @Volatile private var mapped = 0L
     private var device: VkDevice? = null
 
-    // ponytail: a previous device's marker buffer is dropped, not destroyed; device re-creation is rare.
     fun install(context: VulkanContext) {
         mapped = 0L
         device = context.requireVkDevice()
@@ -56,7 +50,6 @@ object GpuBreadcrumbs {
         AMDBufferMarker.vkCmdWriteBufferMarkerAMD(commandBuffer, stage, target.handle(), offset, id)
     }
 
-    /** Logs the markers; call after VK_ERROR_DEVICE_LOST, when the GPU no longer writes them. */
     @JvmStatic
     @Synchronized
     fun report() {
@@ -71,7 +64,6 @@ object GpuBreadcrumbs {
         reportFault()
     }
 
-    /** VK_EXT_device_fault details, when enabled with -Dlumina.debug.deviceFault=true. */
     private fun reportFault() {
         val device = device ?: return
         if (device.capabilities.vkGetDeviceFaultInfoEXT == 0L) return

@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel.streaming
 
-/** Match delayed GPU samples to the terrain work submitted in that exact frame. */
 internal class BlasStreamingBudget(
     private val maximumTriangles: Int,
     private val cpuTargetNanos: Long = 1_500_000L,
@@ -17,9 +16,6 @@ internal class BlasStreamingBudget(
 
     fun recordCommit(frame: Long, committedTriangles: Int, cpuNanos: Long) {
         if (committedTriangles <= 0) return
-        // Sparse batches are dominated by fixed submission/table costs. Treating
-        // them as a marginal triangle cost collapses catch-up throughput to the floor.
-        // The first commits also include cold driver/JIT work, not steady build cost.
         if (warmupCommits++ < WARMUP_COMMITS || committedTriangles < triangleAllowance / 2) return
         val slot = (frame and (SAMPLE_RING - 1).toLong()).toInt()
         frames[slot] = frame
@@ -49,7 +45,6 @@ internal class BlasStreamingBudget(
         } else maximumTriangles
         val desired = minOf(maximumTriangles, cpuLimit, gpuLimit)
             .coerceIn(minOf(MINIMUM_TRIANGLES, maximumTriangles), maximumTriangles)
-        // Grow gradually, but reduce immediately when the measured work is too costly.
         triangleAllowance = minOf(desired, triangleAllowance + maxOf(MINIMUM_GROWTH, triangleAllowance / GROWTH_DIVISOR))
     }
 

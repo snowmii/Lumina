@@ -7,7 +7,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Tags submits created for the first-person body or an emissive item; see DynamicGeometryCapture.tagSubmit. */
 @Mixin(ItemFeatureRenderer.Submit.class)
 public abstract class CaptureOnlyItemSubmitMixin {
     @Inject(method = "<init>", at = @At("RETURN"))

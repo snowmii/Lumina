@@ -3,7 +3,6 @@ package me.snowmii.lumina.engine.gi
 import org.joml.Matrix4f
 import org.joml.Vector3d
 
-/** Camera history for NEE-AT also works without DLSS; world positions stay in double precision. */
 internal class NeeAtReprojection {
     private var ready = false
     private val previousProjection = Matrix4f()
@@ -26,7 +25,6 @@ internal class NeeAtReprojection {
             .mul(frame.viewToWorld).mul(inverseProjection.set(frame.projection).invert())
     }
 
-    /** Only committed submissions advance history. Deferred or failed frames must not move it. */
     fun submitted(frame: GiverTakerFrame) {
         previousProjection.set(frame.projection)
         previousWorldToView.set(frame.viewToWorld).invert()

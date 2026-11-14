@@ -1,8 +1,6 @@
 #ifndef LUMINA_SKY_CACHE_GLSL
 #define LUMINA_SKY_CACHE_GLSL
 
-// Filled every frame on the GPU by sky_cache_build.comp: azimuth relative to the sun x sqrt(elevation),
-// then two entries of atmospheric transmittance toward the sun and the moon.
 #ifdef LUMINA_SKY_CACHE_WRITE
 layout(set = 0, binding = 22, std430) writeonly buffer LuminaSkyCache {
 #else
@@ -19,7 +17,6 @@ vec3 luminaCachedSkyRadiance(vec3 direction, vec3 sunDir) {
     vec3 rd = normalize(direction);
     float horizontal = length(rd.xz);
     float sunHorizontal = length(sunDir.xz);
-    // Azimuth follows the current interpolated sun.
     float relativeCos = (horizontal > 1.0e-5 && sunHorizontal > 1.0e-5)
         ? dot(rd.xz, sunDir.xz) / (horizontal * sunHorizontal) : 1.0;
     const float LUMINA_HALF_PI = 0.5 * LUMINA_PI;
@@ -38,7 +35,6 @@ vec3 luminaCachedSkyRadiance(vec3 direction, vec3 sunDir) {
     return luminaAtmosphereGroundTint(rd.y, mix(low, high, weight.y));
 }
 
-// Same transmittance the sky pass applies to the visible disks, so direct light reddens with the sky.
 vec3 luminaCachedCelestialTransmittance(bool moon) {
     return skyCacheRadiance[LUMINA_SKY_CACHE_TRANSMITTANCE + (moon ? 1 : 0)].rgb;
 }

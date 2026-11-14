@@ -204,7 +204,6 @@ for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.2
     ctx.memory_barrier()
     results.append(struct.unpack("1536f", output.read()))
     for index, (before, after) in enumerate(zip(*results)):
-        # Normals are snorm16 and tints unorm8 in the packed record; tangent xyz is vec3(0) in nee-at.
         if index % 24 in (16, 17, 18):
             continue
         assert math.isclose(before, after, rel_tol=1e-6, abs_tol=1e-4), (

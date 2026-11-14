@@ -5,7 +5,6 @@ import org.joml.Quaternionf
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Celestial state computed at most once for each rendered world frame. */
 object Skylight {
     private var cachedFrameIndex = Int.MIN_VALUE
     private var cachedState: SkylightFrame? = null
@@ -21,7 +20,6 @@ object Skylight {
     private var cachedAzimuthOffset = Double.NaN
     private val cachedSkyRotation = Quaternionf()
 
-    /** Apply before vanilla's -90 degree yaw and time-of-day pitch. */
     @JvmStatic
     fun skyRotation(): Quaternionf {
         val currentOffset = LuminaConfig.sunAzimuthOffsetDegrees
@@ -47,8 +45,6 @@ object Skylight {
         val intensity = LuminaConfig.sunIntensityMultiplier.toFloat()
         return SkylightFrame(
             sunDirection = sunDir,
-            // The atmosphere handles extinction and the planet's shadow. Keep the source
-            // alive through civil twilight instead of switching it off at the horizon.
             sunIntensity = twilightVisibility(height) * intensity,
             moonIntensity = twilightVisibility(-height) * intensity * MOON_INTENSITY,
             diskAngularRadiusRadians = Math.toRadians(LuminaConfig.sunDiskSizeDegrees).toFloat(),

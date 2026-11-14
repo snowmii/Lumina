@@ -1,8 +1,6 @@
 #ifndef LUMINA_RASTER_SAMPLING_GLSL
 #define LUMINA_RASTER_SAMPLING_GLSL
 
-// Match Minecraft's atlas-safe nearest/RGSS reconstruction. Bias both its explicit
-// gradient path and its explicit LOD path; sampler bias alone cannot affect textureLod.
 vec4 luminaSampleTerrain(sampler2D source, vec2 uv, vec2 pixelSize, bool useRgss) {
     vec2 du = dFdx(uv);
     vec2 dv = dFdy(uv);

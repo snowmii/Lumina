@@ -90,7 +90,6 @@ public abstract class GameRendererMixin {
         LuminaFrameProfiler.beginWorld();
     }
 
-    /** Fallback when mc-dlss world phase is inactive; primary path is BeforeDlssEvaluation. */
     @Inject(
         method = "renderLevel",
         at = @At(

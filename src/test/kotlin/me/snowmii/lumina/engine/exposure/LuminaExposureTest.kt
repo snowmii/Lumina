@@ -78,7 +78,6 @@ class LuminaExposureTest {
 
     @Test
     fun indoorAdaptationPreservesLightingContrastAndBrightSceneResponse() {
-        // A fourfold drop in illumination should still halve displayed linear luminance.
         val room = 0.02f * target(0.02f)
         val darkerRoom = 0.005f * target(0.005f)
         assertEquals(room * 0.5f, darkerRoom, 1e-5f)
@@ -98,7 +97,6 @@ class LuminaExposureTest {
 
     @Test
     fun centreWeightingFavoursTheMiddleAndMatchesUniformMetering() {
-        // Bright sky across the top third, a dim room below.
         val width = 64
         val values = FloatArray(width * 36) { if (it / width < 12) log2(5f) else log2(0.02f) }
         val uniform = centerWeightedLuminance(values, width, 0f)!!
@@ -122,7 +120,6 @@ class LuminaExposureTest {
 
     @Test
     fun adaptationDirectionFollowsExposureEvenWhenLuminanceIsUnchanged() {
-        // Compensation changes and direction reversals must not use the stale luminance trend.
         val bright = step(4f, 1f, 0.016f)
         val dark = step(1f, 4f, 0.016f)
         assertEquals(0.2f, bright.effTau)

@@ -10,11 +10,6 @@ import net.caffeinemc.mods.sodium.client.render.vertex.VertexFormatOffsetCache
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 
-/**
- * Sodium-compatible DynamicVertexConsumer implementing VertexBufferWriter.
- * Enables Sodium's SIMD fast-path for model and feature rendering while intercepting
- * primitive vertices for Lumina ray-tracing geometry capture.
- */
 internal class SodiumDynamicVertexConsumer(
     delegate: VertexConsumer,
     primitiveSize: Int,
@@ -23,16 +18,13 @@ internal class SodiumDynamicVertexConsumer(
 ) : DynamicVertexConsumer(delegate, primitiveSize, captureOnly, emit), VertexBufferWriter {
 
     override fun canUseIntrinsics(): Boolean {
-        // A capture-only consumer has no downstream writer; push() only reads the vertices.
         val writer = VertexBufferWriter.tryOf(sink ?: return true)
         return writer != null && writer.canUseIntrinsics()
     }
 
     override fun push(stack: MemoryStack, ptr: Long, count: Int, format: VertexFormat) {
-        // 1. Forward directly to downstream writer
         sink?.let { VertexBufferWriter.of(it).push(stack, ptr, count, format) }
 
-        // 2. Intercept geometry for Lumina RT capture
         val stride = format.vertexSize.toLong()
         val offsets = VertexFormatOffsetCache.getInstance().getCachedOffsets(format)
         val posOffset = offsets[VertexFormatOffsetCache.POSITION]

@@ -41,7 +41,6 @@ public abstract class LevelExtractorParticleFrustumMixin {
     private static final double LUMINA$HIDDEN_BLOCK_ENTITY_RADIUS_SQ = 24.0 * 24.0;
     @Unique
     private static final int LUMINA$HIDDEN_BLOCK_ENTITY_CHUNKS = 2;
-    /** Each extra block entity is rasterized and captured every frame; bound the per-frame cost. */
     @Unique
     private static final int LUMINA$MAX_HIDDEN_BLOCK_ENTITIES = 32;
 
@@ -52,11 +51,6 @@ public abstract class LevelExtractorParticleFrustumMixin {
     @Unique
     private final LongOpenHashSet lumina$extractedBlockEntities = new LongOpenHashSet();
 
-    /**
-     * Block entities are extracted only from visible (frustum- and occlusion-culled) sections, so an
-     * off-screen chest or sign left the TLAS and its shadow/bounce light changed as the camera moved.
-     * Keep up to 32 within 24 blocks; ray tracing sees them regardless of view.
-     */
     @Inject(
         method = "extract",
         at = @At(value = "INVOKE", shift = At.Shift.AFTER,
@@ -92,10 +86,6 @@ public abstract class LevelExtractorParticleFrustumMixin {
         }
     }
 
-    /**
-     * Vanilla skips the first-person camera entity. Extract it for the ray scene only, so the player's body
-     * casts shadows and shows in reflections; its submits never reach the raster target.
-     */
     @Inject(
         method = "extract",
         at = @At(value = "INVOKE", shift = At.Shift.AFTER,
@@ -108,7 +98,6 @@ public abstract class LevelExtractorParticleFrustumMixin {
         if (!LuminaConfig.INSTANCE.getEnabled() || !LuminaConfig.INSTANCE.getDynamicGeometryTracing()) return;
         if (camera.isDetached() || !(camera.entity() instanceof LivingEntity entity) || entity.isSleeping()) return;
         if (entity.isSpectator() || entity.isInvisible()) return;
-        // As vanilla's extractVisibleEntities: worldPartialTicks pins to 1 while the game is frozen, which the player is not.
         boolean frozen = level != null && level.tickRateManager().isEntityFrozen(entity);
         float partialTicks = deltaTracker.getGameTimeDeltaPartialTick(!frozen);
         EntityRenderState state = levelRenderer.entityRenderDispatcher().extractEntity(entity, partialTicks);

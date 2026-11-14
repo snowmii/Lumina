@@ -16,7 +16,6 @@ vec3 luminaUnpackNormal(ivec2 uv2) {
 
 vec3 luminaDecodeNormalXY(vec2 encoded) {
     vec2 xy = encoded * 2.0 - 1.0;
-    // Deadband UNORM8 neutral (128, 128) quantization roundoff (|xy| <= 1/255 ~= 0.00392)
     if (dot(xy, xy) < 0.0001) xy = vec2(0.0);
     return normalize(vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0))));
 }

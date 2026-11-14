@@ -98,7 +98,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Opt in with LUMINA_TEST_VULKAN=1; exercises the production batch with synchronization validation. */
 class PbrAtlasVulkanTest {
     @Test
     fun changedFramesPreserveEveryMipAndNeighborAcrossArrayLayers() {
@@ -132,7 +131,6 @@ class PbrAtlasVulkanTest {
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
                 cleanup.addFirst { readback.destroy(gpu.device) }
                 gpu.recordReadback(allMips, readback)
-                // Give each layer different contents at identical UVs, then animate only layer 1.
                 copies.forEach { clear(it.source, it.mipLevels, 0.25f * (it.layer + 1)) }
                 copyPbrAtlasFrames(cmd, copies)
                 gpu.recordReadback(allMips, readback)

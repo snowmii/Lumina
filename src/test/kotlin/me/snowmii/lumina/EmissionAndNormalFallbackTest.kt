@@ -93,12 +93,10 @@ class EmissionAndNormalFallbackTest {
 
         val result = LuminaRenderState.packEmissionAndNormal(packedLight, emission, normal.x, normal.y, normal.z)
 
-        // Vanilla sky light (bits 20..23) and block light (bits 4..7)
         assertEquals(14, (result ushr 20) and 0xF, "Sky light preserved")
         assertEquals(6, (result ushr 4) and 0xF, "Block light preserved")
         assertEquals(11, result and 0xF, "Emission preserved")
 
-        // Unpack UV2.x (low short) and UV2.y (high short) as in shader
         val uv2X = result and 0xFFFF
         val uv2Y = (result ushr 16) and 0xFFFF
 

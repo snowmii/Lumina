@@ -237,7 +237,6 @@ class AccelerationSchedulerTest {
         val away = scheduler.schedule(100, 0, 0, 32, null, residents,
             { _, _ -> false }, Long.MAX_VALUE, epoch)
         assertEquals(1, away.retires.size)
-        // Submission was deferred; neither the selected nor the queued remainder committed.
         assertTrue(scheduler.select(residents).retires.isEmpty())
         assertFalse(scheduler.hasPendingRetires())
     }
@@ -251,7 +250,6 @@ class AccelerationSchedulerTest {
             { _, _ -> false }, Long.MAX_VALUE, epoch, topologyReady = false).retires.isEmpty())
         assertTrue(scheduler.select(residents, residents).retires.isEmpty())
         assertFalse(scheduler.hasPendingRetires())
-        // A real unload must still retire even if the previous flood contained this section.
         scheduler.offerRetire(residents.first())
         assertEquals(residents.toList(), scheduler.select(residents, residents).retires)
     }

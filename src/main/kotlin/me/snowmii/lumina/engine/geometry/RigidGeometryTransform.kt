@@ -13,7 +13,6 @@ internal fun normalizeRigidPositions(positions: FloatArray, inverse: Matrix4fc) 
     }
 }
 
-/** Keep double-precision world coordinates out of the float rotation/scale matrix until section subtraction. */
 internal fun rigidSectionTransform(pose: Matrix4fc, cameraX: Double, cameraY: Double, cameraZ: Double,
                                    sectionX: Int, sectionY: Int, sectionZ: Int): FloatArray = floatArrayOf(
     pose.m00(), pose.m10(), pose.m20(), (cameraX + pose.m30() - sectionX * 16.0).toFloat(),

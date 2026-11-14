@@ -2,10 +2,6 @@ package me.snowmii.lumina.engine.accel.slot
 
 import java.util.BitSet
 
-/**
- * Standard implementation of [LogicalSlotAllocator] backed by [java.util.BitSet].
- * Provides amortized O(1) allocation and deallocation using a moving searchHint cursor.
- */
 class BitSetLogicalSlotAllocator(
     initialCapacity: Int = LogicalSlotAllocator.DEFAULT_INITIAL_CAPACITY
 ) : LogicalSlotAllocator {

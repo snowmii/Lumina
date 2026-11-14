@@ -66,7 +66,6 @@ void main() {
     sphericalVertexDistance = fog_spherical_distance(Position);
     cylindricalVertexDistance = fog_cylindrical_distance(Position);
 
-// Lumina shades entities itself; vanilla's directional light would bake into the G-buffer albedo.
 #if defined(PER_FACE_LIGHTING) && defined(LUMINA_NORMALS)
     vertexPerFaceColorBack = Color;
     vertexPerFaceColorFront = Color;

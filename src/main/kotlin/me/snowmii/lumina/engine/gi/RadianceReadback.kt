@@ -10,12 +10,7 @@ import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkMemoryBarrier
 
-/**
- * Copies RGBA16F images to the host for the reference tool: image 0 is the resolved radiance (the RR input),
- * the rest are RR guides checked for invalid values. One readback in flight.
- */
 internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
-    /** [rgb]: image 0 as linear RGB, row 0 at the top; [nonFinite]: NaN/Inf pixel count per image. */
     class Frame(val rgb: FloatArray, val nonFinite: IntArray, val invalidColor: java.util.BitSet)
 
     private val buffer = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
@@ -24,10 +19,8 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
     private var images = 0
     private var recordedImages = 0
 
-    /** Phase changes discard old images after completion, without decoding them. */
     fun discardCompleted() = buffer.discardCompleted()
 
-    /** Decodes straight from the persistently mapped readback. */
     fun poll(): Frame? {
         val shorts = (buffer.pollIfComplete() ?: return null).asShortBuffer()
         val pixels = width * height
@@ -79,6 +72,5 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
 
     fun submitted(token: GpuCompletionToken) = buffer.onSubmitted(token)
 
-    /** The GI owner waits for device idle before closing its resources. */
     override fun close() = buffer.close()
 }

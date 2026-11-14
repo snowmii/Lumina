@@ -3,7 +3,6 @@ package me.snowmii.lumina.compat
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import net.minecraft.resources.Identifier
 
-/** Select by the actual vertex ABI, rather than whether Sodium happens to be installed. */
 internal enum class TerrainBackend(private val shaderPath: String) {
     VANILLA("core/vanilla_terrain"),
     SODIUM("core/sodium_terrain");

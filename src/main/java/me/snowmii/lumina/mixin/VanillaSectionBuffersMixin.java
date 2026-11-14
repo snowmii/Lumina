@@ -16,8 +16,6 @@ public abstract class VanillaSectionBuffersMixin {
         ChunkSectionLayer layer,
         CallbackInfoReturnable<SectionRenderDispatcher.RenderSectionBufferSlice> cir
     ) {
-        // Layers without a draw cannot enter the render list. Avoid querying both
-        // allocation maps, including for sections whose other layers are uploading.
         if (mesh.getSectionDraw(layer) == null) cir.setReturnValue(null);
     }
 }

@@ -10,7 +10,6 @@ import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 
-/** Feature submits created for the first-person body are tagged so they reach the TLAS but not the raster target. */
 @Mixin(EntityRenderDispatcher.class)
 public abstract class CaptureOnlyEntitySubmitMixin {
     @WrapMethod(method = "submit")

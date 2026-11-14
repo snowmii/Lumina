@@ -1,4 +1,3 @@
-// Frozen pre-optimization hit filtering and visibility for GPU equivalence tests.
 void luminaFetchTriangleShading(
     uvec2 attr, vec2 barycentric, vec3 worldPosition,
     out float emissionLevel,
@@ -97,8 +96,6 @@ LuminaBounceHit luminaMakeBounceHit(
 
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed);
 
-// Giver/taker boundary query. Unlike legacy visibility/path walkers, it confirms
-// the nearest accepted translucent hit so transport can choose reflection/refraction.
 void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footprint, inout LuminaBounceHit hit) {
     if (footprint <= 0.0 && (hit.translucentLayer || viewEyeOffset.w <= 0.0)) return;
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
@@ -118,7 +115,6 @@ void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footpr
     float maxLod = float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaNormalAoAtlas)) - 1);
     hit.lod = clamp(floor(log2(max(texels, 1.0)) + 0.5), 0.0, max(maxLod, 0.0));
 
-    // Keep the selected mip's texel centre inside the triangle's atlas region.
     vec2 inset = min(vec2(0.5) * exp2(hit.lod) / atlasSize, (uvMax - uvMin) * 0.5);
     hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
     hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
@@ -172,7 +168,6 @@ bool luminaTraceSunVisibility(
                 luminaShadingValue(attr, 3u)
             );
             if (layerType > 1.5) {
-                // Cutout thin surface (foliage/grass/vines/crops)
                 vec3 leafColor = luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0)));
                 accumulatedTransmission *= clamp(leafColor * 0.25, 0.0, 1.0);
                 if (dot(accumulatedTransmission, accumulatedTransmission) <= 1.0e-4) {
@@ -180,7 +175,6 @@ bool luminaTraceSunVisibility(
                     blockerT = hitT;
                 }
             } else {
-                // Dielectric (glass/water)
                 vec4 props = textureLod(luminaPropertiesAtlas, uv, 0.0);
                 uint packedProps = uint(round(props.a * 255.0));
                 float ior = mix(1.0, 3.0, float(packedProps & 127u) / 127.0);

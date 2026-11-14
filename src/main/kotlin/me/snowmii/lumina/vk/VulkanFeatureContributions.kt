@@ -2,7 +2,6 @@ package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.backend.vulkan.init.VulkanFeature
 
-/** Lumina's feature bits, configured before Minecraft creates its Vulkan device. */
 object VulkanFeatureContributions {
     private val features = linkedSetOf<VulkanFeature>()
 

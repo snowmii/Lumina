@@ -15,8 +15,6 @@ public abstract class SodiumBlockLightingMixin extends AbstractBlockRenderContex
     protected void shadeQuad(MutableQuadViewImpl quad, LightMode lightMode, boolean emissive, SodiumShadeMode shadeMode) {
         if (LuminaConfig.INSTANCE.getEnabled()) {
             Arrays.fill(quadLightData.br, 1.0f);
-            // Lumina supplies terrain lighting. Avoid Sodium's light/AO neighborhood
-            // sampling while retaining its tint, model, face-culling and meshing paths.
         } else {
             super.shadeQuad(quad, lightMode, emissive, shadeMode);
         }

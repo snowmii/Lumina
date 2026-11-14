@@ -1,6 +1,5 @@
 package me.snowmii.lumina.vk;
 
-/** Monotonic completion point from one {@link VulkanContext}. */
 public record GpuCompletionToken(long contextId, long value) implements Comparable<GpuCompletionToken> {
 	public GpuCompletionToken {
 		if (contextId <= 0L) throw new IllegalArgumentException("contextId must be positive");

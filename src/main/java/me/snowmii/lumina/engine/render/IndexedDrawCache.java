@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.render;
 
 import net.minecraft.client.renderer.DynamicGpuData;
 
-/** Bounded memoization for immutable terrain draw records. */
 public final class IndexedDrawCache {
     static final int CAPACITY = 16_384;
     private static final int MASK = CAPACITY - 1;
