@@ -95,6 +95,15 @@ val compileNeeAtEnvironmentShader = tasks.register<Exec>("compileNeeAtEnvironmen
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
+val compileSharcResolveShader = tasks.register<Exec>("compileSharcResolveShader") {
+    val shaderDir = file("src/main/resources/assets/lumina/shaders")
+    val input = file("$shaderDir/sharc_resolve.comp")
+    val output = file("$shaderDir/sharc_resolve.spv")
+    inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
+    outputs.file(output)
+    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
+}
+
 val compileSkyCacheShader = tasks.register<Exec>("compileSkyCacheShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
     val input = file("$shaderDir/sky_cache_build.comp")
@@ -182,6 +191,7 @@ tasks.processResources {
         compileNeeAtPrepareShader,
         compileNeeAtEnvironmentShader,
         compileSkyCacheShader,
+        compileSharcResolveShader,
         compileHwTakerProfileShader,
 		compileHwTakerShader,
 	)

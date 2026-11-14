@@ -54,7 +54,7 @@ internal object ReferenceScenario {
         "historyDropoff" to ({ LuminaConfig.neeAtHistoryDropoff } to { v -> LuminaConfig.neeAtHistoryDropoff = v.toDouble() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
         "rrStart" to ({ LuminaConfig.russianRouletteStart } to { v -> LuminaConfig.russianRouletteStart = v.toInt() }),
-        "firefly" to ({ LuminaConfig.fireflyFilter } to { v -> LuminaConfig.fireflyFilter = v.toInt() }),
+        "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),

@@ -49,6 +49,7 @@ object HardwareGiverTakerGi : AutoCloseable {
     private var neeAtPreparePipeline: HardwareRayPipeline? = null
     private var environmentPipeline: HardwareRayPipeline? = null
     private var skyPipeline: HardwareRayPipeline? = null
+    private var sharcResolvePipeline: HardwareRayPipeline? = null
     private var takerPipeline: HardwareRayPipeline? = null
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var takerProfiler: TakerProfiler? = null
@@ -90,6 +91,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 }
                 environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv")
                 skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv")
+                sharcResolvePipeline = createPipeline(registered, "assets/lumina/shaders/sharc_resolve.spv")
                 val takerSpecs = intArrayOf(0, 1, 2, 3, GUIDE_PASS or 1, GUIDE_PASS or 3, NEE_PASS or 1, NEE_PASS or 5,
                     GLASS_PASS or 1, GLASS_PASS or 5)
                 takerPipeline = createPipeline(registered, "assets/lumina/shaders/taker_gi_hw.spv").also { pipeline ->
@@ -145,6 +147,22 @@ object HardwareGiverTakerGi : AutoCloseable {
         state?.invalidate()
     }
 
+    internal fun releaseWorldResources() {
+        dimensionEpoch.incrementAndGet()
+        neeAtReprojection.invalidate()
+        lastDirectGuides = null
+        radianceReadback?.close()
+        radianceReadback = null
+        takerOutput?.close()
+        guideOutputs.values.forEach { it.close() }
+        state?.close()
+        state = null
+    }
+
+    fun markBlockChanged(pos: net.minecraft.core.BlockPos) {
+        state?.sharc?.markBlockChanged(pos)
+    }
+
     /** One command buffer: taker, copy. */
     fun render(frame: GiverTakerFrame): Boolean {
         if (System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1") return false
@@ -161,6 +179,10 @@ object HardwareGiverTakerGi : AutoCloseable {
         return try {
             if (frame.anchorVersion != accelerationBindings.anchorVersion) return false
             runCatching {
+                val lights = activeState.lightsForFrame(LuminaConfig.neeAt && frame.neeAtScene != null)
+                val sharcResolve = sharcResolvePipeline?.takeIf {
+                    lights != null && LuminaConfig.sharc && !LuminaConfig.referenceMode
+                }
                 val commandBuffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_COMMAND).use {
                     activeContext.allocateRecordingCommandBuffer()
                 }
@@ -213,12 +235,12 @@ object HardwareGiverTakerGi : AutoCloseable {
                         reference.release()
                         StorageBufferBinding(activeState.unusedStorage.handle())
                     }
-                    val settings = buildSettings(frame)
+                    val settings = buildSettings(frame, sharc = sharcResolve != null)
                     extraStorageMap[HardwareGiverTakerGiLayout.SKY_CACHE_BINDING] = StorageBufferBinding(activeState.skyCache.handle())
 
                     val albedoBinding = requireBinding(frame.albedo)
                     val normalBinding = requireBinding(frame.normal)
-                    prepareFrameBindings(frame, activeState, commandBuffer, descriptorSlot)
+                    prepareFrameBindings(frame, activeState, commandBuffer, descriptorSlot, lights, sharcResolve != null)
                     taker.writeSettings(settings, descriptorSlot)
                     neeAtPrepare.useSettingsOf(taker)
                     environment.useSettingsOf(taker)
@@ -232,11 +254,18 @@ object HardwareGiverTakerGi : AutoCloseable {
                             (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y)
                         recordComputeBarrier(commandBuffer)
                     }
+                    if (sharcResolve != null) {
+                        LuminaFrameProfiler.gpu(commandBuffer, "g-sharc-resolve").use {
+                            sharcResolve.useSettingsOf(taker)
+                            updateBindings(sharcResolve, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides)
+                            sharcResolve.dispatchGroups(commandBuffer, SharcCache.CAPACITY / 64, 1)
+                            recordComputeBarrier(commandBuffer)
+                        }
+                    }
                     updateBindings(neeAtPrepare, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides)
-                    if (LuminaConfig.neeAt && !(LuminaConfig.referenceMode &&
+                    if (lights != null && !(LuminaConfig.referenceMode &&
                         reference.progress.samplesThisFrame(LuminaConfig.referenceSamples) == 0)) {
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_NEE_AT).use {
-                            val lights = activeState.neeAtLights
                             val groups = (lights.lightCount + 64) / 64
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
                                 // Phase 0 neither reads nor writes the environment records; its barrier orders them for phase 2.
@@ -380,7 +409,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 me.snowmii.lumina.ReferenceScenario.rendered(frame.width, frame.height)
                 descriptorRing.markUsed(descriptorSlot, token)
                 accelerationBindings.markSubmitted(token)
-                if (LuminaConfig.neeAt) activeState.neeAtLights.submitted(token)
+                lights?.submitted(token)
                 if (LuminaConfig.referenceMode) activeState.reference.progress.submitted(LuminaConfig.referenceSamples)
                 neeAtReprojection.submitted(frame)
                 takerProfiler?.submitted(token)
@@ -399,6 +428,7 @@ object HardwareGiverTakerGi : AutoCloseable {
 
     private fun prepareFrameBindings(
         frame: GiverTakerFrame, activeState: HardwareGiverTakerGiState, commandBuffer: VkCommandBuffer, slot: Int,
+        lights: NeeAtLights?, sharc: Boolean,
     ) {
         extraTexturesList[0] = requireBinding(frame.blockAtlas)
         extraTexturesList[1] = requireBinding(frame.position)
@@ -411,14 +441,22 @@ object HardwareGiverTakerGi : AutoCloseable {
         extraTexturesList[8] = requireBinding(frame.sceneDepth)
         val lightScene = frame.neeAtScene
         extraStorageMap[HardwareGiverTakerGiLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
-            if (lightScene != null && LuminaConfig.neeAt) activeState.neeAtLights.prepare(commandBuffer, slot, frame, lightScene)
-            else {
-                activeState.neeAtLights.suspendHistory()
-                activeState.unusedStorage.handle()
-            }
+            if (lights != null && lightScene != null) lights.prepare(commandBuffer, slot, frame, lightScene)
+            else activeState.unusedStorage.handle()
         )
         extraStorageMap[HardwareGiverTakerGiLayout.NEE_AT_COMPACT_SAMPLES_BINDING] =
             extraStorageMap.getValue(HardwareGiverTakerGiLayout.NEE_AT_STORAGE_BINDING)
+        extraStorageMap[HardwareGiverTakerGiLayout.SHARC_STORAGE_BINDING] = StorageBufferBinding(
+            if (sharc) {
+                val fog = LuminaConfig.tyndallEffect
+                activeState.sharc.prepare(commandBuffer, if (fog) LuminaConfig.tyndallDensity else 0.0,
+                    if (fog) LuminaConfig.waterTyndallDensity else 0.0)
+                activeState.sharc.handle()
+            } else {
+                activeState.sharc.invalidate()
+                activeState.unusedStorage.handle()
+            }
+        )
     }
 
     private fun updateBindings(
@@ -451,7 +489,7 @@ object HardwareGiverTakerGi : AutoCloseable {
         }
     }
 
-    private fun buildSettings(frame: GiverTakerFrame): ByteBuffer {
+    private fun buildSettings(frame: GiverTakerFrame, sharc: Boolean): ByteBuffer {
         // Raster positions and mc-dlss reprojection are camera-relative. Both surface and eye
         // receive the same anchor offset; subtracting the eye before clip projection cancels
         // that offset, so an anchor transition does not invalidate or translate clip history.
@@ -476,6 +514,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                     (if (frame.russianRoulette) 8 else 0) or
                         (if (frame.cameraInWater) 16 else 0) or
                         (if (LuminaConfig.tyndallEffect) 32 else 0) or
+                        (if (sharc) 64 else 0) or
                         (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
                     reference?.priorSamples ?: -1,
                 )
@@ -491,8 +530,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                     frame.skylight.sunIntensity,
                     frame.skylight.moonIntensity,
                     frame.skylight.diskAngularRadiusRadians,
-                    // Firefly cap (luminaFireflyFilter): strength x metered scene luminance; 0 = off.
-                    if (LuminaConfig.referenceMode) 0f else LuminaConfig.fireflyFilter * LuminaExposure.sceneLuminance,
+                    0f,
                 )
                 .putMat4f(neeAtReprojection.matrix(frame))
                 .putIVec4(
@@ -565,10 +603,10 @@ object HardwareGiverTakerGi : AutoCloseable {
     private fun createProfilePipeline(context: VulkanContext, shader: String) = HardwareRayPipeline(
         context = context,
         shaderResource = shader,
-        descriptorCount = HardwareGiverTakerGiLayout.PROFILE_DESCRIPTOR_COUNT,
+        descriptorCount = HardwareGiverTakerGiLayout.DESCRIPTOR_COUNT,
         tlasBinding = 5,
         geometryTableBinding = 7,
-        extraStorageBufferBindings = HardwareGiverTakerGiLayout.PROFILE_STORAGE_BINDINGS,
+        extraStorageBufferBindings = HardwareGiverTakerGiLayout.STORAGE_BINDINGS,
     )
 
     private fun closeResources() {
@@ -580,6 +618,8 @@ object HardwareGiverTakerGi : AutoCloseable {
         environmentPipeline = null
         skyPipeline?.close()
         skyPipeline = null
+        sharcResolvePipeline?.close()
+        sharcResolvePipeline = null
         takerPipeline?.close()
         takerPipeline = null
         takerProfilePipeline?.close()

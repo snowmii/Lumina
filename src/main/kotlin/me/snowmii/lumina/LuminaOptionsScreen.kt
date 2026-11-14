@@ -189,11 +189,8 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
         LuminaConfig.mipBias = it
     }
-    private val fireflyFilter = intOption(
-        "options.lumina.firefly_filter", "options.lumina.firefly_filter.tooltip", 0, 10000, LuminaConfig.fireflyFilter,
-    ) {
-        LuminaConfig.fireflyFilter = it
-        Lumina.luminaRenderer.requestHistoryReset()
+    private val sharc = toggle("options.lumina.sharc", LuminaConfig.sharc) {
+        LuminaConfig.sharc = it
     }
 
     private fun toggle(key: String, initial: Boolean, setter: (Boolean) -> Unit) = OptionInstance.createBoolean(
@@ -249,7 +246,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(neeAtMaxVertex)
             addBig(russianRoulette)
             addBig(russianRouletteStart)
-            addBig(fireflyFilter)
+            addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)

@@ -53,12 +53,12 @@
   "options.lumina.russian_roulette.tooltip": "Stochastically terminate dark paths to improve performance. Disabling forces all rays to bounce up to maximum bounces.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",
   "debug.options.lumina.blas_triangles": "Lumina BLAS triangles",
-  "options.lumina.firefly_filter": "Firefly filter",
-  "options.lumina.firefly_filter.tooltip": "Caps how bright one light path may be, as a multiple of the scene's average brightness, tightening after each bounce (as RTXPT does). 0 = off. Lower = calmer image but darker highlights from rare paths.",
+  "options.lumina.sharc": "Radiance Cache",
+  "options.lumina.sharc.tooltip": "Ends paths at their second diffuse bounce with light cached per block face. Less noise and shorter paths, at the cost of slightly lagging, blurred bounce light. Needs light sampling; off in reference mode.",
   "options.lumina.mip_bias": "Upscaling texture mip bias",
   "options.lumina.mip_bias.tooltip": "Preserve texture detail when DLSS upscales by sampling sharper texture mips. Applies to raster color and material guides. Disable to compare or reduce fine-texture flicker.",
   "options.lumina.reference_mode": "Reference mode",
-  "options.lumina.reference_mode.tooltip": "Accumulate raw path samples at native resolution with DLSS paused and the firefly clamp disabled. Single-player simulation freezes until you leave this mode. Movement or scene/lighting changes restart accumulation. F3 shows progress. Tracing still starts at the rasterized primary surface.",
+  "options.lumina.reference_mode.tooltip": "Accumulate raw path samples at native resolution with DLSS paused and the radiance cache disabled. Single-player simulation freezes until you leave this mode. Movement or scene/lighting changes restart accumulation. F3 shows progress. Tracing still starts at the rasterized primary surface.",
   "options.lumina.reference_samples": "Reference target SPP",
   "options.lumina.reference_samples.tooltip": "Total independent path samples per pixel to average. Reference mode traces one sample per frame after a 32-frame light-cache warmup, then holds the completed image. Toggle reference mode or move the camera to restart."
 }

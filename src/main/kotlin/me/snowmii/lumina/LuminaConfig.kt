@@ -101,7 +101,7 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES) }
     var russianRoulette = true
     var mipBias = true
-    var fireflyFilter = 0            // RTXPT-style firefly cap, x metered scene luminance (0 = off; biased)
+    var sharc = false
     var tyndallEffect = true
     var tyndallDensity = DEFAULT_TYNDALL_DENSITY
         set(value) { field = if (value.isFinite()) value.coerceIn(MIN_TYNDALL_DENSITY, MAX_TYNDALL_DENSITY) else DEFAULT_TYNDALL_DENSITY }
@@ -155,7 +155,7 @@ object LuminaConfig {
             json.get("neeAtMaxVertex")?.asInt?.let { neeAtMaxVertex = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
-            json.get("fireflyFilter")?.asInt?.let { fireflyFilter = it.coerceIn(0, 10000) }
+            json.get("sharc")?.asBoolean?.let { sharc = it }
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
@@ -206,7 +206,7 @@ object LuminaConfig {
             addProperty("neeAtMaxVertex", neeAtMaxVertex)
             addProperty("russianRoulette", russianRoulette)
             addProperty("mipBias", mipBias)
-            addProperty("fireflyFilter", fireflyFilter)
+            addProperty("sharc", sharc)
             addProperty("tyndallEffect", tyndallEffect)
             addProperty("tyndallBaseDensity", tyndallDensity)
             addProperty("waterTyndallDensity", waterTyndallDensity)

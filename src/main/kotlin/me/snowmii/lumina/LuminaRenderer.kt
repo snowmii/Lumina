@@ -237,9 +237,16 @@ class LuminaRenderer {
 
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
-    // Routine remeshing must not discard whole-screen RR accumulation.
-    fun markBlockChanged(pos: net.minecraft.core.BlockPos) {
-        if (LuminaConfig.enabled) hwRayScene.markBlockChanged(pos)
+    fun markBlockChanged(
+        level: net.minecraft.world.level.BlockGetter, pos: net.minecraft.core.BlockPos,
+        previous: net.minecraft.world.level.block.state.BlockState, current: net.minecraft.world.level.block.state.BlockState,
+    ) {
+        if (!LuminaConfig.enabled) return
+        hwRayScene.markBlockChanged(pos)
+        if (previous.block != current.block || previous.fluidState != current.fluidState ||
+            net.minecraft.world.phys.shapes.Shapes.joinIsNotEmpty(previous.getShape(level, pos), current.getShape(level, pos),
+                net.minecraft.world.phys.shapes.BooleanOp.NOT_SAME)
+        ) HardwareGiverTakerGi.markBlockChanged(pos)
     }
 
     fun markSectionUncompiled(sectionKey: Long) {
@@ -296,6 +303,7 @@ class LuminaRenderer {
             val hadTargets = targets != null
             closeTargets()
             if (hadTargets) waitForRenderPearl()
+            HardwareGiverTakerGi.releaseWorldResources()
         } else {
             clearTargets()
         }

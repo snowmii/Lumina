@@ -13,6 +13,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ClientLevelBlockUpdateMixin {
     @Inject(method = "setBlocksDirty", at = @At("HEAD"))
     private void lumina$batchBlockUpdate(BlockPos pos, BlockState previous, BlockState current, CallbackInfo ci) {
-        if (previous != current) Lumina.luminaRenderer.markBlockChanged(pos);
+        if (previous != current) Lumina.luminaRenderer.markBlockChanged((ClientLevel) (Object) this, pos, previous, current);
     }
 }

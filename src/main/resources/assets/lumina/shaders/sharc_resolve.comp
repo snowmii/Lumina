@@ -1,0 +1,64 @@
+#version 460
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x = 64) in;
+
+#include "include/bsdf.glsl"
+#include "include/sharc.glsl"
+
+const uint SHARC_IDLE_FRAMES = 120u;
+
+int sharcSigned(uint value, int bits) { return int(value << uint(32 - bits)) >> (32 - bits); }
+
+bool sharcChanged(uint k0, uint k1) {
+    uint count = sharc[0];
+    if (count > SHARC_MAX_CHANGED) return true;
+    int level = int((k0 >> 25u) & 3u);
+    for (uint i = 0u; i < count; ++i) {
+        ivec3 section = ivec3(int(sharc[1u + i * 3u]), int(sharc[2u + i * 3u]), int(sharc[3u + i * 3u])) * 16;
+        ivec3 lo = (section - SHARC_CHANGE_REACH) >> level;
+        ivec3 hi = (section + 15 + SHARC_CHANGE_REACH) >> level;
+        if (sharcSigned(uint(lo.x) - k0, 22) <= 0 && sharcSigned(uint(hi.x) - k0, 22) >= 0
+            && sharcSigned(uint(lo.y) - (k1 >> 22u), 10) <= 0 && sharcSigned(uint(hi.y) - (k1 >> 22u), 10) >= 0
+            && sharcSigned(uint(lo.z) - k1, 22) <= 0 && sharcSigned(uint(hi.z) - k1, 22) >= 0) return true;
+    }
+    return false;
+}
+
+void main() {
+    uint entry = gl_GlobalInvocationID.x;
+    uint b = sharcCell(entry);
+    uint k0 = sharc[b];
+    if (k0 == 0u) return;
+    vec3 r = vec3(sharcFloat[b + 2u], sharcFloat[b + 3u], sharcFloat[b + 4u]);
+    vec3 t = vec3(sharcFloat[b + 5u], sharcFloat[b + 6u], sharcFloat[b + 7u]);
+    uint count = sharc[b + 8u];
+    uint meta = sharc[b + 9u];
+    uint samples = meta & 0xFFFFu, idle = meta >> 16u;
+    vec3 historyR = vec3(sharcFloat[b + 10u], sharcFloat[b + 11u], sharcFloat[b + 12u]);
+    vec3 historyT = vec3(sharcFloat[b + 13u], sharcFloat[b + 14u], sharcFloat[b + 15u]);
+    if (sharcChanged(k0, sharc[b + 1u])) {
+        count = 0u;
+        float scale = float(min(samples, SHARC_MIN_SAMPLES)) / float(max(samples, 1u));
+        historyR *= scale;
+        historyT *= scale;
+        samples = min(samples, SHARC_MIN_SAMPLES);
+    }
+    if (count > 0u && !any(isnan(r)) && !any(isinf(r)) && !any(isnan(t)) && !any(isinf(t))) {
+        float keep = 1.0 - 1.0 / float(SHARC_HISTORY_FRAMES);
+        historyR = historyR * keep + r;
+        historyT = historyT * keep + t;
+        samples = min(uint(float(samples) * keep) + count, 0xFFFFu);
+        idle = 0u;
+    } else if (++idle > SHARC_IDLE_FRAMES) {
+        for (uint i = 0u; i < 16u; ++i) sharc[b + i] = 0u;
+        return;
+    }
+    for (uint i = 2u; i <= 8u; ++i) sharc[b + i] = 0u;
+    sharc[b + 9u] = samples | (idle << 16u);
+    sharcFloat[b + 10u] = historyR.r;
+    sharcFloat[b + 11u] = historyR.g;
+    sharcFloat[b + 12u] = historyR.b;
+    sharcFloat[b + 13u] = historyT.r;
+    sharcFloat[b + 14u] = historyT.g;
+    sharcFloat[b + 15u] = historyT.b;
+}
