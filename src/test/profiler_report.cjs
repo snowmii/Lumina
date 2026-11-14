@@ -1,4 +1,3 @@
-// Exercise report loading/history/timelines for old GPU-only and new CPU captures.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -70,3 +69,16 @@ assert.deepEqual(JSON.parse(JSON.stringify(gaps)), [
 ]);
 assert.equal(context.label('cpu/accel-reclaim'), 'Retired acceleration resource cleanup');
 console.log('Profiler report: uncovered intervals clip and merge overlapping children');
+
+context.load({ ...capture, taker: [{ stages: [
+  { name: 'Surface scattering', ticks: 100, calls: 5 },
+  { name: 'PROBE continuation 2 lanes', ticks: 48, calls: 2 },
+] }] });
+const [stageHeading, stageRow, probeHeading, probeRow] = elements.get('takerCosts').children;
+assert.match(stageHeading.children[0].textContent, /Path stages/);
+assert.equal(stageRow.children[4].textContent, '100.0%');
+assert.match(probeHeading.children[0].textContent, /Subgroup counters/);
+assert.equal(probeRow.children[0].textContent, 'continuation 2 lanes');
+assert.equal(probeRow.children[3].textContent, '24.0');
+assert.equal(probeRow.children[4].textContent, '');
+console.log('Profiler report: subgroup counters stay outside shader-clock totals');

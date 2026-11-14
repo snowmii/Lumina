@@ -58,18 +58,16 @@ fun resolveGlslc(): File {
 
 val compileHwTakerShader = tasks.register<Exec>("compileHwTakerShader") {
 	val shaderDir = file("src/main/resources/assets/lumina/shaders")
-	val input = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.comp")
-	val output = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.spv")
+	val input = file("src/main/resources/assets/lumina/shaders/path_trace.comp")
+	val output = file("src/main/resources/assets/lumina/shaders/path_trace.spv")
 	inputs.files(
 		input,
 		file("src/main/resources/assets/lumina/shaders/include/bsdf.glsl"),
-		file("src/main/resources/assets/lumina/shaders/include/skylight.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/rt_query.glsl"),
 		file("src/main/resources/assets/lumina/shaders/include/lumina_atlas_hit.glsl"),
 	)
 	inputs.files(fileTree("$shaderDir/include") { include("*.glsl") })
 	outputs.file(output)
-	// Perf experiments: -Ptaker.defines=A,B adds -DA -DB.
 	val defines = providers.gradleProperty("taker.defines").orNull.orEmpty().split(',').filter { it.isNotBlank() }
 	inputs.property("takerDefines", defines.joinToString(","))
 	commandLine(listOf(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir)
@@ -140,8 +138,8 @@ val compileInstanceAnchorShiftShader = tasks.register<Exec>("compileInstanceAnch
 
 val compileHwTakerProfileShader = tasks.register<Exec>("compileHwTakerProfileShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
-    val input = file("src/main/resources/assets/lumina/shaders/taker_gi_hw.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/taker_gi_profile.spv")
+    val input = file("src/main/resources/assets/lumina/shaders/path_trace.comp")
+    val output = file("src/main/resources/assets/lumina/shaders/path_trace_profile.spv")
     inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
     outputs.file(output)
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-DLUMINA_PROFILE_TAKER=1", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
@@ -168,6 +166,10 @@ tasks.register<Test>("testDynamicSceneVulkan") {
     doFirst { implicitLayers.get().asFile.mkdirs() }
     environment("VK_IMPLICIT_LAYER_PATH", implicitLayers.get().asFile.absolutePath)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+tasks.withType<Test>().configureEach {
+    System.getenv("LUMINA_TEST_VULKAN")?.let { environment("LUMINA_TEST_VULKAN", it) }
 }
 
 tasks.register<Test>("testOpacityMicromaps") {
@@ -231,12 +233,10 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	val dlssData = file("../mc-dlss/build/dlss-data")
 	dependsOn(gradle.includedBuild("mc-dlss").task(":streamline:provisionStreamlineSdk"))
 	providers.gradleProperty("devauth.enabled").orNull?.let { systemProperty("devauth.enabled", it) }
-	// Driver register/spill statistics per Lumina compute pipeline, logged as "lumina-pipeline".
 	providers.gradleProperty("profile.pipelineStats").orNull?.let { systemProperty("lumina.profile.pipelineStats", it) }
-	// VK_EXT_device_fault details in device-lost reports (GpuBreadcrumbs). On for dev runs; -Plumina.debug.deviceFault=false disables.
 	systemProperty("lumina.debug.deviceFault", providers.gradleProperty("lumina.debug.deviceFault").getOrElse("true"))
-	// Process/heap/NMT memory line every N seconds in run/logs (MemoryLog); -Plumina.memoryLog=0 disables.
 	systemProperty("lumina.memoryLog", providers.gradleProperty("lumina.memoryLog").getOrElse("30"))
+	providers.gradleProperty("lumina.memoryCapture").orNull?.let { systemProperty("lumina.memoryCapture", it) }
 	if (providers.gradleProperty("lumina.nmt").orNull == "true") jvmArgs("-XX:NativeMemoryTracking=summary")
 	providers.gradleProperty("devauth.account").orNull?.let { systemProperty("devauth.account", it) }
 	providers.gradleProperty("devauth.microsoft.oauth2.grant-flow").orNull?.let {
@@ -249,8 +249,6 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	systemProperty("MC_DEBUG_ENABLED", "true")
 	systemProperty("MC_DEBUG_HOTKEYS", "true")
 	args("--graphicsBackend", "vulkan")
-	//args("--quickPlaySingleplayer", "ray-tracing-test-place")
-	// Temporary device-loss probes; enable each independently with a Gradle property.
 	systemProperty("mc.dlss.sdk-path", dlssData.absolutePath)
 	systemProperty("mc.dlss.data-path", dlssData.absolutePath)
 	for (name in listOf("enabled", "mode", "preset", "rr-preset", "output-width", "output-height", "debug-log", "legacy-present", "profile-present-alternate")) {
@@ -263,25 +261,21 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	if (name == "runProfilePipeline") {
 		systemProperty("lumina.profile.directory", file("build/reports/gpu").absolutePath)
 		systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").orNull ?: "0")
-		// Wait for manual world entry, then include startup frames without settling or warmup.
 		systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").orNull ?: "0")
 		systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").orNull ?: "6000")
 		providers.gradleProperty("profile.taker").orNull?.let { systemProperty("lumina.profile.taker", it) }
 	}
-	// Converged reference + NEE-AT scoring, see ReferenceScenario. -Preference.views="x,y,z,yaw,pitch;..."
 	if (name == "runReference") {
 		val world = providers.gradleProperty("reference.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
 		args("--quickPlaySingleplayer", world)
 		systemProperty("lumina.reference.directory", file("build/reports/reference").absolutePath)
-		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "perf", "time", "views", "configs", "motion", "strafe", "strafeFrames")) {
+		for (name in listOf("frames", "measure", "warmup", "settleSeconds", "perf", "time", "views", "configs", "motion", "strafe", "strafeFrames", "freeze")) {
 			providers.gradleProperty("reference.$name").orNull?.let { systemProperty("lumina.reference.$name", it) }
 		}
-		// Shader-clock taker stages (TakerProfiler) alongside: -Pprofile.taker=true writes build/reports/gpu.
 		if (providers.gradleProperty("profile.taker").orNull == "true") {
 			systemProperty("lumina.profile.taker", "true")
 			systemProperty("lumina.profile.directory", file("build/reports/gpu").absolutePath)
 			systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").orNull ?: "300")
-			// Keep the capture inside the settle phase, after world load and streaming.
 			providers.gradleProperty("profile.warmup").orNull?.let { systemProperty("lumina.profile.warmup", it) }
 		}
 	}
@@ -402,7 +396,6 @@ val profileNsight = tasks.register("profileNsight") {
 		gradle.includedBuild("mc-dlss").task(":streamline:buildNativeDlss"),
 	)
 	doLast {
-		// -Pnsight.task=runReference traces a fixed reference view (its -Preference.* flags apply).
 		val runTask = tasks.named<JavaExec>(providers.gradleProperty("nsight.task").getOrElse("runProfilePipeline")).get()
 		val writeArgFile = generateSequence(runTask.javaClass as Class<*>?) { it.superclass }
 			.mapNotNull { type -> runCatching { type.getDeclaredMethod("writeArgFile") }.getOrNull() }
@@ -625,49 +618,5 @@ val cleanReports = tasks.register("cleanReports") {
 			logger.lifecycle("Cleaned heavy traces and dumps from docs/reports/")
 		}
 	}
-}
-
-val cleanCaptures = tasks.register("cleanCaptures") {
-	group = "verification"
-	description = "Removes RenderDoc .rdc frame captures from run/renderdoc"
-	doLast {
-		val renderDocDir = file("run/renderdoc")
-		if (renderDocDir.isDirectory) {
-			renderDocDir.listFiles { _, name -> name.endsWith(".rdc") }?.forEach { it.delete() }
-			logger.lifecycle("Cleaned RenderDoc captures from run/renderdoc/")
-		}
-	}
-}
-
-val cleanScreenshots = tasks.register("cleanScreenshots") {
-	group = "verification"
-	description = "Removes screenshots from run/screenshots"
-	doLast {
-		val screenshotsDir = file("run/screenshots")
-		if (screenshotsDir.isDirectory) {
-			screenshotsDir.listFiles()?.forEach { it.deleteRecursively() }
-			logger.lifecycle("Cleaned screenshots from run/screenshots/")
-		}
-	}
-}
-
-val cleanTestWorlds = tasks.register("cleanTestWorlds") {
-	group = "verification"
-	description = "Removes duplicate Codex Streaming Verification worlds from run/saves"
-	doLast {
-		val savesDir = file("run/saves")
-		if (savesDir.isDirectory) {
-			savesDir.listFiles { _, name -> name.startsWith("Codex Streaming Verification") }?.forEach {
-				it.deleteRecursively()
-			}
-			logger.lifecycle("Cleaned duplicate verification worlds from run/saves/")
-		}
-	}
-}
-
-val cleanAllGarbage = tasks.register("cleanAllGarbage") {
-	group = "verification"
-	description = "Runs all Lumina cleanup maintenance tasks to reclaim disk space"
-	dependsOn(cleanReports, cleanCaptures, cleanScreenshots, cleanTestWorlds)
 }
 

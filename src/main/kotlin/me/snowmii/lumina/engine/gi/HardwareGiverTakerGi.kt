@@ -30,18 +30,14 @@ import java.util.ArrayList
 import java.util.HashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Taker specialization bit: the RR guide pass after the path pass (atMode bit 4). */
 private const val GUIDE_PASS = 16
-/** Taker specialization bit: the NEE-AT pass over the path pass's stored requests (atMode bit 5). */
 private const val NEE_PASS = 32
-/** Taker specialization bit: the glass-shadow pass over the connections the NEE pass queued (atMode bit 6). */
 private const val GLASS_PASS = 64
+private const val SPLAT_PASS = 128
 
-/** Primary-surface BSDF transport, NEE-AT and reference accumulation. */
 object HardwareGiverTakerGi : AutoCloseable {
 
     private val logger = LoggerFactory.getLogger("lumina-giver-taker-gi")
-    // Diagnostic capture override; ordinary gameplay always advances the sampling sequence.
     private val profileSeed: Int? = if (System.getProperty("lumina.profile.directory") != null)
         Integer.getInteger("lumina.profile.seed") else null
     @Volatile private var context: VulkanContext? = null
@@ -85,22 +81,25 @@ object HardwareGiverTakerGi : AutoCloseable {
                     }
                 }
                 descriptorRing = CompletionRing(HardwareRayPipeline.SETTINGS_RING)
-                state = HardwareGiverTakerGiState(registered)
                 neeAtPreparePipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_prepare.spv").also { pipeline ->
                     repeat(9) { pipeline.specialization = it }
                 }
                 environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv")
                 skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv")
                 sharcResolvePipeline = createPipeline(registered, "assets/lumina/shaders/sharc_resolve.spv")
-                val takerSpecs = intArrayOf(0, 1, 2, 3, GUIDE_PASS or 1, GUIDE_PASS or 3, NEE_PASS or 1, NEE_PASS or 5,
-                    GLASS_PASS or 1, GLASS_PASS or 5)
-                takerPipeline = createPipeline(registered, "assets/lumina/shaders/taker_gi_hw.spv").also { pipeline ->
+                val takerSpecs = intArrayOf(
+                    0, 1, 2, 3,
+                    GUIDE_PASS or 1, GUIDE_PASS or 3,
+                    NEE_PASS or 1, NEE_PASS or 5,
+                    GLASS_PASS or 1, GLASS_PASS or 5,
+                    SPLAT_PASS or 1, SPLAT_PASS or 5,
+                )
+                takerPipeline = createPipeline(registered, "assets/lumina/shaders/path_trace.spv").also { pipeline ->
                     for (spec in takerSpecs) pipeline.specialization = spec
                 }
-                // Match the opt-in device feature request in LuminaVkBootstrap.
                 takerProfilePipeline = if (java.lang.Boolean.getBoolean("lumina.profile.taker")) {
                     runCatching {
-                        createProfilePipeline(registered, "assets/lumina/shaders/taker_gi_profile.spv").also { pipeline ->
+                        createPipeline(registered, "assets/lumina/shaders/path_trace_profile.spv").also { pipeline ->
                             for (spec in takerSpecs) pipeline.specialization = spec
                         }
                     }.onFailure {
@@ -109,7 +108,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                 } else null
                 takerProfiler = TakerProfiler(registered)
                 exposureMeter = ExposureMeter(registered)
-                radianceReadback = RadianceReadback(registered)
                 LuminaExposure.reset()
                 takerOutput = HardwareRayOutput(registered)
                 guideOutputs = mapOf(
@@ -133,7 +131,6 @@ object HardwareGiverTakerGi : AutoCloseable {
 
     fun pollExposure() { exposureMeter?.poll() }
 
-    /** Latest resolved radiance and guide validity (reference tool), see [RadianceReadback.poll]. */
     internal fun pollRadiance(): Pair<RadianceReadback.Frame, Pair<Int, Int>>? {
         val readback = radianceReadback ?: return null
         return readback.poll()?.let { it to readback.size() }
@@ -163,12 +160,10 @@ object HardwareGiverTakerGi : AutoCloseable {
         state?.sharc?.markBlockChanged(pos)
     }
 
-    /** One command buffer: taker, copy. */
     fun render(frame: GiverTakerFrame): Boolean {
         if (System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1") return false
         if (!HardwareRaySupport.available() || frame.width <= 0 || frame.height <= 0) return false
         val activeContext = context ?: return false
-        val activeState = state ?: return false
         val taker = takerPipeline ?: return false
         val neeAtPrepare = neeAtPreparePipeline ?: return false
         val environment = environmentPipeline ?: return false
@@ -179,10 +174,12 @@ object HardwareGiverTakerGi : AutoCloseable {
         return try {
             if (frame.anchorVersion != accelerationBindings.anchorVersion) return false
             runCatching {
+                val activeState = state ?: HardwareGiverTakerGiState(activeContext).also { state = it }
                 val lights = activeState.lightsForFrame(LuminaConfig.neeAt && frame.neeAtScene != null)
                 val sharcResolve = sharcResolvePipeline?.takeIf {
                     lights != null && LuminaConfig.sharc && !LuminaConfig.referenceMode
                 }
+                if (radianceReadback == null) radianceReadback = RadianceReadback(activeContext)
                 val commandBuffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_COMMAND).use {
                     activeContext.allocateRecordingCommandBuffer()
                 }
@@ -190,7 +187,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                 output.transitionLayoutIfNeeded(commandBuffer)
                 storageGuidesMap.clear()
                 for ((bindingId, guide) in guideOutputs) {
-                    // Missing reprojection for one frame must not destroy/recreate every full-size guide.
                     val binding = if (frame.specularReprojection != null) guide.ensure(frame.width, frame.height)
                         else guide.bindingOrCreateDummy()
                     guide.transitionLayoutIfNeeded(commandBuffer)
@@ -218,7 +214,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                             maxDistance = frame.accelMaxDistance,
                             rrGuides = frame.specularReprojection != null,
                             diffuseBounces = LuminaConfig.diffuseMaxBounces,
-                            neeAt = LuminaConfig.neeAt,
+                            neeAt = lights != null,
                             neeCandidates = LuminaConfig.neeAtCandidates,
                             referenceMode = LuminaConfig.referenceMode,
                             fixedSeed = profileSeed,
@@ -235,7 +231,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                         reference.release()
                         StorageBufferBinding(activeState.unusedStorage.handle())
                     }
-                    val settings = buildSettings(frame, sharc = sharcResolve != null)
+                    val settings = buildSettings(frame, neeAt = lights != null, sharc = sharcResolve != null)
                     extraStorageMap[HardwareGiverTakerGiLayout.SKY_CACHE_BINDING] = StorageBufferBinding(activeState.skyCache.handle())
 
                     val albedoBinding = requireBinding(frame.albedo)
@@ -248,7 +244,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                     updateBindings(environment, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides)
                     updateBindings(sky, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides)
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_SKY_CACHE).use {
-                        // The previous frame's sky readers precede this rewrite in queue order.
                         recordComputeBarrier(commandBuffer)
                         sky.dispatchGroups(commandBuffer, (GpuSkyCache.WIDTH + GpuSkyCache.GROUP_X - 1) / GpuSkyCache.GROUP_X,
                             (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y)
@@ -268,7 +263,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_NEE_AT).use {
                             val groups = (lights.lightCount + 64) / 64
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
-                                // Phase 0 neither reads nor writes the environment records; its barrier orders them for phase 2.
                                 environment.dispatchGroups(commandBuffer, 1, 1)
                             }
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-histogram").use {
@@ -291,7 +285,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                                 recordComputeBarrier(commandBuffer)
                             }
                             LuminaFrameProfiler.gpu(commandBuffer, "g-nee-feedback").use {
-                                // Reproject once, blend the half-resolution layer, then merge it back.
                                 neeAtPrepare.specialization = 5
                                 neeAtPrepare.dispatch(commandBuffer, frame.width, frame.height, phase = 5)
                                 recordComputeBarrier(commandBuffer)
@@ -318,35 +311,48 @@ object HardwareGiverTakerGi : AutoCloseable {
 
                     val activeTaker = if (profileBuffer != null && profilePipeline != null) profilePipeline else taker
                     val rrGuides = frame.specularReprojection != null
-                    val pathSpec = (if (LuminaConfig.neeAt) 1 else 0) or
+                    val pathSpec = (if (lights != null) 1 else 0) or
                         (if (rrGuides) 2 else 0) or (if (LuminaConfig.referenceMode) 4 else 0) or
                         (if (!LuminaConfig.referenceMode && LuminaConfig.takerSamplesPerPixel > 1) 8 else 0)
-                    // Matches the shader's sample count (settings sunDirection.w); each sample is its own dispatch.
                     val samples = if (pathSpec and 8 != 0) frame.takerSamplesPerPixel.coerceIn(1, 16) else 1
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         activeTaker.useSettingsOf(taker)
                         updateBindings(activeTaker, albedoBinding, normalBinding, storageOutput, accelerationBindings, storageGuides, profileBuffer)
                         for (sample in 0 until samples) {
-                            if (sample > 0) recordComputeBarrier(commandBuffer)
+                            if (sample > 0) {
+                                recordComputeBarrier(commandBuffer)
+                            }
                             activeTaker.specialization = pathSpec
-                            activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
-                            // RR guides, and the camera fog when the NEE pass finishes the pixel.
-                            if (sample == 0 && (rrGuides || (LuminaConfig.neeAt && LuminaConfig.tyndallEffect))) {
+                            LuminaFrameProfiler.gpu(commandBuffer, "g-taker-path").use {
+                                activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                            }
+                            if (sample == 0 && rrGuides) {
                                 recordComputeBarrier(commandBuffer)
                                 activeTaker.specialization = pathSpec or GUIDE_PASS
-                                activeTaker.dispatch(commandBuffer, frame.width, frame.height)
+                                LuminaFrameProfiler.gpu(commandBuffer, "g-taker-guides").use {
+                                    activeTaker.dispatch(commandBuffer, frame.width, frame.height)
+                                }
                             }
-                            // NEE-AT runs as its own pass over the requests the path pass stored.
-                            if (LuminaConfig.neeAt) {
+                            if (lights != null) {
+                                val tailSpec = pathSpec and (1 or 4 or 8)
                                 recordComputeBarrier(commandBuffer)
-                                activeTaker.specialization = NEE_PASS or (pathSpec and (1 or 4 or 8))
+                                activeTaker.specialization = NEE_PASS or tailSpec
                                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER_NEE).use {
-                                    activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
-                                    // Shadow rays the NEE pass found meeting glass or water; queue entries
-                                    // fill workgroups in order and the excess groups exit at once.
+                                    LuminaFrameProfiler.gpu(commandBuffer, "g-taker-nee-evaluate").use {
+                                        activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                    }
                                     recordComputeBarrier(commandBuffer)
-                                    activeTaker.specialization = GLASS_PASS or (pathSpec and (1 or 4 or 8))
-                                    activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                    activeTaker.specialization = GLASS_PASS or tailSpec
+                                    LuminaFrameProfiler.gpu(commandBuffer, "g-taker-nee-glass").use {
+                                        activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                    }
+                                    if (LuminaConfig.tyndallEffect && LuminaConfig.tyndallLightLines) {
+                                        recordComputeBarrier(commandBuffer)
+                                        activeTaker.specialization = SPLAT_PASS or tailSpec
+                                        LuminaFrameProfiler.gpu(commandBuffer, "g-taker-nee-splats").use {
+                                            activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = sample)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -358,7 +364,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                     recordComputeBarrier(commandBuffer)
 
                     if (me.snowmii.lumina.ReferenceScenario.wantsRadiance()) {
-                        // Color first, then the RGBA16F RR guides when they are written this frame.
                         val guides = if (frame.specularReprojection != null) listOfNotNull(
                             storageGuides[HardwareGiverTakerGiLayout.NORMAL_OUTPUT_BINDING],
                             storageGuides[HardwareGiverTakerGiLayout.DIFFUSE_OUTPUT_BINDING],
@@ -367,7 +372,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                         radianceReadback?.record(commandBuffer, listOf(storageOutput) + guides, frame.width, frame.height)
                     }
 
-                    // Meter only after all lighting/reconstruction passes have finished.
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_EXPOSURE).use {
                         exposureMeter?.record(commandBuffer, albedoBinding, normalBinding,
                             storageOutput)
@@ -418,7 +422,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 true
             }.onFailure { error ->
                 neeAtReprojection.invalidate()
-                activeState.invalidate()
+                state?.invalidate()
                 logger.warn("Primary-surface path tracing failed", error)
             }.getOrDefault(false)
         } finally {
@@ -439,10 +443,9 @@ object HardwareGiverTakerGi : AutoCloseable {
         extraTexturesList[6] = requireBinding(frame.geometricNormal)
         extraTexturesList[7] = requireBinding(frame.sceneColor)
         extraTexturesList[8] = requireBinding(frame.sceneDepth)
-        val lightScene = frame.neeAtScene
         extraStorageMap[HardwareGiverTakerGiLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
-            if (lights != null && lightScene != null) lights.prepare(commandBuffer, slot, frame, lightScene)
-            else activeState.unusedStorage.handle()
+            lights?.prepare(commandBuffer, slot, frame, requireNotNull(frame.neeAtScene))
+                ?: activeState.unusedStorage.handle()
         )
         extraStorageMap[HardwareGiverTakerGiLayout.NEE_AT_COMPACT_SAMPLES_BINDING] =
             extraStorageMap.getValue(HardwareGiverTakerGiLayout.NEE_AT_STORAGE_BINDING)
@@ -489,10 +492,7 @@ object HardwareGiverTakerGi : AutoCloseable {
         }
     }
 
-    private fun buildSettings(frame: GiverTakerFrame, sharc: Boolean): ByteBuffer {
-        // Raster positions and mc-dlss reprojection are camera-relative. Both surface and eye
-        // receive the same anchor offset; subtracting the eye before clip projection cancels
-        // that offset, so an anchor transition does not invalidate or translate clip history.
+    private fun buildSettings(frame: GiverTakerFrame, neeAt: Boolean, sharc: Boolean): ByteBuffer {
         val buffer = settingsScratch?.clear()
             ?: MemoryUtil.memAlloc(HardwareRayPipeline.SETTINGS_SIZE).also { settingsScratch = it }
         val reference = if (LuminaConfig.referenceMode) checkNotNull(state).reference.progress else null
@@ -515,6 +515,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                         (if (frame.cameraInWater) 16 else 0) or
                         (if (LuminaConfig.tyndallEffect) 32 else 0) or
                         (if (sharc) 64 else 0) or
+                        (if (LuminaConfig.tyndallLightLines) 128 else 0) or
                         (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
                     reference?.priorSamples ?: -1,
                 )
@@ -534,7 +535,7 @@ object HardwareGiverTakerGi : AutoCloseable {
                 )
                 .putMat4f(neeAtReprojection.matrix(frame))
                 .putIVec4(
-                    if (LuminaConfig.neeAt) 1 else 0,
+                    if (neeAt) 1 else 0,
                     LuminaConfig.neeAtCandidates,
                     LuminaConfig.neeAtLocalShare or (LuminaConfig.neeAtGlobalFeedback shl 8) or
                         (LuminaConfig.russianRouletteStart shl 16) or (LuminaConfig.neeAtMaxVertex shl 24),
@@ -600,18 +601,12 @@ object HardwareGiverTakerGi : AutoCloseable {
         extraStorageBufferBindings = HardwareGiverTakerGiLayout.STORAGE_BINDINGS,
     )
 
-    private fun createProfilePipeline(context: VulkanContext, shader: String) = HardwareRayPipeline(
-        context = context,
-        shaderResource = shader,
-        descriptorCount = HardwareGiverTakerGiLayout.DESCRIPTOR_COUNT,
-        tlasBinding = 5,
-        geometryTableBinding = 7,
-        extraStorageBufferBindings = HardwareGiverTakerGiLayout.STORAGE_BINDINGS,
-    )
-
     private fun closeResources() {
-        context?.waitForDeviceIdle()
-        neeAtReprojection.invalidate()
+        context?.let {
+            it.waitForDeviceIdle()
+            it.completeAfterDeviceIdle()
+        }
+        releaseWorldResources()
         neeAtPreparePipeline?.close()
         neeAtPreparePipeline = null
         environmentPipeline?.close()
@@ -628,17 +623,10 @@ object HardwareGiverTakerGi : AutoCloseable {
         takerProfiler = null
         exposureMeter?.close()
         exposureMeter = null
-        radianceReadback?.close()
-        radianceReadback = null
-        takerOutput?.close()
         takerOutput = null
-        guideOutputs.values.forEach { it.close() }
         guideOutputs = emptyMap()
-        lastDirectGuides = null
         settingsScratch?.let { MemoryUtil.memFree(it) }
         settingsScratch = null
-        state?.close()
-        state = null
         context = null
     }
 }

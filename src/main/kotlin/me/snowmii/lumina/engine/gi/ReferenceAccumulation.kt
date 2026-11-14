@@ -7,7 +7,6 @@ import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.lwjgl.vulkan.VK10
 
-/** RTXPT-style raw running mean. One GPU vec4 per pixel; no CPU image or per-frame readback. */
 internal class ReferenceAccumulation(private val context: VulkanContext) : AutoCloseable {
     private var buffer: DeviceBuffer? = null
     private var width = 0
@@ -42,7 +41,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode()); add(LuminaConfig.russianRouletteStart); add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
-        add(LuminaConfig.tyndallEffect.hashCode()); add(LuminaConfig.tyndallDensity.hashCode()); add(LuminaConfig.waterTyndallDensity.hashCode())
+        add(LuminaConfig.tyndallEffect.hashCode()); add(LuminaConfig.tyndallLightLines.hashCode()); add(LuminaConfig.tyndallDensity.hashCode()); add(LuminaConfig.waterTyndallDensity.hashCode())
         add(LuminaConfig.neeAtCandidates); add(LuminaConfig.neeAtLocalShare)
         add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.neeAtMaxVertex); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
@@ -66,7 +65,6 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
     override fun close() { buffer?.destroy(context.requireVkDevice()); buffer = null }
 }
 
-/** Advance only after submission. Prewarming trains NEE-AT without including its startup images. */
 internal class ReferenceProgress {
     var samples = 0
         private set

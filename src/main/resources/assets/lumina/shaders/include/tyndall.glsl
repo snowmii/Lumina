@@ -1,108 +1,93 @@
 #ifndef LUMINA_TYNDALL_GLSL
 #define LUMINA_TYNDALL_GLSL
 
-#include "height_fog.glsl"
+bool luminaTyndallEnabled() { return (samplingInfo.z & 32) != 0; }
 
-vec3 luminaCameraRayDirection(vec2 uv) {
-    vec2 ndc = uv * 2.0 - 1.0;
-    // View ray at z = -1; [2][0] / [2][1] carry the sub-pixel jitter.
-    vec3 viewRay = vec3((ndc.x + projection[2][0]) / projection[0][0], (ndc.y + projection[2][1]) / projection[1][1], -1.0);
-    return normalize(mat3(viewToWorld) * viewRay);
+float luminaTyndallDensity() { return uintBitsToFloat(uint(samplingInfo.z) & 0xffffff00u); }
+float luminaWaterTyndallDensity() { return skyColor.w > 0.0 ? skyColor.w : 0.08; }
+
+const float LUMINA_HAZE_RANGE = 32.0;
+
+float luminaHazeBudget(float remaining) { return max(remaining - traceParams.x + LUMINA_HAZE_RANGE, 0.0); }
+
+vec3 luminaMediumTransmittance(float distance, float remaining, bool water) {
+    distance = max(distance, 0.0);
+    if (!water) return vec3(luminaTyndallEnabled() ? exp(-luminaTyndallDensity() * min(distance, luminaHazeBudget(remaining))) : 1.0);
+    float scattering = luminaTyndallEnabled() ? luminaWaterTyndallDensity() : 0.0;
+    return exp(-(LUMINA_WATER_ABSORPTION + scattering) * distance);
 }
 
-vec3 luminaEvaluateSegmentTyndall(
-    vec3 origin,
-    vec3 direction,
-    float maxDist,
-    float density,
-    bool inWater,
-    inout uint seed
-) {
-    if (maxDist <= 0.0) return vec3(0.0);
+float luminaTyndallPhase(float cosTheta, bool water) {
+    cosTheta = clamp(cosTheta, -1.0, 1.0);
+    if (water) return luminaMiePhase(cosTheta, 0.85);
+    return mix(luminaMiePhase(cosTheta, 0.68), LUMINA_ISOTROPIC_PHASE, 0.25);
+}
 
-    // Same horizon clipping as the sky-miss path: no shafts once the disk is below the terrain horizon.
-    vec3 sunDir = normalize(sunDirection.xyz);
-    float sunElevation = asin(clamp(sunDir.y, -1.0, 1.0));
-    float sunIntensity = celestialParams.x * luminaSunHorizonOverlap(sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
-    float moonIntensity = celestialParams.y * luminaSunHorizonOverlap(-sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
-    float totalIntensity = sunIntensity + moonIntensity;
-    if (!(totalIntensity > 1.0e-5)) return vec3(0.0);
+vec3 luminaSampleTyndallPhase(vec3 forward, bool water, inout uint seed, out float pdf) {
+    float u = luminaNextFloat(seed);
+    float cosTheta;
+    if (!water && u >= 0.75) {
+        cosTheta = 1.0 - 2.0 * ((u - 0.75) / 0.25);
+    } else {
+        float g = water ? 0.85 : 0.68;
+        if (!water) u /= 0.75;
+        float q = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        cosTheta = clamp((1.0 + g * g - q * q) / (2.0 * g), -1.0, 1.0);
+    }
+    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    float phi = 2.0 * LUMINA_PI * luminaNextFloat(seed);
+    vec3 t, b;
+    luminaOrthonormalBasis(forward, t, b);
+    pdf = luminaTyndallPhase(cosTheta, water);
+    return normalize(sinTheta * (t * cos(phi) + b * sin(phi)) + forward * cosTheta);
+}
 
-    // Pick sun or moon according to relative energy
-    bool moon = luminaNextFloat(seed) * totalIntensity >= sunIntensity;
-    float lightIntensity = moon ? moonIntensity : sunIntensity;
-    if (!(lightIntensity > 0.0)) return vec3(0.0);
+vec3 luminaSampleTyndallSegment(float distance, float scattering, bool water, inout uint seed, out float t) {
+    vec3 absorption = water ? LUMINA_WATER_ABSORPTION : vec3(0.0);
+    float rate = scattering + min(absorption.r, min(absorption.g, absorption.b));
+    float depth = rate * distance;
+    float u = luminaNextFloat(seed);
+    if (depth < 0.001) {
+        t = u * distance;
+        return (scattering * distance) * exp(-(absorption + scattering) * t);
+    }
+    float fraction = 1.0 - exp(-depth);
+    float x = u * fraction;
+    t = min((x < 0.001 ? x * (1.0 + 0.5 * x) : -log(1.0 - x)) / rate, distance);
+    return (scattering * fraction / rate) * exp(-(absorption + (scattering - rate)) * t);
+}
 
-    vec3 externalDirection = moon ? -sunDir : sunDir;
-    vec3 internalDirection = externalDirection;
-    float jacobian = 1.0;
+float luminaTyndallFreeFlight(float scattering, inout uint seed) {
+    float u = luminaNextFloat(seed);
+    return (u < 0.001 ? u * (1.0 + 0.5 * u) : -log(1.0 - u)) / scattering;
+}
 
+struct LuminaVolumeReservoir {
+    float weight;
+    vec3 color, position, direction;
+    float remaining;
+    bool water;
+};
+
+bool luminaConsiderVolumeSegment(inout LuminaVolumeReservoir reservoir, vec3 origin, vec3 direction,
+    float distance, float remaining, bool water, vec3 throughput, inout uint seed) {
+    float scattering = water ? luminaWaterTyndallDensity() : luminaTyndallDensity();
+    if (!water) distance = min(distance, luminaHazeBudget(remaining));
+    if (!(distance > 0.0) || !(scattering > 0.0)) return false;
     float t;
-    vec3 scatterWeight;
-    float phase;
-
-    if (inWater) {
-        // --- Underwater transport: preserved for vivid ocean crepuscular rays ---
-        float sigma_s = luminaWaterTyndallDensity();
-        vec3 extinction = LUMINA_WATER_ABSORPTION + vec3(sigma_s);
-        float rate = min(extinction.r, min(extinction.g, extinction.b));
-        float opticalDepth = rate * maxDist;
-        float fraction = 1.0 - exp(-opticalDepth);
-        float u = luminaNextFloat(seed);
-        t = opticalDepth < 0.001 ? u * maxDist : -log(max(1.0 - u * fraction, 1.0e-7)) / rate;
-
-        scatterWeight = opticalDepth < 0.001
-            ? vec3(sigma_s * maxDist) * exp(-extinction * t)
-            : (sigma_s * fraction / rate) * exp(-(extinction - vec3(rate)) * t);
-
-        if (!atWaterDirection(externalDirection, vec3(0, 1, 0), LUMINA_WATER_IOR,
-            internalDirection, jacobian)) return vec3(0.0);
-
-        phase = luminaMiePhase(dot(direction, internalDirection), 0.85);
-    } else {
-        // --- Air transport: world-anchored height fog ---
-        // Distance follows sigma(t) T(0, t) exactly, so the weight is the segment's scattered fraction.
-        float h0 = luminaFogHeight(origin);
-        float opticalDepth = density * luminaFogPath(h0, direction.y, maxDist);
-        float u = luminaNextFloat(seed);
-        if (opticalDepth < 1.0e-6) {
-            t = u * maxDist;
-            scatterWeight = vec3(density * luminaFogRelativeDensity(h0 + direction.y * t) * maxDist);
-        } else {
-            float fraction = luminaOneMinusExp(opticalDepth);
-            float depth = -luminaLog1p(-u * fraction);
-            t = clamp(luminaFogPathInverse(h0, direction.y, depth / density), 0.0, maxDist);
-            scatterWeight = vec3(fraction);
-        }
-
-        // Balanced phase function: brilliant forward halo towards sun + visible side beams
-        float cosTheta = dot(direction, internalDirection);
-        phase = mix(luminaMiePhase(cosTheta, 0.68), LUMINA_ISOTROPIC_PHASE, 0.25);
+    vec3 contribution = throughput * luminaSampleTyndallSegment(distance, scattering, water, seed, t);
+    float w = luminaLuminance(contribution);
+    if (!(w > 0.0) || !luminaFinite(contribution)) return false;
+    reservoir.weight += w;
+    if (luminaNextFloat(seed) * reservoir.weight < w) {
+        reservoir.color = contribution / w;
+        reservoir.position = origin + direction * t;
+        reservoir.direction = direction;
+        reservoir.remaining = max(remaining - t, 0.001);
+        reservoir.water = water;
+        return true;
     }
-
-    vec3 samplePos = origin + direction * t;
-
-    // Connect to celestial source through scene geometry (and water interface if submerged)
-    vec3 transmission;
-    float boundary;
-    int rays;
-    bool inGlass;
-    if (!atTraceDistantConnection(samplePos, internalDirection, traceParams.x,
-        inWater ? LUMINA_WATER_IOR : 0.0, moon ? 1u : 0u, externalDirection,
-        transmission, boundary, rays, inGlass)) return vec3(0.0);
-
-    if (inWater) {
-        transmission *= vec3(exp(-luminaWaterTyndallDensity() * boundary));
-    } else {
-        transmission *= exp(-density * luminaFogPath(luminaFogHeight(samplePos), internalDirection.y, boundary));
-    }
-
-    // Atmospheric transmittance shared with the sky disks and direct light; the moon keeps its cool tint.
-    vec3 lightColor = luminaCachedCelestialTransmittance(moon) * (moon ? vec3(0.75, 0.88, 1.15) : vec3(1.0));
-
-    vec3 inScattered = scatterWeight * transmission * lightColor * totalIntensity * jacobian * phase;
-    if (!luminaFinite(inScattered)) inScattered = vec3(0.0);
-    return inScattered;
+    return false;
 }
 
 #endif

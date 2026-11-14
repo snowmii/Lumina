@@ -16,7 +16,7 @@ import moderngl
 shaders = ROOT / "src/main/resources/assets/lumina/shaders"
 atmosphere = (shaders / "include/atmosphere.glsl").read_text(encoding="utf-8")
 ctx = moderngl.create_standalone_context(require=430)
-ctx.disable_direct(0x0BD0)  # GL_DITHER: test shader dithering, matching the Vulkan path.
+ctx.disable_direct(0x0BD0)
 compute = ctx.compute_shader("#version 430\n" + atmosphere + """
 layout(local_size_x = 1) in;
 layout(std430, binding = 0) buffer Result { vec4 result; };
@@ -47,7 +47,6 @@ assert blue[2] > blue[0] > 0, ("Day sky must scatter blue light", blue)
 assert max(evaluate((0, 1, 0), solar=0, lunar=0)) == 0
 assert max(evaluate((0, 1, 0), sun=(0, -1, 0), solar=0, lunar=0.03)) > 0.1
 
-# Swapping sun and moon must preserve the angular scattering pattern (up to lunar tint).
 direction = (0.1, 1, 0)
 day = evaluate(direction, radius=0)
 night = evaluate(direction, sun=(0, -1, 0), solar=0, lunar=1, radius=0)
@@ -60,7 +59,6 @@ for elevation in (-6, -3, 0, 3, 45, 90):
     for y in (-1, -0.01, 0, 0.01, 1):
         evaluate((1, y, 0), sun=sun)
 
-# Compile and draw the actual raster fragment shader, with equivalent standalone uniforms.
 fragment = (shaders / "sky_atmosphere.fsh").read_text(encoding="utf-8")
 fragment = fragment.replace("#version 330", "#version 430")
 fragment = fragment.replace("#include <lumina:atmosphere.glsl>", atmosphere)
@@ -76,7 +74,6 @@ void main() {
 }
 """
 program = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
-# Minecraft's reverse-Z, Y-flipped perspective. Looking forward along -Z.
 program["ProjMat"].write(struct.pack("16f", 1,0,0,0, 0,-1,0,0, 0,0,0,-1, 0,0,0.05,0))
 program["ModelViewMat"].write(struct.pack("16f", 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1))
 sun = (0, 0.5, -1)
@@ -95,27 +92,22 @@ def pixel(x, y):
 
 assert min(pixel(50, 25)) > 10, ("Sun must retain HDR highlights at the correct position", pixel(50, 25))
 assert max(pixel(50, 75)) < 0.2, ("Sky must not be mirrored vertically", pixel(50, 75))
-# Raster and ray misses must agree in linear HDR, within half-float precision.
 radiance = evaluate((0, -(10.5 / 101 * 2 - 1), -1), sun=sun, radius=0.04)
 for actual, linear in zip(pixel(50, 10), radiance):
     assert math.isclose(actual, linear, rel_tol=0.002, abs_tol=1e-7), (actual, linear)
 
-# The production screen pass must draw the procedural moon as well as its scattering.
 program["TextureMat"].write(struct.pack("16f", *(-c for c in sun),0, *sun,0.03, 0.04,0,0,0, 0,0,0,1))
 ctx.vertex_array(program, []).render(vertices=3)
 pixels = struct.unpack("%df" % (101 * 101 * 4), target.read(components=4, dtype="f4"))
 assert min(pixel(50, 25)) > 0.1, ("Procedural moon missing from screen sky", pixel(50, 25))
 assert max(pixel(50, 10)) < 0.1, "Night scattering should remain darker than the moon"
 
-# Night gradients keep many sub-byte levels in the actual RGBA16F sky target.
 assert len({pixels[(y * 101 + 50)*4+2] for y in range(5, 20)}) > 10
 assert 0 < pixel(50, 10)[2] < 1 / 255
 
-# Scene preservation passes sky HDR unchanged, while opaque raster draws cover it.
 surface = (shaders / "pt_surface.fsh").read_text(encoding="utf-8").replace("#version 330", "#version 430")
 surface = surface.replace("#include <lumina:scene_radiance.glsl>", (shaders / "include/scene_radiance.glsl").read_text(encoding="utf-8"))
 compositor = ctx.program(vertex_shader=vertex, fragment_shader=surface)
-# Deliberately opaque alpha on uncovered background: alpha is not geometry coverage.
 raster = ctx.texture((6, 1), 4, struct.pack("24f", 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,0.5, 0.5,0.5,0.5,0, 0.5,0.5,0.5,0), dtype="f4")
 hdr_sky = ctx.texture((6, 1), 4, struct.pack("24e", 150,100,50,1, 0.0001,0.0002,0.0003,1, 150,100,50,1, 150,100,50,1, 1,1,1,1, 0,0,0,0), dtype="f2")
 raster.use(0)

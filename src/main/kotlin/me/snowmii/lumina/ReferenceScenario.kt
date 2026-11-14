@@ -11,13 +11,6 @@ import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.math.pow
 
-/**
- * Opt-in reference tool (`-Dlumina.reference.directory=...`, Gradle `runReference`). Per view: freeze the world,
- * average `frames` resolved-radiance frames (the RR input) into a converged reference, then for each config
- * (BSDF / NEE-AT by default) warm up and score `measure` frames against it: relMSE after normalizing
- * exposure (the testbed's metric), mean-brightness ratio (bias check), wall frame time and GPU GI time.
- * Writes reference/per-config PFM + PNG and `summary.csv`, then quits.
- */
 internal object ReferenceScenario {
     private val logger = LoggerFactory.getLogger("lumina-reference")
     private val directory = System.getProperty("lumina.reference.directory")?.let { Path.of(it) }
@@ -26,24 +19,21 @@ internal object ReferenceScenario {
     private val warmupFrames = Integer.getInteger("lumina.reference.warmup", 90)
     private val settleSeconds = Integer.getInteger("lumina.reference.settleSeconds", 20)
     private val dayTime = System.getProperty("lumina.reference.time")
-    /** "x,y,z,yaw,pitch;..."; empty: the player's position when the world loads. */
+    private val freezeTicks = System.getProperty("lumina.reference.freeze", "true").toBoolean()
     private val viewSpec = System.getProperty("lumina.reference.views").orEmpty()
-    /**
-     * Named test views in ray-tracing-test-place ("x,y,z,yaw,pitch"); `-Preference.views=` takes names or coordinates.
-     * The strafe test moves sideways from each, so these are also the RR ghosting scenarios.
-     */
     private val namedViews = mapOf(
-        "lantern" to "103.9469,-57.9375,-135.1685,-74.4355,7.2349",   // lantern-lit room (block light)
-        "sunroom" to "23.5376,-59.0,23.7,122.534,1.005",              // sunlit room
-        "wall" to "22.78,-59.0,33.897,-90.7,-0.4",                     // bounce-lit wall: black squares, blocky strips
-        "corridor" to "18.859,-59.0,-6.355,0.5,3.1",                   // facing south down the corridor: RR ghosts when strafing
-        "redstone" to "241.376,-56.0,-106.383,91.6,11.5",              // red-lit corridor, two redstone torches: RR boiling
-        "softedge" to "250.141,-56.011,-113.493,-89.5,5.0",            // floating concrete blocks under glowstone/glass: soft block edges
+        "lantern" to "103.9469,-57.9375,-135.1685,-74.4355,7.2349",
+        "sunroom" to "23.5376,-59.0,23.7,122.534,1.005",
+        "wall" to "22.78,-59.0,33.897,-90.7,-0.4",
+        "corridor" to "18.859,-59.0,-6.355,0.5,3.1",
+        "redstone" to "241.376,-56.0,-106.383,91.6,11.5",
+        "softedge" to "250.141,-56.011,-113.493,-89.5,5.0",
+        "prismarine" to "-34.011,-47.0,50.578,-3.7,0.8",
+        "dim" to "21.298,-59.0,45.113,114.1,6.9",
     )
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
     private val GPU_NEE_AT = LuminaFrameProfiler.Zone.GPU_NEE_AT.text
-    /** Settings a config can change, by name: getter and setter (Boolean knobs as 0/1). */
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
         "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
@@ -54,20 +44,19 @@ internal object ReferenceScenario {
         "historyDropoff" to ({ LuminaConfig.neeAtHistoryDropoff } to { v -> LuminaConfig.neeAtHistoryDropoff = v.toDouble() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
         "rrStart" to ({ LuminaConfig.russianRouletteStart } to { v -> LuminaConfig.russianRouletteStart = v.toInt() }),
-        "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "neeVertex" to ({ LuminaConfig.neeAtMaxVertex } to { v -> LuminaConfig.neeAtMaxVertex = v.toInt() }),
+        "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
+        "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),
+        "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
+        "tyndallDensity" to ({ LuminaConfig.tyndallDensity } to { v -> LuminaConfig.tyndallDensity = v.toDouble() }),
+        "waterDensity" to ({ LuminaConfig.waterTyndallDensity } to { v -> LuminaConfig.waterTyndallDensity = v.toDouble() }),
     )
     private fun String.flag() = this == "1" || this == "true"
 
-    /**
-     * `-Dlumina.reference.configs=name:knob=value,knob=value;...` with knobs from [knobs].
-     * Unnamed knobs keep the player's settings. Default: BSDF / NEE-AT.
-     * Index 0 is also the config the reference is rendered with.
-     */
     private val configs = (System.getProperty("lumina.reference.configs") ?: "bsdf:neeAt=0;nee-at:neeAt=1")
         .split(';').filter { it.isNotBlank() }.map { spec ->
             val name = spec.substringBefore(':')
@@ -80,7 +69,6 @@ internal object ReferenceScenario {
 
     private val motion = System.getProperty("lumina.reference.motion", "true").toBoolean()
     private const val MOTION_SETTLE = 150
-    /** Strafe: `-Preference.strafe` blocks over `-Preference.strafeFrames` frames (default 3 over 60). */
     private val MOTION_FRAMES = Integer.getInteger("lumina.reference.strafeFrames", 60).coerceAtLeast(2)
     private val MOTION_STRAFE = System.getProperty("lumina.reference.strafe", "3").toDouble()
     private var saveMovingRaw = false
@@ -88,6 +76,7 @@ internal object ReferenceScenario {
     private val GHOST_FRAMES = intArrayOf(1, 2, 4, 8, 16, 32, 64, 128)
     private const val FLICKER_FROM = 192
     private const val SETTLED_FROM = 224
+    private const val FLASH_TILE = 32
 
     private enum class Phase { START, SETTLE, REFERENCE, WARMUP, MEASURE, MOTION_A, MOTION_MOVE, MOTION_AFTER, DONE }
 
@@ -107,28 +96,21 @@ internal object ReferenceScenario {
     private var last: FloatArray? = null
     private val errors = ArrayList<Double>()
     private val brightness = ArrayList<Double>()
-    /** Invalid (NaN/Inf) pixels seen by the RR input readback: color, normal, diffuse, specular; frames with any. */
     private val invalid = LongArray(4)
     private var invalidFrames = 0
-    /** Per-pixel count of invalid RR color while measuring (saved as `*_invalid.png` when any). */
     private var invalidHits = IntArray(0)
-    /** GPU zone durations (ms) while measuring; wall time would include this tool's own readback. */
     private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_NEE_AT to ArrayList())
-    /** Wall time between frame starts while measuring (includes this tool's readback). */
     private val wallMs = ArrayList<Double>()
     private var lastTick = 0L
     private val rows = ArrayList<String>()
     private val zoneRows = ArrayList<String>()
-    /** Final (RR output, LDR) luma per captured frame after arrival, filled by async screenshot callbacks. */
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
     @Volatile private var shotWidth = 0
-    /** The player's settings, captured when the run starts and restored when it ends. */
     private var original: Map<String, String> = emptyMap()
 
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
-    /** `-Dlumina.reference.perf=true`: timing only. No reference, no radiance readback (it costs ~1 ms GPU and a lot of CPU). */
     private val perfOnly = java.lang.Boolean.getBoolean("lumina.reference.perf")
 
     @JvmStatic
@@ -144,7 +126,6 @@ internal object ReferenceScenario {
         if (phase == Phase.MEASURE) gpuMs.getOrPut(zone) { ArrayList() }.add(nanos / 1e6)
     }
 
-    /** Once per frame from the frame profiler. */
     fun tick(now: Long) {
         if (!active) return
         val mc = Minecraft.getInstance()
@@ -163,14 +144,14 @@ internal object ReferenceScenario {
                 mc.options.framerateLimit().set(260)
                 server.execute {
                     for (command in listOfNotNull("gamemode spectator @a", "gamerule advance_time false",
-                        "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze")) {
+                        "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze".takeIf { freezeTicks })) {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                     }
                 }
                 original = knobs.mapValues { (_, knob) ->
                     knob.first().let { if (it is Boolean) (if (it) "1" else "0") else it.toString() }
                 }
-                setConfig(configs[0].second) // settle in the reference config (a taker profile captures this phase)
+                setConfig(configs[0].second)
                 startView(now)
             }
             Phase.SETTLE -> {
@@ -222,8 +203,6 @@ internal object ReferenceScenario {
                 if (++count < measureFrames) return
                 if (motion) begin(Phase.MOTION_A, now) else nextConfig(mc, now)
             }
-            // Ray Reconstruction after a lateral strafe: settle at A, glide to the view pose B, then score the
-            // final image's convergence to its own settled state (ghosting) and frame-to-frame change (boiling).
             Phase.MOTION_A -> {
                 checkValidity()
                 place(player, 0.0)
@@ -233,7 +212,6 @@ internal object ReferenceScenario {
                 checkValidity()
                 place(player, ++count / MOTION_FRAMES.toDouble())
                 if (count == MOTION_FRAMES / 2) {
-                    // Mid-strafe: the RR output and the next raw RR input, as images.
                     shoot(mc, -1)
                     saveMovingRaw = true
                 }
@@ -266,7 +244,6 @@ internal object ReferenceScenario {
         else finish(mc)
     }
 
-    /** t = 0: MOTION_STRAFE blocks left of the view pose, t = 1: the view pose; client-side, no interpolation. */
     private fun place(player: net.minecraft.world.entity.player.Player, t: Double) {
         val v = views[view]
         val yaw = Math.toRadians(v[3])
@@ -293,14 +270,9 @@ internal object ReferenceScenario {
         }
     }
 
-    /**
-     * ghost_k: mean |luma(k) - settled| / mean(settled) after arrival (settled: mean of the last 32 frames), each frame
-     * scaled to the settled mean first so auto-exposure catching up is not counted; flicker: the same between
-     * consecutive settled-phase frames. Frame 1 and the settled image are saved as PNG.
-     */
     private fun scoreMotion(): String {
         val settledFrames = (SETTLED_FROM..AFTER_FRAMES).mapNotNull { shots[it] }
-        if (settledFrames.isEmpty()) return GHOST_FRAMES.joinToString(",") { "NaN" } + ",NaN,NaN"
+        if (settledFrames.isEmpty()) return GHOST_FRAMES.joinToString(",") { "NaN" } + ",NaN,NaN,NaN"
         val settled = FloatArray(settledFrames[0].size)
         for (f in settledFrames) for (i in settled.indices) settled[i] += f[i] / settledFrames.size
         val settledMean = settled.average().coerceAtLeast(1e-6)
@@ -320,8 +292,6 @@ internal object ReferenceScenario {
             val b = shots[t - 1] ?: return@mapNotNull null
             mae(a, b)
         }
-        // Per-pixel flicker map: mean |change| between consecutive settled frames, in 8-bit display levels;
-        // white = 4 levels or more. p99 = the flicker of the worst 1% of pixels, in display levels.
         val perPixel = FloatArray(settled.size)
         var pairs = 0
         for (t in FLICKER_FROM + 1..AFTER_FRAMES) {
@@ -333,8 +303,28 @@ internal object ReferenceScenario {
         if (pairs > 0) for (i in perPixel.indices) perPixel[i] /= pairs
         writeLuma("v${view}_${name}_flicker", FloatArray(perPixel.size) { perPixel[it] / 4f })
         val p99 = perPixel.sortedArray().let { it[((it.size - 1) * 0.99).toInt()] }
+        val width = shotWidth
+        val height = settled.size / width
+        val tilesX = width / FLASH_TILE
+        val tilesY = height / FLASH_TILE
+        fun tiles(luma: FloatArray) = FloatArray(tilesX * tilesY) { t ->
+            val x0 = t % tilesX * FLASH_TILE
+            val y0 = t / tilesX * FLASH_TILE
+            var sum = 0f
+            for (y in y0..<y0 + FLASH_TILE) for (x in x0..<x0 + FLASH_TILE) sum += luma[y * width + x]
+            sum * 255f / (FLASH_TILE * FLASH_TILE)
+        }
+        val flashes = ArrayList<Float>()
+        var previous: FloatArray? = null
+        for (t in FLICKER_FROM..AFTER_FRAMES) {
+            val current = shots[t]?.let(::tiles)
+            if (current != null && previous != null) for (i in current.indices) flashes += kotlin.math.abs(current[i] - previous[i])
+            previous = current
+        }
+        val flashP99 = if (flashes.isEmpty()) Float.NaN else flashes.sorted()[((flashes.size - 1) * 0.99).toInt()]
         shots.clear()
-        return (ghosts + (if (flicker.isEmpty()) Double.NaN else flicker.average()) + p99.toDouble()).joinToString(",")
+        return (ghosts + (if (flicker.isEmpty()) Double.NaN else flicker.average()) + p99.toDouble() + flashP99.toDouble())
+            .joinToString(",")
     }
 
     private fun startView(now: Long) {
@@ -344,7 +334,6 @@ internal object ReferenceScenario {
             server.commands.performPrefixedCommand(server.createCommandSourceStack(),
                 "tp @a ${v[0]} ${v[1]} ${v[2]} ${v[3]} ${v[4]}")
         }
-        // The strafe test moves the player client-side; snap there too or later views render from the old spot.
         Minecraft.getInstance().player?.let { place(it, 1.0) }
         logger.info("Reference view {} at {}", view, v.joinToString())
         begin(Phase.SETTLE, now)
@@ -366,17 +355,15 @@ internal object ReferenceScenario {
         phase = next
         phaseStart = now
         count = 0
-        sum.fill(0.0) // Each view averages its own frames; the sum used to carry over to the next view.
+        sum.fill(0.0)
         logger.info("Reference phase {} (view {}, config {})", next, view, configs.getOrNull(config)?.first)
     }
 
-    // The camera must not drift between reference and measurement.
     private fun hold(mc: Minecraft) {
         val v = views[view]
         mc.player?.let { it.yRot = v[3].toFloat(); it.xRot = v[4].toFloat() }
     }
 
-    /** Motion phases: only the validity check, no image scoring. */
     private fun checkValidity() {
         HardwareGiverTakerGi.pollRadiance()?.let { (frame, _) ->
             countInvalid(frame.nonFinite)
@@ -409,7 +396,6 @@ internal object ReferenceScenario {
         return frame
     }
 
-    /** Testbed metric: mean over pixels and channels of (x - r)^2 / (r^2 + 1e-2), both scaled so the reference mean is 0.18. */
     private fun relMse(frame: FloatArray): Double {
         var total = 0.0
         for (i in frame.indices) {
@@ -442,7 +428,6 @@ internal object ReferenceScenario {
         rows += row
         logger.info("Reference result {}", row)
         if (LuminaConfig.referenceMode) logger.info("Reference accumulation {}/{} spp", HardwareGiverTakerGi.referenceSamples(), LuminaConfig.referenceSamples)
-        // Every GPU zone (nested parents included: never sum them) plus wall time, for per-pass breakdowns.
         for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
             if (ms.isNotEmpty()) zoneRows += "$view,$name,$zone,${ms.mean()},${ms.p95()},${ms.size}"
         }
@@ -452,7 +437,6 @@ internal object ReferenceScenario {
         phase = Phase.DONE
         setConfig(original)
         ReferenceWorld.release()
-        // The freeze is saved with the world; put the game rules back to their defaults before it is saved.
         mc.singleplayerServer?.let { server ->
             server.execute {
                 for (command in listOf("gamerule advance_time true", "gamerule advance_weather true", "tick unfreeze")) {
@@ -464,7 +448,7 @@ internal object ReferenceScenario {
         Files.createDirectories(out)
         Files.writeString(out.resolve("summary.csv"), buildString {
             append("view,config,relmse,brightness_ratio,gpu_frame_ms,gpu_frame_ms_p95,gi_ms,gi_ms_p95,nee_at_ms,frames,spp,bounces,width,height")
-            if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker,flicker_p99_levels")
+            if (motion) append(GHOST_FRAMES.joinToString("") { ",ghost_$it" } + ",flicker,flicker_p99_levels,flash_p99_levels")
             append(",invalid_frames,invalid_color_px,invalid_normal_px,invalid_diffuse_px,invalid_specular_px")
             appendLine()
             rows.forEach(::appendLine)
@@ -487,7 +471,6 @@ internal object ReferenceScenario {
         ImageIO.write(image, "png", checkNotNull(directory).resolve("$name.png").toFile())
     }
 
-    /** PFM (linear, exact) and an exposure-normalized Reinhard PNG for viewing. */
     private fun write(name: String, rgb: FloatArray) {
         val out = checkNotNull(directory)
         Files.createDirectories(out)

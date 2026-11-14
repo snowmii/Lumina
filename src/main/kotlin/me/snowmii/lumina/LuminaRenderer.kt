@@ -13,8 +13,8 @@ import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
-import com.mojang.renderpearl.frontend.FrontendRenderPipeline
 import me.snowmii.lumina.vk.VulkanContextRegistry
+import com.mojang.renderpearl.frontend.FrontendRenderPipeline
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
@@ -62,7 +62,6 @@ class LuminaRenderer {
 
     private val pendingHistoryReset = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    // Allocation-free scratch members for per-frame render passes
     private val scratchViewToWorld = Matrix4f()
     private val scratchBaseProjection = Matrix4f()
     private val scratchHwCameraOffset = Vector3f()
@@ -136,11 +135,9 @@ class LuminaRenderer {
         val noisy = currentTargets.noisyColor.view
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val materialAtlas = PbrMaterialAtlases.textureView
-        // Shared TLAS is prepared once, then consumed only by giver/taker GI.
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             HardwareRayAcceleration.prepare(hwRayScene, cameraPosition.x, cameraPosition.y, cameraPosition.z)
         }
-        // Use the origin of the committed TLAS, including when a busy FIF slot defers a shift.
         val anchor = HardwareRayAcceleration.worldAnchor()
         if (anchor == null) {
             HardwareRaySupport.lastGiverTakerHardware = false
@@ -152,7 +149,6 @@ class LuminaRenderer {
             (cameraPosition.y - anchor.blockY).toFloat(),
             (cameraPosition.z - anchor.blockZ).toFloat(),
         )
-        // Debug geometry is already in the captured scene; GI would only overwrite it.
         if (mc.debugEntries.isCurrentlyEnabled(Lumina.BLAS_TLAS_DEBUG)) {
             HardwareRaySupport.lastGiverTakerHardware = false
             compositeToMain(color, currentTargets.sceneColor.view)
@@ -204,7 +200,6 @@ class LuminaRenderer {
             }
         } else false
         HardwareRaySupport.lastGiverTakerHardware = giUsed
-        // A failed dispatch leaves noisyColor from an older frame. Keep vanilla/SR instead.
         if (!giUsed) {
             compositeToMain(color, currentTargets.sceneColor.view)
             return
@@ -346,7 +341,6 @@ class LuminaRenderer {
         if (!LuminaConfig.enabled || PbrMaterialAtlases.textureView == null) return descriptor
         val label = descriptor.label().get()
         if (label != "Main" && label != "Solid") return descriptor
-        // Preserve foreign MRT layouts. mc-dlss object-velocity passes use separate labels.
         val existingAttachments = descriptor.colorAttachments()
         if (existingAttachments.size != 1) return descriptor
         val first = existingAttachments[0] ?: return descriptor
@@ -380,7 +374,6 @@ class LuminaRenderer {
 
     fun bindMaterialAtlases(pass: RenderPass) {
         val materials = PbrMaterialAtlases.textureView ?: return
-        // terrain_surface.glsl uses explicit textureLod to match Minecraft's RGSS footprint.
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true)
         pass.setUniform("LuminaMaterials", materials, sampler)
         pass.setUniform("LuminaMaterialSettings", checkNotNull(PbrMaterialAtlases.settingsBuffer))

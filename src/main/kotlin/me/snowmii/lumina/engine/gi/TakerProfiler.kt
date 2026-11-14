@@ -12,7 +12,6 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkMemoryBarrier
 import java.nio.ByteBuffer
 
-/** One readback in flight. Busy frames use the ordinary shader; no GPU waits or buffer reuse races. */
 internal class TakerProfiler(context: VulkanContext) : AutoCloseable {
     private val readback = AsyncGpuReadback(
         context, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -57,7 +56,6 @@ internal class TakerProfiler(context: VulkanContext) : AutoCloseable {
     override fun close() = readback.close()
 }
 
-// Index = shader stage id (taker_profile.glsl). Indented rows are counted only inside their parent.
 private val takerStageNames = listOf(
     "Primary G-buffer decode",
     "Nearest-material query (inclusive)",
@@ -80,17 +78,18 @@ private val takerStageNames = listOf(
     "BSDF-hit emitter lookup / MIS",
     "NEE request store",
     "PROBE requests own", "PROBE requests warp max", "PROBE requests warp mean x100",
+    "PROBE path subgroup lanes",
+    "PROBE continuation 1 lanes", "PROBE continuation 2 lanes",
+    "PROBE continuation 3 lanes", "PROBE continuation 4 lanes",
 )
 
-/** Must match TAKER_PROFILE_RECORDS in taker_profile.glsl. */
-internal const val TAKER_PROFILE_RECORDS = 23 // T8PROBE
+internal const val TAKER_PROFILE_RECORDS = 28
 
 internal fun decodeTakerSample(frameId: Long, width: Int, height: Int, bytes: ByteBuffer): TakerSample {
     val stride = TAKER_PROFILE_RECORDS * 16
     require(bytes.limit() % stride == 0) { "Incomplete taker profiling tile" }
     val ticks = LongArray(TAKER_PROFILE_RECORDS)
     val calls = LongArray(TAKER_PROFILE_RECORDS)
-    // Read each tile contiguously instead of scanning the buffer once per stage.
     var tile = 0
     while (tile < bytes.limit()) {
         for (stage in 0 until TAKER_PROFILE_RECORDS) {

@@ -154,19 +154,23 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.tyndallEffect = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val airDensityLogMin = log10(LuminaConfig.MIN_TYNDALL_DENSITY)
+    private val airDensityLogStep = (log10(LuminaConfig.MAX_TYNDALL_DENSITY) - airDensityLogMin) / 100
+
+    private fun airDensityForStep(step: Int) = 10.0.pow(airDensityLogMin + step * airDensityLogStep)
+
     private val tyndallDensity = OptionInstance(
         "options.lumina.tyndall_density", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.tyndall_density.tooltip")
         ),
         { caption, value ->
-            val density = 10.0.pow(-3.3 + value * 0.022)
-            val formatted = String.format(java.util.Locale.ROOT, "%.4f /m", density)
-            Component.translatable("options.generic_value", caption, Component.literal(formatted))
+            val density = String.format(java.util.Locale.ROOT, "%.7f", airDensityForStep(value)).trimEnd('0')
+            Component.translatable("options.generic_value", caption, Component.literal("$density /m"))
         },
         OptionInstance.IntRange(0, 100),
-        ((log10(LuminaConfig.tyndallDensity) + 3.3) / 0.022).roundToInt().coerceIn(0, 100),
+        ((log10(LuminaConfig.tyndallDensity) - airDensityLogMin) / airDensityLogStep).roundToInt().coerceIn(0, 100),
         {
-            LuminaConfig.tyndallDensity = 10.0.pow(-3.3 + it * 0.022)
+            LuminaConfig.tyndallDensity = airDensityForStep(it)
             Lumina.luminaRenderer.requestHistoryReset()
         },
     )

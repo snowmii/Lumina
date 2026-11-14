@@ -1,4 +1,26 @@
-// A shadow candidate blocks unless its alpha cuts it out.
+#ifdef LUMINA_TYNDALL_MEDIUM
+#include "tyndall.glsl"
+#endif
+
+vec3 atMediumTransmission(float distance, float remaining, bool water) {
+#ifdef LUMINA_TYNDALL_MEDIUM
+    return luminaMediumTransmittance(distance, remaining, water);
+#else
+    return water ? luminaWaterBeerLambert(distance) : vec3(1.0);
+#endif
+}
+
+float atWaterScatterTransmission(float distance) {
+#ifdef LUMINA_TYNDALL_MEDIUM
+    if (luminaTyndallEnabled()) return exp(-luminaWaterTyndallDensity() * distance);
+#endif
+    return 1.0;
+}
+
+vec3 atConnectionMediumTransmission(vec2 span, float remaining) {
+    return atMediumTransmission(span.x, remaining, false) * atMediumTransmission(span.y, remaining, true);
+}
+
 bool atCandidateBlocks(uint table, uint flags, LuminaTriangleRecord record, vec2 barycentric, float layer) {
     float alpha = luminaCandidateAlpha(geometry[table], luminaRecordBarycentricUv(record.uv01, record.uv2Meta, barycentric));
     if ((flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
@@ -7,15 +29,13 @@ bool atCandidateBlocks(uint table, uint flags, LuminaTriangleRecord record, vec2
     return opaque || transmits;
 }
 
-// A light connection needs occlusion testing with gl_RayFlagsTerminateOnFirstHitEXT.
-// Hardware-opaque blockers terminate immediately without running any candidate code.
 bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
     if (maxDistance <= LUMINA_RAY_T_MIN) return false;
     rayQueryEXT query;
     LUMINA_PROFILE_BEGIN(shadowInit);
     rayQueryInitializeEXT(query, sceneTlas,
         gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0x7fu, origin, LUMINA_RAY_T_MIN, direction, maxDistance); // 0x80: particles cast no shadow
+        0x7fu, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
     LUMINA_PROFILE_END(17, shadowInit);
     uint lastTableIndex = 0xffffffffu;
     uint curFlags = 0u;
@@ -43,23 +63,13 @@ bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
         bool blocks = atCandidateBlocks(tableIndex, curFlags, record, rayQueryGetIntersectionBarycentricsEXT(query, false),
             luminaRecordLayer(record.uv2Meta));
         LUMINA_PROFILE_END(15, shadowCandidate);
-        // Visibility needs any blocker. Committing with TerminateOnFirstHit terminates the query immediately.
         if (blocks) rayQueryConfirmIntersectionEXT(query);
     }
     return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-// Brightness swing of underwater caustics around the flat-surface irradiance.
 const float AT_WATER_CAUSTIC_STRENGTH = 0.8;
 
-// From inside water toward a distant light: one ray along the in-water direction finds the
-// horizontal surface. Visibility and the light direction stay on the flat surface: bending by the
-// mapped normal would take a sun direction off its disk and cast ripple shadows. The waves only
-// scale brightness by how they focus light at this depth (a first-order caustic Jacobian,
-// softened by tanh so its mean stays one). `below` is the receiver's path under the water before
-// `origin` (glass, air) as water-equivalent vertical depth: a ripple's tilt spreads n_w/n_m times
-// wider in a medium m, so the caustic keeps focusing down to a room under glass. Transmission excludes the water-to-air radiance
-// scale, which the caller owns.
 bool atWaterExit(vec3 origin, vec3 inWater, float reach, float waterIor, float below,
     vec3 lightDirection, out vec3 exitOrigin, out float distance, out vec3 transmission) {
     LuminaBounceHit hit;
@@ -69,7 +79,6 @@ bool atWaterExit(vec3 origin, vec3 inWater, float reach, float waterIor, float b
     vec3 n = luminaDielectricInterfaceNormal(hit, inWater);
     float focus = (hit.distance * abs(inWater.y) + below) * (1.0 - 1.0 / waterIor) * luminaWaterNormalDivergence(hit);
     float caustic = 1.0 + AT_WATER_CAUSTIC_STRENGTH * tanh(focus);
-    // Fresnel reciprocity avoids reconstructing a grazing air cosine from a near-critical water angle.
     float fresnel = luminaDielectricFresnel(clamp(-dot(n, lightDirection), 0.0, 1.0), 1.0, waterIor);
     distance = hit.distance;
     exitOrigin = luminaOffsetRayOrigin(hit.position, n, lightDirection);
@@ -80,11 +89,6 @@ bool atWaterExit(vec3 origin, vec3 inWater, float reach, float waterIor, float b
 
 const int AT_GLASS_CROSSINGS = 4;
 
-// Walks still water cells of `table`'s map from `origin` toward the surface. Leaves `origin` in the
-// last water cell and returns the distance walked; `probe` caps atWaterExit's ray to that cell
-// when air lies beyond it, else it keeps the remaining reach.
-// ponytail: the map holds no entities, so a mob or player in a walked water cell casts no shadow;
-// only the last cell's probe meets them. Trace the whole column if that shows.
 float atWalkWater(inout vec3 origin, vec3 dir, uint table, float reach, out float probe) {
     probe = reach;
     LuminaGeometryInfo info = geometry[table];
@@ -118,36 +122,26 @@ float atWalkWater(inout vec3 origin, vec3 dir, uint table, float reach, out floa
     return walked;
 }
 
-// Distant-light visibility through glass: first-hit queries in which translucent faces never
-// commit, they are only recorded. A blocker ends the connection unless a recorded face lies
-// before it. That face's glass is crossed through the cells without a ray, and one query
-// continues from its displaced exit. A side exit bends away from the light and ends it.
-// A glass floor under water walks its water cells (atWalkWater), then continues through the
-// water's surface (atWaterExit) along its flat mapping. Water met from air keeps the
-// straight-through Fresnel approximation, with absorption inside it; a block light ending under
-// water also takes the paraxial radiance-and-apparent-size scale of its single entry. Glass met
-// inside water, and glass exiting into water, end block lights (their BSDF counterpart keeps full
-// weight there, misThroughWater). A block light against a glass block's far side ends the
-// connection inside the glass (`inGlass`).
-// ponytail: straight, unrefracted water crossing; an exact one needs a Snell root-find per surface.
-// ponytail: a glass face that traversal has not reported before the first blocker reads as occluded;
-// an ordered nearest query would fix it at the cost of terminate-on-first-hit for every blocked ray.
-bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float reach,
+bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float reach, float remaining,
     out vec3 transmission, out int rays, out bool inGlass) {
     transmission = vec3(1.0);
     rays = 0;
     inGlass = false;
-    float below = 0.0; // water-equivalent depth for atWaterExit's caustic
+    float below = 0.0;
     bool local = light >= AT_DISTANT;
-    bool submerged = false; // inside water entered from air along this connection
-    float travelled = 0.0, entered = 0.0; // connection length, and its length at the last water entry
+    bool submerged = false;
+    float travelled = 0.0, entered = 0.0;
+    vec2 mediumSpan = vec2(0.0);
     for (int crossing = 0; crossing <= AT_GLASS_CROSSINGS; ++crossing) {
-        if (reach <= 0.0001) return true;
+        if (reach <= 0.0001) {
+            transmission *= atConnectionMediumTransmission(mediumSpan, remaining);
+            return true;
+        }
         rays++;
         rayQueryEXT query;
         LUMINA_PROFILE_BEGIN(shadowInit);
         rayQueryInitializeEXT(query, sceneTlas,
-            gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+            gl_RayFlagsSkipClosestHitShaderEXT,
             0x7fu, origin, LUMINA_RAY_T_MIN, direction, reach);
         LUMINA_PROFILE_END(17, shadowInit);
         uint lastTable = 0xffffffffu, curFlags = 0u, curBase = 0u;
@@ -179,7 +173,6 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
             float layer = luminaRecordLayer(record.uv2Meta);
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
             if (layer == 1.0) {
-                // Transformed (dynamic) translucent faces carry no cells; they cast no shadow.
                 float t = rayQueryGetIntersectionTEXT(query, false);
                 if ((curFlags & 8u) == 0u && t < faceT) {
                     faceT = t;
@@ -196,34 +189,31 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
         }
         bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
         if (faceT >= (blocked ? rayQueryGetIntersectionTEXT(query, true) : reach)) {
-            if (submerged && !blocked) {
-                transmission *= luminaWaterBeerLambert(reach);
-                // Seen from air, an emitter at depth d below a surface h away looks (h + d) / (h + d / n)
-                // times larger, and its radiance drops by n^2.
+            if (blocked) return false;
+            mediumSpan[submerged ? 1 : 0] += reach;
+            transmission *= atConnectionMediumTransmission(mediumSpan, remaining);
+            if (submerged) {
                 float h = entered, d = travelled + reach - entered;
-                if (local) transmission *= pow((h + d) / max(LUMINA_WATER_IOR * h + d, 1e-6), 2.0);
+                transmission *= pow((h + d) / max(LUMINA_WATER_IOR * h + d, 1e-6), 2.0);
             }
-            return !blocked;
+            return true;
         }
-        // Decode only the recorded face: its normal, optics and texel (the glass pattern).
         LuminaGeometryInfo info = geometry[faceTable];
         LuminaTriangleRecord record = info.fallbackRecords.records[info.primitiveRefBase + facePrim];
         vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, faceBary);
-        vec4 optical = textureLod(luminaMaterialAtlas, vec3(uv, 1.0), 0.0);
+        vec4 optical = luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0);
         uint packedOptical = uint(round(optical.a * 255.0));
         bool water = (packedOptical & 64u) != 0u;
         float materialIor = water ? LUMINA_WATER_IOR : 1.5;
         float ior = water ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
-        float weight = water ? 1.0 : float(packedOptical & 63u) / 63.0;
+        float weight = 1.0;
         vec3 n = normalize(vec3(unpackSnorm2x16(record.frame.x), unpackSnorm2x16(record.frame.y).x));
         if (dot(n, direction) > 0.0) n = -n;
         vec3 position = origin + direction * faceT;
-        // Reciprocal air-side Fresnel stays stable at grazing incidence.
         float entry = 1.0 - luminaDielectricFresnel(clamp(-dot(n, direction), 0.0, 1.0), 1.0, ior);
+        mediumSpan[submerged ? 1 : 0] += faceT;
         if (water) {
-            if (submerged) transmission *= luminaWaterBeerLambert(faceT);
-            else entered = travelled + faceT;
-            // Only block lights track the water they cross; sun and sky keep the bare surface weights.
+            if (!submerged) entered = travelled + faceT;
             submerged = local && !submerged;
             transmission *= weight * entry;
             origin = luminaOffsetRayOrigin(position, -n, direction);
@@ -238,20 +228,16 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
         vec3 color = luminaTranslucentTransmittance(luminaSrgbToLinear(clamp(
             texel.rgb * unpackUnorm4x8(record.frame.w).rgb, vec3(0.0), vec3(1.0))), texel.a);
         if (glass.distance <= 0.0 || (intoWater ? local || glass.exitNormal.y < 0.999 : dot(glass.direction, direction) < 0.999)) {
-            // A block light whose emitter face is the glass's far side: the straight connection stays
-            // in glass cells up to the sampled point. Its BSDF counterpart traces inside the glass with
-            // full weight (misInsideGlass), one ray more; the entry radiance scale matches it.
-            // ponytail: straight, unrefracted connection; the refracted one needs a Snell root-find.
             if (!local) return false;
             LuminaGlassCrossing straight = luminaCrossGlass(position, n, direction, ior, faceTable);
             if (!(straight.stop > 0.0) || straight.stop < reach - faceT - 0.002) return false;
             transmission *= weight * entry * luminaBeerLambert(color, straight.stop) / (ior * ior);
             rays++;
             inGlass = true;
-            return dot(transmission, transmission) > 1e-6;
+            if (dot(transmission, transmission) <= 1e-6) return false;
+            transmission *= atConnectionMediumTransmission(mediumSpan, remaining);
+            return true;
         }
-        // Entry and exit faces share the texel. Radiance scales cancel across the slab, and across
-        // glass, water and its surface together.
         transmission *= weight * weight * entry * glass.transmission * luminaBeerLambert(color, glass.distance);
         if (dot(transmission, transmission) <= 1e-6) return false;
         reach -= faceT + glass.distance;
@@ -266,7 +252,8 @@ bool atVisibleThroughGlass(vec3 origin, uint light, inout vec3 direction, float 
             rays++;
             if (!atWaterExit(origin, glass.direction, probe, LUMINA_WATER_IOR, below, direction, origin, inWater, water))
                 return false;
-            transmission *= water * luminaWaterBeerLambert(walked);
+            transmission *= water * atWaterScatterTransmission(inWater);
+            mediumSpan.y += walked;
             reach -= walked + inWater;
         }
     }
@@ -277,14 +264,12 @@ const int AT_SHADOW_BLOCKED = 0;
 const int AT_SHADOW_VISIBLE = 1;
 const int AT_SHADOW_THROUGH_GLASS = 2;
 
-// atVisibleThroughGlass's first query without its glass walk: a static translucent face before the
-// first blocker hands the connection to the glass-shadow pass.
 int atVisibleBeforeGlass(vec3 origin, vec3 direction, float reach) {
     if (reach <= 0.0001) return AT_SHADOW_VISIBLE;
     rayQueryEXT query;
     LUMINA_PROFILE_BEGIN(shadowInit);
     rayQueryInitializeEXT(query, sceneTlas,
-        gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        gl_RayFlagsSkipClosestHitShaderEXT,
         0x7fu, origin, LUMINA_RAY_T_MIN, direction, reach);
     LUMINA_PROFILE_END(17, shadowInit);
     uint lastTable = 0xffffffffu, curFlags = 0u, curBase = 0u;
@@ -327,14 +312,10 @@ int atVisibleBeforeGlass(vec3 origin, vec3 direction, float reach) {
 
 const int AT_GLASS_BOUNDARIES = 8;
 
-// Parallel glass faces restore the external direction and solid-angle measure,
-// but displace the ray inside the slab. Visibility must follow that displaced path.
 bool atParallelGlassFaces(vec3 entryNormal, float entryIor, vec3 exitNormal, float exitIor) {
     return dot(entryNormal, exitNormal) < -0.999999 && abs(entryIor - exitIor) <= 1e-4;
 }
 
-// The normal is face-forwarded at a BSDF vertex. Return false for paths outside
-// the slab connector's support so their environment hits retain full weight.
 bool atTrackGlassBoundary(bool frontFace, bool inMedium, vec3 normal, float ior,
     inout bool inside, inout vec3 entryNormal, inout float entryIor, inout int boundaries) {
     if (++boundaries > AT_GLASS_BOUNDARIES) return false;
@@ -349,4 +330,5 @@ bool atTrackGlassBoundary(bool frontFace, bool inMedium, vec3 normal, float ior,
     inside = false;
     return true;
 }
+
 

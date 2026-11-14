@@ -4,10 +4,18 @@ GPU checks exercise the crossing and connection code, not a Vulkan BVH or a game
 """
 from math import asin, cos, sin, sqrt, tan, pi, isclose
 from pathlib import Path
+import re
 import struct
 
 ROOT = Path(__file__).resolve().parents[3]
 INCLUDE = ROOT / "src/main/resources/assets/lumina/shaders/include"
+
+
+def read_path_trace_shader():
+    pattern = re.compile(r'#include\s+"(include/(?:path_trace_guide|nee_at_requests|nee_at_passes)\.glsl)"')
+    shaders = INCLUDE.parent
+    text = (shaders / "path_trace.comp").read_text(encoding="utf-8")
+    return pattern.sub(lambda m: (shaders / m.group(1)).read_text(encoding="utf-8"), text)
 
 
 def fresnel(c, n1, n2):
@@ -29,12 +37,10 @@ def slab(degrees, ior=1.5):
 def cpu_checks():
     for degrees in (0, 30, 60, 80, 89):
         ci, energy = slab(degrees)
-        # Parallel faces restore the air direction and unit angular Jacobian.
         assert isclose(1.5 * sqrt(max(0, 1 - ci * ci)), sin(degrees * pi / 180), abs_tol=1e-12)
         assert 0 < energy < 1
-        # Exit Fresnel inside equals entry Fresnel outside (reciprocity).
         assert isclose(fresnel(ci, 1.5, 1), fresnel(cos(degrees * pi / 180), 1, 1.5), abs_tol=1e-12)
-    taker = (INCLUDE.parent / "taker_gi_hw.comp").read_text(encoding="utf-8")
+    taker = read_path_trace_shader()
     assert "if (!atTrackGlassBoundary(frontFace, inMedium, geometricNormal, material.ior," in taker
     assert "misDistantSupported && !misInsideGlass" in taker
     assert "glass = luminaCrossGlass(position, geometricNormal, direction, material.ior, vertexTable)" in taker
@@ -55,11 +61,44 @@ def function(source, signature):
 
 def gpu_checks(ctx):
     query = (INCLUDE / "rt_query.glsl").read_text(encoding="utf-8")
+    codes = tuple(range(19)) + (31,)
+    encoded = tuple(codes[(i + i // 18) % len(codes)] for i in range(18 ** 3))
+    packed = tuple(sum(encoded[i + lane] << (lane * 5) for lane in range(6))
+                   for i in range(0, len(encoded), 6))
+    expected = tuple(255 if code == 31 else code for code in encoded)
+    decoder = ctx.compute_shader("""#version 430
+layout(local_size_x = 64) in;
+struct Cells { uint words[972]; };
+struct LuminaGeometryInfo { Cells mediumCells; };
+layout(std430, binding = 0) readonly buffer Input { LuminaGeometryInfo info; };
+layout(std430, binding = 1) writeonly buffer Output { uint decoded[]; };
+""" + query[query.index("const uint LUMINA_CELL_AIR"):query.index("struct LuminaGlassCrossing")] + """
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= 5832u) return;
+    ivec3 cell = ivec3(index % 18u, index / 324u, (index / 18u) % 18u) - 1;
+    decoded[index] = luminaMediumCell(info, cell);
+}
+""")
+    source = ctx.buffer(struct.pack(f"{len(packed)}I", *packed))
+    decoded = ctx.buffer(reserve=4 * len(expected))
+    try:
+        source.bind_to_storage_buffer(0)
+        decoded.bind_to_storage_buffer(1)
+        decoder.run(group_x=(len(expected) + 63) // 64)
+        ctx.memory_barrier()
+        assert struct.unpack(f"{len(expected)}I", decoded.read()) == expected
+    finally:
+        source.release()
+        decoded.release()
+        decoder.release()
+
     cells = query[query.index("const uint LUMINA_CELL_AIR"):query.index("uint luminaMediumCell(")]
-    crossing = query[query.index("struct LuminaGlassCrossing"):query.index("// Crosses glass from its entry face")]
+    crossing = query[query.index("struct LuminaGlassCrossing"):query.index("float luminaGlassThickness(")]
     crossing += function(query, "float luminaGlassThickness(") + "\n" + function(query, "LuminaGlassCrossing luminaCrossGlass(")
     visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
-    connection = function(visibility, "bool atCandidateBlocks(") + "\n"
+    connection = visibility[visibility.index("vec3 atMediumTransmission"):visibility.index("bool atCandidateBlocks(")]
+    connection += function(visibility, "bool atCandidateBlocks(") + "\n"
     connection += visibility[visibility.index("const int AT_GLASS_CROSSINGS"):visibility.index("const int AT_GLASS_BOUNDARIES")]
     bsdf = (INCLUDE / "bsdf.glsl").read_text(encoding="utf-8")
     material = (INCLUDE / "material.glsl").read_text(encoding="utf-8")
@@ -91,14 +130,10 @@ struct LuminaGeometryInfo {
     uint flags, primitiveRefBase; LuminaTriangleRecordBuffer fallbackRecords; uint mediumCells; int sectionX, sectionY, sectionZ;
 };
 LuminaGeometryInfo geometry[1];
-// Crossing modes 0-6, visibility modes 7-14.
 const int SLAB = 0, SLAB2 = 1, SIDE = 2, WATER = 3, OTHER = 4, PANE = 5, PIPE = 6;
 const int CLEAR = 7, BELOW = 8, ABOVE = 9, BENT_HOLE = 10, STRAIGHT_HOLE = 11, SIDE_VIS = 12, NO_GLASS = 13, WATER_VIS = 14;
-const int DEEP_VIS = 15; // three water cells: two walked, the probe capped to the last
-const int WATER_FACES = 16; // water surfaces at y = 2 and 3, met from air
-// Invocations 16, 17: a block light behind the CLEAR slab and behind WATER_VIS.
-// Invocations 18, 19: a block light and a distant light whose emitter face is the glass's far side.
-// Invocations 20, 21: a block light under the water face, and one past the water layer in air.
+const int DEEP_VIS = 15;
+const int WATER_FACES = 16;
 const uint AT_DISTANT = 7u;
 float probeReach, probeY;
 int mode, queries;
@@ -127,7 +162,7 @@ void rayQueryInitializeEXT(out Query q, int scene, uint flags, uint mask, vec3 o
     queries++; q.o = o; q.d = d; q.tmax = hi; q.cursor = -1; q.committed = -1; q.committedT = hi;
 }
 bool rayQueryProceedEXT(inout Query q) {
-    if (q.committed >= 0) return false; // terminate on first hit
+    if (q.committed >= 0) return false;
     while (++q.cursor < 3) {
         if (!primExists(q.cursor)) continue;
         float t = primT(q, q.cursor);
@@ -147,11 +182,10 @@ float luminaCandidateAlpha(LuminaGeometryInfo g, vec2 uv) {
     return abs(candidate.x - hole) < .2 ? 0.0 : 1.0;
 }
 vec4 luminaTextureTexel(LuminaGeometryInfo g, vec2 uv) { return vec4(1); }
-// Glass with full transmission weight, or water.
-vec4 testTextureLod(int atlas, vec3 uv, float lod) { return vec4(0, 0, 1, (mode == WATER_FACES ? 64.0 : 63.0) / 255.0); }
-#define textureLod testTextureLod
+vec4 luminaSampleMaterialLod(int atlas, vec2 uv, int layer, float lod) {
+    return vec4(0, 0, 1, (mode == WATER_FACES ? 64.0 : 63.0) / 255.0);
+}
 vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p + d * 1e-4; }
-// The water surface sits one block above the glass floor and keeps the direction.
 bool atWaterExit(vec3 p, vec3 w, float reach, float ior, float below, vec3 d, out vec3 o, out float t, out vec3 tr) {
     queries++; probeReach = reach; probeY = p.y; t = 1.0 / w.y; o = p + w * t; tr = vec3(.5); return true;
 }
@@ -186,9 +220,8 @@ void main() {
     } else {
         vec3 tr; int rays; bool inGlass;
         vec3 light = d;
-        // The emitter face sits at y = 3; the shadow distance stops just short of it.
         bool visible = atVisibleThroughGlass(vec3(0), id >= 16u && id != 19u ? AT_DISTANT : 0u, light,
-            id == 20u ? 2.5 / d.y : id == 18u || id == 19u ? 3.0 / d.y - 0.01 : 64.0, tr, rays, inGlass);
+            id == 20u ? 2.5 / d.y : id == 18u || id == 19u ? 3.0 / d.y - 0.01 : 64.0, 64.0, tr, rays, inGlass);
         results[id * 4u] = vec4(tr, visible ? 1 : 0);
         results[id * 4u + 1u] = vec4(float(rays), float(queries), probeY, probeReach);
         results[id * 4u + 2u] = vec4(inGlass ? 1 : 0, 0, 0, 0);
@@ -206,55 +239,46 @@ void main() {
         a = 60 * pi / 180
         ci, energy = slab(60)
         exit_t = 1 - fresnel(ci, 1.5, 1)
-        # Full block and two-block slabs: parallel exit restores the direction, displaced by tan(ti).
         for mode, blocks in ((0, 1), (1, 2)):
             r = row(mode)
             assert isclose(r[0], blocks / ci, rel_tol=1e-5) and isclose(r[1], exit_t, rel_tol=1e-5) and r[2] == 0, (mode, r)
             assert r[4:7] == (0, 1, 0), (mode, r)
             assert all(isclose(x, y, abs_tol=1e-5) for x, y in zip(r[8:11], (sin(a), cos(a), 0))), (mode, r)
             assert isclose(r[12], 2 * tan(a) + blocks * sqrt(1 - ci * ci) / ci, rel_tol=1e-5) and isclose(r[13], 2 + blocks), (mode, r)
-        r = row(2)  # Single column: reflects off its side face and leaves bent away from the light.
+        r = row(2)
         assert r[0] > 0 and r[8] * sin(a) + r[9] * cos(a) < .999, r
-        r = row(3)  # Glass under water refracts into water, not air.
+        r = row(3)
         water_ior = 1 + 2 * 21 / 127
         assert r[2] == 1 and isclose(r[8], sin(a) / water_ior, rel_tol=1e-5), r
-        assert row(4)[0] == 0, row(4)  # A solid neighbour is not resolved analytically.
-        r = row(5)  # Pane: one eighth of a block, far face.
+        assert row(4)[0] == 0, row(4)
+        r = row(5)
         assert isclose(r[0], .125 / r[3], rel_tol=1e-5) and r[4:7] == (1, 0, 0), r
-        r = row(6)  # Light pipe: total internal reflection along the bar, out of its end face.
+        r = row(6)
         d = (1 / sqrt(1 + .35 ** 2), .35 / sqrt(1 + .35 ** 2))
         assert r[4:7] == (1, 0, 0) and isclose(r[12], 11, abs_tol=1e-4), r
         assert isclose(r[8], d[0], rel_tol=1e-5) and isclose(abs(r[9]), d[1], rel_tol=1e-5), r
         inside_x = cos(asin(d[1] / 1.5))
         assert isclose(r[0], 8 / inside_x, rel_tol=1e-5), r
-        # Visibility: (visible, rays, transmission)
         for mode, visible, rays, transmission in ((7, 1, 2, energy), (8, 0, 1, None), (9, 0, 2, None),
                                                   (10, 1, 2, energy), (11, 0, 2, None), (12, 0, 1, None),
                                                   (13, 1, 1, 1.0), (14, 1, 3, None), (15, 1, 3, None),
-                                                  # Block lights: through a slab into air, never into water.
                                                   (16, 1, 2, energy), (17, 0, 1, None)):
             r = row(mode)
             assert r[3] == visible and r[4] == rays == r[5], (mode, r)
             if transmission is not None:
                 assert all(isclose(x, transmission, rel_tol=2e-4) for x in r[:3]), (mode, r, transmission)
-        # A block light against the glass: entry Fresnel and radiance scale, one query plus the inside
-        # segment its BSDF counterpart traces. A distant light never ends in the glass.
         r = row(18)
         entry = (1 - fresnel(cos(a), 1, 1.5)) / 1.5 ** 2
         assert r[3] == 1 and r[4] == 2 and r[5] == 1 and r[8] == 1, r
         assert all(isclose(x, entry, rel_tol=2e-4) for x in r[:3]), (r, entry)
         r = row(19)
         assert r[3] == 0 and r[8] == 0, r
-        # Block lights across water from air: straight through each face with reciprocal Fresnel. Ending
-        # under water (half a block below a surface four ray-units away) adds the paraxial scale.
         water_ior = 1 + 2 * 21 / 127
         entry = 1 - fresnel(cos(a), 1, water_ior)
         for mode, rays, transmission in ((20, 2, entry * (5 / (water_ior * 4 + 1)) ** 2), (21, 3, entry * entry)):
             r = row(mode)
             assert r[3] == 1 and r[4] == rays == r[5], (mode, r)
             assert all(isclose(x, transmission, rel_tol=2e-4) for x in r[:3]), (mode, r, transmission)
-        # Water probes start in the last water cell, capped to its top face: one cell (14), or after
-        # walking the two cells below it (15).
         water_y = sqrt(1 - (sin(a) / (1 + 2 * 21 / 127)) ** 2)
         for mode, top in ((14, 4), (15, 6)):
             r = row(mode)

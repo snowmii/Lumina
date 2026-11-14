@@ -13,11 +13,10 @@ import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
 atmosphere = (SHADERS / "include/atmosphere.glsl").read_text(encoding="utf-8")
-skylight = (SHADERS / "include/skylight.glsl").read_text(encoding="utf-8").replace('#include "include/atmosphere.glsl"', atmosphere)
 cache = (SHADERS / "include/sky_cache.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
 SKY_CACHE_BINDING = int(re.search(r"binding = (\d+), std430\) readonly buffer LuminaSkyCache", cache).group(1))
 ctx = moderngl.create_standalone_context(require=430)
-shader = ctx.compute_shader("#version 430\n" + skylight + cache + """
+shader = ctx.compute_shader("#version 430\n" + atmosphere + cache + """
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Results { vec4 results[]; };
 layout(std430, binding = 1) readonly buffer Directions { vec4 directions[]; };
@@ -72,7 +71,6 @@ def direction(elevation, azimuth):
 worst = 0
 for solar_elevation in (-90, -6, -3, 0, 3, 45, 90):
     gpu_cache = build_table(direction(solar_elevation, 0))
-    # Sun/moon transmittance entries follow the table and match the disk transmittance.
     cached_t = struct.unpack("8f", gpu_cache.read(size=32, offset=TABLE_BYTES - 32))
     transmittance["sun"].value = direction(solar_elevation, 0)
     out_t.bind_to_storage_buffer(0)
@@ -103,8 +101,6 @@ for solar_elevation in (-90, -6, -3, 0, 3, 45, 90):
                 assert all(math.isfinite(c) and c >= 0 for c in cached), cached
                 error = max(abs(a-b) for a, b in zip(direct, cached)) / max(0.001, max(direct))
                 worst = max(worst, error)
-                # Sparse twilight integration has shadow boundaries between samples. Use an
-                # absolute HDR floor as well as relative tolerance for nearly black values.
                 absolute_error = max(abs(a-b) for a, b in zip(direct, cached))
                 assert absolute_error < 0.002 + 0.02 * max(direct), (
                     solar_elevation, solar_azimuth, radius, ray, direct, cached, error)

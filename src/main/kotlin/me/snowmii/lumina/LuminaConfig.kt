@@ -20,7 +20,6 @@ object LuminaConfig {
     const val MAX_TAKER_MAX_BOUNCES = 16
     const val MIN_TAKER_SAMPLES = 1
     const val MAX_TAKER_SAMPLES = 16
-    /** Deferred NEE keeps one request per NEE vertex; each one costs 56 B per pixel. */
     const val MAX_NEE_AT_VERTEX = 3
     const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
@@ -28,11 +27,10 @@ object LuminaConfig {
     const val DEFAULT_TRANSPARENT_IOR = 1.5
     const val MIN_TRANSPARENT_IOR = 1.0
     const val MAX_TRANSPARENT_IOR = 3.0
-    // Preserve the high 24 float bits; the low byte carries the existing render flags.
     const val TYNDALL_DENSITY_MASK = -0x100
-    const val MIN_TYNDALL_DENSITY = 0.0001
+    const val MIN_TYNDALL_DENSITY = 0.00001
     const val MAX_TYNDALL_DENSITY = 0.100
-    const val DEFAULT_TYNDALL_DENSITY = 0.004
+    const val DEFAULT_TYNDALL_DENSITY = 0.015
     const val DEFAULT_WATER_TYNDALL_DENSITY = 0.080
     const val MIN_WATER_TYNDALL_DENSITY = 0.001
     const val MAX_WATER_TYNDALL_DENSITY = 1.000
@@ -70,10 +68,8 @@ object LuminaConfig {
         set(value) {
             field = if (value.isFinite()) value.coerceIn(MIN_TRANSPARENT_IOR, MAX_TRANSPARENT_IOR) else DEFAULT_TRANSPARENT_IOR
         }
-    /** Maximum continuation rays from the visible surface; zero keeps primary emission and direct NEE. */
     var takerMaxBounces = 4
         set(value) { field = value.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES) }
-    /** Maximum diffuse continuation events within the total budget. */
     var diffuseMaxBounces = 2
         set(value) { field = value.coerceIn(0, MAX_TAKER_MAX_BOUNCES) }
     var neeAt = true
@@ -84,7 +80,7 @@ object LuminaConfig {
         }
     var referenceSamples = 1024
         set(value) { field = value.coerceIn(1, 4_194_304) }
-    var neeAtCandidates = 5 // Shipped RTXPT default; each candidate has no visibility ray.
+    var neeAtCandidates = 5
         set(value) { field = value.coerceIn(1, 32) }
     var neeAtLocalShare = 65
         set(value) { field = value.coerceIn(0, 100) }
@@ -92,7 +88,6 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(0, 95) }
     var neeAtHistoryDropoff = 0.005
         set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
-    /** Last path vertex that runs NEE (0 = primary only); deeper vertices rely on BSDF hits. */
     var neeAtMaxVertex = 1
         set(value) { field = value.coerceIn(0, MAX_NEE_AT_VERTEX) }
     var russianRouletteStart = 3
@@ -103,12 +98,12 @@ object LuminaConfig {
     var mipBias = true
     var sharc = false
     var tyndallEffect = true
+    var tyndallLightLines = true
     var tyndallDensity = DEFAULT_TYNDALL_DENSITY
         set(value) { field = if (value.isFinite()) value.coerceIn(MIN_TYNDALL_DENSITY, MAX_TYNDALL_DENSITY) else DEFAULT_TYNDALL_DENSITY }
     var waterTyndallDensity = DEFAULT_WATER_TYNDALL_DENSITY
         set(value) { field = if (value.isFinite()) value.coerceIn(MIN_WATER_TYNDALL_DENSITY, MAX_WATER_TYNDALL_DENSITY) else DEFAULT_WATER_TYNDALL_DENSITY }
 
-    /** HW BLAS/TLAS radius in sections (Chebyshev, XYZ). */
     var hwAccelSectionRadius = 4
     val accelSectionRadius: Int get() = hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
     val accelBlockRadius: Int get() = accelSectionRadius * 16
@@ -160,8 +155,7 @@ object LuminaConfig {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
             json.get("tyndallEffect")?.asBoolean?.let { tyndallEffect = it }
-            // World-anchored height fog: the old camera-proximity "tyndallDensity" would read as thick fog.
-            json.get("tyndallBaseDensity")?.asDouble?.let { tyndallDensity = it }
+            json.get("hazeDensity")?.asDouble?.let { tyndallDensity = it }
             json.get("waterTyndallDensity")?.asDouble?.let { waterTyndallDensity = it }
             json.get("autoExposure")?.asBoolean?.let { autoExposure = it }
             json.get("tonemapOperator")?.asString?.let { tonemapOperator = TonemapOperator.byId(it) }
@@ -208,7 +202,7 @@ object LuminaConfig {
             addProperty("mipBias", mipBias)
             addProperty("sharc", sharc)
             addProperty("tyndallEffect", tyndallEffect)
-            addProperty("tyndallBaseDensity", tyndallDensity)
+            addProperty("hazeDensity", tyndallDensity)
             addProperty("waterTyndallDensity", waterTyndallDensity)
             addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }

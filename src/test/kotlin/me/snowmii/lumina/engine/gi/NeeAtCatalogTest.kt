@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVI
 import org.lwjgl.vulkan.VK10.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NeeAtCatalogTest {
@@ -44,7 +45,6 @@ class NeeAtCatalogTest {
 
     @Test
     fun offsetTrianglesAreListedUnderEveryBlockTheyReach() {
-        // A plant quad shifted by its random offset crosses into the next block along x.
         val attrs = IntArray(TriangleRecord.UINTS)
         TriangleRecord.write(attrs, 0, TriangleRecord.LAYER_CUTOUT,
             0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f)
@@ -55,7 +55,6 @@ class NeeAtCatalogTest {
         assertTrue(0 in lights(catalog, 1, 0, 0))
     }
 
-    /** Lights in a block's hash chain (collisions included), as the shader's atHitLight walks them. */
     private fun lights(catalog: NeeAtCatalog, x: Int, y: Int, z: Int): List<Int> {
         val heads = catalog.triangleCount * NeeAtCatalog.TRIANGLE_WORDS
         val entries = heads + catalog.hashSize
@@ -82,11 +81,27 @@ class NeeAtCatalogTest {
     fun rebuildRemapsSurvivingLightsAndDropsRemovedOnes() {
         val source = triangle()
         val before = NeeAtCatalog.build { consume -> for (x in 0..<3) consume(x, 0, 0, source) }
-        // Reordered sections and one removed: indices move, identity follows the triangle.
         val after = NeeAtCatalog.build { consume -> consume(2, 0, 0, source); consume(0, 0, 0, source) }
         val remap = NeeAtCatalog.remap(before, after)
         val d = NeeAtCatalog.DISTANT_LIGHTS
         assertEquals(listOf(d + 1, NeeAtCatalog.NO_LIGHT, d), remap.toList())
+    }
+
+    @Test
+    fun inactiveWorkspaceReusesStorageAndPublishesOnlyItsLiveWords() {
+        val source = triangle()
+        val firstSlot = NeeAtCatalog.Workspace()
+        val secondSlot = NeeAtCatalog.Workspace()
+        val large = NeeAtCatalog.build(firstSlot) { consume -> for (x in 0..<80) consume(x, 0, 0, source) }
+        val active = NeeAtCatalog.build(secondSlot) { consume -> consume(5, 0, 0, source) }
+        val expected = NeeAtCatalog.build { consume -> consume(2, 0, 0, source) }
+        val rebuilt = NeeAtCatalog.build(firstSlot) { consume -> consume(2, 0, 0, source) }
+        assertSame(large.words, rebuilt.words)
+        assertEquals(expected.wordCount, rebuilt.wordCount)
+        assertTrue(rebuilt.sameWords(expected))
+        assertTrue(0 in lights(rebuilt, 32, 0, 0))
+        assertTrue(0 in lights(active, 80, 0, 0))
+        assertEquals(NeeAtCatalog.NO_LIGHT, NeeAtCatalog.remap(active, rebuilt, firstSlot).single())
     }
 
     @Test
@@ -193,7 +208,7 @@ class NeeAtCatalogTest {
                 val pipelineLayout = handle[0]
                 cleanup.addFirst { vkDestroyPipelineLayout(device, pipelineLayout, null) }
 
-                val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/taker_gi_hw.spv")!!.readAllBytes()
+                val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/path_trace.spv")!!.readAllBytes()
                 val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
                 cleanup.addFirst { MemoryUtil.memFree(spirv) }
                 val moduleInfo = VkShaderModuleCreateInfo.calloc(stack)
@@ -203,14 +218,14 @@ class NeeAtCatalogTest {
                 cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
 
                 val testSpecs = intArrayOf(
-                    0, 1, 2, 3,  // path pass: NEE, RR guides (guides in their own pass)
-                    7,           // path pass, reference mode
-                    17, 18, 19,  // guide pass: camera fog only, guides only, both
-                    33, 37,      // NEE pass, plain and reference mode
-                    9, 11,       // multi-SPP path pass, without and with RR guides
-                    27,          // multi-SPP guide pass
-                    41,          // multi-SPP NEE pass
-                    65, 69,      // glass-shadow pass, plain and reference mode
+                    0, 1, 2, 3,
+                    7,
+                    18, 19,
+                    33, 37,
+                    9, 11,
+                    27,
+                    41,
+                    65, 69,
                 )
                 for (spec in testSpecs) {
                     val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)

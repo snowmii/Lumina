@@ -52,7 +52,9 @@ class TakerProfilerTest {
             assertEquals("NEE-AT evaluation (inclusive)", sample.stages[9].name)
             assertEquals("  Shadow query (inclusive)", sample.stages[12].name)
             assertEquals("NEE request store", sample.stages[19].name)
-            assertEquals("PROBE requests warp mean x100", sample.stages.last().name)
+            assertEquals("PROBE requests warp mean x100", sample.stages[22].name)
+            assertEquals("PROBE path subgroup lanes", sample.stages[23].name)
+            assertEquals("PROBE continuation 4 lanes", sample.stages.last().name)
             assertEquals(7, bytes.position())
         }
     }

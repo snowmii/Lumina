@@ -8,7 +8,7 @@ M32 = 0xFFFFFFFF
 
 
 def read_path_trace_shader():
-    pattern = re.compile(r'#include\s+"(include/(?:path_trace_guide|nee_at_requests|nee_at_passes|path_trace_wavefront)\.glsl)"')
+    pattern = re.compile(r'#include\s+"(include/(?:path_trace_guide|nee_at_requests|nee_at_passes)\.glsl)"')
     text = (SHADERS / "path_trace.comp").read_text(encoding="utf-8")
     return pattern.sub(lambda m: (SHADERS / m.group(1)).read_text(encoding="utf-8"), text)
 

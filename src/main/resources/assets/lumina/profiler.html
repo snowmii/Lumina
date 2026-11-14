@@ -53,7 +53,9 @@ const titles = {
   'g-frame':'Whole frame (GPU)','g-world':'World raster / G-buffer','g-lumina':'Lumina total (GPU)','g-scene-copy':'Scene color copy',
   'g-accel':'Acceleration total (GPU)','g-accel-blas':'BLAS total (uploads + builds)','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
   'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
-  'g-taker':'Taker ray path trace dispatch','g-nee-at':'NEE-AT prepare total (GPU)',
+  'g-taker':'Taker total','g-taker-path':'Taker path trace','g-taker-guides':'Ray Reconstruction guides',
+  'g-taker-nee-evaluate':'NEE requests and first shadow query','g-taker-nee-glass':'Glass and water shadow walks',
+  'g-taker-nee-splats':'Light-line splat resolve','g-nee-at':'NEE-AT prepare total (GPU)',
   'g-nee-environment':'NEE-AT sky environment build','g-nee-histogram':'NEE-AT light power histogram',
   'g-nee-proxies':'NEE-AT global proxies build','g-nee-feedback':'NEE-AT feedback compaction',
   'g-nee-tiles':'NEE-AT screen tiles bitonic sort','g-rr-disocclusion':'RR history reset & disocclusion',
@@ -149,10 +151,9 @@ function taker(){
   return;
  }
  const stages=samples[0].stages.map((s,i)=>({name:s.name,ticks:samples.reduce((n,f)=>n+f.stages[i].ticks,0),calls:samples.reduce((n,f)=>n+f.stages[i].calls,0)}));
- // Two leading spaces per nesting level; each indented row is counted only inside the row above it.
  const depth=s=>(s.name.length-s.name.trimStart().length)>>1;
  const steps=stages.filter(s=>s.name.startsWith('Query step'));
- const groups=[['Path stages (inclusive rows include their children)',stages.filter(s=>depth(s)===0&&!s.name.startsWith('Query step'))]];
+ const groups=[['Path stages (inclusive rows include their children)',stages.filter(s=>depth(s)===0&&!s.name.startsWith('Query step')&&!s.name.startsWith('PROBE '))]];
  stages.forEach((parent,i)=>{
   const kids=[];
   for(let j=i+1;j<stages.length&&depth(stages[j])>depth(parent);j++)if(depth(stages[j])===depth(parent)+1)kids.push(stages[j]);
@@ -165,6 +166,17 @@ function taker(){
   const header=document.createElement('tr');const c=cell(header,title);c.colSpan=5;$('takerCosts').append(header);
   const total=group.reduce((n,s)=>n+s.ticks,0)||1;
   for(const s of group){const r=document.createElement('tr');cell(r,s.name);cell(r,s.ticks.toLocaleString());cell(r,s.calls.toLocaleString());cell(r,s.calls?(s.ticks/s.calls).toFixed(1):'—');cell(r,(s.ticks/total*100).toFixed(1)+'%');$('takerCosts').append(r)}
+ }
+ const probes=stages.filter(s=>s.name.startsWith('PROBE '));
+ if(probes.length){
+  const header=document.createElement('tr');
+  const heading=cell(header,'Subgroup counters (sum · samples · mean per sample)');heading.colSpan=5;
+  $('takerCosts').append(header);
+  for(const s of probes){
+   const row=document.createElement('tr');
+   cell(row,s.name.slice(6));cell(row,s.ticks.toLocaleString());cell(row,s.calls.toLocaleString());
+   cell(row,s.calls?(s.ticks/s.calls).toFixed(1):'—');cell(row,'');$('takerCosts').append(row);
+  }
  }
 }
 function history(){
@@ -202,7 +214,6 @@ function drawIntervals(spans,target){
   if(direct?.length){const gaps=uncoveredIntervals(s,direct);if(gaps.length)appendRow('Outside child scopes',gaps,depth(s)+1,'#738091')}
  }
 }
-// Subtract the clipped union, not the sum: GPU siblings can overlap.
 function uncoveredIntervals(parent,children){
  const end=parent.offsetNs+parent.durationNs,gaps=[];
  let cursor=parent.offsetNs;

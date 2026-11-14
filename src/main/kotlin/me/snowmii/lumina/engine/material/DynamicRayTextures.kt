@@ -13,7 +13,6 @@ import net.minecraft.resources.Identifier
 import java.io.IOException
 import java.util.IdentityHashMap
 
-/** Owned RGBA8 texels, sampled through a device address without descriptor indexing. */
 internal class DynamicRayTexture(val words: IntArray)
 
 internal class DynamicRayMaterial(
@@ -24,7 +23,6 @@ internal class DynamicRayMaterial(
     val vScale: Float = 1f,
 )
 
-/** Static skin/sprite snapshots live for a resource epoch; no file reads occur after the first use. */
 internal object DynamicRayTextures {
     private var epoch = Long.MIN_VALUE
     private val textures = IdentityHashMap<AbstractTexture, DynamicRayMaterial?>()
@@ -49,8 +47,6 @@ internal object DynamicRayTextures {
         lastIsNonAtlas = false
     }
 
-    fun invalidate() = clear()
-
     fun resolve(location: Identifier, u: Float, v: Float): DynamicRayMaterial? {
         if (epoch != GeometryStore.epoch()) clear()
         if (location == TextureAtlas.LOCATION_BLOCKS) return blockMaterial
@@ -73,8 +69,6 @@ internal object DynamicRayTextures {
             lastSprites[texture] = sprite
             if (!sprites.containsKey(sprite)) {
                 val contents = sprite.contents()
-                // Animated sheets require the live frame/interpolation state; keep those effects forward for now.
-                // For animated sprites in particles.png, snapshot frame 0.
                 sprites[sprite] = if (sprite.isAnimated && location != TextureAtlas.LOCATION_PARTICLES) null else {
                     val image = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
                     copy(image, contents.width(), contents.height())?.let {

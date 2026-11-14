@@ -1,16 +1,12 @@
 #ifdef LUMINA_PROFILE_TAKER
-// One rotating invocation per 32x32 tile. Each owns its records: no cross-invocation atomics.
 layout(set = 0, binding = 24, std430) buffer TakerProfileData { uvec4 takerProfile[]; };
-// Must match TAKER_PROFILE_RECORDS in TakerProfiler.kt.
-const uint TAKER_PROFILE_RECORDS = 23u; // T8PROBE
-// Child stages count only inside their parent: shared helpers (water exits, fog connections)
-// otherwise add child time that no inclusive parent row contains.
-const uint TAKER_SCOPE_QUERY = 1u;  // stage 1 parents stages 2-7
-const uint TAKER_SCOPE_SHADOW = 2u; // stage 12 parents stages 13-17
+const uint TAKER_PROFILE_RECORDS = 28u;
+const uint TAKER_PROFILE_CONTINUATIONS = 4u;
+const uint TAKER_SCOPE_QUERY = 1u;
+const uint TAKER_SCOPE_SHADOW = 2u;
 bool takerProfileActive = false;
 uint takerProfileBase = 0u;
 uint takerProfileScope = 0u;
-// Host-visible counter RMWs are ~1200 ticks each. Sum here, store once after the timed work.
 uvec4 takerProfileLocal[TAKER_PROFILE_RECORDS];
 void takerProfileInit(ivec2 pixel, ivec2 size, int frame) {
     ivec2 selected = ivec2(frame & 31, (frame >> 5) & 31);
