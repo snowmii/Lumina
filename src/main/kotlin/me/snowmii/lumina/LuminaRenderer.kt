@@ -12,7 +12,9 @@ import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
+import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline
+import me.snowmii.lumina.vk.VulkanContextRegistry
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
@@ -74,8 +76,14 @@ class LuminaRenderer {
     fun beginWorldFrame() {
         frameIndex++
         projectionCaptured = false
+        if (hwRayScene.hasDebugCapture && !mc.debugEntries.isCurrentlyEnabled(Lumina.BLAS_TRIANGLES_DEBUG)) {
+            hwRayScene.clearDebugVertices()
+        }
         targets?.let { RenderSystem.getDevice().createCommandEncoder().clearColorTexture(it.skyColor.texture, scratchClearColor) }
     }
+
+    internal fun debugTriangleSnapshot(sectionKey: Long) =
+        HardwareRayAcceleration.debugTriangleSnapshot(sectionKey, hwRayScene)
 
     fun skyColorTarget(width: Int, height: Int): GpuTextureView = ensureTargets(width, height).skyColor.view
 
@@ -256,7 +264,9 @@ class LuminaRenderer {
         val effectiveCanonical = if (canonical.epoch == Long.MIN_VALUE) {
             canonical.copy(epoch = GeometryStore.epoch())
         } else canonical
-        hwRayScene.capture(sectionPos, captureSectionMeshes(region, sectionPos.origin(), results, effectiveCanonical))
+        captureSectionMeshes(region, sectionPos.origin(), results, effectiveCanonical) { capture ->
+            hwRayScene.capture(sectionPos, capture)
+        }
     }
 
     fun captureSection(sectionPos: SectionPos, capture: me.snowmii.lumina.engine.geometry.SectionCapture) {
@@ -274,13 +284,21 @@ class LuminaRenderer {
         hwRayScene.invalidateGeometryEpoch()
     }
 
+    fun reclaimReloadGeometry() = HardwareRayAcceleration.reclaimReloadGeometry()
+
     fun onLevelChange(newLevel: net.minecraft.client.multiplayer.ClientLevel?) {
         LuminaExposure.reset()
         requestHistoryReset()
         projectionCaptured = false
         hwRayScene.onLevelChange(newLevel)
-        HardwareRayAcceleration.invalidateForLevelChange()
-        clearTargets()
+        if (newLevel == null) {
+            val hadTargets = targets != null
+            closeTargets()
+            if (hadTargets) waitForRenderPearl()
+        } else {
+            clearTargets()
+        }
+        HardwareRayAcceleration.invalidateForLevelChange(worldLeaving = newLevel == null)
     }
 
     fun clearTargets() {
@@ -298,15 +316,16 @@ class LuminaRenderer {
         encoder.clearColorTexture(t.skyColor.texture, clear)
     }
 
-    /**
-     * Submits pending RenderPearl commands and drains its deferred destruction queue,
-     * ensuring old textures/buffers are destroyed in VMA before new large allocations begin.
-     */
     fun waitForRenderPearl() {
         val device = runCatching { RenderSystem.getDevice() }.getOrNull() ?: return
         val encoder = runCatching { device.createCommandEncoder() }.getOrNull() ?: return
-        if ((encoder as? FrontendCommandEncoder)?.isInRenderPass == true) return
-        encoder.submit()
+        check((encoder as? FrontendCommandEncoder)?.isInRenderPass != true) {
+            "Cannot drain RenderPearl during a render pass"
+        }
+        // An idle device does not rotate RenderPearl's deferred destruction queue.
+        val submits = if (VulkanContextRegistry.getCurrent() != null)
+            VulkanCommandEncoder.MAX_SUBMITS_IN_FLIGHT else 1
+        repeat(submits) { encoder.submit() }
         waitForGpuIdle()
     }
 

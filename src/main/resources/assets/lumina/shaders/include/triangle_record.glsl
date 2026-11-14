@@ -1,18 +1,17 @@
 #ifndef LUMINA_TRIANGLE_RECORD_GLSL
 #define LUMINA_TRIANGLE_RECORD_GLSL
 
-// 48-byte per-triangle hit record: three 16-byte loads replace ~26 scalar loads.
-// Layout and encodings must match TriangleRecord.kt.
 struct LuminaTriangleRecord {
-    uvec4 uv01;    // float bits: u0, v0, u1, v1
-    uvec4 uv2Meta; // float bits: u2, v2; flags; float bits: encoded emission level
-    uvec4 frame;   // snorm16: n.xy | n.z, spare | spare; unorm8: tint rgb
+    uvec4 uv01;
+    uvec4 uv2Meta;
+    uvec4 frame;
 };
 
-const uint LUMINA_TRI_LAYER_MASK = 3u;             // 0 solid, 1 translucent, 2 cutout
+const uint LUMINA_TRI_LAYER_MASK = 3u;
 const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
-const uint LUMINA_TRI_FLAG_PLACEMENT_SHADING = 16u; // emission/tint come from the placement shading stream
-const uint LUMINA_TRI_FLAG_TANGENT = 4096u;         // solid faces: UV tangent in the spare halfwords
+const uint LUMINA_TRI_FLAG_PLACEMENT_SHADING = 16u;
+const uint LUMINA_TRI_FLAG_THIN = 32u;
+const uint LUMINA_TRI_FLAG_TANGENT = 4096u;
 
 struct LuminaTriangle {
     vec2 uv0;
@@ -24,8 +23,9 @@ struct LuminaTriangle {
     uint layer;
     bool tiled;
     bool placementShading;
-    float emissionLevel; // negative: resolve from the PBR emission atlas
+    float emissionLevel;
     vec3 tint;
+    bool thin;
 };
 
 float luminaRecordLayer(uvec4 uv2Meta) {
@@ -49,6 +49,7 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
     tri.tiled = false;
     tri.handedness = (flags & LUMINA_TRI_FLAG_LEFT_HANDED) != 0u ? -1.0 : 1.0;
     tri.placementShading = (flags & LUMINA_TRI_FLAG_PLACEMENT_SHADING) != 0u;
+    tri.thin = (flags & LUMINA_TRI_FLAG_THIN) != 0u;
     vec2 normalXy = unpackSnorm2x16(record.frame.x);
     vec2 normalZ = unpackSnorm2x16(record.frame.y);
     tri.normal = vec3(normalXy, normalZ.x);

@@ -39,7 +39,6 @@ object Lumina : ClientModInitializer {
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
 
-    /** Latest RR guide pack; see docs/rr-guides.md. Null until first frame / after resize. */
     @JvmField
     @Volatile
     var guides: GuideFrame? = null
@@ -70,7 +69,6 @@ object Lumina : ClientModInitializer {
 
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
-    /** Hardware giver/taker GI is Lumina's only final lighting path. */
     @JvmStatic
     fun wantsHardwareRays(): Boolean = LuminaConfig.enabled
 
@@ -79,7 +77,6 @@ object Lumina : ClientModInitializer {
     private var worldRendered = false
 
 
-    /** Resets at the start of each {@code renderLevel} call. */
     @JvmStatic
     fun resetWorldRender() {
         ReferenceWorld.update()
@@ -91,18 +88,15 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun onLevelChange(newLevel: ClientLevel?) {
+        MemoryLog.mark(if (newLevel == null) "world.leave" else "world.enter")
         if (newLevel == null) ReferenceWorld.release()
         if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
         worldRendered = false
         guides = null
         luminaRenderer.onLevelChange(newLevel)
+        if (newLevel == null) MemoryLog.mark("world.leave.reclaimed")
     }
 
-    /**
-     * Runs Lumina lighting once per world frame. mc-dlss invokes this from
-     * {@code BeforeDlssEvaluation}; {@link me.snowmii.lumina.mixin.GameRendererMixin} covers
-     * the DLSS-off fallback after {@code LevelRenderer.render}.
-     */
     @JvmStatic
     fun renderWorldIfNeeded() {
         if (worldRendered || Minecraft.getInstance().level == null) return

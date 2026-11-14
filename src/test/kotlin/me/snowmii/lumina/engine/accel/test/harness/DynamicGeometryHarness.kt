@@ -2,15 +2,7 @@ package me.snowmii.lumina.engine.accel.test.harness
 
 import java.lang.management.ManagementFactory
 
-/**
- * Requirement contracts and pure Kotlin reference implementations for
- * Feature 19 (Truly Rigid Entity Classification), Feature 20 (Rigid 48-byte Transform Patch),
- * Feature 21 (Deforming Skeletal Ring Pool), Feature 22 (Reachability Feature Flag Toggle),
- * and Feature 23 (Hot-Path Zero Heap Allocation).
- */
-
 enum class TestEntityType {
-    // Rigid entities (reusable BLAS, 48-byte transform update only)
     MINECART,
     BOAT,
     ARROW,
@@ -18,7 +10,6 @@ enum class TestEntityType {
     DROPPED_ITEM,
     FALLING_BLOCK,
 
-    // Deforming skeletal mobs (rebuilt/refitted in ring pool)
     PLAYER,
     ZOMBIE,
     SKELETON,
@@ -53,13 +44,6 @@ class RigidTransformPatcher {
     var transformPatchCount: Int = 0
         private set
 
-    /**
-     * Updates only 48-byte 3x4 row-major transform matrix in instance buffer at slot base index.
-     * base = slot * 16.
-     * row 0: [m00, m01, m02, tx]  -> indices base + 0..3
-     * row 1: [m10, m11, m12, ty]  -> indices base + 4..7
-     * row 2: [m20, m21, m22, tz]  -> indices base + 8..11
-     */
     fun patchTransform(
         instanceBuffer: FloatArray,
         slot: Int,
@@ -79,7 +63,7 @@ class RigidTransformPatcher {
 }
 
 class DeformingSkeletalRingPool(
-    val maxTransientBytes: Long = 32L * 1024L * 1024L // 32 MB ceiling
+    val maxTransientBytes: Long = 32L * 1024L * 1024L
 ) {
     var allocatedBytes: Long = 0L
         private set
@@ -90,10 +74,6 @@ class DeformingSkeletalRingPool(
         allocatedBytes = 0L
     }
 
-    /**
-     * Attempts to allocate scratch memory for skeletal BLAS refit/rebuild.
-     * If request exceeds 32 MB cap, drops/culls entity rebuild and increments cull counter.
-     */
     fun allocateScratch(bytes: Long): Boolean {
         if (allocatedBytes + bytes > maxTransientBytes) {
             allocationSpikeCullCount++
@@ -120,16 +100,12 @@ object ReachabilityFeatureFlag {
         }
     }
 
-    /**
-     * In bypass mode (flag=false), returns null (meaning full residency, all sections kept).
-     * In active mode (flag=true), runs flood fill evaluation.
-     */
     fun filterReachableSections(
         allSections: Set<Long>,
         reachableUnderFloodFill: Set<Long>
     ): Set<Long>? {
         return if (!isEnabled()) {
-            null // Bypass: TLAS includes all resident sections, 0 topology copying
+            null
         } else {
             reachableUnderFloodFill
         }
@@ -148,9 +124,6 @@ object HotPathZeroAllocationAuditor {
         }
     }
 
-    /**
-     * Measures memory allocated during steady-state execution after JIT warmup.
-     */
     inline fun measureAllocations(warmupIterations: Int = 2000, measuredIterations: Int = 1000, action: () -> Unit): Long {
         for (i in 0 until warmupIterations) {
             action()
@@ -159,7 +132,7 @@ object HotPathZeroAllocationAuditor {
         var minAllocated = Long.MAX_VALUE
         for (trial in 0 until 5) {
             val startBytes = getThreadAllocatedBytes()
-            if (startBytes == -1L) return 0L // Not supported on current JVM, assume 0
+            if (startBytes == -1L) return 0L
 
             for (i in 0 until measuredIterations) {
                 action()

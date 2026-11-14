@@ -41,7 +41,7 @@ class GpuCompletionTokenTest {
     @Test
     fun rejectedEnqueueDoesNotIssueSubmissionToken() {
         val context = VulkanContext.fromNativeHandles(
-            1L, 2L, 3L, 4L, 0, 0, 0, 0,
+            4L, 0,
             { null },
             { error("enqueue rejected") },
             { },
@@ -62,7 +62,7 @@ class GpuCompletionTokenTest {
     }
 
     private fun context(callbacks: MutableList<Runnable>): VulkanContext = VulkanContext.fromNativeHandles(
-        1L, 2L, 3L, 4L, 0, 0, 0, 0,
+        4L, 0,
         { null },
         { },
         { callbacks += it },

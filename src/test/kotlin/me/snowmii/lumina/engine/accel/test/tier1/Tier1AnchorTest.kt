@@ -5,12 +5,9 @@ import kotlin.test.*
 
 class Tier1AnchorTest {
 
-    // --- Feature 7: Stationary World Anchor Invariance (5 tests) ---
-
     @Test
     fun f7_anchorRemainsInvariantDuringNormalWalking() {
         val anchor = StationaryWorldAnchor(anchorX = 0L, anchorY = 64L, anchorZ = 0L, version = 1L)
-        // Walking from (0, 64, 0) to (15, 64, 15)
         assertFalse(anchor.shouldReanchor(15.0, 64.0, 15.0))
         assertEquals(0L, anchor.anchorX)
         assertEquals(64L, anchor.anchorY)
@@ -21,7 +18,6 @@ class Tier1AnchorTest {
     @Test
     fun f7_anchorRemainsInvariantCrossing16BlockSectionBoundary() {
         val anchor = StationaryWorldAnchor(anchorX = 0L, anchorY = 0L, anchorZ = 0L, version = 1L)
-        // Crossing from X=15.9 to X=16.1 (into next section)
         assertFalse(anchor.shouldReanchor(15.9, 0.0, 0.0))
         assertFalse(anchor.shouldReanchor(16.1, 0.0, 0.0))
         assertFalse(anchor.shouldReanchor(32.0, 0.0, 0.0))
@@ -53,8 +49,6 @@ class Tier1AnchorTest {
         assertEquals(0, (anchor.anchorZ % 16L).toInt())
         assertEquals(shift.newVersion, anchor.version)
     }
-
-    // --- Feature 8: Monotonic AnchorVersion (5 tests) ---
 
     @Test
     fun f8_versionIncrementsMonotonicallyOnReanchor() {
@@ -103,8 +97,6 @@ class Tier1AnchorTest {
         assertEquals(101L, anchor.version)
     }
 
-    // --- Feature 9: Unified RayGen & Camera Contract (5 tests) ---
-
     @Test
     fun f9_rayGenOriginIsRelativeOffsetFromAnchor() {
         val anchor = StationaryWorldAnchor(anchorX = 160L, anchorY = 64L, anchorZ = 320L)
@@ -129,14 +121,12 @@ class Tier1AnchorTest {
 
     @Test
     fun f9_fp32PrecisionAt2048MetersIsSubMillimeter() {
-        // At X=2048m, precision should be strictly < 0.25 mm (0.00025 m)
         val precision2048 = AnchorCoordinateContract.calculateFp32Precision(2048.0)
         assertTrue(precision2048 < 0.00025, "FP32 precision at 2048m must be < 0.25 mm (was $precision2048 m)")
     }
 
     @Test
     fun f9_fp32PrecisionAt1024MetersIsSubMillimeter() {
-        // At X=1024m, precision should be strictly < 0.13 mm (0.00013 m)
         val precision1024 = AnchorCoordinateContract.calculateFp32Precision(1024.0)
         assertTrue(precision1024 < 0.00013, "FP32 precision at 1024m must be < 0.13 mm (was $precision1024 m)")
     }
@@ -148,8 +138,6 @@ class Tier1AnchorTest {
         val originAfter = AnchorCoordinateContract.computeRayGenOrigin(16.01, 10.0, 0.0, anchor)
         assertEquals(0.02, originAfter[0] - originBefore[0], 1e-4, "RayGen origin must vary continuously without jumps")
     }
-
-    // --- Feature 10: Dynamic Entity Anchor Sync (5 tests) ---
 
     @Test
     fun f10_dynamicEntityOriginCalculatedRelativeToAnchor() {
@@ -200,11 +188,8 @@ class Tier1AnchorTest {
         assertEquals(-10.0f, entity[2])
     }
 
-    // --- Feature 11: Temporal Reprojection History Shift (5 tests) ---
-
     @Test
     fun f11_identityMatrixShiftedByDeltaTranslatesColumn3() {
-        // Identity matrix in row-major
         val identity = floatArrayOf(
             1f, 0f, 0f, 0f,
             0f, 1f, 0f, 0f,
@@ -214,11 +199,10 @@ class Tier1AnchorTest {
         val shift = AnchorShift(deltaX = 2048f, deltaY = 0f, deltaZ = -1024f, newVersion = 2L)
         val adjusted = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(identity, shift)
 
-        // Column 3 for rows 0, 1, 2, 3
-        assertEquals(2048f, adjusted[3])  // row 0, col 3
-        assertEquals(0f, adjusted[7])     // row 1, col 3
-        assertEquals(-1024f, adjusted[11])// row 2, col 3
-        assertEquals(1f, adjusted[15])    // row 3, col 3
+        assertEquals(2048f, adjusted[3])
+        assertEquals(0f, adjusted[7])
+        assertEquals(-1024f, adjusted[11])
+        assertEquals(1f, adjusted[15])
     }
 
     @Test
@@ -245,7 +229,6 @@ class Tier1AnchorTest {
         val shift = AnchorShift(deltaX = 100f, deltaY = 200f, deltaZ = 300f, newVersion = 2L)
         val adjusted = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(matrix, shift)
 
-        // Orientation parts unchanged
         assertEquals(0.866f, adjusted[0])
         assertEquals(-0.5f, adjusted[1])
         assertEquals(0.5f, adjusted[4])
@@ -277,16 +260,11 @@ class Tier1AnchorTest {
         }
     }
 
-    // --- Feature 12: Compute Re-Anchoring Kernel (5 tests) ---
-
     @Test
     fun f12_computeKernelShiftsInstanceTranslationsInPlace() {
-        val instances = FloatArray(16) // 1 instance
-        // row 0: tx at index 3
+        val instances = FloatArray(16)
         instances[3] = 2048.0f
-        // row 1: ty at index 7
         instances[7] = 64.0f
-        // row 2: tz at index 11
         instances[11] = 1024.0f
 
         ComputeShiftKernelSimulator.dispatchShiftInstances(
@@ -305,11 +283,9 @@ class Tier1AnchorTest {
     @Test
     fun f12_computeKernelLeavesRotationAndDescriptorsUntouched() {
         val instances = FloatArray(16)
-        // Set rotation components
         instances[0] = 1.0f
         instances[5] = 1.0f
         instances[10] = 1.0f
-        // Set customIndex/mask at 12 and blas address at 14, 15
         instances[12] = Float.fromBits(0x00FF0042)
         instances[14] = Float.fromBits(0x1234)
         instances[15] = Float.fromBits(0x5678)
@@ -349,14 +325,11 @@ class Tier1AnchorTest {
 
     @Test
     fun f12_instanceCountExceedingBufferSafelyClamped() {
-        val instances = FloatArray(16) // Only 1 instance
+        val instances = FloatArray(16)
         instances[3] = 10.0f
-        // Request 100 instances
         ComputeShiftKernelSimulator.dispatchShiftInstances(instances, 100, 5.0f, 0f, 0f)
         assertEquals(5.0f, instances[3])
     }
-
-    // --- Feature 13: Vulkan 1.3 Pipeline Barrier 2 (5 tests) ---
 
     @Test
     fun f13_validPipelineBarrier2ParametersPass() {
@@ -374,7 +347,7 @@ class Tier1AnchorTest {
     @Test
     fun f13_missingComputeSrcStageFailsValidation() {
         val params = VulkanPipelineBarrier2Validator.BarrierParams(
-            srcStageMask = 0x00000001L, // Wrong stage (e.g. TOP_OF_PIPE)
+            srcStageMask = 0x00000001L,
             srcAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_WRITE_BIT,
             dstStageMask = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
             dstAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_READ_BIT,
@@ -388,7 +361,7 @@ class Tier1AnchorTest {
     fun f13_missingShaderWriteSrcAccessFailsValidation() {
         val params = VulkanPipelineBarrier2Validator.BarrierParams(
             srcStageMask = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            srcAccessMask = 0x00000001L, // Read bit instead of Write
+            srcAccessMask = 0x00000001L,
             dstStageMask = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
             dstAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_READ_BIT,
             bufferOffset = 0L,
@@ -402,7 +375,7 @@ class Tier1AnchorTest {
         val params = VulkanPipelineBarrier2Validator.BarrierParams(
             srcStageMask = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             srcAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_WRITE_BIT,
-            dstStageMask = 0x00000080L, // Fragment shader instead of AS BUILD
+            dstStageMask = 0x00000080L,
             dstAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_READ_BIT,
             bufferOffset = 0L,
             bufferSize = 1024L

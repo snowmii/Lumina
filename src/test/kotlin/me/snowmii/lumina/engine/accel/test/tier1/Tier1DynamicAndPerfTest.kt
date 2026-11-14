@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier1DynamicAndPerfTest {
 
-    // --- Feature 19: Truly Rigid Entity Classification (5 tests) ---
-
     @Test
     fun f19_minecartAndBoatClassifiedAsTrulyRigid() {
         assertTrue(DynamicEntityClassifier.isTrulyRigid(TestEntityType.MINECART))
@@ -52,12 +50,10 @@ class Tier1DynamicAndPerfTest {
         }
     }
 
-    // --- Feature 20: Rigid 48-byte Transform Patch (5 tests) ---
-
     @Test
     fun f20_patches12FloatsAtSlotOffset() {
         val patcher = RigidTransformPatcher()
-        val instanceBuffer = FloatArray(64) // 4 instances
+        val instanceBuffer = FloatArray(64)
         val slot = 2
         val mat = floatArrayOf(
             1f, 0f, 0f, 10f,
@@ -77,7 +73,6 @@ class Tier1DynamicAndPerfTest {
     fun f20_leavesCustomIndexAndBlasAddressUntouched() {
         val patcher = RigidTransformPatcher()
         val instanceBuffer = FloatArray(16)
-        // Set metadata at 12, 13, 14, 15
         instanceBuffer[12] = Float.fromBits(0x00FF0010)
         instanceBuffer[14] = Float.fromBits(0x1234)
         instanceBuffer[15] = Float.fromBits(0x5678)
@@ -107,7 +102,7 @@ class Tier1DynamicAndPerfTest {
     fun f20_throwsOnInvalidMatrixSize() {
         val patcher = RigidTransformPatcher()
         val buffer = FloatArray(16)
-        val badMat = FloatArray(16) // 4x4 instead of 3x4
+        val badMat = FloatArray(16)
         assertFailsWith<IllegalArgumentException> {
             patcher.patchTransform(buffer, 0, badMat)
         }
@@ -127,12 +122,10 @@ class Tier1DynamicAndPerfTest {
         assertEquals(25f, buffer[16 + 3])
     }
 
-    // --- Feature 21: Deforming Skeletal Ring Pool (5 tests) ---
-
     @Test
     fun f21_allocatesScratchUnder32MbCeiling() {
         val pool = DeformingSkeletalRingPool()
-        val allocated = pool.allocateScratch(1024 * 1024) // 1 MB
+        val allocated = pool.allocateScratch(1024 * 1024)
         assertTrue(allocated)
         assertEquals(1024 * 1024L, pool.allocatedBytes)
         assertEquals(0, pool.allocationSpikeCullCount)
@@ -151,7 +144,6 @@ class Tier1DynamicAndPerfTest {
     @Test
     fun f21_exceeding32MbCeilingRejectsAndCulls() {
         val pool = DeformingSkeletalRingPool()
-        // Try allocating 33 MB
         val success = pool.allocateScratch(33L * 1024L * 1024L)
         assertFalse(success, "Allocation exceeding 32 MB must be rejected")
         assertEquals(1, pool.allocationSpikeCullCount)
@@ -161,13 +153,11 @@ class Tier1DynamicAndPerfTest {
     @Test
     fun f21_consecutiveAllocationsAccumulateUpToCeiling() {
         val pool = DeformingSkeletalRingPool()
-        // 32 chunks of 1 MB
         for (i in 0 until 32) {
             assertTrue(pool.allocateScratch(1024 * 1024))
         }
         assertEquals(32L * 1024L * 1024L, pool.allocatedBytes)
 
-        // 33rd MB should fail
         assertFalse(pool.allocateScratch(1024 * 1024))
         assertEquals(1, pool.allocationSpikeCullCount)
     }
@@ -178,8 +168,6 @@ class Tier1DynamicAndPerfTest {
         assertTrue(pool.allocateScratch(7L * 1024L * 1024L))
         assertFalse(pool.allocateScratch(2L * 1024L * 1024L))
     }
-
-    // --- Feature 22: Reachability Feature Flag Toggle (5 tests) ---
 
     @Test
     fun f22_defaultFlagIsDisabled() {
@@ -224,8 +212,6 @@ class Tier1DynamicAndPerfTest {
         assertFalse(ReachabilityFeatureFlag.isEnabled())
         ReachabilityFeatureFlag.setFlag(null)
     }
-
-    // --- Feature 23: Hot-Path Zero Heap Allocation (5 tests) ---
 
     @Test
     fun f23_slotLookupAllocatesZeroHeapBytes() {

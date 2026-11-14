@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier1SlotAndRingTest {
 
-    // --- Feature 1: Persistent Logical Slot Allocator (5 tests) ---
-
     @Test
     fun f1_allocateReturnsContiguousZeroBasedSlots() {
         val allocator = BitSetLogicalSlotAllocator(64)
@@ -61,8 +59,6 @@ class Tier1SlotAndRingTest {
         assertEquals(-1, allocator.allocate(), "Must return -1 when all bitset slots are exhausted")
     }
 
-    // --- Feature 2: Paged Geometry Table Indexing (5 tests) ---
-
     @Test
     fun f2_fixed176BytesPerSlotAddressing() {
         val table = PagedGeometryTable(16)
@@ -100,8 +96,7 @@ class Tier1SlotAndRingTest {
         table.writeRecord(1, 0, r0)
         table.writeRecord(1, 1, r1)
 
-        // Shader direct access: instanceCustomIndex + gl_GeometryIndex
-        val customIndex = 1 * 2 // slot 1 * 2
+        val customIndex = 1 * 2
         assertContentEquals(r0, table.readRecord(customIndex, 0))
         assertContentEquals(r1, table.readRecord(customIndex, 1))
     }
@@ -116,8 +111,6 @@ class Tier1SlotAndRingTest {
         assertEquals(8, table.capacity)
         assertContentEquals(testData, table.readRecord(2 * 2, 0))
     }
-
-    // --- Feature 3: Dynamic Capacity Growth (1.5x) (5 tests) ---
 
     @Test
     fun f3_growthMultiplierIsOnePointFive() {
@@ -136,7 +129,7 @@ class Tier1SlotAndRingTest {
         assertEquals(0.8, allocator.occupancyRate, 1e-4)
         assertFalse(allocator.shouldGrow)
 
-        allocator.allocate() // 9 active out of 10 = 90%
+        allocator.allocate()
         assertEquals(0.9, allocator.occupancyRate, 1e-4)
         assertTrue(allocator.shouldGrow)
     }
@@ -179,8 +172,6 @@ class Tier1SlotAndRingTest {
             assertEquals(150, ring.geometryTables[i].capacity)
         }
     }
-
-    // --- Feature 4: Versioned FIF Storage Ring (5 tests) ---
 
     @Test
     fun f4_tripleBufferingMaintainsThreeDistinctFrameBuffers() {
@@ -243,16 +234,12 @@ class Tier1SlotAndRingTest {
         val slot = registry.register(55L, 0xABCEL, 0)
         ring.syncFrame(0, registry)
 
-        // Modify in registry
         registry.register(55L, 0x9999L, 0)
 
-        // Check frame 0 buffer before sync: must NOT have 0x9999
         val base0 = slot * 16
         val lowAddr0 = ring.instanceBuffers[0][base0 + 14].toRawBits().toLong() and 0xFFFFFFFFL
         assertEquals(0xABCEL, lowAddr0, "Frame 0 buffer must remain immutable until re-synced")
     }
-
-    // --- Feature 5: Dirty-Slot Replay Engine (5 tests) ---
 
     @Test
     fun f5_dirtySlotReplaySyncsOnlyModifiedSlots() {
@@ -263,7 +250,6 @@ class Tier1SlotAndRingTest {
         val s1 = registry.register(20L, 0x20L, 0)
         ring.syncFrame(0, registry)
 
-        // Mutate only slot s1
         registry.register(20L, 0x25L, 0)
 
         val updated = mutableListOf<Int>()
@@ -279,7 +265,6 @@ class Tier1SlotAndRingTest {
         val s0 = registry.register(10L, 0x10L, 0)
         ring.syncFrame(0, registry)
 
-        // Mutate s0 twice before next sync
         registry.register(10L, 0x20L, 0)
         registry.register(10L, 0x30L, 0)
 
@@ -327,7 +312,6 @@ class Tier1SlotAndRingTest {
         val s0 = registry.register(10L, 0x10L, 0)
         val s1 = registry.register(20L, 0x20L, 0)
 
-        // Force lastSyncedRevision far in the past (> LOG_CAPACITY delta)
         ring.lastSyncedRevisions[0] = 0L
         for (i in 0 until registry.LOG_CAPACITY + 10) {
             registry.markDirty(s0, SlotMutation.UPDATE)
@@ -338,8 +322,6 @@ class Tier1SlotAndRingTest {
         assertTrue(updated.contains(s0))
         assertTrue(updated.contains(s1))
     }
-
-    // --- Feature 6: Deferred Memory Reclamation (5 tests) ---
 
     @Test
     fun f6_deferredResourceNotReclaimedBeforeTokenCompletion() {

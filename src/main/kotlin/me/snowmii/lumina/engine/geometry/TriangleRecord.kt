@@ -3,20 +3,9 @@ package me.snowmii.lumina.engine.geometry
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * 48-byte packed per-triangle hit record consumed by `include/triangle_record.glsl`.
- *
- * ```
- * uvec4 uv01:    u0, v0, u1, v1                      (float bits)
- * uvec4 uv2Meta: u2, v2, flags, encoded emission     (float bits except flags)
- * uvec4 frame:   snorm16 n.xy | n.z,spare | spare ; unorm8 tint rgb
- * ```
- * Three aligned 16-byte loads replace the previous 19 scalar floats (76 bytes, 4-byte aligned).
- */
 object TriangleRecord {
     const val UINTS = 12
     const val BYTES = UINTS * Int.SIZE_BYTES
-    /** Device alignment required by `buffer_reference_align = 16`. */
     const val DEVICE_ALIGNMENT = 16L
 
     const val LAYER_SOLID = 0
@@ -25,7 +14,7 @@ object TriangleRecord {
     const val LAYER_MASK = 3
     const val FLAG_TILED = 4
     const val FLAG_LEFT_HANDED = 8
-    const val FLAG_PLACEMENT_SHADING = 16
+    const val FLAG_THIN = 32
     const val FLAG_TANGENT = 1 shl 12
 
 
@@ -33,13 +22,6 @@ object TriangleRecord {
     fun layerOf(translucent: Boolean, cutout: Boolean): Int = when {
         cutout -> LAYER_CUTOUT
         translucent -> LAYER_TRANSLUCENT
-        else -> LAYER_SOLID
-    }
-
-    /** Legacy float layer encoding (0 solid, 1 translucent, 2 cutout) to record layer bits. */
-    fun layerOf(encoded: Float): Int = when {
-        encoded > 1.5f -> LAYER_CUTOUT
-        encoded > 0.5f -> LAYER_TRANSLUCENT
         else -> LAYER_SOLID
     }
 
@@ -54,9 +36,11 @@ object TriangleRecord {
         handedness: Float = 1f,
         emissionLevel: Float = 0f,
         tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
+        thin: Boolean = false,
     ) {
         var flags = layer and LAYER_MASK
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
+        if (thin) flags = flags or FLAG_THIN
         out[base] = u0.toRawBits()
         out[base + 1] = v0.toRawBits()
         out[base + 2] = u1.toRawBits()
@@ -71,7 +55,6 @@ object TriangleRecord {
         out[base + 11] = packUnorm4x8(tintR, tintG, tintB, 0f)
     }
 
-    /** Solid faces use the spare halfwords for their UV tangent. */
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
         if (out[base + 6] and LAYER_MASK != LAYER_SOLID) return
         val du1 = positionsAndUvs[p + 11] - positionsAndUvs[p + 9]
@@ -94,7 +77,6 @@ object TriangleRecord {
         out[base + 10] = packSnorm2x16(ty / length, tz / length)
     }
 
-    /** Direct geometric normal from triangle edge cross product. */
     fun geometricNormal(
         p0x: Float, p0y: Float, p0z: Float,
         p1x: Float, p1y: Float, p1z: Float,
@@ -124,7 +106,6 @@ object TriangleRecord {
     }
 
 
-    /** GLSL `packSnorm2x16`: round(clamp(v, -1, 1) * 32767), x in the low half. */
     fun packSnorm2x16(x: Float, y: Float): Int {
         val lo = (x.coerceIn(-1f, 1f) * 32767f).roundToInt() and 0xFFFF
         val hi = (y.coerceIn(-1f, 1f) * 32767f).roundToInt() and 0xFFFF
@@ -137,7 +118,6 @@ object TriangleRecord {
         return (signed / 32767f).coerceIn(-1f, 1f)
     }
 
-    /** GLSL `packUnorm4x8`: round(clamp(v, 0, 1) * 255), x in the lowest byte. */
     fun packUnorm4x8(x: Float, y: Float, z: Float, w: Float): Int =
         unorm8(x) or (unorm8(y) shl 8) or (unorm8(z) shl 16) or (unorm8(w) shl 24)
 

@@ -40,7 +40,6 @@ struct LuminaGeometryInfo {
     uint primitiveRefBase, flags;
 };
 LuminaGeometryInfo geometry[1];
-// Stand in for a non-null Vulkan buffer reference, retaining real array indexing.
 #define uint64_t(value) 1u
 struct Query { bool visited, committed; };
 #define rayQueryEXT Query
@@ -70,8 +69,9 @@ float luminaCandidateAlpha(LuminaGeometryInfo info,vec2 uv) { return textureLod(
 shader += function((INCLUDE / "lumina_atlas_hit.glsl").read_text(),
                    "void luminaHitOpacity(vec4 texel, float layerType")
 shader += function(source, "LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo")
-shader += function(source, "bool luminaLoadCandidateRecord(")
-shader += function((INCLUDE / "nee_at_visibility.glsl").read_text(), "bool atVisible(")
+visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
+shader += function(visibility, "bool atCandidateBlocks(")
+shader += function(visibility, "bool atVisible(")
 shader = shader.replace("0ul", "0u")
 shader += """
 void main() {
@@ -79,15 +79,15 @@ void main() {
     geometry[0].flags=0u;
     for(uint i=0u;i<6u;i++) {
         vec2 uv=vec2((float(i)+0.5)/6.0,0.5);
-        uint layer=i%3u; // solid, dielectric, cutout hole
+        uint layer=i%3u;
         geometry[0].fallbackRecords.records[i]=LuminaTriangleRecord(
             uvec4(floatBitsToUint(uv),floatBitsToUint(uv)),
             uvec4(floatBitsToUint(uv),layer,floatBitsToUint(float(i))),
             uvec4(0u,32767u,0u,0xffffffffu));
     }
     LuminaTriangle hit=luminaLoadTriangle(geometry[0],primitive);
-    LuminaTriangleRecord candidate;
-    bool loaded=luminaLoadCandidateRecord(geometry[0],primitive,0u,candidate);
+    LuminaTriangleRecord candidate=geometry[0].fallbackRecords.records[geometry[0].primitiveRefBase + primitive];
+    bool loaded=true;
     vec2 uv=luminaRecordBarycentricUv(candidate.uv01,candidate.uv2Meta,vec2(0));
     results[0]=vec4(hit.uv0,float(hit.layer),hit.emissionLevel);
     results[1]=vec4(uv,luminaRecordLayer(candidate.uv2Meta),float(loaded));

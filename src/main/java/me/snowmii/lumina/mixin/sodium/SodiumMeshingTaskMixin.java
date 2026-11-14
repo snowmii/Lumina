@@ -37,8 +37,8 @@ public abstract class SodiumMeshingTaskMixin {
         try {
             ChunkBuildOutput output = original.call(context, cancellation);
             if (output != null && captureWanted && !cancellation.isCancelled()) {
-                var capture = SodiumSectionCapture.capture(output, context.cache.getWorldSlice(), epoch, revision);
-                Lumina.luminaRenderer.captureSection(section, capture);
+                SodiumSectionCapture.capture(output, context.cache.getWorldSlice(), epoch, revision,
+                    capture -> Lumina.luminaRenderer.captureSection(section, capture));
             }
             return output;
         } finally {

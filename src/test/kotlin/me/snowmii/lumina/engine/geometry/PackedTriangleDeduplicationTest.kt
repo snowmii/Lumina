@@ -5,6 +5,29 @@ import kotlin.test.assertEquals
 import kotlin.test.assertContentEquals
 
 class PackedTriangleDeduplicationTest {
+    @Test fun coplanarGrassSideAndOverlaySurviveInEitherOrder() {
+        val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
+        val sideUv = floatArrayOf(0f, 0f, 0.25f, 0f, 0f, 0.25f)
+        val overlayUv = floatArrayOf(0.5f, 0f, 0.75f, 0f, 0.5f, 0.25f)
+        val colors = FloatArray(9) { 1f }
+        for (order in listOf(listOf(true, false), listOf(false, true))) {
+            val builder = PackedTrianglesBuilder(1)
+            for (overlay in order) {
+                val uv = if (overlay) overlayUv else sideUv
+                builder.appendTri(vertices, uv, colors, 0, 1, 2, !overlay, false, 0f, 0, cutout = overlay)
+                builder.appendTri(vertices, uv, colors, 2, 1, 0, !overlay, false, 0f, 0, cutout = overlay)
+            }
+            val packed = builder.buildHw()
+            assertEquals(2, packed.count)
+            for ((index, overlay) in order.withIndex()) {
+                assertEquals(!overlay, PackedTriangles.opaque(packed.meta[index]))
+                assertEquals(overlay, PackedTriangles.cutout(packed.meta[index]))
+                val uvOffset = index * PackedTriangles.FLOATS_PER_TRI + 9
+                assertContentEquals(if (overlay) overlayUv else sideUv, packed.posUvLight.copyOfRange(uvOffset, uvOffset + 6))
+            }
+        }
+    }
+
     @Test fun growingPositionTablePreservesDistinctTrianglesAndFirstWindingAcrossReuse() {
         val builder = PackedTrianglesBuilder(1)
         val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)

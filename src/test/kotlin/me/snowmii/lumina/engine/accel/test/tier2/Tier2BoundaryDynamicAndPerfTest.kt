@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier2BoundaryDynamicAndPerfTest {
 
-    // --- Feature 19 Boundaries (5 tests) ---
-
     @Test
     fun f19_bva_droppedItemAndFallingBlockRigidInvariance() {
         assertTrue(DynamicEntityClassifier.isTrulyRigid(TestEntityType.DROPPED_ITEM))
@@ -44,8 +42,6 @@ class Tier2BoundaryDynamicAndPerfTest {
         }
     }
 
-    // --- Feature 20 Boundaries (5 tests) ---
-
     @Test
     fun f20_bva_patchAtFirstAndLastSlotInInstanceBuffer() {
         val patcher = RigidTransformPatcher()
@@ -78,7 +74,7 @@ class Tier2BoundaryDynamicAndPerfTest {
     @Test
     fun f20_bva_patchThrowsIfSlotExceedsBuffer() {
         val patcher = RigidTransformPatcher()
-        val buffer = FloatArray(16) // Only 1 slot (0)
+        val buffer = FloatArray(16)
         val mat = FloatArray(12)
         assertFailsWith<IllegalArgumentException> {
             patcher.patchTransform(buffer, 1, mat)
@@ -110,8 +106,6 @@ class Tier2BoundaryDynamicAndPerfTest {
         assertEquals(20f, buffer[0])
         assertEquals(2, patcher.transformPatchCount)
     }
-
-    // --- Feature 21 Boundaries (5 tests) ---
 
     @Test
     fun f21_bva_exact32MbAllocationSucceeds() {
@@ -152,8 +146,8 @@ class Tier2BoundaryDynamicAndPerfTest {
     @Test
     fun f21_bva_manySmallAllocationsExhaustBudgetGracefully() {
         val pool = DeformingSkeletalRingPool()
-        val chunkSize = 64 * 1024L // 64 KB
-        val totalChunks = (32 * 1024 * 1024) / chunkSize // 512 chunks
+        val chunkSize = 64 * 1024L
+        val totalChunks = (32 * 1024 * 1024) / chunkSize
         for (i in 0 until totalChunks) {
             assertTrue(pool.allocateScratch(chunkSize))
         }
@@ -161,8 +155,6 @@ class Tier2BoundaryDynamicAndPerfTest {
         assertFalse(pool.allocateScratch(chunkSize))
         assertEquals(1, pool.allocationSpikeCullCount)
     }
-
-    // --- Feature 22 Boundaries (5 tests) ---
 
     @Test
     fun f22_bva_emptyPropertyStringTreatedAsDisabled() {
@@ -210,8 +202,6 @@ class Tier2BoundaryDynamicAndPerfTest {
 
         ReachabilityFeatureFlag.setFlag(null)
     }
-
-    // --- Feature 23 Boundaries (5 tests) ---
 
     @Test
     fun f23_bva_sustainedTenThousandSlotLookupsZeroAlloc() {

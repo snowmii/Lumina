@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier2BoundarySlotAndRingTest {
 
-    // --- Feature 1 Boundaries (5 tests) ---
-
     @Test
     fun f1_bva_capacityOneAllocator() {
         val allocator = BitSetLogicalSlotAllocator(1)
@@ -24,7 +22,6 @@ class Tier2BoundarySlotAndRingTest {
         assertEquals(32768, allocator.capacity)
         val s0 = allocator.allocate()
         assertEquals(0, s0)
-        // Free and verify
         allocator.free(s0)
         assertEquals(0, allocator.activeCount)
     }
@@ -44,7 +41,7 @@ class Tier2BoundarySlotAndRingTest {
         assertEquals(1, allocator.activeCount)
         allocator.free(s)
         assertEquals(0, allocator.activeCount)
-        allocator.free(s) // Double free
+        allocator.free(s)
         assertEquals(0, allocator.activeCount)
     }
 
@@ -55,8 +52,6 @@ class Tier2BoundarySlotAndRingTest {
         assertFalse(allocator.isAllocated(16))
         assertFalse(allocator.isAllocated(999))
     }
-
-    // --- Feature 2 Boundaries (5 tests) ---
 
     @Test
     fun f2_bva_firstAndLastSlotByteOffsets() {
@@ -97,8 +92,6 @@ class Tier2BoundarySlotAndRingTest {
             table.readRecord(instanceCustomIndex = 2 * 2, geometryIndex = 0)
         }
     }
-
-    // --- Feature 3 Boundaries (5 tests) ---
 
     @Test
     fun f3_bva_exactEightyNinePointNinePercentDoesNotGrow() {
@@ -149,8 +142,6 @@ class Tier2BoundarySlotAndRingTest {
         assertEquals(100, allocator.activeCount)
     }
 
-    // --- Feature 4 Boundaries (5 tests) ---
-
     @Test
     fun f4_bva_singleRingBufferActsAsImmediateSync() {
         val ring = VersionedFrameRing(ringSize = 1, capacity = 16)
@@ -183,7 +174,6 @@ class Tier2BoundarySlotAndRingTest {
         registry.register(2L, 0x20L, 0)
         registry.register(3L, 0x30L, 0)
 
-        // Frame 2 has never synced (rev 0), now syncs to rev 3
         val updated = mutableListOf<Int>()
         ring.syncFrame(2, registry, updated)
         assertEquals(3, updated.size)
@@ -205,14 +195,11 @@ class Tier2BoundarySlotAndRingTest {
         registry.register(1L, 0x10L, 0)
         ring.syncFrame(0, registry)
 
-        // Sync again with no mutations
         val updated = mutableListOf<Int>()
         val count = ring.syncFrame(0, registry, updated)
         assertEquals(0, count)
         assertTrue(updated.isEmpty())
     }
-
-    // --- Feature 5 Boundaries (5 tests) ---
 
     @Test
     fun f5_bva_deltaRevisionZeroReplaysZeroSlots() {
@@ -238,7 +225,6 @@ class Tier2BoundarySlotAndRingTest {
         val registry = LogicalSceneRegistry()
         val s0 = registry.register(1L, 0x10L, 0)
 
-        // Generate LOG_CAPACITY - 1 mutations
         for (i in 0 until registry.LOG_CAPACITY - 1) {
             registry.markDirty(s0, SlotMutation.UPDATE)
         }
@@ -255,7 +241,6 @@ class Tier2BoundarySlotAndRingTest {
         val s0 = registry.register(1L, 0x10L, 0)
         val s1 = registry.register(2L, 0x20L, 0)
 
-        // Push mutations past LOG_CAPACITY
         for (i in 0 until registry.LOG_CAPACITY + 5) {
             registry.markDirty(s0, SlotMutation.UPDATE)
         }
@@ -270,13 +255,10 @@ class Tier2BoundarySlotAndRingTest {
     fun f5_bva_staleRevisionFutureHandledGracefully() {
         val registry = LogicalSceneRegistry()
         val out = mutableListOf<Int>()
-        // Client passed revision ahead of registry
         val rev = registry.drainDirtySlots(lastRevision = 999L, out)
         assertEquals(0L, rev)
         assertTrue(out.isEmpty())
     }
-
-    // --- Feature 6 Boundaries (5 tests) ---
 
     @Test
     fun f6_bva_zeroPendingTokensPollReturnsEmpty() {
@@ -329,7 +311,6 @@ class Tier2BoundarySlotAndRingTest {
         }
         assertEquals(1000, reclaimer.pendingCount)
 
-        // Complete even tokens
         for (i in 0 until 1000 step 2) {
             tokens[i].isCompleted = true
         }

@@ -8,7 +8,7 @@ class RasterMipBiasTest {
     fun qualityAndPerformanceUseActualRasterWidth() {
         assertEquals(-1.5846807f, rasterMipBias(true, true, 1707, 2560), 1e-6f)
         assertEquals(-2f, rasterMipBias(true, true, 1280, 2560))
-        assertEquals(-1f, rasterMipBias(true, true, 2560, 2560)) // DLAA
+        assertEquals(-1f, rasterMipBias(true, true, 2560, 2560))
     }
 
     @Test

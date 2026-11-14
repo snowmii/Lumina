@@ -5,7 +5,6 @@ import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh
@@ -19,34 +18,26 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.BitSet
-import java.util.concurrent.Executor
-import java.util.concurrent.ForkJoinPool
 import me.snowmii.lumina.engine.accel.streaming.RadialColumnScan
 import me.snowmii.lumina.engine.accel.streaming.EnteringColumnScan
 import me.snowmii.lumina.engine.accel.streaming.blockEditSections
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
 
 
 internal fun reachabilityCullingEnabled(): Boolean =
     System.getProperty("lumina.culling.reachability", "true").toBoolean()
 
-/** HW BLAS input: compact packed section triangles. */
 data class SectionAccelBuild(val key: Long, val revision: Int, val epoch: Long)
 
 data class SectionAccelArrays(
     val vertices: FloatArray,
-    /** Packed [TriangleRecord]s, [TriangleRecord.UINTS] words per triangle, opaque prefix first. */
     val attrs: IntArray,
     val opaqueTriCount: Int,
     val nonOpaqueTriCount: Int,
-    /** Temporary section ownership while a full chunk column is partitioned. */
-    val sourceSections: LongArray? = null,
-    /** Medium cell codes uploaded after the records (see SectionCapture.mediumCells). */
     val mediumCells: IntArray? = null,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
-    /** Any glass/water (translucent-layer) triangle; unknown (no records) counts as yes. */
     fun mayContainGlass(): Boolean {
         if (attrs.isEmpty()) return true
         for (t in opaqueTriCount until triangleCount) {
@@ -61,7 +52,6 @@ data class SectionAccelArrays(
 
 data class PreparedBlas(
     val vertices: FloatArray,
-    /** Placement references; direct fallback triangles use their own index without an array. */
     val opaqueTriCount: Int,
     val geometryCounts: IntArray,
 ) {
@@ -93,25 +83,39 @@ internal data class AccelerationSelection(
     val pendingUploads: List<SectionBuildPacket>,
     val pendingRetires: List<Long>,
     val hasPendingWork: Boolean,
-    /** Null keeps the last GPU snapshot while replacement topology computes. */
     val reachableSections: Set<Long>?,
 )
 
-/** Host-side HW ray scene: section mesh capture → BLAS inputs. */
-class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool()) : AutoCloseable {
+class HardwareRayScene(
+    private val pendingCpuLimit: Long = minOf(Runtime.getRuntime().maxMemory() / 12, 384L shl 20),
+    private val warmCpuLimit: Long = minOf(Runtime.getRuntime().maxMemory() / 64, 64L shl 20),
+) : AutoCloseable {
     private val cachedSections = ConcurrentHashMap<Long, HwSectionUpdate>()
     private val emissiveSections = Long2ObjectOpenHashMap<HwSectionUpdate>()
     var emissiveRevision = 0L; private set
     private val latestCaptureStarts = ConcurrentHashMap<Long, Long>()
     private val pendingCaptures = ConcurrentHashMap.newKeySet<Long>()
+    @Volatile private var debugCapture: DebugCapture? = null
+    internal val hasDebugCapture: Boolean get() = debugCapture != null
+
+    private class DebugCapture(val key: Long, val signature: PackedTrianglesSignature) {
+        @Volatile var vertices: FloatArray? = null
+    }
     private val publicationLock = Any()
     private val sectionColumns = SectionColumnIndex()
     private val editBatches = HashMap<Long, EditBatch>()
     private var nextEditBatch = 0L
+    private val cpuBuilds = Long2ObjectOpenHashMap<SectionBuildPacket>()
+    private val pendingCpuKeys = LongLinkedOpenHashSet()
+    private val warmCpuKeys = LongLinkedOpenHashSet()
+    private val coldBuilds = LongLinkedOpenHashSet()
+    private var pendingCpuBytes = 0L
+    private var warmCpuBytes = 0L
+    private var selectionFrame = 0L
 
     private class EditBatch(val id: Long) {
         val minimumSources = HashMap<Long, Long>()
-        val updates = HashMap<Long, HwSectionUpdate>()
+        val updates = HashMap<Long, Pair<HwSectionUpdate, SectionBuildPacket>>()
     }
 
     private fun discardEditBatch(key: Long) {
@@ -120,7 +124,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         buildScheduler.releaseBuilds(batch.minimumSources.keys)
     }
 
-    /** Called before section compilation is queued for a block edit. Keep the old scene until all faces arrive. */
     internal fun markBlockChanged(pos: BlockPos) {
         val affected = blockEditSections(pos.x, pos.y, pos.z)
         val mc = runCatching { Minecraft.getInstance() }.getOrNull()
@@ -139,10 +142,9 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             reachability.invalidateCamera()
         }
         synchronized(publicationLock) {
-            // An empty neighbour may never be remeshed, which would hold the batch forever; its mesh can't change anyway.
             val own = SectionPos.asLong(pos)
             val keys = affected.filter { key ->
-                cachedSections[key]?.let { key == own || it.accel.triangleCount > 0 } == true
+                cachedSections[key]?.let { key == own || it.triangleCount > 0 } == true
             }
             if (keys.isEmpty()) return
             val merged = EditBatch(++nextEditBatch)
@@ -151,14 +153,13 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                 merged.minimumSources.putAll(previous.minimumSources)
                 merged.updates.putAll(previous.updates)
             }
-            // A newer edit can supersede one member of an already prepared, unpublished batch.
-            // Carry the other members forward so the old incomplete group cannot strand them.
             for (key in keys) {
                 for (member in buildScheduler.pendingBatchKeys(key)) {
                     val current = cachedSections[member] ?: continue
+                    val packet = buildScheduler.getPendingBuild(member) ?: continue
                     if (member !in merged.minimumSources) {
                         merged.minimumSources[member] = current.sourceRevision
-                        merged.updates[member] = current
+                        merged.updates[member] = current to packet
                     }
                 }
             }
@@ -183,8 +184,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     private val recaptureQueue = ConcurrentLinkedQueue<Long>()
     private val queuedRecaptures = ConcurrentHashMap.newKeySet<Long>()
     private val nextRevision = AtomicInteger()
-    // Production admission uses measured CPU/GPU time. Uncalibrated staging/work
-    // units must not impose a second, hidden throughput limit on that allowance.
     internal val buildScheduler = AccelerationBuildScheduler(
         maxRetiresPerFrame = SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME,
         maxWorkUnitsPerFrame = Long.MAX_VALUE,
@@ -205,7 +204,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     private var emptySelection: AccelerationSelection? = null
     private var evictionRadius = -1
 
-    /** Bumped on every published or removed section; derived data (the emitter catalog) rebuilds on change. */
     val sceneRevision: Long get() = revision
 
     internal fun forEachSectionNeeAtTriangles(consume: (sectionX: Int, sectionY: Int, sectionZ: Int, words: IntArray) -> Unit) {
@@ -227,7 +225,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         return true
     }
 
-    /** Capture all heights of chunk columns inside the horizontal cache radius. */
     fun wantsSection(sectionPos: SectionPos): Boolean {
         val mc = Minecraft.getInstance()
         val camera = mc.gameRenderer.mainCamera()
@@ -250,9 +247,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             latestCaptureStarts[sectionKey] = Long.MAX_VALUE
             pendingCaptures.add(sectionKey)
             editBatches[sectionKey]?.updates?.remove(sectionKey)
-            // Raster section reset/delete is not a replacement mesh. Keep the published
-            // terrain and occupancy while recompilation runs; only an actual empty capture,
-            // world unload, or horizon eviction may remove its BLAS.
             update.needsRebuild = true
             queueRecapture(sectionKey)
             revision++
@@ -269,7 +263,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             sectionColumns.add(sectionKey)
             editBatches[sectionKey]?.let { batch ->
                 val prepared = batch.updates[sectionKey]
-                if (prepared != null && prepared.sourceRevision < sourceRevision) batch.updates.remove(sectionKey)
+                if (prepared != null && prepared.first.sourceRevision < sourceRevision) batch.updates.remove(sectionKey)
             }
             pendingCaptures.add(sectionKey)
         }
@@ -277,8 +271,10 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
 
     internal fun capture(sectionPos: SectionPos, capture: SectionCapture) {
         val key = sectionPos.asLong()
+        if (capture.epoch != GeometryStore.epoch()) return
         val fallbackSignature = packedTrianglesSignature(capture.fallback)
         val alreadyCurrent = synchronized(publicationLock) {
+            if (!withinPublicationRange(sectionPos.x(), sectionPos.z())) return@synchronized true
             val sourceRevision = capture.canonical.sourceRevision
             if (sourceRevision != Long.MIN_VALUE && latestCaptureStarts[key]?.let { it > sourceRevision } == true) {
                 return@synchronized true
@@ -287,11 +283,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             if (sourceRevision != Long.MIN_VALUE && observed.sourceRevision >= sourceRevision) {
                 return@synchronized true
             }
-            val identical = key !in editBatches && observed.epoch == capture.epoch &&
+            val identical = key !in editBatches && (key !in coldBuilds || pendingCpuBytes >= pendingCpuLimit) &&
+                observed.epoch == capture.epoch &&
                 observed.fallbackSignature == fallbackSignature &&
                 observed.connectivity == capture.connectivity &&
-                // Stained glass next door changes only the medium cells, not the triangles.
-                (observed.accel.triangleCount == 0 || observed.accel.mediumCells.contentEquals(capture.mediumCells))
+                (observed.triangleCount == 0 || observed.mediumCells.contentEquals(capture.mediumCells))
             if (identical) {
                 observed.sourceRevision = maxOf(observed.sourceRevision, capture.canonical.sourceRevision)
                 observed.needsRebuild = false
@@ -300,42 +296,47 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             }
             identical
         }
-        if (alreadyCurrent) return
+        if (alreadyCurrent) {
+            val debug = debugCapture
+            if (debug != null && debug.key == key && debug.signature == fallbackSignature && debug.vertices == null) {
+                publishDebugVertices(debug, capture.epoch, packHwSectionAccel(capture.fallback).vertices)
+            }
+            return
+        }
 
         val captureRevision = nextRevision.incrementAndGet()
-        // BLAS geometry lives entirely in fallback (canonical already expanded+merged there).
-        // Publishing placements again would double-emit every baked quad.
-        val blasGeometry = SectionGeometry.EMPTY
         val accel = packHwSectionAccel(capture.fallback).let {
             if (capture.mediumCells == null || it.triangleCount == 0) it else it.copy(mediumCells = capture.mediumCells)
+        }
+        val debug = debugCapture
+        if (debug != null && debug.key == key && debug.signature == fallbackSignature && debug.vertices == null) {
+            publishDebugVertices(debug, capture.epoch, accel.vertices)
         }
         val update = HwSectionUpdate(
             capture.epoch,
             sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            blasGeometry, capture.connectivity, fallbackSignature,
+            capture.connectivity, fallbackSignature,
             accel,
             capture.canonical.sourceRevision, captureRevision,
         )
         val buildRevision = nextRevision.incrementAndGet()
-        val packet = prepareSectionPacket(
-            update, sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            buildRevision, capture.epoch,
-        )
-        update.selectedBuild = SelectedSectionBuild(null, packet)
+        val packet = prepareSectionPacket(update, accel, buildRevision)
 
         val published = synchronized(publicationLock) {
             if (!withinPublicationRange(update.x, update.z)) return@synchronized false
+            if (update.epoch != GeometryStore.epoch()) return@synchronized false
             if (update.sourceRevision != Long.MIN_VALUE &&
                 latestCaptureStarts[key]?.let { it > update.sourceRevision } == true
             ) return@synchronized false
             val batch = editBatches[key]
             if (batch != null) {
                 if (update.sourceRevision <= batch.minimumSources.getValue(key)) return@synchronized false
-                batch.updates[key] = update
+                batch.updates[key] = update to packet
                 if (batch.updates.size != batch.minimumSources.size) return@synchronized false
                 return@synchronized GeometryStore.withCurrentEpoch(capture.epoch) {
-                    if (batch.updates.values.any { it.epoch != capture.epoch }) return@withCurrentEpoch false
-                    for ((sectionKey, replacement) in batch.updates) {
+                    if (batch.updates.values.any { it.first.epoch != capture.epoch }) return@withCurrentEpoch false
+                    for ((sectionKey, prepared) in batch.updates) {
+                        val (replacement, replacementPacket) = prepared
                         cachedSections.put(sectionKey, replacement)
                         if (replacement.neeAtTriangles.isNotEmpty()) {
                             val prev = emissiveSections.put(sectionKey, replacement)
@@ -346,12 +347,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                         sectionColumns.add(sectionKey)
                         connectivityIndex.put(sectionKey, replacement.connectivity)
                         reachability.onSectionPublished(sectionKey)
-                        val batchedPacket = checkNotNull(replacement.selectedBuild).packet.copy(
+                        val batchedPacket = replacementPacket.copy(
                             publicationBatch = batch.id, publicationBatchSize = batch.updates.size,
                             revision = nextRevision.incrementAndGet(),
                         )
-                        replacement.selectedBuild = SelectedSectionBuild(null, batchedPacket)
-                        buildScheduler.offerBuild(batchedPacket)
+                        publishCpuBuild(batchedPacket)
                         pendingCaptures.remove(sectionKey)
                         queuedRecaptures.remove(sectionKey)
                         editBatches.remove(sectionKey)
@@ -367,6 +367,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                     if (current != null && supersedes(
                         current.sourceRevision, current.revision, update.sourceRevision, captureRevision,
                     )) return@compute current
+                    if (current != null) update.nextRayCaptureFrame = current.nextRayCaptureFrame
                     connectivityIndex.put(key, update.connectivity)
                     reachability.onSectionPublished(key)
                     changed = true
@@ -384,7 +385,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                 sectionColumns.add(key)
                 pendingCaptures.remove(key)
                 queuedRecaptures.remove(key)
-                buildScheduler.offerBuild(packet)
+                publishCpuBuild(packet)
                 revision++
             }
             accepted
@@ -469,6 +470,8 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
                     evictAffectedScratch.add(key)
                     connectivityIndex.remove(key)
                 }
+                removeCpuBuild(key)
+                coldBuilds.remove(key)
                 if (emissiveSections.remove(key) != null) emissiveRevision++
                 latestCaptureStarts.remove(key)
                 pendingCaptures.remove(key)
@@ -477,11 +480,24 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             for (i in 0 until evictAffectedScratch.size) {
                 val key = evictAffectedScratch.getLong(i)
                 discardEditBatch(key)
+                retainPendingBatchMembers(key)
                 buildScheduler.offerRetire(key)
             }
             if (!evictAffectedScratch.isEmpty) {
                 revision++
             }
+        }
+    }
+
+    private fun retainPendingBatchMembers(evictedKey: Long) {
+        val retained = buildScheduler.pendingBatchKeys(evictedKey).mapNotNull { key ->
+            if (cachedSections.containsKey(key)) buildScheduler.getPendingBuild(key) else null
+        }
+        if (retained.isEmpty()) return
+        val batch = ++nextEditBatch
+        for (packet in retained) {
+            publishCpuBuild(packet.copy(revision = nextRevision.incrementAndGet(),
+                publicationBatch = batch, publicationBatchSize = retained.size))
         }
     }
 
@@ -492,9 +508,9 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         }
     }
 
-    /** Clears CPU-side scene state and requests GPU acceleration invalidation. Returns true when state was live. */
-    private fun clearSceneState(): Boolean {
+    private fun clearSceneState(): Boolean = synchronized(publicationLock) {
         val hadWorld = level != null || cachedSections.isNotEmpty()
+        debugCapture = null
         level = null
         cameraSection = Long.MIN_VALUE
         cachedSections.clear()
@@ -511,9 +527,10 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         clearReachabilityState()
         pendingEnteringColumns.clear()
         buildScheduler.clear()
+        clearCpuBuilds()
         invalidate = true
         revision++
-        return hadWorld
+        hadWorld
     }
 
     internal fun accelerationSelection(
@@ -544,6 +561,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         val topologyReady = !reachabilityEnabled || currentLevel == null || airReachability != null
         val reachable = airReachability?.sections
         val airDistances = airReachability?.distances
+        maintainCpuBuilds(cameraX, cameraZ, radius, reachable)
         val schedule = buildScheduler.schedule(
             cameraSectionX = cameraX,
             cameraSectionY = cameraY,
@@ -580,8 +598,8 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         emptySelection = null
     }
 
-    /** Drop captures when model/atlas epoch changes; old captures must never cross epochs. */
-    fun invalidateGeometryEpoch() {
+    fun invalidateGeometryEpoch() = synchronized(publicationLock) {
+        debugCapture = null
         cachedSections.clear()
         if (emissiveSections.isNotEmpty()) {
             emissiveSections.clear()
@@ -595,34 +613,101 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         queuedRecaptures.clear()
         clearReachabilityState()
         buildScheduler.clear()
+        clearCpuBuilds()
         invalidate = true
         revision++
+        Unit
     }
 
-    fun releaseCpuAfterAccel(accelerated: Collection<SectionAccelBuild>) {
+    fun releaseCpuAfterAccel(accelerated: Collection<SectionAccelBuild>) = synchronized(publicationLock) {
         buildScheduler.acknowledgeBuilds(accelerated)
         for (built in accelerated) {
-            if (buildScheduler.getPendingBuild(built.key) != null) continue
-            val update = cachedSections[built.key] ?: continue
-            if (update.epoch == built.epoch && update.revision <= built.revision) {
-                update.uploadPending = false
-                update.selectedBuild = null
-            }
+            val packet = cpuBuilds[built.key] ?: continue
+            if (packet.epoch != built.epoch || packet.revision != built.revision) continue
+            removeCpuBuild(built.key)
+            val bytes = packet.cost.stagingBytes
+            if (bytes == 0L || bytes > warmCpuLimit) continue
+            while (warmCpuBytes + bytes > warmCpuLimit) removeCpuBuild(warmCpuKeys.firstLong())
+            cpuBuilds[built.key] = packet
+            warmCpuKeys.add(built.key)
+            warmCpuBytes += bytes
         }
     }
 
-    fun requestRecapture(culledKeys: Collection<Long>) {
+    fun requestRecapture(culledKeys: Collection<Long>) = synchronized(publicationLock) {
         buildScheduler.acknowledgeRetires(culledKeys)
         for (key in culledKeys) {
-            // Sections retain CPU geometry. Reuse it when reachability returns,
-            // preserving any newer packet published while this retirement was in flight.
             if (buildScheduler.getPendingBuild(key) != null) continue
             val update = cachedSections[key] ?: continue
-            val packet = update.selectedBuild?.packet ?: prepareSectionPacket(
-                update, update.x, update.y, update.z,
-                nextRevision.incrementAndGet(), update.epoch,
-            )
-            if (packet.prepared.triangleCount > 0) buildScheduler.offerBuild(packet.copy(publicationBatch = 0L, publicationBatchSize = 1))
+            if (update.triangleCount == 0) continue
+            val packet = cpuBuilds[key]
+            if (packet == null) coldBuilds.add(key)
+            else publishCpuBuild(packet.copy(
+                revision = nextRevision.incrementAndGet(), publicationBatch = 0L, publicationBatchSize = 1,
+            ))
+        }
+    }
+
+    private fun publishCpuBuild(packet: SectionBuildPacket) {
+        val key = packet.key
+        val previous = removeCpuBuild(key)
+        val bytes = packet.cost.stagingBytes
+        if (bytes > 0 && packet.publicationBatch == 0L && pendingCpuBytes + bytes > pendingCpuLimit) {
+            previous?.let(buildScheduler::cancelBuild)
+            coldBuilds.add(key)
+            return
+        }
+        coldBuilds.remove(key)
+        cpuBuilds[key] = packet
+        pendingCpuKeys.add(key)
+        pendingCpuBytes += bytes
+        buildScheduler.offerBuild(packet)
+    }
+
+    private fun removeCpuBuild(key: Long): SectionBuildPacket? {
+        val packet = cpuBuilds.remove(key) ?: return null
+        if (warmCpuKeys.remove(key)) warmCpuBytes -= packet.cost.stagingBytes
+        if (pendingCpuKeys.remove(key)) pendingCpuBytes -= packet.cost.stagingBytes
+        return packet
+    }
+
+    private fun clearCpuBuilds() {
+        cpuBuilds.clear()
+        pendingCpuKeys.clear()
+        warmCpuKeys.clear()
+        coldBuilds.clear()
+        pendingCpuBytes = 0
+        warmCpuBytes = 0
+        selectionFrame = 0
+    }
+
+    internal fun maintainCpuBuilds(cameraX: Int, cameraZ: Int, radius: Int, reachable: Set<Long>?) {
+        selectionFrame++
+        val refillThreshold = pendingCpuLimit * 3 / 4
+        if (!coldBuilds.isEmpty() && pendingCpuBytes > pendingCpuLimit / 2) {
+            for (check in 0 until minOf(pendingCpuKeys.size, CPU_BUILD_CHECKS_PER_FRAME)) {
+                val key = pendingCpuKeys.removeFirstLong()
+                pendingCpuKeys.add(key)
+                val packet = checkNotNull(cpuBuilds[key])
+                if (packet.publicationBatch == 0L && packet.cost.stagingBytes > 0 &&
+                    key !in editBatches && shouldCullSection(key, cameraX, cameraZ, radius, reachable)) {
+                    buildScheduler.cancelBuild(packet)
+                    removeCpuBuild(key)
+                    coldBuilds.add(key)
+                }
+            }
+        }
+        if (pendingCpuBytes > refillThreshold) return
+        repeat(minOf(coldBuilds.size, CPU_BUILD_CHECKS_PER_FRAME)) {
+            val key = coldBuilds.removeFirstLong()
+            coldBuilds.add(key)
+            if (shouldCullSection(key, cameraX, cameraZ, radius, reachable)) return@repeat
+            val update = cachedSections.getValue(key)
+            if (update.nextRayCaptureFrame <= selectionFrame && key !in queuedRecaptures && key !in editBatches) {
+                update.nextRayCaptureFrame = selectionFrame + CPU_RECAPTURE_RETRY_FRAMES
+                queueRecapture(key)
+                return
+            }
         }
     }
 
@@ -637,30 +722,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         scannedRadius = radius
     }
 
-    override fun close() {
-        cachedSections.clear()
-        if (emissiveSections.isNotEmpty()) {
-            emissiveSections.clear()
-            emissiveRevision++
-        }
-        sectionColumns.clear()
-        editBatches.clear()
-        latestCaptureStarts.clear()
-        pendingCaptures.clear()
-        recaptureQueue.clear()
-        queuedRecaptures.clear()
-        clearReachabilityState()
-        buildScheduler.clear()
-        level = null
-        cameraSection = Long.MIN_VALUE
-        invalidate = true
-        revision++
-    }
+    override fun close() { clearSceneState() }
 
     private fun keepRadius(): Int = LuminaConfig.accelSectionRadius
     private fun cacheRadius(): Int = keepRadius() + 4
 
-    /** Called under publicationLock; late workers cannot reintroduce evicted horizon sections. */
     private fun withinPublicationRange(sectionX: Int, sectionZ: Int): Boolean =
         cameraSection == Long.MIN_VALUE || inKeepRange(sectionX, sectionZ,
             SectionPos.x(cameraSection), SectionPos.z(cameraSection), cacheRadius())
@@ -672,13 +738,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         val update = HwSectionUpdate(
             epoch = epoch,
             x = sx, y = sy, z = sz,
-            geometry = SectionGeometry.EMPTY,
             connectivity = FULL_FACE_CONNECTIVITY,
             fallbackSignature = PackedTrianglesSignature(0, 0, 0),
             accel = SectionAccelArrays.EMPTY,
             sourceRevision = Long.MIN_VALUE,
             revision = captureRevision,
-            uploadPending = false,
         )
         synchronized(publicationLock) {
             if (cachedSections.putIfAbsent(key, update) == null) {
@@ -695,20 +759,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         sx: Int, sy: Int, sz: Int,
     ) {
         val key = SectionPos.asLong(sx, sy, sz)
-        val cached = cachedSections[key]
-        if (cached != null) {
-            if (cached.accel.triangleCount > 0 && buildScheduler.getPendingBuild(key) == null) {
-                val packet = cached.selectedBuild?.packet ?: prepareSectionPacket(
-                    cached, sx, sy, sz,
-                    nextRevision.incrementAndGet(), cached.epoch,
-                )
-                if (packet.prepared.triangleCount > 0) {
-                    buildScheduler.offerBuild(packet.copy(publicationBatch = 0L, publicationBatchSize = 1))
-                    revision++
-                }
-            }
-            return
-        }
+        if (cachedSections.containsKey(key)) return
 
         if (level.isOutsideBuildHeight(SectionPos.sectionToBlockCoord(sy)) ||
             sy < level.minSectionY || sy >= level.maxSectionY) {
@@ -758,6 +809,32 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         recaptureQueue += sectionKey
     }
 
+    internal fun debugVertices(key: Long, signature: PackedTrianglesSignature): FloatArray? = synchronized(publicationLock) {
+        val current = debugCapture
+        if (current != null && current.key == key && current.signature == signature) {
+            return@synchronized current.vertices
+        }
+        val requested = DebugCapture(key, signature)
+        debugCapture = requested
+        val packet = cpuBuilds[key]
+        if (packet?.terrainSignature == signature) {
+            requested.vertices = packet.prepared.vertices
+        } else {
+            queueRecapture(key)
+        }
+        requested.vertices
+    }
+
+    internal fun clearDebugVertices() {
+        if (debugCapture != null) synchronized(publicationLock) { debugCapture = null }
+    }
+
+    private fun publishDebugVertices(capture: DebugCapture, epoch: Long, vertices: FloatArray) {
+        synchronized(publicationLock) {
+            if (debugCapture === capture && GeometryStore.epoch() == epoch) capture.vertices = vertices
+        }
+    }
+
     private fun drainRecaptures(level: net.minecraft.client.multiplayer.ClientLevel) {
         val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
         val cameraX = SectionPos.blockToSectionCoord(camera.x)
@@ -772,7 +849,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             val y = SectionPos.y(key)
             val z = SectionPos.z(key)
             if (!inKeepRange(x, z, cameraX, cameraZ, radius)) continue
-            if (cachedSections[key]?.needsRebuild == false) continue
+            if (synchronized(publicationLock) {
+                    val debug = debugCapture
+                    val needsDebug = debug != null && debug.key == key && debug.vertices == null
+                    cachedSections[key]?.needsRebuild == false && key !in coldBuilds && !needsDebug
+                }) continue
             if (level.isOutsideBuildHeight(SectionPos.sectionToBlockCoord(y)) || y < level.minSectionY || y >= level.maxSectionY) continue
             if (!level.chunkSource.hasChunk(x, z)) continue
             level.setSectionRangeDirty(x, y, z, x, y, z)
@@ -781,14 +862,14 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
     }
 
     private fun prepareSectionPacket(
-        update: HwSectionUpdate?,
-        sectionX: Int,
-        sectionY: Int,
-        sectionZ: Int,
+        update: HwSectionUpdate,
+        accel: SectionAccelArrays,
         revision: Int,
-        epoch: Long,
-        accel: SectionAccelArrays = update?.accel ?: SectionAccelArrays.EMPTY,
     ): SectionBuildPacket {
+        val sectionX = update.x
+        val sectionY = update.y
+        val sectionZ = update.z
+        val epoch = update.epoch
         val key = SectionPos.asLong(sectionX, sectionY, sectionZ)
         val emptyBounds = computeSectionDebugBounds(sectionX, sectionY, sectionZ, 0)
         fun emptyPacket() = SectionBuildPacket(
@@ -800,14 +881,11 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             accel = SectionAccelArrays.EMPTY,
             prepared = PreparedBlas.EMPTY,
             sourceRevision = revision.toLong(),
-            geometry = SectionGeometry.EMPTY,
             revision = revision,
             sizing = BlasSizing.EMPTY,
             cost = AccelerationBuildCost.EMPTY,
             debugBounds = emptyBounds,
         )
-        if (update == null || update.epoch != epoch) return emptyPacket()
-
         val prepared = prepareBlas(accel)
         if (prepared.triangleCount == 0) return emptyPacket()
 
@@ -826,7 +904,6 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             accel = accel,
             prepared = prepared,
             sourceRevision = revision.toLong(),
-            geometry = update.geometry,
             revision = revision,
             sizing = sizing,
             cost = cost,
@@ -834,6 +911,7 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
             debugBounds = computeSectionDebugBounds(
                 sectionX, sectionY, sectionZ, prepared.triangleCount, prepared.vertices,
             ),
+            terrainSignature = update.fallbackSignature,
         )
     }
 
@@ -842,37 +920,37 @@ class HardwareRayScene(reachabilityExecutor: Executor = ForkJoinPool.commonPool(
         val x: Int,
         val y: Int,
         val z: Int,
-        val geometry: SectionGeometry,
         @Volatile var connectivity: Long,
         val fallbackSignature: PackedTrianglesSignature,
-        val accel: SectionAccelArrays,
+        accel: SectionAccelArrays,
         var sourceRevision: Long,
         val revision: Int,
-        var uploadPending: Boolean = true,
     ) {
-        val key: Long get() = SectionPos.asLong(x, y, z)
-        @Volatile var selectedBuild: SelectedSectionBuild? = null
+        val triangleCount = accel.triangleCount
+        val mediumCells = accel.mediumCells
         @Volatile var needsRebuild = false
-        // Computed where the update is built (capture workers), not when the light catalog rebuilds.
+        var nextRayCaptureFrame = 0L
         val neeAtTriangles = me.snowmii.lumina.engine.gi.sectionNeeAtTriangles(accel)
     }
 
-    private class SelectedSectionBuild(val retained: BitSet?, val packet: SectionBuildPacket)
+    private companion object {
+        const val CPU_BUILD_CHECKS_PER_FRAME = 64
+        const val CPU_RECAPTURE_RETRY_FRAMES = 120L
+    }
 }
 
-// ponytail: compact hashes avoid retaining fallback CPU triangles; use a full digest if collisions ever reproduce.
 internal data class PackedTrianglesSignature(val count: Int, val dataHash: Int, val metaHash: Int)
 
-internal fun packedTrianglesSignature(triangles: PackedTriangles) = PackedTrianglesSignature(
-    triangles.count,
-    triangles.posUvLight.contentHashCode(),
-    triangles.meta.contentHashCode(),
-)
+internal fun packedTrianglesSignature(triangles: PackedTriangles): PackedTrianglesSignature {
+    var dataHash = 1
+    var metaHash = 1
+    for (i in 0 until triangles.count * PackedTriangles.FLOATS_PER_TRI) {
+        dataHash = 31 * dataHash + triangles.posUvLight[i].toBits()
+    }
+    for (i in 0 until triangles.count) metaHash = 31 * metaHash + triangles.meta[i]
+    return PackedTrianglesSignature(triangles.count, dataHash, metaHash)
+}
 
-/**
- * Cell behind an emissive triangle's face (x + 16 y + 256 z), or -1 outside the section.
- * Shared by NEE-AT endpoint lookup and small-emitter flux compensation.
- */
 internal fun emitterCell(v: FloatArray, b: Int): Int {
     val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
     val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
@@ -886,17 +964,11 @@ internal fun emitterCell(v: FloatArray, b: Int): Int {
     return cx + cy * 16 + cz * 256
 }
 
-/** A full cube's surface in blocks^2: the flux reference for [compensateSmallEmitters]. */
 private const val FULL_BLOCK_AREA = 6f
 internal const val MAX_EMITTER_BOOST = 16f
 
-/**
- * Dynamic geometry only (section terrain resolves per texel in EmitterCells): uniform emitters that are not full
- * cubes get their ray-hit emission scaled by full-cube area / their emissive bounding-box area (capped), so a
- * light level carries roughly the same flux whatever the model.
- */
 internal fun compensateSmallEmitters(vertices: FloatArray, attrs: IntArray, triangleCount: Int) {
-    var bounds: FloatArray? = null // per cell: min xyz, max xyz (block units), +inf when unused
+    var bounds: FloatArray? = null
     var partial: java.util.BitSet? = null
     val cells = IntArray(triangleCount) { -1 }
     for (t in 0..<triangleCount) {
@@ -936,7 +1008,6 @@ internal fun compensateSmallEmitters(vertices: FloatArray, attrs: IntArray, tria
     }
 }
 
-/** Expand packed section tris into section-local BLAS verts + non-opaque attrs. */
 internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
     if (packed.isEmpty()) return SectionAccelArrays.EMPTY
     var opaqueCount = 0
@@ -972,6 +1043,7 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             normal[0], normal[1], normal[2],
             emissionLevel = d[base + 15],
             tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
+            thin = PackedTriangles.thin(meta),
         )
         TriangleRecord.writeTangent(attrs, out * TriangleRecord.UINTS, d, base)
     }

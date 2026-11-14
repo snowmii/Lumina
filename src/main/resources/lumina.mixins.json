@@ -30,7 +30,6 @@
     "FrontendGpuDeviceAccessor",
     "FrontendRenderPassMixin",
     "GameRendererMixin",
-    "LevelExtractorAccessor",
     "ItemLightEmissionMixin",
     "ItemStackRenderStateEmissionMixin",
     "LevelExtractorParticleFrustumMixin",

@@ -46,7 +46,6 @@ internal fun tlasSlotCapacity(neededInstances: Int): Int {
     return if (minimum == 64) 64 else Integer.highestOneBit(minimum - 1) shl 1
 }
 
-/** Leave most of the device-local heap for Minecraft, textures, GI and DLSS. Chunks grow lazily. */
 internal fun accelerationArenaBudget(deviceLocalHeapBytes: Long): Long =
     (deviceLocalHeapBytes / 3L).coerceIn(64L * 1024L * 1024L, 8L * 1024L * 1024L * 1024L)
 
@@ -79,18 +78,12 @@ internal inline fun sealUploadsIfAny(uploadCount: Int, seal: () -> Unit) {
     if (uploadCount > 0) seal()
 }
 
-/**
- * Per-section BLASes + scene TLAS for sections inside [LuminaConfig.hwAccelSectionRadius].
- *
- * Ownership: once a section mesh is uploaded, the BLAS lives only on the GPU.
- * CPU mesh is discarded. Rebuild only when that section's content revision changes
- * (or the BLAS is culled for leaving the accel radius).
- */
 internal class SceneAcceleration(
     private val context: VulkanContext,
     private val persistentArenaBytes: Long = queryAccelerationArenaBudget(context.requireVkPhysicalDevice()),
     private val terrainRecordBudgetNanos: Long = 750_000L,
     initialTerrainCapacity: Int = 8192,
+    useDeviceMemoryBudget: Boolean = false,
 ) : AutoCloseable {
     private val logger = LoggerFactory.getLogger("lumina-hwrt")
     private val device: VkDevice = context.requireVkDevice()
@@ -112,7 +105,8 @@ internal class SceneAcceleration(
     private val persistentArena = GpuBufferArena(
         device, physicalDevice, PERSISTENT_ARENA_CHUNK_BYTES, arenaUsage, true, persistentArenaBytes,
     )
-    /** Submission-lifetime build inputs: bump-allocated, sealed per enqueue, reclaimed in FIFO order. */
+    private val deviceMemoryBudget = if (useDeviceMemoryBudget) DeviceLocalMemoryBudget.create(physicalDevice) else null
+    private var nextMemoryBudgetSample = 0L
     private val transientArena = GpuRingArena(context, TRANSIENT_ARENA_BYTES, arenaUsage)
     private val completionRing = CompletionRing(TLAS_RING_SIZE)
     private val frameSlots = arrayOfNulls<FrameSlot>(TLAS_RING_SIZE)
@@ -123,7 +117,6 @@ internal class SceneAcceleration(
     private val blasReclaimer = DeferredBlasReclaimer()
     private val dirtyCatchUpScratch = IntArrayList(256)
     private var committedFrameSlot = -1
-    /** Immutable scene value; sync mutates only a successor copy. */
     private var committedScene = SceneSnapshot<CachedBlas>(emptyMap(), copy = false)
     private var committedDynamicScene = SceneSnapshot<CachedBlas>(emptyMap(), copy = false)
     private val committedDynamicInputs = HashMap<Long, SectionBuildPacket>()
@@ -144,7 +137,6 @@ internal class SceneAcceleration(
         }
         return current as MutableMap<Long, CachedBlas>
     }
-    // Prepare transaction. Committed fields above stay untouched until commitUploads.
     private var txBlas: Map<Long, CachedBlas>? = null
     private var txVisibleKeys: Set<Long>? = null
     private var txRingSlot = -1
@@ -171,7 +163,6 @@ internal class SceneAcceleration(
     private val rebuiltKeysScratch = ArrayList<SectionAccelBuild>(64)
     private val culledKeysScratch = ArrayList<Long>(64)
     private val txPendingMicromaps = ArrayList<OpacityMicromap>()
-    /** Dynamic texture slices cached by this transaction; their uploads die with an unsubmitted one. */
     private val txDynamicTextures = ArrayList<IntArray>()
     @Volatile
     var ready: Boolean = false
@@ -179,14 +170,23 @@ internal class SceneAcceleration(
     fun tlasHandle(): Long = frameSlots.getOrNull(committedFrameSlot)?.tlasHandle ?: 0L
     fun geometryTableHandle(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.handle() ?: 0L
     fun geometryTableOffset(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.offset ?: 0L
-    // The whole slot table: binding only the active prefix cut entity records off from the shaders.
     fun geometryTableSize(): Long = frameSlots.getOrNull(committedFrameSlot)?.geometryTableSlice?.size ?: 0L
     internal fun dynamicGeometryTableOffset(): Long = registry.highWaterMark * SLOT_GEOMETRY_BYTES
     internal fun dynamicBlasAddress(key: Long): Long = committedDynamicScene.sections[key]?.address ?: 0L
+    internal fun reservedTerrainBytes(): Long = persistentArena.reservedBytes()
 
-    fun debugSnapshot(): AccelDebugSnapshot {
+    fun debugSnapshot(
+        triangleSection: Long? = null,
+        terrainVertices: ((Long, PackedTrianglesSignature) -> FloatArray?)? = null,
+    ): AccelDebugSnapshot {
         val blases = ArrayList<AccelDebugBlas>(committedBlas.size)
-        for (key in committedVisibleKeys) committedBlas[key]?.let { blases += it.debugBounds }
+        for (key in committedVisibleKeys) {
+            val blas = committedBlas[key] ?: continue
+            val signature = blas.terrainSignature
+            val vertices = if (key == triangleSection && signature != null)
+                terrainVertices?.invoke(key, signature) else null
+            blases += if (vertices != null) blas.debugBounds.copy(triangleVertices = vertices) else blas.debugBounds
+        }
         committedDynamicScene.sections.values.forEach { blases += it.debugBounds }
         return AccelDebugSnapshot(
             ready = ready && committedFrameSlot >= 0,
@@ -199,7 +199,6 @@ internal class SceneAcceleration(
     }
     fun beginFrame() {
         val completed = context.completedToken()
-        // Retirements outside a transaction (snapshot pins, invalidation) join the last submission.
         blasReclaimer.sealFrame(context.lastSubmittedToken())
         blasReclaimer.pollReclamations(completed)
         transientArena.reclaim(completed)
@@ -219,7 +218,6 @@ internal class SceneAcceleration(
         override fun close() = release()
     }
 
-    /** Publish recorded build only after queue submission was accepted. */
     fun commitUploads() {
         val next = txBlas ?: return
         val completionToken = requireNotNull(txCompletionToken) { "acceleration transaction was not enqueued" }
@@ -276,7 +274,6 @@ internal class SceneAcceleration(
         clearTx()
     }
 
-    /** Roll back a transaction without destroying resources already referenced by an enqueued command. */
     fun abandonUploads() {
         val next = txBlas ?: run {
             uploadArena.abortPending()
@@ -362,10 +359,6 @@ internal class SceneAcceleration(
     internal var terrainBuildNanos = 0L
         private set
 
-    /**
-     * @param pendingUploads section meshes that still live on the CPU and need a BLAS build.
-     *   Already-resident BLASes are not listed — GPU owns those until revision changes or cull.
-     */
     fun sync(
         pendingUploads: List<SectionBuildPacket>,
         pendingRetires: List<Long> = emptyList(),
@@ -388,7 +381,6 @@ internal class SceneAcceleration(
                 cameraSectionY != this.cameraSectionY ||
                 cameraSectionZ != this.cameraSectionZ
 
-        // Copy on the first terrain mutation; dynamic-only frames reuse the static scene.
         registry.beginTransaction()
         txBlas = committedBlas
         txVisibleKeys = committedVisibleKeys
@@ -411,12 +403,9 @@ internal class SceneAcceleration(
         }
 
         var maxScratch = 0L
-        // Reserve a chunk for dynamic replacements and growing frame tables. Admission
-        // must leave deferred terrain queued, rather than upload it and roll back on OOM.
-        // Only terrain is held back by the reserve: once streaming fills the arena, dynamic
-        // inputs charged against it would drop out of the scene and never come back.
         val persistentReserve = minOf(PERSISTENT_ARENA_CHUNK_BYTES, persistentArenaBytes / 8)
-        var persistentBytesRemaining = (persistentArenaBytes / PERSISTENT_ARENA_CHUNK_BYTES *
+        if (pendingUploads.isNotEmpty() || pendingRetires.isNotEmpty()) refreshMemoryBudget()
+        var persistentBytesRemaining = (persistentArena.reservationLimit / PERSISTENT_ARENA_CHUNK_BYTES *
             PERSISTENT_ARENA_CHUNK_BYTES - persistentArena.liveBytes()).coerceAtLeast(0L)
         val pendingRebuilds = ArrayList<BlasRebuild>(minOf(pendingUploads.size, MAX_BLAS_BUILDS_PER_FRAME))
         val buildPlanner = AccelerationBuildPlanner(
@@ -439,8 +428,6 @@ internal class SceneAcceleration(
         )) { "transient frame budget cannot fit TLAS scratch" }
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_PLAN).use {
             try {
-                // Dynamic geometry is a complete frame replacement, with its own build/triangle budget.
-                // Only the shared transient byte ceiling is charged to the terrain planner.
                 var dynamicBytes = 0L
                 for (input in dynamicInputs) {
                     if (input.epoch != GeometryStore.epoch() || input.prepared.triangleCount == 0) continue
@@ -496,7 +483,7 @@ internal class SceneAcceleration(
                         txPendingMicromaps += micromap
                         val sizing = if (originalInput.opacity.indices.isEmpty()) originalInput.sizing else
                             BlasSizer.querySizing(originalInput.prepared.geometryCounts, originalInput.prepared.opaqueTriCount,
-                                originalInput.geometrySources, originalInput.opacity, micromap.handle)
+                                originalInput.opacity, micromap.handle)
                         val cost = if (originalInput.opacity.indices.isEmpty()) originalInput.cost else
                             BlasSizer.computeCost(originalInput.prepared, originalInput.accel.attrs.size,
                                 sizing, opacity = originalInput.opacity)
@@ -558,8 +545,6 @@ internal class SceneAcceleration(
         LuminaFrameProfiler.gpu(cmd, LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS).use {
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
             if (pendingRebuilds.isNotEmpty()) {
-                // Dynamic builds precede terrain. Keep their timings separate so moving
-                // entities cannot reduce the chunk streaming allowance.
                 val terrainStart = pendingRebuilds.indexOfFirst { !it.input.dynamic }
                     .let { if (it < 0) pendingRebuilds.size else it }
                 if (terrainStart > 0) buildBlasBatched(pendingRebuilds.subList(0, terrainStart), cmd)
@@ -587,15 +572,10 @@ internal class SceneAcceleration(
             txRebuilt += SectionAccelBuild(input.key, input.revision, input.epoch)
         }
         val visibleKeys = if (stateBlas === committedBlas) committedVisibleKeys else stateBlas.keys
-        // Every insertion/removal above already marks the scene dirty; comparing all
-        // resident keys again makes a small streaming batch cost O(scene size).
         txVisibleKeys = visibleKeys
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
             if (dirty || committedFrameSlot < 0 || originChanged) {
-                // Geometry-table writes and per-BLAS uploads become visible before tracing.
                 if (pendingRebuilds.isNotEmpty()) {
-                    // The per-BLAS barriers order successive builds; this one orders the
-                    // completed BLAS writes before the dependent TLAS build.
                     GpuBarriers.afterAccelerationStructureBuild(cmd)
                 }
                 val ringSlot = txRingSlot
@@ -610,7 +590,6 @@ internal class SceneAcceleration(
         return true
     }
 
-    /** Drop every GPU BLAS/TLAS (level change). Resources are retired, not freed mid-frame. */
     fun invalidateAll() {
         check(txBlas == null) { "cannot invalidate during acceleration transaction" }
         val previousScene = committedScene
@@ -639,7 +618,6 @@ internal class SceneAcceleration(
         ready = false
     }
 
-    /** Atlas/model reload: drop in-flight builds and retire GPU sources on their completion tokens. */
     fun prepareResourceReload() {
         if (txBlas != null) abandonUploads()
         blasReclaimer.pollReclamations(context.completedToken())
@@ -648,7 +626,16 @@ internal class SceneAcceleration(
         blasReclaimer.sealFrame(retirementToken())
     }
 
-    /** Section keys whose BLAS was (re)built or retired empty this sync — CPU may drop those meshes. */
+    fun reclaimReloadGeometry() {
+        val reservedBefore = reservedTerrainBytes()
+        beginFrame()
+        persistentArena.trimEmptyChunks()
+        nextMemoryBudgetSample = 0L
+        me.snowmii.lumina.MemoryLog.mark("atlas.geometry.reclaimed") {
+            "terrain live=${persistentArena.liveBytes()} reserved=${reservedTerrainBytes()} previousReserved=$reservedBefore bytes"
+        }
+    }
+
     fun takeRebuiltKeys(): List<SectionAccelBuild> {
         if (rebuiltKeysScratch.isEmpty()) return emptyList()
         val out = ArrayList(rebuiltKeysScratch)
@@ -656,7 +643,6 @@ internal class SceneAcceleration(
         return out
     }
 
-    /** Sections whose GPU BLAS was culled — CPU must recapture before they can re-enter HW radius. */
     fun takeCulledKeys(): List<Long> {
         if (culledKeysScratch.isEmpty()) return emptyList()
         val out = ArrayList(culledKeysScratch)
@@ -695,7 +681,6 @@ internal class SceneAcceleration(
         hasPendingUploads: Boolean,
     ): Boolean {
         if (hasPendingUploads) return true
-        // The scheduler already resolves reachability into bounded retire packets.
         if (committedBlas.isNotEmpty() && committedFrameSlot < 0) return true
         return quickStamp(cameraSectionX, cameraSectionY, cameraSectionZ, sectionRadius) != lastQuickStamp
     }
@@ -731,13 +716,9 @@ internal class SceneAcceleration(
             slot.originZ != cameraSectionZ
 
         val isPartial = versionedRing.determineCatchUpSlots(ringSlot, dirtyCatchUpScratch)
-        // Growth moves the dynamic suffix even when the physical FIF buffer still fits.
-        // Clear its old descriptors before a larger TLAS can treat them as terrain.
         val needFullSync = !isPartial || !slot.tablesValid ||
             registry.capacity != slot.initializedTerrainDescriptors
         slot.tablesValid = false
-        // Dynamic instances follow the terrain high-water mark. Slots it grew over may still hold this
-        // slot's previous dynamic descriptors, so they are rewritten (or zeroed) before any anchor shift.
         if (!needFullSync) for (s in slot.previousHighWaterMark until registry.highWaterMark) dirtyCatchUpScratch.add(s)
         dirtyCatchUpScratch.sort(null)
 
@@ -768,7 +749,6 @@ internal class SceneAcceleration(
                 }
             }
             if (needFullSync) {
-                // As the geometry table: the dynamic suffix written below must not share a copy range.
                 zeroSlotTail(cmd, slot.instancesSlice, 64L)
                 val bytes = registry.highWaterMark * 64L
                 if (bytes > 0L) {
@@ -812,7 +792,6 @@ internal class SceneAcceleration(
                                 MemoryUtil.memPutFloat(addr + 28, transform[7] + (input.sectionY - cameraSectionY) * 16f)
                                 MemoryUtil.memPutFloat(addr + 44, transform[11] + (input.sectionZ - cameraSectionZ) * 16f)
                             }
-                            // Particles never block light: shadow rays skip their instances by mask.
                             if (input.particle) MemoryUtil.memPutInt(addr + 48,
                                 (PARTICLE_INSTANCE_MASK shl 24) or (MemoryUtil.memGetInt(addr + 48) and 0x00FFFFFF))
                         }
@@ -898,20 +877,18 @@ internal class SceneAcceleration(
         }
 
         fun toCachedBlas(): CachedBlas {
-            val flattened = rebuild.input.prepared
             val cached = CachedBlas(
                 requireNotNull(acceleration),
                 requireNotNull(accelerationStorage),
                 rebuild.revision,
                 fallbackAttrs,
                 tableRecords,
-                flattened.opaqueTriCount,
-                flattened.geometryCounts.sum(),
-                flattened.geometryCounts.size,
-                rebuild.debugBounds,
+                if (rebuild.input.terrainSignature != null)
+                    rebuild.debugBounds.copy(triangleVertices = NO_DEBUG_VERTICES) else rebuild.debugBounds,
                 rebuild.micromap,
                 if (rebuild.input.dynamic) null else textureDevice,
                 rebuild.input.accel.mayContainGlass(),
+                rebuild.input.terrainSignature,
             )
             acceleration = null
             accelerationStorage = null
@@ -942,7 +919,6 @@ internal class SceneAcceleration(
             if (input.accel.triangleCount > 0) {
                 fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs, mediumCells)
             }
-            // Ring ranges need no per-build release; an unsubmitted batch aborts as a whole.
             val positionAddress = uploadTransientFloatArray(cmd, flattened.vertices)
             val fallbackAddress = fallbackAttrs?.deviceAddress(device) ?: 0L
             val mediumCellsAddress = if (mediumCells == null || fallbackAddress == 0L) 0L
@@ -951,7 +927,6 @@ internal class SceneAcceleration(
                 input.sizing.storageBytes,
                 alignments.accelerationStructureStorage(),
             )
-            // The arena already aligned the range; the physical-device overload creates throwaway buffers to re-check it.
             acceleration = AccelerationStructure.createOnRange(
                 device,
                 accelerationStorage.range,
@@ -967,20 +942,19 @@ internal class SceneAcceleration(
                     (if (input.dynamicTransform != null) 8 else 0) or
                     (if (input.particle) GEOMETRY_FLAG_PARTICLE else 0) or
                     GEOMETRY_FLAG_DIRECT
-                val source = input.geometrySources.getOrNull(i)
                 tableRecords += GeometryTableRecord(
-                    0L, // Retired canonical indirection; preserve the 80-byte table ABI.
+                    0L,
                     0L,
                     fallbackAddress,
-                    0L, // Reserved former canonical shading pointer.
+                    0L,
                     mediumCellsAddress,
                     refBase,
                     count,
                     flags,
                     rebuild.revision,
-                    source?.let { SectionPos.x(it.sectionKey) } ?: input.sectionX,
-                    source?.let { SectionPos.y(it.sectionKey) } ?: input.sectionY,
-                    source?.let { SectionPos.z(it.sectionKey) } ?: input.sectionZ,
+                    input.sectionX,
+                    input.sectionY,
+                    input.sectionZ,
                     textureDevice?.deviceAddress(device) ?: 0L,
                     directLightCount = 0,
                 )
@@ -1020,9 +994,6 @@ internal class SceneAcceleration(
                 LuminaFrameProfiler.gpu(cmd, LuminaFrameProfiler.Zone.GPU_ACCEL_UPLOAD).use {
                     for (rebuild in pendingRebuilds) {
                         if (!rebuild.input.dynamic) {
-                            // Larger batches drain cheap terrain quickly without forcing
-                            // every selected upload into this frame. Deferred packets remain
-                            // queued: only prepared builds enter txRebuilt and get acknowledged.
                             val samePublicationBatch = rebuild.input.publicationBatch != 0L &&
                                 rebuild.input.publicationBatch == previousPublicationBatch
                             if (!samePublicationBatch && terrainBuilds > 0 &&
@@ -1065,8 +1036,6 @@ internal class SceneAcceleration(
             }
 
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS_BUILD_CPU).use {
-                // One build call per chunk: every build's structs live on the thread's 64 KiB LWJGL
-                // stack, which hundreds of dynamic objects in one frame overflowed.
                 for (chunkStart in preparedBuilds.indices step BLAS_BUILDS_PER_CALL)
                 MemoryStack.stackPush().use { stack ->
                     val count = minOf(BLAS_BUILDS_PER_CALL, preparedBuilds.size - chunkStart)
@@ -1085,7 +1054,7 @@ internal class SceneAcceleration(
                         var vertexBase = 0
                         var refBase = 0
                         for (i in 0 until geometryCount) {
-                            val opaque = input.geometryIsOpaque(i)
+                            val opaque = i == 0 && input.prepared.opaqueTriCount > 0
                             val triCount = flattened.geometryCounts[i]
                             fillTriangleGeom(
                                 stack,
@@ -1158,7 +1127,6 @@ internal class SceneAcceleration(
     private fun budgetAligned(size: Long, alignment: Long): Long =
         if (size == 0L) 0L else VulkanMemory.alignUp(max(size, Int.SIZE_BYTES.toLong()), alignment)
 
-    // Build flags and device are fixed for this owner. Bound cached counts across camera travel.
     private val tlasSizingCache = object : LinkedHashMap<Int, BlasSizing>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, BlasSizing>): Boolean =
             size > TLAS_SIZING_CACHE_ENTRIES
@@ -1200,25 +1168,6 @@ internal class SceneAcceleration(
                 )
             }
 
-
-    private fun translate(b: ByteBuffer, tx: Float, ty: Float, tz: Float) {
-        b.putFloat(1f)
-        b.putFloat(0f)
-        b.putFloat(0f)
-        b.putFloat(tx)
-        b.putFloat(0f)
-        b.putFloat(1f)
-        b.putFloat(0f)
-        b.putFloat(ty)
-        b.putFloat(0f)
-        b.putFloat(0f)
-        b.putFloat(1f)
-        b.putFloat(tz)
-    }
-
-
-
-
     private fun uploadTransientFloatArray(cmd: VkCommandBuffer, data: FloatArray): Long {
         val size = (data.size * Float.SIZE_BYTES).coerceAtLeast(Float.SIZE_BYTES).toLong()
         val range = transientArena.allocate(size, alignments.bufferDeviceAddress())
@@ -1251,8 +1200,6 @@ internal class SceneAcceleration(
         return slice
     }
 
-    /** Packed [TriangleRecord] stream; the shader loads it as 16-byte aligned uvec4s. */
-    /** Medium cells follow the records in the same slice, written straight into the staging ring. */
     private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray, mediumCells: IntArray?): GpuBufferArena.Slice {
         val words = records.size + (mediumCells?.size ?: 0)
         val size = (words * Int.SIZE_BYTES).coerceAtLeast(TriangleRecord.BYTES).toLong()
@@ -1279,7 +1226,6 @@ internal class SceneAcceleration(
         txUploadCount++
     }
 
-    /** Persistent upload ring replaces one staging allocation per upload. */
     private fun uploadToDevice(
         cmd: VkCommandBuffer,
         size: Long,
@@ -1288,7 +1234,6 @@ internal class SceneAcceleration(
     ): GpuBufferArena.Slice = allocDevice(size, deviceUsage).also { uploadInto(cmd, it, 0L, size, fill) }
 
     private fun ensureScratch(needed: Long) {
-        // Padding lets scratchAddress align inside allocation.
         val neededWithAlign = needed + scratchAlign - 1L
         if (neededWithAlign > MAX_SCRATCH_BYTES) {
             error("AS scratch needed ${neededWithAlign}B exceeds cap ${MAX_SCRATCH_BYTES}B")
@@ -1304,8 +1249,6 @@ internal class SceneAcceleration(
         }
         val grown = max(neededWithAlign, max(txScratchBytes, 256L * 1024L))
         txScratchBytes = grown.coerceAtMost(MAX_SCRATCH_BYTES)
-        // Retain at most 32 MiB across the FIF ring. Oversized exceptional terrain builds use
-        // the transient ring; superseded ring scratch stays live until its batch completes.
         val canPool = pooled == null && scratchPoolBytes + txScratchBytes <= MAX_DYNAMIC_TRANSIENT_BYTES
         txScratchPooled = canPool
         txScratchAddress = if (canPool) {
@@ -1319,7 +1262,6 @@ internal class SceneAcceleration(
         }
     }
 
-    /** Scratch BDA aligned to minAccelerationStructureScratchOffsetAlignment. */
     private fun scratchAddress(offset: Long = 0L): Long {
         check(txScratchAddress != 0L) { "AS scratch buffer missing" }
         return (txScratchAddress + offset).also(alignments::requireScratchAddress)
@@ -1334,10 +1276,19 @@ internal class SceneAcceleration(
         logger.warn("[DEBUG-AS-PHASE] serial={} phase={} {}", commandPhaseSerial, phase, details())
     }
 
+    private fun refreshMemoryBudget() {
+        val source = deviceMemoryBudget ?: return
+        val now = System.nanoTime()
+        if (now < nextMemoryBudgetSample) return
+        nextMemoryBudgetSample = now + 250_000_000L
+        val growth = source.sample() ?: return
+        if (growth == 0L) persistentArena.trimEmptyChunks()
+        persistentArena.reservationLimit = persistentArena.reservedBytes() + growth
+    }
+
     private fun allocPersistent(size: Long, alignment: Long): GpuBufferArena.Slice =
         persistentArena.allocate(size, alignment)
 
-    /** Called only for an unpinned, GPU-complete slot, never the committed scene's slot. */
     private fun ensureFrameSlot(index: Int, neededInstances: Int) {
         val current = frameSlots[index]
         val targetCapacity = tlasSlotCapacity(neededInstances)
@@ -1465,8 +1416,6 @@ internal class SceneAcceleration(
         isFullSync: Boolean,
     ) {
         if (isFullSync) {
-            // Initialize the terrain prefix and the unused tail, but never the dynamic suffix: copies into
-            // one buffer are unordered, so zeroes could land over the dynamic records written below.
             zeroSlotTail(cmd, slot.geometryTableSlice, SLOT_GEOMETRY_BYTES)
             val totalSlots = registry.highWaterMark
             val bytes = totalSlots * SLOT_GEOMETRY_BYTES
@@ -1536,7 +1485,6 @@ internal class SceneAcceleration(
         }
     }
 
-    /** Zeroes the slots past the dynamic suffix, up to terrain capacity. */
     private fun zeroSlotTail(cmd: VkCommandBuffer, target: GpuBufferArena.Slice, slotBytes: Long) {
         val first = minOf(registry.highWaterMark + txDynamicBlas.size, registry.capacity)
         val bytes = (registry.capacity - first) * slotBytes
@@ -1547,11 +1495,6 @@ internal class SceneAcceleration(
         }
     }
 
-    /**
-     * Sorted dirty slots below the high-water mark as contiguous [first, end) runs, one staging copy each.
-     * The mark drops when its top slot is freed; slots past it hold the dynamic suffix, and an unordered
-     * copy of a freed slot's zeroes would erase those entities. Growth rewrites them through catch-up.
-     */
     private inline fun forEachDirtyRun(sortedSlots: IntList, run: (first: Int, end: Int) -> Unit) {
         var i = 0
         while (i < sortedSlots.size) {
@@ -1585,7 +1528,6 @@ internal class SceneAcceleration(
     }
 
     override fun close() {
-        // ponytail: shutdown-only idle; gameplay paths retire on completion tokens.
         if (txEnqueued) {
             context.waitForDeviceIdle()
             context.completeAfterDeviceIdle()
@@ -1628,18 +1570,12 @@ internal class SceneAcceleration(
         val revision: Int,
         private val fallbackAttrs: GpuBufferArena.Slice?,
         val tableRecords: List<GeometryTableRecord>,
-        val opaqueTriCount: Int,
-        val triangleCount: Int,
-        val geometryCount: Int,
         val debugBounds: AccelDebugBlas,
         private val micromap: OpacityMicromap,
         private val texture: GpuBufferArena.Slice? = null,
         val glass: Boolean = true,
+        val terrainSignature: PackedTrianglesSignature? = null,
     ) : SnapshotResource(context.lastSubmittedToken()) {
-        val sourceSections: Set<Long> = debugBounds.sourceSections.ifEmpty {
-            setOf(SectionPos.asLong(SectionPos.blockToSectionCoord(debugBounds.minBlockX),
-                SectionPos.blockToSectionCoord(debugBounds.minBlockY), SectionPos.blockToSectionCoord(debugBounds.minBlockZ)))
-        }
         private var acceleration: AccelerationStructure? = acceleration
         private var storage: GpuBufferArena.Slice? = storage
         val handle: Long get() = requireNotNull(acceleration).handle()
@@ -1674,7 +1610,6 @@ internal class SceneAcceleration(
         var previousHighWaterMark = 0
         var scratchSlice: GpuBufferArena.Slice? = null
         var scratchCapacity = 0L
-        var terrainInstanceCount = 0
         var originX = 0
         var originY = 0
         var originZ = 0
@@ -1765,28 +1700,23 @@ internal class SceneAcceleration(
     )
 
     companion object {
-        private const val SECTION_BLOCK_SIZE = 16
+        private val NO_DEBUG_VERTICES = FloatArray(0)
         private const val TLAS_SIZING_CACHE_ENTRIES = 64
-        /** Spread BLAS uploads across frames so first-load / move spikes do not spike frame time. */
         internal const val MAX_BLAS_BUILDS_PER_FRAME = 128
         private const val BLAS_BUILDS_PER_CALL = 32
         internal const val TLAS_RING_SIZE = 3
         internal const val MAX_BLAS_TRIANGLES_PER_FRAME = 120_000
         internal const val MAX_OPACITY_MICROTRIANGLES_PER_FRAME = 1_048_576L
         private const val MAX_SCRATCH_BYTES = 64L * 1024L * 1024L
-        /** Six device addresses plus eight uints; must match LuminaGeometryInfo in rt_query.glsl. */
         private const val GEOMETRY_INFO_BYTES = 80L
         private const val MAX_DYNAMIC_TRANSIENT_BYTES = 16L * 1024 * 1024
         internal const val GEOMETRY_FLAG_CUSTOM_TEXTURE = 1
         internal const val GEOMETRY_FLAG_DYNAMIC = 2
         internal const val GEOMETRY_FLAG_DIRECT = 4
         internal const val GEOMETRY_FLAG_PARTICLE = 16
-        /** Instance mask bit owned by particles; light-visibility rays trace with 0x7F. */
         internal const val PARTICLE_INSTANCE_MASK = 0x80
-        /** Instances holding glass/water also carry 0x40, so glass-only probes skip the rest. */
         internal const val GLASS_INSTANCE_MASK = 0x40
         internal const val TERRAIN_INSTANCE_MASK = 0x3F
-        /** Opaque and non-opaque are the only normal section BLAS geometries. */
         internal const val GEOMETRIES_PER_SLOT = 2
         internal const val MAX_SECTION_GEOMETRIES = 2
         internal const val SLOT_GEOMETRY_BYTES = GEOMETRIES_PER_SLOT * GEOMETRY_INFO_BYTES

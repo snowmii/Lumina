@@ -10,8 +10,8 @@ import net.caffeinemc.mods.sodium.client.world.LevelSlice
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.function.Consumer
 
-/** Sodium 0.9's 20-byte format, shared by its renderer and the ray-scene capture. */
 object SodiumSectionCapture {
     const val STRIDE = 20
     private const val QUAD_VERTICES = 4
@@ -25,6 +25,7 @@ object SodiumSectionCapture {
     private const val COLOR_OFFSET = 8
     private const val UV_OFFSET = 12
     private const val MATERIAL_OFFSET = 18
+    private const val THIN_SHEET_MATERIAL_BIT = 0x80
     private const val BYTE_MASK = 255
     private const val COLOR_SCALE = 255f
     private const val UV_WORD_MASK = 65535
@@ -59,9 +60,9 @@ object SodiumSectionCapture {
     }
 
     @JvmStatic
-    fun capture(output: ChunkBuildOutput, slice: LevelSlice, epoch: Long, revision: Long): SectionCapture {
+    fun capture(output: ChunkBuildOutput, slice: LevelSlice, epoch: Long, revision: Long, publish: Consumer<SectionCapture>) {
         val visibility = decodeConnectivity(output.info.visibilityData)
-        return captureSectionQuads(slice, output.section.position.origin(), epoch, revision, visibility) { consumer ->
+        captureSectionQuads(slice, output.section.position.origin(), epoch, revision, visibility, publish::accept) { consumer ->
             for ((pass, mesh) in output.meshes) {
                 walkMesh(mesh, pass.isTranslucent, consumer)
             }
@@ -100,14 +101,18 @@ object SodiumSectionCapture {
         require(buffer.remaining() % quadBytes == 0) { "Unsupported Sodium terrain vertex format" }
         for (offset in buffer.position() until buffer.limit() step quadBytes) {
             decodeQuad(buffer, offset, vertices, uvs, colors)
-            // Sodium combines SOLID and CUTOUT into a single opaque pass.
             val material = buffer.get(offset + MATERIAL_OFFSET).toInt() and BYTE_MASK
             val layer = when {
                 translucent -> ChunkSectionLayer.TRANSLUCENT
                 (material ushr 1) and ALPHA_CUTOFF_MASK != 0 -> ChunkSectionLayer.CUTOUT
                 else -> ChunkSectionLayer.SOLID
             }
-            consumer.accept(layer, vertices, uvs, colors, decodeEmission(buffer, offset))
+            if (consumer.accept(layer, vertices, uvs, colors, decodeEmission(buffer, offset))) {
+                for (vertex in 0 until QUAD_VERTICES) {
+                    val at = offset + vertex * STRIDE + MATERIAL_OFFSET
+                    buffer.put(at, (buffer.get(at).toInt() or THIN_SHEET_MATERIAL_BIT).toByte())
+                }
+            }
         }
     }
 }

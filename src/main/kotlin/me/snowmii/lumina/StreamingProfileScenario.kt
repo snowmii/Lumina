@@ -3,7 +3,6 @@ package me.snowmii.lumina
 import net.minecraft.client.Minecraft
 import net.minecraft.world.level.storage.LevelResource
 
-/** Opt-in live regression fixture. It only operates on its disposable copied world. */
 internal object StreamingProfileScenario {
     private const val WORLD_NAME = "Codex Streaming Verification"
     private var startNanos = 0L
@@ -15,6 +14,7 @@ internal object StreamingProfileScenario {
     private val settledSeconds = Integer.getInteger("lumina.profile.settledSeconds", 20).coerceAtLeast(20)
     private val debugOverlay = java.lang.Boolean.getBoolean("lumina.profile.debugOverlay")
     private val entityScenario = java.lang.Boolean.getBoolean("lumina.profile.entityScenario")
+    private val spawnLoop = java.lang.Boolean.getBoolean("lumina.profile.spawnLoop")
     var phase = "initial"
         private set
 
@@ -28,15 +28,15 @@ internal object StreamingProfileScenario {
         if (startNanos == 0L) {
             if (debugOverlay) mc.debugEntries.setOverlayVisible(true)
             startNanos = now
-            originX = player.x
-            originY = maxOf(player.y, 100.0)
-            originZ = player.z
+            val spawn = if (spawnLoop) server.overworld().respawnData.pos() else null
+            originX = spawn?.let { it.x + 0.5 } ?: player.x
+            originY = spawn?.y?.toDouble() ?: maxOf(player.y, 100.0)
+            originZ = spawn?.let { it.z + 0.5 } ?: player.z
             server.execute {
                 server.commands.performPrefixedCommand(server.createCommandSourceStack(), "gamemode spectator @a")
                 server.commands.performPrefixedCommand(server.createCommandSourceStack(),
                     "tp @a $originX $originY $originZ")
                 if (entityScenario) {
-                    // A bounded density along the sampled flight path exercises real extraction and posed submits.
                     for (group in 0 until 6) for (index in 0 until 6) {
                         val x = originX + 140.0 + group * 32.0 + index * 2.0
                         val z = originZ + (index % 3 - 1) * 3.0
@@ -59,7 +59,7 @@ internal object StreamingProfileScenario {
             )
         }
         if (phase == "streaming") {
-            player.yRot = -90f
+            player.yRot = if (spawnLoop) -90f + 90f * (((elapsedSeconds - 15.0) / 4.0).toInt() % 4) else -90f
             player.xRot = 0f
         }
         mc.options.keyUp.setDown(phase == "streaming")

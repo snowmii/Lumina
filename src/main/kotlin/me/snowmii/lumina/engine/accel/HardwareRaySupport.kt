@@ -4,7 +4,6 @@ import me.snowmii.lumina.Lumina
 import net.minecraft.world.phys.AABB
 import org.slf4j.LoggerFactory
 
-/** Shared Vulkan availability and final giver/taker status. */
 object HardwareRaySupport {
     @JvmField @Volatile var contextReady: Boolean = false
     @JvmField @Volatile var enabled: Boolean = false
@@ -36,7 +35,6 @@ object HardwareRaySupport {
         )
     }
 
-    /** One-line F3 status for final hardware GI. */
     fun debugLine(): String {
         if (!Lumina.wantsHardwareRays()) return "Lumina RT: disabled"
         if (!contextReady) return "Lumina RT: giver/taker waiting for Vulkan"
@@ -45,9 +43,7 @@ object HardwareRaySupport {
     }
 }
 
-/** Capture ownership, vertex origin, and world-space triangle bounds of one BLAS instance. */
 data class AccelDebugBlas(
-    /** The primary capture section provides the origin for [triangleVertices]. */
     val minBlockX: Int,
     val minBlockY: Int,
     val minBlockZ: Int,
@@ -55,18 +51,13 @@ data class AccelDebugBlas(
     val maxBlockY: Int,
     val maxBlockZ: Int,
     val triangleCount: Int,
-    /** Group-local triangle vertices, packed as 9 floats per triangle. */
     val triangleVertices: FloatArray = FloatArray(0),
-    /** Tight triangle bounds; section bounds are the fallback when vertices are unavailable. */
     val geometryBounds: AABB = AABB(
         minBlockX.toDouble(), minBlockY.toDouble(), minBlockZ.toDouble(),
         maxBlockX.toDouble(), maxBlockY.toDouble(), maxBlockZ.toDouble(),
     ),
-    /** Exact capture owners; several split BLASes can share the same section. */
-    val sourceSections: Set<Long> = emptySet(),
 )
 
-/** Snapshot of the live HW acceleration structures for debug rendering. */
 data class AccelDebugSnapshot(
     val ready: Boolean,
     val tlasInstanceCount: Int,

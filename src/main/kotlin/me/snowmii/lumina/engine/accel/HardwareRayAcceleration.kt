@@ -10,11 +10,9 @@ import me.snowmii.lumina.engine.material.DynamicRayTextures
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanContextListeners
-import net.minecraft.core.BlockPos
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicLong
 
-/** Shared low-level BLAS/TLAS owner consumed by final giver/taker GI. */
 object HardwareRayAcceleration : AutoCloseable {
     class Bindings(
         val context: VulkanContext,
@@ -63,7 +61,6 @@ object HardwareRayAcceleration : AutoCloseable {
                 runCatching {
                     closeResources()
                     context = registered
-                    acceleration = SceneAcceleration(registered).also { residencyCheck = it::isResidentUpToDate }
                     invalidationEpoch.incrementAndGet()
                 }.onFailure { error ->
                     runCatching { closeResources() }
@@ -73,7 +70,6 @@ object HardwareRayAcceleration : AutoCloseable {
         }
     }
 
-    /** Force object initialization before Vulkan context registration. */
     fun install() = Unit
 
     fun beginFrame() {
@@ -82,16 +78,13 @@ object HardwareRayAcceleration : AutoCloseable {
         }
     }
 
-    /** Resource reloads can destroy textures and AS backing buffers before the next frame. */
     fun waitForDeviceIdle() {
         synchronized(accelerationLock) {
-            context?.waitForDeviceIdle()
+            context?.let {
+                it.waitForDeviceIdle()
+                it.completeAfterDeviceIdle()
+            }
         }
-    }
-
-    /** Sync BLAS/TLAS once per frame before giver/taker transport consumes it. */
-    fun prepare(hwScene: HardwareRayScene, cameraBlock: BlockPos): Boolean {
-        return prepare(hwScene, cameraBlock.x.toDouble(), cameraBlock.y.toDouble(), cameraBlock.z.toDouble())
     }
 
     fun prepare(hwScene: HardwareRayScene, cameraX: Double, cameraY: Double, cameraZ: Double): Boolean {
@@ -116,11 +109,8 @@ object HardwareRayAcceleration : AutoCloseable {
 
     private fun prepareLocked(hwScene: HardwareRayScene, cameraX: Double, cameraY: Double, cameraZ: Double): Boolean {
         if (!HardwareRaySupport.available()) return false
-        val active = acceleration ?: return false
-        // Pair the acceleration owner with the context that created it. Reading the
-        // registry independently can combine a new device with old AS handles while
-        // context-listener replacement is in progress.
         val activeContext = context ?: return false
+        val active = ensureAcceleration(activeContext) ?: return false
         if (hwScene.consumeInvalidate()) {
             active.invalidateAll()
             streamingBudget.clear()
@@ -218,16 +208,42 @@ object HardwareRayAcceleration : AutoCloseable {
         }
     }
 
-    fun invalidateForLevelChange() {
+    fun reclaimReloadGeometry() {
         synchronized(accelerationLock) {
-            DynamicGeometryCapture.clearFrame()
+            acceleration?.reclaimReloadGeometry()
+        }
+    }
+
+    fun invalidateForLevelChange(worldLeaving: Boolean) {
+        synchronized(accelerationLock) {
+            if (worldLeaving) DynamicGeometryCapture.clearWorld() else DynamicGeometryCapture.clearFrame()
             DynamicRayTextures.clear()
-            acceleration?.invalidateAll()
+            if (worldLeaving) {
+                acceleration?.close()
+                acceleration = null
+                residencyCheck = { _, _ -> false }
+            } else {
+                val active = acceleration
+                if (active != null) active.invalidateAll()
+                else if (HardwareRaySupport.available()) context?.let { ensureAcceleration(it) }
+            }
             invalidationEpoch.incrementAndGet()
             streamingBudget.clear()
             committedAnchor = null
         }
     }
+
+    private fun ensureAcceleration(activeContext: VulkanContext): SceneAcceleration? =
+        acceleration ?: runCatching {
+            SceneAcceleration(activeContext, useDeviceMemoryBudget = true).also {
+                acceleration = it
+                residencyCheck = it::isResidentUpToDate
+            }
+        }.getOrElse { error ->
+            logger.warn("Hardware acceleration init failed", error)
+            HardwareRaySupport.disableAfterFailure(error.message ?: "acceleration init failed")
+            null
+        }
 
     fun bindingsFor(candidate: VulkanContext): Bindings? =
         synchronized(accelerationLock) {
@@ -254,6 +270,11 @@ object HardwareRayAcceleration : AutoCloseable {
     fun debugSnapshot(): AccelDebugSnapshot? = synchronized(accelerationLock) {
         acceleration?.debugSnapshot()
     }
+
+    internal fun debugTriangleSnapshot(sectionKey: Long, scene: HardwareRayScene): AccelDebugSnapshot? =
+        synchronized(accelerationLock) {
+            acceleration?.debugSnapshot(sectionKey, scene::debugVertices)
+        }
 
     override fun close() {
         synchronized(accelerationLock) {

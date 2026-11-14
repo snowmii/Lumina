@@ -17,7 +17,7 @@ class PipelineCaptureTest {
     @Test
     fun savesPartialCaptureOnWorldExitOnlyOnce() = withCaptureDirectory { directory ->
         val capture = PipelineCapture(directory, 3, 0, delayNanos = 0)
-        capture.finishOnWorldExit() // Initial null level must not disarm capture.
+        capture.finishOnWorldExit()
         assertTrue(capture.isActive)
         capture.accept(giSnapshot(1)) { begin, end -> end - begin }
         assertEquals("Recording: 1 / 3 frames", capture.status())

@@ -2,15 +2,10 @@ package me.snowmii.lumina.engine.accel.slot
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongSet
+import me.snowmii.lumina.engine.accel.SceneAcceleration
 import me.snowmii.lumina.engine.accel.SceneAcceleration.CachedBlas
 import java.util.BitSet
 
-/**
- * High-performance, unboxed FastUtil-backed implementation of [LogicalSceneRegistry].
- *
- * Maintains bidirectional mapping between 64-bit section coordinates and 0..capacity-1
- * slot indices with O(1) performance and zero steady-state heap churn.
- */
 internal class PersistentLogicalSceneRegistry(
     initialCapacity: Int = LogicalSlotAllocator.DEFAULT_INITIAL_CAPACITY,
     override val allocator: LogicalSlotAllocator = BitSetLogicalSlotAllocator(initialCapacity),
@@ -45,7 +40,6 @@ internal class PersistentLogicalSceneRegistry(
         clearTransaction()
     }
 
-    /** Restore only changed slots; resident keys retain their original physical indices. */
     fun rollbackTransaction() {
         var slot = savedSlots.nextSetBit(0)
         while (slot >= 0) {
@@ -64,7 +58,6 @@ internal class PersistentLogicalSceneRegistry(
                 allocator.reserve(slot)
                 sectionToSlot.put(savedSection[slot], slot)
             }
-            // Keep mutation revisions monotonic; callers invalidate GPU replicas on rollback.
             markDirty(slot, SlotMutation.UPDATE)
             slot = savedSlots.nextSetBit(slot + 1)
         }
@@ -107,11 +100,6 @@ internal class PersistentLogicalSceneRegistry(
 
     override fun isAllocated(slot: Int): Boolean = allocator.isAllocated(slot)
 
-    override fun getSectionKey(slot: Int): Long {
-        require(slot in 0 until capacity) { "Slot $slot out of bounds [0, $capacity)" }
-        return slotToSection[slot]
-    }
-
     override fun getBlas(slot: Int): CachedBlas? {
         return if (slot in 0 until capacity) slotBlas[slot] else null
     }
@@ -124,11 +112,6 @@ internal class PersistentLogicalSceneRegistry(
     override fun getGeometryBase(slot: Int): Int {
         require(slot in 0 until capacity) { "Slot $slot out of bounds [0, $capacity)" }
         return slotGeometryBase[slot]
-    }
-
-    override fun getRevision(slot: Int): Int {
-        require(slot in 0 until capacity) { "Slot $slot out of bounds [0, $capacity)" }
-        return slotRevision[slot]
     }
 
     override fun residentKeys(): LongSet = sectionToSlot.keys
@@ -152,7 +135,7 @@ internal class PersistentLogicalSceneRegistry(
             saveSlot(existingSlot, true)
             slotBlas[existingSlot] = blas
             slotBlasAddress[existingSlot] = blasAddress
-            slotGeometryBase[existingSlot] = if (blas != null) existingSlot * PagedGeometryTable.MAX_SECTION_GEOMETRIES else geometryBase
+            slotGeometryBase[existingSlot] = if (blas != null) existingSlot * SceneAcceleration.MAX_SECTION_GEOMETRIES else geometryBase
             slotRevision[existingSlot]++
             markDirty(existingSlot, SlotMutation.UPDATE)
             return existingSlot
@@ -168,7 +151,7 @@ internal class PersistentLogicalSceneRegistry(
         slotToSection[slot] = sectionKey
         slotBlas[slot] = blas
         slotBlasAddress[slot] = blasAddress
-        slotGeometryBase[slot] = if (blas != null) slot * PagedGeometryTable.MAX_SECTION_GEOMETRIES else geometryBase
+        slotGeometryBase[slot] = if (blas != null) slot * SceneAcceleration.MAX_SECTION_GEOMETRIES else geometryBase
         slotRevision[slot] = 1
 
         markDirty(slot, SlotMutation.ADD)

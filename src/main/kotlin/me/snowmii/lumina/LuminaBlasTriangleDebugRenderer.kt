@@ -1,7 +1,6 @@
 package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.accel.AccelDebugBlas
-import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import net.minecraft.core.SectionPos
 import net.minecraft.client.renderer.culling.Frustum
 import net.minecraft.client.renderer.debug.DebugRenderer
@@ -11,12 +10,6 @@ import net.minecraft.util.debug.DebugValueAccess
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 
-/**
- * Draws every frustum-visible triangle in the BLAS that contains the camera.
- *
- * Scoped to the standing BLAS so the overlay stays useful without distance LOD /
- * cross-BLAS budgeting hiding merge artifacts.
- */
 class LuminaBlasTriangleDebugRenderer : DebugRenderer.SimpleDebugRenderer {
     override fun emitGizmos(
         camX: Double,
@@ -26,7 +19,9 @@ class LuminaBlasTriangleDebugRenderer : DebugRenderer.SimpleDebugRenderer {
         frustum: Frustum,
         partialTicks: Float,
     ) {
-        val snapshot = HardwareRayAcceleration.debugSnapshot() ?: return
+        val sectionKey = SectionPos.asLong(SectionPos.blockToSectionCoord(camX),
+            SectionPos.blockToSectionCoord(camY), SectionPos.blockToSectionCoord(camZ))
+        val snapshot = Lumina.luminaRenderer.debugTriangleSnapshot(sectionKey) ?: return
         if (!snapshot.ready) return
 
         for (blas in findBlasesContaining(snapshot.blases, camX, camY, camZ)) {
@@ -70,7 +65,6 @@ class LuminaBlasTriangleDebugRenderer : DebugRenderer.SimpleDebugRenderer {
     }
 }
 
-/** Select by section ownership, so thin geometry bounds need not contain the camera. */
 internal fun findBlasContaining(
     blases: List<AccelDebugBlas>,
     camX: Double,
@@ -93,19 +87,14 @@ internal fun findBlasContaining(
     return best
 }
 
-/** Include every split group belonging to the standing section, and merged groups covering it. */
 internal fun findBlasesContaining(
     blases: List<AccelDebugBlas>, camX: Double, camY: Double, camZ: Double,
 ): List<AccelDebugBlas> = blases.filter { it.triangleCount > 0 && it.triangleVertices.isNotEmpty() &&
     ownsCameraSection(it, camX, camY, camZ) }
 
-private fun ownsCameraSection(blas: AccelDebugBlas, x: Double, y: Double, z: Double): Boolean {
-    if (blas.sourceSections.isEmpty()) return x >= blas.minBlockX && x < blas.maxBlockX &&
+private fun ownsCameraSection(blas: AccelDebugBlas, x: Double, y: Double, z: Double): Boolean =
+    x >= blas.minBlockX && x < blas.maxBlockX &&
         y >= blas.minBlockY && y < blas.maxBlockY && z >= blas.minBlockZ && z < blas.maxBlockZ
-    val key = SectionPos.asLong(SectionPos.blockToSectionCoord(x), SectionPos.blockToSectionCoord(y),
-        SectionPos.blockToSectionCoord(z))
-    return key in blas.sourceSections
-}
 
 internal fun triangleBounds(
     x0: Double, y0: Double, z0: Double,

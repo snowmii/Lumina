@@ -4,14 +4,43 @@ import me.snowmii.lumina.engine.geometry.CanonicalCapture
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import net.minecraft.core.SectionPos
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class CaptureReuseTest {
+    @Test
+    fun triangleOverlayReusesMatchingPacketsAndCapturesColdVerticesWithoutPublishingAnotherBuild() {
+        HardwareRayScene().use { scene ->
+            val pos = SectionPos.of(0, 0, 0)
+            val key = pos.asLong()
+            val epoch = GeometryStore.epoch()
+            val capture = opaqueCapture(epoch, 1)
+            scene.capture(pos, capture)
+            val packet = assertNotNull(scene.buildScheduler.getPendingBuild(key))
+            val signature = assertNotNull(packet.terrainSignature)
+            assertSame(packet.prepared.vertices, scene.debugVertices(key, signature))
+            val cold = SectionPos.of(1, 0, 0)
+            assertNull(scene.debugVertices(cold.asLong(), signature))
+            scene.capture(cold, capture)
+            val coldPacket = assertNotNull(scene.buildScheduler.getPendingBuild(cold.asLong()))
+            assertSame(coldPacket.prepared.vertices, scene.debugVertices(cold.asLong(), signature))
+            scene.capture(cold, opaqueCapture(epoch, 2))
+            assertSame(coldPacket, scene.buildScheduler.getPendingBuild(cold.asLong()))
+        }
+    }
+
+    @Test
+    fun sectionSignatureIgnoresTheWorkerArraysUnusedTail() {
+        val exact = opaqueCapture(GeometryStore.epoch(), 1).fallback
+        val borrowed = PackedTriangles(exact.count, exact.posUvLight + floatArrayOf(7f), exact.meta + intArrayOf(42))
+        assertEquals(packedTrianglesSignature(exact), packedTrianglesSignature(borrowed))
+    }
+
     @Test
     fun directMaterialRecordsSurviveRecaptureAndEmptyReplacement() {
         HardwareRayScene().use { scene ->
@@ -24,7 +53,7 @@ class CaptureReuseTest {
             }
             fun capture(revision: Long, triangles: PackedTriangles) = SectionCapture(
                 epoch, 0L, triangles,
-                CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, revision),
+                CanonicalCapture(epoch, revision),
             )
             scene.markCaptureStarted(pos.asLong(), 1)
             scene.capture(pos, capture(1, PackedTriangles(1, vertices, intArrayOf(PackedTriangles.META_OPAQUE))))
@@ -50,12 +79,11 @@ class CaptureReuseTest {
         val epoch = GeometryStore.epoch()
         fun capture(revision: Long, connectivity: Long = 0L) = SectionCapture(
             epoch, connectivity, PackedTriangles.EMPTY,
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, revision),
+            CanonicalCapture(epoch, revision),
         )
         scene.markCaptureStarted(pos.asLong(), 1)
         scene.capture(pos, capture(1))
         val first = assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
-        // Raster recreation can request compilation without changing the ray geometry.
         scene.markUncompiled(pos.asLong())
         scene.markCaptureStarted(pos.asLong(), 2)
         scene.capture(pos, capture(2))
@@ -75,21 +103,16 @@ class CaptureReuseTest {
         val epoch = GeometryStore.epoch()
         fun capture(revision: Long) = SectionCapture(
             epoch, 0L, PackedTriangles.EMPTY,
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, revision),
+            CanonicalCapture(epoch, revision),
         )
         scene.markCaptureStarted(pos.asLong(), 1)
         scene.capture(pos, capture(1))
         assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
 
-        // Camera moves to X=2: section (-4, 0, 0) has distance 6 from camera.
-        // It is outside keepRadius (4), but inside cacheRadius (8).
         scene.evictOutsideKeepRange(2, 0, 8)
-        // Verify section is not evicted and CPU snapshot is preserved for build scheduler
         assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
 
-        // Camera moves to X=10: distance 14 is outside cacheRadius (8).
         scene.evictOutsideKeepRange(10, 0, 8)
-        // Verify section is evicted from build scheduler
         kotlin.test.assertNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
         scene.close()
     }
@@ -99,7 +122,6 @@ class CaptureReuseTest {
         val scene = HardwareRayScene()
         val pos = SectionPos.of(1, 0, 0)
         val epoch = GeometryStore.epoch()
-        // Create capture with actual fallback geometry so triangleCount > 0
         val packed = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI) { index ->
             when (index) {
                 0 -> 0f; 1 -> 0f; 2 -> 0f
@@ -110,19 +132,16 @@ class CaptureReuseTest {
         }, intArrayOf(PackedTriangles.META_OPAQUE))
         val capture = SectionCapture(
             epoch, 0L, packed,
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, 1),
+            CanonicalCapture(epoch, 1),
         )
         scene.markCaptureStarted(pos.asLong(), 1)
         scene.capture(pos, capture)
         assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
 
-        // Acknowledge build to simulate GPU residency
         scene.buildScheduler.acknowledgeBuilds(listOf(SectionAccelBuild(pos.asLong(), 1, epoch)))
 
-        // Simulate GPU retirement (e.g. moving out of transient budget or keep radius)
         scene.requestRecapture(listOf(pos.asLong()))
 
-        // BuildScheduler should immediately have a re-offered pending build directly from cached geometry
         val reoffered = assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
         assertTrue(reoffered.prepared.triangleCount > 0)
         scene.close()
@@ -143,22 +162,68 @@ class CaptureReuseTest {
         }, intArrayOf(PackedTriangles.META_OPAQUE))
         val capture = SectionCapture(
             epoch, 0L, packed,
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, 1),
+            CanonicalCapture(epoch, 1),
         )
         scene.markCaptureStarted(pos.asLong(), 1)
         scene.capture(pos, capture)
         val pending = assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
 
-        // Acknowledge build upload via releaseCpuAfterAccel
         scene.releaseCpuAfterAccel(listOf(SectionAccelBuild(pos.asLong(), pending.revision, epoch)))
 
-        // Section's pending build is acknowledged
         kotlin.test.assertNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
 
-        // Request recapture: should re-create packet on demand without retaining duplicate build packet
         scene.requestRecapture(listOf(pos.asLong()))
         val reoffered = assertNotNull(scene.buildScheduler.getPendingBuild(pos.asLong()))
         assertTrue(reoffered.prepared.triangleCount == 1)
         scene.close()
+    }
+
+    @Test
+    fun pendingCpuLimitDefersGeometryAndUnreachableWorkMakesRoomForItsRecapture() {
+        HardwareRayScene(pendingCpuLimit = 200, warmCpuLimit = 0).use { scene ->
+            val far = SectionPos.of(8, 0, 0)
+            val near = SectionPos.of(0, 0, 0)
+            val epoch = GeometryStore.epoch()
+
+            scene.capture(far, opaqueCapture(epoch, 1))
+            assertNotNull(scene.buildScheduler.getPendingBuild(far.asLong()))
+            scene.capture(near, opaqueCapture(epoch, 2))
+            assertNull(scene.buildScheduler.getPendingBuild(near.asLong()))
+
+            scene.maintainCpuBuilds(0, 0, 4, reachable = null)
+            assertNull(scene.buildScheduler.getPendingBuild(far.asLong()))
+            scene.capture(near, opaqueCapture(epoch, 3))
+            assertNotNull(scene.buildScheduler.getPendingBuild(near.asLong()))
+        }
+    }
+
+    @Test
+    fun coldResidentCanRebuildAfterRetirementWithoutChangingItsContent() {
+        HardwareRayScene(warmCpuLimit = 0).use { scene ->
+            val pos = SectionPos.of(0, 0, 0)
+            val key = pos.asLong()
+            val epoch = GeometryStore.epoch()
+            scene.capture(pos, opaqueCapture(epoch, 1))
+            val first = assertNotNull(scene.buildScheduler.getPendingBuild(key))
+            scene.releaseCpuAfterAccel(listOf(SectionAccelBuild(key, first.revision, epoch)))
+
+            scene.capture(pos, opaqueCapture(epoch, 2))
+            assertNull(scene.buildScheduler.getPendingBuild(key))
+            scene.requestRecapture(listOf(key))
+            assertNull(scene.buildScheduler.getPendingBuild(key))
+            scene.capture(pos, opaqueCapture(epoch, 3))
+            assertTrue(assertNotNull(scene.buildScheduler.getPendingBuild(key)).revision > first.revision)
+        }
+    }
+
+    private fun opaqueCapture(epoch: Long, sourceRevision: Long): SectionCapture {
+        val vertices = FloatArray(PackedTriangles.FLOATS_PER_TRI).also {
+            it[3] = 1f
+            it[7] = 1f
+        }
+        return SectionCapture(
+            epoch, 0L, PackedTriangles(1, vertices, intArrayOf(PackedTriangles.META_OPAQUE)),
+            CanonicalCapture(epoch, sourceRevision),
+        )
     }
 }

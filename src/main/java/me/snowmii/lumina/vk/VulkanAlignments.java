@@ -11,24 +11,20 @@ import org.lwjgl.vulkan.VkPhysicalDevice;
 
 import java.util.Objects;
 
-/** Queried buffer requirements plus Vulkan AS geometry alignment rules. */
 public record VulkanAlignments(
 	long accelerationStructureStorage,
 	long scratch,
 	long instanceData,
-	long aabbData,
 	long bufferDeviceAddress
 ) {
 	public static final long MIN_ACCELERATION_STRUCTURE_STORAGE = 256L;
 	public static final long MIN_INSTANCE_DATA = 16L;
-	public static final long MIN_AABB_DATA = 8L;
 	public static final long MIN_BUFFER_DEVICE_ADDRESS = 8L;
 
 	public VulkanAlignments {
 		requirePowerOfTwo(accelerationStructureStorage, "accelerationStructureStorage");
 		requirePowerOfTwo(scratch, "scratch");
 		requirePowerOfTwo(instanceData, "instanceData");
-		requirePowerOfTwo(aabbData, "aabbData");
 		requirePowerOfTwo(bufferDeviceAddress, "bufferDeviceAddress");
 	}
 
@@ -49,7 +45,6 @@ public record VulkanAlignments(
 			Math.max(MIN_ACCELERATION_STRUCTURE_STORAGE, asStorage),
 			VulkanMemory.minAccelerationStructureScratchOffsetAlignment(physicalDevice),
 			Math.max(MIN_INSTANCE_DATA, buildInput),
-			Math.max(MIN_AABB_DATA, buildInput),
 			Math.max(MIN_BUFFER_DEVICE_ADDRESS, address)
 		);
 	}
@@ -64,14 +59,6 @@ public record VulkanAlignments(
 
 	public void requireInstanceDataAddress(final long address) {
 		requireAligned(address, instanceData, "Acceleration structure instance data address");
-	}
-
-	public void requireAabbDataAddress(final long address) {
-		requireAligned(address, aabbData, "Acceleration structure AABB data address");
-	}
-
-	public void requireBufferDeviceAddress(final long address) {
-		requireAligned(address, bufferDeviceAddress, "Buffer device address");
 	}
 
 	public static void requireAligned(final long value, final long alignment, final String label) {

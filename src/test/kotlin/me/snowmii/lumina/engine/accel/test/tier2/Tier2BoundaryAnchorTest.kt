@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier2BoundaryAnchorTest {
 
-    // --- Feature 7 Boundaries (5 tests) ---
-
     @Test
     fun f7_bva_distanceExactly2048MetersDoesNotReanchor() {
         val anchor = StationaryWorldAnchor(0L, 0L, 0L, 1L)
@@ -32,7 +30,6 @@ class Tier2BoundaryAnchorTest {
 
     @Test
     fun f7_bva_sectionGridSnappingNegativeCoordinates() {
-        // -1.0 snaps to -16L
         assertEquals(-16L, StationaryWorldAnchor.snapToSectionGrid(-1.0))
         assertEquals(-16L, StationaryWorldAnchor.snapToSectionGrid(-15.9))
         assertEquals(-16L, StationaryWorldAnchor.snapToSectionGrid(-16.0))
@@ -46,8 +43,6 @@ class Tier2BoundaryAnchorTest {
         assertEquals(16L, StationaryWorldAnchor.snapToSectionGrid(16.0))
         assertEquals(16L, StationaryWorldAnchor.snapToSectionGrid(31.9))
     }
-
-    // --- Feature 8 Boundaries (5 tests) ---
 
     @Test
     fun f8_bva_reanchorWithZeroSpatialDisplacementIncrementsVersion() {
@@ -97,11 +92,8 @@ class Tier2BoundaryAnchorTest {
         assertTrue(shift.deltaZ > 2000f)
     }
 
-    // --- Feature 9 Boundaries (5 tests) ---
-
     @Test
     fun f9_bva_precisionAt4096MetersIsSubHalfMillimeter() {
-        // At 4096m, precision should be strictly < 0.49 mm (0.00049 m)
         val prec = AnchorCoordinateContract.calculateFp32Precision(4096.0)
         assertTrue(prec < 0.00049, "FP32 precision at 4096m must be < 0.49 mm (was $prec m)")
     }
@@ -137,8 +129,6 @@ class Tier2BoundaryAnchorTest {
         val origin = AnchorCoordinateContract.computeRayGenOrigin(camX, 0.0, 0.0, anchor)
         assertEquals(camX, origin[0], 1e-8)
     }
-
-    // --- Feature 10 Boundaries (5 tests) ---
 
     @Test
     fun f10_bva_entityAtExactAnchorOriginProducesZeroLocalOffset() {
@@ -184,8 +174,6 @@ class Tier2BoundaryAnchorTest {
         assertEquals(2000.0f, local[2])
     }
 
-    // --- Feature 11 Boundaries (5 tests) ---
-
     @Test
     fun f11_bva_diagonalScalingMatrixAdjustedByShift() {
         val scaleMat = floatArrayOf(
@@ -196,9 +184,9 @@ class Tier2BoundaryAnchorTest {
         )
         val shift = AnchorShift(10f, 20f, 30f, 2L)
         val adjusted = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(scaleMat, shift)
-        assertEquals(20f, adjusted[3])  // 2 * 10 = 20
-        assertEquals(60f, adjusted[7])  // 3 * 20 = 60
-        assertEquals(120f, adjusted[11])// 4 * 30 = 120
+        assertEquals(20f, adjusted[3])
+        assertEquals(60f, adjusted[7])
+        assertEquals(120f, adjusted[11])
     }
 
     @Test
@@ -257,18 +245,14 @@ class Tier2BoundaryAnchorTest {
         val s1 = AnchorShift(100f, 50f, 0f, 2L)
         val s2 = AnchorShift(50f, -20f, 10f, 3L)
 
-        // Apply s1 then s2
         val m1 = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(identity, s1)
         val m12 = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(m1, s2)
 
-        // Apply combined shift
         val sCombined = AnchorShift(150f, 30f, 10f, 3L)
         val mDirect = AnchorCoordinateContract.adjustTemporalReprojectionMatrix(identity, sCombined)
 
         assertContentEquals(mDirect, m12)
     }
-
-    // --- Feature 12 Boundaries (5 tests) ---
 
     @Test
     fun f12_bva_zeroInstanceCountProducesNoModification() {
@@ -280,7 +264,7 @@ class Tier2BoundaryAnchorTest {
 
     @Test
     fun f12_bva_exactBufferCapacityInstancesShifted() {
-        val instances = FloatArray(16 * 4) // Exactly 4 instances
+        val instances = FloatArray(16 * 4)
         for (i in 0 until 4) {
             instances[i * 16 + 3] = 10f
             instances[i * 16 + 7] = 20f
@@ -313,11 +297,8 @@ class Tier2BoundaryAnchorTest {
     @Test
     fun f12_bva_emptyInstancesArray() {
         val empty = FloatArray(0)
-        // Should not throw or crash
         ComputeShiftKernelSimulator.dispatchShiftInstances(empty, 0, 1f, 1f, 1f)
     }
-
-    // --- Feature 13 Boundaries (5 tests) ---
 
     @Test
     fun f13_bva_minimumBufferSizeOneBytePasses() {
@@ -373,7 +354,7 @@ class Tier2BoundaryAnchorTest {
 
     @Test
     fun f13_bva_extraUnrelatedStageBitsStillValidIfRequiredPresent() {
-        val extraStages = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT or 0x00000001L // + TOP_OF_PIPE
+        val extraStages = VulkanPipelineBarrier2Validator.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT or 0x00000001L
         val params = VulkanPipelineBarrier2Validator.BarrierParams(
             srcStageMask = extraStages,
             srcAccessMask = VulkanPipelineBarrier2Validator.VK_ACCESS_2_SHADER_WRITE_BIT,

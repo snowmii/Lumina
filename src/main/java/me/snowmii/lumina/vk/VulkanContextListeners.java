@@ -5,9 +5,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/**
- * Callbacks invoked after the mod captures and registers a {@link VulkanContext}.
- */
 public final class VulkanContextListeners {
 	private static final List<Consumer<VulkanContext>> LISTENERS = new ArrayList<>();
 
@@ -27,10 +24,5 @@ public final class VulkanContextListeners {
 		for (final Consumer<VulkanContext> listener : LISTENERS) {
 			listener.accept(context);
 		}
-	}
-
-	/** Test seam. */
-	public static synchronized void clear() {
-		LISTENERS.clear();
 	}
 }

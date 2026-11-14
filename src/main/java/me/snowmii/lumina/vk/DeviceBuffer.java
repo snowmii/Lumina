@@ -40,8 +40,6 @@ public final class DeviceBuffer {
 	private final long memoryOffset;
 	private final long size;
 	private final boolean deviceAddress;
-	private final boolean ownsMemory;
-	private final AllocationRangeTracker.Range backingRange;
 	private long mappedAddress = 0L;
 
 	private DeviceBuffer(
@@ -49,17 +47,13 @@ public final class DeviceBuffer {
 		final long memory,
 		final long memoryOffset,
 		final long size,
-		final boolean deviceAddress,
-		final boolean ownsMemory,
-		final AllocationRangeTracker.Range backingRange
+		final boolean deviceAddress
 	) {
 		this.buffer = buffer;
 		this.memory = memory;
 		this.memoryOffset = memoryOffset;
 		this.size = size;
 		this.deviceAddress = deviceAddress;
-		this.ownsMemory = ownsMemory;
-		this.backingRange = backingRange;
 	}
 
 	public long handle() {
@@ -70,11 +64,6 @@ public final class DeviceBuffer {
 		return size;
 	}
 
-	public boolean hasDeviceAddress() {
-		return deviceAddress;
-	}
-
-	/** Device address; only valid when created with buffer device address usage. */
 	public long deviceAddress(final VkDevice device) {
 		Objects.requireNonNull(device, "device");
 		if (!deviceAddress) {
@@ -95,12 +84,10 @@ public final class DeviceBuffer {
 		}
 	}
 
-	// Opt-in (-Dlumina.debug.deviceFault=true): lets a device fault name the buffer it hit.
 	private static final boolean TRACK_ADDRESSES = Boolean.getBoolean("lumina.debug.deviceFault");
 	private static final Map<Long, long[]> LIVE_ADDRESSES = new ConcurrentHashMap<>();
 	private static final Deque<long[]> DESTROYED_ADDRESSES = new ConcurrentLinkedDeque<>();
 
-	/** Which device-address buffer, live or recently destroyed, holds {@code address}. */
 	public static String describeAddress(final long address) {
 		if (!TRACK_ADDRESSES) {
 			return "address tracking off";
@@ -126,10 +113,6 @@ public final class DeviceBuffer {
 				", past its end by 0x" + Long.toHexString(address - below[0] - below[1]));
 	}
 
-	/**
-	 * Maps the entire buffer into host address space persistently.
-	 * Returns the mapped pointer address.
-	 */
 	public long mapPersistently(final VkDevice device) {
 		Objects.requireNonNull(device, "device");
 		if (mappedAddress != 0L) {
@@ -151,22 +134,18 @@ public final class DeviceBuffer {
 		}
 	}
 
-	/** Returns true if this buffer has a persistent host mapping. */
 	public boolean isMapped() {
 		return mappedAddress != 0L;
 	}
 
-	/** Returns the persistent mapped pointer address, or 0 if not mapped. */
 	public long mappedAddress() {
 		return mappedAddress;
 	}
 
-	/** Maps and copies {@code data} into the start of this buffer (host-visible only). */
 	public void write(final VkDevice device, final ByteBuffer data) {
 		write(device, 0L, data);
 	}
 
-	/** Maps and copies {@code data} into one range of this buffer (host-visible only). */
 	public void write(final VkDevice device, final long offset, final ByteBuffer data) {
 		Objects.requireNonNull(device, "device");
 		Objects.requireNonNull(data, "data");
@@ -192,7 +171,6 @@ public final class DeviceBuffer {
 		}
 	}
 
-	/** Reads host-coherent memory. Caller must ensure GPU writes and their host barrier completed. */
 	public void read(final VkDevice device, final ByteBuffer destination) {
 		if (destination.remaining() > size) throw new IllegalArgumentException("Read exceeds buffer range");
 		if (mappedAddress != 0L) {
@@ -208,14 +186,6 @@ public final class DeviceBuffer {
 				VK10.vkUnmapMemory(device, memory);
 			}
 		}
-	}
-
-	/** Keeps the backing allocation range live until this submission completes. */
-	public void retireBackingRange(final VulkanContext context, final GpuCompletionToken token) {
-		if (backingRange == null || backingRange.isReleased()) return;
-		Objects.requireNonNull(context, "context");
-		Objects.requireNonNull(token, "token");
-		backingRange.retire(context, token);
 	}
 
 	public void destroy(final VkDevice device) {
@@ -239,37 +209,39 @@ public final class DeviceBuffer {
 				}
 			}
 		}
-		if (ownsMemory && memoryToFree != 0L) {
+		if (memoryToFree != 0L) {
 			VK10.vkFreeMemory(device, memoryToFree, null);
 		}
-		// ponytail: range-backed buffers release memory via retireBackingRange(); never close here.
 	}
 
-	/**
-	 * Host-visible coherent staging buffer. Never uses buffer device address.
-	 * Persistently mapped upon creation.
-	 */
 	public static DeviceBuffer createStaging(
 		final VkDevice device,
 		final VkPhysicalDevice physicalDevice,
 		final long size
 	) {
-		final DeviceBuffer staging = create(
+		final DeviceBuffer staging = createHostTransfer(
 			device,
 			physicalDevice,
 			Math.max(size, 256L),
 			VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-			VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 			false
 		);
-		staging.mapPersistently(device);
-		return staging;
+		try {
+			staging.mapPersistently(device);
+			return staging;
+		} catch (RuntimeException | Error failure) {
+			staging.destroy(device);
+			throw failure;
+		}
 	}
 
-	/**
-	 * Device-local buffer. When {@code deviceAddress} is true, usage must already include
-	 * {@link VK12#VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT} (or it is added).
-	 */
+	public static DeviceBuffer createHostTransfer(final VkDevice device, final VkPhysicalDevice physicalDevice,
+		final long size, final int usage, final boolean preferCached) {
+		return create(device, physicalDevice, size, usage,
+			VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			false, true, preferCached ? VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0);
+	}
+
 	public static DeviceBuffer createDeviceLocal(
 		final VkDevice device,
 		final VkPhysicalDevice physicalDevice,
@@ -291,51 +263,6 @@ public final class DeviceBuffer {
 		);
 	}
 
-	/** Creates a buffer bound to a claimed range of caller-owned device memory. */
-	public static DeviceBuffer createOnRange(
-		final VkDevice device,
-		final DeviceMemoryAllocation backing,
-		final long memoryOffset,
-		final long size,
-		final int usage,
-		final boolean deviceAddress
-	) {
-		Objects.requireNonNull(device, "device");
-		Objects.requireNonNull(backing, "backing");
-		if (size <= 0L) throw new IllegalArgumentException("size must be positive");
-		if (deviceAddress && !backing.hasDeviceAddress()) {
-			throw new IllegalArgumentException("Device-address buffer requires device-address backing memory");
-		}
-		final int resolvedUsage = deviceAddress ? usage | VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : usage;
-		try (MemoryStack stack = MemoryStack.stackPush()) {
-			final VkBufferCreateInfo info = VkBufferCreateInfo.calloc(stack)
-				.sType(VK10.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
-				.size(size)
-				.usage(resolvedUsage)
-				.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE);
-			final LongBuffer out = stack.mallocLong(1);
-			VulkanMemory.checkVk(VK10.vkCreateBuffer(device, info, null, out), "vkCreateBuffer");
-			final long createdBuffer = out.get(0);
-			AllocationRangeTracker.Range range = null;
-			try {
-				final VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
-				VK10.vkGetBufferMemoryRequirements(device, createdBuffer, requirements);
-				range = backing.claim(
-					memoryOffset, requirements.size(), requirements.alignment(), requirements.memoryTypeBits()
-				);
-				VulkanMemory.checkVk(
-					VK10.vkBindBufferMemory(device, createdBuffer, backing.memory(), memoryOffset),
-					"vkBindBufferMemory"
-				);
-				return new DeviceBuffer(createdBuffer, backing.memory(), memoryOffset, size, deviceAddress, false, range);
-			} catch (RuntimeException | Error failure) {
-				if (range != null) range.close();
-				VK10.vkDestroyBuffer(device, createdBuffer, null);
-				throw failure;
-			}
-		}
-	}
-
 	public static DeviceBuffer create(
 		final VkDevice device,
 		final VkPhysicalDevice physicalDevice,
@@ -344,6 +271,12 @@ public final class DeviceBuffer {
 		final int memoryProperties,
 		final boolean deviceAddress
 	) {
+		return create(device, physicalDevice, size, usage, memoryProperties, deviceAddress, false, 0);
+	}
+
+	private static DeviceBuffer create(final VkDevice device, final VkPhysicalDevice physicalDevice,
+		final long size, final int usage, final int memoryProperties, final boolean deviceAddress,
+		final boolean preferNonLocal, final int preferredProperties) {
 		Objects.requireNonNull(device, "device");
 		Objects.requireNonNull(physicalDevice, "physicalDevice");
 		if (deviceAddress && (usage & VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0) {
@@ -373,7 +306,8 @@ public final class DeviceBuffer {
 				allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
 				allocateInfo.allocationSize(requirements.size());
 				allocateInfo.memoryTypeIndex(
-					VulkanMemory.findMemoryType(physicalDevice, requirements.memoryTypeBits(), memoryProperties)
+					VulkanMemory.findMemoryType(physicalDevice, requirements.memoryTypeBits(), memoryProperties,
+						preferNonLocal, preferredProperties)
 				);
 				if (allocateFlags != null) {
 					allocateFlags.sType(VK12.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO);
@@ -392,7 +326,7 @@ public final class DeviceBuffer {
 						VK10.vkBindBufferMemory(device, createdBuffer, allocatedMemory, 0),
 						"vkBindBufferMemory"
 					);
-					return new DeviceBuffer(createdBuffer, allocatedMemory, 0L, size, deviceAddress, true, null);
+					return new DeviceBuffer(createdBuffer, allocatedMemory, 0L, size, deviceAddress);
 				} finally {
 					MemoryUtil.memFree(memoryHandle);
 				}

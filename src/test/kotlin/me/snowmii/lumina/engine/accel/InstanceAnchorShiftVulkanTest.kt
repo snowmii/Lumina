@@ -12,7 +12,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Executes the production compute pipeline and checks every word under synchronization validation. */
 class InstanceAnchorShiftVulkanTest {
     @Test
     fun shiftsOnlyActiveTranslationsAcrossWorkgroupBoundary() {
@@ -102,7 +101,7 @@ class InstanceAnchorShiftVulkanTest {
                 assertEquals(VK_SUCCESS, vkAllocateCommandBuffers(device, allocate, pointer))
                 val command = VkCommandBuffer(pointer[0], device)
                 val context = VulkanContext.fromCapturedDevice(
-                    instance.address(), physical, device, queue.address(), family, 0, family, 0,
+                    physical, device, queue.address(), family,
                     {
                         assertEquals(VK_SUCCESS, vkResetCommandBuffer(command, 0))
                         assertEquals(VK_SUCCESS, vkBeginCommandBuffer(command,
@@ -120,14 +119,12 @@ class InstanceAnchorShiftVulkanTest {
                 )
                 val shift = InstanceAnchorShift(context)
                 cleanup.addFirst { shift.close() }
-                // Dispatch 67 descriptors (two workgroups) with three extra canary records.
                 val instanceCount = 67
                 val original = IntArray(70 * 16) { 0x6A000000 + it }
                 for (slot in 0 until 70) {
                     original[slot * 16 + 3] = (slot + 0.25f).toRawBits()
                     original[slot * 16 + 7] = (-slot - 0.5f).toRawBits()
                     original[slot * 16 + 11] = (slot * 2f + 0.75f).toRawBits()
-                    // Include inactive entries and active pointers with only either 32-bit half set.
                     original[slot * 16 + 14] = if (slot % 7 != 0 && slot % 2 == 0) 0x12340000 else 0
                     original[slot * 16 + 15] = if (slot % 7 != 0 && slot % 2 != 0) 0x56780000 else 0
                 }

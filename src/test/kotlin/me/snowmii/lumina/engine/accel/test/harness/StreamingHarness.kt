@@ -3,13 +3,6 @@ package me.snowmii.lumina.engine.accel.test.harness
 import kotlin.math.abs
 import kotlin.math.max
 
-/**
- * Requirement contracts and pure Kotlin reference implementations for
- * Feature 14 (Horizon Chunk Cost Accounting), Feature 15 (Work/Debt Budgeted Scheduler),
- * Feature 16 (Perimeter Shell Scanning), Feature 17 (Atomic Block Update Batching),
- * and Feature 18 (In-Place Block Slot Patching).
- */
-
 data class PreparedBlasCandidate(
     val sectionKey: Long,
     val triangleCount: Int,
@@ -17,12 +10,6 @@ data class PreparedBlasCandidate(
     val isCameraFacingUrgent: Boolean = false,
     val blasAddress: Long = 0x1000L + sectionKey
 ) {
-    /**
-     * Cost formula: Cost(S) = c_base + c_tri * Triangles(S) + c_byte * StagingBytes(S)
-     * c_base = 100
-     * c_tri = 1.0
-     * c_byte = 0.01 (1 unit per 100 bytes)
-     */
     fun computeWorkCost(): Int {
         val baseCost = 100
         val triCost = triangleCount
@@ -34,7 +21,7 @@ data class PreparedBlasCandidate(
 class WorkBudgetedStreamingScheduler(
     val maxWorkUnitsPerFrame: Int = 10_000,
     val maxUrgentSectionsPerFrame: Int = 3,
-    val maxQueueDelayNanos: Long = 200_000_000L // 200 ms latency ceiling
+    val maxQueueDelayNanos: Long = 200_000_000L
 ) {
     var admissionDebtWorkUnits: Int = 0
         private set
@@ -43,7 +30,6 @@ class WorkBudgetedStreamingScheduler(
         candidates: List<PreparedBlasCandidate>,
         frameTimeDeficitNanos: Long
     ): List<PreparedBlasCandidate> {
-        // Dynamic allowance: throttle by half if previous frame incurred deficit
         val allowance = if (frameTimeDeficitNanos > 0) {
             max(2_000, maxWorkUnitsPerFrame / 2)
         } else {
@@ -81,29 +67,20 @@ object PerimeterScanner {
         return max(abs(stepX), abs(stepZ)) <= 1
     }
 
-    /**
-     * Evaluates O(R) boundary chunks on the outer perimeter shell of radius R:
-     * Shell(R) = { (x, z) in Z^2 : max(|x - camX|, |z - camZ|) == R }
-     * Size is 8 * R for R > 0, or 1 for R = 0.
-     */
     fun scanPerimeterShell(camX: Int, camZ: Int, radius: Int): Set<SectionCoord> {
         if (radius <= 0) return setOf(SectionCoord(camX, camZ))
         val shell = LinkedHashSet<SectionCoord>()
         for (dx in -radius..radius) {
-            shell.add(SectionCoord(camX + dx, camZ - radius)) // top edge
-            shell.add(SectionCoord(camX + dx, camZ + radius)) // bottom edge
+            shell.add(SectionCoord(camX + dx, camZ - radius))
+            shell.add(SectionCoord(camX + dx, camZ + radius))
         }
         for (dz in -radius + 1 until radius) {
-            shell.add(SectionCoord(camX - radius, camZ + dz)) // left edge
-            shell.add(SectionCoord(camX + radius, camZ + dz)) // right edge
+            shell.add(SectionCoord(camX - radius, camZ + dz))
+            shell.add(SectionCoord(camX + radius, camZ + dz))
         }
         return shell
     }
 
-    /**
-     * Radial scan fallback for movements > 1 section step.
-     * Evaluates concentric rings from ringStart to ringStart + ringCount - 1.
-     */
     fun scanConcentricRings(camX: Int, camZ: Int, ringStart: Int, ringCount: Int): List<SectionCoord> {
         val result = mutableListOf<SectionCoord>()
         for (r in ringStart until (ringStart + ringCount)) {
@@ -130,10 +107,6 @@ data class BlockUpdateBatch(
 }
 
 object InPlaceSlotPatcher {
-    /**
-     * Patches existing logical slot in-place:
-     * Retains persistent slot ID, replaces BLAS address, and queues old BLAS for deferred reclamation.
-     */
     fun patchSlot(
         registry: LogicalSceneRegistry,
         sectionKey: Long,
@@ -143,7 +116,6 @@ object InPlaceSlotPatcher {
     ): Int {
         val slot = registry.getSlot(sectionKey)
         if (slot == -1) {
-            // New allocation if not present
             return registry.register(sectionKey, newBlasAddress, 0)
         }
         val oldRecord = registry.getRecord(slot)
@@ -154,9 +126,6 @@ object InPlaceSlotPatcher {
         return slot
     }
 
-    /**
-     * Atomically patches all sections in a BlockUpdateBatch into the registry.
-     */
     fun patchBatch(
         registry: LogicalSceneRegistry,
         batch: BlockUpdateBatch,

@@ -9,10 +9,10 @@ import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
+import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import org.slf4j.LoggerFactory
 
-/** Registers rayQuery / acceleration-structure device needs, then enables the HW path. */
 object LuminaVkBootstrap {
     private val logger = LoggerFactory.getLogger("lumina-vk")
     private val extensions = linkedSetOf(
@@ -20,6 +20,7 @@ object LuminaVkBootstrap {
         "VK_KHR_ray_query",
         "VK_KHR_deferred_host_operations",
         "VK_EXT_opacity_micromap",
+        "VK_EXT_shader_atomic_float",
     )
 
     @JvmStatic
@@ -32,7 +33,6 @@ object LuminaVkBootstrap {
             VulkanFeatureContributions.register(listOf(VulkanFeature(
                 VulkanPNextStruct(org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR::class.java), "shaderDeviceClock")))
         }
-        // Opt-in: device-lost reports then name the fault (page fault vs. timeout) and faulting addresses.
         if (java.lang.Boolean.getBoolean("lumina.debug.deviceFault")) {
             extensions.add("VK_EXT_device_fault")
             VulkanFeatureContributions.register(listOf(VulkanFeature(VulkanPNextStruct(
@@ -68,6 +68,10 @@ object LuminaVkBootstrap {
                 VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceVulkan12Features::class.java),
                     "bufferDeviceAddress"
+                ),
+                VulkanFeature(
+                    VulkanPNextStruct(VkPhysicalDeviceShaderAtomicFloatFeaturesEXT::class.java),
+                    "shaderBufferFloat32AtomicAdd"
                 ),
             ),
         )

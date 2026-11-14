@@ -24,7 +24,6 @@ class TriangleRecordTest {
         val flags = out[6]
         assertEquals(TriangleRecord.LAYER_CUTOUT, flags and TriangleRecord.LAYER_MASK)
         assertTrue(flags and TriangleRecord.FLAG_LEFT_HANDED != 0)
-        assertEquals(0, flags and TriangleRecord.FLAG_PLACEMENT_SHADING)
         assertEquals(7f, Float.fromBits(out[7]))
         assertEquals(0f, TriangleRecord.unpackSnorm16(out[8], high = false))
         assertEquals(0f, TriangleRecord.unpackSnorm16(out[8], high = true))
@@ -50,7 +49,6 @@ class TriangleRecordTest {
     @Test
     fun geometricNormalIsAccurateUnitLengthCrossProduct() {
         val normal = FloatArray(3)
-        // CCW facing -Y: (0,0,0) -> (1,0,0) -> (0,0,1)
         TriangleRecord.geometricNormal(
             0f, 0f, 0f,
             1f, 0f, 0f,
@@ -61,7 +59,6 @@ class TriangleRecordTest {
         assertEquals(-1f, normal[1], 1e-6f)
         assertEquals(0f, normal[2], 1e-6f)
 
-        // CCW facing +Y: (0,0,0) -> (0,0,1) -> (1,0,0)
         TriangleRecord.geometricNormal(
             0f, 0f, 0f,
             0f, 0f, 1f,

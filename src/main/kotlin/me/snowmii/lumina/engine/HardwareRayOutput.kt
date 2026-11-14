@@ -17,7 +17,6 @@ import org.lwjgl.vulkan.VkMemoryBarrier
 import org.lwjgl.vulkan.VkMemoryRequirements
 import org.lwjgl.vulkan.VkPhysicalDevice
 
-/** Storage target for hardware ray passes, copied into a matching RenderPearl target each frame. */
 class HardwareRayOutput(
     private val context: VulkanContext,
     private val format: Int = VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -43,7 +42,6 @@ class HardwareRayOutput(
         return ImageBinding(imageView, image, format)
     }
 
-    /** Keep a populated allocation across temporary consumer unavailability. */
     fun bindingOrCreateDummy(): ImageBinding =
         if (image != 0L) ImageBinding(imageView, image, format) else ensure(1, 1)
 
@@ -64,7 +62,6 @@ class HardwareRayOutput(
     }
 
     companion object {
-        /** All raster reads finish before any destination is overwritten; restore GENERAL for the engine. */
         fun copyAll(commandBuffer: VkCommandBuffer, copies: List<Pair<HardwareRayOutput, ImageBinding>>) {
             if (copies.isEmpty()) return
             MemoryStack.stackPush().use { stack ->
@@ -157,7 +154,6 @@ class HardwareRayOutput(
             imageInfo.arrayLayers(1)
             imageInfo.samples(VK10.VK_SAMPLE_COUNT_1_BIT)
             imageInfo.tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
-            // Direct RR guides are sampled by mc-dlss, including depth in its motion pass.
             imageInfo.usage(
                 VK10.VK_IMAGE_USAGE_STORAGE_BIT
                     or VK10.VK_IMAGE_USAGE_SAMPLED_BIT
@@ -247,6 +243,9 @@ class HardwareRayOutput(
         imageView = 0L
         image = 0L
         memory = 0L
+        width = 0
+        height = 0
+        needsGeneralLayout = false
     }
 
 }

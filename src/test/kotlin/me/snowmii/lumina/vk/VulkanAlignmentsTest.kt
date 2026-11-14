@@ -18,7 +18,7 @@ class VulkanAlignmentsTest {
 
     @Test
     fun queriedRecordEnforcesAsStorageOffset() {
-        val alignments = VulkanAlignments(512, 256, 16, 8, 8)
+        val alignments = VulkanAlignments(512, 256, 16, 8)
         alignments.requireAccelerationStructureStorageOffset(512)
         assertFailsWith<IllegalArgumentException> {
             alignments.requireAccelerationStructureStorageOffset(256)

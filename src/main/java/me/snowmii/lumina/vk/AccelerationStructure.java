@@ -10,7 +10,6 @@ import org.lwjgl.vulkan.VkPhysicalDevice;
 import java.nio.LongBuffer;
 import java.util.Objects;
 
-/** Owns an acceleration-structure handle and its backing storage. */
 public final class AccelerationStructure implements AutoCloseable {
 	private final VkDevice device;
 	private final DeviceBuffer storage;
@@ -32,34 +31,6 @@ public final class AccelerationStructure implements AutoCloseable {
 		this.ownsStorage = ownsStorage;
 	}
 
-	public static AccelerationStructure create(
-		final VkDevice device,
-		final VkPhysicalDevice physicalDevice,
-		final long size,
-		final int type
-	) {
-		Objects.requireNonNull(device, "device");
-		Objects.requireNonNull(physicalDevice, "physicalDevice");
-		if (size <= 0L) {
-			throw new IllegalArgumentException("size must be positive");
-		}
-
-		final DeviceBuffer storage = DeviceBuffer.createDeviceLocal(
-			device,
-			physicalDevice,
-			size,
-			KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
-			true
-		);
-		try {
-			return createOnRange(device, storage, 0L, size, type, true);
-		} catch (RuntimeException | Error failure) {
-			storage.destroy(device);
-			throw failure;
-		}
-	}
-
-	/** Creates an acceleration structure on a caller-owned buffer range. */
 	public static AccelerationStructure createOnRange(
 		final VkDevice device,
 		final BufferRange storage,
@@ -69,7 +40,6 @@ public final class AccelerationStructure implements AutoCloseable {
 		return createOnRange(device, storage.buffer(), storage.offset(), storage.size(), type, false);
 	}
 
-	/** Creates an acceleration structure on caller-owned buffer storage. */
 	public static AccelerationStructure createOnRange(
 		final VkDevice device,
 		final DeviceBuffer storage,
@@ -131,10 +101,6 @@ public final class AccelerationStructure implements AutoCloseable {
 
 	public long handle() {
 		return handle;
-	}
-
-	public DeviceBuffer storage() {
-		return storage;
 	}
 
 	public long deviceAddress() {

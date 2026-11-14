@@ -1,10 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.prepareReadback
-import me.snowmii.lumina.vk.readbackMemoryProperties
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import org.lwjgl.vulkan.VK10
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -27,17 +25,6 @@ class TakerProfilerTest {
         assertSame(original, thrown)
         assertEquals(listOf(cleanup), thrown.suppressed.toList())
         assertEquals("ready", prepareReadback(replacement, { "ready" }, { error("Released live replacement") }))
-    }
-
-    @Test
-    fun cachedReadbackAlwaysRequiresHostVisibilityAndCoherence() {
-        val coherent = VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-        val cached = coherent or VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT
-        assertEquals(cached, readbackMemoryProperties(intArrayOf(coherent, cached)))
-        assertEquals(coherent, readbackMemoryProperties(intArrayOf(coherent)))
-        assertEquals(coherent, readbackMemoryProperties(intArrayOf(
-            VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-        )))
     }
 
     @Test

@@ -11,7 +11,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Run with LUMINA_TEST_GPU=1 on a Vulkan 1.2 device; no Minecraft window is needed. */
 class ProfilerGpuTest {
     @Test
     fun recycledSlotsWaitForNewWritesAndFramesPublishAtomically() {
@@ -53,7 +52,7 @@ class ProfilerGpuTest {
                     val pool = poolPointer[0]
                     try {
                         val context = VulkanContext.fromCapturedDevice(
-                            instance.address(), physical, device, queue.address(), family, 0, family, 0,
+                            physical, device, queue.address(), family,
                             {
                                 val allocate = VkCommandBufferAllocateInfo.calloc(stack)
                                     .sType(VK10.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
@@ -160,8 +159,6 @@ class ProfilerGpuTest {
                                     profiler.gpu(it, profiler.label("batch-$index")).close()
                                 }
                             }
-                            // Leave a hole inside the first polling batch, with ready results
-                            // on both sides and beyond the batch boundary.
                             commands.forEachIndexed { index, command ->
                                 if (index != 16) context.enqueueOnEngineEncoder(command)
                             }

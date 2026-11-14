@@ -13,7 +13,7 @@ class SectionColumnIndexTest {
         for (x in -9..9) for (z in -9..9) for (y in -4..19) {
             val key = SectionPos.asLong(x, y, z)
             index.add(key)
-            index.add(key) // Replacements and repeated starts must not duplicate eviction.
+            index.add(key)
             remaining.add(key)
         }
         for ((x, z, radius) in listOf(Triple(-1, -1, 8), Triple(0, 0, 7), Triple(4, -3, 5), Triple(100, -100, 1))) {

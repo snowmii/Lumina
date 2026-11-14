@@ -2,7 +2,6 @@ package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.accel.AccelDebugBlas
 import me.snowmii.lumina.engine.accel.computeSectionDebugBounds
-import net.minecraft.core.SectionPos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -10,13 +9,11 @@ import kotlin.test.assertSame
 
 class LuminaBlasTriangleDebugRendererTest {
     @Test
-    fun `standing section selects all split groups and a merged group with a different origin`() {
-        val standing = SectionPos.asLong(1, 0, 0)
-        val first = computeSectionDebugBounds(1, 0, 0, 1, FloatArray(9)).copy(sourceSections = setOf(standing))
+    fun `standing section selects all split groups and skips its neighbour`() {
+        val first = computeSectionDebugBounds(1, 0, 0, 1, FloatArray(9))
         val second = first.copy()
-        val merged = computeSectionDebugBounds(0, 0, 0, 1, FloatArray(9))
-            .copy(sourceSections = setOf(SectionPos.asLong(0, 0, 0), standing))
-        assertEquals(listOf(first, second, merged), findBlasesContaining(listOf(first, second, merged), 20.0, 8.0, 8.0))
+        val neighbour = computeSectionDebugBounds(0, 0, 0, 1, FloatArray(9))
+        assertEquals(listOf(first, second), findBlasesContaining(listOf(first, second, neighbour), 20.0, 8.0, 8.0))
     }
 
     @Test

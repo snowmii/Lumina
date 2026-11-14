@@ -5,8 +5,6 @@ import kotlin.test.*
 
 class Tier1StreamingTest {
 
-    // --- Feature 14: Horizon Chunk Cost Accounting (5 tests) ---
-
     @Test
     fun f14_baseCostIs100WorkUnits() {
         val emptyChunk = PreparedBlasCandidate(sectionKey = 1L, triangleCount = 0, stagingBytes = 0)
@@ -22,14 +20,12 @@ class Tier1StreamingTest {
     @Test
     fun f14_stagingByteCostIsOnePercentOfBytes() {
         val chunk = PreparedBlasCandidate(sectionKey = 3L, triangleCount = 0, stagingBytes = 20_000)
-        // 20000 * 0.01 = 200
         assertEquals(100 + 200, chunk.computeWorkCost())
     }
 
     @Test
     fun f14_combinedCostAccountsForTrianglesAndStaging() {
         val chunk = PreparedBlasCandidate(sectionKey = 4L, triangleCount = 1200, stagingBytes = 45_000)
-        // 100 + 1200 + 450 = 1750
         assertEquals(1750, chunk.computeWorkCost())
     }
 
@@ -40,12 +36,9 @@ class Tier1StreamingTest {
         assertTrue(jungleCave.computeWorkCost() > ocean.computeWorkCost())
     }
 
-    // --- Feature 15: Work/Debt Budgeted Scheduler (5 tests) ---
-
     @Test
     fun f15_admitsWithinDefault10000Budget() {
         val scheduler = WorkBudgetedStreamingScheduler(maxWorkUnitsPerFrame = 10_000)
-        // 5 chunks each costing 1500 units = 7500 total <= 10000
         val candidates = List(5) {
             PreparedBlasCandidate(it.toLong(), triangleCount = 1400, stagingBytes = 0)
         }
@@ -56,7 +49,6 @@ class Tier1StreamingTest {
     @Test
     fun f15_throttlesAdmissionWhenBudgetExceeded() {
         val scheduler = WorkBudgetedStreamingScheduler(maxWorkUnitsPerFrame = 10_000)
-        // 10 chunks each costing 2000 units -> accumulated 10000 after 5 chunks
         val candidates = List(10) {
             PreparedBlasCandidate(it.toLong(), triangleCount = 1900, stagingBytes = 0)
         }
@@ -67,8 +59,6 @@ class Tier1StreamingTest {
     @Test
     fun f15_deficitThrottlesAllowanceByHalf() {
         val scheduler = WorkBudgetedStreamingScheduler(maxWorkUnitsPerFrame = 10_000)
-        // With deficit, allowance drops to 5,000 units
-        // Chunks cost 2000 units each: only 2 can fit (4,000 units <= 5,000)
         val candidates = List(5) {
             PreparedBlasCandidate(it.toLong(), triangleCount = 1900, stagingBytes = 0)
         }
@@ -79,7 +69,6 @@ class Tier1StreamingTest {
     @Test
     fun f15_urgentCameraFacingChunksCappedAtThree() {
         val scheduler = WorkBudgetedStreamingScheduler(maxUrgentSectionsPerFrame = 3)
-        // 10 small urgent chunks (cost 200 each)
         val candidates = List(10) {
             PreparedBlasCandidate(it.toLong(), triangleCount = 100, stagingBytes = 0, isCameraFacingUrgent = true)
         }
@@ -90,21 +79,18 @@ class Tier1StreamingTest {
     @Test
     fun f15_oversizedChunkAdmittedAsSingleIfFirst() {
         val scheduler = WorkBudgetedStreamingScheduler(maxWorkUnitsPerFrame = 10_000)
-        // 1 huge chunk costing 15,000 units
         val hugeChunk = PreparedBlasCandidate(1L, triangleCount = 14_900, stagingBytes = 0)
         val candidates = listOf(hugeChunk)
         val admitted = scheduler.admit(candidates, frameTimeDeficitNanos = 0)
         assertEquals(1, admitted.size, "Single oversized chunk must be admitted if admitted list was empty")
     }
 
-    // --- Feature 16: Perimeter Shell Scanning (5 tests) ---
-
     @Test
     fun f16_smallMovementDetectedWithinOneSectionStep() {
         assertTrue(PerimeterScanner.isSmallMovement(0, 0))
         assertTrue(PerimeterScanner.isSmallMovement(1, 0))
         assertTrue(PerimeterScanner.isSmallMovement(0, -1))
-        assertTrue(PerimeterScanner.isSmallMovement(1, 1)) // Diagonal corner step
+        assertTrue(PerimeterScanner.isSmallMovement(1, 1))
         assertTrue(PerimeterScanner.isSmallMovement(-1, 1))
     }
 
@@ -142,11 +128,8 @@ class Tier1StreamingTest {
     @Test
     fun f16_concentricRingsScanAccumulatesConsecutiveShells() {
         val rings = PerimeterScanner.scanConcentricRings(0, 0, ringStart = 1, ringCount = 2)
-        // Ring 1 has 8, Ring 2 has 16 -> 24 total
         assertEquals(24, rings.size)
     }
-
-    // --- Feature 17: Atomic Block Update Batching (5 tests) ---
 
     @Test
     fun f17_batchRequiresNoMoreThanThreeBoundaryNeighbors() {
@@ -225,8 +208,6 @@ class Tier1StreamingTest {
         assertEquals(0xBBBL, registry.getRecord(slots[1])?.blasAddress)
     }
 
-    // --- Feature 18: In-Place Block Slot Patching (5 tests) ---
-
     @Test
     fun f18_patchingExistingSlotPreservesLogicalSlotId() {
         val registry = LogicalSceneRegistry()
@@ -278,7 +259,6 @@ class Tier1StreamingTest {
         val s1 = registry.register(2L, 0x200L, 0)
         val s2 = registry.register(3L, 0x300L, 0)
 
-        // Patch slot s1
         InPlaceSlotPatcher.patchSlot(registry, 2L, 0x999L, reclaimer, token)
 
         assertEquals(s0, registry.getSlot(1L))

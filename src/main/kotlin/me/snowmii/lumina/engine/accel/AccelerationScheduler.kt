@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import it.unimi.dsi.fastutil.longs.Long2IntMap
-import me.snowmii.lumina.engine.geometry.SectionGeometry
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
 import me.snowmii.lumina.vk.VulkanAlignments
 import java.util.concurrent.ConcurrentHashMap
 import net.minecraft.core.SectionPos
@@ -104,21 +104,15 @@ internal fun computeBuildCost(
     )
 }
 
-/**
- * Immutable build packet produced off-thread by workers.
- * Contains pre-flattened geometry, pre-queried sizing, and pre-computed build cost.
- */
 internal data class SectionBuildPacket(
     val key: Long,
     val epoch: Long,
     val sectionX: Int,
     val sectionY: Int,
     val sectionZ: Int,
-    /** Expanded fallback payload for fluids and unsupported meshes. */
     val accel: SectionAccelArrays,
     val prepared: PreparedBlas,
     val sourceRevision: Long,
-    val geometry: SectionGeometry = SectionGeometry.EMPTY,
     val revision: Int,
     val sizing: BlasSizing = BlasSizing.EMPTY,
     val cost: AccelerationBuildCost = AccelerationBuildCost.EMPTY,
@@ -129,30 +123,17 @@ internal data class SectionBuildPacket(
         prepared.triangleCount,
         prepared.vertices,
     ),
-    /** Per-geometry source ownership for a BLAS containing multiple sections. */
-    val geometrySources: List<BlasGeometrySource> = emptyList(),
     val opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
-    /** Frame-owned posed geometry bypasses terrain scheduling and uses fast builds. */
     val dynamic: Boolean = false,
-    /** Optional width/height + RGBA8 image for non-block-atlas materials. */
     val textureWords: IntArray? = null,
-    /** Verified model-local geometry; matching key/revision permits GPU BLAS reuse. */
     val dynamicRigid: Boolean = false,
-    /** Row-major 3x4 model-to-section transform; section origin is added by the TLAS writer. */
     val dynamicTransform: FloatArray? = null,
-    /** Nonzero groups must be admitted and published together, including empty removals. */
     val publicationBatch: Long = 0L,
     val publicationBatchSize: Int = 1,
     val particle: Boolean = false,
+    val terrainSignature: PackedTrianglesSignature? = null,
 ) {
-    val sourceSections: Set<Long> = if (geometrySources.isEmpty())
-        setOf(SectionPos.asLong(sectionX, sectionY, sectionZ)) else geometrySources.mapTo(HashSet()) { it.sectionKey }
-
-    fun geometryIsOpaque(index: Int): Boolean = geometrySources.getOrNull(index)?.opaque ?:
-        (index == 0 && prepared.opaqueTriCount > 0)
 }
-
-internal data class BlasGeometrySource(val sectionKey: Long, val lightOffset: Int, val opaque: Boolean)
 
 internal typealias SectionAccelInput = SectionBuildPacket
 
@@ -164,17 +145,6 @@ internal data class FrameSchedule(
     companion object { val EMPTY = FrameSchedule(emptyList(), emptyList(), 0L) }
 }
 
-/**
- * Build Scheduler.
- *
- * Incremental priority index with bounded intake, admission and visibility scans:
- * - build: reachable BLAS groups needing (re)build, prioritized by distance
- * - retire: unloads and cache eviction, bounded per frame
- *
- * Workers produce immutable build packets (flattened + sized off thread);
- * render thread only records.
- * Coalescing: pending[key] = newest revision; superseded packets drop.
- */
 internal class AccelerationBuildScheduler(
     val maxBuildsPerFrame: Int = SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME,
     val maxTrianglesPerFrame: Int = SceneAcceleration.MAX_BLAS_TRIANGLES_PER_FRAME,
@@ -194,11 +164,7 @@ internal class AccelerationBuildScheduler(
     private val queuedRetires = LinkedHashSet<Long>()
     private val explicitRetires = HashSet<Long>()
 
-    // Priorities are values, never callbacks into a changing resident map. Updating one
-    // packet costs O(log N); commits do not invalidate and sort the entire backlog.
-    private class Candidate(val packet: SectionBuildPacket, val resident: Boolean, val hop: Int, val distance: Long) {
-        var deferred = false
-    }
+    private class Candidate(val packet: SectionBuildPacket, val resident: Boolean, val hop: Int, val distance: Long)
     private val candidates = java.util.TreeSet<Candidate> { a, b ->
         var order = b.resident.compareTo(a.resident)
         if (order == 0) order = a.hop.compareTo(b.hop)
@@ -208,7 +174,7 @@ internal class AccelerationBuildScheduler(
     }
     private val candidateByKey = HashMap<Long, Candidate>()
     private val leasedCandidates = ArrayList<Candidate>()
-    private val deferredCandidates = ArrayDeque<Candidate>()
+    private val deferredCandidates = LongLinkedOpenHashSet()
     private var lastAvailableTransientBytes = Long.MIN_VALUE
     private var refreshPackets: Iterator<SectionBuildPacket>? = null
     private var residentScan: Iterator<Long>? = null
@@ -243,12 +209,12 @@ internal class AccelerationBuildScheduler(
 
     private fun removeCandidate(key: Long) {
         candidateByKey.remove(key)?.let { candidates.remove(it) }
+        deferredCandidates.remove(key)
     }
 
     private fun deferCandidate(candidate: Candidate) {
         leasedCandidates.removeAt(leasedCandidates.lastIndex)
-        candidate.deferred = true
-        deferredCandidates.addLast(candidate)
+        deferredCandidates.add(candidate.packet.key)
     }
 
     private fun removeBatchPacket(packet: SectionBuildPacket) {
@@ -263,7 +229,10 @@ internal class AccelerationBuildScheduler(
         val current = pendingBuilds[packet.key]
         if (current != null && (current.epoch > packet.epoch ||
                 current.epoch == packet.epoch && current.revision >= packet.revision)) return false
-        current?.let(::removeBatchPacket)
+        if (current != null) {
+            removeBatchPacket(current)
+            removeCandidate(packet.key)
+        }
         pendingBuilds[packet.key] = packet
         pendingSinceNanos[packet.key] = System.nanoTime()
         changedPackets[packet.key] = packet
@@ -280,15 +249,21 @@ internal class AccelerationBuildScheduler(
     @Synchronized
     fun offerRetire(key: Long) {
         heldBuilds.remove(key)
-        pendingBuilds.remove(key)?.let(::removeBatchPacket)
-        pendingSinceNanos.remove(key)
-        changedPackets.remove(key)
-        removeCandidate(key)
+        pendingBuilds[key]?.let { cancelBuild(it) }
         explicitRetires.add(key)
         queuedRetires.add(key)
     }
 
-    /** Selection is a lease: only a committed GPU result consumes the matching revision. */
+    @Synchronized
+    fun cancelBuild(packet: SectionBuildPacket) {
+        val key = packet.key
+        if (!pendingBuilds.remove(key, packet)) return
+        removeBatchPacket(packet)
+        pendingSinceNanos.remove(key)
+        changedPackets.remove(key)
+        removeCandidate(key)
+    }
+
     @Synchronized
     fun acknowledgeBuilds(built: Collection<SectionAccelBuild>) {
         lastCommittedTriangles = 0
@@ -396,16 +371,12 @@ internal class AccelerationBuildScheduler(
             topologyReady != checkedTopologyReady || currentEpoch != checkedEpoch
         val residentsChanged = currentResidentKeys !== checkedResidents || currentResidentKeys.size != checkedResidentCount
         if (contextChanged) {
-            // Keep the existing index during incremental reprioritization. Admission
-            // revalidates visibility; clearing it would starve the tail during flight.
             refreshPackets = pendingBuilds.values.iterator()
         } else if (residentsChanged && refreshPackets == null && pendingBuilds.isNotEmpty()) {
             refreshPackets = pendingBuilds.values.iterator()
         }
         if (contextChanged || residentsChanged) residentScanPending = true
         if (residentScan == null && residentScanPending) {
-            // Revalidate each key against the current camera. Restarting on movement
-            // would repeatedly visit the same prefix and never retire the distant tail.
             residentScan = currentResidentKeys.iterator()
             residentScanPending = false
         }
@@ -419,16 +390,11 @@ internal class AccelerationBuildScheduler(
         checkedResidentCount = currentResidentKeys.size
         lastCandidateChecks = 0
 
-        if (contextChanged || availableTransientBytes != lastAvailableTransientBytes ||
-            candidates.isEmpty() && changedPackets.isEmpty() && refreshPackets == null) {
-            // Rotate rejected work rather than testing the same blocked prefix forever.
-            // Limit retries so newly published small builds still get admission checks.
+        if (deferredCandidates.isNotEmpty() && (contextChanged || availableTransientBytes != lastAvailableTransientBytes ||
+            candidates.isEmpty() && changedPackets.isEmpty() && refreshPackets == null)) {
             var retries = 0
             while (deferredCandidates.isNotEmpty() && retries++ < maxOf(1, maxCandidateChecksPerFrame / 4)) {
-                val candidate = deferredCandidates.removeFirst()
-                if (candidateByKey[candidate.packet.key] !== candidate || !candidate.deferred) continue
-                candidate.deferred = false
-                candidates.add(candidate)
+                candidateByKey[deferredCandidates.removeFirstLong()]?.let { candidates.add(it) }
             }
         }
         lastAvailableTransientBytes = availableTransientBytes
@@ -483,8 +449,6 @@ internal class AccelerationBuildScheduler(
             }
         }
 
-        // Coalesce worker publications by section, and reserve half the intake for
-        // reprioritization so a continuous stream cannot starve old pending packets.
         val changes = changedPackets.entries.iterator()
         var intake = 0
         while (changes.hasNext() && intake++ < maxCandidateChecksPerFrame / 2) {
@@ -555,9 +519,7 @@ internal class AccelerationBuildScheduler(
             var buildCount = 0
             var blocked = false
             fun add(member: SectionBuildPacket) {
-                if (member.epoch != currentEpoch || member.key in heldBuilds || member.sizing.scratchBytes > maxScratchBytes ||
-                    shouldCullSection(member.key, cameraSectionX, cameraSectionZ, sectionRadius,
-                        if (topologyReady) reachableSections else null) && !(member.key in currentResidentKeys && !topologyReady)) {
+                if (member.epoch != currentEpoch || member.key in heldBuilds || member.sizing.scratchBytes > maxScratchBytes) {
                     blocked = true
                 }
                 if (member.prepared.triangleCount > 0) {
@@ -589,7 +551,6 @@ internal class AccelerationBuildScheduler(
             if (group == null) admitted.add(packet) else admitted.addAll(group)
             admittedWork += work
             stagingBytes += cost.stagingBytes
-            // Once a target is exhausted there is no reason to revisit the backlog.
             if (admittedWork >= workAllowance || planner.triangles >= triangleAllowance ||
                 planner.transientBytes >= availableTransientBytes || stagingBytes >= maxStagingBytesPerFrame) break
         }
@@ -618,7 +579,6 @@ internal data class AccelerationBuildCost(
     }
 }
 
-/** Geometry and opacity counts are frame targets; one oversized BLAS may run alone. Memory stays bounded. */
 internal class AccelerationBuildPlanner(
     private val maxBuilds: Int,
     private val maxTriangles: Int,

@@ -19,13 +19,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Scoped CPU and Vulkan GPU profiler.
- *
- * <p>CPU scopes support any thread. GPU scopes and {@link #beginFrame(long)} are render-thread
- * operations. GPU polling is non-blocking: unavailable and exhausted queries are retained or
- * dropped, never waited on. Labels should be created once and reused.
- */
 public final class Profiler implements AutoCloseable {
 	public record Config(int gpuSpanCapacity) {
 		public static final Config DEFAULT = new Config(1024);
@@ -43,7 +36,6 @@ public final class Profiler implements AutoCloseable {
 
 	@FunctionalInterface
 	public interface GpuSpan {
-		/** Records the end timestamp, possibly in a later command buffer on the same queue. */
 		void end(VkCommandBuffer commandBuffer);
 	}
 
@@ -111,10 +103,6 @@ public final class Profiler implements AutoCloseable {
 		snapshot = new ProfileSnapshot(0, timestampPeriod, java.util.List.of(), 0, 0);
 	}
 
-	public static Profiler create(VulkanContext context) {
-		return new Profiler(java.util.Objects.requireNonNull(context, "context"), Config.DEFAULT);
-	}
-
 	public static Profiler create(VulkanContext context, Config config) {
 		return new Profiler(
 			java.util.Objects.requireNonNull(context, "context"),
@@ -127,7 +115,6 @@ public final class Profiler implements AutoCloseable {
 		return labels.computeIfAbsent(name, value -> new ProfileLabel(nextLabel.getAndIncrement(), value));
 	}
 
-	/** Polls old GPU queries and publishes completed CPU/GPU spans without waiting. */
 	public synchronized void beginFrame(long frame) {
 		checkOpen();
 		this.frame = frame;
@@ -140,7 +127,6 @@ public final class Profiler implements AutoCloseable {
 			var entry = frames.next();
 			var gpuFrame = entry.getValue();
 			if (entry.getKey() == frame || gpuFrame.pending != 0) continue;
-			// A frame with exhausted query capacity is incomplete, not an unusually fast frame.
 			if (!gpuFrame.dropped) completed.addAll(gpuFrame.spans);
 			frames.remove();
 		}
@@ -167,11 +153,6 @@ public final class Profiler implements AutoCloseable {
 		return span == DROPPED_GPU_SPAN ? DROPPED_SCOPE : () -> span.end(commandBuffer);
 	}
 
-	/**
-	 * GPU elapsed interval from TOP_OF_PIPE to BOTTOM_OF_PIPE. Includes dependency
-	 * waits and may overlap adjacent scopes; durations must not be added as exclusive
-	 * shader costs. Both endpoints must be submitted on the same queue.
-	 */
 	public synchronized GpuSpan gpuBegin(VkCommandBuffer commandBuffer, ProfileLabel label) {
 		checkOpen();
 		java.util.Objects.requireNonNull(commandBuffer, "commandBuffer");
@@ -193,8 +174,6 @@ public final class Profiler implements AutoCloseable {
 		queryState[slot] = 1;
 		stack.addLast(state);
 		int firstQuery = slot * 2;
-		// A free slot has never been submitted, or both timestamp commands completed.
-		// Reset on the host so polling cannot observe availability from its previous use.
 		VK12.vkResetQueryPool(context.requireVkDevice(), queryPool, firstQuery, 2);
 		VK10.vkCmdWriteTimestamp(
 			commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, firstQuery
@@ -206,7 +185,6 @@ public final class Profiler implements AutoCloseable {
 		return snapshot;
 	}
 
-	/** Converts a same-queue tick interval, including wraparound on narrower timestamp counters. */
 	public long gpuElapsedNanos(long beginTick, long endTick) {
 		return (long) (((endTick - beginTick) & timestampMask) * timestampPeriod);
 	}
@@ -225,7 +203,6 @@ public final class Profiler implements AutoCloseable {
 					continue;
 				}
 				int first = slot++;
-				// Only poll ended spans: unused slots may not have been reset yet.
 				while (slot < queryState.length && queryState[slot] == 2 && slot - first < GPU_POLL_BATCH_SIZE) slot++;
 				results.clear().limit((slot - first) * GPU_RESULT_BYTES);
 				int result = VK10.vkGetQueryPoolResults(
@@ -263,7 +240,6 @@ public final class Profiler implements AutoCloseable {
 	public synchronized void close() {
 		if (closed) return;
 		closed = true;
-		// Shutdown-only synchronization. Normal capture and polling never wait.
 		context.waitForDeviceIdle();
 		VK10.vkDestroyQueryPool(context.requireVkDevice(), queryPool, null);
 	}

@@ -2,13 +2,6 @@ package me.snowmii.lumina.engine.accel.test.harness
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 
-/**
- * Requirement contracts and pure Kotlin reference implementations for
- * Feature 1 (Persistent Logical Slot Allocator), Feature 2 (Paged Geometry Table Indexing),
- * Feature 3 (Dynamic Capacity Growth), Feature 4 (Versioned FIF Storage Ring),
- * Feature 5 (Dirty-Slot Replay Engine), and Feature 6 (Deferred Memory Reclamation).
- */
-
 enum class SlotMutation {
     ADD,
     UPDATE,
@@ -40,7 +33,7 @@ class BitSetLogicalSlotAllocator(
     override fun allocate(): Int {
         for (i in words.indices) {
             val word = words[i]
-            if (word != -1L) { // not all 64 bits set
+            if (word != -1L) {
                 val freeBit = java.lang.Long.numberOfTrailingZeros(word.inv())
                 val slot = (i shl 6) or freeBit
                 if (slot < capacity) {
@@ -50,7 +43,7 @@ class BitSetLogicalSlotAllocator(
                 }
             }
         }
-        return -1 // Full
+        return -1
     }
 
     override fun free(slot: Int) {
@@ -93,7 +86,7 @@ class PagedGeometryTable(
     companion object {
         const val RECORDS_PER_SLOT = 2
         const val RECORD_BYTES = 88
-        const val BYTES_PER_SLOT = RECORDS_PER_SLOT * RECORD_BYTES // 176 bytes
+        const val BYTES_PER_SLOT = RECORDS_PER_SLOT * RECORD_BYTES
     }
 
     var data: ByteArray = ByteArray(capacity * BYTES_PER_SLOT)
@@ -134,7 +127,6 @@ class LogicalSceneRegistry(
     var globalMutationRevision: Long = 0L
         private set
 
-    // Circular mutation log: records (revision, slot)
     val mutationLog = ArrayList<Pair<Long, Int>>()
     val LOG_CAPACITY = 16384
 
@@ -205,7 +197,6 @@ class LogicalSceneRegistry(
         }
 
         if (delta > LOG_CAPACITY) {
-            // Full resync fallback
             for (slot in 0 until allocator.capacity) {
                 if (allocator.isAllocated(slot)) {
                     outSlots.add(slot)
@@ -214,7 +205,6 @@ class LogicalSceneRegistry(
             return globalMutationRevision
         }
 
-        // Replay mutations in (lastRevision, globalMutationRevision]
         val seen = HashSet<Int>()
         for (i in mutationLog.indices) {
             val entry = mutationLog[i]
@@ -232,7 +222,6 @@ class VersionedFrameRing(
     val ringSize: Int = 3,
     var capacity: Int = 8192
 ) {
-    // 64 bytes per instance: 16 floats
     val instanceBuffers: Array<FloatArray> = Array(ringSize) { FloatArray(capacity * 16) }
     val geometryTables: Array<PagedGeometryTable> = Array(ringSize) { PagedGeometryTable(capacity) }
     val lastSyncedRevisions: LongArray = LongArray(ringSize) { 0L }
@@ -249,15 +238,12 @@ class VersionedFrameRing(
             val rec = registry.getRecord(slot)
             val baseIdx = slot * 16
             if (rec != null) {
-                // Bytes 48..51: customIndex (slot * 2) & mask (0xFF)
                 instances[baseIdx + 12] = Float.fromBits((slot * 2) or (0xFF shl 24))
-                // Bytes 56..63: accelerationStructureReference (blasAddress)
                 val lowAddr = (rec.blasAddress and 0xFFFFFFFFL).toInt()
                 val highAddr = (rec.blasAddress ushr 32).toInt()
                 instances[baseIdx + 14] = Float.fromBits(lowAddr)
                 instances[baseIdx + 15] = Float.fromBits(highAddr)
             } else {
-                // Zero out unallocated slot
                 for (offset in 0 until 16) {
                     instances[baseIdx + offset] = 0.0f
                 }

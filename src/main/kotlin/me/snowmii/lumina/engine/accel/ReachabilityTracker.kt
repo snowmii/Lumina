@@ -6,19 +6,12 @@ import net.minecraft.core.SectionPos
 import net.minecraft.world.level.BlockGetter
 import java.util.BitSet
 
-/**
- * Target root for reachability analysis.
- */
 internal sealed interface ReachRoot {
     data class Camera(val key: Long, val exits: Int) : ReachRoot
     data object Sky : ReachRoot
     data object Void : ReachRoot
 }
 
-/**
- * Immutable result of reachability analysis.
- * Exposes reachable sections and hop distances through zero-overhead dense adapters.
- */
 internal class ReachabilityResult(
     val domain: LoadedSectionDomain,
     val root: ReachRoot,
@@ -45,11 +38,6 @@ internal class ReachabilityResult(
             (target is ReachRoot.Camera && (visitedFaces(target.key) and target.exits) != 0)
 }
 
-/**
- * Resumable graph BFS pass.
- * Pack queue state as `(domainIndex shl 6) or newExits`.
- * Connectivity is read once per section per pass via stamped memoization.
- */
 internal class ReachabilityPass(
     val domain: LoadedSectionDomain,
     val root: ReachRoot,
@@ -103,7 +91,7 @@ internal class ReachabilityPass(
                 for (col in 0 until width * width) {
                     if (domain.columnLoaded(col)) {
                         val topIndex = col * height + topLocalY
-                        visit(topIndex, entryFace = 1 /* UP */, hop = 1)
+                        visit(topIndex, entryFace = 1, hop = 1)
                     }
                 }
             }
@@ -112,7 +100,7 @@ internal class ReachabilityPass(
                 for (col in 0 until width * width) {
                     if (domain.columnLoaded(col)) {
                         val bottomIndex = col * height + bottomLocalY
-                        visit(bottomIndex, entryFace = 0 /* DOWN */, hop = 1)
+                        visit(bottomIndex, entryFace = 0, hop = 1)
                     }
                 }
             }
@@ -172,21 +160,18 @@ internal class ReachabilityPass(
             val localZ = col / width
             val nextHop = minOf(hop + 1, 32767)
 
-            // DOWN (dir 0, opposite UP 1)
             if ((exits and (1 shl 0)) != 0 && localY > 0) {
                 val nextIndex = secIndex - 1
                 if ((faces[nextIndex].toInt() and 0x3F) != 0x3F) {
                     visit(nextIndex, 1, nextHop)
                 }
             }
-            // UP (dir 1, opposite DOWN 0)
             if ((exits and (1 shl 1)) != 0 && localY < height - 1) {
                 val nextIndex = secIndex + 1
                 if ((faces[nextIndex].toInt() and 0x3F) != 0x3F) {
                     visit(nextIndex, 0, nextHop)
                 }
             }
-            // NORTH (dir 2, opposite SOUTH 3)
             if ((exits and (1 shl 2)) != 0 && localZ > 0) {
                 val nextCol = col - width
                 if (domain.columnLoaded(nextCol)) {
@@ -196,7 +181,6 @@ internal class ReachabilityPass(
                     }
                 }
             }
-            // SOUTH (dir 3, opposite NORTH 2)
             if ((exits and (1 shl 3)) != 0 && localZ < width - 1) {
                 val nextCol = col + width
                 if (domain.columnLoaded(nextCol)) {
@@ -206,7 +190,6 @@ internal class ReachabilityPass(
                     }
                 }
             }
-            // WEST (dir 4, opposite EAST 5)
             if ((exits and (1 shl 4)) != 0 && localX > 0) {
                 val nextCol = col - 1
                 if (domain.columnLoaded(nextCol)) {
@@ -216,7 +199,6 @@ internal class ReachabilityPass(
                     }
                 }
             }
-            // EAST (dir 5, opposite WEST 4)
             if ((exits and (1 shl 5)) != 0 && localX < width - 1) {
                 val nextCol = col + 1
                 if (domain.columnLoaded(nextCol)) {
@@ -249,11 +231,6 @@ internal class ReachabilityPass(
     )
 }
 
-/**
- * Resumable render-thread reachability tracker.
- * Slices BFS traversal to `lumina.reachability.sliceMicros` (default 80 μs) per frame.
- * Preserves result continuity across connected section crossings without recomputing.
- */
 internal class ReachabilityTracker(
     private val clock: () -> Long = System::nanoTime,
     private val sliceNanos: Long = (System.getProperty("lumina.reachability.sliceMicros")?.toLongOrNull() ?: 80L) * 1000L,
@@ -355,9 +332,9 @@ internal class ReachabilityTracker(
                 latest?.validFor(target) != true && running.root != target ->
                     pass = start(domain, target, index.relevantVersion, index)
             }
-            if (!pass!!.step(index, deadline, clock)) break // budget exhausted; resume next frame
+            if (!pass!!.step(index, deadline, clock)) break
             this.latest = pass!!.finish()
-            pass = null // publish even if inputs moved (invariant 2)
+            pass = null
             if (clock() >= deadline) break
         }
         return this.latest?.takeIf { it.validFor(target) }

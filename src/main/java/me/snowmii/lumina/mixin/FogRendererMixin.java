@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.LuminaConfig;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import net.minecraft.client.renderer.fog.FogRenderer;
@@ -16,6 +17,7 @@ public abstract class FogRendererMixin {
 
     @Inject(method = "getBuffer", at = @At("HEAD"), cancellable = true)
     private void disableFog(FogRenderer.FogMode mode, CallbackInfoReturnable<GpuBufferSlice> cir) {
+        if (!LuminaConfig.INSTANCE.getEnabled()) return;
         cir.setReturnValue(this.emptyBuffer.slice(0L, FogRenderer.FOG_UBO_SIZE));
     }
 }

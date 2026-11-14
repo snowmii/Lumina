@@ -4,7 +4,6 @@ import org.lwjgl.vulkan.VkDevice;
 
 import java.util.Objects;
 
-/** Device-local BDA ring for submission-lifetime buffers. One batch is sealed with its submission token. */
 public final class GpuRingArena implements AutoCloseable {
 	private final VulkanContext context;
 	private final VkDevice device;
@@ -20,7 +19,6 @@ public final class GpuRingArena implements AutoCloseable {
 		this.baseAddress = buffer.deviceAddress(device);
 	}
 
-	/** Bump-allocates a range that lives until the next {@link #seal} token completes. */
 	public BufferRange allocate(final long size, final long alignment) {
 		ring.reclaim(context.completedToken());
 		final TokenRingAllocator.Range range = ring.allocate(size, alignment);
@@ -31,12 +29,10 @@ public final class GpuRingArena implements AutoCloseable {
 		return baseAddress + range.offset();
 	}
 
-	/** Pins every range allocated since the previous seal to this submission. */
 	public void seal(final GpuCompletionToken token) {
 		if (ring.hasPending()) ring.seal(token);
 	}
 
-	/** Releases ranges from a recording batch that was not submitted. */
 	public void abortPending() {
 		ring.abortPending();
 	}
@@ -47,10 +43,6 @@ public final class GpuRingArena implements AutoCloseable {
 
 	public long liveBytes() {
 		return ring.liveBytes();
-	}
-
-	public long capacity() {
-		return ring.capacity();
 	}
 
 	@Override

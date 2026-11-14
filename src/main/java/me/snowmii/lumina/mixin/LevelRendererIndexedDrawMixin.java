@@ -3,7 +3,6 @@ package me.snowmii.lumina.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import me.snowmii.lumina.engine.render.IndexedDrawCache;
-import me.snowmii.lumina.engine.render.IndexedDrawCacheStats;
 import net.minecraft.client.renderer.DynamicGpuData;
 import net.minecraft.client.renderer.LevelRenderer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,7 +10,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(LevelRenderer.class)
-public abstract class LevelRendererIndexedDrawMixin implements IndexedDrawCacheStats {
+public abstract class LevelRendererIndexedDrawMixin {
     @Unique
     private IndexedDrawCache lumina$indexedDrawCache;
 
@@ -40,15 +39,5 @@ public abstract class LevelRendererIndexedDrawMixin implements IndexedDrawCacheS
         return lumina$indexedDrawCache.store(
             indexCount, instanceCount, firstIndex, baseVertex, baseInstance, created
         );
-    }
-
-    @Override
-    public long lumina$indexedDrawCacheHits() {
-        return lumina$indexedDrawCache == null ? 0 : lumina$indexedDrawCache.hits();
-    }
-
-    @Override
-    public long lumina$indexedDrawCacheMisses() {
-        return lumina$indexedDrawCache == null ? 0 : lumina$indexedDrawCache.misses();
     }
 }

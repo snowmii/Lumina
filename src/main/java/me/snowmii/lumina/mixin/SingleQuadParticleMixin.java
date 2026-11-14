@@ -2,6 +2,7 @@ package me.snowmii.lumina.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import me.snowmii.lumina.LuminaConfig;
 import net.minecraft.client.particle.EmissiveRisingParticle;
 import net.minecraft.client.particle.EndRodParticle;
 import net.minecraft.client.particle.FlameParticle;
@@ -31,6 +32,7 @@ public abstract class SingleQuadParticleMixin {
     )
     private int lumina$modifyParticleLightCoords(SingleQuadParticle instance, float partialTick, Operation<Integer> original) {
         int lightCoords = original.call(instance, partialTick);
+        if (!LuminaConfig.INSTANCE.getEnabled()) return lightCoords;
         return (lightCoords & ~15) | (lumina$isEmissive(instance) ? 15 : 0);
     }
 

@@ -82,7 +82,6 @@ internal object BlasSizer {
         }
     }
 
-    /** Dynamic batches have one non-opaque geometry, fast-build flags and no micromap. */
     fun queryDynamicSizing(triangleCount: Int): BlasSizing = synchronized(dynamicSizingCache) {
         if (activeDevice == null) return@synchronized querySizing(intArrayOf(triangleCount), 0, fastBuild = true)
         dynamicSizingCache.getOrPut(triangleCount) {
@@ -93,7 +92,6 @@ internal object BlasSizer {
     fun querySizing(
         counts: IntArray,
         opaqueTriCount: Int,
-        geometrySources: List<BlasGeometrySource> = emptyList(),
         opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
         micromapHandle: Long = 0L,
         fastBuild: Boolean = false,
@@ -108,7 +106,7 @@ internal object BlasSizer {
                     geom[i],
                     0L,
                     max(sum * 3 - 1, 0),
-                    opaque = geometrySources.getOrNull(i)?.opaque ?: (i == 0 && opaqueTriCount > 0),
+                    opaque = i == 0 && opaqueTriCount > 0,
                 )
                 attachOpacityMicromap(stack, geom[i].geometry().triangles(), opacity, i, micromapHandle, 0L)
             }

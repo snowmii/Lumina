@@ -27,6 +27,15 @@ class SceneAccelerationTest {
     }
 
     @Test
+    fun terrainGrowthLeavesRoomForRenderTargetsAtTheCurrentDriverBudget() {
+        val gib = 1L shl 30
+        assertEquals(gib / 2, terrainGrowthBytes(4 * gib, 3 * gib))
+        assertEquals(gib / 2, terrainGrowthBytes(16 * gib, 14 * gib))
+        assertEquals(0L, terrainGrowthBytes(16 * gib, 15 * gib))
+        assertEquals(0L, terrainGrowthBytes(16 * gib, 17 * gib))
+    }
+
+    @Test
     fun fallbackBlasIsPreparedBeforeRenderUpload() {
         val vertices = FloatArray(18) { it.toFloat() }
         val prepared = prepareBlas(

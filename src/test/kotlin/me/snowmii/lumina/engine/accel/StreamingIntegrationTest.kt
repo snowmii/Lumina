@@ -7,16 +7,15 @@ import me.snowmii.lumina.engine.geometry.CanonicalCapture
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-// Edit batches only gather neighbours with geometry, so batching fixtures carry one triangle.
 private fun oneTriangle() = PackedTriangles(1, FloatArray(PackedTriangles.FLOATS_PER_TRI).also {
     it[3] = 2f
     it[7] = 3f
@@ -107,7 +106,7 @@ class StreamingIntegrationTest {
         val epoch = GeometryStore.epoch()
         fun capture(source: Long, connectivity: Long = 0L) = SectionCapture(
             epoch, connectivity, oneTriangle(),
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, source),
+            CanonicalCapture(epoch, source),
         )
         for (pos in positions) {
             scene.markCaptureStarted(pos.asLong(), 1)
@@ -140,7 +139,7 @@ class StreamingIntegrationTest {
         fun publish(pos: SectionPos, source: Long) {
             scene.markCaptureStarted(pos.asLong(), source)
             scene.capture(pos, SectionCapture(epoch, 0L, oneTriangle(),
-                CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, source)))
+                CanonicalCapture(epoch, source)))
         }
         publish(target, 1)
         publish(neighbor, 1)
@@ -156,5 +155,39 @@ class StreamingIntegrationTest {
         assertEquals(updated.publicationBatch, retained.publicationBatch)
         assertEquals(2, updated.publicationBatchSize)
         scene.close()
+    }
+
+    @Test
+    fun boundaryEditCanPublishWhenOnlyOneMemberIsReachableOrStillCached() {
+        HardwareRayScene().use { scene ->
+            val epoch = GeometryStore.epoch()
+            val target = SectionPos.of(0, 0, 0)
+            val neighbor = SectionPos.of(1, 0, 0)
+            val positions = listOf(target, neighbor)
+            fun publish(source: Long) {
+                for (pos in positions) {
+                    scene.markCaptureStarted(pos.asLong(), source)
+                    scene.capture(pos, SectionCapture(epoch, 0L, oneTriangle(),
+                        CanonicalCapture(epoch, source)))
+                }
+            }
+            fun select(reachable: Set<Long>) = scene.buildScheduler.schedule(0, 0, 0, 32, reachable, emptySet(),
+                { _, _ -> false }, Long.MAX_VALUE, epoch).builds
+
+            publish(1)
+            scene.markBlockChanged(BlockPos(15, 8, 8))
+            publish(2)
+            assertTrue(select(emptySet()).isEmpty())
+            val reachable = setOf(target.asLong())
+            val both = select(reachable)
+            assertEquals(positions.map { it.asLong() }.toSet(), both.map { it.key }.toSet())
+            assertTrue(both.all { it.publicationBatchSize == 2 })
+
+            scene.evictOutsideKeepRange(0, 0, 0)
+            assertNull(scene.buildScheduler.getPendingBuild(neighbor.asLong()))
+            val survivor = select(reachable).single()
+            assertEquals(target.asLong(), survivor.key)
+            assertEquals(1, survivor.publicationBatchSize)
+        }
     }
 }

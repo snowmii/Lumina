@@ -71,8 +71,8 @@ class DynamicVertexConsumerTest {
         val consumer = DynamicVertexConsumer(sink(), 4) { _, _, _, _, lights ->
             capturedLights += lights.copyOf()
         }
-        val light1 = (15 shl 4) or 15 // block light 15, intrinsic emission 15
-        val light2 = (15 shl 4) or 0  // block light 15, non-emissive
+        val light1 = (15 shl 4) or 15
+        val light2 = (15 shl 4) or 0
         consumer.addVertex(0f, 0f, 0f, 0xFFFFFFFF.toInt(), 0f, 0f, 0, light1, 0f, 1f, 0f)
         consumer.addVertex(1f, 0f, 0f, 0xFFFFFFFF.toInt(), 1f, 0f, 0, light1, 0f, 1f, 0f)
         consumer.addVertex(1f, 1f, 0f, 0xFFFFFFFF.toInt(), 1f, 1f, 0, light1, 0f, 1f, 0f)

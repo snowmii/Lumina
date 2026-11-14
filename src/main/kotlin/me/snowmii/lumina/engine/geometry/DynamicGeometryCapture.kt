@@ -26,12 +26,7 @@ import org.joml.Matrix4f
 import org.joml.Matrix4fc
 import kotlin.math.floor
 
-/** Posed, camera-relative world submits only. Publication replaces the complete previous frame. */
 object DynamicGeometryCapture {
-    // Published caps. Objects past the previous frame's cutoff are not captured at all; the rest run to
-    // CAPTURE_SCALE times the caps, then the nearest batches are kept, so block entities submitted first
-    // cannot crowd out mobs and the player's body near the camera.
-    // ponytail: first-come past the capture ceiling; raise CAPTURE_SCALE if crowded scenes still drop nearby objects.
     internal const val MAX_BATCHES = 256
     internal const val MAX_TRIANGLES = 32_768
     private const val CAPTURE_SCALE = 4
@@ -48,11 +43,8 @@ object DynamicGeometryCapture {
     private val rigidPackets = HashMap<Long, SectionBuildPacket>()
     private val occurrences = java.util.IdentityHashMap<Any, Int>()
     private var rigidScope: RigidScope? = null
-    /** Squared camera distance past which models and items are skipped; derived from the last trim. */
     private var cutoffSq = Float.POSITIVE_INFINITY
     private var skipObject = false
-    // This only skips a repeated map-key lookup after the current primitive's UVs
-    // have resolved to the same material and section as the previous static batch.
     private var lastStaticMaterial: DynamicRayMaterial? = null
     private var lastStaticBatch: CaptureBatch? = null
     internal var frame: List<SectionBuildPacket> = emptyList()
@@ -72,6 +64,15 @@ object DynamicGeometryCapture {
         frame = emptyList()
         triangleCount = 0
         rigidScope = null
+    }
+
+    internal fun clearWorld() {
+        clearFrame()
+        rigidCache.clear()
+        rigidPackets.clear()
+        builderPool.clear()
+        occurrences.clear()
+        cutoffSq = Float.POSITIVE_INFINITY
     }
 
     @JvmStatic fun end() {
@@ -99,8 +100,6 @@ object DynamicGeometryCapture {
         lastStaticBatch = null
         for (batch in batches.values) {
             val builder = batch.builder
-            // Bound retained CPU storage; an unusually large object must not enlarge
-            // all 64 reusable builders permanently. Published packets own copies.
             if (builder.retainedBytes <= 64 * 1024 && builderPool.size < MAX_BATCHES) {
                 builder.clear()
                 builderPool.addLast(builder)
@@ -128,17 +127,14 @@ object DynamicGeometryCapture {
         objectEmission = 0
     }
 
-    /** The first-person camera entity's render state, extracted for the ray scene only (never rasterized). */
     @JvmStatic var captureOnlyState: Any? = null
     private var submittingCaptureOnly = false
     private val captureOnlySubmits: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
     private var captureOnly = false
-    /** A player model, which draws with entityTranslucent; its transparent skin texels are cut out by coverage. */
     private var avatar = false
 
     @JvmStatic fun submittingCaptureOnly(value: Boolean) { submittingCaptureOnly = value }
 
-    /** Block light level of the item stack being submitted (a held or dropped torch); 0 for none. */
     @JvmField val ITEM_EMISSION: RenderStateDataKey<Int> = RenderStateDataKey.create { "lumina:item_emission" }
     private var submittingEmission = 0
     private val submitEmission = java.util.IdentityHashMap<Any, Int>()
@@ -146,13 +142,11 @@ object DynamicGeometryCapture {
 
     @JvmStatic fun submittingEmission(level: Int) { submittingEmission = level }
 
-    /** Feature submits created while the capture-only state is submitted. */
     @JvmStatic fun tagSubmit(submit: Any) {
         if (submittingCaptureOnly) captureOnlySubmits.add(submit)
         if (submittingEmission > 0) submitEmission[submit] = submittingEmission
     }
 
-    /** Call after beginModel/beginRigid: applies the submit's tags (capture-only, item emission) to the object. */
     @JvmStatic fun markSubmit(submit: Any) {
         captureOnly = captureOnlySubmits.contains(submit)
         objectEmission = submitEmission[submit] ?: 0
@@ -160,7 +154,6 @@ object DynamicGeometryCapture {
 
     @JvmStatic fun wrap(renderer: Any, type: RenderType, delegate: VertexConsumer): VertexConsumer {
         val wrapped = wrapCaptured(renderer, type, delegate)
-        // Parts the TLAS skips (outlines, translucent layers) of a capture-only body are dropped, as vanilla does.
         return if (captureOnly && wrapped === delegate) newConsumer(delegate, 4, true) { _, _, _, _, _ -> } else wrapped
     }
 
@@ -215,11 +208,8 @@ object DynamicGeometryCapture {
         finishConsumers()
         if (!active) return
         val epoch = GeometryStore.epoch()
-        val geometry = SectionGeometry.EMPTY
         frame = publishedBatches().mapNotNull { (key, batch) ->
             if (batch.builder.count == 0) return@mapNotNull null
-            // Deforming captures still run every frame. Reuse only exact section-local
-            // content; the small positional tolerance is exclusive to inverted rigid poses.
             val cached = rigidCache.resolve(key, batch.builder, epoch, positionTolerance = 5e-4f)
             val packed = cached.triangles
             val previous = rigidPackets[cached.key]
@@ -233,8 +223,6 @@ object DynamicGeometryCapture {
             }
             val accel = packHwSectionAccel(packed)
             compensateSmallEmitters(accel.vertices, accel.attrs, accel.triangleCount)
-            // Dynamic captures are all non-opaque, so packHwSectionAccel preserves primitive order.
-            // The otherwise unused tint alpha byte carries average vertex coverage.
             for (i in 0..<packed.count) {
                 val tint = i * TriangleRecord.UINTS + TriangleRecord.UINTS - 1
                 accel.attrs[tint] = (accel.attrs[tint] and 0x00FFFFFF) or (PackedTriangles.cellIndex(packed.meta[i]) shl 24)
@@ -327,7 +315,6 @@ object DynamicGeometryCapture {
             uvs[i * 2] = (uvs[i * 2] - material.u0) * material.uScale
             uvs[i * 2 + 1] = (uvs[i * 2 + 1] - material.v0) * material.vScale
         }
-        // Block quads (moving, falling and piston blocks) carry their emission in the light's low nibble.
         val emissionLevel = maxOf(lights[0] and 15, objectEmission) / 15f
         val cov0 = ((alpha[0] + alpha[1] + alpha[2]) * 85f).toInt().coerceIn(0, 255)
         if (cov0 >= 26) {
@@ -398,8 +385,6 @@ object DynamicGeometryCapture {
 
     internal class BatchKey(val x: Int, val y: Int, val z: Int, val material: DynamicRayMaterial,
                             val source: Any? = null, val occurrence: Int = 0, val isParticle: Boolean = false) {
-        // Sources include lists of quad records. Structural hashing walks every quad for
-        // every emitted primitive; renderer identity plus occurrence identifies this object.
         override fun hashCode(): Int {
             var hash = 31 * (31 * x + y) + z
             hash = 31 * hash + System.identityHashCode(material)
@@ -412,19 +397,12 @@ object DynamicGeometryCapture {
             x == other.x && y == other.y && z == other.z && material === other.material &&
             source === other.source && occurrence == other.occurrence && isParticle == other.isParticle
     }
-    /** Camera-relative positions: the first vertex stands for the batch. */
     private fun distanceSq(positions: FloatArray): Float =
         positions[0] * positions[0] + positions[1] * positions[1] + positions[2] * positions[2]
 
-    /** Capture-only bodies are the camera entity, never past the cutoff. Pose translation is camera-relative. */
     private fun beyondCutoff(pose: Matrix4fc): Boolean =
         pose.m30() * pose.m30() + pose.m31() * pose.m31() + pose.m32() * pose.m32() > cutoffSq
 
-    /**
-     * All batches when they fit the published caps, else the nearest that do. A trim sets the next frame's
-     * cutoff a margin past the farthest kept batch; without one it widens gradually, so the captured set
-     * does not alternate between full and cut frames.
-     */
     private fun publishedBatches(): Collection<Map.Entry<BatchKey, CaptureBatch>> {
         if (batches.size <= MAX_BATCHES && triangleCount <= MAX_TRIANGLES) {
             cutoffSq *= CUTOFF_GROWTH_SQ
@@ -452,14 +430,12 @@ object DynamicGeometryCapture {
     }
 }
 
-/** Tee below UV wrappers; fluent setters stay on this consumer and the last vertex is explicitly flushed. */
 internal open class DynamicVertexConsumer(
     val delegate: VertexConsumer,
     val primitiveSize: Int,
     captureOnly: Boolean = false,
     val emit: (FloatArray, FloatArray, FloatArray, FloatArray, IntArray) -> Unit,
 ) : VertexConsumer {
-    /** Null for capture-only objects, which reach the TLAS but not the raster target. */
     protected val sink: VertexConsumer? = if (captureOnly) null else delegate
     protected val positions = FloatArray(primitiveSize * 3)
     protected val uvs = FloatArray(primitiveSize * 2)
@@ -483,7 +459,6 @@ internal open class DynamicVertexConsumer(
         colors[positionOffset + 2] = (color and 255) / 255f
         alpha[vertex] = (color ushr 24) / 255f
         lights[vertex] = lightCoords
-        // Preserve the delegate's bulk path instead of replaying all fluent setters.
         sink?.addVertex(x, y, z, color, u, v, overlayCoords, lightCoords, nx, ny, nz)
     }
 

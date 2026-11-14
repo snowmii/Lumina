@@ -6,10 +6,10 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.LuminaRenderState
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.SectionCompiler
+import java.nio.ByteOrder
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 class CompiledMeshCaptureTest {
     @Test
@@ -38,6 +38,7 @@ class CompiledMeshCaptureTest {
                         assertContentEquals(uvs, texture)
                         assertContentEquals(FloatArray(12) { (it % 3 + 1) * 64f / 255f }, colors)
                         assertEquals(7, emission)
+                        false
                     }
                     assertEquals(1, count)
                 }
@@ -46,14 +47,37 @@ class CompiledMeshCaptureTest {
     }
 
     @Test
-    fun meshCaptureRetainsOriginalEpochAndRevisionWithoutCanonicalGeometry() {
+    fun thinSheetFlagMarksOnlyFlaggedQuadsOnEveryVertex() {
+        ByteBufferBuilder(1024).use { storage ->
+            val builder = BufferBuilder(storage, PrimitiveTopology.QUADS, ChunkSectionLayer.SOLID.vertexFormat())
+            for (quad in 0..<2) for (corner in 0..<4) {
+                builder.addVertex(quad * 8f + corner, 1f, 2f).setColor(255, 255, 255, 255).setUv(0f, 0f)
+                    .setLight(LuminaRenderState.packEmissionAndNormal(0xF000F0, 7, 0xABCD))
+                    .setNormal(0f, 0f, 1f)
+            }
+            builder.buildOrThrow().use { mesh ->
+                val results = SectionCompiler.Results()
+                results.renderedLayers[ChunkSectionLayer.SOLID] = mesh
+                walkMeshQuads(results) { _, _, _, positions, _, _, _ -> positions[0] < 1f }
+                val format = mesh.drawState().format()
+                val light = format.getElement("UV2")!!
+                val raw = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
+                for (vertex in 0..<8) {
+                    val bit = raw.getShort(light.offset() + vertex * format.vertexSize + 2).toInt() and THIN_SHEET_UV2_BIT
+                    assertEquals(if (vertex < 4) THIN_SHEET_UV2_BIT else 0, bit, "vertex $vertex")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun meshCaptureRetainsOriginalEpochAndRevision() {
         val epoch = GeometryStore.epoch()
         val revision = GeometryCapture.beginMeshCapture()
         GeometryStore.clear()
         val capture = GeometryCapture.finish()
         assertEquals(epoch, capture.epoch)
         assertEquals(revision, capture.sourceRevision)
-        assertTrue(capture.triangles.isEmpty())
         assertEquals(CanonicalCapture.EMPTY, GeometryCapture.finish())
     }
 }

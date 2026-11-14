@@ -71,7 +71,7 @@ uint64_t luminaRecordReference(LuminaGeometryInfo info, uint index) {
 /** Direct records avoid a per-triangle pointer table; canonical placements retain indirection. */
 LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
-        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0));
+        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0), false);
     }
     return luminaDecodeTriangleRecord(info.fallbackRecords.records[info.primitiveRefBase + prim]);
 }

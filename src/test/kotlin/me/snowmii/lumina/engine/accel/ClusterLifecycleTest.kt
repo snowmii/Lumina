@@ -4,7 +4,6 @@ import me.snowmii.lumina.engine.geometry.CanonicalCapture
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import net.minecraft.core.SectionPos
 import kotlin.test.Test
@@ -26,7 +25,7 @@ class ClusterLifecycleTest {
         scene.capture(SectionPos.of(x, 0, 0), SectionCapture(
             epoch, 0L,
             PackedTriangles(1, vertices, intArrayOf(meta)),
-            CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, revision),
+            CanonicalCapture(epoch, revision),
         ))
     }
 
@@ -40,7 +39,6 @@ class ClusterLifecycleTest {
             scene.markUncompiled(SectionPos.asLong(1, 0, 0))
             assertSame(neighbor, scene.buildScheduler.getPendingBuild(SectionPos.asLong(1, 0, 0)))
             assertSame(first, scene.buildScheduler.getPendingBuild(SectionPos.asLong(0, 0, 0)))
-            // An old worker finishing after reset cannot replace the preserved snapshot.
             capture(scene, 1, 101)
             assertSame(neighbor, scene.buildScheduler.getPendingBuild(SectionPos.asLong(1, 0, 0)))
             scene.markCaptureStarted(SectionPos.asLong(1, 0, 0), 102)
@@ -50,7 +48,6 @@ class ClusterLifecycleTest {
             assertEquals(1, replacement.prepared.triangleCount)
             scene.markUncompiled(SectionPos.asLong(0, 0, 0))
             assertSame(first, scene.buildScheduler.getPendingBuild(SectionPos.asLong(0, 0, 0)))
-            // A completed empty mesh is authoritative and must still remove old terrain.
             scene.markCaptureStarted(SectionPos.asLong(0, 0, 0), 103)
             scene.capture(SectionPos.of(0, 0, 0),
                 me.snowmii.lumina.engine.geometry.emptySectionCapture(GeometryStore.epoch(), 103))
@@ -145,7 +142,6 @@ class ClusterLifecycleTest {
             val recaptured = assertNotNull(scene.buildScheduler.getPendingBuild(key))
             assertEquals(1, recaptured.prepared.triangleCount)
 
-            // Same section, different mesh content — forces a newer BLAS packet.
             val vertices = FloatArray(PackedTriangles.FLOATS_PER_TRI)
             vertices[0] = 3f
             vertices[4] = 3f
@@ -154,7 +150,7 @@ class ClusterLifecycleTest {
             scene.capture(SectionPos.of(0, 0, 0), SectionCapture(
                 epoch, 0L,
                 PackedTriangles(1, vertices, intArrayOf(PackedTriangles.META_OPAQUE)),
-                CanonicalCapture(SectionGeometry.EMPTY, emptySet(), epoch, 2),
+                CanonicalCapture(epoch, 2),
             ))
             val newer = assertNotNull(scene.buildScheduler.getPendingBuild(key))
             assertTrue(newer.revision > recaptured.revision)

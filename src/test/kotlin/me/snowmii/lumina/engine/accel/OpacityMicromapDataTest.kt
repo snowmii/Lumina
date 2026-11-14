@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import kotlin.random.Random
@@ -67,7 +66,6 @@ class OpacityMicromapDataTest {
                     classified++
                     val u = (uv[0] * (1f - b - c) + uv[2] * b + uv[4] * c) * mask.width
                     val v = (uv[1] * (1f - b - c) + uv[3] * b + uv[5] * c) * mask.height
-                    // Texel edges may shift by the bake tolerance.
                     fun nearEdge(t: Float) = minOf(t - kotlin.math.floor(t), kotlin.math.ceil(t) - t) <
                         OpacityMicromapData.TEXEL_TOLERANCE
                     if (nearEdge(u) || nearEdge(v)) return@repeat
@@ -83,7 +81,6 @@ class OpacityMicromapDataTest {
 
     @Test
     fun blockFaceCutoutEdgesNeedNoShaderAlphaTest() {
-        // A 16-texel sprite on a block face, shrunk toward its centre the way Minecraft bakes UVs.
         val shrink = 4f / 16384f
         val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f).map { it + (0.5f - it) * shrink }.toFloatArray()
         val data = OpacityMicromapData.bakeTriangle(mask { x, y -> if ((x + y) % 2 == 0) 255 else 0 }, uv)
@@ -100,10 +97,8 @@ class OpacityMicromapDataTest {
             attrs[base + 5] = 1f.toBits()
             attrs[base + 6] = if (i < 2) TriangleRecord.LAYER_CUTOUT else TriangleRecord.LAYER_TRANSLUCENT
         }
-        // Tiled cutouts need world-position retile, so their exact tests remain shader work.
         attrs[3 * TriangleRecord.UINTS + 6] = TriangleRecord.LAYER_CUTOUT or TriangleRecord.FLAG_TILED
         val fallback = SectionAccelArrays(FloatArray(36), attrs, 0, 4)
-        val geometry = SectionGeometry.EMPTY
         val prepared = prepareBlas(fallback)
         val opacity = OpacityMicromapData.bake(prepared, fallback,
             mask { x, _ -> if (x < 8) 255 else 0 })
@@ -119,7 +114,6 @@ class OpacityMicromapDataTest {
         attrs[5] = 1f.toBits()
         attrs[6] = TriangleRecord.LAYER_CUTOUT
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
-        val geometry = SectionGeometry.EMPTY
         val prepared = prepareBlas(fallback)
         // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
         for (alpha in listOf(0, 255, 256)) {
@@ -135,7 +129,6 @@ class OpacityMicromapDataTest {
             this[6] = TriangleRecord.LAYER_CUTOUT
         }
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
-        val geometry = SectionGeometry.EMPTY
         val prepared = prepareBlas(fallback)
         val atlas = mask { x, _ -> if (x < 8) 255 else 0 }
         Executors.newFixedThreadPool(4).use { workers ->

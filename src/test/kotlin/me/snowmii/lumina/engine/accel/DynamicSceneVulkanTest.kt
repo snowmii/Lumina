@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.SectionGeometry
 import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.DeviceBuffer
@@ -23,7 +22,6 @@ import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/** Exercises the production upload, BLAS, combined TLAS and retirement path with synchronization validation. */
 class DynamicSceneVulkanTest {
     @Test
     fun dynamicFramesReplaceWithoutChangingTerrainOwnership() {
@@ -130,7 +128,7 @@ class DynamicSceneVulkanTest {
                 }
 
                 val context = VulkanContext.fromCapturedDevice(
-                    instance.address(), physical, device, queue.address(), family, 0, family, 0,
+                    physical, device, queue.address(), family,
                     {
                         MemoryStack.stackPush().use { frameStack ->
                             assertEquals(VK_SUCCESS, vkAllocateCommandBuffers(device, allocate, pointer))
@@ -165,7 +163,6 @@ class DynamicSceneVulkanTest {
                             completePending()
                         }
                     })
-                // A 32-chunk scene must fit when sparse, without reserving a full cube's TLAS tables.
                 val scene = SceneAcceleration(context, persistentArenaBytes = 64L * 1024 * 1024,
                     terrainRecordBudgetNanos = Long.MAX_VALUE, initialTerrainCapacity = 64)
                 cleanup.addFirst { scene.close() }
@@ -183,9 +180,7 @@ class DynamicSceneVulkanTest {
                             0, 1, 2, layer == 0, layer == 1, emission, 0, layer == 2)
                     }.buildHw()
                     val accel = packHwSectionAccel(packed)
-                    // Terrain packs no vertex alpha; dynamic capture supplies it in frame.w.
                     if (dynamic) accel.attrs[11] = accel.attrs[11] or 0xff000000.toInt()
-                    val geometry = SectionGeometry.EMPTY
                     val prepared = prepareBlas(accel)
                     val sizing = if (dynamic) BlasSizer.queryDynamicSizing(prepared.triangleCount) else
                         BlasSizer.querySizing(prepared.geometryCounts, 0)
@@ -243,13 +238,20 @@ class DynamicSceneVulkanTest {
                         .apply { isAccessible = true }.get(slot) as GpuBufferArena.Slice
                     return bufferBytes(instances.handle(), instances.offset + index * 64L).copyOf(64)
                 }
-                // Initialize every physical table with terrain alone before dynamic entries
-                // appear, exercising late allocation of the dynamic suffix on reused slots.
+                sync(listOf(packet(false, 1, 0f)), listOf(packet(true, 1, 2f)))
+                assertTrue(scene.reservedTerrainBytes() > 0)
+                scene.prepareResourceReload()
+                context.waitForDeviceIdle()
+                context.completeAfterDeviceIdle()
+                scene.reclaimReloadGeometry()
+                assertEquals(0L, scene.reservedTerrainBytes())
+                assertFalse(scene.ready)
+                assertTrue(scene.residentKeys().isEmpty())
+                assertFalse(scene.hasDynamicGeometry())
                 sync(listOf(packet(false, 1, 0f)), emptyList())
                 assertEquals(1, scene.terrainBuildTriangles)
                 assertTrue(scene.terrainBuildNanos > 0L)
                 repeat(SceneAcceleration.TLAS_RING_SIZE) { sync(emptyList(), emptyList(), cameraX = it + 1) }
-                // Deliberately collide IDs: dynamic IDs are never terrain section/group keys.
                 sync(listOf(packet(false, 1, 0f)), listOf(packet(true, 1, 2f)))
                 assertEquals(0, scene.terrainBuildTriangles)
                 assertEquals(0L, scene.terrainBuildNanos)
@@ -259,9 +261,9 @@ class DynamicSceneVulkanTest {
                 var terrainKeys = scene.residentKeys()
                 val originalTerrainRecord = terrainRecord()
                 val directRecord = ByteBuffer.wrap(originalTerrainRecord).order(ByteOrder.nativeOrder())
-                assertEquals(0L, directRecord.getLong(0)) // No redundant per-triangle reference upload.
+                assertEquals(0L, directRecord.getLong(0))
                 assertTrue(directRecord.getLong(16) != 0L)
-                assertEquals(0L, directRecord.getLong(24)) // No canonical shading upload.
+                assertEquals(0L, directRecord.getLong(24))
                 assertTrue(directRecord.getInt(56) and SceneAcceleration.GEOMETRY_FLAG_DIRECT != 0)
                 assertEquals(0, directRecord.getInt(76))
                 assertEquals(0L, directRecord.getLong(32))
@@ -272,13 +274,10 @@ class DynamicSceneVulkanTest {
                     assertEquals(3f, scene.debugSnapshot().blases.last().triangleVertices[0])
                     oldFrame.markSubmitted(context.lastSubmittedToken())
                 }
-                // Revisit every slot, including a camera-origin change. Static metadata
-                // must survive dynamic replacement and partial buffer uploads.
                 repeat(SceneAcceleration.TLAS_RING_SIZE * 3) { frame ->
                     sync(emptyList(), listOf(packet(true, frame + 10, 3f)), cameraX = frame / 4)
                     assertContentEquals(originalTerrainRecord, terrainRecord())
                 }
-                // Both rollback paths preserve the shared static owner.
                 for (enqueued in listOf(false, true)) {
                     scene.beginFrame()
                     val buffer = context.allocateRecordingCommandBuffer()
@@ -316,19 +315,16 @@ class DynamicSceneVulkanTest {
                         sync(emptyList(), listOf(rigid.copy(dynamicTransform = transform)))
                         val reused = terrainRecord(scene.dynamicGeometryTableOffset())
                         assertEquals(rigidBlasAddress, scene.dynamicBlasAddress(rigid.key))
-                        // The direct fallback-record pointer survives rigid transforms.
                         assertContentEquals(rigidRecord.copyOfRange(16, 24), reused.copyOfRange(16, 24))
                         assertContentEquals(originalTerrainRecord, terrainRecord())
                     }
                     priorFrame.markSubmitted(context.lastSubmittedToken())
                 }
-                // Actual deformation changes revision and must replace the GPU payload.
                 sync(emptyList(), listOf(packet(true, 51, 1f).copy(dynamicRigid = true,
                     dynamicTransform = rigid.dynamicTransform)))
                 assertTrue(rigidBlasAddress != scene.dynamicBlasAddress(rigid.key))
                 assertFalse(rigidRecord.copyOfRange(16, 24).contentEquals(
                     terrainRecord(scene.dynamicGeometryTableOffset()).copyOfRange(16, 24)))
-                // Empty current frame removes a despawned object and preserves terrain.
                 sync(emptyList(), emptyList(), cameraX = 1)
                 assertSame(terrainKeys, scene.residentKeys())
                 assertFalse(scene.hasDynamicGeometry())
@@ -336,8 +332,6 @@ class DynamicSceneVulkanTest {
                 scene.pinCommittedScene().use { oldTerrain ->
                     sync(listOf(packet(false, 2, 5f)), emptyList(), cameraX = 1)
                     assertTrue(scene.isResidentUpToDate(7L, 2))
-                    // An empty resident replacement bypasses the pending-topology gate and
-                    // removes the GPU resident through the build path, with no retire request.
                     val removal = packet(false, 3, 0f).let {
                         it.copy(prepared = prepareBlas(SectionAccelArrays.EMPTY))
                     }
@@ -371,15 +365,12 @@ class DynamicSceneVulkanTest {
                 assertEquals(0L, secondGroup.getLong(32))
                 assertEquals(0, firstGroup.getInt(48))
                 assertEquals(1, secondGroup.getInt(48))
-                // Cross a slot-capacity boundary while all three ring slots retain scene snapshots.
                 for (batch in (100L until 170L).chunked(SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME)) {
                     sync(batch.map { packet(false, 1, 0f).copy(key = it) }, emptyList(), cameraX = 1)
                 }
                 assertEquals(71, scene.residentKeys().size)
                 assertEquals(71, scene.debugSnapshot().tlasInstanceCount)
                 assertTrue(scene.ready)
-                // Growth 144 -> 216 fits the existing 256-slot FIF allocation. Old
-                // dynamic descriptors at 144 must not become ghost terrain instances.
                 for (batch in (170L until 228L).chunked(SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME)) {
                     sync(batch.map { packet(false, 1, 0f).copy(key = it) }, listOf(packet(true, 80, 3f)), cameraX = 1)
                 }
@@ -387,8 +378,6 @@ class DynamicSceneVulkanTest {
                     sync(emptyList(), listOf(packet(true, 81 + it, 3f)), cameraX = 1)
                     assertTrue(instanceDescriptor(144).any { byte -> byte != 0.toByte() })
                 }
-                // Unused terrain descriptors before the dynamic suffix must stay initialized too.
-                // Poison the gap in every ring slot; full synchronization must clear it.
                 repeat(SceneAcceleration.TLAS_RING_SIZE) {
                     val command = context.allocateRecordingCommandBuffer()
                     vkCmdFillBuffer(command, scene.geometryTableHandle(),
@@ -412,14 +401,11 @@ class DynamicSceneVulkanTest {
                     assertContentEquals(ByteArray(64), instanceDescriptor(144))
                     sync(emptyList(), listOf(packet(true, 91 + it, 3f)), cameraX = 1)
                 }
-                // Resource/level invalidation can safely retire both snapshots.
                 sync(emptyList(), listOf(packet(true, 3, 4f)), cameraX = 1)
                 scene.invalidateAll()
                 assertFalse(scene.ready)
                 assertTrue(scene.residentKeys().isEmpty())
                 assertFalse(scene.hasDynamicGeometry())
-                // A zero recording target still admits one terrain section, then leaves
-                // the other selected packet unacknowledged for the next frame.
                 SceneAcceleration(context, persistentArenaBytes = 64L * 1024 * 1024,
                     terrainRecordBudgetNanos = 0L).use { budgeted ->
                     val packets = listOf(packet(false, 1, 0f), packet(false, 1, 2f).copy(key = 8L))
@@ -437,8 +423,6 @@ class DynamicSceneVulkanTest {
                     assertTrue(remaining.isEmpty())
                     assertEquals(setOf(7L, 8L), budgeted.residentKeys())
                 }
-                // A full resident arena must still publish retirements. Retrying the
-                // deferred build after memory is reclaimed resumes streaming without OOM.
                 SceneAcceleration(context, persistentArenaBytes = 64L * 1024 * 1024).use { limited ->
                     fun submit(terrain: List<SectionBuildPacket>, retires: List<Long> = emptyList()) {
                         limited.beginFrame()

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.mixin;
 
 import me.snowmii.lumina.Lumina;
+import me.snowmii.lumina.MemoryLog;
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
@@ -27,21 +28,29 @@ public abstract class AtlasManagerMixin {
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<java.util.concurrent.CompletableFuture<Void>> cir
     ) {
         lumina$resourceManager = state.resourceManager();
+        MemoryLog.mark("atlas.reload.begin");
         Lumina.luminaRenderer.invalidateGeometryEpoch();
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("HEAD"))
     private void lumina$drainRenderPearlBeforeAtlasReload(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
+        MemoryLog.mark("atlas.apply.begin");
         PbrMaterialAtlases.close();
         Lumina.luminaRenderer.waitForRenderPearl();
+        Lumina.luminaRenderer.reclaimReloadGeometry();
+        MemoryLog.mark("atlas.old_materials.wait_returned");
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("TAIL"))
     private void lumina$uploadPbrAtlases(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
         ResourceManager resources = lumina$resourceManager;
         if (resources == null) return;
+        MemoryLog.mark("atlas.vanilla.applied");
+        Lumina.luminaRenderer.waitForRenderPearl();
+        MemoryLog.mark("atlas.vanilla.wait_returned");
         SpriteLoader.Preparations blocks = pending.get(AtlasIds.BLOCKS).join();
         PbrMaterialAtlases.reload(resources, blocks);
+        MemoryLog.mark("atlas.apply.end");
     }
 
     @Inject(method = "close", at = @At("HEAD"))

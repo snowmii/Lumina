@@ -1,12 +1,5 @@
 package me.snowmii.lumina.engine.geometry
 
-/**
- * Compact CPU storage for HW section geometry — avoids per-triangle object graphs
- * (Triangle/Vertex/Vector3f) that were blowing host RAM across render distance.
- *
- * Layout per tri in [posUvLight]: 9×pos + 6×uv + normalized light + RGB tint (19 floats).
- * [meta]: cellIndex in low 12 bits, opaque flag in bit 12.
- */
 class PackedTriangles(
     val count: Int,
     val posUvLight: FloatArray,
@@ -19,17 +12,17 @@ class PackedTriangles(
         const val META_OPAQUE = 1 shl 12
         const val META_TRANSLUCENT = 1 shl 13
         const val META_CUTOUT = 1 shl 14
-        /** Fallback tri from greedy merge — shader retile UV via world-space fract. */
+        const val META_THIN = 1 shl 15
         val EMPTY = PackedTriangles(0, FloatArray(0), IntArray(0))
 
         fun opaque(meta: Int): Boolean = meta and META_OPAQUE != 0
         fun translucent(meta: Int): Boolean = meta and META_TRANSLUCENT != 0
         fun cutout(meta: Int): Boolean = meta and META_CUTOUT != 0
+        fun thin(meta: Int): Boolean = meta and META_THIN != 0
         fun cellIndex(meta: Int): Int = meta and 0xFFF
     }
 }
 
-/** Single-pass mesh capture without ArrayList → array copies. */
 class PackedTrianglesBuilder(initialTris: Int = 512) {
     private var posCap = initialTris * PackedTriangles.FLOATS_PER_TRI
     private var metaCap = initialTris
@@ -52,8 +45,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         emissionLevel: Float,
         cellIndex: Int,
         cutout: Boolean = false,
+        thin: Boolean = false,
     ) {
-        if (!trianglePositions.add(vertices, a, b, c)) return
+        if (!trianglePositions.add(vertices, uvs, a, b, c)) return
         ensure(count + 1)
         val base = count * PackedTriangles.FLOATS_PER_TRI
         posUvLight[base] = vertices[a * 3]
@@ -79,11 +73,11 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         meta[count] = cellIndex or
             (if (opaque) PackedTriangles.META_OPAQUE else 0) or
             (if (translucent) PackedTriangles.META_TRANSLUCENT else 0) or
-            (if (cutout) PackedTriangles.META_CUTOUT else 0)
+            (if (cutout) PackedTriangles.META_CUTOUT else 0) or
+            (if (thin) PackedTriangles.META_THIN else 0)
         count++
     }
 
-    /** Replace each emissive triangle's placeholder level with its cell's resolved level. */
     fun resolveEmission(level: (cell: Int) -> Float) {
         for (i in 0..<count) {
             val index = i * PackedTriangles.FLOATS_PER_TRI + 15
@@ -105,7 +99,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         )
     }
 
-    /** Compare the live prefix without allocating immutable copies for an unchanged frame. */
+    internal fun borrowHw(): PackedTriangles =
+        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta)
+
     internal fun matches(triangles: PackedTriangles, positionTolerance: Float): Boolean {
         if (count != triangles.count) return false
         for (index in 0..<count) if (meta[index] != triangles.meta[index]) return false
@@ -127,11 +123,10 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         metaCap = cap
     }
 
-    /** Exact position deduplication without a key object and HashMap node per triangle. */
     private class TrianglePositions(initialSize: Int) {
-        private var keys = IntArray(maxOf(initialSize, 1) * 9)
+        private val scratch = IntArray(15)
+        private var keys = IntArray(maxOf(initialSize, 1) * scratch.size)
         private var slots = IntArray(it.unimi.dsi.fastutil.HashCommon.arraySize(maxOf(initialSize, 1), 0.65f))
-        private val scratch = IntArray(9)
         private var size = 0
         val retainedBytes: Int get() = (keys.size + slots.size + scratch.size) * Int.SIZE_BYTES
 
@@ -140,7 +135,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             size = 0
         }
 
-        fun add(vertices: FloatArray, a: Int, b: Int, c: Int): Boolean {
+        fun add(vertices: FloatArray, uvs: FloatArray, a: Int, b: Int, c: Int): Boolean {
             var first = a
             var second = b
             var third = c
@@ -154,11 +149,16 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
                 scratch[3 + axis] = coordBits(vertices[second * 3 + axis])
                 scratch[6 + axis] = coordBits(vertices[third * 3 + axis])
             }
+            for (axis in 0..1) {
+                scratch[9 + axis] = coordBits(uvs[first * 2 + axis])
+                scratch[11 + axis] = coordBits(uvs[second * 2 + axis])
+                scratch[13 + axis] = coordBits(uvs[third * 2 + axis])
+            }
             var slot = hash(scratch, 0) and (slots.size - 1)
             while (slots[slot] != 0) {
-                val offset = (slots[slot] - 1) * 9
+                val offset = (slots[slot] - 1) * scratch.size
                 var equal = true
-                for (index in 0..<9) if (keys[offset + index] != scratch[index]) { equal = false; break }
+                for (index in scratch.indices) if (keys[offset + index] != scratch[index]) { equal = false; break }
                 if (equal) return false
                 slot = (slot + 1) and (slots.size - 1)
             }
@@ -167,8 +167,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
                 slot = hash(scratch, 0) and (slots.size - 1)
                 while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
             }
-            if ((size + 1) * 9 > keys.size) keys = keys.copyOf(maxOf((size + 1) * 9, keys.size * 2))
-            scratch.copyInto(keys, size * 9)
+            val offset = size * scratch.size
+            if (offset == keys.size) keys = keys.copyOf(keys.size * 2)
+            scratch.copyInto(keys, offset)
             slots[slot] = ++size
             return true
         }
@@ -176,7 +177,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         private fun growSlots() {
             slots = IntArray(slots.size * 2)
             for (index in 0..<size) {
-                var slot = hash(keys, index * 9) and (slots.size - 1)
+                var slot = hash(keys, index * scratch.size) and (slots.size - 1)
                 while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
                 slots[slot] = index + 1
             }
@@ -184,7 +185,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
 
         private fun hash(values: IntArray, offset: Int): Int {
             var hash = 0
-            for (index in 0..<9) hash = Integer.rotateLeft(hash xor values[offset + index], 13) * -1640531527
+            for (index in scratch.indices) hash = Integer.rotateLeft(hash xor values[offset + index], 13) * -1640531527
             return it.unimi.dsi.fastutil.HashCommon.mix(hash)
         }
 

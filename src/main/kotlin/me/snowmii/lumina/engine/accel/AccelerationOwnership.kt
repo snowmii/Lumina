@@ -15,15 +15,12 @@ import java.util.IdentityHashMap
 import java.util.TreeMap
 import java.util.TreeSet
 
-/** Size-indexed best-fit planner used by persistent and epoch GPU arenas. */
 internal class BestFitSuballocator(val capacity: Long) {
     @ConsistentCopyVisibility
     data class Allocation internal constructor(val offset: Long, val size: Long)
 
     private val free = TreeMap<Long, Long>()
     private val freeBySize = TreeMap<Long, TreeSet<Long>>()
-    // Aligned offsets and repeated sizes collide badly under Allocation's value hash.
-    // Identity also prevents a stale or foreign allocation from freeing a reused range.
     private val live = Collections.newSetFromMap(IdentityHashMap<Allocation, Boolean>())
     private var allocatedBytes = 0L
 
@@ -35,7 +32,6 @@ internal class BestFitSuballocator(val capacity: Long) {
     fun allocate(size: Long, alignment: Long = 1L): Allocation? {
         require(size > 0L) { "size must be positive" }
         require(alignment > 0L && alignment and (alignment - 1L) == 0L) { "alignment must be a power of two" }
-        // Skip every undersized hole rather than walking the address tree from zero.
         for ((available, starts) in freeBySize.tailMap(size, true)) {
             for (start in starts) {
                 val aligned = alignUp(start, alignment)
@@ -90,7 +86,6 @@ internal class BestFitSuballocator(val capacity: Long) {
     private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and -alignment
 }
 
-/** Lazily-grown device-buffer chunks with best-fit logical ranges. */
 internal class GpuBufferArena(
     private val device: VkDevice,
     private val physicalDevice: VkPhysicalDevice,
@@ -100,6 +95,8 @@ internal class GpuBufferArena(
     private val maxReservedBytes: Long = Long.MAX_VALUE,
 ) : AutoCloseable {
     private val chunks = ArrayList<Chunk>()
+    var reservationLimit: Long = maxReservedBytes
+        set(value) { field = value.coerceIn(0L, maxReservedBytes) }
 
     init {
         require(chunkBytes > 0L) { "chunkBytes must be positive" }
@@ -112,8 +109,8 @@ internal class GpuBufferArena(
             chunk.allocator.allocate(size, alignment)?.let { return Slice(chunk, it) }
         }
         val capacity = maxOf(chunkBytes, VulkanMemory.alignUp(size, alignment))
-        check(reservedBytes() <= maxReservedBytes - capacity) {
-            "GPU arena exhausted: requested=$size live=${liveBytes()} reserved=${reservedBytes()} cap=$maxReservedBytes"
+        check(reservedBytes() <= reservationLimit - capacity) {
+            "GPU arena exhausted: requested=$size live=${liveBytes()} reserved=${reservedBytes()} cap=$reservationLimit"
         }
         val chunk = Chunk(
             DeviceBuffer.createDeviceLocal(device, physicalDevice, capacity, usage, deviceAddress),
@@ -125,6 +122,17 @@ internal class GpuBufferArena(
 
     fun liveBytes(): Long = chunks.sumOf { it.allocator.liveBytes() }
     fun reservedBytes(): Long = chunks.sumOf { it.buffer.size() }
+
+    fun trimEmptyChunks() {
+        val iterator = chunks.iterator()
+        while (iterator.hasNext()) {
+            val chunk = iterator.next()
+            if (chunk.allocator.liveBytes() == 0L) {
+                chunk.buffer.destroy(device)
+                iterator.remove()
+            }
+        }
+    }
 
     override fun close() {
         check(liveBytes() == 0L) { "GPU arena still has ${liveBytes()} live bytes" }
@@ -167,7 +175,6 @@ internal class GpuBufferArena(
     )
 }
 
-/** Fixed ring admission. Busy slots defer work; callers never wait for GPU progress. */
 class CompletionRing(private val size: Int) {
     private val lastUse = arrayOfNulls<GpuCompletionToken>(size)
     private var cursor = -1
@@ -195,7 +202,6 @@ class CompletionRing(private val size: Int) {
     }
 }
 
-/** Resource freed only after every CPU snapshot drops it and its last GPU use completes. */
 internal abstract class SnapshotResource(initialToken: GpuCompletionToken) : AutoCloseable {
     private var references = 0
     private var lastUse = initialToken
@@ -223,7 +229,6 @@ internal abstract class SnapshotResource(initialToken: GpuCompletionToken) : Aut
     }
 }
 
-/** Immutable section-key to resource value. Owner and pins hold independent CPU references. */
 internal class SceneSnapshot<R : SnapshotResource> private constructor(
     val sections: Map<Long, R>,
     private val groups: Map<Int, ResourceGroup<R>>,
@@ -243,7 +248,6 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         for (group in groups.values) group.retain()
     }
 
-    /** Unchanged groups retain their resources once across successive scene versions. */
     @Synchronized
     fun successor(sections: Map<Long, R>, changedKeys: Set<Long>): SceneSnapshot<R> {
         check(ownerLive) { "snapshot owner was released" }
@@ -286,8 +290,6 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
     private fun releaseReference(reclaimer: DeferredBlasReclaimer) {
         check(references > 0) { "snapshot is released" }
         if (--references != 0) return
-        // Pins retain the immutable snapshot, not each terrain BLAS on every frame.
-        // Publish the latest use before dropping its single resource reference.
         for (group in groups.values) group.release(reclaimer, lastUse)
     }
 

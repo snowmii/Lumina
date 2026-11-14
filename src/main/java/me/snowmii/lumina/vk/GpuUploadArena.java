@@ -12,7 +12,6 @@ import java.nio.ByteOrder;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** Persistent staging-buffer ring. One batch is sealed with its submission token. */
 public final class GpuUploadArena implements AutoCloseable {
 	private final VulkanContext context;
 	private final VkDevice device;
@@ -27,7 +26,6 @@ public final class GpuUploadArena implements AutoCloseable {
 		this.ring = new TokenRingAllocator(staging.size());
 	}
 
-	/** Records one ring-staged copy into caller-owned destination range. */
 	public void upload(
 		final VkCommandBuffer commandBuffer,
 		final BufferRange destination,
@@ -75,18 +73,12 @@ public final class GpuUploadArena implements AutoCloseable {
 		}
 	}
 
-	/** Pins every upload recorded since the previous seal to this submission. */
 	public void seal(final GpuCompletionToken token) {
 		ring.seal(token);
 	}
 
-	/** Releases allocations from a recording batch that was not submitted. */
 	public void abortPending() {
 		ring.abortPending();
-	}
-
-	public long capacity() {
-		return ring.capacity();
 	}
 
 	@Override
