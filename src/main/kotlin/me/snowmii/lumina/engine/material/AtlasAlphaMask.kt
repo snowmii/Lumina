@@ -4,39 +4,57 @@ import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import net.minecraft.client.renderer.texture.SpriteLoader
 import kotlin.math.roundToInt
 
-/**
- * Exact eight-bit opacity, packed as two 16-bit entries per word.
- *
- * [DYNAMIC_ALPHA] marks unavailable texels or alpha that differs between animation frames.
- * Only those entries need a current atlas sample. RGB animation with constant alpha stays fast.
- * The extra bit preserves all 256 alpha values without reserving an actual opacity as a sentinel.
- */
-data class AtlasAlphaMask(
-    val width: Int,
-    val height: Int,
-    val words: IntArray,
-) {
-    fun opacity(x: Int, y: Int): Int {
-        if (x !in 0..<width || y !in 0..<height) return DYNAMIC_ALPHA
-        val linearPixel = y * width + x
-        return (words[linearPixel ushr 1] ushr ((linearPixel and 1) * OPACITY_BITS)) and OPACITY_MASK
+internal class SparseAtlasTexels(val width: Int, val height: Int, private val empty: Int) {
+    private val pagesX = (width + PAGE_MASK) ushr PAGE_SHIFT
+    private val pages = arrayOfNulls<ShortArray>(pagesX * ((height + PAGE_MASK) ushr PAGE_SHIFT))
+
+    operator fun get(x: Int, y: Int): Int {
+        if (x !in 0..<width || y !in 0..<height) return empty
+        val page = pages[(y ushr PAGE_SHIFT) * pagesX + (x ushr PAGE_SHIFT)] ?: return empty
+        return page[((y and PAGE_MASK) shl PAGE_SHIFT) or (x and PAGE_MASK)].toInt() and 0xFFFF
     }
+
+    operator fun set(x: Int, y: Int, value: Int) {
+        if (x !in 0..<width || y !in 0..<height) return
+        val index = (y ushr PAGE_SHIFT) * pagesX + (x ushr PAGE_SHIFT)
+        val page = pages[index] ?: ShortArray(PAGE_SIZE * PAGE_SIZE) { empty.toShort() }.also { pages[index] = it }
+        page[((y and PAGE_MASK) shl PAGE_SHIFT) or (x and PAGE_MASK)] = value.toShort()
+    }
+
+    val pageCount: Int get() = pages.count { it != null }
+
+    private companion object {
+        const val PAGE_SHIFT = 6
+        const val PAGE_SIZE = 1 shl PAGE_SHIFT
+        const val PAGE_MASK = PAGE_SIZE - 1
+    }
+}
+
+class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels) {
+    val width: Int get() = texels.width
+    val height: Int get() = texels.height
+
+    constructor(width: Int, height: Int, words: IntArray) : this(SparseAtlasTexels(width, height, DYNAMIC_ALPHA).also {
+        for (y in 0..<height) for (x in 0..<width) {
+            val linearPixel = y * width + x
+            it[x, y] = (words[linearPixel ushr 1] ushr ((linearPixel and 1) * 16)) and 0xFFFF
+        }
+    })
+
+    fun opacity(x: Int, y: Int): Int = texels[x, y]
+
+    internal val pageCount: Int get() = texels.pageCount
 
     companion object {
         const val DYNAMIC_ALPHA = 256
-        private const val OPACITY_BITS = 16
-        private const val OPACITY_MASK = 0xFFFF
-        val EMPTY = AtlasAlphaMask(0, 0, IntArray(0))
-        /** CPU snapshot is readable by mesh workers without initializing render-thread atlases. */
+        val EMPTY = AtlasAlphaMask(SparseAtlasTexels(0, 0, DYNAMIC_ALPHA))
         @Volatile internal var current = EMPTY
 
         fun build(blocks: SpriteLoader.Preparations): AtlasAlphaMask {
             val width = blocks.width()
             val height = blocks.height()
             if (width <= 0 || height <= 0) return EMPTY
-            val totalPixels = width * height
-            // Padding and unreadable sprites fall back to the current texture.
-            val words = IntArray((totalPixels + 1) ushr 1) { DYNAMIC_ALPHA or (DYNAMIC_ALPHA shl OPACITY_BITS) }
+            val texels = SparseAtlasTexels(width, height, DYNAMIC_ALPHA)
 
             for ((_, baseSprite) in blocks.regions()) {
                 val contents = baseSprite.contents()
@@ -52,28 +70,15 @@ data class AtlasAlphaMask(
                 val x0 = (baseSprite.u0 * width).roundToInt()
                 val y0 = (baseSprite.v0 * height).roundToInt()
 
-                for (y in 0..<frameHeight) {
-                    val destY = y0 + y
-                    if (destY !in 0..<height) continue
-                    val destRow = destY * width
-                    for (x in 0..<frameWidth) {
-                        val destX = x0 + x
-                        if (destX !in 0..<width) continue
-
-                        val alpha = frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height, pixelAt)
-                        val linearPixel = destRow + destX
-                        val wordIdx = linearPixel ushr 1
-                        val shift = (linearPixel and 1) * OPACITY_BITS
-                        words[wordIdx] = (words[wordIdx] and (OPACITY_MASK shl shift).inv()) or (alpha shl shift)
-                    }
+                for (y in 0..<frameHeight) for (x in 0..<frameWidth) {
+                    texels[x0 + x, y0 + y] = frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height, pixelAt)
                 }
             }
-            return AtlasAlphaMask(width, height, words)
+            return AtlasAlphaMask(texels)
         }
     }
 }
 
-/** Include both frame-sheet axes. Unused frames can only cause an unnecessary texture fallback. */
 internal fun frameOpacity(
     x: Int, y: Int,
     frameWidth: Int, frameHeight: Int,

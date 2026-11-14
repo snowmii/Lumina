@@ -5,7 +5,8 @@ uniform sampler2D ColorTexture;
 uniform sampler2D SkyTexture;
 uniform sampler2D DepthTexture;
 layout(std140) uniform LuminaExposureSettings {
-    vec4 luminaExposure; // x: currentExposure, y: targetExposure, z: sceneLuminance, w: prevLuminance
+    vec4 luminaExposure;
+    ivec4 luminaTonemapParams;
 };
 
 #include <lumina:scene_radiance.glsl>
@@ -20,16 +21,13 @@ void main() {
     float invExposure = 1.0 / (luminaExposure.x > 1.0e-4 ? luminaExposure.x : 1.0);
     vec3 radiance;
     if (sky.a > 0.0) {
-        // Raster alpha alone is not visibility: background/post passes may write
-        // opaque alpha without geometry. Reverse-Z clear depth still means sky.
         float coverage = texture(DepthTexture, texCoord).r > 0.0 ? clamp(scene.a, 0.0, 1.0) : 0.0;
         vec3 rasterRadiance = (coverage > 1.0e-6
-            ? luminaSceneRadiance(scene.rgb / coverage) * coverage
-            : luminaSceneRadiance(scene.rgb)) * invExposure; // Additive-only OIT draws have zero coverage.
+            ? luminaSceneRadiance(scene.rgb / coverage, luminaTonemapParams.x) * coverage
+            : luminaSceneRadiance(scene.rgb, luminaTonemapParams.x)) * invExposure;
         radiance = sky.rgb * (1.0 - coverage) + rasterRadiance;
     } else {
-        // Dimensions/camera states without the atmospheric sky retain their raster background.
-        radiance = luminaSceneRadiance(scene.rgb) * invExposure;
+        radiance = luminaSceneRadiance(scene.rgb, luminaTonemapParams.x) * invExposure;
     }
     outAlbedo = vec4(radiance, 1.0);
 }

@@ -52,6 +52,7 @@ object LuminaConfig {
     var enabled = true
     var dynamicGeometryTracing = true
     var autoExposure = true
+    var tonemapOperator: TonemapOperator = TonemapOperator.ACES
     var exposureCompensation = DEFAULT_EXPOSURE_COMPENSATION
         set(value) { field = if (value.isFinite()) value.coerceIn(MIN_EXPOSURE_COMPENSATION, MAX_EXPOSURE_COMPENSATION) else DEFAULT_EXPOSURE_COMPENSATION }
     var adaptationSpeedBright = DEFAULT_ADAPTATION_SPEED_BRIGHT
@@ -163,6 +164,7 @@ object LuminaConfig {
             json.get("tyndallBaseDensity")?.asDouble?.let { tyndallDensity = it }
             json.get("waterTyndallDensity")?.asDouble?.let { waterTyndallDensity = it }
             json.get("autoExposure")?.asBoolean?.let { autoExposure = it }
+            json.get("tonemapOperator")?.asString?.let { tonemapOperator = TonemapOperator.byId(it) }
             json.get("exposureCompensation")?.asDouble?.let { exposureCompensation = it }
             json.get("adaptationSpeedBright")?.asDouble?.let { adaptationSpeedBright = it }
             json.get("adaptationSpeedDark")?.asDouble?.let { adaptationSpeedDark = it }
@@ -178,6 +180,7 @@ object LuminaConfig {
             addProperty("enabled", enabled)
             addProperty("dynamicGeometryTracing", dynamicGeometryTracing)
             addProperty("autoExposure", autoExposure)
+            addProperty("tonemapOperator", tonemapOperator.id)
             addProperty("exposureCompensation", exposureCompensation)
             addProperty("adaptationSpeedBright", adaptationSpeedBright)
             addProperty("adaptationSpeedDark", adaptationSpeedDark)

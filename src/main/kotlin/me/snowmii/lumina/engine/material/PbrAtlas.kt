@@ -3,11 +3,13 @@ package me.snowmii.lumina.engine.material
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
+import com.mojang.renderpearl.api.commands.CommandEncoder
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.MemoryLog
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.vk.VulkanContextRegistry
@@ -24,7 +26,6 @@ import kotlin.math.roundToInt
 
 internal data class PbrAnimationFrame(val index: Int, val time: Int)
 
-/** Uses the same duration, ordering, invalid-frame filtering and repeated-frame rules as vanilla. */
 internal class PbrAnimation private constructor(val frames: List<PbrAnimationFrame>) {
     private var frame = 0
     private var subFrame = 0
@@ -50,21 +51,22 @@ internal class PbrAnimation private constructor(val frames: List<PbrAnimationFra
     }
 }
 
-/** Clamp the frame's edges at reload time, including corners, before any GPU copies. */
-internal fun paddedPbrFrame(source: NativeImage, width: Int, height: Int, index: Int, padding: Int): NativeImage {
+internal fun paddedPbrFrame(
+    source: NativeImage, width: Int, height: Int, index: Int, padding: Int,
+    firstRow: Int = 0, rowCount: Int = height + padding * 2,
+): NativeImage {
     val frameX = index % (source.width / width) * width
     val frameY = index / (source.width / width) * height
-    return NativeImage(width + padding * 2, height + padding * 2, true).also { output ->
+    return NativeImage(width + padding * 2, rowCount, true).also { output ->
         for (y in 0..<output.height) for (x in 0..<output.width) {
             output.setPixel(x, y, source.getPixel(
                 frameX + (x - padding).coerceIn(0, width - 1),
-                frameY + (y - padding).coerceIn(0, height - 1),
+                frameY + (firstRow + y - padding).coerceIn(0, height - 1),
             ))
         }
     }
 }
 
-/** Three material layers share the block atlas's dimensions, UVs and mip chain. */
 internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
     private var texture: GpuTexture? = null
     var textureView: GpuTextureView? = null
@@ -75,85 +77,116 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
 
     fun upload(
         preparations: SpriteLoader.Preparations,
-        layers: List<Map<Identifier, TextureAtlasSprite>>,
-        metadata: Map<Identifier, AnimationMetadataSection>,
+        packing: PbrAtlasPacking?,
+        build: Upload.() -> Unit,
     ) {
         close()
-        Lumina.luminaRenderer.waitForRenderPearl()
         val device = RenderSystem.getDevice()
         val mipLevels = preparations.mipLevel() + 1
+        val width = packing?.width ?: preparations.width()
+        val height = packing?.height ?: preparations.height()
         var uploaded = false
         try {
             // Only the frontend rejects arrays; the Vulkan backend already allocates all layers.
             val backend = (device as FrontendGpuDeviceAccessor).`lumina$getBackend`() as VulkanDevice
             val destination = backend.createTexture(id.toString(),
                 GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC or GpuTexture.USAGE_TEXTURE_BINDING,
-                GpuFormat.RGBA8_UNORM, preparations.width(), preparations.height(), layers.size, mipLevels)
+                GpuFormat.RGBA8_UNORM, width, height, if (packing == null) 2 else 3, mipLevels)
             texture = destination
-            textureView = device.createTextureView(destination)
-            for ((layer, regions) in layers.withIndex()) for (sprite in regions.values) {
-                uploadSprite(sprite, metadata[sprite.contents().name()], preparations.width(), layer)
-            }
-            uploaded = true
+            val upload = Upload(device.createCommandEncoder(), width)
+            packing?.lookup()?.use(upload::lookup)
+            upload.build()
+            MemoryLog.mark("atlas.material.upload_recorded")
             Lumina.luminaRenderer.waitForRenderPearl()
+            MemoryLog.mark("atlas.material.wait_returned")
+            textureView = device.createTextureView(destination)
+            uploaded = true
         } finally {
             if (!uploaded) close()
-            // The encoder owns staging copies now; neither ticks nor GPU frames need CPU mip sheets.
-            layers.forEach { regions -> regions.values.forEach { it.close() } }
         }
     }
 
-    private fun uploadSprite(
-        sprite: TextureAtlasSprite, metadata: AnimationMetadataSection?, atlasWidth: Int, layer: Int,
+    inner class Upload(
+        private val encoder: CommandEncoder,
+        private val atlasWidth: Int,
     ) {
-        val destination = checkNotNull(texture)
-        val contents = sprite.contents()
-        val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
-        val padding = (sprite.u0 * atlasWidth - sprite.x).roundToInt()
-        if (!sprite.isAnimated || metadata == null) {
-            uploadFrame(sprite, 0, padding, null, layer)
-            return
-        }
-        val animation = PbrAnimation.create(metadata,
-            levels[0].width / contents.width() * (levels[0].height / contents.height()))
-        if (animation == null) {
-            uploadFrame(sprite, 0, padding, null, layer)
-            return
-        }
-        uploadFrame(sprite, animation.currentIndex, padding, null, layer)
-        val frames = HashMap<Int, GpuTexture>()
-        animations += AnimatedSprite(sprite.x, sprite.y, layer, animation, frames)
-        for (index in animation.frames.map { it.index }.distinct()) {
-            val frameTexture = RenderSystem.getDevice().createTexture(
-                "${contents.name()} PBR frame $index", GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC,
-                GpuFormat.RGBA8_UNORM, contents.width() + padding * 2, contents.height() + padding * 2,
-                1, destination.mipLevels,
-            )
-            frames[index] = frameTexture
-            uploadFrame(sprite, index, padding, frameTexture, 0)
-        }
-    }
+        private var stagedBytes = 0L
 
-    private fun uploadFrame(
-        sprite: TextureAtlasSprite,
-        index: Int,
-        padding: Int,
-        frameTexture: GpuTexture?,
-        layer: Int,
-    ) {
-        val contents = sprite.contents()
-        val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
-        val destination = checkNotNull(texture)
-        val encoder = RenderSystem.getDevice().createCommandEncoder()
-        for (level in levels.indices) {
-            paddedPbrFrame(levels[level], contents.width() shr level, contents.height() shr level,
-                index, padding shr level).use { pixels ->
-                encoder.writeToTexture(
-                    frameTexture ?: destination, pixels, level, layer,
-                    if (frameTexture == null) sprite.x shr level else 0,
-                    if (frameTexture == null) sprite.y shr level else 0,
-                )
+        fun lookup(pixels: NativeImage) {
+            val bytes = pixels.width * pixels.height * 4L
+            stage(bytes)
+            encoder.writeToTexture(checkNotNull(texture), pixels, 0, 2, 0, 0)
+        }
+
+        private fun stage(bytes: Long) {
+            // RenderPearl aligns staging offsets to 16 bytes and allows two submits in flight.
+            val aligned = (bytes + 15L) and 15L.inv()
+            if (stagedBytes + aligned > PBR_UPLOAD_BYTES_PER_SUBMIT) {
+                encoder.submit()
+                stagedBytes = 0L
             }
+            stagedBytes += aligned
+        }
+
+        fun sprite(sprite: TextureAtlasSprite, metadata: AnimationMetadataSection?, layer: Int) {
+            val destination = checkNotNull(texture)
+            val contents = sprite.contents()
+            val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
+            val padding = (sprite.u0 * atlasWidth - sprite.x).roundToInt()
+            if (!sprite.isAnimated || metadata == null) {
+                uploadFrame(sprite, 0, padding, null, layer)
+                return
+            }
+            val animation = PbrAnimation.create(metadata,
+                levels[0].width / contents.width() * (levels[0].height / contents.height()))
+            if (animation == null) {
+                uploadFrame(sprite, 0, padding, null, layer)
+                return
+            }
+            uploadFrame(sprite, animation.currentIndex, padding, null, layer)
+            val frames = HashMap<Int, GpuTexture>()
+            animations += AnimatedSprite(sprite.x, sprite.y, layer, animation, frames)
+            for (index in animation.frames.map { it.index }.distinct()) {
+                val frameTexture = RenderSystem.getDevice().createTexture(
+                    "${contents.name()} PBR frame $index", GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC,
+                    GpuFormat.RGBA8_UNORM, contents.width() + padding * 2, contents.height() + padding * 2,
+                    1, destination.mipLevels,
+                )
+                frames[index] = frameTexture
+                uploadFrame(sprite, index, padding, frameTexture, 0)
+            }
+        }
+
+        private fun uploadFrame(
+            sprite: TextureAtlasSprite,
+            index: Int,
+            padding: Int,
+            frameTexture: GpuTexture?,
+            layer: Int,
+        ) {
+            val contents = sprite.contents()
+            val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
+            val destination = checkNotNull(texture)
+            for (level in levels.indices) {
+                val width = contents.width() shr level
+                val height = contents.height() shr level
+                val mipPadding = padding shr level
+                val rowBytes = (width + mipPadding * 2) * 4L
+                val maxRows = (PBR_UPLOAD_BYTES_PER_SUBMIT / rowBytes).toInt()
+                check(maxRows > 0) { "PBR atlas row exceeds upload budget" }
+                val paddedHeight = height + mipPadding * 2
+                for (firstRow in 0 until paddedHeight step maxRows) {
+                    val rows = minOf(maxRows, paddedHeight - firstRow)
+                    stage(rowBytes * rows)
+                    paddedPbrFrame(levels[level], width, height, index, mipPadding, firstRow, rows).use { pixels ->
+                        encoder.writeToTexture(
+                            frameTexture ?: destination, pixels, level, layer,
+                            if (frameTexture == null) sprite.x shr level else 0,
+                            (if (frameTexture == null) sprite.y shr level else 0) + firstRow,
+                        )
+                    }
+                }
+        }
         }
     }
 
@@ -190,6 +223,8 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
     }
 }
 
+internal const val PBR_UPLOAD_BYTES_PER_SUBMIT = 32L * 1024L * 1024L
+
 internal data class PbrAtlasCopy(
     val source: Long, val destination: Long, val x: Int, val y: Int,
     val width: Int, val height: Int, val mipLevels: Int,
@@ -204,7 +239,6 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
         memory[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
             .srcAccessMask(VK10.VK_ACCESS_MEMORY_WRITE_BIT)
             .dstAccessMask(VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        // Finish previous raster/compute reads before overwriting and make reload uploads visible.
         VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, memory, null, null)
         val regions = VkImageCopy.calloc(copies.maxOf { it.mipLevels }, stack)
@@ -222,7 +256,6 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
                     1
                 )
             }
-            // A command has one source/destination image pair; all of that pair's mips are one batch.
             VK10.vkCmdCopyImage(commandBuffer, copy.source, VK10.VK_IMAGE_LAYOUT_GENERAL,
                 copy.destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
         }

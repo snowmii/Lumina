@@ -6,9 +6,7 @@ import me.snowmii.lumina.engine.material.LabPbr13Sample
 import me.snowmii.lumina.engine.material.MaterialMip
 import me.snowmii.lumina.engine.material.Rgb
 import me.snowmii.lumina.engine.material.Rgba8
-import me.snowmii.lumina.engine.material.encodeCanonicalIor
 import me.snowmii.lumina.engine.material.materialMipPixel
-import me.snowmii.lumina.engine.material.packMaterialIor
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,7 +41,7 @@ class LabPbr13AdapterTest {
 
         assertTrue(material.normalAvailable)
         assertTrue(material.tangentNormal.r > 0f)
-        assertTrue(material.tangentNormal.g > 0f) // DirectX Y- converted to Lumina +Y.
+        assertTrue(material.tangentNormal.g > 0f)
         assertEquals(1f, length(material.tangentNormal), 1e-5f)
         assertEquals(64f / 255f, material.ambientOcclusion, 1e-6f)
         assertEquals(128f / 255f, material.height, 1e-6f)
@@ -57,7 +55,6 @@ class LabPbr13AdapterTest {
 
     @Test
     fun spbrMetalAndEmissionSamplesTranslateWithoutVanillaGuesses() {
-        // Center texels from SPBR-21 gold_block_s (G=238) and glowstone_s (A=213).
         val goldBaseLinear = Rgb(0.991f, 0.745f, 0.065f)
         val gold = translate(goldBaseLinear, null, Rgba8(200, 238, 0, 255))
         val glowstone = translate(white, null, Rgba8(128, 0, 0, 213))
@@ -73,9 +70,6 @@ class LabPbr13AdapterTest {
     fun canonicalOpticsUseStablePackedIorDefaults() {
         assertEquals(1f, CanonicalMaterialSample.UNMATERIALLED.transmissionWeight)
         assertEquals(1.5f, CanonicalMaterialSample.UNMATERIALLED.ior)
-        assertEquals(0.25f, encodeCanonicalIor(1.5f), 1e-6f)
-        assertEquals(32, packMaterialIor(1.5f, false))
-        assertEquals(160, packMaterialIor(1.5f, true))
     }
 
     @Test
@@ -94,7 +88,7 @@ class LabPbr13AdapterTest {
             MaterialMip.NORMAL_AO,
         )
 
-        assertEquals(argb(128, 128, 128, 128), linear)
+        assertEquals(argb(128, 128, 128, 0), linear)
         assertEquals(128, normal ushr 24)
         assertEquals(255, normal and 255)
     }
@@ -129,9 +123,7 @@ class LabPbr13AdapterTest {
         val sss0 = translate(white, null, Rgba8(128, 51, 0, 255))
         val sss64 = translate(white, null, Rgba8(128, 51, 64, 255))
         val sss65 = translate(white, null, Rgba8(128, 51, 65, 255))
-        // 160: (160 - 65) / 190 = 95 / 190 = 0.5
         val sss160 = translate(white, null, Rgba8(128, 51, 160, 255))
-        // 255: (255 - 65) / 190 = 190 / 190 = 1.0
         val sss255 = translate(white, null, Rgba8(128, 51, 255, 255))
 
         assertEquals(0f, sss0.subsurface)

@@ -29,7 +29,7 @@ public class BlockRenderMixin {
     ) {
         if (!LuminaConfig.INSTANCE.getEnabled()) return;
         ambientOcclusion = false;
-        LuminaRenderState.setLightEmission(blockState.getLightEmission());
+        LuminaRenderState.setBlockState(blockState);
     }
 
     @Inject(method = "tesselateBlock", at = @At("RETURN"))
@@ -37,6 +37,6 @@ public class BlockRenderMixin {
         BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
         BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
     ) {
-        LuminaRenderState.clearLightEmission();
+        LuminaRenderState.clearBlockState();
     }
 }

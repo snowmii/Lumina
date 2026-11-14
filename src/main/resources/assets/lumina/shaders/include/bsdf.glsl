@@ -4,6 +4,7 @@
 #include "normal_unpack.glsl"
 #include "surface_guides.glsl"
 #include "shading_normal.glsl"
+#include "material_atlas_uv.glsl"
 
 #ifndef LUMINA_BSDF_PI
 #define LUMINA_BSDF_PI 3.14159265359
@@ -11,23 +12,24 @@
 
 #ifndef LUMINA_RNG_GLSL
 #define LUMINA_RNG_GLSL
-uint luminaWangHash(uint seed) {
-    seed = (seed ^ 61u) ^ (seed >> 16u);
-    seed *= 9u;
-    seed ^= seed >> 4u;
-    seed *= 0x27d4eb2du;
-    seed ^= seed >> 15u;
-    return seed;
+uint luminaPcgHash(uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint luminaPcg32(inout uint state) {
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
 }
 
 uint luminaPixelSeed(uvec2 pixel, uint rowWidth, uint frame, uint pass) {
-    // The linear index and Wang permutation are injective within each dispatched frame.
-    return luminaWangHash(pixel.y * rowWidth + pixel.x ^ luminaWangHash(frame ^ pass));
+    return luminaPcgHash(pixel.y * rowWidth + pixel.x ^ luminaPcgHash(frame ^ pass));
 }
 
 float luminaNextFloat(inout uint seed) {
-    seed = luminaWangHash(seed);
-    return float(seed >> 8u) * (1.0 / 16777216.0);
+    return float(luminaPcg32(seed) >> 8u) * (1.0 / 16777216.0);
 }
 #endif
 
@@ -54,7 +56,6 @@ struct LuminaDielectricSample {
     bool refracted;
 };
 
-// Same layer order as the raster LuminaMaterials sampler.
 layout(set = 0, binding = 10) uniform sampler2DArray luminaMaterialAtlas;
 
 struct LuminaHitSurface {
@@ -76,13 +77,11 @@ vec3 luminaTranslucentTransmittance(vec3 linearColor, float alpha) {
     return mix(vec3(1.0), clamp(linearColor, vec3(0.0), vec3(1.0)), tintWeight);
 }
 
-// PbrMaterialAtlases encodes 1.333 in the canonical seven-bit IOR field.
 const float LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0;
 const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
 
 vec3 luminaBeerLambert(vec3 linearColor, float distance) {
     vec3 absorption = max(-log(max(linearColor, vec3(1.0e-4))), vec3(0.0));
-    // Non-hollow mode treats texture transmission as one block of volume extinction.
     const float volumeDensity = 1.0;
     return exp(-absorption * max(distance, 0.0) * volumeDensity);
 }
@@ -119,17 +118,17 @@ LuminaDielectricSample luminaSampleDielectric(
     return sampleValue;
 }
 
-
-float luminaGgxD(float nDotH, float alpha) {
-    float a2 = alpha * alpha;
+float luminaGgxDistribution(float nDotH, float a2) {
     float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
     return a2 / max(LUMINA_BSDF_PI * d * d, 1.0e-12);
 }
 
+float luminaGgxD(float nDotH, float alpha) {
+    return luminaGgxDistribution(nDotH, alpha * alpha);
+}
+
 float luminaSmithG1(float nDotX, float alpha) {
     float a2 = alpha * alpha;
-    // G1 must approach zero at the horizon; a positive cosine floor makes
-    // G1 / NdotV diverge and creates bright grazing seams.
     float c = clamp(nDotX, 0.0, 1.0);
     float cos2 = c * c;
     return c > 0.0 ? (2.0 * c) / (c + sqrt(a2 + (1.0 - a2) * cos2)) : 0.0;
@@ -137,15 +136,6 @@ float luminaSmithG1(float nDotX, float alpha) {
 
 float luminaSmithG2(float nDotL, float nDotV, float alpha) {
     return luminaSmithG1(nDotL, alpha) * luminaSmithG1(nDotV, alpha);
-}
-
-float luminaSmithHeightCorrelatedG2(float nDotV, float nDotL, float alpha) {
-    float a2 = alpha * alpha;
-    float cv = clamp(nDotV, 1.0e-3, 1.0);
-    float cl = clamp(nDotL, 1.0e-3, 1.0);
-    float lambdaV = cl * sqrt(a2 + (1.0 - a2) * cv * cv);
-    float lambdaL = cv * sqrt(a2 + (1.0 - a2) * cl * cl);
-    return (2.0 * cv * cl) / max(lambdaV + lambdaL, 1.0e-5);
 }
 
 void luminaOrthonormalBasis(vec3 n, out vec3 t, out vec3 b) {
@@ -174,13 +164,10 @@ vec3 luminaSampleCosineHemisphere(inout uint seed) {
     return vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
 }
 
-
 const float LUMINA_HORIZON_DIP = -0.07;
 
 #ifndef LUMINA_SUN_HORIZON_OVERLAP
 #define LUMINA_SUN_HORIZON_OVERLAP
-// Computes the continuous C1 geometric area fraction of a celestial disk (radius diskRadius)
-// visible above horizonElevation. Eliminates sharp step cutoffs as sun/moon set.
 float luminaSunHorizonOverlap(float sunElevation, float horizonElevation, float diskRadius) {
     float r = max(diskRadius, 1.0e-5);
     float d = (sunElevation - horizonElevation) / r;
@@ -190,9 +177,6 @@ float luminaSunHorizonOverlap(float sunElevation, float horizonElevation, float 
 }
 #endif
 
-// Lighting paths must see the same integrated sun energy as the direct sun pass.
-// The limb profile averages 0.8 over the projected disk; shrinking the disk
-// increases radiance instead of removing reflected/refracted illumination.
 vec3 luminaSunDiskRadiance(vec3 direction, vec3 sunDir, float intensity, float diskRadius) {
     float radius = diskRadius > 1.0e-5 ? diskRadius : 0.00465;
     float cosine = dot(normalize(direction), normalize(sunDir));
@@ -204,8 +188,6 @@ vec3 luminaSunDiskRadiance(vec3 direction, vec3 sunDir, float intensity, float d
     return vec3((intensity * horizonFade) * limb / (LUMINA_BSDF_PI * projectedRadiusSquared * 0.8));
 }
 
-// Samples a direction uniformly within the cone of half-angle diskRadius centered at sunDir.
-// Uses a numerically stable formulation to avoid FP32 catastrophic cancellation at small angles.
 vec3 luminaSampleSunDirection(vec3 sunDir, float diskRadius, inout uint seed) {
     if (diskRadius <= 1.0e-5) {
         return normalize(sunDir);
@@ -221,7 +203,6 @@ vec3 luminaSampleSunDirection(vec3 sunDir, float diskRadius, inout uint seed) {
     return luminaToWorld(localDir, normalize(sunDir));
 }
 
-// Heitz VNDF sampling over the visible GGX hemisphere (outgoing in local space).
 vec3 luminaSampleGgxVndf(vec3 wo, float alpha, inout uint seed) {
     float u1 = luminaNextFloat(seed);
     float u2 = luminaNextFloat(seed);
@@ -252,13 +233,9 @@ bool luminaExactDelta(LuminaSurface material) {
 }
 
 float luminaDiffuseSpecularMix(LuminaSurface material, float nDotV) {
-    // A shading normal can face away while its geometric face remains visible.
-    // Retain its authored diffuse lighting; GGX has no outgoing lobe there.
-    // This is a normal-mapping approximation, not rounded displacement geometry.
     if (nDotV <= 0.0) {
         return luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight > 1.0e-8 ? 1.0 : 0.0;
     }
-    // F0 = 0 is pure Lambert in the sampler and evaluator; Schlick's grazing term would split it.
     if (luminaLuminance(material.specularF0) <= 1.0e-8) return 1.0;
     float specWeight = luminaLuminance(luminaSchlickFresnel(material.specularF0, nDotV));
     float diffWeight = clamp(material.diffuseWeight, 0.0, 1.0)
@@ -268,8 +245,6 @@ float luminaDiffuseSpecularMix(LuminaSurface material, float nDotV) {
         return 1.0;
     }
     float pDiffuse = clamp(diffWeight / sum, 0.0, 1.0);
-    // Smooth low-F0 surfaces (polished quartz) would sample their reflection a few % of frames,
-    // each sample boosted ~20x, which RR smears. Smooth surfaces sample it at least half the time.
     float smoothFactor = clamp(1.0 - luminaClampRoughness(material.linearRoughness) / 0.2, 0.0, 1.0);
     return min(pDiffuse, 1.0 - 0.5 * smoothFactor);
 }
@@ -286,19 +261,14 @@ vec3 luminaEvaluateBsdf(
         return vec3(0.0);
     }
 
-    // Thin-sheet SSS: a share of diffuse light passes through the leaf. Only NEE connects
-    // through it (the sampler never transmits), so backlit leaves glow without canopy paths.
     float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
 
-    // Back hemisphere incoming light (transmission)
     if (nDotL < 0.0) {
         if (tTrans <= 0.0 || luminaExactDelta(material)) return vec3(0.0);
         return material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
             * clamp(material.diffuseWeight, 0.0, 1.0) * tTrans;
     }
 
-    // Front hemisphere incoming light (reflection)
-    // Default materials are pure Lambert; skip all GGX work.
     if (luminaLuminance(material.specularF0) <= 1.0e-8) {
         return material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
             * clamp(material.diffuseWeight, 0.0, 1.0) * (1.0 - tTrans);
@@ -326,8 +296,6 @@ vec3 luminaEvaluateBsdf(
     return diffuse + specular;
 }
 
-// Same continuous mixture as luminaSampleBsdf, including the smooth-material lobe floor.
-// The sampler never transmits, so the back hemisphere has zero BSDF-sampling density.
 float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
     if (luminaLuminance(material.specularF0) <= 1e-8
         && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1e-8) return 0.0;
@@ -344,15 +312,9 @@ float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 inc
     return pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
 }
 
-bool luminaIsPureDeltaReflection(LuminaSurface material) { return luminaExactDelta(material); }
 #ifndef LUMINA_INV_PI
 #define LUMINA_INV_PI (1.0 / 3.14159265359)
 #endif
-float luminaGgxDistribution(float nDotH, float a2) {
-    float d = nDotH * nDotH * (a2 - 1.0) + 1.0;
-    return a2 / max(LUMINA_BSDF_PI * d * d, 1.0e-12);
-}
-
 struct LuminaBsdfVertex {
     float nDotV;
     float pDiffuse;
@@ -365,7 +327,7 @@ struct LuminaBsdfVertex {
 LuminaBsdfVertex luminaPrepareBsdfVertex(LuminaSurface material, vec3 normal, vec3 outgoing) {
     float nDotV = dot(normal, outgoing);
     float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
-    if (luminaIsPureDeltaReflection(material) ||
+    if (luminaExactDelta(material) ||
         (luminaLuminance(material.specularF0) <= 1e-8 && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1e-8)) {
         return LuminaBsdfVertex(nDotV, 0.0, 0.0, 0.0, 0.0, 0.0);
     }
@@ -377,8 +339,6 @@ LuminaBsdfVertex luminaPrepareBsdfVertex(LuminaSurface material, vec3 normal, ve
     return LuminaBsdfVertex(nDotV, pDiffuse, alpha, a2, specPdfScale, tTrans);
 }
 
-// NEE candidate target only: the back hemisphere keeps a transmission proxy so backlit
-// leaves can pick sun/sky candidates; MIS uses luminaBsdfPdf, which is zero there.
 float luminaBsdfPdfPrepared(LuminaBsdfVertex v, vec3 normal, vec3 outgoing, vec3 incoming) {
     float nDotL = dot(normal, incoming);
     if (abs(nDotL) <= 1.0e-8) return 0.0;
@@ -430,12 +390,10 @@ LuminaBsdfSample luminaSampleBsdf(
         return sampleValue;
     }
 
-    // Pure Lambert needs one cosine sample; f * cos / pdf then reduces to diffuse albedo.
     if (luminaLuminance(material.specularF0) <= 1.0e-8) {
         sampleValue.direction = luminaToWorld(luminaSampleCosineHemisphere(seed), normal);
         float nDotL = dot(normal, sampleValue.direction);
         if (nDotL <= 1.0e-8) return sampleValue;
-        // Closed form of luminaEvaluateBsdf / luminaBsdfPdf; SSS keeps its share for NEE.
         sampleValue.f = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
             * clamp(material.diffuseWeight, 0.0, 1.0) * (1.0 - 0.5 * clamp(material.transmissionWeight, 0.0, 1.0));
         sampleValue.pdf = nDotL * (1.0 / LUMINA_BSDF_PI);
@@ -508,14 +466,14 @@ vec3 luminaDecodeMetalF0(uint code, vec3 baseColor) {
         return baseColor;
     } else if (code >= 230u) {
         const vec3 METALS[8] = vec3[8](
-            vec3(0.556, 0.547, 0.518), // 230: Iron
-            vec3(0.970, 0.816, 0.443), // 231: Gold
-            vec3(0.916, 0.920, 0.925), // 232: Aluminium
-            vec3(0.557, 0.554, 0.559), // 233: Chrome
-            vec3(0.949, 0.778, 0.596), // 234: Copper
-            vec3(0.640, 0.638, 0.665), // 235: Lead
-            vec3(0.702, 0.676, 0.655), // 236: Platinum
-            vec3(0.977, 0.959, 0.906)  // 237: Silver
+            vec3(0.556, 0.547, 0.518),
+            vec3(0.970, 0.816, 0.443),
+            vec3(0.916, 0.920, 0.925),
+            vec3(0.557, 0.554, 0.559),
+            vec3(0.949, 0.778, 0.596),
+            vec3(0.640, 0.638, 0.665),
+            vec3(0.702, 0.676, 0.655),
+            vec3(0.977, 0.959, 0.906)
         );
         return METALS[code - 230u];
     } else {
@@ -534,8 +492,11 @@ LuminaHitSurface luminaSurfaceFromHit(
     vec3 outgoingDirection,
     float lod
 ) {
-    vec4 normalAo = textureLod(luminaMaterialAtlas, vec3(uv, 0.0), lod);
-    vec4 materialProps = textureLod(luminaMaterialAtlas, vec3(uv, 1.0), lod);
+    LuminaMaterialUv mapped = luminaRemapMaterialUv(luminaMaterialAtlas, uv);
+    vec4 normalAo = mapped.mapped ? textureLod(luminaMaterialAtlas, vec3(mapped.uv, 0.0), lod)
+        : luminaDefaultMaterialLayer(0);
+    vec4 materialProps = mapped.mapped ? textureLod(luminaMaterialAtlas, vec3(mapped.uv, 1.0), lod)
+        : luminaDefaultMaterialLayer(1);
 
     vec3 n = normalize(geometricNormal);
     vec3 t = tangent - n * dot(n, tangent);
@@ -562,7 +523,6 @@ LuminaHitSurface luminaSurfaceFromHit(
         baseColor = vec3(1.0);
         diffuseWeight = 0.0;
     }
-    // Flat canonical normal is geometric normal; no availability marker needed.
     hit.shadingNormal = normalize(
         t * tangentNormal.x + b * tangentNormal.y + n * tangentNormal.z
     );
@@ -573,6 +533,7 @@ LuminaHitSurface luminaSurfaceFromHit(
         materialProps.r,
         diffuseWeight
     );
+    if (normalAo.a < 0.999) hit.material.diffuseAlbedo *= clamp(normalAo.a, 0.15, 1.0);
     hit.material.transmissionWeight = isWater ? 1.0 : float(packedProperties & 63u) / 63.0;
     hit.material.ior = surfaceIor;
     hit.emissionRadiance = baseColor * materialProps.g;

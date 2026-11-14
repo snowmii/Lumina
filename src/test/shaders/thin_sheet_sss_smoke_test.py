@@ -15,7 +15,6 @@ SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
 
 ctx = moderngl.create_standalone_context(require=430)
 
-# --- 1. Two-Sided BSDF Energy Conservation and PDF Consistency ---
 import re
 surface_guides = (SHADERS / "surface_guides.glsl").read_text(encoding="utf-8")
 normal_unpack = (SHADERS / "normal_unpack.glsl").read_text(encoding="utf-8")
@@ -32,13 +31,13 @@ layout(local_size_x = 64) in;
 {bsdf_source}
 
 layout(std430, binding = 0) buffer BsdfTestInput {{
-    vec4 surfaceParams; // diffuseAlbedo.r, g, b, linearRoughness
-    vec4 opticalParams; // diffuseWeight, transmissionWeight, ior, 0
-    vec4 outgoingDir;   // normal is vec3(0, 0, 1), outgoing.xyz
+    vec4 surfaceParams;
+    vec4 opticalParams;
+    vec4 outgoingDir;
 }};
 
 layout(std430, binding = 1) buffer BsdfTestOutput {{
-    vec4 results[64]; // x: pdf, y: pdfPrepared, z: f.r, w: nDotL
+    vec4 results[64];
 }};
 
 void main() {{
@@ -54,8 +53,7 @@ void main() {{
     vec3 normal = vec3(0.0, 0.0, 1.0);
     vec3 outgoing = normalize(outgoingDir.xyz);
 
-    // Generate incoming direction on full sphere
-    float phi = float(id) * 0.09817477; // 2*pi / 64
+    float phi = float(id) * 0.09817477;
     float z = -1.0 + (float(id) + 0.5) * (2.0 / 64.0);
     float r = sqrt(max(1.0 - z * z, 0.0));
     vec3 incoming = vec3(r * cos(phi), r * sin(phi), z);
@@ -79,7 +77,6 @@ bsdf_out.bind_to_storage_buffer(1)
 
 for sss in (0.0, 0.5, 1.0):
     for roughness in (0.1, 0.5, 0.9):
-        # diffuseAlbedo=(0.8, 0.8, 0.8), diffuseWeight=1.0, transmissionWeight=sss, ior=1.5
         bsdf_in.write(struct.pack("4f4f4f", 0.8, 0.8, 0.8, roughness, 1.0, sss, 1.5, 0.0, 0.0, 0.5, 0.866, 0.0))
         bsdf_program.run()
         ctx.memory_barrier()
@@ -90,23 +87,18 @@ for sss in (0.0, 0.5, 1.0):
             f_r = raw[i * 4 + 2]
             n_dot_l = raw[i * 4 + 3]
 
-            # Verify PDF consistency
             assert math.isclose(pdf, pdf_prep, rel_tol=1e-5, abs_tol=1e-5), f"PDF mismatch: {pdf} vs {pdf_prep} at nDotL={n_dot_l}"
 
-            # If sss == 0, transmitted light (n_dot_l < 0) must have 0 pdf and 0 f
             if sss == 0.0 and n_dot_l < 0.0:
                 assert pdf == 0.0, f"Expected 0 pdf for back hemisphere when sss=0, got {pdf}"
                 assert f_r == 0.0, f"Expected 0 eval for back hemisphere when sss=0, got {f_r}"
 
-            # If sss > 0, transmitted light has positive f and pdf when diffuse
             if sss > 0.0 and n_dot_l < -0.05:
                 assert f_r > 0.0, f"Expected positive transmittance when sss={sss}"
                 assert pdf > 0.0, f"Expected positive pdf when sss={sss}"
 
 print("Two-sided BSDF evaluation and PDF consistency: PASSED")
 
-# --- 2. Stacked Smoke Transmission Test ---
-# Verify shadow attenuation equation: transmission *= (1.0 - alpha * 0.75) per particle quad
 transmission = 1.0
 alpha = 0.4
 for quad in range(4):

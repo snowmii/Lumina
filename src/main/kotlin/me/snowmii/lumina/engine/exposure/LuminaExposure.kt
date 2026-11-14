@@ -11,7 +11,7 @@ import kotlin.math.max
 import kotlin.math.pow
 
 object LuminaExposure : AutoCloseable {
-    private const val BUFFER_SIZE = 16L
+    private const val BUFFER_SIZE = 32L
     private const val MIDDLE_GREY = 0.18f
     private const val MIN_LUMINANCE = 1e-5f
     private const val MAX_LUMINANCE = 1e4f
@@ -129,8 +129,6 @@ object LuminaExposure : AutoCloseable {
         val safeMinEv = if (minEv.isFinite()) minEv.coerceIn(MIN_METER_EV, MAX_METER_EV) else DEFAULT_MIN_EV
         val safeMaxEv = if (maxEv.isFinite()) maxEv.coerceIn(MIN_METER_EV, MAX_METER_EV) else DEFAULT_MAX_EV
         val meteredEv = log2(safeLum).coerceIn(minOf(safeMinEv, safeMaxEv), maxOf(safeMinEv, safeMaxEv))
-        // Recover only half the missing stops in dim scenes so interiors retain shade.
-        // Bright scenes keep their existing response; dark adaptation is capped at 8x.
         val differenceStops = log2(MIDDLE_GREY) - meteredEv
         val strength = if (differenceStops > 0f) DARK_ADAPTATION_STRENGTH else ADAPTATION_STRENGTH
         val correctionStops = (differenceStops * strength)
@@ -153,7 +151,6 @@ object LuminaExposure : AutoCloseable {
             else LuminaConfig.DEFAULT_ADAPTATION_SPEED_BRIGHT.toFloat()
         val safeTauDark = if (tauDark.isFinite()) max(tauDark, MIN_ADAPTATION_SECONDS)
             else LuminaConfig.DEFAULT_ADAPTATION_SPEED_DARK.toFloat()
-        // Choose the speed from the remaining exposure correction, including compensation changes.
         val effTau = if (safeTarget < safeCurrent) safeTauBright else safeTauDark
         val safeDt = if (dt.isFinite()) max(dt, 0f) else 0f
         val alpha = 1.0f - exp(-safeDt / effTau)
@@ -169,6 +166,7 @@ object LuminaExposure : AutoCloseable {
         MemoryStack.stackPush().use { stack ->
             val data = Std140Builder.onStack(stack, BUFFER_SIZE.toInt())
                 .putVec4(currentExposure, targetExposure, sceneLuminance, previousLuminance)
+                .putIVec4(LuminaConfig.tonemapOperator.ordinal, 0, 0, 0)
                 .get()
             RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buf.slice(), data)
         }

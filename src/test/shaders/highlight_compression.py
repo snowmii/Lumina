@@ -31,20 +31,20 @@ preview = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
 preview["ColorTexture"] = 0
 preview["LuminaExposureSettings"].binding = 0
 preview_vao = ctx.vertex_array(preview, [])
-constants = ctx.buffer(reserve=16)
+constants = ctx.buffer(reserve=32)
 constants.bind_to_uniform_block(1)
-exposure_uniform = ctx.buffer(reserve=16)
+exposure_uniform = ctx.buffer(reserve=32)
 exposure_uniform.bind_to_uniform_block(0)
 
 
-def render(pixels, width, height, exposure=24.0):
+def render(pixels, width, height, exposure=24.0, op=0):
     source = ctx.texture((width, height), 4, struct.pack(f"{len(pixels)}e", *pixels), dtype="f2")
     source.filter = (moderngl.NEAREST, moderngl.NEAREST)
     source.use(0)
     output = ctx.texture((width, height), 4, dtype="f1")
     output.bind_to_image(1, read=False, write=True)
-    constants.write(struct.pack("iif4x", width, height, exposure))
-    exposure_uniform.write(struct.pack("4f", exposure, exposure, 0.18, 0.18))
+    constants.write(struct.pack("iifii12x", width, height, exposure, 0, op))
+    exposure_uniform.write(struct.pack("4f4i", exposure, exposure, 0.18, 0.18, op, 0, 0, 0))
     tonemap.run((width + 7) // 8, (height + 7) // 8)
     ctx.memory_barrier()
     native_pixels = output.read()
@@ -81,9 +81,6 @@ assert shadow[1] > 95, ("Forest is still too dark", shadow)
 assert highlight[2] - highlight[0] > 50, ("Sky lost its blue color", highlight)
 assert max(highlight) < 250, ("Sky clipped", highlight)
 
-# Regression: the previous coarse meter darkened an unchanged 0.01 surface by
-# 34 display levels near a 0.16 neighbor. Test unaligned, diagonal, moving edges
-# and tiny openings, not just a silhouette aligned to the old meter cells.
 surface = (0.01, 0.01, 0.01, 1.0)
 reference = render(list(surface) * (width * height), width, height)
 maximum_halo = 0
@@ -111,7 +108,6 @@ assert detail[1][0] - detail[0][0] > 15, ("Surface detail flattened", detail[:2]
 for invalid in (float("nan"), float("inf")):
     assert render([invalid, 1.0, 1.0, 1.0], 1, 1)[0] == (0, 0, 0)
 
-# Check the actual floating-point curve before ACES/8-bit quantization.
 curve = ctx.compute_shader("""#version 450
 layout(local_size_x = 1) in;
 layout(std430, binding = 0) readonly buffer Inputs { vec4 inputs[]; };

@@ -1,104 +1,16 @@
 #version 460
+#include "include/surface_guides.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std140, binding = 0) uniform Settings {
-    mat4 currentToPrevious;
-    mat4 previousClipToWorld; // World axes, relative to the previous camera (never absolute world floats).
-    mat4 currentViewToWorld;
     ivec2 size;
-    int reuseHistory;
 } settings;
 layout(binding = 1) uniform sampler2D currentDepth;
 layout(binding = 2) uniform sampler2D diffuseGuides;
 layout(rgba8, binding = 4) uniform writeonly image2D rejectionMask;
-struct SurfaceHistory { float depth; uint normal; };
-layout(std430, binding = 5) buffer History { SurfaceHistory surface[]; } history;
-layout(binding = 6) uniform sampler2D opticalGuides;
-layout(binding = 7) uniform sampler2D geometricNormals; // Raster view-space geometric normals, not normal maps.
-layout(push_constant) uniform Phase { int phase; } dispatchPhase;
-
-bool finiteDepth(float d) { return !isnan(d) && !isinf(d) && d >= 0.0 && d <= 1.0; }
-bool finiteVector(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
-
-vec2 signNotZero(vec2 v) { return mix(vec2(-1.0), vec2(1.0), greaterThanEqual(v, vec2(0.0))); }
-uint packNormal(vec3 n) {
-    n /= abs(n.x) + abs(n.y) + abs(n.z);
-    vec2 oct = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * signNotZero(n.xy);
-    return packSnorm2x16(oct);
-}
-vec3 unpackNormal(uint packed) {
-    vec2 oct = unpackSnorm2x16(packed);
-    vec3 n = vec3(oct, 1.0 - abs(oct.x) - abs(oct.y));
-    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * signNotZero(n.xy);
-    return normalize(n);
-}
-
-bool previousPosition(vec3 ndc, out vec3 position) {
-    vec4 p = settings.previousClipToWorld * vec4(ndc, 1.0);
-    if (any(isnan(p)) || any(isinf(p)) || p.w <= 1e-6) return false;
-    position = p.xyz / p.w;
-    return finiteVector(position);
-}
-
-bool matchesSurface(ivec2 tap, vec3 position, vec3 normal, float tolerance) {
-    if (any(lessThan(tap, ivec2(0))) || any(greaterThanEqual(tap, settings.size))) return false;
-    SurfaceHistory stored = history.surface[tap.y * settings.size.x + tap.x];
-    if (!finiteDepth(stored.depth)) return false;
-    vec3 previousNormal = unpackNormal(stored.normal);
-    if (dot(normal, previousNormal) < 0.95) return false;
-    vec2 ndc = (vec2(tap) + 0.5) / vec2(settings.size) * 2.0 - 1.0;
-    vec3 tapPosition;
-    if (!previousPosition(vec3(ndc, stored.depth), tapPosition)) return false;
-    vec3 delta = tapPosition - position;
-    // Tangential separation is expected between neighboring pixels on one plane.
-    // Test both planes so a corner cannot pass through the current plane alone.
-    return abs(dot(delta, normal)) <= tolerance && abs(dot(delta, previousNormal)) <= tolerance;
-}
 
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, settings.size))) return;
-    float current = texelFetch(currentDepth, pixel, 0).x;
-    bool eligible = (texelFetch(diffuseGuides, pixel, 0).a > 0.5) &&
-        (texelFetch(opticalGuides, pixel, 0).x <= 0.5);
-    vec3 normal = mat3(settings.currentViewToWorld) * texelFetch(geometricNormals, pixel, 0).xyz;
-    bool validSurface = finiteDepth(current) && finiteVector(normal) && (dot(normal, normal) > 0.01);
-    if (validSurface) normal = normalize(normal);
-    uint index = uint(pixel.y * settings.size.x + pixel.x);
-    // Phase 0 sees immutable previous storage across ALL invocations/workgroups.
-    // Only phase 1, after the host barrier, may overwrite the same surface SSBO.
-    if (dispatchPhase.phase == 1) {
-        history.surface[index].depth = eligible && validSurface ? current : -1.0;
-        history.surface[index].normal = eligible && validSurface ? packNormal(normal) : 0u;
-        return;
-    }
-    float reject = 0.0;
-    if (eligible && settings.reuseHistory != 0) {
-        reject = 1.0;
-        vec2 ndc = (vec2(pixel) + 0.5) / vec2(settings.size) * 2.0 - 1.0;
-        vec4 previous = settings.currentToPrevious * vec4(ndc, current, 1.0);
-        if (validSurface && !any(isnan(previous)) && !any(isinf(previous)) && previous.w > 1e-6) {
-            vec3 projected = previous.xyz / previous.w;
-            vec2 uv = projected.xy * 0.5 + 0.5;
-            if (finiteDepth(projected.z) && all(greaterThanEqual(uv, vec2(0.0))) &&
-                all(lessThan(uv, vec2(1.0)))) {
-                vec3 position;
-                if (previousPosition(projected, position)) {
-                    vec2 samplePosition = uv * vec2(settings.size) - 0.5;
-                    ivec2 base = ivec2(floor(samplePosition));
-                    vec2 fraction = fract(samplePosition);
-                    // Centimeters in block units, plus FP32 reconstruction roundoff at distance.
-                    float tolerance = max(0.01, length(position) * 1e-5);
-                    bool matches = true;
-                    for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
-                        vec2 weight = mix(1.0 - fraction, fraction, bvec2(x != 0, y != 0));
-                        // Ignore only numerically negligible bilinear taps. One good tap is insufficient.
-                        if (weight.x * weight.y > 1e-3 &&
-                            !matchesSurface(base + ivec2(x, y), position, normal, tolerance)) matches = false;
-                    }
-                    if (matches) reject = 0.0;
-                }
-            }
-        }
-    }
-    imageStore(rejectionMask, pixel, vec4(reject, 0.0, 0.0, 0.0));
+    bool emissive = abs(texelFetch(diffuseGuides, pixel, 0).a - EMISSIVE_GUIDE_ALPHA) < 0.1;
+    imageStore(rejectionMask, pixel, vec4(emissive ? 1.0 : 0.0, 0.0, 0.0, 0.0));
 }

@@ -66,7 +66,7 @@ void main() {
     fragColor = calculateFinalColor(color);
     #ifdef LUMINA_NORMALS
     if (LuminaRelief.z > 0.5) {
-        LuminaMaterial material = luminaMaterialAt(materialUv, du, dv);
+        LuminaMaterial material = luminaMaterialAt(materialUv, du, dv, (texel * luminaTint * ColorModulator).rgb);
         luminaWriteTerrainSurface(
             texel, luminaTint * ColorModulator, material, luminaViewPosition, luminaViewNormal, texCoord0, luminaVanillaEmission, luminaSkyExposure
         );

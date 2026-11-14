@@ -1,12 +1,12 @@
 #ifndef LUMINA_SURFACE_GUIDES_GLSL
 #define LUMINA_SURFACE_GUIDES_GLSL
 
+const float EMISSIVE_GUIDE_ALPHA = 0.75;
+
 float luminaClampRoughness(float linearRoughness) {
-    // Match the canonical 8-bit alpha precision without broadening glossy materials to 0.045.
     return clamp(linearRoughness, 1.0 / 255.0, 1.0);
 }
 
-// EnvBRDF directional specular albedo polynomial approximation (Ray Tracing Gems, Chapter 32 / Karis)
 vec3 luminaEnvBRDFApprox(vec3 specularF0, float alpha, float nDotV) {
     nDotV = clamp(abs(nDotV), 0.0, 1.0);
     alpha = clamp(alpha, 0.0, 1.0);

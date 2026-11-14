@@ -28,7 +28,7 @@ data class CanonicalMaterialSample(
             tangentNormal = Rgb(0f, 0f, 1f),
             normalAvailable = false,
             ambientOcclusion = 1f,
-            specularF0 = Rgb(0f, 0f, 0f),
+            specularF0 = Rgb(0.04f, 0.04f, 0.04f),
             linearRoughness = 1f,
             diffuseWeight = 1f,
             emissionStrength = 0f,
@@ -46,7 +46,6 @@ data class LabPbr13Sample(
     val specularTexel: Rgba8?,
 )
 
-/** LabPBR 1.3 input adapter. Runtime shaders consume only [CanonicalMaterialSample]. */
 object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
     private const val CHANNEL_MAX = 255f
     override fun translate(source: LabPbr13Sample): CanonicalMaterialSample {

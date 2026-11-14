@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.material
 import com.mojang.blaze3d.platform.NativeImage
 import net.minecraft.client.resources.metadata.animation.AnimationFrame
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
+import net.minecraft.resources.Identifier
 import java.util.Optional
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,28 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PbrAtlasTest {
+    @Test
+    fun compactPackingPreservesPaddedCellOffsetsAndLeavesDefaultCellsEmpty() {
+        val sprite = PbrSpriteFootprint(Identifier.withDefaultNamespace("test"), 32, 20, 16, 16, 4)
+        val packing = checkNotNull(PbrAtlasPacking.create(64, 64, 2, listOf(sprite)))
+        val position = packing.positions.getValue(sprite.id)
+        assertEquals(sprite.padding, position.padding)
+        assertEquals(0, position.x % 4)
+        assertEquals(0, position.y % 4)
+        assertTrue(3 * packing.width * packing.height < 2 * 64 * 64)
+        packing.lookup().use { lookup ->
+            fun texel(index: Int) = lookup.getPixel(index % lookup.width, index / lookup.width)
+            assertEquals(0xA7060602.toInt(), texel(0))
+            for (y in 0..<16) for (x in 0..<16) {
+                val pixel = texel(1 + y * 16 + x)
+                if (x in 8..13 && y in 5..10) {
+                    assertEquals(position.x - sprite.x, (pixel ushr 8 and 65535) - 32768)
+                    assertEquals(position.y - sprite.y, ((pixel and 255) shl 8 or (pixel ushr 24)) - 32768)
+                } else assertEquals(0, pixel)
+            }
+        }
+    }
+
     @Test
     fun explicitOrderDurationsAndRepeatedFramesOnlyCopyWhenTexelsChange() {
         val metadata = AnimationMetadataSection(Optional.of(listOf(
@@ -20,7 +43,7 @@ class PbrAtlasTest {
         val animation = checkNotNull(PbrAnimation.create(metadata, 3))
         assertEquals(2, animation.currentIndex)
         assertFalse(animation.tick())
-        assertFalse(animation.tick()) // Repeated frame 2 consumes its own duration without a copy.
+        assertFalse(animation.tick())
         assertTrue(animation.tick())
         assertEquals(0, animation.currentIndex)
         assertFalse(animation.tick())
@@ -60,13 +83,21 @@ class PbrAtlasTest {
 
     @Test
     fun paddingClampsEveryEdgeAndCornerWithoutReadingAdjacentFrames() {
-        // Four rectangular frames in a 2x2 sheet; each texel has a distinct material value.
         NativeImage(8, 4, true).use { sheet ->
             for (y in 0..<sheet.height) for (x in 0..<sheet.width) {
                 sheet.setPixel(x, y, 0x7F010000 or (y shl 8) or x)
             }
             for (index in 0..<4) paddedPbrFrame(sheet, 4, 2, index, 2).use { padded ->
                 assertPaddedFrame(sheet, padded, index)
+                for (row in 0 until padded.height step 4) {
+                    val rows = minOf(4, padded.height - row)
+                    paddedPbrFrame(sheet, 4, 2, index, 2, row, rows).use { stripe ->
+                        assertEquals(rows, stripe.height)
+                        for (y in 0..<rows) for (x in 0..<stripe.width) {
+                            assertEquals(padded.getPixel(x, row + y), stripe.getPixel(x, y))
+                        }
+                    }
+                }
             }
         }
     }
@@ -112,7 +143,7 @@ class PbrAtlasTest {
                 }
                 if (frameSize > 1) assertTrue((sheet.getPixel(0, 0) and 0x00FFFF00) !=
                     (sheet.getPixel(frameSize - 1, frameSize - 1) and 0x00FFFF00))
-                if (frameSize == 1) break // A single UNORM8 texel is the same neutral 128/128 in every frame.
+                if (frameSize == 1) break
                 val next = NativeImage(sheet.width / 2, sheet.height / 2, true)
                 for (y in 0..<next.height) for (x in 0..<next.width) {
                     next.setPixel(x, y, materialMipPixel(IntArray(4) {

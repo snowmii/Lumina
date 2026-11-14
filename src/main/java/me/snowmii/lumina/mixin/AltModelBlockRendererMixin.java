@@ -2,7 +2,10 @@ package me.snowmii.lumina.mixin;
 
 import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.engine.material.EmissiveSprites;
+import me.snowmii.lumina.engine.material.TerrainLayerRule;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -33,6 +36,10 @@ public class AltModelBlockRendererMixin {
             return;
         }
 
+        if (quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT && !TerrainLayerRule.keepsTranslucent(blockState)) {
+            quad.chunkLayer(ChunkSectionLayer.CUTOUT);
+        }
+
         org.joml.Vector3fc faceNormal = quad.faceNormal();
         float nx = 0, ny = 0, nz = 0;
         if (faceNormal != null) {
@@ -51,7 +58,11 @@ public class AltModelBlockRendererMixin {
             nz = ux * vy - uy * vx;
         }
         int packedNormal = LuminaRenderState.packNormalOct(nx, ny, nz);
-        int emission = Math.max(blockState.getLightEmission(), quad.emissive() ? 15 : 0);
+        float u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f;
+        float v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f;
+        int emission = EmissiveSprites.isEmissive(blockState, u, v)
+            ? Math.max(blockState.getLightEmission(), quad.emissive() ? 15 : 0)
+            : 0;
         for (int i = 0; i < 4; i++) {
             quad.lightmap(i, LuminaRenderState.packEmissionAndNormal(quad.lightmap(i), emission, packedNormal));
         }

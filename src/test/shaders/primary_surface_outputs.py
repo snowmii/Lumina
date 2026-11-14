@@ -45,7 +45,7 @@ void main() {
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }
 ''', fragment_shader=fragment)
-outputs = [ctx.texture((4, 4), 4, dtype='f4') for _ in range(7)]
+outputs = [ctx.texture((4, 4), 1, dtype='f2') if i == 2 else ctx.texture((4, 4), 4, dtype='f4') for i in range(7)]
 fbo = ctx.framebuffer(outputs)
 fbo.use()
 vao = ctx.vertex_array(program, [])
@@ -55,30 +55,24 @@ for wall in (0, 1):
         program['emission'].value = emission
         fbo.clear(7.0, 7.0, 7.0, 7.0)
         vao.render(vertices=3)
-        spec = struct.unpack('64f', outputs[2].read())
+        emitted = struct.unpack('16e', outputs[2].read())
         normals = struct.unpack('64f', outputs[0].read())
         for pixel in range(16):
-            assert spec[pixel * 4 + 3] == emission, (wall, emission, spec)
-            assert all(0.0 <= c <= 1.0 for c in spec[pixel * 4:pixel * 4 + 3]), spec
+            assert emitted[pixel] == emission, (wall, emission, emitted)
             expected = (1.0, 0.0, 0.0) if wall else (0.0, 0.0, 1.0)
             assert all(abs(a - b) < 1e-5 for a, b in zip(normals[pixel * 4:pixel * 4 + 3], expected)), normals
-print('Primary surface: 6 GPU cases preserve emission/specular output and steep authored normals')
+print('Primary surface: 6 GPU cases preserve FP16 emission and steep authored normals')
 
-# Authored rounding survives its view horizon. Back-facing normals have no
-# specular BSDF, hence no specular guide; diffuse lighting remains supported.
 program['sidewall'].value = 2
 vao.render(vertices=3)
 normals = struct.unpack('64f', outputs[0].read())
-specular = struct.unpack('64f', outputs[2].read())
+emitted = struct.unpack('16e', outputs[2].read())
 for pixel in range(16):
     assert max(abs(a-b) for a, b in zip(normals[pixel*4:pixel*4+3], (-0.8, 0.0, 0.6))) < 1e-5
-    assert specular[pixel*4:pixel*4+3] == (0.0, 0.0, 0.0)
-    assert specular[pixel*4+3] == 1.0
-print('Back-facing authored rounding is preserved without a false specular guide')
+    assert emitted[pixel] == 1.0
+print('Back-facing authored rounding preserves primary emission')
 
 filtering_source = (SHADERS / 'material_sampling.glsl').read_text()
-# Compute exercises the explicit-footprint function; the fragment convenience
-# overload uses screen derivatives, which are unavailable in compute shaders.
 filtering_source = filtering_source[:filtering_source.rfind('\nvoid luminaSampleMaterialLayers(')] + '\n#endif\n'
 filtering = ctx.compute_shader('''#version 430
 layout(local_size_x=1) in;
@@ -103,3 +97,67 @@ ctx.memory_barrier()
 for i, value in enumerate(struct.unpack('8f', finite.read())):
     assert abs(value - (50,100,150,200)[i % 4] / 255.0) < 1e-5, (i, value)
 print('Material reconstruction: zero and single-axis footprints preserve finite material samples')
+
+thin_program = ctx.program(vertex_shader='''#version 430
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+''', fragment_shader='''#version 430
+layout(location=0) out vec4 luminaNormal;
+layout(location=1) out vec4 luminaPosition;
+layout(location=2) out vec4 luminaSpecularAlbedo;
+layout(location=3) out vec4 luminaPrimaryMaterial;
+layout(location=4) out vec4 luminaPrimaryOptical;
+layout(location=5) out vec4 luminaGeometricNormal;
+uniform float thin;
+''' + expand('material.glsl') + expand('terrain_surface.glsl') + '''
+void main() {
+    LuminaMaterial material = luminaDefaultMaterial();
+    material.transmissionWeight = 0.5;
+    luminaWriteTerrainSurface(vec4(1.0), vec4(1.0), material, vec3(0.0, 0.0, -1.0),
+        vec3(0.0, 0.0, 1.0), vec2(0.5), 0.5, 0.5, thin);
+}
+''')
+thin_vao = ctx.vertex_array(thin_program, [])
+for thin in (0.0, 1.0):
+    thin_program['thin'].value = thin
+    fbo.clear(7.0, 7.0, 7.0, 7.0)
+    thin_vao.render(vertices=3)
+    optical = struct.unpack('64f', outputs[4].read())
+    for pixel in range(16):
+        assert optical[pixel * 4] == (-0.5 if thin else 0.0), (thin, optical)
+        assert abs(optical[pixel * 4 + 1] - 0.04) < 1e-6, optical
+print('Thin-sheet SSS: optical x = -subsurface only for thin quads, solid layer included')
+
+atlas = ctx.texture_array((8, 8, 3), 4)
+atlas_data = bytearray(8 * 8 * 3 * 4)
+lookup_start = 8 * 8 * 2 * 4
+atlas_data[lookup_start:lookup_start + 4] = bytes((4, 4, 2, 167))
+cell = 1 + 2 * 4 + 2
+atlas_data[lookup_start + cell * 4:lookup_start + (cell + 1) * 4] = struct.pack('>HH', 32768 - 8, 32768 - 8)
+atlas_data[:4] = bytes((40, 80, 120, 160))
+atlas.write(atlas_data)
+atlas.use(0)
+atlas_check = ctx.compute_shader('''#version 430
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform sampler2DArray atlas;
+layout(std430, binding = 0) buffer Results { vec4 values[]; };
+''' + expand('material_atlas_uv.glsl') + '''
+void main() {
+    vec2 authored = vec2(8.5 / 16.0);
+    LuminaMaterialUv remapped = luminaRemapMaterialUv(atlas, authored);
+    values[0] = vec4(remapped.uv, remapped.scale);
+    values[1] = luminaSampleMaterialLod(atlas, authored, 0, 0.0);
+    values[2] = luminaSampleMaterialLod(atlas, vec2(0.25), 1, 0.0);
+}
+''')
+atlas_values = ctx.buffer(reserve=48)
+atlas_values.bind_to_storage_buffer(0)
+atlas_check.run()
+ctx.memory_barrier()
+values = struct.unpack('12f', atlas_values.read())
+assert values[:4] == (0.0625, 0.0625, 2.0, 2.0), values
+assert all(abs(got - expected / 255.0) < 1e-6
+           for got, expected in zip(values[4:], (40, 80, 120, 160, 255, 255, 10, 0))), values
+print('Compact material atlas preserves signed texel offsets, derivative scale and default materials')

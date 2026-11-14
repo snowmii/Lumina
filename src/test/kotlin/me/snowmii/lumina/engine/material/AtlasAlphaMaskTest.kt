@@ -51,4 +51,17 @@ class AtlasAlphaMaskTest {
         assertEquals(256, oddRows.opacity(-1, 0))
         assertEquals(256, oddRows.opacity(3, 0))
     }
+
+    @Test
+    fun sparseTexelsAllocateOnlyTouchedPages() {
+        val texels = SparseAtlasTexels(1 shl 16, 1 shl 15, AtlasAlphaMask.DYNAMIC_ALPHA)
+        texels[100, 200] = 7
+        texels[163, 263] = 9
+        texels[-1, 0] = 1
+        assertEquals(2, texels.pageCount)
+        assertEquals(7, texels[100, 200])
+        assertEquals(9, texels[163, 263])
+        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, texels[101, 200])
+        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, texels[60000, 30000])
+    }
 }

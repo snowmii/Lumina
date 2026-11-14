@@ -23,7 +23,7 @@ public abstract class SodiumMeshingTaskMixin {
         at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/world/LevelSlice;getBlockState(III)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState lumina$blockEmission(LevelSlice slice, int x, int y, int z, Operation<BlockState> original) {
         BlockState state = original.call(slice, x, y, z);
-        LuminaRenderState.setLightEmission(state.getLightEmission());
+        LuminaRenderState.setBlockState(state);
         return state;
     }
 
@@ -42,7 +42,7 @@ public abstract class SodiumMeshingTaskMixin {
             }
             return output;
         } finally {
-            LuminaRenderState.clearLightEmission();
+            LuminaRenderState.clearBlockState();
         }
     }
 }

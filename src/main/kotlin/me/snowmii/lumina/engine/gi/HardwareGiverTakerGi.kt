@@ -348,10 +348,8 @@ object HardwareGiverTakerGi : AutoCloseable {
                         val biasCurrentColor = LuminaFrameProfiler.gpu(commandBuffer,
                             LuminaFrameProfiler.Zone.GPU_RR_DISOCCLUSION).use {
                             activeState.rrDisocclusion.record(commandBuffer, frame,
-                                // Ordinary opaque receivers use physical raster depth at full precision.
                                 requireBinding(frame.sceneDepth),
-                                storageGuides.getValue(HardwareGiverTakerGiLayout.DIFFUSE_OUTPUT_BINDING),
-                                requireBinding(frame.primaryOptical), requireBinding(frame.geometricNormal), descriptorSlot)
+                                storageGuides.getValue(HardwareGiverTakerGiLayout.DIFFUSE_OUTPUT_BINDING), descriptorSlot)
                         }
                         lastDirectGuides = me.snowmii.dlss.api.RayReconstructionGuides(
                             noisyColor = storageOutput.toDlss(),
@@ -364,7 +362,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                             biasCurrentColor = biasCurrentColor?.toDlss(),
                         )
                     } else {
-                        activeState.rrDisocclusion.invalidate()
                         lastDirectGuides = null
                     }
 
@@ -386,7 +383,6 @@ object HardwareGiverTakerGi : AutoCloseable {
                 if (LuminaConfig.neeAt) activeState.neeAtLights.submitted(token)
                 if (LuminaConfig.referenceMode) activeState.reference.progress.submitted(LuminaConfig.referenceSamples)
                 neeAtReprojection.submitted(frame)
-                activeState.rrDisocclusion.submitted(token)
                 takerProfiler?.submitted(token)
                 exposureMeter?.submitted(token)
                 radianceReadback?.submitted(token)

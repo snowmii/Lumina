@@ -1,5 +1,6 @@
 package me.snowmii.lumina
 
+import com.mojang.serialization.Codec
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import net.minecraft.client.Minecraft
 import net.minecraft.client.OptionInstance
@@ -56,6 +57,25 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         OptionInstance.IntRange((LuminaConfig.MIN_EXPOSURE_COMPENSATION * 10).toInt(), (LuminaConfig.MAX_EXPOSURE_COMPENSATION * 10).toInt()),
         (LuminaConfig.exposureCompensation * 10).roundToInt(),
         { LuminaConfig.exposureCompensation = it / 10.0 },
+    )
+    private val tonemapOperatorOption = OptionInstance(
+        "options.lumina.tonemap_operator",
+        OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.tonemap_operator.tooltip")
+        ),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
+        OptionInstance.Enum(
+            TonemapOperator.entries,
+            Codec.STRING.xmap(TonemapOperator::byId, TonemapOperator::id)
+        ),
+        LuminaConfig.tonemapOperator,
+        {
+            LuminaConfig.tonemapOperator = it
+            if (Lumina.mcDlssLoaded) {
+                DLSSIntegration.updateTonemapOperator(it.ordinal)
+            }
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
     )
     private val sunAzimuth = OptionInstance(
         "options.lumina.sun_azimuth", OptionInstance.noTooltip(),
@@ -211,6 +231,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(dynamicGeometryTracing)
             addBig(autoExposure)
             addBig(exposureCompensation)
+            addBig(tonemapOperatorOption)
             addBig(tyndallEffect)
             addBig(tyndallDensity)
             addBig(waterTyndallDensity)

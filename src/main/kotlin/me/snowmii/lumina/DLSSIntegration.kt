@@ -6,7 +6,6 @@ import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.vk.ImageBinding
 
-/** Loaded only when Fabric reports mc-dlss present. */
 internal object DLSSIntegration {
     fun install() {
         updateReferenceMode()
@@ -21,7 +20,6 @@ internal object DLSSIntegration {
             LuminaFrameProfiler.endWorld()
             Lumina.renderWorldIfNeeded()
         }
-        // Bind at consumption time using the live Vulkan image handles.
         RayReconstruction.guides = { Lumina.guides?.let(::guidesOf) }
     }
 
@@ -48,10 +46,12 @@ internal object DLSSIntegration {
         return !isRayReconstructionActive()
     }
 
-    fun gpuTimingLine(): String? = ClientRuntime.active().activeControls()?.gpuTimingLine()
-
     fun updateExposure(exposure: Float) {
         RayReconstruction.exposure = exposure
+    }
+
+    fun updateTonemapOperator(op: Int) {
+        RayReconstruction.tonemapOperator = op
     }
 
     fun updateReferenceMode() {
@@ -59,7 +59,6 @@ internal object DLSSIntegration {
     }
 
     fun specularReprojection() = if (RayReconstruction.enabled && !LuminaConfig.referenceMode) {
-        // Guides use jittered clip coordinates; reprojection cancels jitter in the NDC delta.
         ClientRuntime.active().activeWorldPhase()?.activeMotion?.reprojection
     } else null
 
@@ -70,5 +69,4 @@ internal object DLSSIntegration {
         frame.directGuides as? RayReconstructionGuides
 }
 
-/** Lumina image to mc-dlss guide image; only call on paths that run with mc-dlss loaded. */
 internal fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view(), image(), format())

@@ -105,11 +105,12 @@ val compileSkyCacheShader = tasks.register<Exec>("compileSkyCacheShader") {
 }
 
 val compileRrDisocclusionShader = tasks.register<Exec>("compileRrDisocclusionShader") {
-    val input = file("src/main/resources/assets/lumina/shaders/rr_disocclusion.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/rr_disocclusion.spv")
-    inputs.file(input)
+    val shaderDir = file("src/main/resources/assets/lumina/shaders")
+    val input = file("$shaderDir/rr_disocclusion.comp")
+    val output = file("$shaderDir/rr_disocclusion.spv")
+    inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
     outputs.file(output)
-    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", input, "-o", output)
+    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", "-I", shaderDir, input, "-o", output)
 }
 
 val compileExposureMeterShader = tasks.register<Exec>("compileExposureMeterShader") {

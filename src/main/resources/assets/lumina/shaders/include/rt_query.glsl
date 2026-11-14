@@ -36,7 +36,7 @@ struct LuminaGeometryInfo {
     LuminaResolvedShadingBuffer resolvedShading;
     LuminaTriangleRecordBuffer fallbackRecords;
     LuminaAttributeBuffer shading;
-    LuminaPixelBuffer mediumCells; // Medium cell codes, 18³ bytes with a one-block border; 0 if none.
+    LuminaPixelBuffer mediumCells;
     LuminaPixelBuffer texturePixels;
     uint primitiveRefBase;
     uint primitiveCount;
@@ -45,7 +45,7 @@ struct LuminaGeometryInfo {
     int sectionX;
     int sectionY;
     int sectionZ;
-    uint directLightCount; // Reserved former emitter count; always zero.
+    uint directLightCount;
 };
 #ifndef LUMINA_MAX_SECTION_GEOMETRIES
 #define LUMINA_MAX_SECTION_GEOMETRIES 8u
@@ -68,7 +68,6 @@ uint64_t luminaRecordReference(LuminaGeometryInfo info, uint index) {
     return luminaRecordReference(info.flags, info.resolvedRecords, info.fallbackRecords, index);
 }
 
-/** Direct records avoid a per-triangle pointer table; canonical placements retain indirection. */
 LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
         return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0), false);
@@ -76,26 +75,10 @@ LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     return luminaDecodeTriangleRecord(info.fallbackRecords.records[info.primitiveRefBase + prim]);
 }
 
-bool luminaLoadCandidateRecord(
-    LuminaGeometryInfo curGeom,
-    uint curPrim,
-    uint curFlags,
-    out LuminaTriangleRecord rawRec
-) {
-    if (uint64_t(curGeom.fallbackRecords) == 0ul) return false;
-    rawRec = curGeom.fallbackRecords.records[curGeom.primitiveRefBase + curPrim];
-    return true;
-}
-
-LuminaTriangle luminaLoadTriangle(uvec2 attr) {
-    return luminaLoadTriangle(geometry[attr.x], attr.y);
-}
-
-// Negative levels are per texel: |level| times the atlas emission weight (LabPBR or the vanilla rule).
 float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
     if (encodedLevel >= 0.0) return encodedLevel;
 #ifdef LUMINA_PBR_EMISSION_ATLAS
-    return -encodedLevel * textureLod(LUMINA_PBR_EMISSION_ATLAS, vec3(uv, 1.0), 0.0).g;
+    return -encodedLevel * luminaSampleMaterialLod(LUMINA_PBR_EMISSION_ATLAS, uv, 1, 0.0).g;
 #else
     return 0.0;
 #endif
@@ -108,9 +91,6 @@ const float LUMINA_RAY_T_MIN = 0.0;
 vec3 luminaOffsetRayOrigin(vec3 surfacePos, vec3 worldNormal, vec3 direction) {
     float nd = dot(direction, worldNormal);
     float side = nd >= 0.0 ? 1.0 : -1.0;
-    // Grazing sun (wall nearly perpendicular to the ray) needs a larger
-    // normal push or the query stays on the source face and skips the
-    // adjacent occluder. Cap at 0.001 so concave-edge hits still register.
     float scale = min(LUMINA_RAY_ORIGIN_MAX, LUMINA_RAY_ORIGIN_EPSILON / max(abs(nd), 0.1));
     return surfacePos + worldNormal * side * scale;
 }
@@ -125,66 +105,12 @@ float luminaCandidateAlpha(LuminaGeometryInfo info, vec2 uv) {
     return textureLod(blockAtlas, uv, 0.0).a;
 }
 
-// Dynamic textures use owned RGBA8 snapshots. Block-atlas geometry retains its existing sampler/PBR path.
 vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv) {
     if ((info.flags & 1u) == 0u) return textureLod(blockAtlas, uv, 0.0);
     uint width = info.texturePixels.words[0];
     uint height = info.texturePixels.words[1];
     uvec2 pixel = min(uvec2(clamp(uv, vec2(0.0), vec2(1.0)) * vec2(width, height)), uvec2(width - 1u, height - 1u));
     return unpackUnorm4x8(info.texturePixels.words[2u + pixel.y * width + pixel.x]);
-}
-
-
-/** Candidate alpha tests need only the two UV/material words. */
-void luminaFetchCandidateUv(
-    LuminaGeometryInfo info, uint prim, vec2 barycentric, vec3 worldPosition,
-    out vec2 uv, out float layerType
-) {
-    uint index = info.primitiveRefBase + prim;
-    uint64_t packed = luminaRecordReference(info, index);
-    uint64_t recordAddr = packed & ~uint64_t(0xFu);
-    LuminaTriangleRecordBuffer records = LuminaTriangleRecordBuffer(recordAddr);
-    LuminaTriangleRecord record = records.records[0];
-    uvec4 uv01 = record.uv01;
-    uvec4 uv2Meta = record.uv2Meta;
-    uv = luminaRecordBarycentricUv(uv01, uv2Meta, barycentric);
-    layerType = luminaRecordLayer(uv2Meta);
-}
-
-/** Vertex tint for transmitting candidates (cutout/glass) along visibility rays. */
-
-/** Texture-aware glass/cutout transmission: RGB and alpha control what gets through. */
-void luminaFetchTriangleCandidate(
-    LuminaGeometryInfo info, uint prim, vec2 barycentric, vec3 worldPosition,
-    out vec2 uv, out vec4 texel, out float layerType
-) {
-    luminaFetchCandidateUv(info, prim, barycentric, worldPosition, uv, layerType);
-    texel = luminaTextureTexel(info, uv);
-}
-
-void luminaFetchTriangleCandidate(
-    uvec2 attr, vec2 barycentric, vec3 worldPosition,
-    out vec2 uv, out vec4 texel, out float layerType
-) {
-    luminaFetchTriangleCandidate(geometry[attr.x], attr.y, barycentric, worldPosition, uv, texel, layerType);
-}
-
-void luminaFetchTriangleCandidate(
-    LuminaGeometryInfo info, uint prim, vec2 barycentric, vec3 worldPosition,
-    out vec2 uv, out vec4 texel, out bool translucentLayer
-) {
-    float layerType;
-    luminaFetchTriangleCandidate(info, prim, barycentric, worldPosition, uv, texel, layerType);
-    translucentLayer = layerType > 0.5 && layerType < 1.5;
-}
-
-void luminaFetchTriangleCandidate(
-    uvec2 attr, vec2 barycentric, vec3 worldPosition,
-    out vec2 uv, out vec4 texel, out bool translucentLayer
-) {
-    float layerType;
-    luminaFetchTriangleCandidate(geometry[attr.x], attr.y, barycentric, worldPosition, uv, texel, layerType);
-    translucentLayer = layerType > 0.5 && layerType < 1.5;
 }
 
 struct LuminaBounceHit {
@@ -207,6 +133,7 @@ struct LuminaBounceHit {
     float lod;
     bool blockMaterial;
     bool particle;
+    bool thin;
 };
 
 LuminaBounceHit luminaEmptyBounceHit() {
@@ -230,10 +157,10 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.lod = 0.0;
     hit.blockMaterial = true;
     hit.particle = false;
+    hit.thin = false;
     return hit;
 }
 
-/** Interpolated hit UV. */
 vec2 luminaTriangleHitUv(LuminaTriangle tri, vec2 barycentric, vec3 worldPosition) {
     return tri.uv0 * (1.0 - barycentric.x - barycentric.y) + tri.uv1 * barycentric.x + tri.uv2 * barycentric.y;
 }
@@ -257,7 +184,7 @@ LuminaBounceHit luminaMakeBounceHit(
     hit.tint = tri.tint;
     hit.translucentLayer = tri.layer == 1u;
     hit.cutoutLayer = tri.layer == 2u;
-    // Positive ray footprints are sampled once at their final UV/LOD by luminaFilterHit.
+    hit.thin = tri.thin;
     bool sampleMaterial = footprint <= 0.0;
     hit.emissionLevel = sampleMaterial ? luminaResolveEmissionLevel(tri.emissionLevel, hit.uv) : 0.0;
     hit.texel = sampleMaterial ? textureLod(blockAtlas, hit.uv, 0.0) : vec4(0.0);
@@ -271,7 +198,12 @@ LuminaHitSurface luminaSurfaceFromRayHit(LuminaBounceHit hit, vec3 normal, float
     if (hit.blockMaterial) {
         LuminaHitSurface surface = luminaSurfaceFromHit(hit.texel, hit.tint, hit.uv, normal,
             hit.tangent, handedness, outgoing, hit.lod);
-        if (!hit.cutoutLayer && !hit.translucentLayer) {
+        if (hit.translucentLayer) {
+            if (surface.material.ior >= 1.38) {
+                surface.material.transmissionWeight = 1.0;
+                surface.material.diffuseWeight = 0.0;
+            }
+        } else if (!hit.thin) {
             surface.material.transmissionWeight = 0.0;
         }
         return surface;
@@ -287,7 +219,6 @@ LuminaHitSurface luminaSurfaceFromRayHit(LuminaBounceHit hit, vec3 normal, float
     return surface;
 }
 
-// Ray-cone footprint selects the atlas mip and clamps the sample into the triangle's sprite.
 void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout LuminaBounceHit hit) {
     if (footprint <= 0.0) return;
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
@@ -295,7 +226,6 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     vec2 uvMax = max(tri.uv0, max(tri.uv1, tri.uv2));
     vec2 regionTexels = (uvMax - uvMin) * atlasSize;
 
-    // Density: in Minecraft, standard block face textures have ~16 texels per block meter (or larger with HD packs).
     float density = max(max(regionTexels.x, regionTexels.y), 16.0);
     float facing = max(abs(dot(hit.geometricNormal, direction)), 0.05);
     float texels = footprint * density / facing;
@@ -303,12 +233,11 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     float maxLod = float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaMaterialAtlas)) - 1);
     hit.lod = clamp(floor(log2(max(texels, 1.0)) + 0.5), 0.0, max(maxLod, 0.0));
 
-    // Keep the selected mip's texel centre inside the triangle's atlas region.
     vec2 inset = min(vec2(0.5) * exp2(hit.lod) / atlasSize, (uvMax - uvMin) * 0.5);
     hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
     hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
     hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
-        : -tri.emissionLevel * textureLod(luminaMaterialAtlas, vec3(hit.uv, 1.0), hit.lod).g;
+        : -tri.emissionLevel * luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g;
 }
 
 bool luminaRayQueryNearestMaterial(
@@ -326,7 +255,6 @@ bool luminaRayQueryNearestMaterial(
 #endif
     rayQueryEXT query;
     uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT;
-    // Contact probes must inspect material layers even for hardware-opaque geometry.
     if (skipDielectrics) queryFlags |= gl_RayFlagsNoOpaqueEXT;
     rayQueryInitializeEXT(
         query, sceneTlas, queryFlags, 0xFFu,
@@ -400,8 +328,6 @@ bool luminaRayQueryNearestMaterial(
 #endif
             continue;
         }
-        // Glass coverage is independent of alpha, including completely clear texels.
-        // Its color/optics are fetched only for the final committed hit. Particles keep alpha coverage.
         if (layerType > 0.5 && layerType < 1.5 && (curFlags & 16u) == 0u) {
 #ifdef LUMINA_PROFILE_TAKER
             LUMINA_PROFILE_END(3, alphaTest);
@@ -438,8 +364,6 @@ bool luminaRayQueryNearestMaterial(
         LUMINA_PROFILE_BEGIN(confirmHit);
 #endif
         nearestT = hitT;
-        // Confirming accepted non-opaque candidates lets ray query choose them against
-        // generated opaque intersections. Read only the final committed nearest surface.
         rayQueryConfirmIntersectionEXT(query);
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_END(7, confirmHit);
@@ -461,12 +385,9 @@ bool luminaRayQueryNearestMaterial(
     if ((committedGeom.flags & 8u) != 0u) {
         mat3 objectToWorld = mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true));
         mat3 worldToObject = mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true));
-        // Records store the triangle winding normal. Reflections reverse that winding;
-        // the paired tangent handedness is unchanged when the normal follows it.
         float orientation = determinant(objectToWorld) < 0.0 ? -1.0 : 1.0;
         tri.normal = normalize(transpose(worldToObject) * tri.normal) * orientation;
         vec3 tangent = objectToWorld * tri.tangent;
-        // Hit shading normalizes valid tangents and supplies a basis for missing ones.
         tri.tangent = tangent - tri.normal * dot(tri.normal, tangent);
     }
     result = luminaMakeBounceHit(worldOrigin, direction, hitT, tri, bary, footprint);
@@ -480,17 +401,16 @@ bool luminaRayQueryNearestMaterial(
         if (result.particle) {
             LuminaTriangleRecord rec = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + attr.y];
             result.texel.a *= unpackUnorm4x8(rec.frame.w).a;
-            // Billboards face the camera; shade with world up like the raster primary.
             result.geometricNormal = vec3(0.0, 1.0, 0.0);
         }
         result.emissionLevel = tri.emissionLevel;
     }
     if (result.translucentLayer && result.blockMaterial) {
-        vec4 properties = textureLod(luminaMaterialAtlas, vec3(result.uv, 1.0), result.lod);
+        vec4 properties = luminaSampleMaterialLod(luminaMaterialAtlas, result.uv, 1, result.lod);
         uint packedProperties = uint(round(properties.a * 255.0));
         result.isWater = (packedProperties & 64u) != 0u;
         float materialIor = result.isWater ? LUMINA_WATER_IOR : 1.5;
-        result.transmissionWeight = result.isWater ? 1.0 : float(packedProperties & 63u) / 63.0;
+        result.transmissionWeight = 1.0;
         result.ior = result.isWater ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
         if (tri.emissionLevel < 0.0) {
             result.emissionLevel = -tri.emissionLevel * properties.g;
@@ -509,9 +429,6 @@ bool luminaRayQueryNearestMaterial(
     return luminaRayQueryNearestMaterial(worldOrigin, direction, maxDistance, coneWidth, coneSpread, false, result);
 }
 
-// At a shared glass/solid plane, traversal may commit either triangle. Once the
-// glass is selected, the ordinary outgoing offset would skip the solid entirely.
-// Re-query just the offset-sized neighbourhood, ignoring dielectric candidates.
 bool luminaResolveDielectricContact(
     vec3 direction, float footprint, float coneSpread, inout LuminaBounceHit hit
 ) {
@@ -525,9 +442,6 @@ bool luminaResolveDielectricContact(
     return true;
 }
 
-// Minecraft glass is a full block (faces on block boundaries) or a pane (faces at 7/16 and
-// 9/16). Returns the slab thickness behind an axis-aligned entry face, or 0 when unknown.
-// Scene positions are offset by whole blocks, so their fractions are block-local.
 float luminaGlassThickness(vec3 position, vec3 faceNormal) {
     vec3 a = abs(faceNormal);
     if (max(a.x, max(a.y, a.z)) < 0.999) return 0.0;
@@ -538,33 +452,27 @@ float luminaGlassThickness(vec3 position, vec3 faceNormal) {
     return 0.0;
 }
 
-// Medium cell codes, matching SectionCapture.mediumCells. Waterlogged and partial blocks read as
-// OTHER; water cells can still hold entities the map cannot see, so only glass shadow
-// connections walk water (atWalkWater), and paths always trace it.
 const uint LUMINA_CELL_AIR = 0u;
 const uint LUMINA_CELL_WATER = 1u;
-const uint LUMINA_CELL_GLASS = 2u; // 2..18: one code per glass block type
+const uint LUMINA_CELL_GLASS = 2u;
 const uint LUMINA_CELL_OTHER = 255u;
 
 uint luminaMediumCell(LuminaGeometryInfo info, ivec3 local) {
     uint index = uint(((local.y + 1) * 18 + (local.z + 1)) * 18 + (local.x + 1));
-    return (info.mediumCells.words[index >> 2u] >> ((index & 3u) * 8u)) & 255u;
+    uint code = (info.mediumCells.words[index / 6u] >> ((index % 6u) * 5u)) & 31u;
+    return code == 31u ? LUMINA_CELL_OTHER : code;
 }
 
 struct LuminaGlassCrossing {
-    float distance;     // travelled inside the glass; 0: unresolved, trace inside instead
-    vec3 position;      // on the exit face
-    vec3 exitNormal;    // outward normal of the exit face
-    vec3 direction;     // refracted out of the exit face
-    float transmission; // exit Fresnel transmission
-    uint exitCell;      // LUMINA_CELL_AIR or LUMINA_CELL_WATER
-    float stop;         // a glass block's walk met a solid cell after this distance; 0: it did not
+    float distance;
+    vec3 position;
+    vec3 exitNormal;
+    vec3 direction;
+    float transmission;
+    uint exitCell;
+    float stop;
 };
 
-// Crosses glass from its entry face without a ray. Panes exit their far face; glass blocks walk
-// their section's cells to the first cell of another kind. The exit refracts into that cell's
-// medium; total internal reflection mirrors the direction and keeps walking.
-// faceNormal points out of the entry face; insideDirection is already refracted.
 LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 insideDirection, float ior, uint table) {
     LuminaGlassCrossing crossing;
     crossing.distance = 0.0;
@@ -613,13 +521,13 @@ LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 inside
                 crossing.exitCell = code;
                 break;
             }
-            dir[axis] = -dir[axis]; // total internal reflection
+            dir[axis] = -dir[axis];
         }
         exit = position + (p - start);
     }
     float outside = crossing.exitCell == LUMINA_CELL_WATER ? LUMINA_WATER_IOR : 1.0;
     vec3 refracted = refract(dir, -exitNormal, ior / outside);
-    if (dot(refracted, refracted) <= 1.0e-8) return crossing; // TIR at a pane cannot happen
+    if (dot(refracted, refracted) <= 1.0e-8) return crossing;
     crossing.distance = travelled;
     crossing.position = exit;
     crossing.exitNormal = exitNormal;
@@ -628,8 +536,6 @@ LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 inside
     return crossing;
 }
 
-// Glass entered from air that luminaCrossGlass can cross. Its entry face has no coincident
-// solid behind it, so it needs no contact probe.
 bool luminaWalkableGlass(LuminaBounceHit hit, vec3 direction) {
     if (hit.isWater || dot(hit.geometricNormal, direction) >= 0.0) return false;
     float slab = luminaGlassThickness(hit.position, hit.geometricNormal);
@@ -643,16 +549,15 @@ bool luminaWalkableGlass(LuminaBounceHit hit, vec3 direction) {
     return code >= LUMINA_CELL_GLASS && code != LUMINA_CELL_OTHER;
 }
 
-// Per-block divergence of a water hit's mapped normal in its plane: positive under crests, which
-// focus transmitted light. Map +x follows the tangent (+u), +y the bitangent (-v).
-// ponytail: assumes 16 texels per block (vanilla water); other pack resolutions only rescale it.
 float luminaWaterNormalDivergence(LuminaBounceHit hit) {
     float lod = max(hit.lod, 0.0);
+    LuminaMaterialUv mapped = luminaRemapMaterialUv(luminaMaterialAtlas, hit.uv);
+    if (!mapped.mapped) return 0.0;
     vec2 step = exp2(lod) / vec2(textureSize(luminaMaterialAtlas, 0).xy);
-    float dx = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(hit.uv + vec2(step.x, 0.0), 0.0), lod).rg).x -
-        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(hit.uv - vec2(step.x, 0.0), 0.0), lod).rg).x;
-    float dy = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(hit.uv - vec2(0.0, step.y), 0.0), lod).rg).y -
-        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(hit.uv + vec2(0.0, step.y), 0.0), lod).rg).y;
+    float dx = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv + vec2(step.x, 0.0), 0.0), lod).rg).x -
+        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv - vec2(step.x, 0.0), 0.0), lod).rg).x;
+    float dy = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv - vec2(0.0, step.y), 0.0), lod).rg).y -
+        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv + vec2(0.0, step.y), 0.0), lod).rg).y;
     return (dx + dy) * 16.0 / (2.0 * exp2(lod));
 }
 
@@ -668,7 +573,7 @@ vec3 luminaDielectricInterfaceNormal(LuminaBounceHit hit, vec3 direction) {
         t = normalize(t);
     }
     vec3 b = -normalize(cross(n, t)) * hit.tangentHandedness;
-    vec3 mapped = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(hit.uv, 0.0), hit.lod).rg);
+    vec3 mapped = luminaDecodeNormalXY(luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 0, hit.lod).rg);
     vec3 normal = normalize(t * mapped.x + b * mapped.y + n * mapped.z);
     if (!entering) { normal = -normal; n = -n; }
     return dot(normal, -direction) > 0.0 ? normal : n;

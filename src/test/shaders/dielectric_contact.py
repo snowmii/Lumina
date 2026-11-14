@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'build/sky-test-python'))
 import moderngl
 
 source = (ROOT / 'src/main/resources/assets/lumina/shaders/include/rt_query.glsl').read_text(encoding="utf-8")
-helper = source[source.index('bool luminaResolveDielectricContact('):source.index('// Minecraft glass is a full block')]
+helper = source[source.index('bool luminaResolveDielectricContact('):source.index('float luminaGlassThickness(')]
 shader = '''#version 430
 layout(local_size_x=1) in;
 layout(std430,binding=0) buffer Results { vec4 result; };
@@ -22,7 +22,7 @@ uniform bool blocker, translucent;
 struct LuminaBounceHit { vec3 position; float distance; bool translucentLayer; };
 bool luminaRayQueryNearestMaterial(vec3 origin, vec3 direction, float range, float width, float spread,
     bool skipDielectrics, out LuminaBounceHit hit) {
-    if (!skipDielectrics) return false; // The probe must reject the glass plane itself.
+    if (!skipDielectrics) return false;
     float t=(1.0+gap-origin.z)/direction.z;
     if (!blocker || t<0.0 || t>range) return false;
     hit.position=origin+direction*t;

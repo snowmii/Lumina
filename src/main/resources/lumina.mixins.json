@@ -37,6 +37,7 @@
     "LevelRendererIndexedDrawMixin",
     "LightmapMixin",
     "MinecraftMixin",
+    "ModelManagerMixin",
     "ProjectionMatrixBufferMixin",
     "RenderSystemMixin",
     "RenderTypeAccessor",
@@ -60,7 +61,8 @@
     "sodium.SodiumRenderSectionMixin",
     "sodium.SodiumFogOcclusionMixin",
     "sodium.SodiumCompactVertexMixin",
-    "sodium.SodiumBlockLightingMixin"
+    "sodium.SodiumBlockLightingMixin",
+    "sodium.SodiumTerrainLayerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -10,6 +10,7 @@ layout(location = 8) in vec3 luminaViewPosition;
 layout(location = 9) in vec4 luminaTint;
 layout(location = 10) in float luminaVanillaEmission;
 layout(location = 11) in float luminaSkyExposure;
+layout(location = 13) flat in float luminaThinSheet;
 
 #define UseRgss (u_UseRGSS ? 1 : 0)
 #define LUMINA_FILTERED_MATERIAL
@@ -26,6 +27,6 @@ layout(location = 6) out vec4 luminaGeometricNormal;
 
 void main() {
     luminaShadeTerrain(u_BlockTex, texCoord0, u_TexelSize, u_UseRGSS,
-        luminaTint, luminaViewPosition, vec3(0.0), luminaVanillaEmission, luminaSkyExposure
+        luminaTint, luminaViewPosition, vec3(0.0), luminaVanillaEmission, luminaThinSheet, luminaSkyExposure
     );
 }

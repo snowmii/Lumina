@@ -4,21 +4,6 @@ layout(local_size_x = 64) in;
 #include "include/path_trace_interface.glsl"
 #include "include/nee_at_data.glsl"
 
-// One workgroup rebuilds the sky partition every frame from the per-frame GPU sky table,
-// as RTXPT's environment baker does: parallel weights, 4 lanes per split, no early-out key.
-vec3 environmentRadiance(uvec3 n) {
-    vec3 sum = vec3(0.0);
-    for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
-        vec2 uv = (vec2(n.yz) + (vec2(x, y) + 0.5) * 0.25) / float(n.x);
-        sum += atSky(atSquareToSphere(uv));
-    }
-    return sum * (1.0 / 16.0);
-}
-
-float environmentWeight(uvec3 n) {
-    return max(luminaLuminance(environmentRadiance(n)) * (4.0 * AT_PI) / float(n.x * n.x), 1e-8);
-}
-
 shared uvec3 nodes[AT_ENV_COUNT];
 shared float weights[AT_ENV_COUNT];
 shared vec3 nodeRad[AT_ENV_COUNT];
@@ -32,11 +17,9 @@ shared uint chosenIndex;
 void main() {
     uint lane = gl_LocalInvocationIndex;
     uint envBase = at[21];
-    // Previous partition for the history remap (atRemap).
     for (uint i = lane; i < AT_ENV_COUNT; i += 64u)
         at[at[23] + i] = at[9] != 0u ? at[envBase + i * 8u] : atPackNode(uvec3(4, 0, 0));
 
-    // Parallel initial 16 nodes (4x4 grid at level 2) across 4 passes
     for (uint baseNode = 0u; baseNode < 16u; baseNode += 4u) {
         uint child = lane >> 4u;
         uint s = lane & 15u;
@@ -133,8 +116,6 @@ void main() {
         float power = pow(weights[i], 0.8);
         powers[i] = power;
         at[envBase + i * 8u + 1u] = floatBitsToUint(power);
-        // Stock RTXPT keeps the quad's baked RGB beside its sampling weight.
-        // Candidates use this cheap target; the selected visible sample evaluates the exact sky.
         vec3 radiance = nodeRad[i];
         for (uint c = 0u; c < 3u; ++c) at[envBase + i * 8u + 2u + c] = floatBitsToUint(radiance[c]);
         at[envBase + i * 8u + 5u] = floatBitsToUint(max(max(max(radiance.r, radiance.g), radiance.b), 1e-8));

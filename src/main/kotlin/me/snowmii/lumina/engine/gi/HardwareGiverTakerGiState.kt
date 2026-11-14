@@ -16,7 +16,6 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
     fun invalidate() {
         reference.invalidate()
         neeAtLights.invalidate()
-        rrDisocclusion.invalidate()
     }
 
     override fun close() {

@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin;
 
+import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaRenderState;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -21,14 +22,15 @@ public interface VertexConsumerMixin {
     )
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packedLight = instance.getLightCoordsWithEmission(vertex, emissionLevel);
-        int vanillaEmission = Math.max(emissionLevel, LuminaRenderState.lightEmission());
-        return LuminaRenderState.packEmissionAndNormal(packedLight, vanillaEmission);
+        if (!LuminaConfig.INSTANCE.getEnabled()) return packedLight;
+        return LuminaRenderState.packEmissionAndNormal(packedLight, LuminaRenderState.quadEmission(emissionLevel));
     }
 
     @Inject(method = "putBlockBakedQuad", at = @At("HEAD"))
     private void lumina$captureBakedQuad(
         float x, float y, float z, BakedQuad quad, QuadInstance instance, CallbackInfo ci
     ) {
+        if (!LuminaConfig.INSTANCE.getEnabled()) return;
         LuminaRenderState.setQuad(quad);
     }
 
@@ -36,6 +38,7 @@ public interface VertexConsumerMixin {
     private void lumina$clearBakedQuad(
         float x, float y, float z, BakedQuad quad, QuadInstance instance, CallbackInfo ci
     ) {
+        if (!LuminaConfig.INSTANCE.getEnabled()) return;
         LuminaRenderState.clearQuad();
     }
 }

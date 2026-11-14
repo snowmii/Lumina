@@ -18,8 +18,6 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[3]
 assets = root / "src/main/resources/assets"
 
-# Skylight contract: both vertex backends decode native packed light, and
-# both fragment paths forward it into the packed guide (without scaling radiance).
 vanilla_vertex = (assets / "lumina/shaders/core/vanilla_terrain.vsh").read_text(encoding="utf-8")
 sodium_vertex = (assets / "lumina/shaders/core/sodium_terrain.vsh").read_text(encoding="utf-8")
 vanilla_fragment = (assets / "lumina/shaders/core/vanilla_terrain.fsh").read_text(encoding="utf-8")
@@ -38,6 +36,11 @@ assert "location = 11" in block_fragment and "luminaSkyExposure" in block_fragme
 assert "layerMarker + 0.25 * clamp(skyExposure, 0.0, 1.0)" in terrain_surface
 assert "uv, vanillaEmissionLevel, 0.5" in terrain_surface
 assert "luminaVanillaEmission, luminaSkyExposure" in block_fragment
+terrain_fragment = (assets / "lumina/shaders/include/terrain_fragment.glsl").read_text(encoding="utf-8")
+for source in (vanilla_vertex, sodium_vertex, vanilla_fragment, sodium_fragment):
+    assert "location = 13" in source and "luminaThinSheet" in source and "luminaUniformGlow" not in source
+assert "uniformGlow" not in terrain_fragment and "uniformGlow" not in terrain_surface
+assert "_material_params >> 7u" in sodium_vertex and "UV2.y & 1" in vanilla_vertex
 if args.check_only:
     print("Skylight transport wiring checks passed")
     raise SystemExit(0)
@@ -69,7 +72,6 @@ with zipfile.ZipFile(args.minecraft) as minecraft, zipfile.ZipFile(args.sodium) 
         ("sodium_terrain", ["ALPHA_CUTOUT=0.5"]),
         ("sodium_terrain", ["LUMINA_TRANSLUCENT_LAYER", "ALPHA_CUTOUT=0.1"]),
     ]
-    # Temporary expanded shaders and SPIR-V never escape this directory.
     test_directory = root / "build/terrain-shader-tests"
     test_directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="terrain-shaders-", dir=test_directory) as directory:

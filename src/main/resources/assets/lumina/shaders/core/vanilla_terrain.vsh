@@ -35,6 +35,7 @@ layout(location = 9) out vec4 luminaTint;
 layout(location = 10) out float luminaVanillaEmission;
 layout(location = 11) out float luminaSkyExposure;
 layout(location = 12) flat out vec3 luminaViewNormal;
+layout(location = 13) flat out float luminaThinSheet;
 #endif
 
 void main() {
@@ -48,6 +49,7 @@ void main() {
     luminaViewPosition = viewPos.xyz;
     luminaTint = Color;
     luminaVanillaEmission = float(UV2.x & 15) / 15.0;
+    luminaThinSheet = float(UV2.y & 1);
     luminaSkyExposure = float((UV2.y >> 4) & 15) / 15.0;
     vec3 worldNormal = luminaUnpackNormal(UV2);
     if (dot(worldNormal, worldNormal) > 0.5) {

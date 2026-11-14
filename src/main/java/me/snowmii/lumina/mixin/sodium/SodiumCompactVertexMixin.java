@@ -12,21 +12,23 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = CompactChunkVertex.class, remap = false)
 public abstract class SodiumCompactVertexMixin {
+    private static final int COMPACT_POSITION_BITS_MASK = 0x3fffffff;
+    private static final int PACKED_EMISSION_SHIFT = 30;
+
     @Inject(method = "getEncoder", at = @At("RETURN"), cancellable = true)
     private void lumina$encodeEmission(CallbackInfoReturnable<ChunkVertexEncoder> cir) {
         ChunkVertexEncoder encoder = cir.getReturnValue();
         cir.setReturnValue((ptr, material, vertices, section) -> {
             if (!LuminaConfig.INSTANCE.getEnabled()) return encoder.write(ptr, material, vertices, section);
-            // Preserve tint while removing baked AO/directional lighting for path transport.
             for (var vertex : vertices) vertex.ao = 1.0f;
             long end = encoder.write(ptr, material, vertices, section);
-            int emission = Math.clamp(LuminaRenderState.lightEmission(), 0, 15);
-            // Each packed position word uses 30 bits. Keep the 20-byte Sodium layout
-            // and use the four otherwise unused bits for vanilla block emission.
+            float u = (vertices[0].u + vertices[1].u + vertices[2].u + vertices[3].u) * 0.25f;
+            float v = (vertices[0].v + vertices[1].v + vertices[2].v + vertices[3].v) * 0.25f;
+            int emission = LuminaRenderState.terrainEmitsAt(u, v) ? Math.clamp(LuminaRenderState.lightEmission(), 0, 15) : 0;
             for (int vertex = 0; vertex < 4; vertex++) {
                 long address = ptr + (long) vertex * CompactChunkVertex.STRIDE;
-                MemoryUtil.memPutInt(address, (MemoryUtil.memGetInt(address) & 0x3fffffff) | ((emission & 3) << 30));
-                MemoryUtil.memPutInt(address + 4, (MemoryUtil.memGetInt(address + 4) & 0x3fffffff) | ((emission >>> 2) << 30));
+                MemoryUtil.memPutInt(address, (MemoryUtil.memGetInt(address) & COMPACT_POSITION_BITS_MASK) | ((emission & 3) << PACKED_EMISSION_SHIFT));
+                MemoryUtil.memPutInt(address + 4, (MemoryUtil.memGetInt(address + 4) & COMPACT_POSITION_BITS_MASK) | ((emission >>> 2) << PACKED_EMISSION_SHIFT));
             }
             return end;
         });

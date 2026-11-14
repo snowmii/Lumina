@@ -1,4 +1,4 @@
-"""Render production terrain G-buffer outputs with water/glass and IOR overrides."""
+"""Render production terrain G-buffer outputs with water and clear glass (translucent-layer texels)."""
 from pathlib import Path
 import math
 import re
@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "build/sky-test-python"))
 import moderngl
 
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
+LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0
 
 
 def expand(source):
@@ -19,11 +20,13 @@ def expand(source):
 
 source = expand((Path(__file__).parent / "test_raster_surface.frag").read_text(encoding="utf-8"))
 source = source.replace("#version 450", "#version 450\n#define LUMINA_TRANSLUCENT_LAYER")
-source = source.replace("layout(location = 0)", "uniform float packedIor, ripple;\nlayout(location = 0)", 1)
+source = source.replace("layout(location = 0)", "uniform float packedProps, ripple;\nlayout(location = 0)", 1)
 source = source.replace("material.tangentNormal = vec3(0.0, 0.0, 1.0);", "material.tangentNormal = normalize(vec3(ripple, 0, 1));")
 source = source.replace("vec3(0.0, 0.0, -5.0)", "vec3((gl_FragCoord.xy - vec2(2)) * .1, -5)")
 source = source.replace("vec2 uv = vec2(0.5, 0.5);", "vec2 uv = gl_FragCoord.xy / 4.;")
-source = source.replace("material.ior = 1.5;", "material.ior = luminaDecodeMaterial(vec4(0),vec4(0),vec4(0,0,1,packedIor)).ior; material.transmissionWeight = 1.0;")
+source = source.replace("material.ior = 1.5;",
+                        "LuminaMaterial decoded = luminaDecodeMaterial(vec4(0), vec4(0, 0, 0, packedProps), vec3(0));"
+                        " material.ior = decoded.ior; material.transmissionWeight = decoded.transmissionWeight;")
 source = source.replace("vec4(0.8, 0.8, 0.8, 1.0)", "vec4(.02,.06,.1,.8)")
 source = source.replace("viewPosition, uv, 0.0)", "viewPosition, vec3(0,0,1), uv, 0.0)")
 ctx = moderngl.create_standalone_context(require=450)
@@ -38,27 +41,26 @@ framebuffer = ctx.framebuffer(textures)
 framebuffer.use()
 vao = ctx.vertex_array(program, [])
 cases = 0
-for water, base_ior in ((True,1.333),(False,1.5)):
-    for emission_mapped in (0,128):
-        packed = round((base_ior-1)/2*127)
-        decoded = 1+2*packed/127
-        program["packedIor"].value = (packed+emission_mapped)/255
-        for override in (0.,1.,1.333,2.5):
-            ubo.write(struct.pack("4f",0,override,0,0))
-            vao.render(vertices=3)
-            optical = struct.unpack("4f",framebuffer.read(viewport=(1,1,1,1),attachment=5,components=4,dtype="f4"))
-            material = struct.unpack("4f",framebuffer.read(viewport=(1,1,1,1),attachment=4,components=4,dtype="f4"))
-            assert optical[0] == (2 if water else 1), (water,override,optical)
-            assert math.isclose(optical[2],decoded if water or override==0 else override,abs_tol=1e-6)
-            if water:
-                assert material == (1.,1.,1.,0.), material
-            else:
-                assert material[0] < .01 and material[3] == 1, material
-            cases += 1
-print(f"Water identity and IOR override: {cases} raster GPU cases passed")
+for water, subsurface in ((True, 0), (False, 0), (False, 32)):
+    program["packedProps"].value = ((64 if water else 0) | subsurface) / 255
+    for override in (0., 1., 1.333, 2.5):
+        ubo.write(struct.pack("4f",0,override,0,0))
+        vao.render(vertices=3)
+        optical = struct.unpack("4f",framebuffer.read(viewport=(1,1,1,1),attachment=5,components=4,dtype="f4"))
+        material = struct.unpack("4f",framebuffer.read(viewport=(1,1,1,1),attachment=4,components=4,dtype="f4"))
+        if water:
+            assert optical[0] == 2, (water, override, optical)
+            assert math.isclose(optical[2], LUMINA_WATER_IOR, abs_tol=1e-6), optical
+            assert material == (1.,1.,1.,0.), material
+        else:
+            assert optical[0] == 1, (water, override, optical)
+            assert math.isclose(optical[2], override if override > 0 else 1.5, abs_tol=1e-6), optical
+            assert material[0] < .01 and material[3] == 0, material
+        cases += 1
+print(f"Water and translucent-layer glass identity and IOR override: {cases} raster GPU cases passed")
 
-for water, ior in ((True, 1.333), (False, 1.5)):
-    program["packedIor"].value = round((ior - 1) / 2 * 127) / 255
+for water in (True, False):
+    program["packedProps"].value = (64 if water else 0) / 255
     ubo.write(struct.pack("4f", 0, 0, 0, 0))
     normals = []
     for ripple in (-.3, 0., .3):
@@ -75,7 +77,6 @@ for water, ior in ((True, 1.333), (False, 1.5)):
         assert normals[0] == normals[1] == normals[2], normals
 print("Animated water normals move raster guides; glass and geometry remain stable")
 
-# Ray-hit interfaces must use the same animated atlas, on both sides of the sheet.
 ray_source = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
 hit_type = ray_source[ray_source.index("struct LuminaBounceHit {"):ray_source.index("LuminaBounceHit luminaEmptyBounceHit()")]
 interface_start = ray_source.index("vec3 luminaDielectricInterfaceNormal(")

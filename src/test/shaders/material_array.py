@@ -50,10 +50,10 @@ void main() {
         if (selectedLayer == 0) expected = UseRgss == 1 ? sampleRGSS(normalReference, uv, pixelSize) : sampleNearest(normalReference, uv, pixelSize);
         if (selectedLayer == 1) expected = UseRgss == 1 ? sampleRGSS(materialReference, uv, pixelSize) : sampleNearest(materialReference, uv, pixelSize);
     } else {
-        LuminaMaterial a = luminaMaterialAtFiltered(uv, pixelSize);
+        LuminaMaterial a = luminaMaterialAtFiltered(uv, pixelSize, vec3(0.5));
         LuminaMaterial b = luminaDecodeMaterial(
             referenceSample(normalReference, uv, pixelSize),
-            referenceSample(materialReference, uv, pixelSize));
+            referenceSample(materialReference, uv, pixelSize), vec3(0.5));
         sampled = vec4(length(a.tangentNormal - b.tangentNormal), abs(a.ambientOcclusion - b.ambientOcclusion),
             length(a.specularF0 - b.specularF0), abs(a.linearRoughness - b.linearRoughness));
         sampled += vec4(abs(a.diffuseWeight - b.diffuseWeight), abs(a.emissionStrength - b.emissionStrength),
@@ -66,7 +66,7 @@ void main() {
 program = ctx.program(vertex_shader="""#version 430
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}
 """, fragment_shader=header + body)
-layers = [bytes((37 * layer + 17 * x + 11 * y + 23 * channel) % 256
+layers = [bytes(10 if layer == 1 and channel == 2 else (37 * layer + 17 * x + 11 * y + 23 * channel) % 256
                for y in range(32) for x in range(32) for channel in range(4)) for layer in range(2)]
 materials = ctx.texture_array((32, 32, 2), 4, b"".join(layers))
 references = [ctx.texture((32, 32), 4, pixels) for pixels in layers]
@@ -95,8 +95,6 @@ for scale in (.125, .5, .75, 1., 2., 4.):
             cases += 1
 print(f"Material array: {cases} raster GPU cases preserve layer decoding, nearest/RGSS filtering and mips")
 
-# Give each color mip a constant, distinct value. The expected level follows the
-# known 4-texel/pixel footprint, independently of the production sampling helpers.
 color_program = ctx.program(vertex_shader="""#version 430
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}
 """, fragment_shader=header + """
@@ -126,7 +124,6 @@ for bias in (0.0, -1.58468075, -2.0):
         color_vao.render(vertices=3)
         red = struct.unpack("1024f", outputs[0].read())[::4]
         target = max(0.0, 2.0 + bias) / 5.0
-        # Hardware gradient LOD/interpolation has finite sub-mip precision.
         assert max(abs(value - target) for value in red) < 1e-3, (bias, rgss, target, red[0])
 print("Raster mip bias: 6 GPU cases select the expected mip for gradient and explicit RGSS LOD paths")
 

@@ -1,0 +1,44 @@
+#ifndef LUMINA_MATERIAL_ATLAS_UV_GLSL
+#define LUMINA_MATERIAL_ATLAS_UV_GLSL
+
+struct LuminaMaterialUv {
+    vec2 uv;
+    vec2 scale;
+    bool mapped;
+};
+
+uvec4 luminaMaterialLookupBytes(sampler2DArray atlas, ivec2 xy) {
+    return uvec4(round(texelFetch(atlas, ivec3(xy, 2), 0) * 255.0));
+}
+
+uvec4 luminaMaterialLookupHeader(sampler2DArray atlas, ivec3 size) {
+    return size.z == 3 ? luminaMaterialLookupBytes(atlas, ivec2(0)) : uvec4(0u);
+}
+
+LuminaMaterialUv luminaRemapMaterialUv(sampler2DArray atlas, vec2 uv) {
+    ivec3 size = textureSize(atlas, 0);
+    uvec4 header = luminaMaterialLookupHeader(atlas, size);
+    if (header.w != 167u || any(greaterThan(header.xy, uvec2(14u))) || header.z > min(header.x, header.y))
+        return LuminaMaterialUv(uv, vec2(1.0), true);
+    uvec2 originalSize = uvec2(1u) << header.xy;
+    vec2 pixel = uv * vec2(originalSize);
+    uvec2 cell = uvec2(clamp(floor(pixel), vec2(0), vec2(originalSize - 1u))) >> header.z;
+    uint index = 1u + cell.y * (originalSize.x >> header.z) + cell.x;
+    uvec4 offset = luminaMaterialLookupBytes(atlas, ivec2(index % uint(size.x), index / uint(size.x)));
+    if (all(equal(offset, uvec4(0u)))) return LuminaMaterialUv(uv, vec2(1.0), false);
+    ivec2 delta = ivec2((offset.xz << 8u) | offset.yw) - ivec2(32768);
+    return LuminaMaterialUv((pixel + vec2(delta)) / vec2(size.xy), vec2(originalSize) / vec2(size.xy), true);
+}
+
+vec4 luminaDefaultMaterialLayer(int layer) {
+    return layer == 0 ? vec4(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0)
+        : vec4(1.0, 1.0, 10.0 / 255.0, 0.0);
+}
+
+vec4 luminaSampleMaterialLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {
+    LuminaMaterialUv mapped = luminaRemapMaterialUv(atlas, uv);
+    if (!mapped.mapped) return luminaDefaultMaterialLayer(layer);
+    return textureLod(atlas, vec3(mapped.uv, float(layer)), lod);
+}
+
+#endif

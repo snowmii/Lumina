@@ -22,6 +22,7 @@ layout(location = 8) out vec3 luminaViewPosition;
 layout(location = 9) out vec4 luminaTint;
 layout(location = 10) out float luminaVanillaEmission;
 layout(location = 11) out float luminaSkyExposure;
+layout(location = 13) flat out float luminaThinSheet;
 
 void main() {
     _vert_init();
@@ -33,6 +34,7 @@ void main() {
     luminaTint = _vert_color;
     uint emission = (a_Position.x >> 30u) | ((a_Position.y >> 30u) << 2u);
     luminaVanillaEmission = float(emission) / 15.0;
+    luminaThinSheet = float((_material_params >> 7u) & 1u);
     luminaSkyExposure = float((a_LightAndData.y >> 4u) & 15u) / 15.0;
     texCoord0 = _vert_tex_diffuse_coord_bias * u_TexCoordShrink + _vert_tex_diffuse_coord;
 }

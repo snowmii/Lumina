@@ -17,8 +17,6 @@ void bakeTriangleRadiance(uint light) {
     vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
     vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
     vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
-    // Area average of the per-texel radiance, about one sample per atlas texel (up to 64), so a torch's
-    // few flame texels are not missed. Complete square strata; a truncated row would bias the area.
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
     float uvArea = abs((uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv1.y - uv0.y) * (uv2.x - uv0.x)) * 0.5;
     int side = clamp(int(ceil(sqrt(uvArea * atlasSize.x * atlasSize.y))), 1, 8);
@@ -32,7 +30,6 @@ void bakeTriangleRadiance(uint light) {
     at[b + 25u] = floatBitsToUint(average.r);
     at[b + 26u] = floatBitsToUint(average.g);
     at[b + 27u] = floatBitsToUint(average.b);
-    // Match RTXPT ComputeWeight's power^0.8 using the baked emitter radiance.
     float flux = uintBitsToFloat(at[b + 15u]) * 4.0 * AT_PI * max(luminaLuminance(average), 1e-8);
     at[b + 23u] = floatBitsToUint(pow(flux, 0.8));
 }
@@ -83,8 +80,6 @@ void main() {
             float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
             vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
             uint sampleBase = at[27] / 4u + (index - AT_DISTANT) * 3u;
-            // 48-byte hot record: position/edges plus max(Le) * area * normal.
-            // Rebuild only on catalog/origin changes, not for every feedback update.
             atSamples[sampleBase] = vec4(atTriangleOrigin(b), scaledNormal.x);
             atSamples[sampleBase + 1u] = vec4(e1, scaledNormal.y);
             atSamples[sampleBase + 2u] = vec4(e2, scaledNormal.z);
@@ -120,9 +115,6 @@ void main() {
         }
         scan[lane] = light;
         barrier();
-        // Aggregate equal indices before global atomics. A single dominant sun must
-        // not serialize millions of atomic increments to one global cache line.
-        // ponytail: an O(64) shared scan per lane measured faster than a subgroup leader-election loop.
         if (lane == 0u) {
             uint valid = 0u;
             for (uint i = 0u; i < 64u; ++i) valid += scan[i] < count ? 1u : 0u;
@@ -141,18 +133,12 @@ void main() {
     }
     if (phase == 2) {
         float blockScale = pow(max(cameraOffset.w, 0.0), 0.8);
-        // Twilight keeps the sun while its disk overlaps the horizon, like atDirect and the sky miss.
         float sunOverlap = luminaSunHorizonOverlap(asin(clamp(sunDirection.y, -1.0, 1.0)), LUMINA_HORIZON_OFFSET, celestialParams.z);
         float sunPower = pow(max(celestialParams.x * sunOverlap
             * dot(luminaCachedCelestialTransmittance(false), vec3(0.2126, 0.7152, 0.0722)), 0.0), 0.8);
         float blockPower = uintBitsToFloat(at[8]) * blockScale;
         float skyPower = uintBitsToFloat(at[24]);
         float sum = blockPower + skyPower + sunPower;
-        // Distant vs local importance (RTXPT's DistantVsLocalImportanceScale): sun irradiance and
-        // block flux are different units, so a large catalog would leave the sun and sky with a
-        // negligible share while feedback is missing. Floor the distant shares then only: with
-        // history the floor would keep proposing an occluded sun indoors, and RIS (which ignores
-        // visibility) picks it, leaving black pixels. Renormalized; proxy counts keep pdfs exact.
         uint valid = at[at[18] + count];
         bool history = valid > 0u && at[9] != 0u;
         float sunShare = sunPower > 0.0 ? max(sunPower / max(sum, 1e-30), history ? 0.0 : AT_SUN_FLOOR) : 0.0;
@@ -181,7 +167,6 @@ void main() {
         return;
     }
     if (phase == 3) {
-        // One workgroup: each lane scans a contiguous chunk, then adds its chunk's prefix.
         uint groups = (count + 63u) / 64u;
         uint chunk = (groups + 63u) / 64u;
         uint begin = min(lane * chunk, groups), end = min(begin + chunk, groups);
@@ -237,7 +222,6 @@ void main() {
         uint blockStart = at[at[19] + group * 2u + 1u];
         uint outBase = at[6] + blockStart * 2u;
 
-        // Directly write contiguous proxy runs for lanes with < 64 proxies
         if (n > 0u && n < 64u) {
             uint myStart = lane == 0u ? 0u : scan[lane - 1u];
             uint myEnd = scan[lane];
@@ -249,9 +233,6 @@ void main() {
         }
         barrier();
 
-        // Cooperatively write heavy lights (>= 64 proxies) across all 64 lanes.
-        // Every lane reads the mask before lane 0 clears a bit: a subgroup reading after the
-        // clear would see a different k, or leave the loop while others wait at barrier (TDR).
         while (true) {
             uint low = heavyLow, high = heavyHigh;
             barrier();
@@ -275,7 +256,6 @@ void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     uint seed = luminaPixelSeed(uvec2(pixel), at[16], uint(samplingInfo.y), uint(phase) * 0x123u);
     if (phase == 5) {
-        // Reproject each pixel's reservoir once; the low-res layer below reads these results.
         if (any(greaterThanEqual(uvec2(pixel), atSize()))) return;
         atWriteFeedback(at[12], atPixel(pixel), 2u, readCoherent(pixel));
         return;
@@ -304,12 +284,11 @@ void main() {
         return;
     }
     if (phase == 7) {
-        // One workgroup per tile; gather 64 feedback candidates and 64 broader low-res top-ups.
         uvec2 tile = gl_WorkGroupID.xy;
         ivec2 topLeft = ivec2(tile * 8u) - atJitter();
         ivec2 p = mirrorPixel(topLeft + ivec2(int(lane & 7u), int(lane >> 3u)));
         AtFeedback a = atReadFeedback(at[12], atPixel(p), 2u, false);
-        seed = luminaWangHash(tile.x + tile.y * at[15] ^ lane ^ uint(samplingInfo.y) * 97u);
+        seed = luminaPcgHash(tile.x + tile.y * at[15] ^ lane ^ uint(samplingInfo.y) * 97u);
         ivec2 q = mirrorPixel(ivec2(vec2(topLeft) + 4.0 +
             (vec2(luminaNextFloat(seed), luminaNextFloat(seed)) - 0.5) * 32.0 + 0.5));
         AtFeedback b = atReadFeedback(at[13], uint(q.y / 2) * at[20] + uint(q.x / 2), 2u, false);

@@ -26,6 +26,7 @@ layout(location = 9) in vec4 luminaTint;
 layout(location = 10) in float luminaVanillaEmission;
 layout(location = 11) in float luminaSkyExposure;
 layout(location = 12) flat in vec3 luminaViewNormal;
+layout(location = 13) flat in float luminaThinSheet;
 #endif
 
 #ifndef OIT_ALPHA_ONLY
@@ -54,7 +55,7 @@ vec4 calculateFinalColor(vec4 color) {
 void main() {
 #if defined(LUMINA_NORMALS) && !defined(OIT_ALPHA_ONLY)
     luminaShadeTerrain(Sampler0, texCoord0, 1.0 / TextureSize, UseRgss == 1,
-        luminaTint, luminaViewPosition, luminaViewNormal, luminaVanillaEmission, luminaSkyExposure
+        luminaTint, luminaViewPosition, luminaViewNormal, luminaVanillaEmission, luminaThinSheet, luminaSkyExposure
     );
 #else
     vec2 materialUv = texCoord0;

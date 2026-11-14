@@ -419,7 +419,7 @@ void atGuideMain() {
     if (referenceComplete()) return;
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     PrimarySurface primary;
-    bool valid = reconstructPrimarySurface(pixel, uv, primary);
+    bool valid = reconstructPrimarySurface(pixel, primary);
     vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
     float primaryDistance = valid ? distance(eye, primary.surfacePos) : 0.0;
     float pixelConeSpread = luminaPixelConeSpread(projection, vec2(size));
@@ -509,7 +509,7 @@ void main() {
     LUMINA_PROFILE_BEGIN(primaryDecode);
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     PrimarySurface primary;
-    bool valid = reconstructPrimarySurface(pixel, uv, primary);
+    bool valid = reconstructPrimarySurface(pixel, primary);
     LUMINA_PROFILE_END(0, primaryDecode);
     int sampleIndex = takerSample();
     uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xB41u + uint(sampleIndex) * 0x1000u);

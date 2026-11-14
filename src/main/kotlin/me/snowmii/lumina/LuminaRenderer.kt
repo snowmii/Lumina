@@ -113,6 +113,7 @@ class LuminaRenderer {
         LuminaExposure.update()
         if (Lumina.mcDlssLoaded) {
             DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
+            DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
         }
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLIT).use {
             LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_BLIT).use { blitSceneColor(color, depth, currentTargets) }
@@ -405,7 +406,7 @@ class LuminaRenderer {
             firstTarget,
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, ColorTargetState.WRITE_ALL),
-            ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
+            ColorTargetState(Optional.empty(), GpuFormat.R16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
             ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL),
@@ -472,7 +473,7 @@ class LuminaRenderer {
         height = newHeight
         val newTargets = RenderTargets(
             noisyColor = Target("NoisyColor", GpuFormat.RGBA16_FLOAT, width, height),
-            specularAlbedo = Target("SpecularAlbedo", GpuFormat.RGBA16_FLOAT, width, height),
+            specularAlbedo = Target("PrimaryEmission", GpuFormat.R16_FLOAT, width, height),
             normalRoughness = Target("NormalRoughness", GpuFormat.RGBA16_FLOAT, width, height),
             sceneColor = Target("SceneColor", GpuFormat.RGBA16_FLOAT, width, height),
             skyColor = Target("SkyColor", GpuFormat.RGBA16_FLOAT, width, height),
