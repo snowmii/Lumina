@@ -54,6 +54,37 @@ layout(std430, set = 0, binding = LUMINA_GEOMETRY_TABLE_BINDING) readonly buffer
     LuminaGeometryInfo geometry[];
 };
 
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+layout(std430, set = 0, binding = LUMINA_PROXY_REQUEST_BINDING) buffer LuminaProxyRequestBuffer {
+    uint luminaProxyRequests[];
+};
+
+bool luminaHitProxy = false;
+
+void luminaFlagProxySlot(uint slotId) {
+    uint word = slotId >> 5u;
+    uint bit = 1u << (slotId & 31u);
+    if ((luminaProxyRequests[word] & bit) == 0u) atomicOr(luminaProxyRequests[word], bit);
+}
+
+float luminaIntersectSectionProxy(vec3 origin, vec3 direction, float tMin, float tMax) {
+    float nearT = tMin;
+    float farT = tMax;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (direction[axis] == 0.0) {
+            if (origin[axis] < 0.0 || origin[axis] > 16.0) return -1.0;
+        } else {
+            float a = -origin[axis] / direction[axis];
+            float b = (16.0 - origin[axis]) / direction[axis];
+            nearT = max(nearT, min(a, b));
+            farT = min(farT, max(a, b));
+            if (farT < nearT) return -1.0;
+        }
+    }
+    return nearT;
+}
+#endif
+
 uint64_t luminaRecordReference(uint flags, LuminaResolvedRecordBuffer resolved,
     LuminaTriangleRecordBuffer directRecords, uint index) {
     if ((flags & LUMINA_GEOM_FLAG_DIRECT) != 0u) {
@@ -228,9 +259,36 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
         hit.texel = mix(hit.texel, textureLod(blockAtlas, uvHi, lodHi), lodFrac);
     }
     hit.uv = uvLo;
-    hit.lod = lodLo;
+    hit.lod = exactLod;
     hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
         : -tri.emissionLevel * luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g;
+}
+
+vec2 luminaCommittedBary = vec2(0.0);
+bool luminaCommittedInstanced = false;
+
+LuminaBounceHit luminaResolveHit(vec3 worldOrigin, vec3 direction, float hitT, uvec2 attr, vec2 bary,
+    float footprint, LuminaGeometryInfo committedGeom, LuminaTriangle tri) {
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+    bool terrainHit = (committedGeom.flags & 8u) == 0u;
+    if (terrainHit) luminaFlagProxySlot(attr.x >> 1u);
+#endif
+    LuminaBounceHit result = luminaMakeBounceHit(worldOrigin, direction, hitT, tri, bary, footprint);
+    result.triangleId = attr;
+    result.blockMaterial = (committedGeom.flags & 1u) == 0u;
+    result.particle = (committedGeom.flags & 16u) != 0u;
+    if (result.blockMaterial) {
+        luminaFilterHit(tri, direction, footprint, result);
+    } else {
+        result.texel = luminaTextureTexel(committedGeom, result.uv);
+        if (result.particle) {
+            LuminaTriangleRecord rec = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + attr.y];
+            result.texel.a *= unpackUnorm4x8(rec.frame.w).a;
+            result.geometricNormal = vec3(0.0, 1.0, 0.0);
+        }
+        result.emissionLevel = tri.emissionLevel;
+    }
+    return result;
 }
 
 bool luminaRayQueryNearestMaterial(
@@ -242,6 +300,9 @@ bool luminaRayQueryNearestMaterial(
     out LuminaBounceHit result
 ) {
     float nearestT = maxDistance + 1.0;
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+    luminaHitProxy = false;
+#endif
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_BEGIN(queryInit);
 #endif
@@ -271,6 +332,21 @@ bool luminaRayQueryNearestMaterial(
         if (!candidate) break;
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_BEGIN(candidateSetup);
+#endif
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+            float proxyT = luminaIntersectSectionProxy(
+                rayQueryGetIntersectionObjectRayOriginEXT(query, false),
+                rayQueryGetIntersectionObjectRayDirectionEXT(query, false), LUMINA_RAY_T_MIN, nearestT);
+            if (proxyT >= 0.0 && proxyT < nearestT) {
+                nearestT = proxyT;
+                rayQueryGenerateIntersectionEXT(query, proxyT);
+            }
+#ifdef LUMINA_PROFILE_TAKER
+            LUMINA_PROFILE_END(6, candidateSetup);
+#endif
+            continue;
+        }
 #endif
         if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
 #ifdef LUMINA_PROFILE_TAKER
@@ -352,6 +428,14 @@ bool luminaRayQueryNearestMaterial(
         LUMINA_PROFILE_END(7, confirmHit);
 #endif
     }
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionGeneratedEXT) {
+        luminaFlagProxySlot((rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu) >> 1u);
+        luminaHitProxy = true;
+        result = luminaEmptyBounceHit();
+        return false;
+    }
+#endif
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         result = luminaEmptyBounceHit();
         return false;
@@ -362,9 +446,10 @@ bool luminaRayQueryNearestMaterial(
     float hitT = rayQueryGetIntersectionTEXT(query, true);
     uvec2 attr = luminaTriangleAttrIndex(query, true);
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    float footprint = coneWidth + hitT * coneSpread;
     LuminaGeometryInfo committedGeom = geometry[attr.x];
     LuminaTriangle tri = luminaLoadTriangle(committedGeom, attr.y);
+    luminaCommittedBary = bary;
+    luminaCommittedInstanced = (committedGeom.flags & 8u) != 0u;
     if ((committedGeom.flags & 8u) != 0u) {
         mat3 objectToWorld = mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true));
         mat3 worldToObject = mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true));
@@ -373,21 +458,8 @@ bool luminaRayQueryNearestMaterial(
         vec3 tangent = objectToWorld * tri.tangent;
         tri.tangent = tangent - tri.normal * dot(tri.normal, tangent);
     }
-    result = luminaMakeBounceHit(worldOrigin, direction, hitT, tri, bary, footprint);
-    result.triangleId = attr;
-    result.blockMaterial = (committedGeom.flags & 1u) == 0u;
-    result.particle = (committedGeom.flags & 16u) != 0u;
-    if (result.blockMaterial) {
-        luminaFilterHit(tri, direction, footprint, result);
-    } else {
-        result.texel = luminaTextureTexel(committedGeom, result.uv);
-        if (result.particle) {
-            LuminaTriangleRecord rec = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + attr.y];
-            result.texel.a *= unpackUnorm4x8(rec.frame.w).a;
-            result.geometricNormal = vec3(0.0, 1.0, 0.0);
-        }
-        result.emissionLevel = tri.emissionLevel;
-    }
+    result = luminaResolveHit(worldOrigin, direction, hitT, attr, bary, coneWidth + hitT * coneSpread,
+        committedGeom, tri);
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_END(4, finalHit);
 #endif

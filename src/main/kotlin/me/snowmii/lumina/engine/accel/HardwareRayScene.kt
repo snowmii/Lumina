@@ -1,41 +1,27 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
+import me.snowmii.lumina.engine.geometry.GeometryCapture
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.accel.streaming.blockEditSections
 import net.minecraft.client.Minecraft
-import net.minecraft.client.renderer.chunk.CompiledSectionMesh
-import net.minecraft.core.SectionPos
+import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.renderer.chunk.RenderRegionCache
 import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
 import net.minecraft.world.level.chunk.EmptyLevelChunk
-import java.util.concurrent.ConcurrentHashMap
+import net.minecraft.world.level.chunk.LevelChunk
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
-import me.snowmii.lumina.engine.accel.streaming.RadialColumnScan
-import me.snowmii.lumina.engine.accel.streaming.EnteringColumnScan
-import me.snowmii.lumina.engine.accel.streaming.blockEditSections
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet
-
-
-internal fun reachabilityCullingEnabled(): Boolean =
-    System.getProperty("lumina.culling.reachability", "true").toBoolean()
-
-data class SectionAccelBuild(val key: Long, val revision: Int, val epoch: Long)
 
 data class SectionAccelArrays(
-    val vertices: FloatArray,
-    val attrs: IntArray,
-    val opaqueTriCount: Int,
-    val nonOpaqueTriCount: Int,
-    val mediumCells: IntArray? = null,
+    val vertices: FloatArray, val attrs: IntArray, val opaqueTriCount: Int,
+    val nonOpaqueTriCount: Int, val mediumCells: IntArray? = null,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
     fun mayContainGlass(): Boolean {
@@ -45,910 +31,420 @@ data class SectionAccelArrays(
         }
         return false
     }
-    companion object {
-        val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0)
-    }
+    companion object { val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0) }
 }
 
-data class PreparedBlas(
-    val vertices: FloatArray,
-    val opaqueTriCount: Int,
-    val geometryCounts: IntArray,
-) {
+data class PreparedBlas(val vertices: FloatArray, val opaqueTriCount: Int, val geometryCounts: IntArray) {
     val triangleCount: Int get() = geometryCounts.sum()
     companion object { val EMPTY = PreparedBlas(FloatArray(0), 0, IntArray(0)) }
 }
 
 internal fun prepareBlas(accel: SectionAccelArrays): PreparedBlas {
-    val opaqueCount = accel.opaqueTriCount
-    val nonOpaqueCount = accel.nonOpaqueTriCount
     val counts = when {
-        opaqueCount > 0 && nonOpaqueCount > 0 -> intArrayOf(opaqueCount, nonOpaqueCount)
-        opaqueCount > 0 -> intArrayOf(opaqueCount)
-        else -> intArrayOf(nonOpaqueCount)
+        accel.opaqueTriCount > 0 && accel.nonOpaqueTriCount > 0 -> intArrayOf(accel.opaqueTriCount, accel.nonOpaqueTriCount)
+        accel.opaqueTriCount > 0 -> intArrayOf(accel.opaqueTriCount)
+        else -> intArrayOf(accel.nonOpaqueTriCount)
     }
-    return PreparedBlas(accel.vertices, opaqueCount, counts)
+    return PreparedBlas(accel.vertices, accel.opaqueTriCount, counts)
 }
 
-internal fun supersedes(
-    currentSourceRevision: Long,
-    currentRevision: Int,
-    incomingSourceRevision: Long,
-    incomingRevision: Int,
-): Boolean = currentSourceRevision > incomingSourceRevision ||
-    currentSourceRevision == incomingSourceRevision && currentRevision >= incomingRevision
+data class SectionIdentity(val key: Long, val incarnation: Long)
 
+interface LoadedChunkRevision {
+    fun `lumina$getLoadedChunksRevision`(): Long
+}
 
-internal data class AccelerationSelection(
-    val pendingUploads: List<SectionBuildPacket>,
-    val pendingRetires: List<Long>,
-    val hasPendingWork: Boolean,
-    val reachableSections: Set<Long>?,
-)
+private const val MAX_REQUEST_MESHES_PER_FRAME = 64
+private const val MAX_MESHER_BACKLOG = 128
+private const val REQUEST_COPY_BUDGET_NANOS = 2_000_000L
+private const val MAX_REQUEST_SCAN_PER_FRAME = 512
+private const val REQUEST_RETRY_FRAMES = 120
+private const val PRESSURE_EVICT_FRAMES = 30
+private const val PRESSURE_EVICTIONS = 256
+private const val RECENTLY_QUERIED_FRAMES = 240
 
-class HardwareRayScene(
-    private val pendingCpuLimit: Long = minOf(Runtime.getRuntime().maxMemory() / 12, 384L shl 20),
-    private val warmCpuLimit: Long = minOf(Runtime.getRuntime().maxMemory() / 64, 64L shl 20),
-) : AutoCloseable {
-    private val cachedSections = ConcurrentHashMap<Long, HwSectionUpdate>()
-    private val emissiveSections = Long2ObjectOpenHashMap<HwSectionUpdate>()
-    var emissiveRevision = 0L; private set
-    private val latestCaptureStarts = ConcurrentHashMap<Long, Long>()
-    private val pendingCaptures = ConcurrentHashMap.newKeySet<Long>()
-    @Volatile private var debugCapture: DebugCapture? = null
-    internal val hasDebugCapture: Boolean get() = debugCapture != null
+internal enum class OnDemandSectionState { PROXY, REQUESTED, READY_TO_BUILD, BUILT, EMPTY_MESH }
 
-    private class DebugCapture(val key: Long, val signature: PackedTrianglesSignature) {
-        @Volatile var vertices: FloatArray? = null
-    }
-    private val publicationLock = Any()
-    private val sectionColumns = SectionColumnIndex()
-    private val editBatches = HashMap<Long, EditBatch>()
-    private var nextEditBatch = 0L
-    private val cpuBuilds = Long2ObjectOpenHashMap<SectionBuildPacket>()
-    private val pendingCpuKeys = LongLinkedOpenHashSet()
-    private val warmCpuKeys = LongLinkedOpenHashSet()
-    private val coldBuilds = LongLinkedOpenHashSet()
-    private var pendingCpuBytes = 0L
-    private var warmCpuBytes = 0L
-    private var selectionFrame = 0L
-
-    private class EditBatch(val id: Long) {
-        val minimumSources = HashMap<Long, Long>()
-        val updates = HashMap<Long, Pair<HwSectionUpdate, SectionBuildPacket>>()
+class HardwareRayScene : AutoCloseable {
+    private class Entry(val identity: SectionIdentity, var state: OnDemandSectionState) {
+        var sourceRevision = Long.MIN_VALUE
+        var editRevision = Long.MIN_VALUE
+        var packet: SectionBuildPacket? = null
+        var recaptureFrame = 0L
+        var queriedFrame = 0L
+        var resident = false
+        var pendingLights: IntArray? = null
     }
 
-    private fun discardEditBatch(key: Long) {
-        val batch = editBatches[key] ?: return
-        for (member in batch.minimumSources.keys) editBatches.remove(member)
-        buildScheduler.releaseBuilds(batch.minimumSources.keys)
-    }
-
-    internal fun markBlockChanged(pos: BlockPos) {
-        val affected = blockEditSections(pos.x, pos.y, pos.z)
-        val mc = runCatching { Minecraft.getInstance() }.getOrNull()
-        val camera = mc?.gameRenderer?.mainCamera()
-        if (camera != null && camera.isInitialized) {
-            val camPos = camera.position()
-            val camKey = SectionPos.asLong(
-                SectionPos.blockToSectionCoord(camPos.x),
-                SectionPos.blockToSectionCoord(camPos.y),
-                SectionPos.blockToSectionCoord(camPos.z)
-            )
-            if (camKey in affected) {
-                reachability.invalidateCamera()
-            }
-        } else {
-            reachability.invalidateCamera()
-        }
-        synchronized(publicationLock) {
-            val own = SectionPos.asLong(pos)
-            val keys = affected.filter { key ->
-                cachedSections[key]?.let { key == own || it.triangleCount > 0 } == true
-            }
-            if (keys.isEmpty()) return
-            val merged = EditBatch(++nextEditBatch)
-            for (key in keys) {
-                val previous = editBatches[key] ?: continue
-                merged.minimumSources.putAll(previous.minimumSources)
-                merged.updates.putAll(previous.updates)
-            }
-            for (key in keys) {
-                for (member in buildScheduler.pendingBatchKeys(key)) {
-                    val current = cachedSections[member] ?: continue
-                    val packet = buildScheduler.getPendingBuild(member) ?: continue
-                    if (member !in merged.minimumSources) {
-                        merged.minimumSources[member] = current.sourceRevision
-                        merged.updates[member] = current to packet
-                    }
-                }
-            }
-            for (key in keys) {
-                val source = maxOf(cachedSections[key]?.sourceRevision ?: Long.MIN_VALUE,
-                    latestCaptureStarts[key]?.takeUnless { it == Long.MAX_VALUE } ?: Long.MIN_VALUE)
-                merged.minimumSources[key] = source
-                merged.updates.remove(key)
-            }
-            for (key in merged.minimumSources.keys) editBatches[key] = merged
-            buildScheduler.holdBuilds(merged.minimumSources.keys)
-        }
-    }
-
-    internal fun <T> withStableUpdates(block: () -> T): T {
-        val lockWait = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.SCENE_LOCK)
-        synchronized(publicationLock) {
-            lockWait.close()
-            return block()
-        }
-    }
-    private val recaptureQueue = ConcurrentLinkedQueue<Long>()
-    private val queuedRecaptures = ConcurrentHashMap.newKeySet<Long>()
-    private val nextRevision = AtomicInteger()
-    internal val buildScheduler = AccelerationBuildScheduler(
-        maxRetiresPerFrame = SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME,
-        maxWorkUnitsPerFrame = Long.MAX_VALUE,
-    )
-    private val connectivityIndex = SectionConnectivityIndex()
-    private val loadedDomainCache = LoadedSectionDomainCache()
-    private val reachability = ReachabilityTracker()
-
-    @Volatile private var revision = 0L
-    @Volatile private var invalidate = false
-
-    private var level: Any? = null
+    private val lock = Any()
+    private val sections = HashMap<Long, Entry>()
+    private val editRevisions = HashMap<Long, Long>()
+    private val occupancyChecks = HashSet<Long>()
+    private val proxyKeys = LinkedHashSet<Long>()
+    private val buildKeys = LinkedHashSet<Long>()
+    private val requestKeys = LinkedHashSet<Long>()
+    private val columns = it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LevelChunk>()
+    private val retires = LinkedHashSet<SectionIdentity>()
+    private val starts = HashMap<Long, Pair<SectionIdentity, Long>>()
+    private val emissive = HashMap<Long, IntArray>()
+    private var nextIncarnation = 0L
+    private var nextRevision = 0
+    private var frame = 0L
+    private var level: ClientLevel? = null
     private var cameraSection = Long.MIN_VALUE
     private var scannedRadius = -1
-    private val radialScan = RadialColumnScan()
-    private val pendingEnteringColumns = EnteringColumnScan()
-    private val evictAffectedScratch = it.unimi.dsi.fastutil.longs.LongArrayList()
-    private var emptySelection: AccelerationSelection? = null
-    private var evictionRadius = -1
-
+    private var loadedRevision = Long.MIN_VALUE
+    private var invalidate = false
+    private var memoryPressure = false
+    private var pressureEvictFrame = Long.MIN_VALUE / 2
+    @Volatile private var revision = 0L
+    @Volatile var emissiveRevision = 0L; private set
     val sceneRevision: Long get() = revision
 
-    internal fun forEachSectionNeeAtTriangles(consume: (sectionX: Int, sectionY: Int, sectionZ: Int, words: IntArray) -> Unit) {
-        synchronized(publicationLock) {
-            val iter = emissiveSections.long2ObjectEntrySet().fastIterator()
-            while (iter.hasNext()) {
-                val entry = iter.next()
-                val triangles = entry.value.neeAtTriangles
-                if (triangles.isEmpty()) continue
-                val key = entry.longKey
-                consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), triangles)
+    internal fun <T> withStableUpdates(block: () -> T): T = synchronized(lock, block)
+
+    internal fun isCaptureLevel(lightEngine: net.minecraft.world.level.lighting.LevelLightEngine): Boolean =
+        synchronized(lock) { level?.lightEngine === lightEngine }
+
+    internal fun forEachSectionNeeAtTriangles(consume: (Int, Int, Int, IntArray) -> Unit) = synchronized(lock) {
+        emissive.forEach { (key, words) -> consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), words) }
+    }
+
+    private fun removeEmissive(key: Long) {
+        if (emissive.remove(key) != null) { emissiveRevision++; revision++ }
+    }
+
+    private fun retire(entry: Entry) {
+        retires.add(entry.identity)
+        removeEmissive(entry.identity.key)
+    }
+
+    internal fun registerNonAir(key: Long) = synchronized(lock) {
+        if (key !in sections) {
+            sections[key] = Entry(SectionIdentity(key, ++nextIncarnation), OnDemandSectionState.PROXY).also {
+                it.editRevision = editRevisions.remove(key) ?: Long.MIN_VALUE
             }
-        }
-    }
-
-    fun consumeInvalidate(): Boolean {
-        if (!invalidate) return false
-        invalidate = false
-        return true
-    }
-
-    fun wantsSection(sectionPos: SectionPos): Boolean {
-        val mc = Minecraft.getInstance()
-        val camera = mc.gameRenderer.mainCamera()
-        val camPos = if (camera.isInitialized) {
-            camera.position()
-        } else {
-            mc.player?.position()
-        } ?: return true
-        return inKeepRange(
-            sectionPos.x(), sectionPos.z(),
-            SectionPos.blockToSectionCoord(camPos.x),
-            SectionPos.blockToSectionCoord(camPos.z),
-            cacheRadius(),
-        )
-    }
-
-    internal fun markUncompiled(sectionKey: Long) {
-        synchronized(publicationLock) {
-            val update = cachedSections[sectionKey] ?: return
-            latestCaptureStarts[sectionKey] = Long.MAX_VALUE
-            pendingCaptures.add(sectionKey)
-            editBatches[sectionKey]?.updates?.remove(sectionKey)
-            update.needsRebuild = true
-            queueRecapture(sectionKey)
+            proxyKeys.add(key)
             revision++
         }
     }
 
-    internal fun markCaptureStarted(sectionKey: Long, sourceRevision: Long) {
-        synchronized(publicationLock) {
-            if (!withinPublicationRange(SectionPos.x(sectionKey), SectionPos.z(sectionKey))) return
-            if (cachedSections[sectionKey]?.sourceRevision?.let { it >= sourceRevision } == true) return
-            latestCaptureStarts.compute(sectionKey) { _, current ->
-                if (current == Long.MAX_VALUE) sourceRevision else maxOf(current ?: Long.MIN_VALUE, sourceRevision)
-            }
-            sectionColumns.add(sectionKey)
-            editBatches[sectionKey]?.let { batch ->
-                val prepared = batch.updates[sectionKey]
-                if (prepared != null && prepared.first.sourceRevision < sourceRevision) batch.updates.remove(sectionKey)
-            }
-            pendingCaptures.add(sectionKey)
+    internal fun sectionState(key: Long): OnDemandSectionState? = synchronized(lock) { sections[key]?.state }
+
+    /** Stands in for vanilla's "player section compiled" check while raster meshing is off. */
+    fun isSectionTraceable(level: ClientLevel, pos: BlockPos): Boolean {
+        val cx = SectionPos.blockToSectionCoord(pos.x)
+        val cz = SectionPos.blockToSectionCoord(pos.z)
+        if (!level.chunkSource.hasChunk(cx, cz)) return false
+        val chunk = level.getChunk(cx, cz)
+        if (chunk is EmptyLevelChunk) return false
+        val index = chunk.getSectionIndex(pos.y)
+        if (index !in chunk.sections.indices || chunk.sections[index].hasOnlyAir()) return true
+        return when (sectionState(SectionPos.asLong(pos))) {
+            OnDemandSectionState.BUILT, OnDemandSectionState.EMPTY_MESH -> true
+            else -> false
         }
     }
 
-    internal fun capture(sectionPos: SectionPos, capture: SectionCapture) {
-        val key = sectionPos.asLong()
-        if (capture.epoch != GeometryStore.epoch()) return
-        val fallbackSignature = packedTrianglesSignature(capture.fallback)
-        val alreadyCurrent = synchronized(publicationLock) {
-            if (!withinPublicationRange(sectionPos.x(), sectionPos.z())) return@synchronized true
-            val sourceRevision = capture.canonical.sourceRevision
-            if (sourceRevision != Long.MIN_VALUE && latestCaptureStarts[key]?.let { it > sourceRevision } == true) {
-                return@synchronized true
-            }
-            val observed = cachedSections[key] ?: return@synchronized false
-            if (sourceRevision != Long.MIN_VALUE && observed.sourceRevision >= sourceRevision) {
-                return@synchronized true
-            }
-            val identical = key !in editBatches && (key !in coldBuilds || pendingCpuBytes >= pendingCpuLimit) &&
-                observed.epoch == capture.epoch &&
-                observed.fallbackSignature == fallbackSignature &&
-                observed.connectivity == capture.connectivity &&
-                (observed.triangleCount == 0 || observed.mediumCells.contentEquals(capture.mediumCells))
-            if (identical) {
-                observed.sourceRevision = maxOf(observed.sourceRevision, capture.canonical.sourceRevision)
-                observed.needsRebuild = false
-                pendingCaptures.remove(key)
-                queuedRecaptures.remove(key)
-            }
-            identical
+    internal fun pendingProxies(): List<SectionIdentity> = synchronized(lock) {
+        proxyKeys.mapNotNull { sections[it]?.identity }
+    }
+    internal fun pendingRetires(): List<SectionIdentity> = synchronized(lock) { retires.toList() }
+    internal fun pendingBuilds(): List<SectionBuildPacket> = synchronized(lock) {
+        buildKeys.asSequence().mapNotNull { sections[it]?.packet }
+            .take(SceneAcceleration.MAX_BLAS_BUILDS_PER_FRAME * 2).toList()
+    }
+    internal fun acknowledgeProxies(ids: List<SectionIdentity>) = synchronized(lock) {
+        ids.forEach { id -> if (sections[id.key]?.identity == id) proxyKeys.remove(id.key) }
+    }
+    internal fun acknowledgeRetires(ids: List<SectionIdentity>) = synchronized(lock) {
+        ids.forEach { id ->
+            retires.remove(id)
+            val entry = sections[id.key]
+            if (entry?.identity == id && entry.state == OnDemandSectionState.EMPTY_MESH) removeEmissive(id.key)
         }
-        if (alreadyCurrent) {
-            val debug = debugCapture
-            if (debug != null && debug.key == key && debug.signature == fallbackSignature && debug.vertices == null) {
-                publishDebugVertices(debug, capture.epoch, packHwSectionAccel(capture.fallback).vertices)
+    }
+    internal fun acknowledgeBuilds(packets: List<SectionBuildPacket>) = synchronized(lock) {
+        packets.forEach { packet ->
+            val entry = sections[packet.key]
+            if (entry?.identity == SectionIdentity(packet.key, packet.incarnation) && entry.packet === packet) {
+                entry.state = OnDemandSectionState.BUILT
+                entry.packet = null
+                entry.resident = true
+                entry.queriedFrame = frame
+                val lights = entry.pendingLights
+                if (lights != null) {
+                    if (lights.isEmpty()) removeEmissive(packet.key) else { emissive[packet.key] = lights; emissiveRevision++; revision++ }
+                    entry.pendingLights = null
+                }
+                proxyKeys.remove(packet.key)
+                buildKeys.remove(packet.key)
+                revision++
             }
-            return
         }
+    }
+    internal fun markRayRequested(ids: List<SectionIdentity>) = synchronized(lock) {
+        ids.forEach { id ->
+            val entry = sections[id.key]
+            if (entry?.identity == id && entry.state == OnDemandSectionState.PROXY) {
+                entry.state = OnDemandSectionState.REQUESTED
+                entry.recaptureFrame = 0
+                requestKeys.add(id.key)
+            } else if (entry?.identity == id) {
+                entry.queriedFrame = frame
+            }
+        }
+    }
 
-        val captureRevision = nextRevision.incrementAndGet()
+    fun wantsSection(sectionPos: SectionPos): Boolean = synchronized(lock) {
+        when (sections[sectionPos.asLong()]?.state) {
+            OnDemandSectionState.REQUESTED, OnDemandSectionState.READY_TO_BUILD, OnDemandSectionState.BUILT -> true
+            else -> false
+        }
+    }
+
+    internal fun markCaptureStarted(key: Long, sourceRevision: Long, lightEngine: net.minecraft.world.level.lighting.LevelLightEngine? = null) = synchronized(lock) {
+        if (lightEngine != null && level?.lightEngine !== lightEngine) return@synchronized
+        val entry = sections[key] ?: return@synchronized
+        if (entry.state == OnDemandSectionState.PROXY || entry.state == OnDemandSectionState.EMPTY_MESH) return@synchronized
+        if (sourceRevision <= entry.editRevision) return@synchronized
+        if (sourceRevision > entry.sourceRevision) {
+            entry.sourceRevision = sourceRevision
+            starts[key] = entry.identity to sourceRevision
+        }
+    }
+
+    internal fun capture(pos: SectionPos, capture: SectionCapture) {
+        val key = pos.asLong()
+        val identity = synchronized(lock) {
+            val start = starts[key] ?: return
+            if (start.second != capture.canonical.sourceRevision || capture.epoch != GeometryStore.epoch()) return
+            start.first
+        }
         val accel = packHwSectionAccel(capture.fallback).let {
             if (capture.mediumCells == null || it.triangleCount == 0) it else it.copy(mediumCells = capture.mediumCells)
         }
-        val debug = debugCapture
-        if (debug != null && debug.key == key && debug.signature == fallbackSignature && debug.vertices == null) {
-            publishDebugVertices(debug, capture.epoch, accel.vertices)
-        }
-        val update = HwSectionUpdate(
-            capture.epoch,
-            sectionPos.x(), sectionPos.y(), sectionPos.z(),
-            capture.connectivity, fallbackSignature,
-            accel,
-            capture.canonical.sourceRevision, captureRevision,
-        )
-        val buildRevision = nextRevision.incrementAndGet()
-        val packet = prepareSectionPacket(update, accel, buildRevision)
-
-        val published = synchronized(publicationLock) {
-            if (!withinPublicationRange(update.x, update.z)) return@synchronized false
-            if (update.epoch != GeometryStore.epoch()) return@synchronized false
-            if (update.sourceRevision != Long.MIN_VALUE &&
-                latestCaptureStarts[key]?.let { it > update.sourceRevision } == true
-            ) return@synchronized false
-            val batch = editBatches[key]
-            if (batch != null) {
-                if (update.sourceRevision <= batch.minimumSources.getValue(key)) return@synchronized false
-                batch.updates[key] = update to packet
-                if (batch.updates.size != batch.minimumSources.size) return@synchronized false
-                return@synchronized GeometryStore.withCurrentEpoch(capture.epoch) {
-                    if (batch.updates.values.any { it.first.epoch != capture.epoch }) return@withCurrentEpoch false
-                    for ((sectionKey, prepared) in batch.updates) {
-                        val (replacement, replacementPacket) = prepared
-                        cachedSections.put(sectionKey, replacement)
-                        if (replacement.neeAtTriangles.isNotEmpty()) {
-                            val prev = emissiveSections.put(sectionKey, replacement)
-                            if (prev !== replacement) emissiveRevision++
-                        } else {
-                            if (emissiveSections.remove(sectionKey) != null) emissiveRevision++
-                        }
-                        sectionColumns.add(sectionKey)
-                        connectivityIndex.put(sectionKey, replacement.connectivity)
-                        reachability.onSectionPublished(sectionKey)
-                        val batchedPacket = replacementPacket.copy(
-                            publicationBatch = batch.id, publicationBatchSize = batch.updates.size,
-                            revision = nextRevision.incrementAndGet(),
-                        )
-                        publishCpuBuild(batchedPacket)
-                        pendingCaptures.remove(sectionKey)
-                        queuedRecaptures.remove(sectionKey)
-                        editBatches.remove(sectionKey)
-                    }
-                    buildScheduler.releaseBuilds(batch.minimumSources.keys)
-                    revision++
-                    true
-                } ?: false
-            }
-            val accepted = GeometryStore.withCurrentEpoch(capture.epoch) {
-                var changed = false
-                cachedSections.compute(key) { _, current ->
-                    if (current != null && supersedes(
-                        current.sourceRevision, current.revision, update.sourceRevision, captureRevision,
-                    )) return@compute current
-                    if (current != null) update.nextRayCaptureFrame = current.nextRayCaptureFrame
-                    connectivityIndex.put(key, update.connectivity)
-                    reachability.onSectionPublished(key)
-                    changed = true
-                    update
-                }
-                changed
-            } ?: false
-            if (accepted) {
-                if (update.neeAtTriangles.isNotEmpty()) {
-                    val prev = emissiveSections.put(key, update)
-                    if (prev !== update) emissiveRevision++
-                } else {
-                    if (emissiveSections.remove(key) != null) emissiveRevision++
-                }
-                sectionColumns.add(key)
-                pendingCaptures.remove(key)
-                queuedRecaptures.remove(key)
-                publishCpuBuild(packet)
-                revision++
-            }
-            accepted
-        }
-        if (!published) return
-    }
-
-    fun upload(): Boolean {
-        val currentLevel = Minecraft.getInstance().level
-        if (currentLevel == null) {
-            return clearSceneState()
-        }
-        if (level !== currentLevel) {
-            clearSceneState()
-            level = currentLevel
-        }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD_RECAPTURE).use {
-            drainRecaptures(currentLevel)
-        }
-
-        val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        val cRadius = cacheRadius()
-        val newCameraSection = SectionPos.asLong(cameraX, 0, cameraZ)
-        val previousCameraSection = cameraSection
-        val cameraMoved = previousCameraSection != newCameraSection
-
-        synchronized(publicationLock) {
-            cameraSection = newCameraSection
-            if (cameraMoved || evictionRadius != cRadius) {
-                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD_EVICT).use {
-                    evictOutsideKeepRange(cameraX, cameraZ, cRadius)
-                }
-                evictionRadius = cRadius
-            }
-        }
-
-        if (cameraMoved || radius != scannedRadius) {
-            val previous = previousCameraSection
-            if (previous != Long.MIN_VALUE && radius == scannedRadius &&
-                kotlin.math.abs(cameraX - SectionPos.x(previous)) <= 1 &&
-                kotlin.math.abs(cameraZ - SectionPos.z(previous)) <= 1
-            ) {
-                val previousX = SectionPos.x(previous)
-                val previousZ = SectionPos.z(previous)
-                pendingEnteringColumns.move(previousX, previousZ, cameraX, cameraZ, radius)
+        val lights = me.snowmii.lumina.engine.gi.sectionNeeAtTriangles(accel)
+        val prepared = prepareBlas(accel)
+        val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
+            else OpacityMicromapData.bake(prepared, accel, me.snowmii.lumina.engine.material.AtlasAlphaMask.current)
+        val sizing = if (accel.triangleCount == 0) BlasSizing.EMPTY
+            else BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, opacity)
+        synchronized(lock) {
+            val entry = sections[key] ?: return
+            if (entry.identity != identity || starts[key] != (identity to capture.canonical.sourceRevision) || capture.epoch != GeometryStore.epoch()) return
+            starts.remove(key)
+            requestKeys.remove(key)
+            if (accel.triangleCount == 0) {
+                entry.state = OnDemandSectionState.EMPTY_MESH
+                entry.packet = null
+                retires.add(identity)
+                proxyKeys.remove(key)
+                buildKeys.remove(key)
             } else {
-                pendingEnteringColumns.clear()
-                radialScan.reset(cameraX, cameraZ, radius)
+                entry.state = OnDemandSectionState.READY_TO_BUILD
+                entry.pendingLights = lights
+                entry.packet = SectionBuildPacket(key, capture.epoch, pos.x(), pos.y(), pos.z(), accel, prepared,
+                    capture.canonical.sourceRevision, ++nextRevision, sizing = sizing,
+                    cost = BlasSizer.computeCost(prepared, accel.attrs.size + (accel.mediumCells?.size ?: 0), sizing, opacity),
+                    incarnation = identity.incarnation, opacity = opacity)
+                buildKeys.add(key)
             }
-            scannedRadius = radius
+            revision++
         }
+    }
 
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD_SCAN).use {
-            pendingEnteringColumns.drain(4) { sx, sz ->
-                for (sy in currentLevel.minSectionY until currentLevel.maxSectionY) {
-                    checkOrQueueSection(currentLevel, sx, sy, sz)
-                }
+    internal fun markBlockChanged(pos: BlockPos) = synchronized(lock) {
+        val editRevision = GeometryCapture.reserveRevision()
+        for (key in blockEditSections(pos.x, pos.y, pos.z)) {
+            val entry = sections[key]
+            if (entry == null) editRevisions[key] = editRevision else entry.editRevision = editRevision
+            invalidateSection(key)
+            occupancyChecks.add(key)
+        }
+    }
+
+    internal fun markUncompiled(key: Long) = synchronized(lock) {
+        val editRevision = GeometryCapture.reserveRevision()
+        val entry = sections[key]
+        if (entry == null) editRevisions[key] = editRevision else entry.editRevision = editRevision
+        invalidateSection(key)
+    }
+
+    private fun invalidateSection(key: Long) {
+        val old = sections[key] ?: return
+        if (old.state == OnDemandSectionState.PROXY) return
+        starts.remove(key)
+        buildKeys.remove(key)
+        if (old.resident && old.state != OnDemandSectionState.EMPTY_MESH) {
+            old.state = OnDemandSectionState.REQUESTED
+            old.packet = null
+            old.pendingLights = null
+            old.recaptureFrame = 0
+            requestKeys.add(key)
+            revision++
+            return
+        }
+        sections.remove(key)
+        retire(old)
+        proxyKeys.remove(key)
+        requestKeys.remove(key)
+        val state = when (old.state) {
+            OnDemandSectionState.BUILT, OnDemandSectionState.READY_TO_BUILD, OnDemandSectionState.REQUESTED -> OnDemandSectionState.REQUESTED
+            else -> OnDemandSectionState.PROXY
+        }
+        sections[key] = Entry(SectionIdentity(key, ++nextIncarnation), state).also { it.editRevision = old.editRevision }
+        proxyKeys.add(key)
+        if (state == OnDemandSectionState.REQUESTED) requestKeys.add(key)
+        revision++
+    }
+
+    private fun removeSection(key: Long, entry: Entry) {
+        starts.remove(key)
+        proxyKeys.remove(key)
+        buildKeys.remove(key)
+        requestKeys.remove(key)
+        retire(entry)
+        revision++
+    }
+
+    private fun refreshOccupancy(key: Long, chunk: LevelChunk) {
+        val index = chunk.getSectionIndexFromSectionY(SectionPos.y(key))
+        if (index !in chunk.sections.indices) return
+        if (chunk.sections[index].hasOnlyAir()) {
+            sections.remove(key)?.let { entry ->
+                if (entry.editRevision != Long.MIN_VALUE) editRevisions[key] = entry.editRevision
+                removeSection(key, entry)
             }
+        } else {
+            registerNonAir(key)
+        }
+    }
 
-            if (pendingEnteringColumns.isEmpty) {
-                radialScan.drain(2) { sx, sz ->
-                    if (inKeepRange(sx, sz, cameraX, cameraZ, radius)) {
-                        for (sy in currentLevel.minSectionY until currentLevel.maxSectionY) {
-                            checkOrQueueSection(currentLevel, sx, sy, sz)
-                        }
+    fun upload() {
+        val mc = Minecraft.getInstance()
+        val current = mc.level ?: return clearSceneState()
+        if (level !== current) { clearSceneState(); synchronized(lock) { level = current } }
+        val camera = mc.gameRenderer.mainCamera().position()
+        val cx = SectionPos.blockToSectionCoord(camera.x)
+        val cz = SectionPos.blockToSectionCoord(camera.z)
+        val cameraKey = SectionPos.asLong(cx, 0, cz)
+        val radius = LuminaConfig.accelSectionRadius
+        val chunkRevision = (current.chunkSource as? LoadedChunkRevision)?.`lumina$getLoadedChunksRevision`() ?: 0L
+        synchronized(lock) {
+            frame++
+            if (cameraKey != cameraSection || scannedRadius != radius || chunkRevision != loadedRevision) {
+                val evicted = columns.long2ObjectEntrySet().iterator()
+                while (evicted.hasNext()) {
+                    val column = evicted.next().longKey
+                    val x = (column shr 32).toInt()
+                    val z = column.toInt()
+                    if (abs(x - cx) <= radius + 4 && abs(z - cz) <= radius + 4 && current.chunkSource.hasChunk(x, z)) continue
+                    evicted.remove()
+                    for (y in current.minSectionY until current.maxSectionY) {
+                        val key = SectionPos.asLong(x, y, z)
+                        sections.remove(key)?.let { removeSection(key, it) }
+                        editRevisions.remove(key)
                     }
                 }
-            }
-        }
-
-        return false
-    }
-
-    internal fun evictOutsideKeepRange(cameraX: Int, cameraZ: Int, radius: Int) {
-        synchronized(publicationLock) {
-            evictAffectedScratch.clear()
-            sectionColumns.evict(cameraX, cameraZ, radius) { key ->
-                if (cachedSections.remove(key) != null) {
-                    evictAffectedScratch.add(key)
-                    connectivityIndex.remove(key)
+                for (x in cx - radius..cx + radius) for (z in cz - radius..cz + radius) {
+                    if (!current.chunkSource.hasChunk(x, z)) continue
+                    val chunk = current.getChunk(x, z)
+                    if (chunk is EmptyLevelChunk) continue
+                    val previous = columns.put((x.toLong() shl 32) or (z.toLong() and 0xFFFFFFFFL), chunk)
+                    if (previous === chunk) continue
+                    val replacementRevision = if (previous != null) GeometryCapture.reserveRevision() else Long.MIN_VALUE
+                    for (y in current.minSectionY until current.maxSectionY) {
+                        val key = SectionPos.asLong(x, y, z)
+                        if (previous != null) {
+                            sections.remove(key)?.let { removeSection(key, it) }
+                            editRevisions[key] = replacementRevision
+                        }
+                        refreshOccupancy(key, chunk)
+                    }
                 }
-                removeCpuBuild(key)
-                coldBuilds.remove(key)
-                if (emissiveSections.remove(key) != null) emissiveRevision++
-                latestCaptureStarts.remove(key)
-                pendingCaptures.remove(key)
-                queuedRecaptures.remove(key)
+                cameraSection = cameraKey; scannedRadius = radius; loadedRevision = chunkRevision
             }
-            for (i in 0 until evictAffectedScratch.size) {
-                val key = evictAffectedScratch.getLong(i)
-                discardEditBatch(key)
-                retainPendingBatchMembers(key)
-                buildScheduler.offerRetire(key)
+            for (key in occupancyChecks) {
+                val x = SectionPos.x(key)
+                val z = SectionPos.z(key)
+                if (key !in sections && (abs(x - cx) > radius || abs(z - cz) > radius)) continue
+                if (!current.chunkSource.hasChunk(x, z)) continue
+                val chunk = current.getChunk(x, z)
+                if (chunk !is EmptyLevelChunk) refreshOccupancy(key, chunk)
             }
-            if (!evictAffectedScratch.isEmpty) {
-                revision++
-            }
+            occupancyChecks.clear()
+            relieveMemoryPressure()
+            meshRequestedSections(current)
         }
     }
 
-    private fun retainPendingBatchMembers(evictedKey: Long) {
-        val retained = buildScheduler.pendingBatchKeys(evictedKey).mapNotNull { key ->
-            if (cachedSections.containsKey(key)) buildScheduler.getPendingBuild(key) else null
+    internal fun reportMemoryPressure() = synchronized(lock) { memoryPressure = true }
+
+    private fun holdsBlas(entry: Entry): Boolean =
+        entry.resident && entry.state != OnDemandSectionState.EMPTY_MESH
+
+    private fun relieveMemoryPressure() {
+        if (!memoryPressure || frame - pressureEvictFrame < PRESSURE_EVICT_FRAMES) return
+        memoryPressure = false
+        pressureEvictFrame = frame
+        val oldest = java.util.PriorityQueue<Map.Entry<Long, Entry>>(PRESSURE_EVICTIONS + 1,
+            compareByDescending { it.value.queriedFrame })
+        for (candidate in sections.entries) {
+            if (!holdsBlas(candidate.value) || frame - candidate.value.queriedFrame <= RECENTLY_QUERIED_FRAMES) continue
+            oldest.add(candidate)
+            if (oldest.size > PRESSURE_EVICTIONS) oldest.poll()
         }
-        if (retained.isEmpty()) return
-        val batch = ++nextEditBatch
-        for (packet in retained) {
-            publishCpuBuild(packet.copy(revision = nextRevision.incrementAndGet(),
-                publicationBatch = batch, publicationBatchSize = retained.size))
-        }
+        oldest.map { it.key }.forEach(::demoteSection)
     }
 
-    fun onLevelChange(newLevel: net.minecraft.client.multiplayer.ClientLevel?) {
-        synchronized(publicationLock) {
-            clearSceneState()
-            level = newLevel
-        }
-    }
-
-    private fun clearSceneState(): Boolean = synchronized(publicationLock) {
-        val hadWorld = level != null || cachedSections.isNotEmpty()
-        debugCapture = null
-        level = null
-        cameraSection = Long.MIN_VALUE
-        cachedSections.clear()
-        if (emissiveSections.isNotEmpty()) {
-            emissiveSections.clear()
-            emissiveRevision++
-        }
-        sectionColumns.clear()
-        editBatches.clear()
-        latestCaptureStarts.clear()
-        pendingCaptures.clear()
-        recaptureQueue.clear()
-        queuedRecaptures.clear()
-        clearReachabilityState()
-        pendingEnteringColumns.clear()
-        buildScheduler.clear()
-        clearCpuBuilds()
-        invalidate = true
+    private fun demoteSection(key: Long) {
+        val old = sections.remove(key) ?: return
+        starts.remove(key)
+        buildKeys.remove(key)
+        requestKeys.remove(key)
+        retire(old)
+        sections[key] = Entry(SectionIdentity(key, ++nextIncarnation), OnDemandSectionState.PROXY)
+            .also { it.editRevision = old.editRevision }
+        proxyKeys.add(key)
         revision++
-        hadWorld
     }
 
-    internal fun accelerationSelection(
-        cameraX: Int,
-        cameraY: Int,
-        cameraZ: Int,
-        currentResidentKeys: Set<Long> = emptySet(),
-        isResidentUpToDate: (key: Long, revision: Int) -> Boolean = { _, _ -> false },
-        availableTransientBytes: Long = Long.MAX_VALUE,
-        currentEpoch: Long = GeometryStore.epoch(),
-        triangleAllowance: Int = SceneAcceleration.MAX_BLAS_TRIANGLES_PER_FRAME,
-    ): AccelerationSelection {
-        val radius = LuminaConfig.accelSectionRadius
-        val cameraKey = SectionPos.asLong(cameraX, cameraY, cameraZ)
-        val cameraPosition = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val currentLevel = level as? net.minecraft.client.multiplayer.ClientLevel
-        val reachabilityEnabled = reachabilityCullingEnabled()
-        val airReachability = currentLevel?.takeIf { reachabilityEnabled }?.let { lvl ->
-            val chunks = lvl.chunkSource
-            val domain = loadedDomainCache.get(
-                lvl, (chunks as LoadedChunkRevision).`lumina$getLoadedChunksRevision`(), cameraKey, radius,
-                lvl.minSectionY until lvl.maxSectionY, chunks::hasChunk,
-            )
-            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_REACHABILITY).use {
-                reachability.view(lvl, cameraPosition.x, cameraPosition.y, cameraPosition.z, cameraKey, domain, connectivityIndex)
-            }
-        }
-        val topologyReady = !reachabilityEnabled || currentLevel == null || airReachability != null
-        val reachable = airReachability?.sections
-        val airDistances = airReachability?.distances
-        maintainCpuBuilds(cameraX, cameraZ, radius, reachable)
-        val schedule = buildScheduler.schedule(
-            cameraSectionX = cameraX,
-            cameraSectionY = cameraY,
-            cameraSectionZ = cameraZ,
-            sectionRadius = radius,
-            reachableSections = reachable,
-            currentResidentKeys = currentResidentKeys,
-            isResidentUpToDate = isResidentUpToDate,
-            availableTransientBytes = availableTransientBytes,
-            currentEpoch = currentEpoch,
-            airDistances = airDistances,
-            topologyReady = topologyReady,
-            triangleAllowance = triangleAllowance,
-        )
-        if (topologyReady && !buildScheduler.hasPendingWork() && schedule === FrameSchedule.EMPTY) {
-            emptySelection?.takeIf { it.reachableSections === reachable }?.let { return it }
-        }
-        val selection = AccelerationSelection(
-            pendingUploads = schedule.builds,
-            pendingRetires = schedule.retires,
-            hasPendingWork = !topologyReady || buildScheduler.hasPendingWork(),
-            reachableSections = reachable,
-        )
-        if (!selection.hasPendingWork) emptySelection = selection
-        return selection
-    }
-
-    private fun clearReachabilityState() {
-        connectivityIndex.clear()
-        reachability.clear()
-        loadedDomainCache.clear()
-        radialScan.clear()
-        scannedRadius = -1
-        emptySelection = null
-    }
-
-    fun invalidateGeometryEpoch() = synchronized(publicationLock) {
-        debugCapture = null
-        cachedSections.clear()
-        if (emissiveSections.isNotEmpty()) {
-            emissiveSections.clear()
-            emissiveRevision++
-        }
-        sectionColumns.clear()
-        editBatches.clear()
-        latestCaptureStarts.clear()
-        pendingCaptures.clear()
-        recaptureQueue.clear()
-        queuedRecaptures.clear()
-        clearReachabilityState()
-        buildScheduler.clear()
-        clearCpuBuilds()
-        invalidate = true
-        revision++
-        Unit
-    }
-
-    fun releaseCpuAfterAccel(accelerated: Collection<SectionAccelBuild>) = synchronized(publicationLock) {
-        buildScheduler.acknowledgeBuilds(accelerated)
-        for (built in accelerated) {
-            val packet = cpuBuilds[built.key] ?: continue
-            if (packet.epoch != built.epoch || packet.revision != built.revision) continue
-            removeCpuBuild(built.key)
-            val bytes = packet.cost.stagingBytes
-            if (bytes == 0L || bytes > warmCpuLimit) continue
-            while (warmCpuBytes + bytes > warmCpuLimit) removeCpuBuild(warmCpuKeys.firstLong())
-            cpuBuilds[built.key] = packet
-            warmCpuKeys.add(built.key)
-            warmCpuBytes += bytes
-        }
-    }
-
-    fun requestRecapture(culledKeys: Collection<Long>) = synchronized(publicationLock) {
-        buildScheduler.acknowledgeRetires(culledKeys)
-        for (key in culledKeys) {
-            if (buildScheduler.getPendingBuild(key) != null) continue
-            val update = cachedSections[key] ?: continue
-            if (update.triangleCount == 0) continue
-            val packet = cpuBuilds[key]
-            if (packet == null) coldBuilds.add(key)
-            else publishCpuBuild(packet.copy(
-                revision = nextRevision.incrementAndGet(), publicationBatch = 0L, publicationBatchSize = 1,
-            ))
-        }
-    }
-
-    private fun publishCpuBuild(packet: SectionBuildPacket) {
-        val key = packet.key
-        val previous = removeCpuBuild(key)
-        val bytes = packet.cost.stagingBytes
-        if (bytes > 0 && packet.publicationBatch == 0L && pendingCpuBytes + bytes > pendingCpuLimit) {
-            previous?.let(buildScheduler::cancelBuild)
-            coldBuilds.add(key)
-            return
-        }
-        coldBuilds.remove(key)
-        cpuBuilds[key] = packet
-        pendingCpuKeys.add(key)
-        pendingCpuBytes += bytes
-        buildScheduler.offerBuild(packet)
-    }
-
-    private fun removeCpuBuild(key: Long): SectionBuildPacket? {
-        val packet = cpuBuilds.remove(key) ?: return null
-        if (warmCpuKeys.remove(key)) warmCpuBytes -= packet.cost.stagingBytes
-        if (pendingCpuKeys.remove(key)) pendingCpuBytes -= packet.cost.stagingBytes
-        return packet
-    }
-
-    private fun clearCpuBuilds() {
-        cpuBuilds.clear()
-        pendingCpuKeys.clear()
-        warmCpuKeys.clear()
-        coldBuilds.clear()
-        pendingCpuBytes = 0
-        warmCpuBytes = 0
-        selectionFrame = 0
-    }
-
-    internal fun maintainCpuBuilds(cameraX: Int, cameraZ: Int, radius: Int, reachable: Set<Long>?) {
-        selectionFrame++
-        val refillThreshold = pendingCpuLimit * 3 / 4
-        if (!coldBuilds.isEmpty() && pendingCpuBytes > pendingCpuLimit / 2) {
-            for (check in 0 until minOf(pendingCpuKeys.size, CPU_BUILD_CHECKS_PER_FRAME)) {
-                val key = pendingCpuKeys.removeFirstLong()
-                pendingCpuKeys.add(key)
-                val packet = checkNotNull(cpuBuilds[key])
-                if (packet.publicationBatch == 0L && packet.cost.stagingBytes > 0 &&
-                    key !in editBatches && shouldCullSection(key, cameraX, cameraZ, radius, reachable)) {
-                    buildScheduler.cancelBuild(packet)
-                    removeCpuBuild(key)
-                    coldBuilds.add(key)
-                }
-            }
-        }
-        if (pendingCpuBytes > refillThreshold) return
-        repeat(minOf(coldBuilds.size, CPU_BUILD_CHECKS_PER_FRAME)) {
-            val key = coldBuilds.removeFirstLong()
-            coldBuilds.add(key)
-            if (shouldCullSection(key, cameraX, cameraZ, radius, reachable)) return@repeat
-            val update = cachedSections.getValue(key)
-            if (update.nextRayCaptureFrame <= selectionFrame && key !in queuedRecaptures && key !in editBatches) {
-                update.nextRayCaptureFrame = selectionFrame + CPU_RECAPTURE_RETRY_FRAMES
-                queueRecapture(key)
-                return
-            }
-        }
-    }
-
-    fun refreshAccelRadius() {
-        Minecraft.getInstance().level ?: return
-        val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        pendingEnteringColumns.clear()
-        radialScan.reset(cameraX, cameraZ, radius)
-        scannedRadius = radius
-    }
-
-    override fun close() { clearSceneState() }
-
-    private fun keepRadius(): Int = LuminaConfig.accelSectionRadius
-    private fun cacheRadius(): Int = keepRadius() + 4
-
-    private fun withinPublicationRange(sectionX: Int, sectionZ: Int): Boolean =
-        cameraSection == Long.MIN_VALUE || inKeepRange(sectionX, sectionZ,
-            SectionPos.x(cameraSection), SectionPos.z(cameraSection), cacheRadius())
-
-    private fun cacheEmptySection(sx: Int, sy: Int, sz: Int) {
-        val key = SectionPos.asLong(sx, sy, sz)
-        val captureRevision = nextRevision.incrementAndGet()
-        val epoch = GeometryStore.epoch()
-        val update = HwSectionUpdate(
-            epoch = epoch,
-            x = sx, y = sy, z = sz,
-            connectivity = FULL_FACE_CONNECTIVITY,
-            fallbackSignature = PackedTrianglesSignature(0, 0, 0),
-            accel = SectionAccelArrays.EMPTY,
-            sourceRevision = Long.MIN_VALUE,
-            revision = captureRevision,
-        )
-        synchronized(publicationLock) {
-            if (cachedSections.putIfAbsent(key, update) == null) {
-                if (emissiveSections.remove(key) != null) emissiveRevision++
-                sectionColumns.add(key)
-                revision++
-            }
-            queuedRecaptures.remove(key)
-        }
-    }
-
-    private fun checkOrQueueSection(
-        level: net.minecraft.client.multiplayer.ClientLevel,
-        sx: Int, sy: Int, sz: Int,
-    ) {
-        val key = SectionPos.asLong(sx, sy, sz)
-        if (cachedSections.containsKey(key)) return
-
-        if (level.isOutsideBuildHeight(SectionPos.sectionToBlockCoord(sy)) ||
-            sy < level.minSectionY || sy >= level.maxSectionY) {
-            return
-        }
-
-        if (!level.chunkSource.hasChunk(sx, sz)) {
-            return
-        }
-
-        val chunk = level.getChunk(sx, sz)
-        if (chunk is EmptyLevelChunk) {
-            return
-        }
-        val sectionIndex = chunk.getSectionIndexFromSectionY(sy)
-        val sections = chunk.sections
-        if (sectionIndex in sections.indices) {
-            val levelSection = sections[sectionIndex]
-            if (levelSection.hasOnlyAir()) {
-                cacheEmptySection(sx, sy, sz)
-                return
-            }
-        }
-
-        val viewArea = Minecraft.getInstance().levelRenderer.viewArea()
-        val renderSection = (viewArea as? me.snowmii.lumina.mixin.ViewAreaAccessor)?.`lumina$getRenderSection`(key)
-        if (renderSection != null) {
-            val mesh = renderSection.sectionMesh.get()
-            if (mesh == CompiledSectionMesh.UNCOMPILED) {
-                return
-            }
-        }
-
-        queueRecapture(key)
-    }
-
-    private fun inKeepRange(
-        x: Int, z: Int,
-        cameraX: Int, cameraZ: Int,
-        radius: Int,
-    ): Boolean =
-        kotlin.math.abs(x - cameraX) <= radius &&
-            kotlin.math.abs(z - cameraZ) <= radius
-
-    private fun queueRecapture(sectionKey: Long) {
-        if (!queuedRecaptures.add(sectionKey)) return
-        recaptureQueue += sectionKey
-    }
-
-    internal fun debugVertices(key: Long, signature: PackedTrianglesSignature): FloatArray? = synchronized(publicationLock) {
-        val current = debugCapture
-        if (current != null && current.key == key && current.signature == signature) {
-            return@synchronized current.vertices
-        }
-        val requested = DebugCapture(key, signature)
-        debugCapture = requested
-        val packet = cpuBuilds[key]
-        if (packet?.terrainSignature == signature) {
-            requested.vertices = packet.prepared.vertices
-        } else {
-            queueRecapture(key)
-        }
-        requested.vertices
-    }
-
-    internal fun clearDebugVertices() {
-        if (debugCapture != null) synchronized(publicationLock) { debugCapture = null }
-    }
-
-    private fun publishDebugVertices(capture: DebugCapture, epoch: Long, vertices: FloatArray) {
-        synchronized(publicationLock) {
-            if (debugCapture === capture && GeometryStore.epoch() == epoch) capture.vertices = vertices
-        }
-    }
-
-    private fun drainRecaptures(level: net.minecraft.client.multiplayer.ClientLevel) {
-        val camera = Minecraft.getInstance().gameRenderer.mainCamera().position()
-        val cameraX = SectionPos.blockToSectionCoord(camera.x)
-        val cameraZ = SectionPos.blockToSectionCoord(camera.z)
-        val radius = keepRadius()
-        val budget = 1
+    private fun meshRequestedSections(current: ClientLevel) {
+        val budget = minOf(MAX_REQUEST_MESHES_PER_FRAME, MAX_MESHER_BACKLOG - RequestedSectionMesher.backlog)
+        if (budget <= 0 || requestKeys.isEmpty()) return
+        val compiler = RequestedSectionMesher.compiler()
+        val regions = RenderRegionCache()
         var submitted = 0
-        while (submitted < budget) {
-            val key = recaptureQueue.poll() ?: break
-            queuedRecaptures.remove(key)
-            val x = SectionPos.x(key)
-            val y = SectionPos.y(key)
-            val z = SectionPos.z(key)
-            if (!inKeepRange(x, z, cameraX, cameraZ, radius)) continue
-            if (synchronized(publicationLock) {
-                    val debug = debugCapture
-                    val needsDebug = debug != null && debug.key == key && debug.vertices == null
-                    cachedSections[key]?.needsRebuild == false && key !in coldBuilds && !needsDebug
-                }) continue
-            if (level.isOutsideBuildHeight(SectionPos.sectionToBlockCoord(y)) || y < level.minSectionY || y >= level.maxSectionY) continue
-            if (!level.chunkSource.hasChunk(x, z)) continue
-            level.setSectionRangeDirty(x, y, z, x, y, z)
+        var scanned = 0
+        val retry = ArrayList<Long>()
+        val deadline = System.nanoTime() + REQUEST_COPY_BUDGET_NANOS
+        val iterator = requestKeys.iterator()
+        while (iterator.hasNext() && submitted < budget && scanned++ < MAX_REQUEST_SCAN_PER_FRAME && System.nanoTime() < deadline) {
+            val key = iterator.next()
+            val entry = sections[key] ?: continue
+            if (frame < entry.recaptureFrame) continue
+            RequestedSectionMesher.submit(current, key, compiler, regions)
+            entry.recaptureFrame = frame + REQUEST_RETRY_FRAMES
+            iterator.remove()
+            retry += key
             submitted++
         }
+        requestKeys.addAll(retry)
     }
 
-    private fun prepareSectionPacket(
-        update: HwSectionUpdate,
-        accel: SectionAccelArrays,
-        revision: Int,
-    ): SectionBuildPacket {
-        val sectionX = update.x
-        val sectionY = update.y
-        val sectionZ = update.z
-        val epoch = update.epoch
-        val key = SectionPos.asLong(sectionX, sectionY, sectionZ)
-        val emptyBounds = computeSectionDebugBounds(sectionX, sectionY, sectionZ, 0)
-        fun emptyPacket() = SectionBuildPacket(
-            key = key,
-            epoch = epoch,
-            sectionX = sectionX,
-            sectionY = sectionY,
-            sectionZ = sectionZ,
-            accel = SectionAccelArrays.EMPTY,
-            prepared = PreparedBlas.EMPTY,
-            sourceRevision = revision.toLong(),
-            revision = revision,
-            sizing = BlasSizing.EMPTY,
-            cost = AccelerationBuildCost.EMPTY,
-            debugBounds = emptyBounds,
-        )
-        val prepared = prepareBlas(accel)
-        if (prepared.triangleCount == 0) return emptyPacket()
-
-        val opacity = OpacityMicromapData.bake(prepared, accel,
-            me.snowmii.lumina.engine.material.AtlasAlphaMask.current)
-        val sizing = BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, opacity = opacity)
-        val cost = BlasSizer.computeCost(
-            prepared, accel.attrs.size + (accel.mediumCells?.size ?: 0), sizing, opacity = opacity,
-        )
-        return SectionBuildPacket(
-            key = key,
-            epoch = epoch,
-            sectionX = sectionX,
-            sectionY = sectionY,
-            sectionZ = sectionZ,
-            accel = accel,
-            prepared = prepared,
-            sourceRevision = revision.toLong(),
-            revision = revision,
-            sizing = sizing,
-            cost = cost,
-            opacity = opacity,
-            debugBounds = computeSectionDebugBounds(
-                sectionX, sectionY, sectionZ, prepared.triangleCount, prepared.vertices,
-            ),
-            terrainSignature = update.fallbackSignature,
-        )
+    fun refreshAccelRadius() { synchronized(lock) { scannedRadius = -1 } }
+    fun invalidateGeometryEpoch() { clearSceneState() }
+    fun onLevelChange(newLevel: ClientLevel?) { synchronized(lock) { clearSceneState(); level = newLevel } }
+    fun consumeInvalidate(): Boolean = synchronized(lock) { val result = invalidate; invalidate = false; result }
+    private fun clearSceneState(): Unit = synchronized(lock) {
+        sections.clear(); editRevisions.clear(); proxyKeys.clear(); buildKeys.clear(); requestKeys.clear(); columns.clear(); retires.clear(); starts.clear(); emissive.clear()
+        occupancyChecks.clear()
+        emissiveRevision++; revision++; invalidate = true; level = null
+        cameraSection = Long.MIN_VALUE; scannedRadius = -1; loadedRevision = Long.MIN_VALUE
+        memoryPressure = false
     }
-
-    private class HwSectionUpdate(
-        val epoch: Long,
-        val x: Int,
-        val y: Int,
-        val z: Int,
-        @Volatile var connectivity: Long,
-        val fallbackSignature: PackedTrianglesSignature,
-        accel: SectionAccelArrays,
-        var sourceRevision: Long,
-        val revision: Int,
-    ) {
-        val triangleCount = accel.triangleCount
-        val mediumCells = accel.mediumCells
-        @Volatile var needsRebuild = false
-        var nextRayCaptureFrame = 0L
-        val neeAtTriangles = me.snowmii.lumina.engine.gi.sectionNeeAtTriangles(accel)
-    }
-
-    private companion object {
-        const val CPU_BUILD_CHECKS_PER_FRAME = 64
-        const val CPU_RECAPTURE_RETRY_FRAMES = 120L
-    }
-}
-
-internal data class PackedTrianglesSignature(val count: Int, val dataHash: Int, val metaHash: Int)
-
-internal fun packedTrianglesSignature(triangles: PackedTriangles): PackedTrianglesSignature {
-    var dataHash = 1
-    var metaHash = 1
-    for (i in 0 until triangles.count * PackedTriangles.FLOATS_PER_TRI) {
-        dataHash = 31 * dataHash + triangles.posUvLight[i].toBits()
-    }
-    for (i in 0 until triangles.count) metaHash = 31 * metaHash + triangles.meta[i]
-    return PackedTrianglesSignature(triangles.count, dataHash, metaHash)
+    override fun close() { clearSceneState() }
 }
 
 internal fun emitterCell(v: FloatArray, b: Int): Int {

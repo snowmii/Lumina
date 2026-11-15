@@ -37,11 +37,6 @@ internal fun fillTriangleGeom(
 }
 
 internal object BlasSizer {
-    private const val DYNAMIC_SIZING_CACHE_ENTRIES = 256
-    private val dynamicSizingCache = object : LinkedHashMap<Int, BlasSizing>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, BlasSizing>): Boolean =
-            size > DYNAMIC_SIZING_CACHE_ENTRIES
-    }
     @Volatile
     var activeDevice: VkDevice? = null
         private set
@@ -55,38 +50,17 @@ internal object BlasSizer {
         private set
 
     fun setContext(device: VkDevice, physicalDevice: VkPhysicalDevice, alignments: VulkanAlignments) {
-        MemoryStack.stackPush().use { stack ->
-            val opacity = org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(stack)
-                .sType(org.lwjgl.vulkan.EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT)
-            val properties = org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack)
-                .sType(org.lwjgl.vulkan.VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(opacity.address())
-            org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(physicalDevice, properties)
-            check(opacity.maxOpacity4StateSubdivisionLevel() >= OpacityMicromapData.LEVEL) {
-                "Lumina requires four-state opacity micromaps at subdivision level ${OpacityMicromapData.LEVEL}"
-            }
-        }
-        synchronized(dynamicSizingCache) {
-            dynamicSizingCache.clear()
-            activeDevice = device
-            activePhysicalDevice = physicalDevice
-            activeAlignments = alignments
-        }
+        activeDevice = device
+        activePhysicalDevice = physicalDevice
+        activeAlignments = alignments
     }
+
+    val micromapsEnabled: Boolean get() = activeDevice?.capabilities?.VK_EXT_opacity_micromap == true
 
     fun clear() {
-        synchronized(dynamicSizingCache) {
-            dynamicSizingCache.clear()
-            activeDevice = null
-            activePhysicalDevice = null
-            activeAlignments = null
-        }
-    }
-
-    fun queryDynamicSizing(triangleCount: Int): BlasSizing = synchronized(dynamicSizingCache) {
-        if (activeDevice == null) return@synchronized querySizing(intArrayOf(triangleCount), 0, fastBuild = true)
-        dynamicSizingCache.getOrPut(triangleCount) {
-            querySizing(intArrayOf(triangleCount), 0, fastBuild = true)
-        }
+        activeDevice = null
+        activePhysicalDevice = null
+        activeAlignments = null
     }
 
     fun querySizing(
@@ -94,7 +68,6 @@ internal object BlasSizer {
         opaqueTriCount: Int,
         opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
         micromapHandle: Long = 0L,
-        fastBuild: Boolean = false,
     ): BlasSizing {
         val dev = activeDevice ?: return BlasSizing(counts.sum() * 64L, counts.sum() * 64L)
         return MemoryStack.stackPush().use { stack ->
@@ -113,8 +86,7 @@ internal object BlasSizer {
             val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
                 .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
                 .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                .flags(if (fastBuild) KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
-                    else KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
                 .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                 .geometryCount(counts.size)
                 .pGeometries(geom)
@@ -138,11 +110,22 @@ internal object BlasSizer {
         fallbackRecordWords: Int,
         sizing: BlasSizing,
         opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
-    ): AccelerationBuildCost = computeBuildCost(
-        activeAlignments,
-        prepared,
-        fallbackRecordWords,
-        sizing,
-        opacity,
-    )
+    ): AccelerationBuildCost {
+        val alignments = activeAlignments
+        val addressAlignment = alignments?.bufferDeviceAddress() ?: 64L
+        val storageAlignment = alignments?.accelerationStructureStorage() ?: 256L
+        val scratchAlignment = alignments?.scratch() ?: 128L
+        val vertices = budgetAligned(prepared.vertices.size.toLong() * Float.SIZE_BYTES, addressAlignment)
+        val metadata = budgetAligned(fallbackRecordWords.toLong() * Int.SIZE_BYTES, addressAlignment)
+        return AccelerationBuildCost(
+            triangles = prepared.triangleCount,
+            stagingBytes = vertices + metadata + opacity.uploadBytes,
+            expandedVertexBytes = vertices + opacity.uploadBytes,
+            metadataBytes = metadata,
+            accelerationStorageBytes = budgetAligned(sizing.storageBytes, storageAlignment) +
+                budgetAligned(sizing.micromapStorageBytes, OpacityMicromapData.ALIGNMENT),
+            instanceBytes = 0L,
+            scratchBytes = budgetAligned(sizing.scratchBytes, scratchAlignment),
+        )
+    }
 }

@@ -5,7 +5,6 @@ import me.snowmii.lumina.engine.geometry.SectionQuadConsumer
 import me.snowmii.lumina.engine.geometry.captureSectionQuads
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.ChunkBuildOutput
 import net.caffeinemc.mods.sodium.client.render.chunk.data.BuiltSectionMeshParts
-import net.caffeinemc.mods.sodium.client.render.chunk.occlusion.GraphDirection
 import net.caffeinemc.mods.sodium.client.world.LevelSlice
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import java.nio.ByteBuffer
@@ -25,7 +24,6 @@ object SodiumSectionCapture {
     private const val COLOR_OFFSET = 8
     private const val UV_OFFSET = 12
     private const val MATERIAL_OFFSET = 18
-    private const val THIN_SHEET_MATERIAL_BIT = 0x80
     private const val BYTE_MASK = 255
     private const val COLOR_SCALE = 255f
     private const val UV_WORD_MASK = 65535
@@ -33,7 +31,6 @@ object SodiumSectionCapture {
     private const val UV_MASK = 32767
     private const val UV_SCALE = 32768f
     private const val ALPHA_CUTOFF_MASK = 3
-    private const val VISIBILITY_ROW_BITS = 8
     private const val EMISSION_SHIFT = 30
     private const val EMISSION_HIGH_SHIFT = 2
 
@@ -61,24 +58,11 @@ object SodiumSectionCapture {
 
     @JvmStatic
     fun capture(output: ChunkBuildOutput, slice: LevelSlice, epoch: Long, revision: Long, publish: Consumer<SectionCapture>) {
-        val visibility = decodeConnectivity(output.info.visibilityData)
-        captureSectionQuads(slice, output.section.position.origin(), epoch, revision, visibility, publish::accept) { consumer ->
+        captureSectionQuads(slice, output.section.position.origin(), epoch, revision, publish::accept) { consumer ->
             for ((pass, mesh) in output.meshes) {
                 walkMesh(mesh, pass.isTranslucent, consumer)
             }
         }
-    }
-
-    internal fun decodeConnectivity(encodedVisibility: LongArray): Long {
-        val encoded = encodedVisibility.fold(0L) { merged, bits -> merged or bits }
-        var visibility = 0L
-        for (from in 0 until GraphDirection.COUNT) for (to in 0 until GraphDirection.COUNT) {
-            if (encoded and (1L shl (from * VISIBILITY_ROW_BITS + to)) != 0L) {
-                val bit = GraphDirection.toEnum(from).ordinal * GraphDirection.COUNT + GraphDirection.toEnum(to).ordinal
-                visibility = visibility or (1L shl bit)
-            }
-        }
-        return visibility
     }
 
     internal fun decodeEmission(buffer: ByteBuffer, offset: Int): Int {
@@ -107,12 +91,7 @@ object SodiumSectionCapture {
                 (material ushr 1) and ALPHA_CUTOFF_MASK != 0 -> ChunkSectionLayer.CUTOUT
                 else -> ChunkSectionLayer.SOLID
             }
-            if (consumer.accept(layer, vertices, uvs, colors, decodeEmission(buffer, offset))) {
-                for (vertex in 0 until QUAD_VERTICES) {
-                    val at = offset + vertex * STRIDE + MATERIAL_OFFSET
-                    buffer.put(at, (buffer.get(at).toInt() or THIN_SHEET_MATERIAL_BIT).toByte())
-                }
-            }
+            consumer.accept(layer, vertices, uvs, colors, decodeEmission(buffer, offset))
         }
     }
 }

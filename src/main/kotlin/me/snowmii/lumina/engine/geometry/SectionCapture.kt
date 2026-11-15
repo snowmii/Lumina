@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.geometry
 
-import me.snowmii.lumina.LuminaConfig
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
@@ -8,7 +7,6 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.core.BlockPos
-import net.minecraft.core.Direction
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.StainedGlassBlock
 import net.minecraft.world.level.block.TintedGlassBlock
@@ -20,7 +18,6 @@ private const val SECTION_SIZE = 16
 
 class SectionCapture(
     val epoch: Long,
-    val connectivity: Long,
     val fallback: PackedTriangles,
     val canonical: CanonicalCapture,
     val mediumCells: IntArray? = null,
@@ -70,13 +67,11 @@ private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
 private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
 fun interface SectionQuadConsumer {
-    fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int): Boolean
+    fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int)
 }
 
-internal const val THIN_SHEET_UV2_BIT = 1
-
 fun emptySectionCapture(epoch: Long, sourceRevision: Long): SectionCapture = SectionCapture(
-    epoch, (1L shl (Direction.entries.size * Direction.entries.size)) - 1,
+    epoch,
     PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
 )
 
@@ -85,7 +80,6 @@ fun captureSectionQuads(
     origin: BlockPos,
     epoch: Long,
     sourceRevision: Long,
-    connectivity: Long,
     publish: (SectionCapture) -> Unit,
     walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
@@ -112,10 +106,9 @@ fun captureSectionQuads(
         val thin = isThinSheet(region, origin, vertices, scratch.pos)
         builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout, thin)
         builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout, thin)
-        thin
     })
     builder.resolveEmission(emitters::emission)
-    publish(SectionCapture(epoch, connectivity, builder.borrowHw(),
+    publish(SectionCapture(epoch, builder.borrowHw(),
         CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
         if (hasTranslucent) mediumCells(region, origin) else null))
 }
@@ -143,27 +136,17 @@ fun captureSectionMeshes(
     val sourceCanonical = if (canonical.epoch == Long.MIN_VALUE) canonical.copy(epoch = GeometryStore.epoch()) else canonical
     if (results.renderedLayers.isEmpty()) {
         publish(SectionCapture(
-            sourceCanonical.epoch, copyConnectivity(results),
+            sourceCanonical.epoch,
             PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = sourceCanonical.epoch, sourceRevision = sourceCanonical.sourceRevision),
         ))
         return
     }
     captureSectionQuads(region, origin, sourceCanonical.epoch, sourceCanonical.sourceRevision,
-        copyConnectivity(results), publish) { consumer ->
+        publish) { consumer ->
         walkMeshQuads(results) { layer, _, _, vertices, uvs, colors, emission ->
             consumer.accept(layer, vertices, uvs, colors, emission)
         }
     }
-}
-
-private fun copyConnectivity(results: SectionCompiler.Results): Long {
-    var bits = 0L
-    for (from in Direction.entries) for (to in Direction.entries) {
-        if (results.visibilitySet.visibilityBetween(from, to)) {
-            bits = bits or (1L shl (from.ordinal * Direction.entries.size + to.ordinal))
-        }
-    }
-    return bits
 }
 
 internal fun walkMeshQuads(
@@ -176,7 +159,7 @@ internal fun walkMeshQuads(
         uvs: FloatArray,
         colors: FloatArray,
         emission: Int,
-    ) -> Boolean,
+    ) -> Unit,
 ) {
     val scratch = captureScratch.get()
     for (layer in TARGET_LAYERS) {
@@ -213,12 +196,7 @@ internal fun walkMeshQuads(
                 colors[vertex * 3 + 1] = (buffer.get(colorOffset + 1).toInt() and 0xFF) / 255f
                 colors[vertex * 3 + 2] = (buffer.get(colorOffset + 2).toInt() and 0xFF) / 255f
             }
-            if (block(layer, opaque, translucent, vertices, uvs, colors, emission) && light != null) {
-                for (vertex in 0..<4) {
-                    val at = buffer.position() + light.offset() + (quad * 4 + vertex) * stride + 2
-                    buffer.putShort(at, (buffer.getShort(at).toInt() or THIN_SHEET_UV2_BIT).toShort())
-                }
-            }
+            block(layer, opaque, translucent, vertices, uvs, colors, emission)
         }
     }
 }

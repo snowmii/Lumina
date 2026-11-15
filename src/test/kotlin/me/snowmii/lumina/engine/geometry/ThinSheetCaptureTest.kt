@@ -30,19 +30,18 @@ class ThinSheetCaptureTest {
     private val faceUvs = floatArrayOf(0.2f, 0.2f, 0.3f, 0.2f, 0.3f, 0.3f, 0.2f, 0.3f)
     private val behindFace = BlockPos(3, 4, 5)
 
-    private fun capture(behind: BlockState): Pair<Boolean, PackedTriangles> {
+    private fun capture(behind: BlockState): PackedTriangles {
         val region = region(mapOf(behindFace to behind))
-        var thin = false
         lateinit var packed: PackedTriangles
-        captureSectionQuads(region, BlockPos.ZERO, 0L, 0L, 0L, publish = { capture ->
+        captureSectionQuads(region, BlockPos.ZERO, 0L, 0L, publish = { capture ->
             val fallback = capture.fallback
             packed = PackedTriangles(fallback.count, fallback.posUvLight.copyOf(), fallback.meta.copyOf())
         }) { consumer ->
-            thin = consumer.accept(
+            consumer.accept(
                 ChunkSectionLayer.SOLID, faceQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0,
             )
         }
-        return thin to packed
+        return packed
     }
 
     private fun region(states: Map<BlockPos, BlockState>): BlockAndTintGetter =
@@ -56,8 +55,7 @@ class ThinSheetCaptureTest {
 
     @Test
     fun quadOfNonOccludingBlockIsThinSheet() {
-        val (thin, packed) = capture(Blocks.OAK_LEAVES.defaultBlockState())
-        assertTrue(thin)
+        val packed = capture(Blocks.OAK_LEAVES.defaultBlockState())
         assertEquals(2, packed.count)
         assertTrue(PackedTriangles.thin(packed.meta[0]))
         assertTrue(PackedTriangles.thin(packed.meta[1]))
@@ -66,8 +64,7 @@ class ThinSheetCaptureTest {
 
     @Test
     fun fullStoneFaceIsNotThinSheet() {
-        val (thin, packed) = capture(Blocks.STONE.defaultBlockState())
-        assertFalse(thin)
+        val packed = capture(Blocks.STONE.defaultBlockState())
         assertFalse(PackedTriangles.thin(packed.meta[0]))
         assertFalse(PackedTriangles.thin(packed.meta[1]))
         assertEquals(0, packHwSectionAccel(packed).attrs[6] and TriangleRecord.FLAG_THIN)

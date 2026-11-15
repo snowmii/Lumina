@@ -1,19 +1,15 @@
 package me.snowmii.lumina.engine.accel
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import me.snowmii.lumina.engine.accel.ring.DeferredBlasReclaimer
 import me.snowmii.lumina.vk.BufferRange
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
-import java.util.Collections
-import java.util.IdentityHashMap
-import java.util.TreeMap
-import java.util.TreeSet
+import java.util.*
 
 internal class BestFitSuballocator(val capacity: Long) {
     @ConsistentCopyVisibility
@@ -220,12 +216,12 @@ internal abstract class SnapshotResource(initialToken: GpuCompletionToken) : Aut
     }
 
     @Synchronized
-    fun release(reclaimer: DeferredBlasReclaimer) {
+    fun release(context: VulkanContext) {
         check(references > 0) { "resource has no snapshot reference" }
         references--
         if (references != 0) return
         retirementQueued = true
-        reclaimer.defer(this, lastUse)
+        context.retire(lastUse) { close() }
     }
 }
 
@@ -280,17 +276,17 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
     }
 
     @Synchronized
-    fun release(reclaimer: DeferredBlasReclaimer) {
+    fun release(context: VulkanContext) {
         check(ownerLive) { "snapshot owner was already released" }
         ownerLive = false
-        releaseReference(reclaimer)
+        releaseReference(context)
     }
 
     @Synchronized
-    private fun releaseReference(reclaimer: DeferredBlasReclaimer) {
+    private fun releaseReference(context: VulkanContext) {
         check(references > 0) { "snapshot is released" }
         if (--references != 0) return
-        for (group in groups.values) group.release(reclaimer, lastUse)
+        for (group in groups.values) group.release(context, lastUse)
     }
 
     private class ResourceGroup<R : SnapshotResource>(val resources: Map<Long, R>) {
@@ -303,13 +299,13 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         fun retain() { references++ }
 
         @Synchronized
-        fun release(reclaimer: DeferredBlasReclaimer, token: GpuCompletionToken?) {
+        fun release(context: VulkanContext, token: GpuCompletionToken?) {
             if (token != null && lastUse?.let { it < token } != false) lastUse = token
             check(references > 0) { "resource group is released" }
             if (--references != 0) return
             for (resource in resources.values) {
                 lastUse?.let(resource::markUsed)
-                resource.release(reclaimer)
+                resource.release(context)
             }
         }
     }
@@ -365,10 +361,10 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         }
 
         @Synchronized
-        fun close(reclaimer: DeferredBlasReclaimer) {
+        fun close(context: VulkanContext) {
             if (!live) return
             live = false
-            snapshot.releaseReference(reclaimer)
+            snapshot.releaseReference(context)
         }
     }
 }

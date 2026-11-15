@@ -1,11 +1,9 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import net.minecraft.core.SectionPos
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SceneAccelerationTest {
@@ -44,22 +42,6 @@ class SceneAccelerationTest {
         assertContentEquals(vertices, prepared.vertices)
         assertContentEquals(intArrayOf(1, 1), prepared.geometryCounts)
         assertEquals(2, prepared.triangleCount)
-    }
-
-    @Test
-    fun lateOldCompilerResultCannotReplaceNewerCapture() {
-        assertTrue(supersedes(2L, 4, 1L, 5))
-        assertTrue(supersedes(2L, 4, 2L, 4))
-        assertFalse(supersedes(1L, 5, 2L, 4))
-    }
-
-    @Test
-    fun unreachableResidentBlasIsCulledInsideRadius() {
-        val camera = SectionPos.asLong(0, 0, 0)
-        val underground = SectionPos.asLong(0, -1, 0)
-
-        assertTrue(shouldCullSection(underground, 0, 0, 16, setOf(camera)))
-        assertFalse(shouldCullSection(camera, 0, 0, 16, setOf(camera)))
     }
 
     @Test

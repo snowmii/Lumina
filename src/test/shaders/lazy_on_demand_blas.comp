@@ -1,0 +1,18 @@
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
+const vec4 viewEyeOffset = vec4(0.0);
+#define LUMINA_GEOMETRY_TABLE_BINDING 7
+#define LUMINA_PROXY_REQUEST_BINDING 27
+#include "include/bsdf.glsl"
+#include "include/rt_query.glsl"
+layout(std430, set = 0, binding = 28) writeonly buffer TraceResult { float hitDistance; };
+layout(push_constant) uniform TraceSettings { int anchorX; };
+
+void main() {
+    LuminaBounceHit hit;
+    vec3 origin = vec3(2 - 16 * anchorX, 2, 20);
+    bool found = luminaRayQueryNearestMaterial(origin, vec3(0, 0, -1), 64.0, 0.0, 0.0, hit);
+    hitDistance = found ? hit.distance : -1.0;
+}

@@ -3,7 +3,6 @@ package me.snowmii.lumina.compat.sodium
 import me.snowmii.lumina.engine.geometry.emptySectionCapture
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexEncoder
 import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.impl.CompactChunkVertex
-import net.minecraft.core.Direction
 import org.lwjgl.system.MemoryUtil
 import java.nio.ByteOrder
 import kotlin.test.Test
@@ -54,18 +53,9 @@ class SodiumSectionCaptureTest {
     }
 
     @Test
-    fun `directional visibility regions are combined in Lumina direction layout`() {
-        val visibility = SodiumSectionCapture.decodeConnectivity(longArrayOf(1L shl 5, 1L shl (5 * 8)))
-        val downToEast = 1L shl (Direction.DOWN.ordinal * 6 + Direction.EAST.ordinal)
-        val eastToDown = 1L shl (Direction.EAST.ordinal * 6 + Direction.DOWN.ordinal)
-        assertEquals(downToEast or eastToDown, visibility)
-    }
-
-    @Test
-    fun `empty build removes geometry and retains complete air connectivity`() {
+    fun `empty build removes geometry`() {
         val capture = emptySectionCapture(7, 12)
         assertTrue(capture.fallback.isEmpty())
-        assertEquals((1L shl 36) - 1, capture.connectivity)
         assertEquals(7, capture.epoch)
         assertEquals(12, capture.canonical.sourceRevision)
     }

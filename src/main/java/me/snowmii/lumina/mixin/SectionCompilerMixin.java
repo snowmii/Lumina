@@ -3,6 +3,7 @@ package me.snowmii.lumina.mixin;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.engine.geometry.GeometryCapture;
+import me.snowmii.lumina.engine.geometry.RenderSectionRegionRevision;
 import me.snowmii.lumina.engine.material.TerrainLayerOutput;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
@@ -54,8 +55,11 @@ public abstract class SectionCompilerMixin {
         SectionBufferBuilderPack builders,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        long sourceRevision = GeometryCapture.beginMeshCapture();
-        Lumina.luminaRenderer.markSectionCaptureStarted(sectionPos, sourceRevision);
+        if (Lumina.luminaRenderer.isCaptureLevel(region.getLightEngine()) &&
+            Lumina.luminaRenderer.wantsSectionCapture(sectionPos)) {
+            long sourceRevision = GeometryCapture.beginMeshCapture(((RenderSectionRegionRevision) region).lumina$snapshotRevision());
+            Lumina.luminaRenderer.markSectionCaptureStarted(sectionPos, sourceRevision, region.getLightEngine());
+        }
     }
 
     @Inject(method = "compile", at = @At("RETURN"))
@@ -66,6 +70,9 @@ public abstract class SectionCompilerMixin {
         SectionBufferBuilderPack builders,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        Lumina.luminaRenderer.captureSection(sectionPos, region, cir.getReturnValue(), GeometryCapture.finish());
+        var canonical = GeometryCapture.finish();
+        if (canonical.getSourceRevision() != Long.MIN_VALUE) {
+            Lumina.luminaRenderer.captureSection(sectionPos, region, cir.getReturnValue(), canonical);
+        }
     }
 }

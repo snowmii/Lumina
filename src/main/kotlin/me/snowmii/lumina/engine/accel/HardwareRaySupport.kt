@@ -52,6 +52,7 @@ data class AccelDebugBlas(
     val maxBlockZ: Int,
     val triangleCount: Int,
     val triangleVertices: FloatArray = FloatArray(0),
+    val proxy: Boolean = false,
     val geometryBounds: AABB = AABB(
         minBlockX.toDouble(), minBlockY.toDouble(), minBlockZ.toDouble(),
         maxBlockX.toDouble(), maxBlockY.toDouble(), maxBlockZ.toDouble(),

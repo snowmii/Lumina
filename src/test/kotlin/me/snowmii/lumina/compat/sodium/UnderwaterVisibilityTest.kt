@@ -37,11 +37,7 @@ class UnderwaterVisibilityTest {
     @Test
     fun waterExitUsesCameraStateAfterNormalFacingAndPreservesTotalInternalReflection() {
         fun source(path: String) = Path.of("src/main", path).readText()
-        val primary = source("resources/assets/lumina/shaders/include/primary_surface.glsl")
-        val override = "surface.frontFace = (samplingInfo.z & 16) == 0;"
-        assertTrue(primary.contains("if (isDielectric && primaryOpticalTexel.x > 1.5)"))
-        assertTrue(primary.indexOf(override) > primary.indexOf("if (!surface.frontFace)"))
-        assertTrue(source("kotlin/me/snowmii/lumina/engine/gi/HardwareGiverTakerGi.kt")
+        assertTrue(source("kotlin/me/snowmii/lumina/engine/gi/HardwarePathTracer.kt")
             .contains("(if (frame.cameraInWater) 16 else 0)"))
         assertTrue(source("kotlin/me/snowmii/lumina/LuminaRenderer.kt")
             .contains("cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER"))

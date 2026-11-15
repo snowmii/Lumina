@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.engine.accel.ring.DeferredBlasReclaimer
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.GpuCompletionToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,11 +11,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AccelerationOwnershipTest {
-    private fun DeferredBlasReclaimer.collect(completed: GpuCompletionToken) {
-        sealFrame(GpuCompletionToken(1, 0))
-        pollReclamations(completed)
+    private class RetirementContext {
+        private val callbacks = ArrayList<Runnable>()
+        val context = VulkanContext.fromNativeHandles(4L, 0, { null }, { }, { callbacks += it })
+        private val tokens = listOf(context.lastSubmittedToken()) + (1..12).map { context.enqueueOnEngineEncoder(null) }
+        fun token(value: Int): GpuCompletionToken = tokens[value]
+        fun collect(value: Int) {
+            while (context.completedToken().value() < value) callbacks.removeFirst().run()
+        }
     }
-
     @Test
     fun bestFitUsesSmallestSufficientHole() {
         val allocator = BestFitSuballocator(128)
@@ -138,25 +142,12 @@ class AccelerationOwnershipTest {
     }
 
     @Test
-    fun opacityWorkHasAnIndependentBudgetAndRejectedWorkDoesNotConsumeIt() {
-        val planner = AccelerationBuildPlanner(8, 100, 1000, maxOpacityMicrotriangles = 100)
-        val cost = AccelerationBuildCost(1, 10, 0, 0, 0, 0, 0, opacityMicrotriangles = 60)
-        assertTrue(planner.admit(cost))
-        assertTrue(!planner.admit(cost))
-        assertTrue(planner.admit(cost.copy(opacityMicrotriangles = 40)))
-        assertEquals(2, planner.builds)
-        assertEquals(20L, planner.transientBytes)
-        assertEquals(100L, planner.opacityMicrotriangles)
-    }
-
-    @Test
-    fun oversizedOpacityBuildCanProgressAloneWithoutExceedingMemoryBudget() {
-        val planner = AccelerationBuildPlanner(8, 100, 100, maxOpacityMicrotriangles = 10)
-        val cost = AccelerationBuildCost(1, 101, 0, 0, 0, 0, 0, opacityMicrotriangles = 20)
-        assertTrue(!planner.admit(cost))
-        assertTrue(planner.admit(cost.copy(stagingBytes = 100)))
-        assertTrue(!planner.admit(cost.copy(stagingBytes = 0, opacityMicrotriangles = 0)))
-        assertEquals(1, planner.builds)
+    fun transientLimitIncludesTlasReservation() {
+        val planner = AccelerationBuildPlanner(4, 30_000, 100)
+        assertTrue(planner.reserveTransient(20))
+        assertTrue(!planner.admit(AccelerationBuildCost(30_001, 81, 0, 0, 0, 0, 0)))
+        assertTrue(planner.admit(AccelerationBuildCost(30_001, 80, 0, 0, 0, 0, 0)))
+        assertTrue(!planner.admit(AccelerationBuildCost(1, 0, 0, 0, 0, 0, 0)))
     }
 
     @Test
@@ -177,87 +168,90 @@ class AccelerationOwnershipTest {
     @Test
     fun sceneSnapshotRetiresOnlyWhenLastUseCompletesAndPinCloses() {
         var destroyed = false
-        val resource = object : SnapshotResource(GpuCompletionToken(1, 2)) {
+        val retirement = RetirementContext()
+        val context = retirement.context
+        val resource = object : SnapshotResource(retirement.token(2)) {
             override fun close() {
                 destroyed = true
             }
         }
-        val reclaimer = DeferredBlasReclaimer()
         val snapshot = SceneSnapshot(mapOf(42L to resource))
         val pin = snapshot.pin()
         val otherPin = snapshot.pin()
-        snapshot.release(reclaimer)
+        snapshot.release(context)
         assertFalse(destroyed)
 
-        pin.markSubmitted(GpuCompletionToken(1, 5))
-        pin.markSubmitted(GpuCompletionToken(1, 3))
-        pin.close(reclaimer)
-        otherPin.markSubmitted(GpuCompletionToken(1, 4))
-        otherPin.close(reclaimer)
+        pin.markSubmitted(retirement.token(5))
+        pin.markSubmitted(retirement.token(3))
+        pin.close(context)
+        otherPin.markSubmitted(retirement.token(4))
+        otherPin.close(context)
         assertFalse(destroyed)
 
-        reclaimer.collect(GpuCompletionToken(1, 4))
+        retirement.collect(4)
         assertFalse(destroyed)
 
-        reclaimer.collect(GpuCompletionToken(1, 5))
+        retirement.collect(5)
         assertTrue(destroyed)
     }
 
     @Test
     fun sharedResourceWaitsForBothSnapshotsAndLatestOwnerUse() {
         var destroyed = 0
-        val resource = object : SnapshotResource(GpuCompletionToken(1, 0)) {
+        val retirement = RetirementContext()
+        val context = retirement.context
+        val resource = object : SnapshotResource(retirement.token(0)) {
             override fun close() { destroyed++ }
         }
-        val reclaimer = DeferredBlasReclaimer()
         val first = SceneSnapshot(mapOf(1L to resource))
         val second = SceneSnapshot(mapOf(1L to resource))
         val pin = first.pin()
-        first.markUsed(GpuCompletionToken(1, 9))
-        pin.markSubmitted(GpuCompletionToken(1, 4))
-        pin.close(reclaimer)
-        pin.close(reclaimer)
-        first.release(reclaimer)
-        reclaimer.collect(GpuCompletionToken(1, 8))
+        first.markUsed(retirement.token(9))
+        pin.markSubmitted(retirement.token(4))
+        pin.close(context)
+        pin.close(context)
+        first.release(context)
+        retirement.collect(8)
         assertEquals(0, destroyed)
-        second.markUsed(GpuCompletionToken(1, 6))
-        second.release(reclaimer)
-        reclaimer.collect(GpuCompletionToken(1, 8))
+        second.markUsed(retirement.token(6))
+        second.release(context)
+        retirement.collect(8)
         assertEquals(0, destroyed)
-        reclaimer.collect(GpuCompletionToken(1, 9))
+        retirement.collect(9)
         assertEquals(1, destroyed)
     }
 
     @Test
     fun successorPreservesPinnedResourcesAndLatestSharedGroupUse() {
         val destroyed = ArrayList<Int>()
-        fun resource(id: Int) = object : SnapshotResource(GpuCompletionToken(1, 0)) {
+        val retirement = RetirementContext()
+        val context = retirement.context
+        fun resource(id: Int) = object : SnapshotResource(retirement.token(0)) {
             override fun close() { destroyed += id }
         }
         val original = resource(1)
         val unchanged = resource(2)
         val replacement = resource(3)
-        val reclaimer = DeferredBlasReclaimer()
         val first = SceneSnapshot(mapOf(1L to original, 2L to unchanged))
         val pin = first.pin()
         val second = first.successor(mapOf(1L to replacement, 2L to unchanged), setOf(1L))
-        first.release(reclaimer)
-        second.markUsed(GpuCompletionToken(1, 8))
-        pin.markSubmitted(GpuCompletionToken(1, 10))
-        pin.close(reclaimer)
-        reclaimer.collect(GpuCompletionToken(1, 9))
+        first.release(context)
+        second.markUsed(retirement.token(8))
+        pin.markSubmitted(retirement.token(10))
+        pin.close(context)
+        retirement.collect(9)
         assertTrue(destroyed.isEmpty())
-        reclaimer.collect(GpuCompletionToken(1, 10))
+        retirement.collect(10)
         assertEquals(listOf(1), destroyed)
         val third = second.successor(mapOf(2L to unchanged), setOf(1L))
-        second.release(reclaimer)
-        reclaimer.collect(GpuCompletionToken(1, 10))
+        second.release(context)
+        retirement.collect(10)
         assertEquals(setOf(1, 3), destroyed.toSet())
-        third.markUsed(GpuCompletionToken(1, 12))
-        third.release(reclaimer)
-        reclaimer.collect(GpuCompletionToken(1, 11))
+        third.markUsed(retirement.token(12))
+        third.release(context)
+        retirement.collect(11)
         assertEquals(setOf(1, 3), destroyed.toSet())
-        reclaimer.collect(GpuCompletionToken(1, 12))
+        retirement.collect(12)
         assertEquals(setOf(1, 2, 3), destroyed.toSet())
     }
 }

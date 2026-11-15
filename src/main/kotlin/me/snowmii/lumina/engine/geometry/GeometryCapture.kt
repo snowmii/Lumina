@@ -14,7 +14,11 @@ object GeometryCapture {
 
     @JvmStatic
     fun beginMeshCapture(): Long {
-        val revision = reserveRevision()
+        return beginMeshCapture(reserveRevision())
+    }
+
+    @JvmStatic
+    fun beginMeshCapture(revision: Long): Long {
         active.set(State(GeometryStore.epoch(), revision))
         return revision
     }

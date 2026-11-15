@@ -128,14 +128,6 @@ val compileExposureMeterShader = tasks.register<Exec>("compileExposureMeterShade
     commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", input, "-o", output)
 }
 
-val compileInstanceAnchorShiftShader = tasks.register<Exec>("compileInstanceAnchorShiftShader") {
-    val input = file("src/main/resources/assets/lumina/shaders/cs_shift_instances.comp")
-    val output = file("src/main/resources/assets/lumina/shaders/cs_shift_instances.spv")
-    inputs.file(input)
-    outputs.file(output)
-    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-fshader-stage=compute", input, "-o", output)
-}
-
 val compileHwTakerProfileShader = tasks.register<Exec>("compileHwTakerProfileShader") {
     val shaderDir = file("src/main/resources/assets/lumina/shaders")
     val input = file("src/main/resources/assets/lumina/shaders/path_trace.comp")
@@ -146,23 +138,15 @@ val compileHwTakerProfileShader = tasks.register<Exec>("compileHwTakerProfileSha
 }
 
 
-val compileOpacityMicromapTestShader = tasks.register<Exec>("compileOpacityMicromapTestShader") {
-    val input = file("src/test/shaders/opacity_micromap.comp")
-    val output = layout.buildDirectory.file("opacity_micromap_test.spv")
-    inputs.file(input)
-    outputs.file(output)
-    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", input, "-o", output.get().asFile)
-}
-
-tasks.register<Test>("testDynamicSceneVulkan") {
+tasks.register<Test>("testLazyOnDemandBlasVulkan") {
     group = "verification"
-    description = "Checks direct geometry, scene ownership and dynamic updates on real Vulkan"
+    description = "Checks proxy feedback and triangle BLAS realization with Vulkan synchronization validation"
     dependsOn(tasks.testClasses)
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
-    filter.includeTestsMatching("*DynamicSceneVulkanTest")
+    filter.includeTestsMatching("*LazyOnDemandBlasVulkanTest")
     environment("LUMINA_TEST_VULKAN", "1")
-    val implicitLayers = layout.buildDirectory.dir("dynamic-scene-empty-implicit-layers")
+    val implicitLayers = layout.buildDirectory.dir("lazy-blas-empty-implicit-layers")
     doFirst { implicitLayers.get().asFile.mkdirs() }
     environment("VK_IMPLICIT_LAYER_PATH", implicitLayers.get().asFile.absolutePath)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
@@ -172,28 +156,30 @@ tasks.withType<Test>().configureEach {
     System.getenv("LUMINA_TEST_VULKAN")?.let { environment("LUMINA_TEST_VULKAN", it) }
 }
 
-tasks.register<Test>("testOpacityMicromaps") {
-    group = "verification"
-    description = "Checks foliage coverage and candidate reduction on Vulkan with synchronization validation"
-    dependsOn(compileOpacityMicromapTestShader, tasks.testClasses)
-    testClassesDirs = sourceSets.test.get().output.classesDirs
-    classpath = sourceSets.test.get().runtimeClasspath
-    filter.includeTestsMatching("*OpacityMicromapVulkanTest")
-    environment("LUMINA_TEST_VULKAN", "1")
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
+val compileLazyOnDemandBlasTestShader = tasks.register<Exec>("compileLazyOnDemandBlasTestShader") {
+    val shaderDir = file("src/main/resources/assets/lumina/shaders")
+    val input = file("src/test/shaders/lazy_on_demand_blas.comp")
+    val output = layout.buildDirectory.file("lazy_on_demand_blas_test.spv")
+    inputs.files(input, fileTree("$shaderDir/include") { include("*.glsl") })
+    outputs.file(output)
+    commandLine(resolveGlslc(), "--target-env=vulkan1.3", "--target-spv=spv1.6", "-O", "-I", shaderDir,
+        input, "-o", output.get().asFile)
+}
+
+tasks.processTestResources {
+    from(compileLazyOnDemandBlasTestShader)
 }
 
 tasks.processResources {
+    exclude("assets/lumina/shaders/sharc_resolve.spv")
 	val version = version
 	inputs.property("version", version)
 	dependsOn(
 		compileExposureMeterShader,
         compileRrDisocclusionShader,
-		compileInstanceAnchorShiftShader,
         compileNeeAtPrepareShader,
         compileNeeAtEnvironmentShader,
         compileSkyCacheShader,
-        compileSharcResolveShader,
         compileHwTakerProfileShader,
 		compileHwTakerShader,
 	)
@@ -244,7 +230,7 @@ tasks.withType<JavaExec>().matching { it.name.startsWith("runClient") || it.name
 	}
 	val diagnosticRun = name == "runReference" || name == "runProfilePipeline"
 	val heap = providers.gradleProperty("lumina.clientHeap").orNull ?: if (diagnosticRun) "3G" else "6G"
-	jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx$heap", if (diagnosticRun) "-Xms512M" else "-Xms2G")
+	jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseZGC", "-Xmx$heap", if (diagnosticRun) "-Xms512M" else "-Xms2G")
 	systemProperty("oshi.os.windows.hkeyperfdata", "false")
 	systemProperty("MC_DEBUG_ENABLED", "true")
 	systemProperty("MC_DEBUG_HOTKEYS", "true")
