@@ -61,7 +61,7 @@ class ReferenceAccumulationTest {
         assertEquals(0f, history.matrix(shifted).m30(), 0f)
     }
 
-    private fun cameraFrame(): GiverTakerFrame {
+    private fun cameraFrame(): PathTraceFrame {
         val unused = object : GpuTextureView {
             override fun isClosed() = false
             override fun texture(): GpuTexture = error("Camera-only fixture")
@@ -71,8 +71,7 @@ class ReferenceAccumulationTest {
             override fun getHeight(level: Int) = 64
             override fun close() = Unit
         }
-        return GiverTakerFrame(unused, unused, unused, unused, unused, unused, unused, unused, unused,
-            unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
+        return PathTraceFrame(unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
             Vector3f(15.75f, 0f, 0f), Vector3f(), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1,
             rrHistoryReset = true)
     }

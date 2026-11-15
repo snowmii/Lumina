@@ -51,9 +51,9 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             tlasMaxY = maxOf(tlasMaxY, box.maxY)
             tlasMaxZ = maxOf(tlasMaxZ, box.maxZ)
 
-            if (blas.triangleCount <= 0 || !frustum.isVisible(box)) continue
+            if (!frustum.isVisible(box)) continue
 
-            val color = SECTION_BLAS_COLOR
+            val color = if (blas.proxy) PROXY_COLOR else SECTION_BLAS_COLOR
             val width = 1.5F
             val renderBox = if (box.maxY - box.minY < MIN_BOX_HEIGHT) {
                 AABB(box.minX, box.minY - 0.02, box.minZ, box.maxX, box.maxY + 0.02, box.maxZ)
@@ -70,7 +70,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             if (dx * dx + dy * dy + dz * dz <= MAX_TEXT_DISTANCE_SQ) {
                 val labelPos = Vec3(cx, box.maxY + 0.25, cz)
                 Gizmos.billboardText(
-                    "BLAS ${blas.triangleCount}",
+                    if (blas.proxy) "Proxy" else "BLAS ${blas.triangleCount}",
                     labelPos,
                     TextGizmo.Style.forColor(color).withScale(1.4F),
                 ).setAlwaysOnTop()
@@ -82,7 +82,8 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             if (frustum.isVisible(tlasBox)) {
                 Gizmos.cuboid(tlasBox, GizmoStyle.stroke(TLAS_BOUNDS_COLOR, 2.5F))
                 Gizmos.billboardText(
-                    "TLAS ${snapshot.tlasInstanceCount}",
+                    "TLAS ${snapshot.tlasInstanceCount} " +
+                        "(Proxy ${snapshot.blases.count { it.proxy }}, Built ${snapshot.blases.count { !it.proxy }})",
                     Vec3(tlasMinX, tlasMaxY + 0.5, tlasMinZ),
                     TextGizmo.Style.forColor(TLAS_BOUNDS_COLOR).withScale(2.0F),
                 )
@@ -95,6 +96,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
         private const val MIN_BOX_HEIGHT = 0.04
         private const val MAX_TEXT_DISTANCE_SQ = 64.0 * 64.0
         private val SECTION_BLAS_COLOR = ARGB.color(255, 0, 220, 255)
+        private val PROXY_COLOR = ARGB.color(255, 255, 180, 32)
         private val TLAS_ORIGIN_COLOR = ARGB.color(255, 255, 255, 0)
         private val TLAS_BOUNDS_COLOR = ARGB.color(255, 255, 64, 255)
     }

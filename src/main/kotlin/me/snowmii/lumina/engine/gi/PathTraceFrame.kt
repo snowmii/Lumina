@@ -6,18 +6,9 @@ import me.snowmii.lumina.SkylightFrame
 import org.joml.Matrix4f
 import org.joml.Vector3f
 
-data class GiverTakerFrame(
-    val albedo: GpuTextureView,
-    val normal: GpuTextureView,
-    val position: GpuTextureView,
-    val specularAlbedo: GpuTextureView,
-    val primaryMaterial: GpuTextureView,
-    val primaryOptical: GpuTextureView,
-    val geometricNormal: GpuTextureView,
+data class PathTraceFrame(
     val materialAtlas: GpuTextureView,
     val blockAtlas: GpuTextureView,
-    val sceneColor: GpuTextureView,
-    val sceneDepth: GpuTextureView,
     val output: GpuTextureView,
     val width: Int,
     val height: Int,

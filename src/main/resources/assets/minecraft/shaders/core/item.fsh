@@ -27,23 +27,9 @@ layout(location = 5) in vec2 texCoord0;
 #ifdef GLINT
 layout(location = 6) in vec2 texCoordGlint;
 #endif
-#ifdef LUMINA_NORMALS
-#include <lumina:material.glsl>
-layout(location = 8) in vec3 luminaViewNormal;
-layout(location = 9) in vec3 luminaViewPosition;
-#endif
 
 #ifndef OIT_ALPHA_ONLY
 layout(location = 0) out vec4 fragColor;
-#ifdef LUMINA_NORMALS
-layout(location = 1) out vec4 luminaNormal;
-layout(location = 2) out vec4 luminaPosition;
-layout(location = 3) out vec4 luminaSpecularAlbedo;
-layout(location = 4) out vec4 luminaPrimaryMaterial;
-layout(location = 5) out vec4 luminaPrimaryOptical;
-layout(location = 6) out vec4 luminaGeometricNormal;
-#include <lumina:terrain_surface.glsl>
-#endif
 #endif
 
 #ifndef OIT_ALPHA_ONLY
@@ -62,11 +48,7 @@ vec4 calculateFinalColor(vec4 color) {
 #endif
 
 void main() {
-#ifdef LUMINA_NORMALS
-    vec4 color = texture(Sampler0, texCoord0, LuminaRelief.w);
-#else
     vec4 color = texture(Sampler0, texCoord0);
-#endif
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
@@ -89,15 +71,5 @@ void main() {
     executeAlphaOnlyPhase(gl_FragCoord.z, color.a);
     #else
     fragColor = calculateFinalColor(color);
-    #ifdef LUMINA_NORMALS
-    if (LuminaRelief.z > 0.5) {
-        LuminaMaterial material = luminaDefaultMaterial();
-        luminaWriteTerrainSurface(
-            color, vec4(1.0), material, luminaViewPosition, luminaViewNormal, texCoord0, 0.0
-        );
-    } else {
-        luminaClearTerrainSurface();
-    }
-    #endif
     #endif
 }

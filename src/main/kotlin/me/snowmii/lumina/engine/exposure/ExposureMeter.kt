@@ -13,7 +13,7 @@ import kotlin.math.pow
 internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable {
     private val pipeline = HardwareRayPipeline(
         context, "assets/lumina/shaders/exposure_meter.spv", SAMPLE_BINDING + 1, -1, -1,
-        setOf(SAMPLE_BINDING), emptySet(),
+        setOf(SAMPLE_BINDING), emptySet(), setOf(1, 2),
     )
     private val samples = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     private val sampleValues = FloatArray(SAMPLE_COUNT)
@@ -34,13 +34,11 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
 
     fun record(
         command: VkCommandBuffer,
-        albedo: ImageBinding,
-        normal: ImageBinding,
         radiance: ImageBinding,
     ) {
         if (!samples.beginRecord(SAMPLE_BYTES.toLong())) return
         generation = LuminaExposure.generation
-        pipeline.updateFrameBindings(albedo, normal, radiance,
+        pipeline.updateFrameBindings(null, null, radiance,
             extraStorageBuffers = mapOf(SAMPLE_BINDING to StorageBufferBinding(samples.handle)))
         pipeline.dispatch(command, METER_WIDTH, METER_HEIGHT)
         samples.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT)

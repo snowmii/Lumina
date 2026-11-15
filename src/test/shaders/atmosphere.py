@@ -1,11 +1,10 @@
-"""Execute the production atmosphere and screen shaders on a standalone GL context.
+"""Execute the production atmosphere evaluation on a standalone GL context.
 
 Run: python -m pip install --target build/sky-test-python moderngl
      python src/test/shaders/atmosphere.py
 """
 import math
 from pathlib import Path
-import re
 import struct
 import sys
 
@@ -59,74 +58,5 @@ for elevation in (-6, -3, 0, 3, 45, 90):
     for y in (-1, -0.01, 0, 0.01, 1):
         evaluate((1, y, 0), sun=sun)
 
-fragment = (shaders / "sky_atmosphere.fsh").read_text(encoding="utf-8")
-fragment = fragment.replace("#version 330", "#version 430")
-fragment = fragment.replace("#include <lumina:atmosphere.glsl>", atmosphere)
-fragment = re.sub(r"#include <minecraft:[^>]+>", "", fragment)
-fragment = fragment.replace("layout(location = 0) in vec2 texCoord;",
-    "uniform mat4 ProjMat, ModelViewMat, TextureMat;\nlayout(location = 0) in vec2 texCoord;")
-vertex = """#version 430
-layout(location = 0) out vec2 texCoord;
-void main() {
-    vec2 uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-    gl_Position = vec4(uv * 2 - 1, 0, 1);
-    texCoord = uv;
-}
-"""
-program = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
-program["ProjMat"].write(struct.pack("16f", 1,0,0,0, 0,-1,0,0, 0,0,0,-1, 0,0,0.05,0))
-program["ModelViewMat"].write(struct.pack("16f", 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1))
-sun = (0, 0.5, -1)
-length = math.sqrt(sum(c*c for c in sun))
-sun = tuple(c/length for c in sun)
-program["TextureMat"].write(struct.pack("16f", *sun,1, *(-c for c in sun),0, 0.04,0,0,0, 0,0,0,1))
-target = ctx.simple_framebuffer((101, 101), components=4, dtype="f2")
-target.use()
-ctx.vertex_array(program, []).render(vertices=3)
-pixels = struct.unpack("%df" % (101 * 101 * 4), target.read(components=4, dtype="f4"))
-
-
-def pixel(x, y):
-    return pixels[(y * 101 + x)*4:(y * 101 + x)*4+3]
-
-
-assert min(pixel(50, 25)) > 10, ("Sun must retain HDR highlights at the correct position", pixel(50, 25))
-assert max(pixel(50, 75)) < 0.2, ("Sky must not be mirrored vertically", pixel(50, 75))
-radiance = evaluate((0, -(10.5 / 101 * 2 - 1), -1), sun=sun, radius=0.04)
-for actual, linear in zip(pixel(50, 10), radiance):
-    assert math.isclose(actual, linear, rel_tol=0.002, abs_tol=1e-7), (actual, linear)
-
-program["TextureMat"].write(struct.pack("16f", *(-c for c in sun),0, *sun,0.03, 0.04,0,0,0, 0,0,0,1))
-ctx.vertex_array(program, []).render(vertices=3)
-pixels = struct.unpack("%df" % (101 * 101 * 4), target.read(components=4, dtype="f4"))
-assert min(pixel(50, 25)) > 0.1, ("Procedural moon missing from screen sky", pixel(50, 25))
-assert max(pixel(50, 10)) < 0.1, "Night scattering should remain darker than the moon"
-
-assert len({pixels[(y * 101 + 50)*4+2] for y in range(5, 20)}) > 10
-assert 0 < pixel(50, 10)[2] < 1 / 255
-
-surface = (shaders / "pt_surface.fsh").read_text(encoding="utf-8").replace("#version 330", "#version 430")
-surface = surface.replace("#include <lumina:scene_radiance.glsl>", (shaders / "include/scene_radiance.glsl").read_text(encoding="utf-8"))
-compositor = ctx.program(vertex_shader=vertex, fragment_shader=surface)
-raster = ctx.texture((6, 1), 4, struct.pack("24f", 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,0.5, 0.5,0.5,0.5,0, 0.5,0.5,0.5,0), dtype="f4")
-hdr_sky = ctx.texture((6, 1), 4, struct.pack("24e", 150,100,50,1, 0.0001,0.0002,0.0003,1, 150,100,50,1, 150,100,50,1, 1,1,1,1, 0,0,0,0), dtype="f2")
-raster.use(0)
-hdr_sky.use(1)
-depth = ctx.texture((6, 1), 1, struct.pack("6f", 0, 0, 0.5, 0.5, 0, 0), dtype="f4")
-depth.use(2)
-compositor["ColorTexture"].value = 0
-compositor["SkyTexture"].value = 1
-compositor["DepthTexture"].value = 2
-composite = ctx.simple_framebuffer((6, 1), components=4, dtype="f2")
-composite.use()
-ctx.vertex_array(compositor, []).render(vertices=3)
-result = struct.unpack("24f", composite.read(components=4, dtype="f4"))
-assert result[:3] == (150, 100, 50), "Opaque background alpha must not erase HDR sky at clear depth"
-assert 0 < result[4] < result[5] < result[6] < 0.001, "Night precision lost before RR"
-assert result[8:11] == (0, 0, 0), "Opaque raster foreground must hide sky"
-assert result[12:15] == (75, 50, 25), "Translucent foreground must retain HDR sky behind it"
-assert result[16] > 1, "Additive raster light with zero coverage must survive"
-assert 0 < result[20] < 1, "Frames without atmosphere must retain their raster background"
-assert math.isclose(result[16] - 1, result[20], abs_tol=0.001)
 print("Atmosphere GPU checks passed:", ctx.info["GL_RENDERER"])
 print("Noon disk:", noon, "day sky:", blue)

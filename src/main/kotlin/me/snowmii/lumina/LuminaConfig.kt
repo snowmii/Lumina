@@ -20,7 +20,7 @@ object LuminaConfig {
     const val MAX_TAKER_MAX_BOUNCES = 16
     const val MIN_TAKER_SAMPLES = 1
     const val MAX_TAKER_SAMPLES = 16
-    const val MAX_NEE_AT_VERTEX = 3
+    const val MAX_SUN_NEE_BOUNCE = 3
     const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
     const val MAX_ACCEL_SECTION_RADIUS = 32
@@ -48,8 +48,6 @@ object LuminaConfig {
     const val DEFAULT_ADAPTATION_SPEED_DARK = 1.5
 
     var enabled = true
-    var primarySurfaceMode: PrimarySurfaceMode = PrimarySurfaceMode.RAY_TRACED
-    var dynamicGeometryTracing = true
     var autoExposure = true
     var tonemapOperator: TonemapOperator = TonemapOperator.ACES
     var exposureCompensation = DEFAULT_EXPOSURE_COMPENSATION
@@ -89,8 +87,8 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(0, 95) }
     var neeAtHistoryDropoff = 0.005
         set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
-    var neeAtMaxVertex = 1
-        set(value) { field = value.coerceIn(0, MAX_NEE_AT_VERTEX) }
+    var sunNeeMaxBounce = 1
+        set(value) { field = value.coerceIn(0, MAX_SUN_NEE_BOUNCE) }
     var russianRouletteStart = 3
         set(value) { field = value.coerceIn(1, MAX_TAKER_MAX_BOUNCES) }
     var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES
@@ -115,8 +113,6 @@ object LuminaConfig {
         runCatching {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
-            json.get("primarySurfaceMode")?.asString?.let { primarySurfaceMode = PrimarySurfaceMode.byId(it) }
-            json.get("dynamicGeometryTracing")?.asBoolean?.let { dynamicGeometryTracing = it }
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
             }
@@ -149,7 +145,7 @@ object LuminaConfig {
             json.get("neeAtGlobalFeedback")?.asInt?.let { neeAtGlobalFeedback = it }
             json.get("neeAtHistoryDropoff")?.asDouble?.let { neeAtHistoryDropoff = it }
             json.get("russianRouletteStart")?.asInt?.let { russianRouletteStart = it }
-            json.get("neeAtMaxVertex")?.asInt?.let { neeAtMaxVertex = it }
+            json.get("sunNeeMaxBounce")?.asInt?.let { sunNeeMaxBounce = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("sharc")?.asBoolean?.let { sharc = it }
@@ -174,8 +170,6 @@ object LuminaConfig {
     fun saveConfig() {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
-            addProperty("primarySurfaceMode", primarySurfaceMode.id)
-            addProperty("dynamicGeometryTracing", dynamicGeometryTracing)
             addProperty("autoExposure", autoExposure)
             addProperty("tonemapOperator", tonemapOperator.id)
             addProperty("exposureCompensation", exposureCompensation)
@@ -200,7 +194,7 @@ object LuminaConfig {
             addProperty("neeAtGlobalFeedback", neeAtGlobalFeedback)
             addProperty("neeAtHistoryDropoff", neeAtHistoryDropoff)
             addProperty("russianRouletteStart", russianRouletteStart)
-            addProperty("neeAtMaxVertex", neeAtMaxVertex)
+            addProperty("sunNeeMaxBounce", sunNeeMaxBounce)
             addProperty("russianRoulette", russianRoulette)
             addProperty("mipBias", mipBias)
             addProperty("sharc", sharc)

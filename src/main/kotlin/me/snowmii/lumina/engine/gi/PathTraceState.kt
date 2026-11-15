@@ -4,7 +4,7 @@ import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.DeviceBuffer
 import org.lwjgl.vulkan.VK10
 
-class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoCloseable {
+class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
         16L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
     internal val skyCache = GpuSkyCache(context)
@@ -12,7 +12,20 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
     internal val rrDisocclusion = RrDisocclusion(context)
     private var neeAtLights: NeeAtLights? = null
     internal val reference = ReferenceAccumulation(context)
-    internal val sharc = SharcCache(context)
+    private var primaryHits: DeviceBuffer? = null
+    private var primaryHitPixels = 0L
+
+    internal fun primaryHits(width: Int, height: Int): Long {
+        val pixels = width.toLong() * height
+        val current = primaryHits
+        if (current != null && primaryHitPixels == pixels) return current.handle()
+        val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
+            Math.multiplyExact(pixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL), VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
+        current?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(context.requireVkDevice()) } }
+        primaryHits = replacement
+        primaryHitPixels = pixels
+        return replacement.handle()
+    }
 
     internal fun lightsForFrame(enabled: Boolean): NeeAtLights? {
         if (enabled) return neeAtLights ?: NeeAtLights(context).also { neeAtLights = it }
@@ -26,7 +39,6 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
         skySettings = null
         reference.invalidate()
         neeAtLights?.invalidate()
-        sharc.invalidate()
     }
 
     override fun close() {
@@ -35,7 +47,8 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
         neeAtLights = null
         rrDisocclusion.close()
         skyCache.close()
-        sharc.close()
+        primaryHits?.destroy(context.requireVkDevice())
+        primaryHits = null
         unusedStorage.destroy(context.requireVkDevice())
     }
 }

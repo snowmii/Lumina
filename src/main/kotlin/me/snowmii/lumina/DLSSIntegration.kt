@@ -13,7 +13,9 @@ internal object DLSSIntegration {
             val cpu = if (label == "g-dlss-total") LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS) else null
             val gpu = LuminaFrameProfiler.gpu(buffer, label)
             AutoCloseable {
-                try { gpu.close() } finally { cpu?.close() }
+                cpu.use {
+                    gpu.close()
+                }
             }
         }
         BeforeDlssEvaluation.EVENT.register {
@@ -41,7 +43,7 @@ internal object DLSSIntegration {
         return !isRayReconstructionActive()
     }
 
-    fun shouldCopyOutputToEngine(frame: me.snowmii.lumina.engine.gi.GiverTakerFrame): Boolean {
+    fun shouldCopyOutputToEngine(frame: me.snowmii.lumina.engine.gi.PathTraceFrame): Boolean {
         if (frame.specularReprojection == null) return true
         return !isRayReconstructionActive()
     }
@@ -69,4 +71,4 @@ internal object DLSSIntegration {
         frame.directGuides as? RayReconstructionGuides
 }
 
-internal fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view(), image(), format())
+internal fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view, image, format)

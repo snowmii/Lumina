@@ -1,7 +1,7 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.vk.ProfileLabel
-import me.snowmii.lumina.vk.ProfileSpan
+import me.snowmii.lumina.vk.Profiler.ProfileLabel
+import me.snowmii.lumina.vk.Profiler.ProfileSpan
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

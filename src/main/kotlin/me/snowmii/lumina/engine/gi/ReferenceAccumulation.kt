@@ -21,7 +21,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
 
     fun invalidate() { valid = false; progress.reset() }
 
-    fun prepare(frame: GiverTakerFrame): Long {
+    fun prepare(frame: PathTraceFrame): Long {
         if (width != frame.width || height != frame.height || buffer == null) {
             val bytes = Math.multiplyExact(frame.width.toLong() * frame.height, 16L)
             val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
@@ -43,7 +43,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(LuminaConfig.neeAt.hashCode())
         add(LuminaConfig.tyndallEffect.hashCode()); add(LuminaConfig.tyndallLightLines.hashCode()); add(LuminaConfig.tyndallDensity.hashCode()); add(LuminaConfig.waterTyndallDensity.hashCode())
         add(LuminaConfig.neeAtCandidates); add(LuminaConfig.neeAtLocalShare)
-        add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.neeAtMaxVertex); add(LuminaConfig.referenceSamples)
+        add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.sunNeeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
         add(frame.skyColor.hashCode()); add(frame.viewEyeOffset.hashCode())

@@ -1,9 +1,9 @@
 package me.snowmii.lumina
 
-import com.sun.management.OperatingSystemMXBean
 import com.mojang.blaze3d.systems.RenderSystem
+import com.sun.management.OperatingSystemMXBean
 import me.snowmii.lumina.engine.accel.DeviceLocalMemoryBudget
-import me.snowmii.lumina.vk.VulkanContextRegistry
+import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import org.lwjgl.vulkan.VkPhysicalDevice
 import org.slf4j.LoggerFactory
@@ -57,7 +57,7 @@ internal object MemoryLog {
     }
 
     private fun vulkanUsage(): String {
-        val device = VulkanContextRegistry.getCurrent()?.vkPhysicalDevice ?: return "no-device"
+        val device = VulkanContext.getCurrent()?.vkPhysicalDevice ?: return "no-device"
         if (physical !== device) {
             gpuBudget = DeviceLocalMemoryBudget.create(device)
             physical = device

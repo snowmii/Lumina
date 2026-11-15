@@ -12,14 +12,47 @@ import org.lwjgl.vulkan.VkQueueFamilyProperties;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class Profiler implements AutoCloseable {
+	public record ProfileLabel(int id, String name) {
+		public ProfileLabel {
+			if (id < 0) throw new IllegalArgumentException("id must be >= 0");
+			if (name == null || name.isBlank()) throw new IllegalArgumentException("name must not be blank");
+		}
+	}
+
+	public record ProfileSpan(
+		long id,
+		long frame,
+		ProfileLabel label,
+		Domain domain,
+		long lane,
+		long parent,
+		long startTick,
+		long durationNanos
+	) {
+		public enum Domain { CPU, GPU }
+	}
+
+	public record ProfileSnapshot(
+		long sequence,
+		double gpuNanosPerTick,
+		List<ProfileSpan> spans,
+		int pendingGpuSpans,
+		long droppedGpuSpans
+	) {
+		public ProfileSnapshot {
+			spans = List.copyOf(spans);
+		}
+	}
+
 	public record Config(int gpuSpanCapacity) {
 		public static final Config DEFAULT = new Config(1024);
 
@@ -68,12 +101,14 @@ public final class Profiler implements AutoCloseable {
 		queryState = new byte[config.gpuSpanCapacity()];
 		gpuStates = new GpuState[config.gpuSpanCapacity()];
 
-		var properties = VkPhysicalDeviceProperties.calloc();
-		try {
-			VK10.vkGetPhysicalDeviceProperties(context.requireVkPhysicalDevice(), properties);
-			timestampPeriod = properties.limits().timestampPeriod();
-		} finally {
-			properties.free();
+		if (context.getTimestampPeriod() > 0.0) {
+			timestampPeriod = context.getTimestampPeriod();
+		} else {
+			try (var stack = MemoryStack.stackPush()) {
+				var properties = VkPhysicalDeviceProperties.calloc(stack);
+				VK10.vkGetPhysicalDeviceProperties(context.requireVkPhysicalDevice(), properties);
+				timestampPeriod = properties.limits().timestampPeriod();
+			}
 		}
 		try (var stack = MemoryStack.stackPush()) {
 			var count = stack.callocInt(1);
@@ -100,7 +135,7 @@ public final class Profiler implements AutoCloseable {
 			MemoryUtil.memFree(output);
 			info.free();
 		}
-		snapshot = new ProfileSnapshot(0, timestampPeriod, java.util.List.of(), 0, 0);
+		snapshot = new ProfileSnapshot(0, timestampPeriod, List.of(), 0, 0);
 	}
 
 	public static Profiler create(VulkanContext context, Config config) {
@@ -213,7 +248,7 @@ public final class Profiler implements AutoCloseable {
 				if (result != VK10.VK_SUCCESS && result != VK10.VK_NOT_READY) continue;
 				for (int readySlot = first; readySlot < slot; readySlot++) {
 					int offset = (readySlot - first) * GPU_RESULT_BYTES;
-					// NOT_READY applies to the batch; other timestamp pairs can already be complete.
+					// VK10.vkGetQueryPoolResults returns VK_NOT_READY when any query in the range is unavailable.
 					if (results.getLong(offset + 8) == 0 || results.getLong(offset + 24) == 0) continue;
 					long start = results.getLong(offset);
 					long end = results.getLong(offset + 16);

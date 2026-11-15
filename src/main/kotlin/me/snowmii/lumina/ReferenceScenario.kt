@@ -1,6 +1,6 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.gi.HardwareGiverTakerGi
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.minecraft.client.Minecraft
 import org.slf4j.LoggerFactory
 import java.awt.image.BufferedImage
@@ -48,13 +48,12 @@ internal object ReferenceScenario {
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
-        "neeVertex" to ({ LuminaConfig.neeAtMaxVertex } to { v -> LuminaConfig.neeAtMaxVertex = v.toInt() }),
+        "sunNeeBounce" to ({ LuminaConfig.sunNeeMaxBounce } to { v -> LuminaConfig.sunNeeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),
         "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
         "tyndallDensity" to ({ LuminaConfig.tyndallDensity } to { v -> LuminaConfig.tyndallDensity = v.toDouble() }),
         "waterDensity" to ({ LuminaConfig.waterTyndallDensity } to { v -> LuminaConfig.waterTyndallDensity = v.toDouble() }),
-        "primarySurface" to ({ LuminaConfig.primarySurfaceMode.id } to { v -> LuminaConfig.primarySurfaceMode = PrimarySurfaceMode.byId(v) }),
     )
     private fun String.flag() = this == "1" || this == "true"
 
@@ -116,7 +115,7 @@ internal object ReferenceScenario {
 
     @JvmStatic
     fun wantsRadiance(): Boolean = active && !perfOnly && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP &&
-        !(LuminaConfig.referenceMode && phase == Phase.REFERENCE && HardwareGiverTakerGi.referenceSamples() < LuminaConfig.referenceSamples)
+        !(LuminaConfig.referenceMode && phase == Phase.REFERENCE && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples)
 
     fun rendered(width: Int, height: Int) {
         renderWidth = width
@@ -157,18 +156,18 @@ internal object ReferenceScenario {
             }
             Phase.SETTLE -> {
                 hold(mc)
-                HardwareGiverTakerGi.discardRadiance()
+                HardwarePathTracer.discardRadiance()
                 if (now - phaseStart >= settleSeconds * 1_000_000_000L) {
                     setConfig(configs[0].second)
                     if (perfOnly) { config = 0; startConfig(now); return }
                     begin(Phase.REFERENCE, now)
-                    HardwareGiverTakerGi.discardRadiance()
+                    HardwarePathTracer.discardRadiance()
                 }
             }
             Phase.REFERENCE -> {
                 hold(mc)
-                if (LuminaConfig.referenceMode && HardwareGiverTakerGi.referenceSamples() < LuminaConfig.referenceSamples) {
-                    HardwareGiverTakerGi.discardRadiance()
+                if (LuminaConfig.referenceMode && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples) {
+                    HardwarePathTracer.discardRadiance()
                     return
                 }
                 val frame = poll() ?: return
@@ -179,16 +178,16 @@ internal object ReferenceScenario {
                 }
                 exposure = 0.18 / reference.average().coerceAtLeast(1e-12)
                 write("v${view}_reference", reference)
-                if (LuminaConfig.referenceMode) logger.info("Saved reference at {} spp", HardwareGiverTakerGi.referenceSamples())
+                if (LuminaConfig.referenceMode) logger.info("Saved reference at {} spp", HardwarePathTracer.referenceSamples())
                 config = 0
                 startConfig(now)
             }
             Phase.WARMUP -> {
                 hold(mc)
-                HardwareGiverTakerGi.discardRadiance()
+                HardwarePathTracer.discardRadiance()
                 if (++count >= warmupFrames) {
                     begin(Phase.MEASURE, now)
-                    HardwareGiverTakerGi.discardRadiance()
+                    HardwarePathTracer.discardRadiance()
                 }
             }
             Phase.MEASURE -> {
@@ -367,7 +366,7 @@ internal object ReferenceScenario {
     }
 
     private fun checkValidity() {
-        HardwareGiverTakerGi.pollRadiance()?.let { (frame, _) ->
+        HardwarePathTracer.pollRadiance()?.let { (frame, _) ->
             countInvalid(frame.nonFinite)
             if (saveMovingRaw && frame.rgb.size == width * height * 3) {
                 saveMovingRaw = false
@@ -382,7 +381,7 @@ internal object ReferenceScenario {
     }
 
     private fun poll(): FloatArray? {
-        val (readback, size) = HardwareGiverTakerGi.pollRadiance() ?: return null
+        val (readback, size) = HardwarePathTracer.pollRadiance() ?: return null
         if (phase == Phase.MEASURE) {
             countInvalid(readback.nonFinite)
             if (invalidHits.size != readback.rgb.size / 3) invalidHits = IntArray(readback.rgb.size / 3)
@@ -429,7 +428,7 @@ internal object ReferenceScenario {
             (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
         rows += row
         logger.info("Reference result {}", row)
-        if (LuminaConfig.referenceMode) logger.info("Reference accumulation {}/{} spp", HardwareGiverTakerGi.referenceSamples(), LuminaConfig.referenceSamples)
+        if (LuminaConfig.referenceMode) logger.info("Reference accumulation {}/{} spp", HardwarePathTracer.referenceSamples(), LuminaConfig.referenceSamples)
         for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
             if (ms.isNotEmpty()) zoneRows += "$view,$name,$zone,${ms.mean()},${ms.p95()},${ms.size}"
         }

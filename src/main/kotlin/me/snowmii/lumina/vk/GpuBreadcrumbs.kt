@@ -1,79 +1,68 @@
 package me.snowmii.lumina.vk
 
+import com.mojang.renderpearl.backend.vulkan.VulkanDebug
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
-import org.lwjgl.vulkan.AMDBufferMarker
+import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.EXTDeviceFault
+import org.lwjgl.vulkan.VkCommandBuffer
+import org.lwjgl.vulkan.VkDebugUtilsLabelEXT
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkDeviceFaultAddressInfoEXT
 import org.lwjgl.vulkan.VkDeviceFaultCountsEXT
 import org.lwjgl.vulkan.VkDeviceFaultInfoEXT
-import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 
 object GpuBreadcrumbs {
     private val logger = LoggerFactory.getLogger("lumina-breadcrumbs")
-    private const val HISTORY = 4096
-    private val labels = arrayOfNulls<String>(HISTORY)
-    private var sequence = 0
-    private var buffer: DeviceBuffer? = null
-    @Volatile private var mapped = 0L
-    private var device: VkDevice? = null
+    @Volatile private var device: VkDevice? = null
+    @Volatile private var debug: VulkanDebug? = null
+    @Volatile private var checkpoints: CheckpointExtension.CheckpointStorage? = null
 
-    fun install(context: VulkanContext) {
-        mapped = 0L
-        device = context.requireVkDevice()
-        val buffer = runCatching {
-            DeviceBuffer.create(context.requireVkDevice(), context.requireVkPhysicalDevice(), 256L,
-                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
-        }.getOrElse { logger.warn("GPU breadcrumbs unavailable", it); return }
-        this.buffer = buffer
-        mapped = buffer.mapPersistently(context.requireVkDevice())
-        MemoryUtil.memSet(mapped, 0, 8)
+    @JvmStatic
+    fun install(vulkanDevice: VulkanDevice, storage: CheckpointExtension.CheckpointStorage) {
+        device = vulkanDevice.vkDevice()
+        debug = vulkanDevice.instance().debug()
+        checkpoints = storage
     }
 
-    fun begin(commandBuffer: VkCommandBuffer, label: String) =
-        write(commandBuffer, label, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0L)
+    fun begin(commandBuffer: VkCommandBuffer, label: String) {
+        checkpoints?.recordCheckpoint(commandBuffer, CheckpointExtension.CheckpointType.BEGIN_RENDER_PASS) { label }
+        val activeDebug = debug
+        if (activeDebug != null && activeDebug.enabled()) {
+            activeDebug.beginDebugGroup(commandBuffer) { label }
+        } else if (commandBuffer.capabilitiesInstance.vkCmdBeginDebugUtilsLabelEXT != 0L) {
+            MemoryStack.stackPush().use { stack ->
+                val info = VkDebugUtilsLabelEXT.calloc(stack)
+                    .sType(EXTDebugUtils.VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT)
+                    .pLabelName(stack.UTF8(label))
+                EXTDebugUtils.vkCmdBeginDebugUtilsLabelEXT(commandBuffer, info)
+            }
+        }
+    }
 
-    fun end(commandBuffer: VkCommandBuffer, label: String) =
-        write(commandBuffer, label, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4L)
-
-    @Synchronized
-    private fun write(commandBuffer: VkCommandBuffer, label: String, stage: Int, offset: Long) {
-        val target = buffer ?: return
-        if (mapped == 0L || commandBuffer.capabilities.vkCmdWriteBufferMarkerAMD == 0L) return
-        val id = ++sequence
-        if (id <= 0) { sequence = 1; return }
-        labels[id % HISTORY] = (if (offset == 0L) "begin " else "end ") + label
-        AMDBufferMarker.vkCmdWriteBufferMarkerAMD(commandBuffer, stage, target.handle(), offset, id)
+    fun end(commandBuffer: VkCommandBuffer, label: String) {
+        checkpoints?.recordCheckpoint(commandBuffer, CheckpointExtension.CheckpointType.END_RENDER_PASS) { label }
+        val activeDebug = debug
+        if (activeDebug != null && activeDebug.enabled()) {
+            activeDebug.endDebugGroup(commandBuffer)
+        } else if (commandBuffer.capabilitiesInstance.vkCmdEndDebugUtilsLabelEXT != 0L) {
+            EXTDebugUtils.vkCmdEndDebugUtilsLabelEXT(commandBuffer)
+        }
     }
 
     @JvmStatic
-    @Synchronized
     fun report() {
-        if (mapped == 0L) return
-        val started = MemoryUtil.memGetInt(mapped)
-        val finished = MemoryUtil.memGetInt(mapped + 4L)
-        fun name(id: Int) = if (id <= 0 || sequence - id >= HISTORY) "?" else labels[id % HISTORY]
-        val trail = if (finished in 1..<started && started - finished < 64)
-            (finished + 1..started).joinToString(" -> ") { name(it) ?: "?" } else ""
-        logger.error("Device lost. Last Lumina zone completed: #{} {}. Last reached top of pipe: #{} {}. " +
-            "Recorded through #{}. In flight: {}", finished, name(finished), started, name(started), sequence, trail)
-        reportFault()
-    }
-
-    private fun reportFault() {
-        val device = device ?: return
-        if (device.capabilities.vkGetDeviceFaultInfoEXT == 0L) return
+        val activeDevice = device ?: return
+        if (activeDevice.capabilities.vkGetDeviceFaultInfoEXT == 0L) return
         MemoryStack.stackPush().use { stack ->
             val counts = VkDeviceFaultCountsEXT.calloc(stack).`sType$Default`()
-            EXTDeviceFault.vkGetDeviceFaultInfoEXT(device, counts, null)
+            EXTDeviceFault.vkGetDeviceFaultInfoEXT(activeDevice, counts, null)
             val addresses = VkDeviceFaultAddressInfoEXT.calloc(counts.addressInfoCount(), stack)
             val info = VkDeviceFaultInfoEXT.calloc(stack).`sType$Default`().pAddressInfos(addresses)
             counts.vendorInfoCount(0).vendorBinarySize(0L)
-            val result = EXTDeviceFault.vkGetDeviceFaultInfoEXT(device, counts, info)
+            val result = EXTDeviceFault.vkGetDeviceFaultInfoEXT(activeDevice, counts, info)
             logger.error("Device fault ({}): {}", result, info.descriptionString())
             for (a in addresses) logger.error("  fault address type {} at 0x{} (precision {}): {}",
                 a.addressType(), java.lang.Long.toHexString(a.reportedAddress()), a.addressPrecision(),

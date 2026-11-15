@@ -1,11 +1,15 @@
 package me.snowmii.lumina.vk;
 
+import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -15,12 +19,15 @@ import java.util.function.Supplier;
 
 public final class VulkanContext {
 	private static final AtomicLong NEXT_CONTEXT_ID = new AtomicLong();
+	private static final List<Consumer<VulkanContext>> LISTENERS = new ArrayList<>();
+	private static volatile VulkanContext currentContext;
 
 	private final long contextId;
 	private final VkPhysicalDevice vkPhysicalDevice;
 	private final VkDevice vkDevice;
 	private final long graphicsQueueHandle;
 	private final int graphicsQueueFamily;
+	private final double timestampPeriod;
 	private final Supplier<VkCommandBuffer> recordingCommandBufferSource;
 	private final Consumer<VkCommandBuffer> submittedCommandBufferSink;
 	private final Consumer<Runnable> completedSubmitRetirementSink;
@@ -33,6 +40,7 @@ public final class VulkanContext {
 		final VkDevice vkDevice,
 		final long graphicsQueueHandle,
 		final int graphicsQueueFamily,
+		final double timestampPeriod,
 		final Supplier<VkCommandBuffer> commandBufferSource,
 		final Consumer<VkCommandBuffer> commandBufferSink,
 		final Consumer<Runnable> completedSubmitRetirementSink
@@ -47,9 +55,57 @@ public final class VulkanContext {
 		this.vkDevice = vkDevice;
 		this.graphicsQueueHandle = graphicsQueueHandle;
 		this.graphicsQueueFamily = graphicsQueueFamily;
+		this.timestampPeriod = timestampPeriod;
 		this.recordingCommandBufferSource = commandBufferSource;
 		this.submittedCommandBufferSink = commandBufferSink;
 		this.completedSubmitRetirementSink = completedSubmitRetirementSink;
+	}
+
+	public static VulkanContext getCurrent() {
+		return currentContext;
+	}
+
+	public static synchronized void register(final VulkanContext context) {
+		currentContext = Objects.requireNonNull(context, "context");
+		for (final Consumer<VulkanContext> listener : LISTENERS) {
+			listener.accept(context);
+		}
+	}
+
+	public static synchronized void onRegistered(final Consumer<VulkanContext> listener) {
+		Objects.requireNonNull(listener, "listener");
+		LISTENERS.add(listener);
+		final VulkanContext current = currentContext;
+		if (current != null) {
+			listener.accept(current);
+		}
+	}
+
+	public static VulkanContext capture(final VulkanDevice device) {
+		final VkDevice vkDevice = device.vkDevice();
+		final VkPhysicalDevice vkPhysicalDevice = vkDevice.getPhysicalDevice();
+		final long instanceHandle = device.instance().vkInstance().address();
+		final long physicalDeviceHandle = vkPhysicalDevice.address();
+		final long deviceHandle = vkDevice.address();
+		final long queueHandle = device.graphicsQueue().vkQueue().address();
+		final int graphicsQueueFamily = device.graphicsQueue().queueFamilyIndex();
+		if (instanceHandle == 0L || physicalDeviceHandle == 0L || deviceHandle == 0L || queueHandle == 0L || graphicsQueueFamily < 0) {
+			return null;
+		}
+		final VulkanCommandEncoder encoder = device.createCommandEncoder();
+		return new VulkanContext(
+			vkPhysicalDevice,
+			vkDevice,
+			queueHandle,
+			graphicsQueueFamily,
+			device.getDeviceInfo().timestampPeriod(),
+			encoder::allocateAndBeginTransientCommandBuffer,
+			commandBuffer -> {
+				VulkanMemory.checkVk(VK12.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
+				encoder.execute(commandBuffer);
+			},
+			destroy -> encoder.queueForDestroy(destroy::run)
+		);
 	}
 
 	public VkPhysicalDevice getVkPhysicalDevice() {
@@ -76,6 +132,10 @@ public final class VulkanContext {
 
 	public int getGraphicsQueueFamily() {
 		return graphicsQueueFamily;
+	}
+
+	public double getTimestampPeriod() {
+		return timestampPeriod;
 	}
 
 	public VkCommandBuffer allocateRecordingCommandBuffer() {
@@ -169,6 +229,7 @@ public final class VulkanContext {
 			Objects.requireNonNull(vkDevice, "device must be provided"),
 			vkQueue,
 			graphicsQueueFamily,
+			0.0,
 			commandBufferSource,
 			commandBufferSink,
 			Objects.requireNonNull(completedSubmitRetirementSink, "completion retirement sink must be provided")
@@ -187,6 +248,7 @@ public final class VulkanContext {
 			null,
 			vkQueue,
 			graphicsQueueFamily,
+			0.0,
 			commandBufferSource,
 			commandBufferSink,
 			completedSubmitRetirementSink

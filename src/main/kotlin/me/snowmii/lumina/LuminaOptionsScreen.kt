@@ -7,9 +7,9 @@ import net.minecraft.client.OptionInstance
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.options.OptionsSubScreen
 import net.minecraft.network.chat.Component
-import kotlin.math.roundToInt
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 @Suppress("MagicNumber")
 class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
@@ -24,18 +24,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         if (Lumina.mcDlssLoaded) DLSSIntegration.updateReferenceMode()
         HardwareRaySupport.refreshEnabled()
         if (it) Lumina.luminaRenderer.refreshAccelRadius()
-    }
-    private val dynamicGeometryTracing = OptionInstance.createBoolean(
-        "options.lumina.dynamic_geometry", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.dynamic_geometry.tooltip")
-        ), LuminaConfig.dynamicGeometryTracing,
-    ) {
-        LuminaConfig.dynamicGeometryTracing = it
-        if (!it) {
-            me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.clearFrame()
-            me.snowmii.lumina.engine.material.DynamicRayTextures.clear()
-        }
-        Lumina.luminaRenderer.requestHistoryReset()
     }
     private val autoExposure = OptionInstance.createBoolean(
         "options.lumina.auto_exposure", OptionInstance.cachedConstantTooltip(
@@ -57,22 +45,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         OptionInstance.IntRange((LuminaConfig.MIN_EXPOSURE_COMPENSATION * 10).toInt(), (LuminaConfig.MAX_EXPOSURE_COMPENSATION * 10).toInt()),
         (LuminaConfig.exposureCompensation * 10).roundToInt(),
         { LuminaConfig.exposureCompensation = it / 10.0 },
-    )
-    private val primarySurfaceModeOption = OptionInstance(
-        "options.lumina.primary_surface",
-        OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.primary_surface.tooltip")
-        ),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
-        OptionInstance.Enum(
-            PrimarySurfaceMode.entries,
-            Codec.STRING.xmap(PrimarySurfaceMode::byId, PrimarySurfaceMode::id)
-        ),
-        LuminaConfig.primarySurfaceMode,
-        {
-            LuminaConfig.primarySurfaceMode = it
-            Lumina.luminaRenderer.requestHistoryReset()
-        },
     )
     private val tonemapOperatorOption = OptionInstance(
         "options.lumina.tonemap_operator",
@@ -134,14 +106,14 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val neeAt = toggle("options.lumina.nee_at", LuminaConfig.neeAt) { LuminaConfig.neeAt = it }
     private val referenceMode = toggle("options.lumina.reference_mode", LuminaConfig.referenceMode) {
         LuminaConfig.referenceMode = it
-        me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.resetReference()
+        me.snowmii.lumina.engine.gi.HardwarePathTracer.resetReference()
     }
     private val referenceSamples = intOption(
         "options.lumina.reference_samples", "options.lumina.reference_samples.tooltip", 1, 65536,
         LuminaConfig.referenceSamples,
     ) {
         LuminaConfig.referenceSamples = it
-        me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.resetReference()
+        me.snowmii.lumina.engine.gi.HardwarePathTracer.resetReference()
     }
     private val neeAtCandidates = intOption(
         "options.lumina.nee_at_candidates", "options.lumina.nee_at_candidates.tooltip", 1, 32, LuminaConfig.neeAtCandidates,
@@ -152,9 +124,9 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val neeAtGlobalFeedback = intOption(
         "options.lumina.nee_at_global_feedback", "options.lumina.nee_at_global_feedback.tooltip", 0, 95, LuminaConfig.neeAtGlobalFeedback,
     ) { LuminaConfig.neeAtGlobalFeedback = it }
-    private val neeAtMaxVertex = intOption(
-        "options.lumina.nee_at_max_vertex", "options.lumina.nee_at_max_vertex.tooltip", 0, LuminaConfig.MAX_NEE_AT_VERTEX, LuminaConfig.neeAtMaxVertex,
-    ) { LuminaConfig.neeAtMaxVertex = it }
+    private val sunNeeMaxBounce = intOption(
+        "options.lumina.sun_nee_max_bounce", "options.lumina.sun_nee_max_bounce.tooltip", 0, LuminaConfig.MAX_SUN_NEE_BOUNCE, LuminaConfig.sunNeeMaxBounce,
+    ) { LuminaConfig.sunNeeMaxBounce = it }
     private val russianRouletteStart = intOption(
         "options.lumina.rr_start", "options.lumina.rr_start.tooltip", 1, 16, LuminaConfig.russianRouletteStart,
     ) { LuminaConfig.russianRouletteStart = it }
@@ -209,10 +181,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
         LuminaConfig.mipBias = it
     }
-    private val sharc = toggle("options.lumina.sharc", LuminaConfig.sharc) {
-        LuminaConfig.sharc = it
-    }
-
     private fun toggle(key: String, initial: Boolean, setter: (Boolean) -> Unit) = OptionInstance.createBoolean(
         key, OptionInstance.cachedConstantTooltip(Component.translatable("$key.tooltip")), initial,
     ) {
@@ -243,10 +211,8 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
-            addBig(primarySurfaceModeOption)
             addBig(referenceMode)
             addBig(referenceSamples)
-            addBig(dynamicGeometryTracing)
             addBig(autoExposure)
             addBig(exposureCompensation)
             addBig(tonemapOperatorOption)
@@ -264,10 +230,9 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(neeAtCandidates)
             addBig(neeAtLocalShare)
             addBig(neeAtGlobalFeedback)
-            addBig(neeAtMaxVertex)
+            addBig(sunNeeMaxBounce)
             addBig(russianRoulette)
             addBig(russianRouletteStart)
-            addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)

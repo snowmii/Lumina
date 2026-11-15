@@ -6,15 +6,12 @@ import net.minecraft.world.level.storage.LevelResource
 internal object StreamingProfileScenario {
     private const val WORLD_NAME = "Codex Streaming Verification"
     private var startNanos = 0L
-    private var originX = 0.0
-    private var originY = 0.0
-    private var originZ = 0.0
     private var loggedPhase = ""
     private val flightSeconds = Integer.getInteger("lumina.profile.flightSeconds", 90).coerceAtLeast(0)
-    private val settledSeconds = Integer.getInteger("lumina.profile.settledSeconds", 20).coerceAtLeast(20)
-    private val debugOverlay = java.lang.Boolean.getBoolean("lumina.profile.debugOverlay")
-    private val entityScenario = java.lang.Boolean.getBoolean("lumina.profile.entityScenario")
-    private val spawnLoop = java.lang.Boolean.getBoolean("lumina.profile.spawnLoop")
+    private val settledSeconds = Integer.getInteger("lumina.profile.settledSeconds", 20).coerceAtLeast(0)
+    private val origin = System.getProperty("lumina.profile.origin")?.split(',')?.map(String::toDouble)
+    private val flightYaw = System.getProperty("lumina.profile.flightYaw")?.toFloat() ?: -90f
+    private val loopSeconds = System.getProperty("lumina.profile.loopSeconds")?.toDouble() ?: 0.0
     var phase = "initial"
         private set
 
@@ -26,24 +23,11 @@ internal object StreamingProfileScenario {
         // Synthetic key state does not update Minecraft's AFK limiter input timestamp.
         mc.framerateLimitTracker.onInputReceived()
         if (startNanos == 0L) {
-            if (debugOverlay) mc.debugEntries.setOverlayVisible(true)
             startNanos = now
-            val spawn = if (spawnLoop) server.overworld().respawnData.pos() else null
-            originX = spawn?.let { it.x + 0.5 } ?: player.x
-            originY = spawn?.y?.toDouble() ?: maxOf(player.y, 100.0)
-            originZ = spawn?.let { it.z + 0.5 } ?: player.z
+            val (x, y, z) = origin ?: listOf(player.x, maxOf(player.y, 100.0), player.z)
             server.execute {
                 server.commands.performPrefixedCommand(server.createCommandSourceStack(), "gamemode spectator @a")
-                server.commands.performPrefixedCommand(server.createCommandSourceStack(),
-                    "tp @a $originX $originY $originZ")
-                if (entityScenario) {
-                    for (group in 0 until 6) for (index in 0 until 6) {
-                        val x = originX + 140.0 + group * 32.0 + index * 2.0
-                        val z = originZ + (index % 3 - 1) * 3.0
-                        server.commands.performPrefixedCommand(server.createCommandSourceStack(),
-                            "summon minecraft:pig $x $originY $z {NoAI:1b,NoGravity:1b,Silent:1b,PersistenceRequired:1b}")
-                    }
-                }
+                server.commands.performPrefixedCommand(server.createCommandSourceStack(), "tp @a $x $y $z $flightYaw 0")
             }
         }
         val elapsedSeconds = (now - startNanos) / 1_000_000_000.0
@@ -59,8 +43,9 @@ internal object StreamingProfileScenario {
             )
         }
         if (phase == "streaming") {
-            player.yRot = if (spawnLoop) -90f + 90f * (((elapsedSeconds - 15.0) / 4.0).toInt() % 4) else -90f
-            player.xRot = 0f
+            val turned = if (loopSeconds > 0.0) (elapsedSeconds - 15.0) / loopSeconds * 360.0 else 0.0
+            player.yRot = flightYaw + turned.toFloat()
+            player.xRot = if (loopSeconds > 0.0) (20.0 + 10.0 * kotlin.math.sin(Math.toRadians(turned * 3.0))).toFloat() else 0f
         }
         mc.options.keyUp.setDown(phase == "streaming")
         mc.options.keySprint.setDown(phase == "streaming")

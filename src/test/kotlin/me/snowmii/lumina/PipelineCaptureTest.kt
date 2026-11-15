@@ -3,9 +3,9 @@ package me.snowmii.lumina
 import com.google.gson.JsonParser
 import me.snowmii.lumina.engine.gi.TAKER_PROFILE_RECORDS
 import me.snowmii.lumina.engine.gi.decodeTakerSample
-import me.snowmii.lumina.vk.ProfileLabel
-import me.snowmii.lumina.vk.ProfileSnapshot
-import me.snowmii.lumina.vk.ProfileSpan
+import me.snowmii.lumina.vk.Profiler.ProfileLabel
+import me.snowmii.lumina.vk.Profiler.ProfileSnapshot
+import me.snowmii.lumina.vk.Profiler.ProfileSpan
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files

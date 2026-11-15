@@ -35,10 +35,53 @@ vec4 luminaDefaultMaterialLayer(int layer) {
         : vec4(1.0, 1.0, 10.0 / 255.0, 0.0);
 }
 
+vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {
+    float maxLod = max(float(textureQueryLevels(atlas) - 1), 0.0);
+    float clamped = clamp(lod, 0.0, maxLod);
+    float lodLo = floor(clamped);
+    float lodHi = min(lodLo + 1.0, maxLod);
+    float frac = fract(clamped);
+    vec4 lo = textureLod(atlas, vec3(uv, float(layer)), lodLo);
+    if (frac <= 1.0e-3 || lodHi <= lodLo) return lo;
+    vec4 hi = textureLod(atlas, vec3(uv, float(layer)), lodHi);
+    if (layer == 1) {
+        return vec4(mix(lo.rg, hi.rg, frac), lo.ba);
+    }
+    return mix(lo, hi, frac);
+}
+
 vec4 luminaSampleMaterialLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {
     LuminaMaterialUv mapped = luminaRemapMaterialUv(atlas, uv);
     if (!mapped.mapped) return luminaDefaultMaterialLayer(layer);
-    return textureLod(atlas, vec3(mapped.uv, float(layer)), lod);
+    return luminaSampleMaterialLayerLod(atlas, mapped.uv, layer, lod);
+}
+
+void luminaSampleMaterialLayersLod(
+    sampler2DArray atlas,
+    vec2 uv,
+    float lod,
+    out vec4 normalAo,
+    out vec4 materialProps
+) {
+    LuminaMaterialUv mapped = luminaRemapMaterialUv(atlas, uv);
+    if (!mapped.mapped) {
+        normalAo = luminaDefaultMaterialLayer(0);
+        materialProps = luminaDefaultMaterialLayer(1);
+        return;
+    }
+    float maxLod = max(float(textureQueryLevels(atlas) - 1), 0.0);
+    float clamped = clamp(lod, 0.0, maxLod);
+    float lodLo = floor(clamped);
+    float lodHi = min(lodLo + 1.0, maxLod);
+    float frac = fract(clamped);
+    normalAo = textureLod(atlas, vec3(mapped.uv, 0.0), lodLo);
+    materialProps = textureLod(atlas, vec3(mapped.uv, 1.0), lodLo);
+    if (frac > 1.0e-3 && lodHi > lodLo) {
+        vec4 normalAoHi = textureLod(atlas, vec3(mapped.uv, 0.0), lodHi);
+        vec4 materialPropsHi = textureLod(atlas, vec3(mapped.uv, 1.0), lodHi);
+        normalAo = mix(normalAo, normalAoHi, frac);
+        materialProps.rg = mix(materialProps.rg, materialPropsHi.rg, frac);
+    }
 }
 
 #endif

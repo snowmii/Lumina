@@ -1,21 +1,18 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.vk.ProfileLabel
-import me.snowmii.lumina.vk.ProfileSpan
 import it.unimi.dsi.fastutil.objects.Object2LongMap
 import it.unimi.dsi.fastutil.objects.Object2LongMaps
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
 import me.snowmii.lumina.vk.GpuBreadcrumbs
 import me.snowmii.lumina.vk.Profiler
-import me.snowmii.lumina.vk.VulkanContextListeners
+import me.snowmii.lumina.vk.Profiler.ProfileLabel
+import me.snowmii.lumina.vk.Profiler.ProfileSpan
+import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
+import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 import java.util.ArrayDeque
 import java.util.Locale
-import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
-import org.lwjgl.system.MemoryStack
-import org.lwjgl.vulkan.EXTDebugUtils
-import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkDebugUtilsLabelEXT
 
 object LuminaFrameProfiler {
     enum class Zone(val text: String) {
@@ -25,7 +22,7 @@ object LuminaFrameProfiler {
         TASKS("tasks"), RENDER("render"),
         WORLD("world"), WORLD_FEATURES("world-features"), WORLD_CHUNKS("world-chunks"), WORLD_GRAPH("world-graph"),
         WORLD_GRAPH_SETUP("world-graph-setup"),
-        WORLD_PREPARE("world-prepare"), FEATURE_PREPARE("feature-prepare"), DYNAMIC_PACK("dynamic-pack"),
+        WORLD_PREPARE("world-prepare"), FEATURE_PREPARE("feature-prepare"),
         GUI("gui"), SWAPCHAIN_BLIT("swapchain-blit"),
         SUBMIT("submit"), SUBMIT_WAIT("submit-wait"), PRESENT("present"), LIMITER("frame-limiter"),
         LUMINA("lumina"), BLIT("blit"), UPLOAD("upload"),
@@ -61,7 +58,7 @@ object LuminaFrameProfiler {
     private val wallIntervals = ArrayDeque<Long>()
     private var lastFrameNanos = 0L
     private val streamingScenario = java.lang.Boolean.getBoolean("lumina.profile.streamingScenario")
-    private val jfrFrames = java.lang.Boolean.getBoolean("lumina.profile.jfr")
+    private val jfrFrames =java.lang.Boolean.getBoolean("lumina.profile.jfr")
     private var frameEvent: CpuFrameEvent? = null
     @Volatile private var state: State? = null
     private var frame = 0L
@@ -84,7 +81,7 @@ object LuminaFrameProfiler {
         ClientLifecycleEvents.CLIENT_STOPPING.register {
             capture?.finish("Client stopped before capture completed")
         }
-        VulkanContextListeners.onRegistered { context ->
+        VulkanContext.onRegistered { context ->
             val previous = state
             state = null
             frameCpu = null
@@ -103,7 +100,6 @@ object LuminaFrameProfiler {
             cachedDebugLines = emptyList()
             lastDebugComputeNanos = 0L
             runCatching { previous?.profiler?.close() }
-            GpuBreadcrumbs.install(context)
             runCatching {
                 val profiler = Profiler.create(context, Profiler.Config(256))
                 state = State(context, profiler, Zone.entries.associateWith { profiler.label(it.text) })
@@ -241,52 +237,32 @@ object LuminaFrameProfiler {
 
     internal fun currentFrameId(): Long = frame - 1
     internal fun isCapturing(): Boolean = capture?.isActive == true
-    internal fun recordStreaming(value: StreamingFrameStats) = capture?.recordStreaming(currentFrameId(), value)
 
     internal fun finishCaptureOnWorldExit() = capture?.finishOnWorldExit()
     internal fun markTakerInstrumented(id: Long) { capture?.instrumented?.add(id) }
     internal fun recordTaker(sample: TakerSample) { capture?.recordTaker(sample) }
     internal fun recordSettings(settings: GpuCaptureSettings) { capture?.recordSettings(currentFrameId(), settings) }
 
-    private fun beginDebugLabel(commandBuffer: VkCommandBuffer, name: String) {
-        GpuBreadcrumbs.begin(commandBuffer, name)
-        if (commandBuffer.capabilitiesInstance.vkCmdBeginDebugUtilsLabelEXT != 0L) {
-            MemoryStack.stackPush().use { stack ->
-                val label = VkDebugUtilsLabelEXT.calloc(stack)
-                label.sType(EXTDebugUtils.VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT)
-                label.pLabelName(stack.UTF8(name))
-                EXTDebugUtils.vkCmdBeginDebugUtilsLabelEXT(commandBuffer, label)
-            }
-        }
-    }
-
-    private fun endDebugLabel(commandBuffer: VkCommandBuffer, name: String) {
-        GpuBreadcrumbs.end(commandBuffer, name)
-        if (commandBuffer.capabilitiesInstance.vkCmdEndDebugUtilsLabelEXT != 0L) {
-            EXTDebugUtils.vkCmdEndDebugUtilsLabelEXT(commandBuffer)
-        }
-    }
-
     fun gpu(commandBuffer: VkCommandBuffer, zone: Zone): Profiler.Scope {
-        beginDebugLabel(commandBuffer, zone.text)
+        GpuBreadcrumbs.begin(commandBuffer, zone.text)
         val scope = state?.let { it.profiler.gpu(commandBuffer, it.label(zone)) } ?: Profiler.Scope {}
         return Profiler.Scope {
             try {
                 scope.close()
             } finally {
-                endDebugLabel(commandBuffer, zone.text)
+                GpuBreadcrumbs.end(commandBuffer, zone.text)
             }
         }
     }
 
     fun gpu(commandBuffer: VkCommandBuffer, label: String): Profiler.Scope {
-        beginDebugLabel(commandBuffer, label)
+        GpuBreadcrumbs.begin(commandBuffer, label)
         val scope = state?.let { it.profiler.gpu(commandBuffer, it.profiler.label(label)) } ?: Profiler.Scope {}
         return Profiler.Scope {
             try {
                 scope.close()
             } finally {
-                endDebugLabel(commandBuffer, label)
+                GpuBreadcrumbs.end(commandBuffer, label)
             }
         }
     }
@@ -444,7 +420,7 @@ object LuminaFrameProfiler {
         if (worldSubLine != null) lines.add(worldSubLine)
         lines.add("    Lumina RT   : ${cpuValue(cpu[Zone.LUMINA.text])} ms$luminaDetail")
         lines.add(accelSubLine)
-        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)} ms | skips ${me.snowmii.lumina.engine.gi.HardwareGiverTakerGi.deferredFrames}")
+        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)} ms | skips ${me.snowmii.lumina.engine.gi.HardwarePathTracer.deferredFrames}")
         if (engineWaitLine != null) lines.add(engineWaitLine)
         lines.add("  GPU elapsed (3s avg / max ms; nested scopes overlap)")
         lines.add("    Samples ${gpuValuesList.size} | lag ${gpuLag ?: "-"} frames | pending $pendingGpuSpans | dropped $droppedGpuSpans")
@@ -480,9 +456,6 @@ object LuminaFrameProfiler {
         if (spans.isEmpty()) return
         val now = System.nanoTime()
         for (span in spans) {
-            if (span.domain() == ProfileSpan.Domain.GPU && span.label().name() == Zone.GPU_ACCEL_TERRAIN.text) {
-                me.snowmii.lumina.engine.accel.HardwareRayAcceleration.recordGpuBuild(span.frame(), span.durationNanos())
-            }
             if (span.domain() == ProfileSpan.Domain.GPU) ReferenceScenario.recordGpu(span.label().name(), span.durationNanos())
             val target = if (span.domain() == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
             target.add(span, now)

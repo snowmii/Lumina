@@ -1,7 +1,7 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.vk.ProfileSnapshot
-import me.snowmii.lumina.vk.ProfileSpan
+import me.snowmii.lumina.vk.Profiler.ProfileSnapshot
+import me.snowmii.lumina.vk.Profiler.ProfileSpan
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -95,12 +95,6 @@ internal class PipelineCapture(
         settings[frame] = value
         while (settings.size > 256) settings.remove(settings.keys.first())
     }
-    private val streaming = LinkedHashMap<Long, StreamingFrameStats>()
-    fun recordStreaming(frame: Long, value: StreamingFrameStats) {
-        if (finished) return
-        streaming[frame] = value
-        while (streaming.size > 256) streaming.remove(streaming.keys.first())
-    }
     val isActive: Boolean get() = !finished
     val instrumented = HashSet<Long>()
     private val taker = ArrayList<TakerSample>()
@@ -123,7 +117,6 @@ internal class PipelineCapture(
         for ((id, spans) in gpuByFrame) {
             if (spans.none { it.label().name() in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
-            val frameStreaming = streaming.remove(id)
             val frameTiming = timings.take(id)
             val now = nanoTime()
             val start = firstRtNanos ?: now.also { firstRtNanos = it }
@@ -134,7 +127,7 @@ internal class PipelineCapture(
                 continue
             }
             frames += captureFrame(id, spans, snapshot.gpuNanosPerTick(), elapsedNanos)
-                .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming, streaming = frameStreaming)
+                .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming)
             if (frames.size < frameCount) continue
             finish()
             return
@@ -149,11 +142,7 @@ internal data class GpuCaptureSettings(val width: Int, val height: Int, val boun
     val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
     val referenceMode: Boolean = false, val fixedSeed: Int? = null)
 internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
-    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val streaming: StreamingFrameStats? = null)
-internal data class StreamingFrameStats(val pending: Int, val ready: Int, val offered: Long, val completed: Long,
-    val candidateChecks: Int, val triangleAllowance: Int, val maxQueueLatencyNs: Long,
-    val phase: String? = null, val completedBlases: Long = 0L,
-    val offeredTriangles: Long = 0L, val completedTriangles: Long = 0L)
+    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null)
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
 
 internal class CaptureFrameTimings {

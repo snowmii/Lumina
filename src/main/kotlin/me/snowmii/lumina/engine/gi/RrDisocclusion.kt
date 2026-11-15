@@ -28,8 +28,8 @@ internal class RrDisocclusion(private val context: VulkanContext) : AutoCloseabl
         }
     }
 
-    fun record(command: VkCommandBuffer, frame: GiverTakerFrame, depth: ImageBinding, diffuse: ImageBinding,
-        descriptorSlot: Int): ImageBinding? {
+    fun record(command: VkCommandBuffer, frame: PathTraceFrame, depth: ImageBinding, diffuse: ImageBinding,
+               descriptorSlot: Int): ImageBinding? {
         require(descriptorSlot in 0 until HardwareRayPipeline.SETTINGS_RING)
         if (!limits.maskStorage || frame.width <= 0 || frame.height <= 0 ||
             frame.width > limits.dimension || frame.height > limits.dimension) {

@@ -34,32 +34,16 @@ layout(location = 5) out vec2 texCoord0;
 #ifdef GLINT
 layout(location = 6) out vec2 texCoordGlint;
 #endif
-#ifdef LUMINA_NORMALS
-layout(location = 8) out vec3 luminaViewNormal;
-layout(location = 9) out vec3 luminaViewPosition;
-#endif
 
 void main() {
     vec4 viewPos = ModelViewMat * vec4(Position, 1.0);
     gl_Position = ProjMat * viewPos;
 
-#ifdef LUMINA_NORMALS
-    if (dot(Normal, Normal) > 0.001) {
-        luminaViewNormal = normalize(mat3(ModelViewMat) * Normal);
-    } else {
-        luminaViewNormal = vec3(0.0);
-    }
-    luminaViewPosition = viewPos.xyz;
-#endif
     #ifndef OIT_ALPHA_ONLY
     sphericalVertexDistance = fog_spherical_distance(Position);
     cylindricalVertexDistance = fog_cylindrical_distance(Position);
     #endif
-#ifdef LUMINA_NORMALS
-    vertexColor = Color;
-#else
     vertexColor = minecraft_mix_light(Light0_Direction, Light1_Direction, Normal, Color);
-#endif
     #ifndef OIT_ALPHA_ONLY
     lightMapColor = sample_lightmap(Sampler2, UV2);
     overlayColor = texelFetch(Sampler1, UV1, 0);

@@ -2,7 +2,7 @@ package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
-import me.snowmii.lumina.engine.gi.HardwareGiverTakerGi
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.mixin.DebugScreenEntriesInvoker
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
@@ -33,8 +33,12 @@ object Lumina : ClientModInitializer {
     @JvmField
     val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
 
-    @JvmField
-    val BLAS_TRIANGLES_DEBUG: Identifier = id("blas_triangles")
+    @JvmStatic
+    fun accelDebugVisible(): Boolean = Minecraft.getInstance().debugEntries.isCurrentlyEnabled(BLAS_TLAS_DEBUG)
+
+    @JvmStatic
+    fun skipsWorldRaster(): Boolean =
+        LuminaConfig.enabled && !accelDebugVisible()
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
@@ -50,12 +54,11 @@ object Lumina : ClientModInitializer {
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(ReferenceWorld::stopping)
         HardwareRaySupport.refreshEnabled()
         HardwareRayAcceleration.install()
-        HardwareGiverTakerGi.install()
+        HardwarePathTracer.install()
         LuminaFrameProfiler.install()
         MemoryLog.install()
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
-        DebugScreenEntriesInvoker.luminaRegister(BLAS_TRIANGLES_DEBUG, LuminaBlasTrianglesDebugEntry)
         if (mcDlssLoaded) DLSSIntegration.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
@@ -82,7 +85,6 @@ object Lumina : ClientModInitializer {
         ReferenceWorld.update()
         worldRendered = false
         guides = null
-        me.snowmii.lumina.engine.geometry.DynamicGeometryCapture.clearFrame()
         luminaRenderer.beginWorldFrame()
     }
 
@@ -114,23 +116,12 @@ private object LuminaDebugEntry : DebugScreenEntry {
     ) {
         displayer.addLine(HardwareRaySupport.debugLine())
         if (LuminaConfig.referenceMode) displayer.addLine(
-            "Reference: ${HardwareGiverTakerGi.referenceSamples()} / ${LuminaConfig.referenceSamples} spp")
+            "Reference: ${HardwarePathTracer.referenceSamples()} / ${LuminaConfig.referenceSamples} spp")
         LuminaFrameProfiler.debugLines().forEach(displayer::addLine)
     }
 }
 
 private object LuminaAccelDebugEntry : DebugScreenEntry {
-    override fun display(
-        displayer: DebugScreenDisplayer,
-        serverOrClientLevel: Level?,
-        clientChunk: LevelChunk?,
-        serverChunk: LevelChunk?,
-    ) = Unit
-
-    override fun category(): DebugEntryCategory = DebugEntryCategory.RENDERER
-}
-
-private object LuminaBlasTrianglesDebugEntry : DebugScreenEntry {
     override fun display(
         displayer: DebugScreenDisplayer,
         serverOrClientLevel: Level?,

@@ -2,14 +2,12 @@ package me.snowmii.lumina.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import me.snowmii.lumina.engine.geometry.DynamicGeometryCapture;
-import net.minecraft.client.Minecraft;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.LuminaFrameProfiler;
-import me.snowmii.lumina.PrimarySurfaceMode;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -31,6 +29,7 @@ public abstract class DynamicLevelRendererMixin {
         boolean outline,
         Operation<Void> original
     ) {
+        if (Lumina.skipsWorldRaster()) return;
         try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_FEATURES)) {
             original.call(instance, state, collector, outline);
         }
@@ -45,21 +44,11 @@ public abstract class DynamicLevelRendererMixin {
         FeatureRenderDispatcher dispatcher, SubmitNodeStorage submits,
         Operation<FeatureRenderDispatcher.PreparedFrame> original
     ) {
-        DynamicGeometryCapture.begin(Minecraft.getInstance().gameRenderer.gameRenderState().levelRenderState.cameraRenderState.pos);
         try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_PREPARE)) {
-            FeatureRenderDispatcher.PreparedFrame frame;
             try (var prep = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.FEATURE_PREPARE)) {
-                frame = original.call(dispatcher, submits);
+                return original.call(dispatcher, submits);
             }
-            var packing = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DYNAMIC_PACK);
-            try {
-                DynamicGeometryCapture.finish();
-            } finally {
-                packing.close();
-            }
-            return frame;
         } finally {
-            DynamicGeometryCapture.end();
             graphSetupScope = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_GRAPH_SETUP);
         }
     }
@@ -77,6 +66,7 @@ public abstract class DynamicLevelRendererMixin {
         boolean respectTranslucentOrder,
         Operation<net.minecraft.client.renderer.chunk.ChunkSectionsToRender> original
     ) {
+        if (Lumina.skipsWorldRaster()) return null;
         try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_CHUNKS)) {
             return original.call(instance, matrix, respectTranslucentOrder);
         }
@@ -112,24 +102,30 @@ public abstract class DynamicLevelRendererMixin {
         }
     }
 
-    @Inject(
-        method = {
-            "addSkyPass",
-            "executeSolid",
-            "executeClassicTransparency",
-            "executeOit",
-            "executeOitWaterMask",
-            "executeSeeThrough",
-            "executeAlwaysOnTop",
-            "executeOutline"
-        },
-        at = @At("HEAD"),
-        cancellable = true
-    )
-    private void lumina$skipWorldRasterPassesInRayTracedMode(CallbackInfo ci) {
-        if (LuminaConfig.INSTANCE.getEnabled()
-            && LuminaConfig.INSTANCE.getPrimarySurfaceMode() == PrimarySurfaceMode.RAY_TRACED) {
-            ci.cancel();
+    @WrapWithCondition(method = "render", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/LevelRenderer;addMainPass(Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;Z)V"))
+    private boolean lumina$renderWorldMainPass(
+        LevelRenderer renderer, com.mojang.blaze3d.framegraph.FrameGraphBuilder graph,
+        FeatureRenderDispatcher.PreparedFrame features, com.mojang.renderpearl.api.buffers.GpuBufferSlice fog,
+        net.minecraft.client.renderer.chunk.ChunkSectionsToRender chunks, boolean flag
+    ) {
+        return chunks != null;
+    }
+
+    @Inject(method = "addSkyPass", at = @At("HEAD"), cancellable = true)
+    private void lumina$skipRasterSky(CallbackInfo ci) {
+        if (Lumina.skipsWorldRaster()) ci.cancel();
+    }
+
+    // Raster meshing is off in ray-traced mode, so vanilla's level-loading screen would wait for a
+    // compiled raster section until its 30 s timeout. Report the camera section as ready once Lumina can trace it.
+    @Inject(method = "isSectionCompiledAndVisible", at = @At("HEAD"), cancellable = true)
+    private void lumina$sectionReadyForRayTracing(
+        net.minecraft.core.BlockPos blockPos, long chunkFadeDuration,
+        org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir
+    ) {
+        if (Lumina.skipsWorldRaster()) {
+            cir.setReturnValue(Lumina.luminaRenderer.isSectionTraceable(blockPos));
         }
     }
 }

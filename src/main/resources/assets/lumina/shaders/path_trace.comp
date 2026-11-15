@@ -7,15 +7,26 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 #include "include/taker_profile.glsl"
 #include "include/path_trace_interface.glsl"
+#include "include/reference_accumulation.glsl"
 layout(constant_id = 0) const uint atMode = 0u;
 const bool rrGuides = (atMode & 2u) != 0u;
-const bool primaryRayTraced = (atMode & 256u) != 0u;
+const bool noBounces = (atMode & 512u) != 0u;
+const bool bounceSunNee = (atMode & 1024u) != 0u;
 bool atTilesShared() { return true; }
 #define LUMINA_NEE_AT_SPECIALIZED
 #include "include/primary_surface.glsl"
 #define LUMINA_TAKER_SHARED_AT_CACHE
 #include "include/nee_at.glsl"
 layout(push_constant) uniform Phase { int phase; } dispatchPhase;
+layout(std430, set = 0, binding = 28) restrict buffer PrimaryHits { uint primaryHits[]; };
+const bool storedPrimaryHit = (atMode & 1u) != 0u;
+const uint PRIMARY_HIT_WORDS = 5u;
+const uint PRIMARY_HIT_MISS = 0xFFFFFFFFu;
+const uint PRIMARY_HIT_RETRACE = 0xFFFFFFFEu;
+
+uint primaryHitBase(ivec2 pixel, ivec2 size) {
+    return (uint(pixel.y) * uint(size.x) + uint(pixel.x)) * PRIMARY_HIT_WORDS;
+}
 
 struct PathVertex {
     vec3 position;
@@ -55,7 +66,6 @@ vec3 evaluateSky(vec3 direction) {
 }
 
 float primaryFeedbackDepth(ivec2 pixel, PathVertex primary) {
-    if (!primaryRayTraced) return texelFetch(sceneDepthTex, pixel, 0).r;
     if (!primary.valid) return 0.0;
     vec3 viewPos = transpose(mat3(viewToWorld)) * (primary.position - cameraOffset.xyz);
     vec4 clip = projection * vec4(viewPos, 1.0);
@@ -74,7 +84,7 @@ PathVertex vertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIn
         windingFrontFace ? hit.tangentHandedness : -hit.tangentHandedness,
         v.outgoing
     );
-    v.shadingNormal = hitSurface.shadingNormal;
+    v.shadingNormal = luminaOrientShadingNormalToView(hitSurface.shadingNormal, v.geometricNormal, v.outgoing);
     if (hit.particle) {
         v.geometricNormal = vec3(0.0, 1.0, 0.0);
         v.shadingNormal = vec3(0.0, 1.0, 0.0);
@@ -88,28 +98,6 @@ PathVertex vertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIn
     return v;
 }
 
-PathVertex primaryVertexFromRaster(ivec2 pixel, vec3 eye, float blockLightIntensity) {
-    PathVertex v;
-    v.valid = false;
-    PrimarySurface primary;
-    if (!reconstructPrimarySurface(pixel, primary)) {
-        return v;
-    }
-    if (!luminaFinite(primary.surfacePos) || !luminaFinite(primary.shadingNormal) || !luminaFinite(primary.geometricNormal)) {
-        return v;
-    }
-    v.position = primary.surfacePos;
-    v.shadingNormal = primary.shadingNormal;
-    v.geometricNormal = primary.geometricNormal;
-    v.outgoing = primary.outgoingDirection;
-    v.material = primary.material;
-    v.material.transmissionWeight = 0.0;
-    v.emission = primary.albedo * primary.primaryEmission * blockLightIntensity;
-    v.distance = distance(eye, primary.surfacePos);
-    v.valid = true;
-    return v;
-}
-
 PathVertex primaryVertexFromRay(vec3 eye, vec3 direction, float maxDistance, float coneSpread, float blockLightIntensity) {
     PathVertex v;
     v.valid = false;
@@ -117,6 +105,25 @@ PathVertex primaryVertexFromRay(vec3 eye, vec3 direction, float maxDistance, flo
     if (!luminaRayQueryNearestMaterial(eye, direction, maxDistance, 1.0e-5, coneSpread, hit)) {
         return v;
     }
+    return vertexFromHit(hit, direction, blockLightIntensity);
+}
+
+PathVertex primaryVertexFromStoredHit(ivec2 pixel, ivec2 size, vec3 eye, vec3 direction, float maxDistance,
+    float coneSpread, float blockLightIntensity) {
+    uint base = primaryHitBase(pixel, size);
+    uint tableIndex = primaryHits[base];
+    if (tableIndex == PRIMARY_HIT_RETRACE) {
+        return primaryVertexFromRay(eye, direction, maxDistance, coneSpread, blockLightIntensity);
+    }
+    PathVertex v;
+    v.valid = false;
+    if (tableIndex == PRIMARY_HIT_MISS) return v;
+    uint prim = primaryHits[base + 1u];
+    vec2 bary = uintBitsToFloat(uvec2(primaryHits[base + 2u], primaryHits[base + 3u]));
+    float hitT = uintBitsToFloat(primaryHits[base + 4u]);
+    LuminaGeometryInfo info = geometry[tableIndex];
+    LuminaBounceHit hit = luminaResolveHit(eye, direction, hitT, uvec2(tableIndex, prim), bary,
+        1.0e-5 + hitT * coneSpread, info, luminaLoadTriangle(info, prim));
     return vertexFromHit(hit, direction, blockLightIntensity);
 }
 
@@ -130,9 +137,61 @@ struct RrMirrorGuide {
     vec3 specular;
 };
 
+PathVertex terminalVertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIntensity) {
+    PathVertex v;
+    v.position = hit.position;
+    v.emission = evaluateHitEmission(hit, direction, blockLightIntensity);
+    v.distance = hit.distance;
+    v.valid = luminaFinite(v.position) && luminaFinite(normalize(hit.geometricNormal));
+    return v;
+}
+
+vec3 traceVertexNee(PathVertex vertex, float maxDistance, bool hasContinuation, bool diffuseContinues, uint tile,
+    float invSpp, inout AtFeedback feedback, inout uint seed) {
+    AtLightSample chosen;
+    float ratio;
+    if (!atChooseLight(vertex.position, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
+        vertex.material, tile, maxDistance, chosen, ratio, seed)) {
+        return vec3(0.0);
+    }
+    vec3 origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, chosen.direction);
+    LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
+    bool visible = atVisible(origin, chosen.direction, atShadowDistance(chosen, maxDistance));
+    LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
+    if (!visible) return vec3(0.0);
+    return atShadeChosen(chosen, ratio, vertex.shadingNormal, vertex.outgoing, vertex.material,
+        hasContinuation, diffuseContinues, tile, invSpp, feedback, seed);
+}
+
+float sunCompetitorPdf(PathVertex vertex, vec3 direction, float bsdfPdf, bool hasContinuation, bool diffuseContinues) {
+    if (!hasContinuation) return 0.0;
+    if (diffuseContinues) return bsdfPdf;
+    return max(bsdfPdf - atDiffuseLobePdf(vertex.material, vertex.shadingNormal, vertex.outgoing, direction), 0.0);
+}
+
+vec3 traceSunNee(PathVertex vertex, float maxDistance, bool hasContinuation, bool diffuseContinues, inout uint seed) {
+    float target = atSunTarget();
+    if (!(target > 0.0)) return vec3(0.0);
+    vec3 direction = luminaSampleSunDirection(sunDirection.xyz, celestialParams.z, seed);
+    if (dot(vertex.geometricNormal, direction) <= 0.0) return vec3(0.0);
+    float bsdfPdf;
+    vec3 f = luminaEvaluateBsdfAndPdf(vertex.material, vertex.shadingNormal, vertex.outgoing, direction, bsdfPdf);
+    vec3 scattering = f * abs(dot(vertex.shadingNormal, direction));
+    if (scattering == vec3(0.0)) return vec3(0.0);
+    vec3 origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, direction);
+    LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
+    bool visible = atVisible(origin, direction, maxDistance);
+    LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
+    if (!visible) return vec3(0.0);
+    vec3 sun = luminaSunDiskRadiance(direction, sunDirection.xyz, target, celestialParams.z)
+        * luminaCachedCelestialTransmittance(false);
+    float competitor = sunCompetitorPdf(vertex, direction, bsdfPdf, hasContinuation, diffuseContinues);
+    return sun * scattering / max(atSunPdf() + competitor, 1e-30);
+}
+
 vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSpread, float blockLightIntensity,
-    int totalLimit, int diffuseLimit, int rrStart, bool rrEnabled, uint tile, bool localAvailable, float invSpp,
-    bool recordMirrorGuide, out RrMirrorGuide mirrorGuide, inout AtFeedback feedback, inout uint seed) {
+    int totalLimit, int diffuseLimit, int rrStart, bool rrEnabled, int sunNeeMaxBounce, uint tile, bool localAvailable,
+    float invSpp, bool recordMirrorGuide, out RrMirrorGuide mirrorGuide, inout AtFeedback feedback, inout uint seed) {
     mirrorGuide.hit = false;
     mirrorGuide.sky = false;
     mirrorGuide.distance = 0.0;
@@ -140,8 +199,8 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
     mirrorGuide.roughness = 1.0;
     mirrorGuide.diffuse = vec3(0.0);
     mirrorGuide.specular = vec3(0.0);
-    if (totalLimit <= 0) return vec3(0.0);
     PathVertex current = primary;
+    bool currentNee = atEnabled() && !luminaExactDelta(primary.material);
     vec3 throughput = vec3(1.0);
     vec3 accumulated = vec3(0.0);
     float remaining = max(maxDistance, 0.001);
@@ -150,13 +209,28 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
     float rouletteReference = 0.0;
     int diffuseEvents = 0;
 
-    for (int bounce = 0; bounce < totalLimit; ++bounce) {
+    for (int bounce = 0;; ++bounce) {
+        bool diffuseContinues = diffuseEvents < diffuseLimit;
+        if (currentNee) {
+            LUMINA_PROFILE_BEGIN(nee);
+            vec3 direct = bounce == 0
+                ? traceVertexNee(current, remaining, bounce < totalLimit, diffuseContinues, tile, invSpp, feedback, seed)
+                : traceSunNee(current, remaining, bounce < totalLimit, diffuseContinues, seed);
+            LUMINA_PROFILE_END(9, nee);
+            if (luminaFinite(direct)) accumulated += throughput * direct;
+        }
+        if (bounce >= totalLimit) break;
         LuminaBsdfSample sampleEvent = luminaSampleBsdf(current.material, current.shadingNormal, current.outgoing, seed);
         if (!(sampleEvent.pdf > 0.0) || dot(current.geometricNormal, sampleEvent.direction) <= 0.0) break;
         if (!sampleEvent.specular) {
-            if (diffuseEvents >= diffuseLimit) break;
+            if (!diffuseContinues) break;
             diffuseEvents++;
         }
+        bool endpointMis = currentNee && !sampleEvent.exactDelta && sampleEvent.pdf > 0.0;
+        bool lightListMis = endpointMis && bounce == 0;
+        float continuationPdf = endpointMis
+            ? sunCompetitorPdf(current, sampleEvent.direction, sampleEvent.pdf, true, diffuseContinues)
+            : sampleEvent.pdf;
 
         throughput *= sampleEvent.f * max(dot(current.shadingNormal, sampleEvent.direction), 0.0) / sampleEvent.pdf;
         if (!luminaFinite(throughput)) break;
@@ -175,6 +249,9 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         vec3 origin = luminaOffsetRayOrigin(previousPos, current.geometricNormal, sampleEvent.direction);
         LuminaBounceHit hit;
         if (!luminaRayQueryNearestMaterial(origin, sampleEvent.direction, remaining, coneWidth, coneSpread, hit)) {
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+            if (luminaHitProxy) break;
+#endif
             if (recordMirrorGuide && bounce == 0 && sampleEvent.exactDelta) {
                 mirrorGuide.sky = true;
                 mirrorGuide.distance = 65504.0;
@@ -183,22 +260,31 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
             evaluateSkyComponents(sampleEvent.direction, skyEnv, sun);
             float skyWeight = 1.0;
             float sunWeight = 1.0;
-            if (bounce == 0 && atEnabled() && !sampleEvent.exactDelta && sampleEvent.pdf > 0.0) {
+            if (lightListMis) {
                 uint envLight = atEnvironmentLight(sampleEvent.direction);
                 uvec3 node = atNode(atEnvLeaf(envLight - 1u).x);
                 skyWeight = atEndpointWeight(envLight, float(node.x * node.x) / (4.0 * AT_PI),
-                    sampleEvent.pdf, tile, localAvailable);
+                    sampleEvent.pdf, continuationPdf, tile, localAvailable);
                 if (dot(sun, sun) > 0.0) {
-                    sunWeight = atEndpointWeight(0u, atSunPdf(), sampleEvent.pdf, tile, localAvailable);
+                    sunWeight = atEndpointWeight(0u, atSunPdf(), sampleEvent.pdf, continuationPdf, tile,
+                        localAvailable);
                 }
+            } else if (endpointMis && dot(sun, sun) > 0.0) {
+                sunWeight = sampleEvent.pdf / max(continuationPdf + atSunPdf(), 1e-30);
             }
             accumulated += throughput * (skyEnv * skyWeight + sun * sunWeight);
             break;
         }
 
-        PathVertex next = vertexFromHit(hit, sampleEvent.direction, blockLightIntensity);
+        int nextVertex = bounce + 1;
+        bool nextNee = bounceSunNee && atEnabled() && nextVertex <= sunNeeMaxBounce;
+        bool recordGuideHere = recordMirrorGuide && bounce == 0 && sampleEvent.exactDelta;
+        bool nextShaded = nextVertex < totalLimit || nextNee || recordGuideHere;
+        PathVertex next = nextShaded
+            ? vertexFromHit(hit, sampleEvent.direction, blockLightIntensity)
+            : terminalVertexFromHit(hit, sampleEvent.direction, blockLightIntensity);
         if (!next.valid) break;
-        if (recordMirrorGuide && bounce == 0 && sampleEvent.exactDelta) {
+        if (recordGuideHere) {
             mirrorGuide.hit = true;
             mirrorGuide.distance = hit.distance;
             mirrorGuide.normal = next.shadingNormal;
@@ -209,15 +295,16 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
                 : vec3(0.0);
         }
         vec3 emitted = next.emission;
-        if (bounce == 0 && atEnabled() && dot(emitted, emitted) > 0.0) {
+        if (atEnabled() && bounce == 0 && dot(emitted, emitted) > 0.0) {
             float solidAnglePdf;
             LUMINA_PROFILE_BEGIN(emitterLookup);
             uint light = atHitLight(hit, previousPos, solidAnglePdf);
             if (light != AT_NONE) {
                 atFeedbackAdd(feedback, light | AT_COHERENT,
                     0.3 * luminaLuminance(throughput * emitted) * invSpp, seed);
-                if (!sampleEvent.exactDelta && sampleEvent.pdf > 0.0) {
-                    emitted *= atEndpointWeight(light, solidAnglePdf, sampleEvent.pdf, tile, localAvailable);
+                if (lightListMis) {
+                    emitted *= atEndpointWeight(light, solidAnglePdf, sampleEvent.pdf, continuationPdf, tile,
+                        localAvailable);
                 }
             }
             LUMINA_PROFILE_END(18, emitterLookup);
@@ -225,9 +312,10 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         accumulated += throughput * emitted;
 
         remaining -= hit.distance;
-        if (remaining <= 0.0001) break;
+        if (remaining <= 0.0001 || !nextShaded) break;
         coneWidth += hit.distance * coneSpread;
         current = next;
+        currentNee = nextNee && !luminaExactDelta(current.material);
     }
     return accumulated;
 }
@@ -273,23 +361,6 @@ void writeMirrorRrGuides(ivec2 pixel, ivec2 size, vec3 eye, PathVertex primary, 
     storeRrGuides(pixel, depth, guideNormal, guideRoughness, guideDiffuse, guideSpecular, 0.0, virtualClip);
 }
 
-vec3 tracePrimaryNee(PathVertex primary, float maxDistance, bool hasContinuation, uint tile, float invSpp,
-    inout AtFeedback feedback, inout uint seed) {
-    AtLightSample chosen;
-    float ratio;
-    if (!atChooseLight(primary.position, primary.shadingNormal, primary.geometricNormal, primary.outgoing,
-        primary.material, tile, maxDistance, chosen, ratio, seed)) {
-        return vec3(0.0);
-    }
-    vec3 origin = luminaOffsetRayOrigin(primary.position, primary.geometricNormal, chosen.direction);
-    LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
-    bool visible = atVisible(origin, chosen.direction, atShadowDistance(chosen, maxDistance));
-    LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
-    if (!visible) return vec3(0.0);
-    return atShadeChosen(chosen, ratio, primary.shadingNormal, primary.outgoing, primary.material,
-        hasContinuation, tile, invSpp, feedback, seed);
-}
-
 void main() {
     ivec2 size = imageSize(outputColor);
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -299,13 +370,28 @@ void main() {
         vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
         LuminaBounceHit hit;
         float depth = 0.0;
+        uint base = primaryHitBase(pixel, size);
         if (luminaRayQueryNearestMaterial(eye, luminaCameraRayDirection(uv), traceParams.x,
             1e-5, luminaPixelConeSpread(projection, vec2(size)), hit)) {
             vec3 viewPos = transpose(mat3(viewToWorld)) * (hit.position - cameraOffset.xyz);
             vec4 clip = projection * vec4(viewPos, 1.0);
             depth = clip.w > 0.0 ? clip.z / clip.w : 0.0;
+            primaryHits[base] = luminaCommittedInstanced ? PRIMARY_HIT_RETRACE : hit.triangleId.x;
+            primaryHits[base + 1u] = hit.triangleId.y;
+            primaryHits[base + 2u] = floatBitsToUint(luminaCommittedBary.x);
+            primaryHits[base + 3u] = floatBitsToUint(luminaCommittedBary.y);
+            primaryHits[base + 4u] = floatBitsToUint(hit.distance);
+        } else {
+            primaryHits[base] = PRIMARY_HIT_MISS;
         }
         imageStore(outputDepth, pixel, vec4(depth));
+        return;
+    }
+    if (referenceComplete()) {
+        if (all(lessThan(pixel, size))) {
+            uint index = uint(pixel.y) * uint(size.x) + uint(pixel.x);
+            imageStore(outputColor, pixel, vec4(clamp(referenceMean[index].rgb, vec3(0.0), vec3(65504.0)), 1.0));
+        }
         return;
     }
     if (atEnabled()) {
@@ -321,13 +407,13 @@ void main() {
     float blockLightIntensity = max(cameraOffset.w, 0.0);
 
     LUMINA_PROFILE_BEGIN(primaryDecode);
-    PathVertex primary = primaryRayTraced
-        ? primaryVertexFromRay(eye, viewDirection, traceParams.x, pixelConeSpread, blockLightIntensity)
-        : primaryVertexFromRaster(pixel, eye, blockLightIntensity);
+    PathVertex primary = storedPrimaryHit
+        ? primaryVertexFromStoredHit(pixel, size, eye, viewDirection, traceParams.x, pixelConeSpread, blockLightIntensity)
+        : primaryVertexFromRay(eye, viewDirection, traceParams.x, pixelConeSpread, blockLightIntensity);
     LUMINA_PROFILE_END(0, primaryDecode);
 
     float primaryDepth = (rrGuides || atEnabled()) ? primaryFeedbackDepth(pixel, primary) : 0.0;
-    int totalLimit = clamp(int(traceParams.y + 0.5), 0, 16);
+    int totalLimit = noBounces ? 0 : clamp(int(traceParams.y + 0.5), 0, 16);
     bool mirrorPrimary = primary.valid && luminaExactDelta(primary.material);
     bool deferredMirrorGuide = rrGuides && mirrorPrimary && totalLimit > 0;
     if (rrGuides && !deferredMirrorGuide) {
@@ -358,13 +444,14 @@ void main() {
     float invSpp = 1.0 / float(spp);
     int rrStart = int((uint(lightParams.z) >> 16u) & 255u);
     bool rrEnabled = (samplingInfo.z & 8) != 0;
+    int sunNeeMaxBounce = int((uint(lightParams.z) >> 24u) & 255u);
     vec3 sampleSum = vec3(0.0);
     for (int sampleIndex = 0; sampleIndex < spp; ++sampleIndex) {
         uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y),
             0xB41u + uint(sampleIndex) * 0x1000u);
         PathVertex samplePrimary = primary;
         vec3 sampleDirection = viewDirection;
-        if (primaryRayTraced && spp > 1 && (!rrGuides || sampleIndex > 0)) {
+        if (samplingInfo.w >= 0 || (spp > 1 && (!rrGuides || sampleIndex > 0))) {
             vec2 sampleUv = (vec2(pixel) + vec2(luminaNextFloat(seed), luminaNextFloat(seed))) / vec2(size);
             sampleDirection = luminaCameraRayDirection(sampleUv);
             samplePrimary = primaryVertexFromRay(eye, sampleDirection, traceParams.x, pixelConeSpread, blockLightIntensity);
@@ -374,16 +461,10 @@ void main() {
             continue;
         }
         sampleSum += samplePrimary.emission;
-        if (atEnabled() && !luminaExactDelta(samplePrimary.material)) {
-            LUMINA_PROFILE_BEGIN(nee);
-            vec3 direct = tracePrimaryNee(samplePrimary, traceParams.x, totalLimit > 0, tile, invSpp, feedback, seed);
-            LUMINA_PROFILE_END(9, nee);
-            if (luminaFinite(direct)) sampleSum += direct;
-        }
         RrMirrorGuide sampleMirrorGuide;
         bool recordGuide = deferredMirrorGuide && sampleIndex == 0;
         vec3 indirect = traceBouncePath(samplePrimary, traceParams.x, pixelConeSpread, blockLightIntensity,
-            totalLimit, diffuseLimit, rrStart, rrEnabled, tile, localAvailable, invSpp,
+            noBounces ? 0 : totalLimit, diffuseLimit, rrStart, rrEnabled, sunNeeMaxBounce, tile, localAvailable, invSpp,
             recordGuide, sampleMirrorGuide, feedback, seed);
         if (recordGuide) mirrorGuide = sampleMirrorGuide;
         if (luminaFinite(indirect)) sampleSum += indirect;
@@ -397,6 +478,7 @@ void main() {
         atWriteFeedback(at[11], atPixel(pixel), 3u, feedback);
     }
     if (!luminaFinite(radiance)) radiance = vec3(0.0);
+    radiance = referenceRadiance(uint(pixel.y) * uint(size.x) + uint(pixel.x), radiance);
     imageStore(outputColor, pixel, vec4(clamp(radiance, vec3(0.0), vec3(65504.0)), 1.0));
     LUMINA_PROFILE_FLUSH();
 }

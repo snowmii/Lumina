@@ -31,9 +31,8 @@ private val unusedView = object : GpuTextureView {
     override fun close() {}
 }
 
-private fun rrFrame(index: Int, width: Int = 64, height: Int = 64) = GiverTakerFrame(
-    unusedView, unusedView, unusedView, unusedView, unusedView, unusedView, unusedView,
-    unusedView, unusedView, unusedView, unusedView, unusedView, width, height, Matrix4f(), Matrix4f(),
+private fun rrFrame(index: Int, width: Int = 64, height: Int = 64) = PathTraceFrame(
+    unusedView, unusedView, unusedView, width, height, Matrix4f(), Matrix4f(),
     0, 0, 0, Vector3f(), Vector3f(), Vector3f(), Skylight.NO_SKYLIGHT, index, 1,
     specularReprojection = Matrix4f())
 
@@ -56,7 +55,7 @@ internal object RrDisocclusionVulkanChecks {
             val info = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                 .imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R32G32B32A32_SFLOAT).mipLevels(1).arrayLayers(1)
                 .samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
-                .usage(VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                .usage(VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_STORAGE_BIT)
             info.extent().set(64, 64, 1)
             assertEquals(VK_SUCCESS, vkCreateImage(device, info, null, handle))
             val image = handle[0]
@@ -81,7 +80,7 @@ internal object RrDisocclusionVulkanChecks {
             ImageBinding(view, image, VK_FORMAT_R32G32B32A32_SFLOAT)
         }
 
-    private class RasterInputs(private val context: VulkanContext, cleanup: ArrayDeque<() -> Unit>) {
+    internal class RasterInputs(private val context: VulkanContext, private val cleanup: ArrayDeque<() -> Unit>) {
         private val device = context.requireVkDevice()
         val depth = input(context, cleanup)
         val diffuse = input(context, cleanup)
@@ -92,6 +91,17 @@ internal object RrDisocclusionVulkanChecks {
         private val host = MemoryUtil.memAlloc(64 * 64 * 16).order(ByteOrder.nativeOrder())
             .also { buffer -> cleanup.addFirst { MemoryUtil.memFree(buffer) } }
         private val initialized = HashSet<Long>()
+
+        fun diffuseArrayView(): ImageBinding = MemoryStack.stackPush().use { stack ->
+            val handle = stack.mallocLong(1)
+            val info = org.lwjgl.vulkan.VkImageViewCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(diffuse.image).viewType(VK_IMAGE_VIEW_TYPE_2D_ARRAY).format(diffuse.format)
+            info.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+            assertEquals(VK_SUCCESS, vkCreateImageView(device, info, null, handle))
+            val view = handle[0]
+            cleanup.addFirst { vkDestroyImageView(device, view, null) }
+            ImageBinding(view, diffuse.image, diffuse.format)
+        }
 
         fun initialize(squareAlpha: Float) {
             fill { floatArrayOf(0.5f, 0f, 0f, 0f) }
@@ -148,9 +158,9 @@ internal object RrDisocclusionVulkanChecks {
                 vkCmdPipelineBarrier(command, srcStage, dstStage, 0, b, null, null)
             }
         }
-        fun record(command: VkCommandBuffer, frame: GiverTakerFrame) =
+        fun record(command: VkCommandBuffer, frame: PathTraceFrame) =
             producer.record(command, frame, depth, diffuse, frame.frameIndex % HardwareRayPipeline.SETTINGS_RING)
-        fun copyOut(command: VkCommandBuffer, image: ImageBinding, frame: GiverTakerFrame) {
+        fun copyOut(command: VkCommandBuffer, image: ImageBinding, frame: PathTraceFrame) {
             MemoryStack.stackPush().use { stack ->
                 barrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT)
@@ -158,11 +168,12 @@ internal object RrDisocclusionVulkanChecks {
                 copy[0].imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1)
                 copy[0].imageExtent().set(frame.width, frame.height, 1)
                 vkCmdCopyImageToBuffer(command, image.image, VK_IMAGE_LAYOUT_GENERAL, readback.handle(), copy)
-                barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT or VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT or VK_ACCESS_MEMORY_READ_BIT)
             }
         }
-        fun mask(frame: GiverTakerFrame): ByteArray {
+        fun mask(frame: PathTraceFrame): ByteArray {
             val command = context.allocateRecordingCommandBuffer()
             val image = checkNotNull(record(command, frame))
             context.enqueueOnEngineEncoder(command)

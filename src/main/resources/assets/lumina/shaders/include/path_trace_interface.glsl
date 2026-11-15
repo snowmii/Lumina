@@ -15,29 +15,20 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     mat4 inverseProjection;
 };
 
-layout(set = 0, binding = 2) uniform sampler2D normalTex;
 layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
-layout(set = 0, binding = 8) uniform sampler2D positionTex;
-layout(set = 0, binding = 9) uniform sampler2D specularTex;
-layout(set = 0, binding = 11) uniform sampler2D primaryMaterialTex;
-layout(set = 0, binding = 12) uniform sampler2D primaryOpticalTex;
-layout(set = 0, binding = 14) uniform sampler2D geometricNormalTex;
-layout(set = 0, binding = 15) uniform sampler2D sceneColorTex;
-layout(set = 0, binding = 16) uniform sampler2D sceneDepthTex;
 layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D outputNormal;
 layout(set = 0, binding = 18, rgba16f) uniform writeonly image2D outputDiffuse;
 layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
-#define LUMINA_HAS_OUTPUT_DEPTH
 layout(set = 0, binding = 20, r32f) uniform image2D outputDepth;
 layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMotion;
 
 #define LUMINA_TYNDALL_MEDIUM
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
+#define LUMINA_PROXY_REQUEST_BINDING 27
 #include "bsdf.glsl"
 #include "atmosphere.glsl"
 #include "sky_cache.glsl"
-#include "primary_depth.glsl"
 #include "rt_query.glsl"
 
 bool luminaFinite(vec3 value) { return !any(isnan(value)) && !any(isinf(value)); }

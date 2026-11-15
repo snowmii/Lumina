@@ -1,15 +1,13 @@
 package me.snowmii.lumina.engine.material
 
 import com.mojang.blaze3d.platform.NativeImage
-import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.blaze3d.systems.RenderSystem
-import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.TextureAtlasSpriteInvoker
-import me.snowmii.lumina.vk.VulkanContextRegistry
+import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
@@ -20,7 +18,6 @@ import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.resources.Resource
 import net.minecraft.server.packs.resources.ResourceManager
 import org.slf4j.LoggerFactory
-import org.lwjgl.system.MemoryStack
 import java.util.Optional
 import kotlin.collections.iterator
 import kotlin.math.abs
@@ -175,7 +172,6 @@ internal fun centerWaterNormalFrames(image: NativeImage, frameWidth: Int, frameH
 }
 
 object PbrMaterialAtlases {
-    private const val SETTINGS_BYTES = 16
     private val logger = LoggerFactory.getLogger("lumina-pbr")
     private val materials = PbrAtlas(Lumina.id("textures/atlas/materials"))
     @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
@@ -183,13 +179,6 @@ object PbrMaterialAtlases {
         get() = AtlasAlphaMask.current
         private set(value) { AtlasAlphaMask.current = value }
     private val waterBounds = ArrayList<FloatArray>()
-    var settingsBuffer: GpuBuffer? = null
-        private set
-    private var uploadedTransparentIor = Float.NaN
-    private var uploadedDynamicTracing = Float.NaN
-    private var uploadedMipBias = Float.NaN
-    private var materialLevels = 0f
-    private var uploadedMaterialLevels = Float.NaN
 
     fun isWater(u: Float, v: Float): Boolean {
         for (i in 0..<waterBounds.size) {
@@ -199,32 +188,11 @@ object PbrMaterialAtlases {
         return false
     }
 
-    fun updateSettings(
-        transparentIor: Float,
-        dynamicTracing: Boolean = LuminaConfig.dynamicGeometryTracing, mipBias: Float = 0f,
-    ) {
-        val buffer = settingsBuffer ?: RenderSystem.getDevice().createBuffer(
-            { "Lumina material settings" }, GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST, SETTINGS_BYTES.toLong()
-        ).also { settingsBuffer = it }
-        val dynamicFlag = if (dynamicTracing) 1f else 0f
-        if (uploadedTransparentIor == transparentIor && uploadedDynamicTracing == dynamicFlag &&
-            uploadedMipBias == mipBias && uploadedMaterialLevels == materialLevels) return
-        MemoryStack.stackPush().use { stack ->
-            val data = Std140Builder.onStack(stack, SETTINGS_BYTES)
-                .putVec4(materialLevels, transparentIor, dynamicFlag, mipBias).get()
-            RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buffer.slice(), data)
-        }
-        uploadedTransparentIor = transparentIor
-        uploadedDynamicTracing = dynamicFlag
-        uploadedMipBias = mipBias
-        uploadedMaterialLevels = materialLevels
-    }
-
     val textureView: GpuTextureView? get() = materials.textureView
 
     @JvmStatic
     fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
-        if (VulkanContextRegistry.getCurrent() == null) {
+        if (VulkanContext.getCurrent() == null) {
             close()
             return
         }
@@ -276,7 +244,6 @@ object PbrMaterialAtlases {
                 }
             }
         }
-        materialLevels = blocks.mipLevel().toFloat()
         emissionAtlas = EmissionAtlas(emissionPixels)
         alphaMask = AtlasAlphaMask.build(blocks)
         if (packing != null) {
@@ -300,9 +267,6 @@ object PbrMaterialAtlases {
 
     @JvmStatic
     fun close() {
-        settingsBuffer?.close()
-        settingsBuffer = null
-        uploadedTransparentIor = Float.NaN
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
         alphaMask = AtlasAlphaMask.EMPTY

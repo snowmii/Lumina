@@ -6,7 +6,6 @@ import com.mojang.renderpearl.backend.vulkan.VulkanBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanPhysicalDevice;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
 import me.snowmii.lumina.LuminaVkBootstrap;
-import me.snowmii.lumina.vk.VulkanFeatureContributions;
 import org.lwjgl.vulkan.VkDevice;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,7 +25,7 @@ public abstract class VulkanBackendExtensionMixin {
         final Operation<VkDevice> original
     ) {
         final FeatureSet merged = featureSet.composite(new FeatureSet(
-            "lumina", LuminaVkBootstrap.deviceExtensions(), VulkanFeatureContributions.all()
+            "lumina", LuminaVkBootstrap.deviceExtensions(), LuminaVkBootstrap.deviceFeatures()
         ));
         return original.call(merged, physicalDevice);
     }

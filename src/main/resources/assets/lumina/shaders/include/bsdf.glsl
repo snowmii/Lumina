@@ -558,11 +558,9 @@ LuminaHitSurface luminaSurfaceFromHit(
     vec3 outgoingDirection,
     float lod
 ) {
-    LuminaMaterialUv mapped = luminaRemapMaterialUv(luminaMaterialAtlas, uv);
-    vec4 normalAo = mapped.mapped ? textureLod(luminaMaterialAtlas, vec3(mapped.uv, 0.0), lod)
-        : luminaDefaultMaterialLayer(0);
-    vec4 materialProps = mapped.mapped ? textureLod(luminaMaterialAtlas, vec3(mapped.uv, 1.0), lod)
-        : luminaDefaultMaterialLayer(1);
+    vec4 normalAo;
+    vec4 materialProps;
+    luminaSampleMaterialLayersLod(luminaMaterialAtlas, uv, lod, normalAo, materialProps);
 
     vec3 n = normalize(geometricNormal);
     vec3 t = tangent - n * dot(n, tangent);

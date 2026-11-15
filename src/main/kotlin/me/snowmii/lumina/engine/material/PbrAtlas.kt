@@ -12,7 +12,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.MemoryLog
 import me.snowmii.lumina.mixin.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.FrontendGpuDeviceAccessor
-import me.snowmii.lumina.vk.VulkanContextRegistry
+import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -214,7 +214,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                 source.getWidth(0), source.getHeight(0), source.mipLevels, sprite.layer)
         }
         if (copies.isEmpty()) return
-        val context = checkNotNull(VulkanContextRegistry.getCurrent()) {
+        val context = checkNotNull(VulkanContext.getCurrent()) {
             "Vulkan PBR animation requires the engine context"
         }
         val commandBuffer = context.allocateRecordingCommandBuffer()
