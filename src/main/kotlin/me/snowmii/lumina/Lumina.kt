@@ -28,9 +28,6 @@ object Lumina : ClientModInitializer {
     val mcDlssLoaded: Boolean = FabricLoader.getInstance().isModLoaded("mc-dlss")
 
     @JvmField
-    val sodiumLoaded: Boolean = FabricLoader.getInstance().isModLoaded("sodium")
-
-    @JvmField
     val BLAS_TLAS_DEBUG: Identifier = id("blas_tlas")
 
     @JvmStatic

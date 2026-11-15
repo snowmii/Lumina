@@ -33,7 +33,6 @@ dependencies {
 	val sodiumCompatibilityVersion = providers.gradleProperty("sodium_version").orNull
 		?.takeIf(String::isNotBlank) ?: "mc26.3-0.9.2-fabric"
 	compileOnly("maven.modrinth:sodium:$sodiumCompatibilityVersion") { isTransitive = false }
-	testImplementation("maven.modrinth:sodium:$sodiumCompatibilityVersion") { isTransitive = false }
 	providers.gradleProperty("sodium_version").orNull?.takeIf(String::isNotBlank)?.let {
 		"localRuntime"("maven.modrinth:sodium:$it") { isTransitive = false }
 	}
