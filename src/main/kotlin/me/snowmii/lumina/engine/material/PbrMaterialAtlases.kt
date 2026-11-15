@@ -5,8 +5,8 @@ import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.mixin.SpriteContentsAccessor
-import me.snowmii.lumina.mixin.TextureAtlasSpriteInvoker
+import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
+import me.snowmii.lumina.mixin.accessor.TextureAtlasSpriteInvoker
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader

@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.Skylight
+import me.snowmii.lumina.frame.Skylight
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f

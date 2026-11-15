@@ -1,8 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.LuminaFrameProfiler
-import me.snowmii.lumina.engine.accel.anchor.StationaryWorldAnchor
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.VkCommandBuffer

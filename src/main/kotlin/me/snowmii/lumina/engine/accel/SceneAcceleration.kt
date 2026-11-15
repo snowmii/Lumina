@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.LuminaFrameProfiler
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.vk.AccelerationStructure
@@ -524,7 +524,7 @@ internal class SceneAcceleration(
         beginFrame()
         persistentArena.trimEmptyChunks()
         nextMemoryBudgetSample = 0L
-        me.snowmii.lumina.MemoryLog.mark("atlas.geometry.reclaimed") {
+        me.snowmii.lumina.debug.MemoryLog.mark("atlas.geometry.reclaimed") {
             "terrain live=${persistentArena.liveBytes()} reserved=${reservedTerrainBytes()} previousReserved=$reservedBefore bytes"
         }
     }

@@ -1,9 +1,9 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.blaze3d.buffers.Std140Builder
-import me.snowmii.lumina.DLSSIntegration
-import me.snowmii.lumina.GpuCaptureSettings
-import me.snowmii.lumina.LuminaFrameProfiler
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.debug.GpuCaptureSettings
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.CompletionRing
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
@@ -14,7 +14,7 @@ import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.requireBinding
 import me.snowmii.lumina.engine.exposure.ExposureMeter
 import me.snowmii.lumina.engine.exposure.LuminaExposure
-import me.snowmii.lumina.toDlss
+import me.snowmii.lumina.frame.toDlss
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f
@@ -327,7 +327,7 @@ object HardwarePathTracer : AutoCloseable {
                     recordComputeBarrier(commandBuffer)
 
                     if (!referenceComplete) accelerationBindings.recordProxyReadback(commandBuffer)
-                    if (me.snowmii.lumina.ReferenceScenario.wantsRadiance()) {
+                    if (me.snowmii.lumina.debug.ReferenceScenario.wantsRadiance()) {
                         val guides = if (rrGuides) listOfNotNull(
                             storageGuides[PathTraceLayout.NORMAL_OUTPUT_BINDING],
                             storageGuides[PathTraceLayout.DIFFUSE_OUTPUT_BINDING],
@@ -375,7 +375,7 @@ object HardwarePathTracer : AutoCloseable {
                 val token = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_SUBMIT).use {
                     activeContext.enqueueOnEngineEncoder(commandBuffer)
                 }
-                me.snowmii.lumina.ReferenceScenario.rendered(frame.width, frame.height)
+                me.snowmii.lumina.debug.ReferenceScenario.rendered(frame.width, frame.height)
                 descriptorRing.markUsed(descriptorSlot, token)
                 accelerationBindings.markSubmitted(token)
                 lights?.submitted(token)

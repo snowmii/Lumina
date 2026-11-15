@@ -29,6 +29,12 @@ import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
 import java.util.Optional
+import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.GuideFrame
+import me.snowmii.lumina.frame.Pipelines
+import me.snowmii.lumina.frame.Skylight
+import kotlin.math.log2
 
 internal fun effectiveEyeInView(
     baseProjection: Matrix4f,
@@ -342,4 +348,9 @@ private class Target(label: String, format: GpuFormat, width: Int, height: Int) 
         view.close()
         texture.close()
     }
+}
+
+internal fun rasterMipBias(enabled: Boolean, upscaling: Boolean, renderWidth: Int, displayWidth: Int): Float {
+    if (!enabled || !upscaling || renderWidth <= 0 || displayWidth <= 0 || renderWidth > displayWidth) return 0f
+    return (log2(renderWidth.toDouble() / displayWidth) - 1.0).toFloat()
 }

@@ -3,7 +3,7 @@ package me.snowmii.lumina
 import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.mixin.DebugScreenEntriesInvoker
+import me.snowmii.lumina.mixin.accessor.DebugScreenEntriesInvoker
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
@@ -19,6 +19,11 @@ import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.chunk.LevelChunk
+import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.MemoryLog
+import me.snowmii.lumina.debug.ReferenceWorld
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.GuideFrame
 
 @Suppress("MagicNumber")
 object Lumina : ClientModInitializer {

@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.engine.accel.anchor.StationaryWorldAnchor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

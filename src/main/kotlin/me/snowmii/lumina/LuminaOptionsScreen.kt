@@ -10,6 +10,8 @@ import net.minecraft.network.chat.Component
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.TonemapOperator
 
 @Suppress("MagicNumber")
 class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(

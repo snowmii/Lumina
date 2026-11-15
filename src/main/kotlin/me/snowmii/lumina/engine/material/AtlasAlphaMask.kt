@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.material
 
-import me.snowmii.lumina.mixin.SpriteContentsAccessor
+import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import net.minecraft.client.renderer.texture.SpriteLoader
 import kotlin.math.roundToInt
 

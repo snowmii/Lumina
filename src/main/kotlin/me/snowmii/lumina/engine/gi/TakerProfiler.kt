@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.LuminaFrameProfiler
-import me.snowmii.lumina.TakerSample
-import me.snowmii.lumina.TakerStage
+import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.TakerSample
+import me.snowmii.lumina.debug.TakerStage
 import me.snowmii.lumina.vk.AsyncGpuReadback
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
