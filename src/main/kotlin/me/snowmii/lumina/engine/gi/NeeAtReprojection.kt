@@ -13,7 +13,7 @@ internal class NeeAtReprojection {
 
     fun invalidate() { ready = false }
 
-    fun matrix(frame: GiverTakerFrame): Matrix4f {
+    fun matrix(frame: PathTraceFrame): Matrix4f {
         if (!ready) return result.identity()
         return result.set(previousProjection).mul(previousWorldToView)
             .translate(
@@ -24,7 +24,7 @@ internal class NeeAtReprojection {
             .mul(frame.viewToWorld).mul(inverseProjection.set(frame.projection).invert())
     }
 
-    fun submitted(frame: GiverTakerFrame) {
+    fun submitted(frame: PathTraceFrame) {
         previousProjection.set(frame.projection)
         previousWorldToView.set(frame.viewToWorld).invert()
         previousCamera.set(frame.currentSectionX * 16.0 + frame.cameraOffset.x,

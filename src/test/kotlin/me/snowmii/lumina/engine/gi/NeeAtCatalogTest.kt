@@ -168,9 +168,9 @@ class NeeAtCatalogTest {
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }
 
-                val descriptorCount = HardwareGiverTakerGiLayout.DESCRIPTOR_COUNT
-                val storageBufferBindings = HardwareGiverTakerGiLayout.STORAGE_BINDINGS + 6
-                val storageImageBindings = HardwareGiverTakerGiLayout.STORAGE_IMAGE_BINDINGS
+                val descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT
+                val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 6
+                val storageImageBindings = PathTraceLayout.STORAGE_IMAGE_BINDINGS
                 val layoutBindings = VkDescriptorSetLayoutBinding.calloc(descriptorCount, stack)
                 layoutBindings[0].binding(0).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                     .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
@@ -217,7 +217,7 @@ class NeeAtCatalogTest {
                 val shaderModule = handle[0]
                 cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
 
-                val testSpecs = intArrayOf(0, 1, 2, 3, 256, 257, 258, 259)
+                val testSpecs = intArrayOf(0, 1, 2, 3, 513, 515, 1025, 1027)
                 for (spec in testSpecs) {
                     val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
                     val specInfo = VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)

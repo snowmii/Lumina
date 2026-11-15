@@ -67,7 +67,7 @@ def stability_checks():
     assert "float feedbackBlend = atGlobalFeedback() * confidence" in shader
     assert "floor(10.5 * float(count) * probability)) + 1u" in shader
     assert "* AT_PI * max(luminaLuminance(average), 0.0)" in shader
-    assert "imageLoad(outputDepth, pixel).r" in shader and "#ifdef LUMINA_HAS_OUTPUT_DEPTH" in shader
+    assert "imageLoad(outputDepth, pixel).r" in shader and "sceneDepthTex" not in shader
     assert "poolLights[100]" in shader and "clamp(localCoord" not in shader
     assert "sortLights(64u, lane)" in shader and "sortLights(128u, lane)" in shader
     assert "oldPacked != at[atHdr(21) + (light - 1u) * 8u]" in data
@@ -76,7 +76,7 @@ def stability_checks():
     assert "if (primary.valid && atEnabled())" not in taker
     assert "max(chosenGlobalPdf, minimumGlobalPdf)" in direct
     assert "dispatchPhase.phase == 1" in taker
-    assert "primaryRayTraced && spp > 1 && (!rrGuides || sampleIndex > 0)" in taker
+    assert "samplingInfo.w >= 0 || (spp > 1 && (!rrGuides || sampleIndex > 0))" in taker
     assert "sampleSum += evaluateSky(sampleDirection)" in taker
     kotlin = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
     assert "catalog.lightCount * 2, 16_384" in kotlin
@@ -87,8 +87,17 @@ def stability_checks():
     assert "context.retire(token)" in kotlin
     assert "changed && historyReady && it.size <= capacity" in kotlin
     assert "dx * dx + dy * dy + dz * dz" in kotlin
-    gi = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/HardwareGiverTakerGi.kt").read_text(encoding="utf-8")
+    gi = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/HardwarePathTracer.kt").read_text(encoding="utf-8")
     assert gi.index('"g-primary-depth"') < gi.index('"g-nee-histogram"')
+    visibility = (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
+    shadow = function(visibility, "bool atVisible(")
+    assert "0x5fu" in shadow and "AABB" not in shadow
+    assert shadow.index("luminaFlagProxySlot(committedTable >> 1u)") > shadow.index("gl_RayQueryCommittedIntersectionNoneEXT")
+    query = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
+    resolve = function(query, "LuminaBounceHit luminaResolveHit(")
+    assert "luminaFlagProxySlot(attr.x >> 1u)" in resolve
+    assert gi.index("clearProxyRequests(commandBuffer)") < gi.index('"g-primary-depth"')
+    assert gi.index('"g-taker-path"') < gi.index("recordProxyReadback(commandBuffer)")
     assert "if (skyChanged) LuminaFrameProfiler" in gi
     assert "if (lights.environmentUpdateRequired)" in gi
     assert ".putMat4f(frame.specularReprojection ?: identityMatrix)" in gi
@@ -236,7 +245,7 @@ uniform vec4 sunDirection;
 uniform vec4 celestialParams;
 uniform vec4 cameraOffset;
 uniform mat4 feedbackReprojection;
-uniform sampler2D sceneDepthTex;
+layout(r32f, binding = 20) uniform readonly image2D outputDepth;
 uniform sampler2D blockAtlas;
 uniform sampler2DArray luminaMaterialAtlas;
 struct LuminaBounceHit {
@@ -295,8 +304,8 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         offsets = [take(4096), take(count), take(count), take(24 * count),
                    take(3 * pixels), take(3 * pixels), take(2 * pixels), take(2 * low_pixels),
                    take(tiles_x * tiles_y * 128), take(count + 1), take(((count + 64) // 64) * 2), take(88 * 8), take(4096), take(88)]
-        cursor = (cursor + 3) & ~3
-        offsets.append(take(count * 12))
+        cursor = (cursor + 15) & ~15
+        offsets.append(take(count * 16))
         words = [0] * (cursor + 16)
         h = [0] * 32
         h[0] = count
@@ -323,12 +332,11 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         storage.bind_to_storage_buffer(25)
         storage.bind_to_storage_buffer(23)
         depth = ctx.texture((width, height), 1, struct.pack(f"{pixels}f", *([.5] * pixels)), dtype="f4")
-        depth.use(0)
+        depth.bind_to_image(20, read=True, write=False)
         atlas = ctx.texture((1, 1), 4, struct.pack("4f", .8, .4, .2, 1), dtype="f4")
         atlas.use(1)
         materials = ctx.texture_array((1, 1, 3), 4, struct.pack("12f", *([0.0] * 12)), dtype="f4")
         materials.use(2)
-        program["sceneDepthTex"].value = 0
         program["blockAtlas"].value = 1
         program["luminaMaterialAtlas"].value = 2
         program["feedbackReprojection"].write(identity)
@@ -365,13 +373,13 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
                 ctx.memory_barrier()
             values = struct.unpack(f"{len(words)}I", storage.read())
             for triangle in range(2):
-                packed = struct.unpack("12f", struct.pack("12I", *values[h[27]+triangle*12:h[27]+(triangle+1)*12]))
+                packed = struct.unpack("16f", struct.pack("16I", *values[h[27]+triangle*16:h[27]+(triangle+1)*16]))
                 assert packed[:4] == (.25 - frame*16, .5, .75, 0), packed
-                assert packed[4:11] == (1, 0, 0, 0, 0, 1, 0), packed
+                assert packed[4:6] == (0, 0) and packed[7:] == (0, 1, 0, 0, 0, 0, 1, 0, 0), packed
                 for channel, srgb in enumerate((.8, .4, .2)):
                     baked = struct.unpack("f", struct.pack("I", values[offsets[0] + triangle*28 + 25 + channel]))[0]
                     assert isclose(baked, ((srgb+.055)/1.055)**2.4, rel_tol=1e-5)
-                    if channel == 0: assert isclose(packed[11], baked*.5, rel_tol=1e-6)
+                    if channel == 0: assert isclose(packed[6], baked*.5, rel_tol=1e-6)
             assert values[cursor:] == (0xDEADBEEF,) * 16
             proxy_count = values[7]
             counts = values[h[4]:h[4]+count]

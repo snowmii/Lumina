@@ -13,7 +13,7 @@ bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
     LUMINA_PROFILE_BEGIN(shadowInit);
     rayQueryInitializeEXT(query, sceneTlas,
         gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT,
-        0x7fu, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
+        0x5fu, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
     LUMINA_PROFILE_END(17, shadowInit);
     uint lastTableIndex = 0xffffffffu;
     uint curFlags = 0u;
@@ -43,5 +43,11 @@ bool atVisible(vec3 origin, vec3 direction, float maxDistance) {
         LUMINA_PROFILE_END(15, shadowCandidate);
         if (blocks) rayQueryConfirmIntersectionEXT(query);
     }
-    return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return true;
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+    uint committedTable = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xffffffu) +
+        rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    if ((geometry[committedTable].flags & 8u) == 0u) luminaFlagProxySlot(committedTable >> 1u);
+#endif
+    return false;
 }

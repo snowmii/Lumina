@@ -29,17 +29,18 @@ float atSampleSolidAnglePdf(AtLightSample s) {
         uvec3 n = atNode(atEnvLeaf(s.light - 1u).x);
         return float(n.x * n.x) / (4.0 * AT_PI);
     }
-    uint b = atHdr(27) / 4u + (s.light - AT_DISTANT) * 3u;
-    vec3 e1 = atSamples[b + 1u].xyz;
-    vec3 e2 = atSamples[b + 2u].xyz;
+    uint b = atHdr(27) / 4u + (s.light - AT_DISTANT) * 4u;
+    vec3 e1 = atSamples[b + 2u].xyz;
+    vec3 e2 = atSamples[b + 3u].xyz;
     float areaCos = -0.5 * dot(cross(e1, e2), s.direction);
     return areaCos > 0.0 ? (s.distance * s.distance) / max(areaCos, 1e-20) : 0.0;
 }
 
-float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint tile, bool localAvailable) {
+float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, float continuationPdf, uint tile,
+    bool localAvailable) {
     if (!(bsdfPdf > 0.0) || light >= atCount() || !atEnabled()) return 1.0;
     float q = atSelectionSum(light, tile, localAvailable) * solidAnglePdf;
-    return bsdfPdf / max(bsdfPdf + q, 1e-30);
+    return bsdfPdf / max(continuationPdf + q, 1e-30);
 }
 
 bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, float remaining, float maxDist2,
@@ -68,14 +69,15 @@ bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, float re
         return dot(geometricNormal, candidate.direction) > 0.0 && candidate.radianceOverPdf > 0.0;
     }
     if (!(exposure > 0.0)) return false;
-    uint b = samplesBase + (light - AT_DISTANT) * 3u;
-    vec4 p0 = atSamples[b], e1 = atSamples[b + 1u], e2 = atSamples[b + 2u];
-    vec3 scaledNormal = vec3(p0.w, e1.w, e2.w);
-    if (dot(scaledNormal, position - p0.xyz) <= 0.0) return false;
+    uint b = samplesBase + (light - AT_DISTANT) * 4u;
+    vec3 p0 = atSamples[b].xyz;
+    vec3 scaledNormal = atSamples[b + 1u].xyz;
+    if (dot(scaledNormal, position - p0) <= 0.0) return false;
+    vec3 e1 = atSamples[b + 2u].xyz, e2 = atSamples[b + 3u].xyz;
     float r = sqrt(luminaNextFloat(seed));
     float u = r * (1.0 - luminaNextFloat(seed));
     float v = r - u;
-    vec3 d = (p0.xyz - position) + e1.xyz * u + e2.xyz * v;
+    vec3 d = (p0 - position) + e1 * u + e2 * v;
     float distance2 = dot(d, d);
     if (distance2 <= 1e-8 || distance2 > maxDist2 || dot(geometricNormal, d) <= 0.0) return false;
     float negDotN = -dot(scaledNormal, d);
@@ -170,8 +172,13 @@ void atChosenPdfs(AtLightSample chosen, uint tile, int localCount, out float glo
     }
 }
 
+float atDiffuseLobePdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
+    return luminaDiffuseSpecularMix(material, dot(normal, outgoing)) * max(dot(normal, incoming), 0.0)
+        * (1.0 / LUMINA_BSDF_PI);
+}
+
 vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 normal, vec3 outgoing, LuminaSurface material,
-    bool hasCompetitor, uint tile, float invSpp, inout AtFeedback feedback, inout uint seed) {
+    bool hasCompetitor, bool diffuseCompetes, uint tile, float invSpp, inout AtFeedback feedback, inout uint seed) {
     LUMINA_PROFILE_BEGIN(selectedShading);
     vec3 emitted = atChosenEmitted(chosen);
     float bsdfPdf;
@@ -187,7 +194,11 @@ vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 normal, vec3 outgoing
     float lightPdf = selectionSum * atSampleSolidAnglePdf(chosen);
     float sourceCount = float(chosen.localSource ? localCount : clamp(lightParams.y, 1, 32) - localCount);
     float coefficient = ratio / max(sourceCount * lightPdf, 1e-30);
-    float mis = lightPdf / max(lightPdf + (hasCompetitor ? bsdfPdf : 0.0), 1e-30);
+    float competitorPdf = hasCompetitor ? bsdfPdf : 0.0;
+    if (hasCompetitor && !diffuseCompetes) {
+        competitorPdf = max(bsdfPdf - atDiffuseLobePdf(material, normal, outgoing, chosen.direction), 0.0);
+    }
+    float mis = lightPdf / max(lightPdf + competitorPdf, 1e-30);
     vec3 direct = emitted * scattering * coefficient * mis;
     float lum = luminaLuminance(max(direct, vec3(0.0)));
     if (lum > 0.0) {

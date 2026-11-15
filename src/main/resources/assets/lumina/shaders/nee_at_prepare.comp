@@ -57,10 +57,7 @@ void bakeTriangleRadiance(uint light) {
 bool reproject(ivec2 pixel, out uint previousIndex) {
     previousIndex = atPixel(pixel);
     if (at[9] == 0u) return false;
-    float depth = texelFetch(sceneDepthTex, pixel, 0).r;
-#ifdef LUMINA_HAS_OUTPUT_DEPTH
-    if ((lightParams.x & 2) != 0) depth = imageLoad(outputDepth, pixel).r;
-#endif
+    float depth = imageLoad(outputDepth, pixel).r;
     return atReprojectFeedback(pixel, depth, previousIndex);
 }
 
@@ -102,10 +99,11 @@ void main() {
             vec3 radiance = atVec(b + 25u);
             float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
             vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
-            uint sampleBase = at[27] / 4u + (index - AT_DISTANT) * 3u;
-            atSamples[sampleBase] = vec4(atTriangleOrigin(b), scaledNormal.x);
-            atSamples[sampleBase + 1u] = vec4(e1, scaledNormal.y);
-            atSamples[sampleBase + 2u] = vec4(e2, scaledNormal.z);
+            uint sampleBase = at[27] / 4u + (index - AT_DISTANT) * 4u;
+            atSamples[sampleBase] = vec4(atTriangleOrigin(b), 0.0);
+            atSamples[sampleBase + 1u] = vec4(scaledNormal, 0.0);
+            atSamples[sampleBase + 2u] = vec4(e1, 0.0);
+            atSamples[sampleBase + 3u] = vec4(e2, 0.0);
         }
         if (at[25] != 0u) {
             powerSums[lane] = index >= AT_DISTANT && index < count ? uintBitsToFloat(at[atTriangleBase(index) + 23u]) : 0.0;
