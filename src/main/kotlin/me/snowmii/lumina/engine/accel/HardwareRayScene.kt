@@ -53,11 +53,6 @@ interface LoadedChunkRevision {
     fun `lumina$getLoadedChunksRevision`(): Long
 }
 
-private const val MAX_REQUEST_MESHES_PER_FRAME = 64
-private const val MAX_MESHER_BACKLOG = 128
-private const val REQUEST_COPY_BUDGET_NANOS = 2_000_000L
-private const val MAX_REQUEST_SCAN_PER_FRAME = 512
-private const val REQUEST_RETRY_FRAMES = 120
 private const val PRESSURE_EVICT_FRAMES = 30
 private const val PRESSURE_EVICTIONS = 256
 private const val RECENTLY_QUERIED_FRAMES = 240
@@ -69,7 +64,6 @@ class HardwareRayScene : AutoCloseable {
         var sourceRevision = Long.MIN_VALUE
         var editRevision = Long.MIN_VALUE
         var packet: SectionBuildPacket? = null
-        var recaptureFrame = 0L
         var queriedFrame = 0L
         var resident = false
         var pendingLights: IntArray? = null
@@ -186,13 +180,16 @@ class HardwareRayScene : AutoCloseable {
         ids.forEach { id ->
             val entry = sections[id.key]
             if (entry?.identity == id && entry.state == OnDemandSectionState.PROXY) {
-                entry.state = OnDemandSectionState.REQUESTED
-                entry.recaptureFrame = 0
-                requestKeys.add(id.key)
+                request(entry)
             } else if (entry?.identity == id) {
                 entry.queriedFrame = frame
             }
         }
+    }
+
+    private fun request(entry: Entry) {
+        entry.state = OnDemandSectionState.REQUESTED
+        requestKeys.add(entry.identity.key)
     }
 
     fun wantsSection(sectionPos: SectionPos): Boolean = synchronized(lock) {
@@ -279,7 +276,6 @@ class HardwareRayScene : AutoCloseable {
             old.state = OnDemandSectionState.REQUESTED
             old.packet = null
             old.pendingLights = null
-            old.recaptureFrame = 0
             requestKeys.add(key)
             revision++
             return
@@ -325,6 +321,7 @@ class HardwareRayScene : AutoCloseable {
         val current = mc.level ?: return clearSceneState()
         if (level !== current) { clearSceneState(); synchronized(lock) { level = current } }
         val camera = mc.gameRenderer.mainCamera().position()
+        RequestedSectionMesher.camera = camera
         val cx = SectionPos.blockToSectionCoord(camera.x)
         val cz = SectionPos.blockToSectionCoord(camera.z)
         val cameraKey = SectionPos.asLong(cx, 0, cz)
@@ -374,6 +371,7 @@ class HardwareRayScene : AutoCloseable {
             }
             occupancyChecks.clear()
             relieveMemoryPressure()
+            sections[SectionPos.asLong(BlockPos.containing(camera))]?.let { if (it.state == OnDemandSectionState.PROXY) request(it) }
             meshRequestedSections(current)
         }
     }
@@ -410,26 +408,19 @@ class HardwareRayScene : AutoCloseable {
     }
 
     private fun meshRequestedSections(current: ClientLevel) {
-        val budget = minOf(MAX_REQUEST_MESHES_PER_FRAME, MAX_MESHER_BACKLOG - RequestedSectionMesher.backlog)
-        if (budget <= 0 || requestKeys.isEmpty()) return
+        if (requestKeys.isEmpty()) return
         val compiler = RequestedSectionMesher.compiler()
         val regions = RenderRegionCache()
-        var submitted = 0
-        var scanned = 0
-        val retry = ArrayList<Long>()
-        val deadline = System.nanoTime() + REQUEST_COPY_BUDGET_NANOS
-        val iterator = requestKeys.iterator()
-        while (iterator.hasNext() && submitted < budget && scanned++ < MAX_REQUEST_SCAN_PER_FRAME && System.nanoTime() < deadline) {
-            val key = iterator.next()
-            val entry = sections[key] ?: continue
-            if (frame < entry.recaptureFrame) continue
-            RequestedSectionMesher.submit(current, key, compiler, regions)
-            entry.recaptureFrame = frame + REQUEST_RETRY_FRAMES
-            iterator.remove()
-            retry += key
-            submitted++
+        for (key in requestKeys) {
+            val identity = sections[key]?.identity ?: continue
+            RequestedSectionMesher.submit(current, key, compiler, regions) { requeueIfUncaptured(identity) }
         }
-        requestKeys.addAll(retry)
+        requestKeys.clear()
+    }
+
+    private fun requeueIfUncaptured(identity: SectionIdentity) = synchronized(lock) {
+        val entry = sections[identity.key] ?: return@synchronized
+        if (entry.identity == identity && entry.state == OnDemandSectionState.REQUESTED) requestKeys.add(identity.key)
     }
 
     fun refreshAccelRadius() { synchronized(lock) { scannedRadius = -1 } }
@@ -439,6 +430,7 @@ class HardwareRayScene : AutoCloseable {
     private fun clearSceneState(): Unit = synchronized(lock) {
         sections.clear(); editRevisions.clear(); proxyKeys.clear(); buildKeys.clear(); requestKeys.clear(); columns.clear(); retires.clear(); starts.clear(); emissive.clear()
         occupancyChecks.clear()
+        RequestedSectionMesher.clear()
         emissiveRevision++; revision++; invalidate = true; level = null
         cameraSection = Long.MIN_VALUE; scannedRadius = -1; loadedRevision = Long.MIN_VALUE
         memoryPressure = false
