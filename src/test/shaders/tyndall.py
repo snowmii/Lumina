@@ -21,7 +21,7 @@ water_coefficients = bsdf[bsdf.index("const float LUMINA_WATER_IOR"):bsdf.index(
 tyndall = (SHADERS / "include/tyndall.glsl").read_text(encoding="utf-8")
 fallback = function((SHADERS / "path_trace.comp").read_text(encoding="utf-8"), "vec3 luminaVolumeCelestial(")
 sampling = function(bsdf, "void luminaOrthonormalBasis(") + "\n" + function(bsdf, "float luminaLuminance(") + "\n"
-nee_at = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
+nee_at = ((SHADERS / "include/nee_at_media.glsl").read_text(encoding="utf-8") + (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8"))
 water_direction = nee_at[nee_at.index("bool atWaterDirection"):nee_at.index("bool atTraceDistantConnection")]
 ctx = moderngl.create_standalone_context(require=430)
 prefix = r"""

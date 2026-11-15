@@ -45,9 +45,6 @@ class UnderwaterVisibilityTest {
             .contains("(if (frame.cameraInWater) 16 else 0)"))
         assertTrue(source("kotlin/me/snowmii/lumina/LuminaRenderer.kt")
             .contains("cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER"))
-        val taker = source("resources/assets/lumina/shaders/path_trace.comp") + source("resources/assets/lumina/shaders/include/path_trace_guide.glsl")
-        assertTrue(taker.contains("float primaryN1 = primary.frontFace ? 1.0 : primary.material.ior;"))
-        assertTrue(taker.contains("bool inMedium = cameraInWater || (dielectric && !frontFace);"))
         val cosine = 0.5
         val waterIor = 1.333
         assertTrue(1.0 - waterIor * waterIor * (1.0 - cosine * cosine) < 0.0)

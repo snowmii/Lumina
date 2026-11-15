@@ -756,7 +756,7 @@ internal class SceneAcceleration(
                         var addr = MemoryUtil.memAddress(host)
                         for (s in 0 until registry.highWaterMark) {
                             val blas = registry.getBlas(s)
-                            writeInstanceDescriptor(addr, s, blas, originX, originY, originZ)
+                            writeInstanceDescriptor(addr, s, blas, originX, originY, originZ, faceCulled = true)
                             addr += 64
                         }
                         host.position(bytes.toInt())
@@ -768,7 +768,7 @@ internal class SceneAcceleration(
                     uploadInto(cmd, slot.instancesSlice, first * 64L, bytes) { host ->
                         var addr = MemoryUtil.memAddress(host)
                         for (s in first until end) {
-                            writeInstanceDescriptor(addr, s, registry.getBlas(s), originX, originY, originZ)
+                            writeInstanceDescriptor(addr, s, registry.getBlas(s), originX, originY, originZ, faceCulled = true)
                             addr += 64
                         }
                         host.position(bytes.toInt())
@@ -784,7 +784,7 @@ internal class SceneAcceleration(
                     var d = 0
                     for ((key, dynBlas) in txDynamicBlas) {
                         val slotId = registry.highWaterMark + d
-                        writeInstanceDescriptor(addr, slotId, dynBlas, originX, originY, originZ)
+                        writeInstanceDescriptor(addr, slotId, dynBlas, originX, originY, originZ, faceCulled = false)
                         txDynamicInputs[key]?.let { input ->
                             input.dynamicTransform?.let { transform ->
                                 for (i in 0 until 12) MemoryUtil.memPutFloat(addr + i * 4L, transform[i])
@@ -1380,6 +1380,7 @@ internal class SceneAcceleration(
         originX: Int,
         originY: Int,
         originZ: Int,
+        faceCulled: Boolean,
     ) {
         if (blas != null) {
             val tx = (blas.debugBounds.minBlockX - originX).toFloat()
@@ -1402,7 +1403,8 @@ internal class SceneAcceleration(
             val customIndex = slotId * GEOMETRIES_PER_SLOT
             val mask = if (blas.glass) TERRAIN_INSTANCE_MASK or GLASS_INSTANCE_MASK else TERRAIN_INSTANCE_MASK
             MemoryUtil.memPutInt(addr + 48, (mask shl 24) or (customIndex and 0x00FFFFFF))
-            MemoryUtil.memPutInt(addr + 52, KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR shl 24)
+            val instanceFlags = if (faceCulled) 0 else KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
+            MemoryUtil.memPutInt(addr + 52, instanceFlags shl 24)
             MemoryUtil.memPutLong(addr + 56, blas.address)
         } else {
             MemoryUtil.memSet(addr, 0, 64)

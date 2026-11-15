@@ -11,6 +11,8 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 celestialParams;
     mat4 specularReprojection;
     ivec4 lightParams;
+    mat4 feedbackReprojection;
+    mat4 inverseProjection;
 };
 
 layout(set = 0, binding = 2) uniform sampler2D normalTex;
@@ -26,7 +28,8 @@ layout(set = 0, binding = 16) uniform sampler2D sceneDepthTex;
 layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D outputNormal;
 layout(set = 0, binding = 18, rgba16f) uniform writeonly image2D outputDiffuse;
 layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
-layout(set = 0, binding = 20, r32f) uniform writeonly image2D outputDepth;
+#define LUMINA_HAS_OUTPUT_DEPTH
+layout(set = 0, binding = 20, r32f) uniform image2D outputDepth;
 layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMotion;
 
 #define LUMINA_TYNDALL_MEDIUM

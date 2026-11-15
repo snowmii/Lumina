@@ -312,6 +312,72 @@ float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 inc
     return pDiffuse * pdfDiffuse + (1.0 - pDiffuse) * pdfSpecular;
 }
 
+vec3 luminaEvaluateBsdfAndPdf(
+    LuminaSurface material,
+    vec3 normal,
+    vec3 outgoing,
+    vec3 incoming,
+    out float pdf
+) {
+    pdf = 0.0;
+    float nDotV = dot(normal, outgoing);
+    float nDotL = dot(normal, incoming);
+    bool exactDelta = luminaExactDelta(material);
+    if (abs(nDotL) <= 1.0e-8 || (nDotV <= 0.0 && exactDelta)) {
+        return vec3(0.0);
+    }
+
+    float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
+    bool noSpec = luminaLuminance(material.specularF0) <= 1.0e-8;
+    float diffWeight = clamp(material.diffuseWeight, 0.0, 1.0);
+
+    if (nDotL < 0.0) {
+        if (tTrans <= 0.0 || exactDelta) return vec3(0.0);
+        if (!noSpec || luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight > 1.0e-8) {
+            pdf = luminaDiffuseSpecularMix(material, nDotV) * tTrans * (-nDotL) * (1.0 / LUMINA_BSDF_PI);
+        }
+        return material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI) * diffWeight * tTrans;
+    }
+
+    if (noSpec) {
+        if (luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight > 1.0e-8 && !exactDelta) {
+            pdf = luminaDiffuseSpecularMix(material, nDotV) * nDotL * (1.0 / LUMINA_BSDF_PI);
+        }
+        return material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI) * diffWeight * (1.0 - tTrans);
+    }
+
+    vec3 h = outgoing + incoming;
+    float hLen2 = dot(h, h);
+    if (hLen2 < 1.0e-12) {
+        return vec3(0.0);
+    }
+    h *= inversesqrt(hLen2);
+
+    float nDotH = max(dot(normal, h), 0.0);
+    float vDotH = max(dot(outgoing, h), 0.0);
+    float alpha = luminaClampRoughness(material.linearRoughness);
+
+    vec3 f = luminaSchlickFresnel(material.specularF0, vDotH);
+    float d = luminaGgxD(nDotH, alpha);
+    float g = nDotV > 0.0 ? luminaSmithG2(nDotL, nDotV, alpha) : 0.0;
+    vec3 specular = nDotV > 0.0 ? f * luminaSafeDiv(d * g, 4.0 * nDotV * nDotL) : vec3(0.0);
+    vec3 diffuse = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI) * (vec3(1.0) - f) * diffWeight * (1.0 - tTrans);
+
+    if (!exactDelta) {
+        float pDiffuse = luminaDiffuseSpecularMix(material, nDotV);
+        float diffPdf = nDotL / LUMINA_BSDF_PI;
+        if (nDotV <= 0.0) {
+            pdf = pDiffuse * diffPdf;
+        } else {
+            float g1 = luminaSmithG1(nDotV, alpha);
+            float pdfH = luminaSafeDiv(d * g1 * max(vDotH, 0.0), nDotV);
+            float specPdf = luminaSafeDiv(pdfH, 4.0 * max(vDotH, 1.0e-8));
+            pdf = pDiffuse * diffPdf + (1.0 - pDiffuse) * specPdf;
+        }
+    }
+    return diffuse + specular;
+}
+
 #ifndef LUMINA_INV_PI
 #define LUMINA_INV_PI (1.0 / 3.14159265359)
 #endif

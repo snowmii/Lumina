@@ -19,6 +19,7 @@ layout(location = 2) in vec4 vertexColor;
 layout(location = 3) in vec2 texCoord0;
 layout(location = 4) in float chunkVisibility;
 #ifdef LUMINA_NORMALS
+#define LUMINA_NO_RGSS
 #define LUMINA_FILTERED_MATERIAL
 #include <lumina:material.glsl>
 layout(location = 8) in vec3 luminaViewPosition;
@@ -54,15 +55,13 @@ vec4 calculateFinalColor(vec4 color) {
 
 void main() {
 #if defined(LUMINA_NORMALS) && !defined(OIT_ALPHA_ONLY)
-    luminaShadeTerrain(Sampler0, texCoord0, 1.0 / TextureSize, UseRgss == 1,
+    luminaShadeTerrain(Sampler0, texCoord0, 1.0 / TextureSize, false,
         luminaTint, luminaViewPosition, luminaViewNormal, luminaVanillaEmission, luminaThinSheet, luminaSkyExposure
     );
 #else
     vec2 materialUv = texCoord0;
     vec2 texelSize = 1.0 / TextureSize;
-    vec4 texel = UseRgss == 1
-        ? sampleRGSS(Sampler0, materialUv, texelSize)
-        : sampleNearest(Sampler0, materialUv, texelSize);
+    vec4 texel = sampleNearest(Sampler0, materialUv, texelSize);
     vec4 color = texel * vertexColor;
     #ifndef OIT_ALPHA_ONLY
     color = mix(FogColor * vec4(1, 1, 1, color.a), color, chunkVisibility);

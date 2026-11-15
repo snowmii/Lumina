@@ -19,7 +19,7 @@ vec3 luminaDirectBrightness(vec4 texel, float emissionLevel, float intensityScal
 
 void luminaHitOpacity(vec4 texel, float layerType, out bool opaque, out bool transmits) {
     if (layerType > 1.5) {
-        opaque = texel.a >= 0.1;
+        opaque = texel.a >= 0.5;
         transmits = false;
     } else if (layerType > 0.5) {
         opaque = false;

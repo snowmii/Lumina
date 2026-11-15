@@ -77,7 +77,7 @@ for water in (True, False):
         assert normals[0] == normals[1] == normals[2], normals
 print("Animated water normals move raster guides; glass and geometry remain stable")
 
-ray_source = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
+ray_source = (SHADERS / "include/rt_query_translucent.glsl").read_text(encoding="utf-8")
 hit_type = ray_source[ray_source.index("struct LuminaBounceHit {"):ray_source.index("LuminaBounceHit luminaEmptyBounceHit()")]
 interface_start = ray_source.index("vec3 luminaDielectricInterfaceNormal(")
 interface = ray_source[interface_start:ray_source.index("#endif", interface_start)]

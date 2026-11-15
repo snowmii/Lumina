@@ -8,6 +8,7 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
     internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
         16L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
     internal val skyCache = GpuSkyCache(context)
+    internal var skySettings: List<Float>? = null
     internal val rrDisocclusion = RrDisocclusion(context)
     private var neeAtLights: NeeAtLights? = null
     internal val reference = ReferenceAccumulation(context)
@@ -22,6 +23,7 @@ class HardwareGiverTakerGiState(private val context: VulkanContext) : AutoClosea
     }
 
     fun invalidate() {
+        skySettings = null
         reference.invalidate()
         neeAtLights?.invalidate()
         sharc.invalidate()

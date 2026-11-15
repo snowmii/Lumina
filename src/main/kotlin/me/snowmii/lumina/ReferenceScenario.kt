@@ -54,6 +54,7 @@ internal object ReferenceScenario {
         "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
         "tyndallDensity" to ({ LuminaConfig.tyndallDensity } to { v -> LuminaConfig.tyndallDensity = v.toDouble() }),
         "waterDensity" to ({ LuminaConfig.waterTyndallDensity } to { v -> LuminaConfig.waterTyndallDensity = v.toDouble() }),
+        "primarySurface" to ({ LuminaConfig.primarySurfaceMode.id } to { v -> LuminaConfig.primarySurfaceMode = PrimarySurfaceMode.byId(v) }),
     )
     private fun String.flag() = this == "1" || this == "true"
 
@@ -254,6 +255,7 @@ internal object ReferenceScenario {
         player.xo = x; player.yo = v[1]; player.zo = z
         player.yRotO = v[3].toFloat(); player.xRotO = v[4].toFloat()
     }
+
 
     private fun shoot(mc: Minecraft, frame: Int) {
         net.minecraft.client.Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget()) { image ->

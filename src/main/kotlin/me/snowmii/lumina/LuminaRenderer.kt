@@ -30,6 +30,7 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
+import net.minecraft.world.attribute.EnvironmentAttributes
 import net.minecraft.world.level.material.FogType
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -104,18 +105,17 @@ class LuminaRenderer {
         val color = target.colorTextureView ?: return
         val depth = target.depthTextureView ?: return
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
-        val skyState = mc.gameRenderer.gameRenderState().levelRenderState.skyRenderState
+        val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
         val currentFrameIndex = frameIndex
-        val skylight = if (hasSkyLight) Skylight.forFrame(currentFrameIndex, skyState.sunAngle) else Skylight.NO_SKYLIGHT
+        val sunAngleRadians = mc.gameRenderer.mainCamera().attributeProbe()
+            .getValue(EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks) * (Math.PI / 180.0).toFloat()
+        val skylight = if (hasSkyLight) Skylight.forFrame(currentFrameIndex, sunAngleRadians) else Skylight.NO_SKYLIGHT
         HardwareGiverTakerGi.pollExposure()
         LuminaExposure.update()
         if (Lumina.mcDlssLoaded) {
             DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
             DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
-        }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLIT).use {
-            LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_BLIT).use { blitSceneColor(color, depth, currentTargets) }
         }
 
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { hwRayScene.upload() }
@@ -195,12 +195,15 @@ class LuminaRenderer {
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
                         neeAtScene = hwRayScene,
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
+                        mipBias = currentMipBias(width),
                     )
                 )
             }
         } else false
         HardwareRaySupport.lastGiverTakerHardware = giUsed
-        if (!giUsed) {
+        val repeatPreviousTrace = !giUsed && LuminaConfig.primarySurfaceMode == PrimarySurfaceMode.RAY_TRACED &&
+            HardwareGiverTakerGi.lastDirectGuides != null
+        if (!giUsed && !repeatPreviousTrace) {
             compositeToMain(color, currentTargets.sceneColor.view)
             return
         }
@@ -310,12 +313,14 @@ class LuminaRenderer {
         val clear = Vector4f(0f, 0f, 0f, 0f)
         val encoder = RenderSystem.getDevice().createCommandEncoder()
         encoder.clearColorTexture(t.noisyColor.texture, clear)
-        encoder.clearColorTexture(t.specularAlbedo.texture, clear)
-        encoder.clearColorTexture(t.normalRoughness.texture, clear)
-        encoder.clearColorTexture(t.surfacePosition.texture, clear)
-        encoder.clearColorTexture(t.primaryMaterial.texture, clear)
-        encoder.clearColorTexture(t.primaryOptical.texture, clear)
-        encoder.clearColorTexture(t.geometricNormal.texture, clear)
+        if (LuminaConfig.primarySurfaceMode == PrimarySurfaceMode.RASTERIZED) {
+            encoder.clearColorTexture(t.specularAlbedo.texture, clear)
+            encoder.clearColorTexture(t.normalRoughness.texture, clear)
+            encoder.clearColorTexture(t.surfacePosition.texture, clear)
+            encoder.clearColorTexture(t.primaryMaterial.texture, clear)
+            encoder.clearColorTexture(t.primaryOptical.texture, clear)
+            encoder.clearColorTexture(t.geometricNormal.texture, clear)
+        }
         encoder.clearColorTexture(t.sceneColor.texture, clear)
         encoder.clearColorTexture(t.skyColor.texture, clear)
     }
@@ -337,8 +342,15 @@ class LuminaRenderer {
         HardwareRayAcceleration.waitForDeviceIdle()
     }
 
+    private fun currentMipBias(renderWidth: Int): Float = rasterMipBias(
+        LuminaConfig.mipBias,
+        Lumina.mcDlssLoaded && DLSSIntegration.isUpscalingActive(),
+        renderWidth,
+        Minecraft.getInstance().window.width,
+    )
+
     fun attachNormalTarget(descriptor: RenderPassDescriptor): RenderPassDescriptor {
-        if (!LuminaConfig.enabled || PbrMaterialAtlases.textureView == null) return descriptor
+        if (!LuminaConfig.enabled || LuminaConfig.primarySurfaceMode == PrimarySurfaceMode.RAY_TRACED || PbrMaterialAtlases.textureView == null) return descriptor
         val label = descriptor.label().get()
         if (label != "Main" && label != "Solid") return descriptor
         val existingAttachments = descriptor.colorAttachments()
@@ -348,11 +360,7 @@ class LuminaRenderer {
         PbrMaterialAtlases.updateSettings(
             LuminaConfig.transparentIor.toFloat(),
             LuminaConfig.dynamicGeometryTracing,
-            rasterMipBias(
-                LuminaConfig.mipBias,
-                Lumina.mcDlssLoaded && DLSSIntegration.isUpscalingActive(),
-                color.getWidth(0), Minecraft.getInstance().window.width,
-            ),
+            currentMipBias(color.getWidth(0)),
         )
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
 

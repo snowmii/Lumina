@@ -58,6 +58,22 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         (LuminaConfig.exposureCompensation * 10).roundToInt(),
         { LuminaConfig.exposureCompensation = it / 10.0 },
     )
+    private val primarySurfaceModeOption = OptionInstance(
+        "options.lumina.primary_surface",
+        OptionInstance.cachedConstantTooltip(
+            Component.translatable("options.lumina.primary_surface.tooltip")
+        ),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
+        OptionInstance.Enum(
+            PrimarySurfaceMode.entries,
+            Codec.STRING.xmap(PrimarySurfaceMode::byId, PrimarySurfaceMode::id)
+        ),
+        LuminaConfig.primarySurfaceMode,
+        {
+            LuminaConfig.primarySurfaceMode = it
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val tonemapOperatorOption = OptionInstance(
         "options.lumina.tonemap_operator",
         OptionInstance.cachedConstantTooltip(
@@ -227,6 +243,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
+            addBig(primarySurfaceModeOption)
             addBig(referenceMode)
             addBig(referenceSamples)
             addBig(dynamicGeometryTracing)

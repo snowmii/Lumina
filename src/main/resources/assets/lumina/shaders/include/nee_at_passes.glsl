@@ -42,7 +42,7 @@ void luminaPrimaryNeePassMain() {
     if (luminaSampleIndex() == 0) {
         feedback = atEmptyFeedback();
         if ((header & 0x80000000u) != 0u) {
-            feedback = atReadFeedback(atHdr(12), atPixel(pixel), 2u, false);
+            feedback = atReadReprojectedFeedback(pixel, texelFetch(sceneDepthTex, pixel, 0).r, seed);
             feedback.weight *= atDropoff();
         }
         atFeedbackAdd(feedback, found.light, found.weight, seed);

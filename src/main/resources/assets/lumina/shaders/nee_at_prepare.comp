@@ -11,6 +11,26 @@ shared uint scan[128];
 shared float powerSums[64];
 shared uint heavyLow;
 shared uint heavyHigh;
+shared uint poolLights[100];
+shared float poolWeights[100];
+
+uint insertOneBit(uint value, uint bit) {
+    uint mask = bit - 1u;
+    return ((value & ~mask) << 1u) | (value & mask) | bit;
+}
+
+void sortLights(uint size, uint lane) {
+    for (uint k = 2u; k <= size; k <<= 1u) for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+        if (lane < size / 2u) {
+            uint right = insertOneBit(lane, j);
+            uint left = right ^ (k == 2u * j ? k - 1u : j);
+            uint a = scan[left], b = scan[right];
+            scan[left] = min(a, b);
+            scan[right] = max(a, b);
+        }
+        barrier();
+    }
+}
 
 void bakeTriangleRadiance(uint light) {
     uint b = atTriangleBase(light);
@@ -30,7 +50,7 @@ void bakeTriangleRadiance(uint light) {
     at[b + 25u] = floatBitsToUint(average.r);
     at[b + 26u] = floatBitsToUint(average.g);
     at[b + 27u] = floatBitsToUint(average.b);
-    float flux = uintBitsToFloat(at[b + 15u]) * 4.0 * AT_PI * max(luminaLuminance(average), 1e-8);
+    float flux = uintBitsToFloat(at[b + 15u]) * AT_PI * max(luminaLuminance(average), 0.0);
     at[b + 23u] = floatBitsToUint(pow(flux, 0.8));
 }
 
@@ -38,16 +58,10 @@ bool reproject(ivec2 pixel, out uint previousIndex) {
     previousIndex = atPixel(pixel);
     if (at[9] == 0u) return false;
     float depth = texelFetch(sceneDepthTex, pixel, 0).r;
-    vec2 ndc = (vec2(pixel) + 0.5) / vec2(atSize()) * 2.0 - 1.0;
-    vec4 previous = specularReprojection * vec4(ndc, depth, 1.0);
-    if (previous.w <= 0.0) return false;
-    vec3 clip = previous.xyz / previous.w;
-    ivec2 p = ivec2(floor((clip.xy * 0.5 + 0.5) * vec2(atSize())));
-    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(atSize())))) return false;
-    previousIndex = atPixel(p);
-    float historicDepth = uintBitsToFloat(at[at[10] + previousIndex * 3u + 2u]);
-    if (depth <= 0.0) return historicDepth <= 0.0;
-    return historicDepth > 0.0 && clip.z > 0.0 && max(historicDepth / clip.z, clip.z / historicDepth) <= 1.5;
+#ifdef LUMINA_HAS_OUTPUT_DEPTH
+    if ((lightParams.x & 2) != 0) depth = imageLoad(outputDepth, pixel).r;
+#endif
+    return atReprojectFeedback(pixel, depth, previousIndex);
 }
 
 AtFeedback readCoherent(ivec2 pixel) {
@@ -56,6 +70,14 @@ AtFeedback readCoherent(ivec2 pixel) {
     if (!reproject(pixel, previous)) return atEmptyFeedback();
     AtFeedback r = atReadFeedback(at[10], previous, 3u, true);
     return r;
+}
+
+AtFeedback readLowHistory(ivec2 lowPixel) {
+    uvec2 lowSize = (atSize() + 1u) / 2u;
+    lowPixel = clamp(lowPixel, ivec2(0), ivec2(lowSize) - 1);
+    uint h = luminaPcgHash(uint(samplingInfo.y) ^ uint(lowPixel.x * 73856093 ^ lowPixel.y * 19349663));
+    ivec2 fullPixel = min(lowPixel * 2 + ivec2(int(h & 1u), int((h >> 1u) & 1u)), ivec2(atSize()) - 1);
+    return readCoherent(fullPixel);
 }
 
 uint mirrorCoordinate(int p, uint size) {
@@ -72,6 +94,7 @@ void main() {
     uint count = atCount();
     if (phase == 0) {
         if (index <= count) at[at[18] + index] = 0u;
+        if (index < AT_ENV_COUNT && at[12] == 0u) at[at[23] + index] = at[at[21] + index * 8u];
         if (index >= AT_DISTANT && index < count && (at[25] != 0u || at[26] != 0u)) {
             if (at[25] != 0u) bakeTriangleRadiance(index);
             uint b = atTriangleBase(index);
@@ -96,7 +119,6 @@ void main() {
         return;
     }
     if (phase == 1) {
-        ivec2 p = ivec2(gl_GlobalInvocationID.xy);
         if (at[25] != 0u && all(equal(gl_WorkGroupID.xy, uvec2(0)))) {
             float sum = 0.0;
             for (uint i = lane; i < (count + 64u) / 64u; i += 64u) sum += uintBitsToFloat(at[at[19] + i * 2u]);
@@ -108,26 +130,44 @@ void main() {
             }
             if (lane == 0u) at[8] = floatBitsToUint(powerSums[0]);
         }
-        uint light = AT_NONE;
-        if (at[9] != 0u && all(lessThan(p, ivec2(atSize())))) {
-            AtFeedback f = atReadFeedback(at[10], atPixel(p), 3u, true);
-            if (f.weight > 0.0) light = f.light & ~AT_COHERENT;
+        uvec2 lowSize = (atSize() + 1u) / 2u;
+        ivec2 lowPixel = ivec2(gl_GlobalInvocationID.xy);
+        bool inBounds = all(lessThan(uvec2(lowPixel), lowSize));
+        ivec2 lowOrigin = ivec2(gl_WorkGroupID.xy * 8u) - 1;
+        for (uint i = lane; i < 100u; i += 64u) {
+            AtFeedback history = readLowHistory(lowOrigin + ivec2(i % 10u, i / 10u));
+            poolLights[i] = history.light;
+            poolWeights[i] = history.weight;
         }
-        scan[lane] = light;
         barrier();
-        if (lane == 0u) {
-            uint valid = 0u;
-            for (uint i = 0u; i < 64u; ++i) valid += scan[i] < count ? 1u : 0u;
-            if (valid > 0u) atomicAdd(at[at[18] + count], valid);
-        }
+        uint center = (lane / 8u + 1u) * 10u + lane % 8u + 1u;
+        scan[lane] = inBounds && poolWeights[center] > 0.0 ? poolLights[center] & ~AT_COHERENT : AT_NONE;
+        barrier();
+        sortLights(64u, lane);
+        uint light = scan[lane];
         if (light < count) {
-            bool first = true;
-            for (uint i = 0u; i < lane; ++i) if (scan[i] == light) { first = false; break; }
-            if (first) {
-                uint matches = 0u;
-                for (uint i = lane; i < 64u; ++i) matches += scan[i] == light ? 1u : 0u;
-                atomicAdd(at[at[18] + light], matches);
+            if (lane == 63u || scan[lane + 1u] >= count) atomicAdd(at[at[18] + count], lane + 1u);
+            if (lane == 0u || scan[lane - 1u] != light) {
+                uint lo = lane + 1u, hi = 64u;
+                while (lo < hi) {
+                    uint mid = (lo + hi) >> 1u;
+                    if (scan[mid] <= light) lo = mid + 1u; else hi = mid;
+                }
+                atomicAdd(at[at[18] + light], lo - lane);
             }
+        }
+        if (inBounds) {
+            ivec2 localCoord = ivec2(lane & 7u, lane >> 3u) + 1;
+            AtFeedback pooled = atEmptyFeedback();
+            uint poolSeed = luminaPixelSeed(uvec2(lowPixel), lowSize.x, uint(samplingInfo.y), 0x1A6u);
+            float dropoff = atDropoff();
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                ivec2 c = localCoord + ivec2(dx, dy);
+                uint idx = uint(c.y * 10 + c.x);
+                float scale = (dx == 0 && dy == 0) ? 1.0 : dropoff;
+                atFeedbackAdd(pooled, poolLights[idx], poolWeights[idx] * scale, poolSeed);
+            }
+            atWriteFeedback(at[13], uint(lowPixel.y) * at[20] + uint(lowPixel.x), 2u, pooled);
         }
         return;
     }
@@ -140,9 +180,11 @@ void main() {
         float skyPower = uintBitsToFloat(at[24]);
         float sum = blockPower + skyPower + sunPower;
         uint valid = at[at[18] + count];
-        bool history = valid > 0u && at[9] != 0u;
-        float sunShare = sunPower > 0.0 ? max(sunPower / max(sum, 1e-30), history ? 0.0 : AT_SUN_FLOOR) : 0.0;
-        float skyShare = max(skyPower / max(sum, 1e-30), history ? 0.0 : AT_SKY_FLOOR);
+        float coverage = float(valid) / float(max(((at[16] + 1u) / 2u) * ((at[17] + 1u) / 2u), 1u));
+        float confidence = at[9] != 0u ? smoothstep(0.0, 0.02, coverage) : 0.0;
+        float feedbackBlend = atGlobalFeedback() * confidence;
+        float sunShare = sunPower > 0.0 ? max(sunPower / max(sum, 1e-30), AT_SUN_FLOOR * (1.0 - confidence)) : 0.0;
+        float skyShare = skyPower > 0.0 ? max(skyPower / max(sum, 1e-30), AT_SKY_FLOOR * (1.0 - confidence)) : 0.0;
         float blockShare = blockPower > 0.0 ? max(1.0 - sunShare - skyShare, 0.0) : 0.0;
         float shares = sunShare + skyShare + blockShare;
         uint proxies = 0u;
@@ -153,8 +195,8 @@ void main() {
                 : index < AT_DISTANT ? skyShare * power / max(skyPower, 1e-30)
                 : blockShare * power / max(blockPower, 1e-30)) / max(shares, 1e-30);
             float feedback = float(at[at[18] + index]) / float(max(valid, 1u));
-            float probability = history ? mix(baseline, feedback, atGlobalFeedback()) : baseline;
-            proxies = power > 0.0 ? min(uint(ceil(11.0 * float(count) * probability)), 262143u) : 0u;
+            float probability = clamp(mix(baseline, feedback, feedbackBlend), 0.0, 1.0);
+            proxies = power > 0.0 ? min(uint(floor(10.5 * float(count) * probability)) + 1u, 262143u) : 0u;
             at[at[4] + index] = proxies;
         }
         scan[lane] = proxies;
@@ -253,57 +295,24 @@ void main() {
         }
         return;
     }
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    uint seed = luminaPixelSeed(uvec2(pixel), at[16], uint(samplingInfo.y), uint(phase) * 0x123u);
     if (phase == 5) {
-        if (any(greaterThanEqual(uvec2(pixel), atSize()))) return;
-        atWriteFeedback(at[12], atPixel(pixel), 2u, readCoherent(pixel));
-        return;
-    }
-    if (phase == 6) {
-        uvec2 lowSize = (atSize() + 1u) / 2u;
-        if (any(greaterThanEqual(uvec2(pixel), lowSize))) return;
-        AtFeedback r = atEmptyFeedback();
-        for (int y = -1; y < 3; ++y) for (int x = -1; x < 3; ++x) {
-            ivec2 q = clamp(pixel * 2 + ivec2(x, y), ivec2(0), ivec2(atSize()) - 1);
-            AtFeedback other = atReadFeedback(at[12], atPixel(q), 2u, false);
-            float scale = x < 0 || y < 0 || x >= 2 || y >= 2 ? atDropoff() : 1.0;
-            atFeedbackAdd(r, other.light, other.weight * scale, seed);
-        }
-        if ((r.light & ~AT_COHERENT) >= count) r.light = atSampleGlobal(luminaNextFloat(seed));
-        atWriteFeedback(at[13], uint(pixel.y) * at[20] + uint(pixel.x), 2u, r);
-        return;
-    }
-    if (phase == 8) {
-        if (any(greaterThanEqual(uvec2(pixel), atSize()))) return;
-        AtFeedback r = atReadFeedback(at[12], atPixel(pixel), 2u, false);
-        AtFeedback low = atReadFeedback(at[13], uint(pixel.y / 2) * at[20] + uint(pixel.x / 2), 2u, false);
-        atFeedbackAdd(r, low.light, low.weight * atDropoff(), seed);
-        if ((r.light & ~AT_COHERENT) >= count) r.light = atSampleGlobal(luminaNextFloat(seed));
-        atWriteFeedback(at[12], atPixel(pixel), 2u, r);
-        return;
-    }
-    if (phase == 7) {
         uvec2 tile = gl_WorkGroupID.xy;
         ivec2 topLeft = ivec2(tile * 8u) - atJitter();
         ivec2 p = mirrorPixel(topLeft + ivec2(int(lane & 7u), int(lane >> 3u)));
-        AtFeedback a = atReadFeedback(at[12], atPixel(p), 2u, false);
-        seed = luminaPcgHash(tile.x + tile.y * at[15] ^ lane ^ uint(samplingInfo.y) * 97u);
+        uint seedA = luminaPixelSeed(uvec2(p), at[16], uint(samplingInfo.y), 0x123u);
+        AtFeedback a = readCoherent(p);
+        AtFeedback lowA = atReadFeedback(at[13], uint(p.y / 2) * at[20] + uint(p.x / 2), 2u, false);
+        atFeedbackAdd(a, lowA.light, lowA.weight * atDropoff(), seedA);
+        if ((a.light & ~AT_COHERENT) >= count && at[7] > 0u) a.light = atSampleGlobal(luminaNextFloat(seedA));
+        uint seed = luminaPcgHash(tile.x + tile.y * at[15] ^ lane ^ uint(samplingInfo.y) * 97u);
         ivec2 q = mirrorPixel(ivec2(vec2(topLeft) + 4.0 +
             (vec2(luminaNextFloat(seed), luminaNextFloat(seed)) - 0.5) * 32.0 + 0.5));
         AtFeedback b = atReadFeedback(at[13], uint(q.y / 2) * at[20] + uint(q.x / 2), 2u, false);
+        if ((b.light & ~AT_COHERENT) >= count && at[7] > 0u) b.light = atSampleGlobal(luminaNextFloat(seed));
         scan[lane] = a.light & ~AT_COHERENT;
         scan[lane + 64u] = b.light & ~AT_COHERENT;
         barrier();
-        for (uint k = 2u; k <= 128u; k <<= 1u) for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-            for (uint m = lane; m < 128u; m += 64u) {
-                uint other = m ^ j;
-                if (other > m && ((scan[m] > scan[other]) == ((m & k) == 0u))) {
-                    uint tmp = scan[m]; scan[m] = scan[other]; scan[other] = tmp;
-                }
-            }
-            barrier();
-        }
+        sortLights(128u, lane);
         uint destination = at[14] + (tile.y * at[15] + tile.x) * 128u;
         for (uint m = lane; m < 128u; m += 64u) {
             uint light = scan[m];

@@ -122,7 +122,7 @@ for base in (0, 1, 3):
         index = base + primitive
         expected = ((index + .5) / 6, .5, index % 3, index,
                     (index + .5) / 6, .5, index % 3, 1,
-                    *([float(index % 3 == 2)] * 4))
+                    *([float(index % 3 != 0)] * 4))
         assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(values[:12], expected)), (base, primitive, values, expected)
         assert values[12:] == (0., 0., 0., 1.), ("Missing tangent must remain finite after rigid transform", values[12:])
         cases += 1

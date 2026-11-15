@@ -42,4 +42,5 @@ data class GiverTakerFrame(
     val rrHistoryReset: Boolean = false,
     val neeAtScene: HardwareRayScene? = null,
     val cameraInWater: Boolean = false,
+    val mipBias: Float = 0f,
 )

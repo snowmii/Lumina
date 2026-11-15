@@ -48,6 +48,7 @@ object LuminaConfig {
     const val DEFAULT_ADAPTATION_SPEED_DARK = 1.5
 
     var enabled = true
+    var primarySurfaceMode: PrimarySurfaceMode = PrimarySurfaceMode.RAY_TRACED
     var dynamicGeometryTracing = true
     var autoExposure = true
     var tonemapOperator: TonemapOperator = TonemapOperator.ACES
@@ -114,6 +115,7 @@ object LuminaConfig {
         runCatching {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
+            json.get("primarySurfaceMode")?.asString?.let { primarySurfaceMode = PrimarySurfaceMode.byId(it) }
             json.get("dynamicGeometryTracing")?.asBoolean?.let { dynamicGeometryTracing = it }
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
@@ -172,6 +174,7 @@ object LuminaConfig {
     fun saveConfig() {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
+            addProperty("primarySurfaceMode", primarySurfaceMode.id)
             addProperty("dynamicGeometryTracing", dynamicGeometryTracing)
             addProperty("autoExposure", autoExposure)
             addProperty("tonemapOperator", tonemapOperator.id)

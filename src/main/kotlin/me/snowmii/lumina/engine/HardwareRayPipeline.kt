@@ -524,7 +524,7 @@ class HardwareRayPipeline(
 
     companion object {
         const val SETTINGS_RING = 8
-        const val SETTINGS_SIZE = 400
+        const val SETTINGS_SIZE = 464
     }
 }
 

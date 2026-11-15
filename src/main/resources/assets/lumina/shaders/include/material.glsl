@@ -95,8 +95,13 @@ LuminaMaterial luminaMaterialAtFiltered(vec2 uv, vec2 texelSize, vec3 baseColor)
     if (!mapped.mapped)
         return luminaDecodeMaterial(luminaDefaultMaterialLayer(0), luminaDefaultMaterialLayer(1), vec3(0.0));
     vec4 l0, l1;
+#ifdef LUMINA_NO_RGSS
+    luminaSampleMaterialLayers(LuminaMaterials, mapped.uv, texelSize * mapped.scale, false,
+        l0, l1, du * mapped.scale, dv * mapped.scale, mapped.scale);
+#else
     luminaSampleMaterialLayers(LuminaMaterials, mapped.uv, texelSize * mapped.scale, UseRgss == 1,
         l0, l1, du * mapped.scale, dv * mapped.scale, mapped.scale);
+#endif
     return luminaDecodeMaterial(l0, l1, luminaSrgbToLinear(clamp(baseColor, vec3(0.0), vec3(1.0))));
 }
 #endif

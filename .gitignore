@@ -60,4 +60,4 @@ __pycache__/
 /docs/*
 !/docs/cpu-work.md
 !/docs/chunk-acceleration.md
-
+/.claude/

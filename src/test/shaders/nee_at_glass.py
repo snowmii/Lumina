@@ -44,7 +44,7 @@ def cpu_checks():
     assert "if (!atTrackGlassBoundary(frontFace, inMedium, geometricNormal, material.ior," in taker
     assert "misDistantSupported && !misInsideGlass" in taker
     assert "glass = luminaCrossGlass(position, geometricNormal, direction, material.ior, vertexTable)" in taker
-    visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
+    visibility = ((INCLUDE / "nee_at_visibility_media.glsl").read_text(encoding="utf-8") + (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8"))
     assert "atGlassBefore" not in visibility and "gl_RayFlagsNoOpaqueEXT" not in visibility
     print("Glass slab energy, reciprocity and taker crossing contracts passed")
 
@@ -60,7 +60,7 @@ def function(source, signature):
 
 
 def gpu_checks(ctx):
-    query = (INCLUDE / "rt_query.glsl").read_text(encoding="utf-8")
+    query = ((INCLUDE / "rt_query_translucent.glsl").read_text(encoding="utf-8") + (INCLUDE / "rt_query.glsl").read_text(encoding="utf-8"))
     codes = tuple(range(19)) + (31,)
     encoded = tuple(codes[(i + i // 18) % len(codes)] for i in range(18 ** 3))
     packed = tuple(sum(encoded[i + lane] << (lane * 5) for lane in range(6))
@@ -96,7 +96,7 @@ void main() {
     cells = query[query.index("const uint LUMINA_CELL_AIR"):query.index("uint luminaMediumCell(")]
     crossing = query[query.index("struct LuminaGlassCrossing"):query.index("float luminaGlassThickness(")]
     crossing += function(query, "float luminaGlassThickness(") + "\n" + function(query, "LuminaGlassCrossing luminaCrossGlass(")
-    visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
+    visibility = ((INCLUDE / "nee_at_visibility_media.glsl").read_text(encoding="utf-8") + (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8"))
     connection = visibility[visibility.index("vec3 atMediumTransmission"):visibility.index("bool atCandidateBlocks(")]
     connection += function(visibility, "bool atCandidateBlocks(") + "\n"
     connection += visibility[visibility.index("const int AT_GLASS_CROSSINGS"):visibility.index("const int AT_GLASS_BOUNDARIES")]

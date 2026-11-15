@@ -88,6 +88,7 @@ production_header = common.replace(
     "layout(binding = 2) uniform sampler2D luminaPropertiesAtlas;", "") + (SHADERS / "include/triangle_record.glsl").read_text(encoding="utf-8") + """
 layout(binding = 3) uniform sampler2DArray luminaMaterialAtlas;
 #define LUMINA_PBR_EMISSION_ATLAS luminaMaterialAtlas
+""" + (SHADERS / "include/material_atlas_uv.glsl").read_text(encoding="utf-8") + """
 uniform uvec4 recordUv01;
 uniform uvec4 recordUv2Meta;
 uniform uvec4 recordFrame;
@@ -101,7 +102,7 @@ void main() {
     SETUP
     uint base = id * 6u;
     results[base] = vec4(hit.position, hit.emissionLevel);
-    results[base+1u] = vec4(hit.uv, hit.lod, float(hit.translucentLayer));
+    results[base+1u] = vec4(hit.uv, hit.lod, 0.0);
     results[base+2u] = hit.texel;
     results[base+3u] = vec4(hit.geometricNormal, hit.distance);
     results[base+4u] = vec4(hit.tangent, hit.tangentHandedness);
@@ -110,7 +111,6 @@ void main() {
 """
 reference_setup = """
     LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, uvec2(0), bary);
-    hit.translucentLayer = luminaAttrTranslucentLayer(uvec2(0));
     luminaFilterHit(0, uvec2(0), direction, footprint, hit);
 """
 production_setup = """
@@ -185,12 +185,12 @@ materials.use(3)
 output = ctx.buffer(reserve=64 * 6 * 16)
 output.bind_to_storage_buffer(0)
 cases = 0
-for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (-1, 0, 3), (0, 1, 2)):
+for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (-1, 0, 3), (0, 2)):
     results = []
     reference_program["footprint"].value = footprint
     reference_program["viewEyeOffset"].value = (0, 0, 0, 0)
     reference_program["encodedEmission"].value = emission
-    reference_program["layer"].value = layer
+    if "layer" in reference_program: reference_program["layer"].value = layer
     reference_program.run(group_x=8)
     ctx.memory_barrier()
     results.append(struct.unpack("1536f", output.read()))

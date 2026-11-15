@@ -72,7 +72,7 @@ for i in range(768):
     elif cls == 1:
         want = (False, True)
     else:
-        want = (expected >= 0.1, False)
+        want = (expected >= 0.5, False)
     assert (bool(opaque), bool(transmits)) == want, (cls, byte, opaque, transmits, want)
     cases += 1
 print(f"Opacity acceptance: {cases} GPU alpha/layer cases passed (solid, translucent, cutout)")

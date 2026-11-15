@@ -217,16 +217,7 @@ class NeeAtCatalogTest {
                 val shaderModule = handle[0]
                 cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
 
-                val testSpecs = intArrayOf(
-                    0, 1, 2, 3,
-                    7,
-                    18, 19,
-                    33, 37,
-                    9, 11,
-                    27,
-                    41,
-                    65, 69,
-                )
+                val testSpecs = intArrayOf(0, 1, 2, 3, 256, 257, 258, 259)
                 for (spec in testSpecs) {
                     val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
                     val specInfo = VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)

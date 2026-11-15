@@ -1,6 +1,10 @@
 {
   "options.lumina.title": "Lumina Options",
   "options.lumina.enabled": "Enable Lumina lighting",
+  "options.lumina.primary_surface": "Primary surface",
+  "options.lumina.primary_surface.tooltip": "Choose how the camera primary surface is resolved: Rasterized (G-buffer) or Ray Traced (primary ray query).",
+  "options.lumina.primary_surface.rasterized": "Rasterized",
+  "options.lumina.primary_surface.ray_traced": "Ray Traced",
   "options.lumina.dynamic_geometry": "Dynamic object tracing",
   "options.lumina.dynamic_geometry.tooltip": "Capture and trace dynamic geometry (entities, items, block models) in ray tracing and GI. Disable to measure baseline performance.",
   "options.lumina.auto_exposure": "Auto exposure",

@@ -32,7 +32,7 @@ class OpacityMicromapDataTest {
     @Test
     fun cutoutThresholdAndAnimatedAlphaRemainExact() {
         val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
-        for ((alpha, packed) in listOf(0 to 0, 25 to 0, 26 to 0x55, 255 to 0x55, 256 to 0xAA)) {
+        for ((alpha, packed) in listOf(0 to 0, 127 to 0, 128 to 0x55, 255 to 0x55, 256 to 0xAA)) {
             val data = OpacityMicromapData.bakeTriangle(mask { _, _ -> alpha }, uv)
             assertTrue(data.all { it == packed.toByte() }, "alpha=$alpha")
         }
@@ -72,7 +72,7 @@ class OpacityMicromapDataTest {
                     val alpha = mask.opacity(u.toInt().coerceIn(0, mask.width - 1),
                         v.toInt().coerceIn(0, mask.height - 1))
                     assertTrue(alpha <= 255)
-                    assertEquals(if (alpha >= 26) 1 else 0, state)
+                    assertEquals(if (alpha >= OpacityMicromapData.CUTOUT_OPACITY) 1 else 0, state)
                 }
             }
         }

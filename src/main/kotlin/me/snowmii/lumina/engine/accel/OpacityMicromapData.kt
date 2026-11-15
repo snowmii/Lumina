@@ -32,6 +32,7 @@ internal class OpacityMicromapData(
         const val TRANSPARENT = -1
         const val OPAQUE = -2
         const val UNKNOWN = -3
+        const val CUTOUT_OPACITY = 128
         val EMPTY = OpacityMicromapData(IntArray(0), emptyList(), IntArray(0), BooleanArray(0))
         private const val MAX_CACHED_TRIANGLES = 16_384
         private data class BakedTriangle(val data: ByteArray, val uniform: Int)
@@ -164,7 +165,7 @@ internal class OpacityMicromapData(
             var state = -1
             for (y in ys) for (x in xs) {
                 val alpha = mask.opacity(x, y)
-                val next = if (alpha > 255) 2 else if (alpha >= 26) 1 else 0
+                val next = if (alpha > 255) 2 else if (alpha >= CUTOUT_OPACITY) 1 else 0
                 if (next == 2 || state >= 0 && state != next) return 2
                 state = next
             }

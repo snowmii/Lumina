@@ -138,8 +138,11 @@ uint atRemap(uint raw) {
     }
     if (light >= atCount()) return AT_NONE;
     if (light > 0u && light < AT_DISTANT) {
-        uvec3 n = atNode(at[atHdr(23) + light - 1u]);
-        light = atEnvironmentLight(atSquareToSphere((vec2(n.yz) + 0.5) / float(n.x)));
+        uint oldPacked = at[atHdr(23) + light - 1u];
+        if (oldPacked != at[atHdr(21) + (light - 1u) * 8u]) {
+            uvec3 n = atNode(oldPacked);
+            light = atEnvironmentLight(atSquareToSphere((vec2(n.yz) + 0.5) / float(n.x)));
+        }
     }
     return light | (raw & AT_COHERENT);
 }
@@ -199,11 +202,40 @@ void atFeedbackAdd(inout AtFeedback r, uint light, float weight, inout uint seed
 }
 AtFeedback atReadFeedback(uint base, uint index, uint stride, bool remap) {
     uint raw = at[base + index * stride];
-    return AtFeedback(remap ? atRemap(raw) : raw, uintBitsToFloat(at[base + index * stride + 1u]));
+    uint light = remap ? atRemap(raw) : raw;
+    float weight = uintBitsToFloat(at[base + index * stride + 1u]);
+    return (light & ~AT_COHERENT) < atCount() && !isnan(weight) && !isinf(weight)
+        ? AtFeedback(light, max(weight, 0.0)) : atEmptyFeedback();
 }
 void atWriteFeedback(uint base, uint index, uint stride, AtFeedback r) {
     at[base + index * stride] = r.light;
     at[base + index * stride + 1u] = floatBitsToUint(r.weight);
+}
+
+bool atReprojectFeedback(ivec2 pixel, float depth, out uint previousIndex) {
+    previousIndex = atPixel(pixel);
+    if (atHdr(9) == 0u) return false;
+    vec2 ndc = (vec2(pixel) + 0.5) / vec2(atSize()) * 2.0 - 1.0;
+    vec4 previous = feedbackReprojection * vec4(ndc, depth, 1.0);
+    if (previous.w <= 0.0) return false;
+    vec3 clip = previous.xyz / previous.w;
+    ivec2 p = ivec2(floor((clip.xy * 0.5 + 0.5) * vec2(atSize())));
+    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(atSize())))) return false;
+    previousIndex = atPixel(p);
+    float historicDepth = uintBitsToFloat(at[atHdr(10) + previousIndex * 3u + 2u]);
+    return historicDepth > 0.0 && clip.z > 0.0 && max(historicDepth / clip.z, clip.z / historicDepth) <= 1.5;
+}
+
+AtFeedback atReadReprojectedFeedback(ivec2 pixel, float depth, inout uint seed) {
+    AtFeedback r = atEmptyFeedback();
+    uint previousIndex;
+    if (atReprojectFeedback(pixel, depth, previousIndex)) {
+        r = atReadFeedback(atHdr(10), previousIndex, 3u, true);
+        if (r.weight > 0.0) r.weight = atDropoff() > 0.0 ? max(r.weight * atDropoff(), 1e-12) : 0.0;
+    }
+    AtFeedback low = atReadFeedback(atHdr(13), uint(pixel.y / 2) * atHdr(20) + uint(pixel.x / 2), 2u, false);
+    atFeedbackAdd(r, low.light, low.weight * atDropoff(), seed);
+    return r;
 }
 
 uint atHash(ivec3 c) { return uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u; }
@@ -234,7 +266,7 @@ uint atHitLight(LuminaBounceHit hit, vec3 previous, out float solidAnglePdf) {
     float dist2 = dot(d, d);
     uint entries = atHdr(2) + atHdr(3) + 1u;
     uint link = at[atHdr(2) + (atHash(cell) & atHdr(3))];
-    for (uint probe = 0u; link != 0u && probe < 64u; ++probe) {
+    while (link != 0u) {
         uint e = entries + (link - 1u) * 2u;
         uint light = AT_DISTANT + at[e] - 1u;
         link = at[e + 1u];

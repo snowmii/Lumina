@@ -14,7 +14,6 @@ internal class NeeAtReprojection {
     fun invalidate() { ready = false }
 
     fun matrix(frame: GiverTakerFrame): Matrix4f {
-        frame.specularReprojection?.let { return it }
         if (!ready) return result.identity()
         return result.set(previousProjection).mul(previousWorldToView)
             .translate(

@@ -41,11 +41,14 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var originX = Int.MIN_VALUE
     private var originY = Int.MIN_VALUE
     private var originZ = Int.MIN_VALUE
-    private var lastRequest = -8
     private var job: Future<CatalogJob>? = null
     private var pendingRemap: IntArray? = null
     private var historyReady = false
     private var parity = 0
+    private val copySources = ArrayList<DeviceBuffer>()
+    private var environmentReady = false
+    var environmentUpdateRequired = true
+        private set
     private val maxStorageRange = MemoryStack.stackPush().use { stack ->
         val properties = VkPhysicalDeviceProperties.calloc(stack)
         VK10.vkGetPhysicalDeviceProperties(physical, properties)
@@ -69,6 +72,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     fun invalidate() {
         historyReady = false
+        environmentReady = false
+        copySources.forEach { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
+        copySources.clear()
         uploaded = null
         revision = Long.MIN_VALUE
         emissiveRevision = -1L
@@ -82,6 +88,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     fun submitted(token: GpuCompletionToken) {
         historyReady = true
+        environmentReady = true
+        copySources.forEach { old -> context.retire(token) { old.destroy(device) } }
+        copySources.clear()
         parity = parity xor 1
         if (catalogCopySlot >= 0) catalogStagingUse[catalogCopySlot] = token
         catalogCopySlot = -1
@@ -103,8 +112,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
     }
 
-    private fun schedule(scene: HardwareRayScene, frameIndex: Int) {
-        if (job == null && scene.sceneRevision != revision && frameIndex - lastRequest >= 8) {
+    private fun schedule(scene: HardwareRayScene, frame: GiverTakerFrame) {
+        if (job == null && scene.sceneRevision != revision) {
             val requestedRevision = scene.sceneRevision
             val currentEmissiveRev = scene.emissiveRevision
             if (currentEmissiveRev == emissiveRevision) {
@@ -126,14 +135,16 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             catalogStaged[stagingSlot] = null
             val requiredWords = NeeAtCatalog.capacityWords(triangles) + previous.triangleCount
             val stagingBuf = ensureCatalogStaging(stagingSlot, maxOf(requiredWords * Int.SIZE_BYTES, 8L shl 20))
+            val cameraX = frame.currentSectionX
+            val cameraY = frame.currentSectionY
+            val cameraZ = frame.currentSectionZ
             job = WORKER.submit<CatalogJob> {
-                snapshot.sortWith { a, b ->
-                    val cx = a.x.compareTo(b.x)
-                    if (cx != 0) cx else {
-                        val cy = a.y.compareTo(b.y)
-                        if (cy != 0) cy else a.z.compareTo(b.z)
-                    }
-                }
+                snapshot.sortWith(compareBy<Section> { section ->
+                    val dx = section.x.toDouble() - cameraX
+                    val dy = section.y.toDouble() - cameraY
+                    val dz = section.z.toDouble() - cameraZ
+                    dx * dx + dy * dy + dz * dz
+                }.thenBy { it.x }.thenBy { it.y }.thenBy { it.z })
                 fun unchanged() = CatalogJob(requestedRevision, emissiveRev, previous, null, snapshot,
                     unchanged = true, stagingSlot, stagedOnWorker = false)
                 if (sameSections(prevSnapshot, snapshot)) return@submit unchanged()
@@ -154,35 +165,68 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 }
                 CatalogJob(requestedRevision, emissiveRev, next, remap, snapshot, unchanged = false, stagingSlot, stagedOnWorker = staged)
             }
-            lastRequest = frameIndex
         }
     }
 
-    fun prepare(command: VkCommandBuffer, slot: Int, frame: GiverTakerFrame, scene: HardwareRayScene): Long {
+    fun prepare(command: VkCommandBuffer, slot: Int, frame: GiverTakerFrame, scene: HardwareRayScene,
+        skyChanged: Boolean): Long {
         catalogCopySlot = -1
         poll()
-        schedule(scene, frame.frameIndex)
-        if (frame.specularReprojection != null && frame.rrHistoryReset) historyReady = false
+        schedule(scene, frame)
         val slots = LuminaConfig.neeAtMaxVertex + if (LuminaConfig.tyndallEffect) 2 else 1
         val resized = width != frame.width || height != frame.height || capacity < catalog.lightCount || buffer == null ||
             requestSlots < slots
         if (resized) {
-            val nextCapacity = minOf(maxOf(catalog.lightCount * 3 / 2, 256),
+            val minimumBytes = layout(frame.width, frame.height, catalog.lightCount, slots).last().toLong() * 4
+            require(minimumBytes <= maxStorageRange) { "NEE-AT needs $minimumBytes bytes, maxStorageBufferRange is $maxStorageRange" }
+            var lower = catalog.lightCount
+            var upper = minOf(maxOf(capacity, catalog.lightCount * 2, 16_384),
                 NeeAtCatalog.MAX_TRIANGLES + NeeAtCatalog.DISTANT_LIGHTS)
-            val bytes = layout(frame.width, frame.height, nextCapacity, slots).last().toLong() * 4
-            require(bytes <= maxStorageRange) { "NEE-AT needs $bytes bytes, maxStorageBufferRange is $maxStorageRange" }
+            while (lower < upper) {
+                val middle = lower + (upper - lower + 1) / 2
+                if (layout(frame.width, frame.height, middle, slots).last().toLong() * 4 <= maxStorageRange) lower = middle
+                else upper = middle - 1
+            }
+            val nextCapacity = lower
+            val nextOffsets = layout(frame.width, frame.height, nextCapacity, slots)
+            val bytes = nextOffsets.last().toLong() * 4
             val replacement = DeviceBuffer.createDeviceLocal(device, physical, bytes,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
-            buffer?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
+                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
+                    VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
+            val previous = buffer
+            val preserveHistory = previous != null && historyReady && width == frame.width && height == frame.height
+            if (preserveHistory) {
+                val oldOffsets = layout(width, height, capacity, requestSlots)
+                barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
+                MemoryStack.stackPush().use { stack ->
+                    val copies = VkBufferCopy.calloc(3, stack)
+                    copies[0].srcOffset(oldOffsets[4 + parity] * 4L).dstOffset(nextOffsets[4 + parity] * 4L)
+                        .size(width.toLong() * height * 3L * 4L)
+                    copies[1].srcOffset(oldOffsets[7] * 4L).dstOffset(nextOffsets[7] * 4L)
+                        .size(((width + 1L) / 2) * ((height + 1L) / 2) * 2L * 4L)
+                    copies[2].srcOffset(oldOffsets[11] * 4L).dstOffset(nextOffsets[11] * 4L)
+                        .size((NeeAtCatalog.ENVIRONMENT_NODES * 9L + 64L * 64) * 4L)
+                    VK10.vkCmdCopyBuffer(command, previous.handle(), replacement.handle(), copies)
+                }
+            }
+            previous?.let(copySources::add)
             buffer = replacement
             width = frame.width; height = frame.height
             capacity = nextCapacity
             requestSlots = slots
             uploaded = null
-            historyReady = false
+            environmentReady = false
+            historyReady = preserveHistory
         }
+        environmentUpdateRequired = skyChanged || !environmentReady
         val target = checkNotNull(buffer)
         val offsets = layout(width, height, capacity, requestSlots)
+        val changed = uploaded !== catalog
+        val remap = pendingRemap?.takeIf { changed && historyReady && it.size <= capacity }
+        if (changed && pendingRemap != null && remap == null) historyReady = false
+        pendingRemap = null
         val header = IntArray(HEADER_WORDS)
         header[0] = catalog.lightCount
         header[1] = offsets[0]
@@ -191,19 +235,17 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         header[4] = offsets[1]; header[5] = offsets[2]; header[6] = offsets[3]
         header[9] = if (historyReady) 1 else 0
         header[10] = offsets[4 + parity]; header[11] = offsets[5 - parity]
-        header[12] = offsets[6]; header[13] = offsets[7]; header[14] = offsets[8]
+        header[12] = if (environmentUpdateRequired) 1 else 0
+        header[13] = offsets[7]; header[14] = offsets[8]
         header[15] = tilesX(width); header[16] = width; header[17] = height
         header[18] = offsets[9]; header[19] = offsets[10]
         header[20] = (width + 1) / 2
         header[21] = offsets[11]; header[22] = offsets[12]; header[23] = offsets[13]
-        val changed = uploaded !== catalog
         header[25] = if (changed) 1 else 0
         val originChanged = originX != frame.currentSectionX || originY != frame.currentSectionY || originZ != frame.currentSectionZ
         header[26] = if (originChanged) 1 else 0
         originX = frame.currentSectionX; originY = frame.currentSectionY; originZ = frame.currentSectionZ
         header[27] = offsets[14]
-        val remap = pendingRemap?.takeIf { changed && !resized && it.size <= capacity }
-        pendingRemap = null
         header[28] = if (remap != null) offsets[15] else 0
         header[29] = remap?.size ?: 0
         header[30] = offsets[16]; header[31] = requestSlots
@@ -262,7 +304,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         return intArrayOf(
             take(NeeAtCatalog.capacityWords(lights)),
             take(lights.toLong()), take(lights.toLong()), take(lights * 24L, 2),
-            take(pixels * 3L), take(pixels * 3L), take(pixels * 2L), take(lowPixels * 2L),
+            take(pixels * 3L), take(pixels * 3L), take(1L), take(lowPixels * 2L),
             take(tiles * 128L), take(lights + 1L), take(((lights + 64) / 64) * 2L),
             take(NeeAtCatalog.ENVIRONMENT_NODES * 8L), take(64L * 64), take(NeeAtCatalog.ENVIRONMENT_NODES.toLong()),
             take(lights * 12L, 4), take(lights.toLong()),
@@ -285,6 +327,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         emissiveRevision = -1L
         requestedEmissiveRevision = -1L
         buffer?.destroy(device); buffer = null
+        copySources.forEach { it.destroy(device) }
+        copySources.clear()
         staging.forEach { it.destroy(device) }
         synchronized(catalogStaging) {
             catalogStaging.forEach { it?.destroy(device) }

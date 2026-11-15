@@ -25,8 +25,6 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Lum
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer LuminaResolvedShadingBuffer {
     uint shadingBase[];
 };
-const uint LUMINA_REF_FLAG_TILED = 2u;
-const uint LUMINA_REF_FLAG_PLACEMENT_SHADING = 4u;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer LuminaPixelBuffer {
     uint words[];
@@ -125,11 +123,7 @@ struct LuminaBounceHit {
     vec3 tint;
     vec4 texel;
     float emissionLevel;
-    bool translucentLayer;
     bool cutoutLayer;
-    bool isWater;
-    float transmissionWeight;
-    float ior;
     float lod;
     bool blockMaterial;
     bool particle;
@@ -149,11 +143,7 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.tint = vec3(1.0);
     hit.texel = vec4(0.0);
     hit.emissionLevel = 0.0;
-    hit.translucentLayer = false;
     hit.cutoutLayer = false;
-    hit.isWater = false;
-    hit.transmissionWeight = 1.0;
-    hit.ior = 1.5;
     hit.lod = 0.0;
     hit.blockMaterial = true;
     hit.particle = false;
@@ -182,7 +172,6 @@ LuminaBounceHit luminaMakeBounceHit(
     hit.tangent = tri.tangent;
     hit.tangentHandedness = tri.handedness;
     hit.tint = tri.tint;
-    hit.translucentLayer = tri.layer == 1u;
     hit.cutoutLayer = tri.layer == 2u;
     hit.thin = tri.thin;
     bool sampleMaterial = footprint <= 0.0;
@@ -198,21 +187,14 @@ LuminaHitSurface luminaSurfaceFromRayHit(LuminaBounceHit hit, vec3 normal, float
     if (hit.blockMaterial) {
         LuminaHitSurface surface = luminaSurfaceFromHit(hit.texel, hit.tint, hit.uv, normal,
             hit.tangent, handedness, outgoing, hit.lod);
-        if (hit.translucentLayer) {
-            if (surface.material.ior >= 1.38) {
-                surface.material.transmissionWeight = 1.0;
-                surface.material.diffuseWeight = 0.0;
-            }
-        } else if (!hit.thin) {
-            surface.material.transmissionWeight = 0.0;
-        }
+        if (!hit.thin) surface.material.transmissionWeight = 0.0;
         return surface;
     }
     LuminaHitSurface surface;
     surface.shadingNormal = normalize(normal);
     surface.material = luminaSurfaceFromPrimary(
         luminaSrgbToLinear(clamp(hit.texel.rgb * hit.tint, vec3(0.0), vec3(1.0))), vec3(0.04), 1.0, 1.0);
-    bool isThinSheet = hit.cutoutLayer || hit.translucentLayer || hit.particle;
+    bool isThinSheet = hit.cutoutLayer || hit.particle;
     surface.material.transmissionWeight = isThinSheet ? ((hit.emissionLevel > 0.001) ? 0.0 : (hit.particle ? 1.0 : 0.45)) : 0.0;
     surface.material.ior = 1.5;
     surface.emissionRadiance = vec3(0.0);
@@ -225,17 +207,28 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     vec2 uvMin = min(tri.uv0, min(tri.uv1, tri.uv2));
     vec2 uvMax = max(tri.uv0, max(tri.uv1, tri.uv2));
     vec2 regionTexels = (uvMax - uvMin) * atlasSize;
+    vec2 uvSpan = (uvMax - uvMin) * 0.5;
 
     float density = max(max(regionTexels.x, regionTexels.y), 16.0);
     float facing = max(abs(dot(hit.geometricNormal, direction)), 0.05);
-    float texels = footprint * density / facing;
+    float texels = footprint * density / sqrt(facing);
 
-    float maxLod = float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaMaterialAtlas)) - 1);
-    hit.lod = clamp(floor(log2(max(texels, 1.0)) + 0.5), 0.0, max(maxLod, 0.0));
+    float maxLod = max(float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaMaterialAtlas)) - 1), 0.0);
+    float exactLod = clamp(log2(max(texels, 1.0)) + viewEyeOffset.w, 0.0, maxLod);
+    float lodLo = floor(exactLod);
+    float lodHi = min(lodLo + 1.0, maxLod);
+    float lodFrac = fract(exactLod);
 
-    vec2 inset = min(vec2(0.5) * exp2(hit.lod) / atlasSize, (uvMax - uvMin) * 0.5);
-    hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
-    hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
+    vec2 insetLo = min(vec2(0.5) * exp2(lodLo) / atlasSize, uvSpan);
+    vec2 uvLo = clamp(hit.uv, uvMin + insetLo, uvMax - insetLo);
+    hit.texel = textureLod(blockAtlas, uvLo, lodLo);
+    if (lodFrac > 1.0e-3 && lodHi > lodLo) {
+        vec2 insetHi = min(vec2(0.5) * exp2(lodHi) / atlasSize, uvSpan);
+        vec2 uvHi = clamp(hit.uv, uvMin + insetHi, uvMax - insetHi);
+        hit.texel = mix(hit.texel, textureLod(blockAtlas, uvHi, lodHi), lodFrac);
+    }
+    hit.uv = uvLo;
+    hit.lod = lodLo;
     hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
         : -tri.emissionLevel * luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g;
 }
@@ -246,7 +239,6 @@ bool luminaRayQueryNearestMaterial(
     float maxDistance,
     float coneWidth,
     float coneSpread,
-    bool skipDielectrics,
     out LuminaBounceHit result
 ) {
     float nearestT = maxDistance + 1.0;
@@ -254,8 +246,7 @@ bool luminaRayQueryNearestMaterial(
     LUMINA_PROFILE_BEGIN(queryInit);
 #endif
     rayQueryEXT query;
-    uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT;
-    if (skipDielectrics) queryFlags |= gl_RayFlagsNoOpaqueEXT;
+    uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsCullBackFacingTrianglesEXT;
     rayQueryInitializeEXT(
         query, sceneTlas, queryFlags, 0xFFu,
         worldOrigin, LUMINA_RAY_T_MIN, direction, maxDistance
@@ -322,18 +313,10 @@ bool luminaRayQueryNearestMaterial(
         uvec4 uv2Meta = record.uv2Meta;
         vec2 uv = luminaRecordBarycentricUv(uv01, uv2Meta, bary);
         float layerType = luminaRecordLayer(uv2Meta);
-        if (skipDielectrics && layerType > 0.5 && layerType < 1.5) {
+        if (layerType > 0.5 && layerType < 1.5) {
 #ifdef LUMINA_PROFILE_TAKER
             LUMINA_PROFILE_END(3, alphaTest);
 #endif
-            continue;
-        }
-        if (layerType > 0.5 && layerType < 1.5 && (curFlags & 16u) == 0u) {
-#ifdef LUMINA_PROFILE_TAKER
-            LUMINA_PROFILE_END(3, alphaTest);
-#endif
-            nearestT = hitT;
-            rayQueryConfirmIntersectionEXT(query);
             continue;
         }
         float alpha;
@@ -405,179 +388,20 @@ bool luminaRayQueryNearestMaterial(
         }
         result.emissionLevel = tri.emissionLevel;
     }
-    if (result.translucentLayer && result.blockMaterial) {
-        vec4 properties = luminaSampleMaterialLod(luminaMaterialAtlas, result.uv, 1, result.lod);
-        uint packedProperties = uint(round(properties.a * 255.0));
-        result.isWater = (packedProperties & 64u) != 0u;
-        float materialIor = result.isWater ? LUMINA_WATER_IOR : 1.5;
-        result.transmissionWeight = 1.0;
-        result.ior = result.isWater ? materialIor : (traceParams.w > 0.0 ? traceParams.w : materialIor);
-        if (tri.emissionLevel < 0.0) {
-            result.emissionLevel = -tri.emissionLevel * properties.g;
-        }
-    }
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_END(4, finalHit);
 #endif
     return true;
 }
 
-bool luminaRayQueryNearestMaterial(
-    vec3 worldOrigin, vec3 direction, float maxDistance, float coneWidth, float coneSpread,
-    out LuminaBounceHit result
-) {
-    return luminaRayQueryNearestMaterial(worldOrigin, direction, maxDistance, coneWidth, coneSpread, false, result);
-}
 
-bool luminaResolveDielectricContact(
-    vec3 direction, float footprint, float coneSpread, inout LuminaBounceHit hit
-) {
-    if (!hit.translucentLayer) return false;
-    float reach = 2.0 * LUMINA_RAY_ORIGIN_MAX;
-    LuminaBounceHit contact;
-    if (!luminaRayQueryNearestMaterial(hit.position - direction * reach, direction,
-        2.0 * reach, footprint, coneSpread, true, contact)) return false;
-    contact.distance = max(0.0, hit.distance + contact.distance - reach);
-    hit = contact;
-    return true;
-}
 
-float luminaGlassThickness(vec3 position, vec3 faceNormal) {
-    vec3 a = abs(faceNormal);
-    if (max(a.x, max(a.y, a.z)) < 0.999) return 0.0;
-    float coord = a.x > 0.999 ? position.x : (a.y > 0.999 ? position.y : position.z);
-    float f = fract(coord + 0.004) - 0.004;
-    if (abs(f) < 0.003) return 1.0;
-    if (abs(f - 0.4375) < 0.003 || abs(f - 0.5625) < 0.003) return 0.125;
-    return 0.0;
-}
 
-const uint LUMINA_CELL_AIR = 0u;
-const uint LUMINA_CELL_WATER = 1u;
-const uint LUMINA_CELL_GLASS = 2u;
-const uint LUMINA_CELL_OTHER = 255u;
 
-uint luminaMediumCell(LuminaGeometryInfo info, ivec3 local) {
-    uint index = uint(((local.y + 1) * 18 + (local.z + 1)) * 18 + (local.x + 1));
-    uint code = (info.mediumCells.words[index / 6u] >> ((index % 6u) * 5u)) & 31u;
-    return code == 31u ? LUMINA_CELL_OTHER : code;
-}
 
-struct LuminaGlassCrossing {
-    float distance;
-    vec3 position;
-    vec3 exitNormal;
-    vec3 direction;
-    float transmission;
-    uint exitCell;
-    float stop;
-};
 
-LuminaGlassCrossing luminaCrossGlass(vec3 position, vec3 faceNormal, vec3 insideDirection, float ior, uint table) {
-    LuminaGlassCrossing crossing;
-    crossing.distance = 0.0;
-    crossing.exitCell = LUMINA_CELL_AIR;
-    crossing.stop = 0.0;
-    float cosInside = dot(insideDirection, -faceNormal);
-    float slab = luminaGlassThickness(position, faceNormal);
-    if (slab <= 0.0 || cosInside <= 1.0e-3) return crossing;
-    vec3 dir = insideDirection;
-    vec3 exitNormal = -faceNormal;
-    float travelled = slab / cosInside;
-    vec3 exit = position + dir * travelled;
-    if (slab < 1.0) {
-        if (any(notEqual(floor(position + dir * 1.0e-3), floor(position + dir * (travelled - 1.0e-3))))) return crossing;
-    } else {
-        if (table == 0xFFFFFFFFu) return crossing;
-        LuminaGeometryInfo info = geometry[table];
-        if (uint64_t(info.mediumCells) == 0ul) return crossing;
-        vec3 start = position - vec3((ivec3(info.sectionX, info.sectionY, info.sectionZ) - sceneData.xyz) * 16);
-        vec3 p = start;
-        ivec3 cell = ivec3(floor(p + dir * 1.0e-3));
-        if (any(lessThan(cell, ivec3(-1))) || any(greaterThan(cell, ivec3(16)))) return crossing;
-        uint glass = luminaMediumCell(info, cell);
-        if (glass < LUMINA_CELL_GLASS || glass == LUMINA_CELL_OTHER) return crossing;
-        travelled = 0.0;
-        for (int i = 0; ; ++i) {
-            if (i == 32) return crossing;
-            vec3 far = vec3(cell) + step(vec3(0.0), dir);
-            vec3 t = mix((far - p) / dir, vec3(1.0e30), lessThan(abs(dir), vec3(1.0e-6)));
-            int axis = t.x < t.y ? (t.x < t.z ? 0 : 2) : (t.y < t.z ? 1 : 2);
-            float segment = max(t[axis], 0.0);
-            p += dir * segment;
-            travelled += segment;
-            ivec3 next = cell;
-            next[axis] += dir[axis] > 0.0 ? 1 : -1;
-            if (any(lessThan(next, ivec3(-1))) || any(greaterThan(next, ivec3(16)))) return crossing;
-            uint code = luminaMediumCell(info, next);
-            if (code == glass) { cell = next; continue; }
-            if (code == LUMINA_CELL_OTHER) crossing.stop = travelled;
-            if (code != LUMINA_CELL_AIR && code != LUMINA_CELL_WATER) return crossing;
-            exitNormal = vec3(0.0);
-            exitNormal[axis] = sign(dir[axis]);
-            float outside = code == LUMINA_CELL_WATER ? LUMINA_WATER_IOR : 1.0;
-            vec3 refracted = refract(dir, -exitNormal, ior / outside);
-            if (dot(refracted, refracted) > 1.0e-8) {
-                crossing.exitCell = code;
-                break;
-            }
-            dir[axis] = -dir[axis];
-        }
-        exit = position + (p - start);
-    }
-    float outside = crossing.exitCell == LUMINA_CELL_WATER ? LUMINA_WATER_IOR : 1.0;
-    vec3 refracted = refract(dir, -exitNormal, ior / outside);
-    if (dot(refracted, refracted) <= 1.0e-8) return crossing;
-    crossing.distance = travelled;
-    crossing.position = exit;
-    crossing.exitNormal = exitNormal;
-    crossing.direction = normalize(refracted);
-    crossing.transmission = 1.0 - luminaDielectricFresnel(dot(dir, exitNormal), ior, outside);
-    return crossing;
-}
 
-bool luminaWalkableGlass(LuminaBounceHit hit, vec3 direction) {
-    if (hit.isWater || dot(hit.geometricNormal, direction) >= 0.0) return false;
-    float slab = luminaGlassThickness(hit.position, hit.geometricNormal);
-    if (slab <= 0.0 || slab < 1.0) return slab > 0.0;
-    LuminaGeometryInfo info = geometry[hit.triangleId.x];
-    if (uint64_t(info.mediumCells) == 0ul) return false;
-    ivec3 cell = ivec3(floor(hit.position + direction * 1.0e-3 -
-        vec3((ivec3(info.sectionX, info.sectionY, info.sectionZ) - sceneData.xyz) * 16)));
-    if (any(lessThan(cell, ivec3(-1))) || any(greaterThan(cell, ivec3(16)))) return false;
-    uint code = luminaMediumCell(info, cell);
-    return code >= LUMINA_CELL_GLASS && code != LUMINA_CELL_OTHER;
-}
 
-float luminaWaterNormalDivergence(LuminaBounceHit hit) {
-    float lod = max(hit.lod, 0.0);
-    LuminaMaterialUv mapped = luminaRemapMaterialUv(luminaMaterialAtlas, hit.uv);
-    if (!mapped.mapped) return 0.0;
-    vec2 step = exp2(lod) / vec2(textureSize(luminaMaterialAtlas, 0).xy);
-    float dx = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv + vec2(step.x, 0.0), 0.0), lod).rg).x -
-        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv - vec2(step.x, 0.0), 0.0), lod).rg).x;
-    float dy = luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv - vec2(0.0, step.y), 0.0), lod).rg).y -
-        luminaDecodeNormalXY(textureLod(luminaMaterialAtlas, vec3(mapped.uv + vec2(0.0, step.y), 0.0), lod).rg).y;
-    return (dx + dy) * 16.0 / (2.0 * exp2(lod));
-}
-
-vec3 luminaDielectricInterfaceNormal(LuminaBounceHit hit, vec3 direction) {
-    vec3 n = normalize(hit.geometricNormal);
-    bool entering = dot(direction, n) < 0.0;
-    if (!hit.isWater) return entering ? n : -n;
-    vec3 t = hit.tangent - n * dot(n, hit.tangent);
-    if (dot(t, t) <= 1.0e-12) {
-        vec3 unusedBitangent;
-        luminaOrthonormalBasis(n, t, unusedBitangent);
-    } else {
-        t = normalize(t);
-    }
-    vec3 b = -normalize(cross(n, t)) * hit.tangentHandedness;
-    vec3 mapped = luminaDecodeNormalXY(luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 0, hit.lod).rg);
-    vec3 normal = normalize(t * mapped.x + b * mapped.y + n * mapped.z);
-    if (!entering) { normal = -normal; n = -n; }
-    return dot(normal, -direction) > 0.0 ? normal : n;
-}
 
 #endif
 

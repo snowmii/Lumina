@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'build/sky-test-python'))
 import moderngl
 
-source = (ROOT / 'src/main/resources/assets/lumina/shaders/include/rt_query.glsl').read_text(encoding="utf-8")
+source = (ROOT / 'src/main/resources/assets/lumina/shaders/include/rt_query_translucent.glsl').read_text(encoding="utf-8")
 helper = source[source.index('bool luminaResolveDielectricContact('):source.index('float luminaGlassThickness(')]
 shader = '''#version 430
 layout(local_size_x=1) in;

@@ -15,6 +15,16 @@ ROOT = Path(__file__).resolve().parents[3]
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
 
 
+def function(source, signature):
+    start = source.index(signature)
+    end = source.index("{", start)
+    depth = 1
+    while depth:
+        end += 1
+        depth += (source[end] == "{") - (source[end] == "}")
+    return source[start:end + 1]
+
+
 def nee_at_gl43_source():
     direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
     direct = direct.replace('#include "nee_at_data.glsl"', '').replace('#include "nee_at_visibility.glsl"', '')
@@ -23,9 +33,7 @@ def nee_at_gl43_source():
 
 
 def read_path_trace_shader():
-    pattern = re.compile(r'#include\s+"(include/(?:path_trace_guide|nee_at_requests|nee_at_passes)\.glsl)"')
-    text = (SHADERS / "path_trace.comp").read_text(encoding="utf-8")
-    return pattern.sub(lambda m: (SHADERS / m.group(1)).read_text(encoding="utf-8"), text)
+    return (SHADERS / "path_trace.comp").read_text(encoding="utf-8")
 
 
 def preparation_scaling_checks():
@@ -50,256 +58,76 @@ def preparation_scaling_checks():
     print("NEE-AT preparation sampling and CPU snapshot scaling checks passed")
 
 
-def guide_and_prefix_checks():
-    taker = read_path_trace_shader()
-    guide = taker[taker.index("bool luminaTraceGuidePlane"):taker.index("const bool guidePass")]
-    at_guide = taker[taker.index("void luminaGuidePassMain()"):taker.index("void main()")]
-    main = taker[taker.index("void main()"):]
-    radiance = main[main.index("int sampleIndex = luminaSampleIndex();"):main.index("if (deferNee()) {")]
-    assert at_guide.count("luminaTraceGuidePlane(") == 1
-    assert "bool guidePending = valid && (primarySplit || luminaExactDelta(primary.material));" in at_guide
-
-
-
-    assert not any(name in guide for name in ("seed", "throughput", "atDirect(", "evaluateHitEmission(", "atSky(", "luminaSample"))
-    assert "eventIndex < 8" in guide and "totalLimit" not in guide
-    assert "vec3 direction = reflect(-outgoing, normal)" in guide
-    assert "vec3 transmitted = refract(-outgoing, normal, n1 / max(n2, 1.0e-4))" in guide
-    assert "if (dot(transmitted, transmitted) > 1.0e-8)" in guide
-    for name in ("luminaTraceSegment(", "luminaCrossGlass(",
-                 "luminaSurfaceFromRayHit(", "luminaDielectricInterfaceNormal("):
-        assert name in guide and name in radiance
-    segment = taker[taker.index("bool luminaTraceSegment"):taker.index("bool luminaTraceGuidePlane")]
-    assert "luminaRayQueryNearestMaterial(" in segment and "luminaResolveDielectricContact(" in segment
-    assert "specularDistance" not in guide
-    for distance, valid in ((-1.0, False), (0.0, True), (3.0, True), (65504.0, True)):
-        assert (distance >= 0.0) == valid
-    assert "guideChain" not in taker
-    assert "luminaSampleDielectric(-outgoing, normal, n1, n2," in radiance
-    assert "if ((samplingInfo.z & 8) != 0 && !dielectric && vertex + 1 >= rrStart)" in radiance
-    assert "if (guidePending) virtualGuide = luminaTraceGuidePlane(" in at_guide
-    assert "else if (water && misWaterIor > 0.0) misThroughWater = true;" in radiance
-    assert "if (intoWater) misThroughWater = true;" in radiance
-    assert "!misThroughWater && !misInsideGlass" in radiance
-    assert "if (misPdf > 0.0)" in radiance
-    pass_through = radiance[radiance.index("if (primaryPassThrough) {"):radiance.index("} else if (dielectric) {")]
-    assert "misPdf" not in pass_through
-    assert "atHitLight(hit, hit.position - direction * (travelled - misTravelled), solidAnglePdf)" in radiance
-    assert "misTravelled = travelled;" in radiance
-    assert "dielectricHops++;" in radiance and "dielectricHops < 8" not in radiance
-    assert "int bounces = depth - passThroughHops;" in radiance and "bool continuation = bounces < totalLimit;" in radiance
-    assert "if (continuation && !dielectric && diffuseEvents >= diffuseLimit)" in radiance
-    dielectric_branch = radiance[radiance.index("} else if (dielectric) {"):radiance.index("LuminaBsdfSample event = luminaSampleBsdf(")]
-    assert "diffuseEvents" not in dielectric_branch
-    skip = radiance.index("int nextBounces = depth + 1 - passThroughHops;")
-    assert radiance.index("secondaryPassThrough = true;") < skip < radiance.index("LuminaHitSurface surface = luminaSurfaceFromRayHit")
-    assert "nextBounces >= totalLimit && (hit.translucentLayer || reflectionBranch || !atEnabled() ||" in radiance
-    assert "nextBounces - dielectricHops > neeMaxVertex)) break;" in radiance
-    assert "0.3 * luminaLuminance(throughput * emitted) / float(spp), seed);" in radiance
-    assert radiance.index("atFeedbackAdd(feedback, light") < radiance.index("emitted *= atEndpointWeight(light")
-    nee_pass = taker[taker.index("void luminaPrimaryNeePassMain()"):taker.index("void main()")]
-    assert "AtFeedback found = atReadFeedback(at[11], atPixel(pixel), 3u, false);" in nee_pass
-    assert "atWriteFeedback(at[11], atPixel(pixel), 3u, feedback);" in main[main.index("if (deferNee()) {"):]
-    lights = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
-    config = (ROOT / "src/main/kotlin/me/snowmii/lumina/LuminaConfig.kt").read_text(encoding="utf-8")
-    assert "val slots = LuminaConfig.neeAtMaxVertex + if (LuminaConfig.tyndallEffect) 2 else 1" in lights
-    assert "field = value.coerceIn(0, MAX_NEE_AT_VERTEX)" in config
-    fresnel = ((1.5 - 1) / (1.5 + 1)) ** 2
-    eta2 = 1.5 ** 2
-    def slab_exit(events, throughput, transmission, roulette):
-        if events == 0:
-            return 0.0
-        reflected_keep = max(.05, min(.95, throughput)) if roulette else 1.0
-        exit_throughput = throughput * eta2
-        exit_keep = max(.05, min(.95, exit_throughput)) if roulette else 1.0
-        return (fresnel * reflected_keep * slab_exit(events - 1, throughput / reflected_keep, transmission, roulette)
-                + (1 - fresnel) * transmission * exit_keep * (exit_throughput / exit_keep))
-    for transmission in (0.0, .7, 1.0):
-        primary_throughput = (1 - fresnel) * transmission / eta2
-        for events in (1, 2, 8, 16):
-            expected = fresnel + (1 - fresnel) * transmission ** 2 * (1 - fresnel ** events)
-            for roulette in (False, True):
-                keep = max(.05, min(.95, primary_throughput)) if roulette else 1.0
-                actual = fresnel + keep * slab_exit(events, primary_throughput / keep, transmission, roulette)
-                assert isclose(actual, expected, rel_tol=1e-14), (events, transmission, roulette, actual, expected)
-    old_biased = fresnel + (1 - fresnel) ** 2
-    assert isclose(old_biased, .9616) and isclose(expected, 1.0)
-    assert expected > old_biased
+def stability_checks():
     shader = (SHADERS / "nee_at_prepare.comp").read_text(encoding="utf-8")
-    prefix = shader[shader.index("if (phase == 3)"):shader.index("if (phase == 4)")]
-    assert "uint chunk = (groups + 63u) / 64u" in prefix and "if (index != 0u) return" not in prefix
-    for groups in (1, 2, 63, 64, 65, 127, 4096):
-        values = [(i * 97 + 13) % 262144 for i in range(groups)]
-        chunk = (groups + 63) // 64
-        chunks = [(min(lane * chunk, groups), min((lane + 1) * chunk, groups)) for lane in range(64)]
-        scan = [sum(values[begin:end]) for begin, end in chunks]
-        for stride in (1, 2, 4, 8, 16, 32):
-            scan = [v + (scan[i - stride] if i >= stride else 0) for i, v in enumerate(scan)]
-        actual = [None] * groups
-        for lane, (begin, end) in enumerate(chunks):
-            total = scan[lane] - sum(values[begin:end])
-            for i in range(begin, end):
-                actual[i] = total
-                total += values[i]
-        expected, total = [], 0
-        for value in values:
-            expected.append(total)
-            total += value
-        assert actual == expected and scan[63] == total
-    print("Guide/radiance separation, stochastic slab energy/roulette and parallel group-prefix checks passed")
-
-
-def water_boundary_regressions():
+    data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8")
+    direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
     taker = read_path_trace_shader()
-    primary = (SHADERS / "include/primary_surface.glsl").read_text(encoding="utf-8")
-    bsdf = (SHADERS / "include/bsdf.glsl").read_text(encoding="utf-8")
-    direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8") + (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
-    kotlin = ROOT / "src/main/kotlin/me/snowmii/lumina"
-    atlas = (kotlin / "engine/material/PbrMaterialAtlases.kt").read_text(encoding="utf-8")
-    renderer = (kotlin / "LuminaRenderer.kt").read_text(encoding="utf-8")
-    assert 'Target("PrimaryOptical", GpuFormat.RGBA16_FLOAT' in renderer
-    assert "copy(ior = 1.333f" in atlas
-    packed = round((1.333 - 1) * 127 / 2)
-    assert packed == 21
-    water_ior = 1 + 2 * packed / 127
-    raster_ior = struct.unpack("e", struct.pack("e", water_ior))[0]
-    assert abs(raster_ior - water_ior) > 1e-4, (raster_ior, water_ior)
-    assert "LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0" in bsdf
-    assert "primaryOpticalTexel.x > 1.5 ? LUMINA_WATER_IOR" in primary
-    assert "abs(hit.ior - waterIor) > 1e-4" in direct
-    assert taker.count("bool inMedium = cameraInWater || (dielectric && !frontFace)") == 2
-    assert taker.count("float mediumIor = cameraInWater ? LUMINA_WATER_IOR") == 2
-    assert "bool mediumWater = cameraInWater || (inMedium && water)" in taker
-    for camera_water, dielectric, front in product((False, True), repeat=3):
-        in_medium = camera_water or (dielectric and not front)
-        initial_ior = water_ior if camera_water else (1.5 if in_medium else 1)
-        if camera_water:
-            assert in_medium and initial_ior == water_ior
-    c = cos(50 * pi / 180)
-    for in_water, winding_front in product((False, True), repeat=2):
-        optical_front = not in_water
-        n1 = water_ior if in_water else 1
-        n2 = water_ior if optical_front else 1
-        discriminant = 1 - (n1 / n2) ** 2 * (1 - c * c)
-        assert (discriminant < 0) == in_water
-        if in_water and winding_front:
-            old_n2 = water_ior
-            assert 1 - (n1 / old_n2) ** 2 * (1 - c * c) > 0
-    assert "frontFace = hit.isWater ? !inMedium : windingFrontFace" in taker
-    assert "frontFace = dielectric && water ? !inMedium : windingFrontFace" in taker
-    assert taker.count("geometricNormal = normalize(windingFrontFace ?") == 2
-    assert taker.count("windingFrontFace ? hit.tangentHandedness : -hit.tangentHandedness") == 2
-    assert "vec3 n = luminaDielectricInterfaceNormal(hit, inWater)" in direct
-    assert "if (depth + 1 >= totalLimit) break" not in taker
-    assert "depth - passThroughHops <= totalLimit" in taker and "bool continuation = bounces < totalLimit" in taker
-    assert "bool neeVertex = atEnabled() && vertex <= neeMaxVertex && !reflectionBranch;" in taker
-    assert "!volumeVertex && !dielectric && !primaryPassThrough && !secondaryPassThrough && neeVertex" in taker
-    assert "dielectricHops++;" in taker
-    assert "AT_FLAG_VOLUME = 32u" in taker and "(flags & AT_FLAG_VOLUME) != 0u ? -1.0 : 1.5" in taker
-    for events, expected in (((True, True, True, False), 0), ((True, False, True, False), 1), ((True,) * 10 + (False,), 0)):
-        hops = 0
-        for depth, dielectric in enumerate(events):
-            vertex = depth - hops
-            if dielectric:
-                hops += 1
-        assert vertex == expected
-    assert "at[b + 12u * stride] = floatBitsToUint(mediumIor);" in taker
-    assert "r.mediumIor = uintBitsToFloat(at[b + 12u * stride]);" in taker
-    assert "atStoreRequest(pixelIndex, neeRequests++" in taker
-    for limit in (0, 1, 2, 4):
-        vertices = list(range(limit + 1))
-        assert vertices[-1] == limit
-        assert sum(depth < limit for depth in vertices) == limit
-    f = ((water_ior - 1) / (water_ior + 1)) ** 2
-    entry = (1 - f) / water_ior ** 2
-    exit = (1 - f) * water_ior ** 2
-    for absorption in (.035, .005, .001):
-        transmitted = entry * exit * exp(-absorption * 24)
-        assert .4 < transmitted < 1
-    print("Water FP16 IOR, camera medium, reverse-wound exits/TIR and terminal NEE regressions passed")
-
-
-def planar_optics_checks():
-    def fresnel(c, n1, n2):
-        st2 = (n1 / n2) ** 2 * max(1 - c * c, 0)
-        if st2 >= 1:
-            return 1.0
-        ct = sqrt(1 - st2)
-        rs = (n1 * c - n2 * ct) / (n1 * c + n2 * ct)
-        rp = (n1 * ct - n2 * c) / (n1 * ct + n2 * c)
-        return (rs * rs + rp * rp) / 2
-
-    for nm in (1.2, 4 / 3, 1 + 2 * 21 / 127):
-        mapped = lambda angle: asin(sin(angle) / nm)
-        for degrees in (0, 15, 30, 60, 80, 89):
-            external = degrees * pi / 180
-            internal = mapped(external)
-            assert isclose(nm * sin(internal), sin(external), abs_tol=1e-14)
-            jacobian = cos(external) / (nm ** 2 * cos(internal))
-            if degrees:
-                h = 1e-6
-                numeric = sin(internal) / sin(external) * (mapped(external + h) - mapped(external - h)) / (2 * h)
-                assert isclose(jacobian, numeric, rel_tol=1e-7)
-            else:
-                assert isclose(jacobian, 1 / nm ** 2)
-            assert isclose(nm ** 2 * jacobian * cos(internal), cos(external))
-            f = fresnel(cos(internal), nm, 1)
-            assert isclose(f, fresnel(cos(external), 1, nm), abs_tol=1e-12)
-            for selection_sum in (.1, 1, 1.7):
-                q_external, q_bsdf = .3, .2
-                q_nee = selection_sum * q_external / jacobian
-                light_weight = q_nee / (q_nee + q_bsdf)
-                endpoint_weight = q_bsdf / (q_bsdf + q_nee)
-                assert isclose(light_weight + endpoint_weight, 1)
-                target_external = 2 / q_external
-                assert isclose(target_external * jacobian, 2 / (q_external / jacobian))
-                value = (1 - f) * nm ** 2 * cos(internal) / (q_external / jacobian)
-                assert isclose(value, (1 - f) * cos(external) / q_external)
-            distance = 2 / cos(internal)
-            assert distance <= 2 / cos(external) + 1e-12
-        critical = asin(1 / nm)
-        assert nm * sin(critical - 1e-7) < 1 < nm * sin(critical + 1e-7)
-        assert fresnel(cos(critical + 1e-7), nm, 1) == 1
-        assert fresnel(cos(critical - 1e-7), nm, 1) < 1
-        assert isclose(fresnel(1, 1, nm), ((nm - 1) / (nm + 1)) ** 2)
-        assert fresnel(0, 1, nm) == 1
-    assert isclose(asin(sin(pi / 3) / (4 / 3)) * 180 / pi, 40.5053503274, abs_tol=1e-9)
-    assert fresnel(cos(pi / 3), 1, 1.5) > fresnel(1, 1, 1.5)
-    assert isclose((1 - fresnel(1, 1, 1.5)) ** 2, .9216)
-    direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8") + (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
-    assert "luminaDielectricFresnel(clamp(-dot(n, lightDirection), 0.0, 1.0), 1.0, waterIor)" in direct
-    f32 = lambda x: struct.unpack("f", struct.pack("f", x))[0]
-    def transmission32(c, n1, n2):
-        eta = f32(n1 / n2)
-        st2 = f32(f32(eta * eta) * f32(1 - f32(c * c)))
-        ct = f32(sqrt(max(f32(1 - st2), 0)))
-        rs = f32(f32(f32(n1 * c) - f32(n2 * ct)) / f32(f32(n1 * c) + f32(n2 * ct)))
-        rp = f32(f32(f32(n1 * ct) - f32(n2 * c)) / f32(f32(n1 * ct) + f32(n2 * c)))
-        return f32(1 - f32(.5 * f32(f32(rs * rs) + f32(rp * rp))))
-    external = 89 * pi / 180
-    ci = f32(sqrt(1 - (.75 * sin(external)) ** 2))
-    expected = 1 - fresnel(cos(external), 1, 4 / 3)
-    stable = transmission32(f32(cos(external)), 1, f32(4 / 3))
-    unstable = transmission32(ci, f32(4 / 3), 1)
-    assert isclose(stable, expected, rel_tol=3e-5), (stable, expected)
-    assert not isclose(unstable, expected, rel_tol=3e-5), (unstable, expected)
-    assert "candidate.radianceOverPdf *= candidate.jacobian" in direct
-    assert "luminaBsdfPdf(material, normal, outgoing, candidate.vertexDirection)" in direct
-    assert "luminaEvaluateBsdf(material, normal, outgoing, chosen.vertexDirection)" in direct
-    assert "f - luminaEvaluateBsdf(continuationMaterial, normal, outgoing, chosen.vertexDirection)" in direct
-    assert "atSunPdf() / s.jacobian" in direct
-    assert "continuationRays >= connectionRays" in direct
-    for rays in (0, 1, 2, 3):
-        q_light = .3 / .4
-        q_bsdf = .2 if rays > 1 else 0
-        light_weight = q_light / (q_light + q_bsdf)
-        assert (light_weight == 1) == (rays < 2)
-        assert isclose(light_weight + q_bsdf / (q_light + q_bsdf), 1)
-    taker = read_path_trace_shader()
-    assert "atSunPdf() / jacobian, misPdf" in taker
-    assert "lightDirection = refract(misDirection, vec3(0, -1, 0), misWaterIor)" in taker
-    assert "abs(material.ior - misWaterIor) > 1e-4" in taker
-    print("Planar water Snell/inverse/Jacobian/Fresnel/TIR, RIS and complementary-MIS checks passed")
+    assert "smoothstep(0.0, 0.02, coverage)" in shader
+    assert "float feedbackBlend = atGlobalFeedback() * confidence" in shader
+    assert "floor(10.5 * float(count) * probability)) + 1u" in shader
+    assert "* AT_PI * max(luminaLuminance(average), 0.0)" in shader
+    assert "imageLoad(outputDepth, pixel).r" in shader and "#ifdef LUMINA_HAS_OUTPUT_DEPTH" in shader
+    assert "poolLights[100]" in shader and "clamp(localCoord" not in shader
+    assert "sortLights(64u, lane)" in shader and "sortLights(128u, lane)" in shader
+    assert "oldPacked != at[atHdr(21) + (light - 1u) * 8u]" in data
+    assert "max(r.weight * atDropoff(), 1e-12)" in data
+    assert "feedback.weight *= atDropoff()" not in taker
+    assert "if (primary.valid && atEnabled())" not in taker
+    assert "max(chosenGlobalPdf, minimumGlobalPdf)" in direct
+    assert "dispatchPhase.phase == 1" in taker
+    assert "primaryRayTraced && spp > 1 && (!rrGuides || sampleIndex > 0)" in taker
+    assert "sampleSum += evaluateSky(sampleDirection)" in taker
+    kotlin = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
+    assert "catalog.lightCount * 2, 16_384" in kotlin
+    assert "frameIndex - lastRequest" not in kotlin
+    assert "historyReady = preserveHistory" in kotlin
+    assert "oldOffsets[4 + parity]" in kotlin and "oldOffsets[7]" in kotlin
+    assert "VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT" in kotlin
+    assert "context.retire(token)" in kotlin
+    assert "changed && historyReady && it.size <= capacity" in kotlin
+    assert "dx * dx + dy * dy + dz * dz" in kotlin
+    gi = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/HardwareGiverTakerGi.kt").read_text(encoding="utf-8")
+    assert gi.index('"g-primary-depth"') < gi.index('"g-nee-histogram"')
+    assert "if (skyChanged) LuminaFrameProfiler" in gi
+    assert "if (lights.environmentUpdateRequired)" in gi
+    assert ".putMat4f(frame.specularReprojection ?: identityMatrix)" in gi
+    assert ".putMat4f(neeAtReprojection.matrix(frame))" in gi
+    assert ".putMat4f(inverseProjection.set(frame.projection).invert())" in gi
+    assert "feedbackReprojection * vec4(ndc, depth, 1.0)" in data
+    for count in (89, 91, 4096, 262144):
+        for dominant in (0.0, .5, 1.0):
+            probabilities = [dominant + (1 - dominant) / count] + [(1 - dominant) / count] * (count - 1)
+            proxies = [min(int(10.5 * count * p) + 1, 262143) for p in probabilities]
+            assert min(proxies) >= 1 and sum(proxies) <= 12 * count
+    blend = lambda coverage: .75 * (lambda x: x * x * (3 - 2 * x))(max(0, min(1, coverage / .02)))
+    assert blend(0) == 0 and blend(.02) == .75 and blend(1) == .75
+    assert 0 < blend(.0001) < blend(.001) < blend(.01) < blend(.02)
+    assert blend(1 / (960 * 540)) < .000001
+    weight = 10.0
+    for _ in range(1000):
+        weight = max(weight * .005, 1e-12)
+        assert weight > 0
+    assert weight == 1e-12
+    for size in (64, 128):
+        for values in ([42] * size, list(range(size)), list(reversed(range(size))), [(i * 97) % 13 for i in range(size)]):
+            actual = values[:]
+            k = 2
+            while k <= size:
+                j = k // 2
+                while j:
+                    for lane in range(size // 2):
+                        mask = j - 1
+                        right = ((lane & ~mask) << 1) | (lane & mask) | j
+                        left = right ^ (k - 1 if k == 2 * j else j)
+                        actual[left], actual[right] = min(actual[left], actual[right]), max(actual[left], actual[right])
+                    j //= 2
+                k *= 2
+            assert actual == sorted(values)
+    for rr_guides, spp in product((False, True), (1, 2, 4)):
+        jittered = [spp > 1 and (not rr_guides or i > 0) for i in range(spp)]
+        assert sum(jittered) == (0 if spp == 1 else spp - int(rr_guides))
+    print("NEE-AT sparse coverage, proxy support/budget, retention, bitonic sort, depth and primary-AA regressions passed")
 
 
 def estimator_checks():
@@ -334,107 +162,56 @@ def estimator_checks():
     print("Exact NEE-AT multi-source RIS / complementary balance MIS expectations passed")
 
 
-def water_connection_gpu_checks(ctx):
-    source = nee_at_gl43_source()
-    from nee_at_glass import function
-    water_exit = function((SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8"), "bool atWaterExit(")
-    optics = source[source.index("bool atWaterDirection"):source.index("float atSampleSolidAnglePdf")]
-    endpoint = function(source, "float atEndpointWeight(")
-    guides = (SHADERS / "include/surface_guides.glsl").read_text(encoding="utf-8")
-    program = ctx.compute_shader("#version 430\nlayout(local_size_x = 16) in;\n" + guides + r'''
-struct LuminaBounceHit {
-    vec3 position; vec3 geometricNormal; bool translucentLayer; bool isWater;
-    float ior; float distance; float transmissionWeight;
-    bool blockMaterial; uvec2 triangleId; vec2 barycentric; vec2 uv; float lod;
-    vec3 tangent; float tangentHandedness;
-};
-uniform ivec4 samplingInfo;
-uniform sampler2D blockAtlas;
-uniform sampler2DArray luminaMaterialAtlas;
-int mode, queries;
-vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p; }
-vec3 luminaWaterBeerLambert(float d) { return exp(-vec3(.035, .005, .001) * d); }
-const float AT_WATER_CAUSTIC_STRENGTH = 0.8;
-vec4 sunDirection, celestialParams;
-vec3 luminaSunDiskRadiance(vec3 d, vec3 sun, float intensity, float radius) { return vec3(dot(d, sun) > .9999 ? 1.0 : 0.0); }
-float luminaWaterNormalDivergence(LuminaBounceHit hit) { return mode == 15 ? 1.0 : 0.0; }
-vec3 luminaDielectricInterfaceNormal(LuminaBounceHit hit, vec3 d) {
-    vec3 n = normalize(hit.geometricNormal);
-    return dot(n, d) > 0.0 ? -n : n;
-}
-bool luminaRayQueryNearestMaterial(vec3 p, vec3 d, float reach, float width, float spread, out LuminaBounceHit hit) {
-    queries++;
-    hit.distance = 2.0 / d.y;
-    hit.position = p + d * hit.distance;
-    hit.geometricNormal = mode == 9 ? vec3(.6, .8, 0) : vec3(0, 1, 0);
-    hit.translucentLayer = mode != 7; hit.isWater = mode != 8;
-    hit.ior = mode == 14 ? 1.2 : 4.0 / 3.0; hit.transmissionWeight = .9;
-    return mode != 6 && mode != 13 && hit.distance < reach;
-}
-bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, float remaining, out vec3 tr, out int rays, out bool inGlass) {
-    queries++; rays = 1; inGlass = false; tr = vec3(.8, .6, .4); return mode != 10;
-}
-float atWaterScatterTransmission(float distance) { return 1.0; }
-uint atCount() { return 2u; }
-bool atEnabled() { return true; }
-float atSelectionSum(uint light, uint tile, bool localAvailable) { return .7; }
-''' + water_exit + optics + endpoint + r'''
-layout(std430, binding = 26) buffer Results { vec4 results[]; };
+def camera_gpu_checks(ctx):
+    taker = read_path_trace_shader()
+    camera_ray = taker[taker.index('vec3 luminaCameraRayDirection'):taker.index('void evaluateSkyComponents')]
+    program = ctx.compute_shader('''#version 430
+layout(local_size_x = 8, local_size_y = 8) in;
+uniform mat4 projection, inverseProjection, viewToWorld;
+uniform vec4 viewEyeOffset;
+layout(std430, binding = 26) buffer CameraResults { vec4 cameraResults[]; };
+''' + camera_ray + '''
 void main() {
-    uint i = gl_LocalInvocationIndex;
-    mode = int(i); queries = 0;
-    float angle = (i < 5u ? float[5](0, 30, 60, 80, 89)[i] : 60.0) * 3.14159265359 / 180.0;
-    vec3 externalDirection = vec3(sin(angle), cos(angle), 0);
-    if (i == 5u) externalDirection.y = -externalDirection.y;
-    vec3 internal; float jacobian;
-    bool mapped = atWaterDirection(externalDirection, vec3(0, 1, 0), 4.0 / 3.0, internal, jacobian);
-    vec3 tr = vec3(0); float boundary = 0; int connectionRays; bool inGlass;
-    bool visible = false;
-    sunDirection = vec4(externalDirection, 1); celestialParams = vec4(1, 0, .02, 0);
-    vec3 lightDirection = externalDirection;
-    if (mapped) visible = atTraceDistantConnection(vec3(0), internal, 32.0, 32.0,
-        i == 12u ? 0.0 : 4.0 / 3.0, 0u, lightDirection, tr, boundary, connectionRays, inGlass);
-    results[i * 4u] = vec4(internal, jacobian);
-    results[i * 4u + 1u] = vec4(tr, visible ? 1 : 0);
-    results[i * 4u + 2u] = vec4(float(queries), boundary, 0, 0);
-    float lightPdf = .7 * .3 / max(jacobian, 1e-20);
-    float balance = lightPdf / (lightPdf + .2) + atEndpointWeight(0u, .3 / max(jacobian, 1e-20), .2, 0u, false);
-    float critical = asin(.75);
-    vec3 inverse = refract(internal, vec3(0, -1, 0), 4.0 / 3.0);
-    results[i * 4u + 3u] = vec4(luminaDielectricFresnel(cos(critical + 1e-4), 4.0 / 3.0, 1.0),
-        luminaDielectricFresnel(cos(critical - 1e-4), 4.0 / 3.0, 1.0), balance, length(inverse - externalDirection));
+    uvec2 pixel = gl_GlobalInvocationID.xy;
+    vec2 uv = (vec2(pixel) + .5) / 8.0;
+    vec3 direction = luminaCameraRayDirection(uv);
+    vec3 viewDirection = transpose(mat3(viewToWorld)) * direction;
+    vec4 clip = projection * vec4(viewEyeOffset.xyz + viewDirection * 3.0, 1.0);
+    cameraResults[pixel.y * 8u + pixel.x] = vec4(clip.xy / clip.w - (uv * 2.0 - 1.0), length(direction) - 1.0, 0.0);
 }
 ''')
-    output = ctx.buffer(reserve=16 * 64)
+    def multiply(a, b):
+        return [[sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
+    def translation(x, y, z):
+        return [[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z], [0, 0, 0, 1]]
+    def rotation_z(angle):
+        c, s = cos(angle), sin(angle)
+        return [[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    def rotation_x(angle):
+        c, s = cos(angle), sin(angle)
+        return [[1, 0, 0, 0], [0, c, -s, 0], [0, s, c, 0], [0, 0, 0, 1]]
+    def upload(name, matrix):
+        program[name].write(struct.pack('16f', *(matrix[r][c] for c in range(4) for r in range(4))))
+    projection = [[1.2, 0, 0, 0], [0, 1.8, 0, 0], [0, 0, 0, .05], [0, 0, -1, 0]]
+    inverse = [[1 / 1.2, 0, 0, 0], [0, 1 / 1.8, 0, 0], [0, 0, 0, -1], [0, 0, 20, 0]]
+    output = ctx.buffer(reserve=64 * 16)
     output.bind_to_storage_buffer(26)
-    program.run(); ctx.memory_barrier()
-    result = struct.unpack("256f", output.read())
-    for i in range(16):
-        row = result[i * 16:(i + 1) * 16]
-        valid = i not in (5, 6, 7, 8, 9, 10, 13, 14)
-        assert row[7] == float(valid), (i, row)
-        assert row[12] == 1 and 0 < row[13] < 1 and isclose(row[14], 1, abs_tol=1e-6), (i, row)
-        if i != 5:
-            assert row[15] < 1e-4, (i, row)
-        if i < 5:
-            external = (0, 30, 60, 80, 89)[i] * pi / 180
-            ci = sqrt(1 - (sin(external) * .75) ** 2)
-            assert isclose(row[1], ci, abs_tol=1e-6)
-            assert isclose(row[3], cos(external) / ((4 / 3) ** 2 * ci), rel_tol=2e-5)
-            assert row[8] == 2 and isclose(row[9], 2 / ci, rel_tol=1e-6)
-            ce = cos(external)
-            f = .5 * (((ce - (4 / 3) * ci) / (ce + (4 / 3) * ci)) ** 2 +
-                      ((ci - (4 / 3) * ce) / (ci + (4 / 3) * ce)) ** 2)
-            for channel, (outside, absorption) in enumerate(zip((.8, .6, .4), (.035, .005, .001))):
-                expected = outside * exp(-absorption * 2 / ci) * .9 * (1 - f) * (4 / 3) ** 2
-                assert isclose(row[4 + channel], expected, rel_tol=3e-5), (i, channel, f"expected={expected!r}", row)
-        if i == 15:
-            caustic = 1 + .8 * tanh(.5)
-            assert row[8] == 2 and all(isclose(v, e * caustic, rel_tol=1e-5) for v, e in zip(row[4:7], result[36:39])), row
-        if i == 12:
-            assert row[8] == 1 and all(isclose(v, e, rel_tol=1e-6) for v, e in zip(row[4:7], (.8, .6, .4)))
-        assert 0 <= row[8] <= 2
+    upload('viewToWorld', rotation_x(.4))
+    for angle, offset, jitter in ((0, (0, 0, 0), (0, 0)), (.17, (.1, -.2, .03), (.01, -.02)),
+                                  (-.3, (-.2, .1, -.01), (-.02, .01))):
+        bob = multiply(translation(*offset), multiply(rotation_z(angle), rotation_x(angle * .5)))
+        inverse_bob = multiply(rotation_x(-angle * .5), multiply(rotation_z(-angle), translation(*(-v for v in offset))))
+        rendered = multiply(translation(*jitter, 0), multiply(projection, bob))
+        inverse_rendered = multiply(inverse_bob, multiply(inverse, translation(*(-v for v in jitter), 0)))
+        upload('projection', rendered)
+        upload('inverseProjection', inverse_rendered)
+        program['viewEyeOffset'].value = tuple(inverse_bob[r][3] for r in range(3)) + (0,)
+        program.run(); ctx.memory_barrier()
+        errors = struct.unpack('256f', output.read())
+        assert all(abs(error) < 2e-5 for error in errors), (angle, max(abs(error) for error in errors))
     output.release()
+    program.release()
+    print('Production primary-ray GPU round trips passed: perspective, jitter, bob translation, roll/pitch and view rotation')
 
 
 def gpu_checks():
@@ -444,6 +221,7 @@ def gpu_checks():
     sys.path[:0] = [str(ROOT / "build/nee-at-test-python"), str(ROOT / "build/sky-test-python")]
     import moderngl
     ctx = moderngl.create_standalone_context(require=430)
+    camera_gpu_checks(ctx)
     data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
     shader = (SHADERS / "nee_at_prepare.comp").read_text(encoding="utf-8")
     shader = shader.replace("layout(constant_id = 0) const int atPhase = 0;\n#define phase atPhase", "")
@@ -457,7 +235,7 @@ uniform vec4 skyColor;
 uniform vec4 sunDirection;
 uniform vec4 celestialParams;
 uniform vec4 cameraOffset;
-uniform mat4 specularReprojection;
+uniform mat4 feedbackReprojection;
 uniform sampler2D sceneDepthTex;
 uniform sampler2D blockAtlas;
 uniform sampler2DArray luminaMaterialAtlas;
@@ -503,7 +281,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
     env_program = ctx.compute_shader(prefix.replace("local_size_x = 8, local_size_y = 8", "local_size_x = 64") + environment)
     floats = lambda x: struct.unpack("I", struct.pack("f", x))[0]
     identity = struct.pack("16f", 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)
-    for width, height in ((17, 11), (32, 24)):
+    for width, height in ((17, 11), (32, 24), (129, 65)):
         count = 91
         pixels = width * height
         tiles_x, tiles_y = (width + 14) // 8, (height + 14) // 8
@@ -553,7 +331,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         program["sceneDepthTex"].value = 0
         program["blockAtlas"].value = 1
         program["luminaMaterialAtlas"].value = 2
-        program["specularReprojection"].write(identity)
+        program["feedbackReprojection"].write(identity)
         program["cameraOffset"].value = (0, 0, 0, 1)
         env_program["skyColor"].value = (.3, .5, .8, 0)
         program["sunDirection"].value = (0, 1, 0, 1)
@@ -567,21 +345,22 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
             h[9] = int(frame > 0)
             h[25] = int(frame == 0)
             h[26] = 1
+            h[12] = int(frame % 2 == 0)
             if frame:
                 h[10], h[11] = h[11], h[10]
             storage.write(struct.pack("7I", *h[:7]), offset=0)
             storage.write(struct.pack("15I", *h[9:24]), offset=36)
             storage.write(struct.pack("2I", *h[25:27]), offset=100)
             storage.write(struct.pack("I", h[27]), offset=108)
-            env_program.run()
-            ctx.memory_barrier()
-            for phase in (0, 1, 2, 3, 4, 5, 6, 8, 7):
+            if h[12]:
+                env_program.run()
+                ctx.memory_barrier()
+            for phase in (0, 1, 2, 3, 4, 5):
                 program["phase"].value = phase
                 if phase in (0, 2, 4): gx, gy = (count + 64) // 64, 1
+                elif phase == 1: gx, gy = ((width + 1) // 2 + 7) // 8, ((height + 1) // 2 + 7) // 8
                 elif phase == 3: gx, gy = 1, 1
-                elif phase == 6: gx, gy = ((width + 1) // 2 + 7) // 8, ((height + 1) // 2 + 7) // 8
-                elif phase == 7: gx, gy = tiles_x, tiles_y
-                else: gx, gy = (width + 7) // 8, (height + 7) // 8
+                elif phase == 5: gx, gy = tiles_x, tiles_y
                 program.run(group_x=gx, group_y=gy)
                 ctx.memory_barrier()
             values = struct.unpack(f"{len(words)}I", storage.read())
@@ -618,6 +397,96 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
             for i in range(pixels): feedback.extend((0x80000000 | 42, floats(10), floats(.5)))
             storage.write(struct.pack(f"{len(feedback)}I", *feedback), offset=h[11] * 4)
             if frame > 0: assert counts[42] / proxy_count > .65
+        h[25] = 0
+        h[26] = 0
+        h[12] = 0
+        storage.write(struct.pack("I", 0), offset=48)
+        storage.write(struct.pack("2I", 0, 0), offset=100)
+        sparse = []
+        for y in range(height):
+            for x in range(width):
+                sparse.extend((42 if x < 2 and y < 2 else 0x7fffffff, floats(10 if x < 2 and y < 2 else 0), floats(.5)))
+        storage.write(struct.pack(f"{len(sparse)}I", *sparse), offset=h[10] * 4)
+        for phase in (0, 1, 2, 3, 4, 5):
+            program["phase"].value = phase
+            if phase in (0, 2, 4): gx, gy = (count + 64) // 64, 1
+            elif phase == 1: gx, gy = ((width + 1) // 2 + 7) // 8, ((height + 1) // 2 + 7) // 8
+            elif phase == 3: gx, gy = 1, 1
+            else: gx, gy = tiles_x, tiles_y
+            program.run(group_x=gx, group_y=gy)
+            ctx.memory_barrier()
+        values = struct.unpack(f"{len(words)}I", storage.read())
+        assert values[h[18] + count] == 1
+        counts = values[h[4]:h[4] + count]
+        assert min(counts) >= 1 and sum(counts) == values[7] <= 12 * count
+        if width == 129:
+            empty = [value for _ in range(pixels) for value in (0x7fffffff, 0, floats(.5))]
+            storage.write(struct.pack(f"{len(empty)}I", *empty), offset=h[10] * 4)
+            for phase in (0, 1, 2):
+                program["phase"].value = phase
+                gx, gy = ((width + 1) // 2 + 7) // 8, ((height + 1) // 2 + 7) // 8
+                if phase != 1: gx, gy = (count + 64) // 64, 1
+                program.run(group_x=gx, group_y=gy)
+                ctx.memory_barrier()
+            baseline = struct.unpack(f"{len(words)}I", storage.read())
+            assert abs(counts[42] - baseline[h[4] + 42]) <= 2
+        assert values[h[23]:h[23] + 88] == tuple(values[h[21] + i * 8] for i in range(88))
+        assert values[cursor:] == (0xDEADBEEF,) * 16
+        if width >= 32:
+            boundary = [value for _ in range(pixels) for value in (0x7fffffff, 0, floats(.5))]
+            for y in (6, 7):
+                for x in (16, 17): boundary[(y * width + x) * 3:(y * width + x) * 3 + 3] = (42, floats(10), floats(.5))
+            storage.write(struct.pack(f"{len(boundary)}I", *boundary), offset=h[10] * 4)
+            for phase in (0, 1):
+                program["phase"].value = phase
+                gx, gy = (count + 64) // 64, 1
+                if phase == 1: gx, gy = ((width + 1) // 2 + 7) // 8, ((height + 1) // 2 + 7) // 8
+                program.run(group_x=gx, group_y=gy)
+                ctx.memory_barrier()
+            pool = struct.unpack("If", storage.read(size=8, offset=(h[13] + (3 * h[20] + 7) * 2) * 4))
+            assert pool[0] == 42 and isclose(pool[1], .05, rel_tol=1e-6), pool
+        feedback_check = ctx.compute_shader(prefix + r'''
+uniform float checkedDepth;
+layout(std430, binding = 26) buffer FeedbackResults { vec4 feedbackResults[]; };
+void main() {
+    if (gl_LocalInvocationIndex != 0u) return;
+    uint seed = 123u;
+    AtFeedback feedback = atReadReprojectedFeedback(ivec2(0), checkedDepth, seed);
+    feedbackResults[0] = vec4(float(feedback.light), feedback.weight, float(atRemap(42u)), 0.0);
+}
+''')
+        storage.write(struct.pack("2I", h[6], 1), offset=28 * 4)
+        storage.write(struct.pack("I", 0x7fffffff), offset=h[6] * 4)
+        storage.write(struct.pack("3I", 89, floats(1e12), floats(.5)), offset=h[10] * 4)
+        storage.write(struct.pack("2I", 42, floats(10)), offset=h[13] * 4)
+        result_buffer = ctx.buffer(reserve=16)
+        result_buffer.bind_to_storage_buffer(26)
+        feedback_check["feedbackReprojection"].write(identity)
+        feedback_check["lightParams"].value = program["lightParams"].value
+        feedback_check["checkedDepth"].value = .5
+        feedback_check.run(); ctx.memory_barrier()
+        result = struct.unpack("4f", result_buffer.read())
+        assert result[0] == 42 and isclose(result[1], .05, rel_tol=1e-6) and result[2] == 42, result
+        storage.write(struct.pack("I", values[h[21] + 42 * 8]), offset=(h[23] + 41) * 4)
+        feedback_check.run(); ctx.memory_barrier()
+        assert struct.unpack("4f", result_buffer.read())[2] == 43
+        storage.write(struct.pack("I", values[h[21] + 41 * 8]), offset=(h[23] + 41) * 4)
+        storage.write(struct.pack("2I", 0, 0), offset=28 * 4)
+        storage.write(struct.pack("2I", 0x7fffffff, 0), offset=h[13] * 4)
+        for weight, expected in ((10, .05), (1e-30, 1e-12)):
+            storage.write(struct.pack("3I", 42, floats(weight), floats(.5)), offset=h[10] * 4)
+            feedback_check.run(); ctx.memory_barrier()
+            result = struct.unpack("4f", result_buffer.read())
+            assert result[0] == 42 and isclose(result[1], expected, rel_tol=1e-6), result
+        shifted = list(struct.unpack('16f', identity))
+        shifted[12] = 2.0 / width
+        feedback_check["feedbackReprojection"].write(struct.pack('16f', *shifted))
+        feedback_check["checkedDepth"].value = .5
+        storage.write(struct.pack('3I', 0, floats(20), floats(.5)), offset=(h[10] + 3) * 4)
+        feedback_check.run(); ctx.memory_barrier()
+        result = struct.unpack('4f', result_buffer.read())
+        assert result[0] == 0 and isclose(result[1], .1, rel_tol=1e-6), result
+        result_buffer.release()
         lookup = ctx.compute_shader(prefix + r'''
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
@@ -637,10 +506,12 @@ void main() {
         for j, value in enumerate((.25, .25, .5)): record[4+j] = floats(value)
         record[8] = floats(8); record[13] = floats(8); record[15] = floats(32)
         storage.write(struct.pack("28I", *record), offset=b*4)
-        cell_hash = [0] * 18
-        cell_hash[(7 * 73856093) & 15] = 1
-        cell_hash[16] = 1
-        storage.write(struct.pack("18I", *cell_hash), offset=h[2]*4)
+        cell_hash = [0] * (16 + 65 * 2)
+        cell_hash[(7 * 73856093) & 15] = 65
+        for i in range(65):
+            cell_hash[16 + i * 2] = 1 if i == 0 else 2
+            cell_hash[16 + i * 2 + 1] = i
+        storage.write(struct.pack(f"{len(cell_hash)}I", *cell_hash), offset=h[2]*4)
         output = ctx.buffer(reserve=32)
         output.bind_to_storage_buffer(26)
         lookup["sceneData"].value = (0, 0, 0, width)
@@ -673,131 +544,6 @@ void main() {
         assert abs(sum(result[axis::8]) / (128*128)) < 1e-5
         assert abs(sum(result[axis+4::8]) / (128*128) - 1/3) < 2e-4
     output.release()
-    direct = nee_at_gl43_source()
-    stubs = r'''
-#define LUMINA_TYNDALL_MEDIUM
-const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
-#define LUMINA_PROFILE_BEGIN(name)
-#define LUMINA_PROFILE_END(stage, name)
-#define LUMINA_PROFILE_SCOPE_BEGIN(name, scope)
-#define LUMINA_PROFILE_SCOPE_END(stage, name, scope)
-uniform vec4 traceParams;
-struct LuminaSurface { vec3 albedo; float transmissionWeight, ior; };
-bool luminaExactDelta(LuminaSurface m) { return false; }
-float luminaBsdfPdf(LuminaSurface m, vec3 n, vec3 wo, vec3 wi) { return max(dot(n, wi), 0.0) / AT_PI; }
-vec3 luminaEvaluateBsdf(LuminaSurface m, vec3 n, vec3 wo, vec3 wi) { return m.albedo / AT_PI; }
-vec3 luminaOffsetRayOrigin(vec3 p, vec3 n, vec3 d) { return p + n * .01; }
-vec3 luminaSampleSunDirection(vec3 d, float r, inout uint seed) { return d; }
-vec3 luminaSunDiskRadiance(vec3 d, vec3 s, float a, float r) { return vec3(a); }
-bool luminaFinite(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
-bool atVisibleThroughGlass(vec3 p, uint light, inout vec3 d, float reach, float remaining, out vec3 tr, out int rays, out bool inGlass) {
-    tr = atMediumTransmission(reach, remaining, false); rays = 1; inGlass = false;
-    return light != 0u || dot(p, p) == 0.0;
-}
-bool atWaterExit(vec3 p, vec3 w, float reach, float ior, float below, vec3 d, out vec3 o, out float t, out vec3 tr) { return false; }
-bool atVisible(vec3 p, vec3 d, float reach) { return true; }
-bool luminaRayQueryNearestMaterial(vec3 p, vec3 d, float reach, float width, float spread, out LuminaBounceHit hit) { return false; }
-vec3 luminaBeerLambert(vec3 color, float d) { return vec3(1); }
-'''
-    from nee_at_glass import function
-    atmosphere = (SHADERS / "include/atmosphere.glsl").read_text(encoding="utf-8")
-    bsdf = (SHADERS / "include/bsdf.glsl").read_text(encoding="utf-8")
-    visibility = (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
-    medium = function(atmosphere, "float luminaMiePhase(") + "\n"
-    medium = "const float LUMINA_PI = AT_PI; const float LUMINA_ISOTROPIC_PHASE = 1.0 / (4.0 * AT_PI);\n" + medium
-    medium += function(bsdf, "void luminaOrthonormalBasis(") + "\n"
-    medium += (SHADERS / "include/tyndall.glsl").read_text(encoding="utf-8")
-    medium += visibility[visibility.index("vec3 atMediumTransmission"):visibility.index("bool atCandidateBlocks(")]
-    stubs = stubs.replace("bool atVisibleThroughGlass(", medium + "\nbool atVisibleThroughGlass(")
-    guides = (SHADERS / "include/surface_guides.glsl").read_text(encoding="utf-8")
-    direct_program = ctx.compute_shader(prefix.replace('#define LUMINA_NEE_AT_PACK_SAMPLES', '') + guides + stubs + direct + r'''
-layout(std430, binding = 26) buffer Results { vec4 results[]; };
-uniform bool testVolume;
-vec3 sampleAtRadius(float radius, uint seed) {
-    AtFeedback feedback = atEmptyFeedback();
-    LuminaSurface material = LuminaSurface(vec3(1), 0.0, 1.5);
-    return atDirect(vec3(0), vec3(0,1,0), vec3(0,1,0), vec3(0,1,0), material, material,
-        0, 0u, false, radius, false, false, 1.0, vec3(1), vec3(1), 1.0, feedback, seed);
-}
-void main() {
-    uint i = gl_LocalInvocationIndex;
-    if (testVolume) {
-        uint seed = i + 17u;
-        AtFeedback feedback = atEmptyFeedback();
-        vec3 n = i % 2u == 0u ? vec3(0, -1, 0) : vec3(1, 0, 0);
-        LuminaSurface material = LuminaSurface(vec3(1), 0.0, i < 32u ? -1.0 : 1.5);
-        vec3 direct = atDirect(vec3(0), n, n, vec3(0,-1,0), material, material, 0,
-            0u, false, 1.0, false, false, 1.0, vec3(1), vec3(1), 1.0, feedback, seed);
-        results[i] = vec4(direct, 0.0);
-        return;
-    }
-    vec3 full = sampleAtRadius(256.0, i + 17u);
-    vec3 shortPath = sampleAtRadius(1.0, i + 17u);
-    results[i] = vec4(full, length(full-shortPath));
-    results[i + 64u] = vec4(shortPath, 0.0);
-}
-''')
-    words = [0] * 128
-    words[0] = 2; words[4] = 40; words[6] = 42; words[7] = 1; words[21] = 64
-    words[41] = 1; words[42] = 1; words[43] = 1
-    words[64] = (2 << 28) | (1 << 14) | 1
-    words[69] = floats(1)
-    storage = ctx.buffer(struct.pack("128I", *words))
-    storage.bind_to_storage_buffer(25); storage.bind_to_storage_buffer(23)
-    output = ctx.buffer(reserve=128*16); output.bind_to_storage_buffer(26)
-    direct_program["traceParams"].value = (256, 4, 2, 1.5)
-    direct_program["lightParams"].value = (1, 8, 65, floats(.005))
-    direct_program["skyColor"].value = (.3, .5, .8, 0)
-    direct_program["sunDirection"].value = (0, 1, 0, 1)
-    direct_program.run(); ctx.memory_barrier()
-    result = struct.unpack("512f", output.read())
-    assert all(v > 0 for v in result[0::4]), result
-    assert max(result[3::4]) == 0, result
-    density = .01
-    packed_density = (floats(density) & 0xffffff00) | 32
-    direct_program["samplingInfo"].value = (0, 0, packed_density, 0)
-    direct_program.run(); ctx.memory_barrier()
-    attenuated = struct.unpack("512f", output.read())
-    for index in range(64):
-        for channel in range(3):
-            full = attenuated[index * 4 + channel]
-            short = attenuated[(index + 64) * 4 + channel]
-            assert 0.0 < full < short, (index, channel, full, short)
-    words[40], words[41], words[42] = 1, 0, 0
-    storage.write(struct.pack("128I", *words))
-    direct_program["testVolume"].value = True
-    direct_program["samplingInfo"].value = (0, 0, 0, 0)
-    direct_program["celestialParams"].value = (1, 0, .6, 0)
-    direct_program.run(); ctx.memory_barrier()
-    result = struct.unpack("512f", output.read())[:256]
-    phase_forward = .75 * (1 + .68) / (4 * pi * (1 - .68)**2) + .25 / (4 * pi)
-    expected = phase_forward * (4 * pi * sin(.6 / 2)**2)
-    assert all(isclose(v, expected, rel_tol=1e-4) for v in result[:128:4]), result[:128]
-    assert all(v == 0 for v in result[128:]), result[128:]
-    output.release(); storage.release()
-    accumulation = (SHADERS / "include/reference_accumulation.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
-    accum_program = ctx.compute_shader("#version 430\nlayout(local_size_x = 1) in;\n"
-        "uniform ivec4 samplingInfo; uniform vec4 sunDirection; uniform vec3 incoming;\n" + accumulation + r'''
-layout(std430, binding = 26) buffer Results { vec4 results[]; };
-void main() { results[0] = vec4(referenceComplete() ? referenceMean[0].rgb : referenceRadiance(0u, incoming), 1); }
-''')
-    history = ctx.buffer(struct.pack("4f", float("nan"), float("nan"), float("nan"), 0))
-    history.bind_to_storage_buffer(13)
-    output = ctx.buffer(reserve=16)
-    output.bind_to_storage_buffer(26)
-    def accumulate(prior, sample, spp=1):
-        accum_program["samplingInfo"].value = (0, 0, 0, prior)
-        accum_program["sunDirection"].value = (0, 1, 0, spp)
-        accum_program["incoming"].value = sample
-        accum_program.run(); ctx.memory_barrier()
-        return struct.unpack("4f", output.read())[:3]
-    assert accumulate(0, (100000, 2, 3)) == (100000, 2, 3)
-    assert accumulate(-1, (9, 9, 9)) == (9, 9, 9)
-    assert accumulate(1, (0, 4, 5)) == (50000, 3, 4)
-    assert accumulate(2, (0, 0, 0), 0) == (50000, 3, 4)
-    assert accumulate(0, (1, 1, 1)) == (1, 1, 1)
-    output.release(); history.release()
-
     def expand(file):
         text = file.read_text(encoding="utf-8")
         return re.sub(r'#include "([^"]+)"', lambda m: expand(file.parent / m[1]), text)
@@ -833,19 +579,13 @@ void main() {
     energy = sum(result[8::12]) / 4096
     assert .6 < energy <= 1.0
     output.release()
-    water_connection_gpu_checks(ctx)
-    from nee_at_glass import gpu_checks as glass_gpu_checks
-    glass_gpu_checks(ctx)
     print(f"Production NEE-AT GPU proxy/feedback/tile/environment and BSDF checks passed on {ctx.info['GL_RENDERER']}")
 
 
-nee_at_gl43_source()
-preparation_scaling_checks()
-from nee_at_glass import cpu_checks as glass_cpu_checks
-glass_cpu_checks()
-guide_and_prefix_checks()
-water_boundary_regressions()
-planar_optics_checks()
-estimator_checks()
-if "--gpu" in sys.argv:
-    gpu_checks()
+if __name__ == "__main__":
+    nee_at_gl43_source()
+    preparation_scaling_checks()
+    stability_checks()
+    estimator_checks()
+    if "--gpu" in sys.argv:
+        gpu_checks()

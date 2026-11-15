@@ -7,9 +7,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
+import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaFrameProfiler;
+import me.snowmii.lumina.PrimarySurfaceMode;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
 public abstract class DynamicLevelRendererMixin {
@@ -100,11 +104,32 @@ public abstract class DynamicLevelRendererMixin {
         }
     }
 
-    @org.spongepowered.asm.mixin.injection.Inject(method = "render", at = @At("RETURN"))
-    private void lumina$cleanupGraphSetupScope(org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+    @Inject(method = "render", at = @At("RETURN"))
+    private void lumina$cleanupGraphSetupScope(CallbackInfo ci) {
         if (graphSetupScope != null) {
             graphSetupScope.close();
             graphSetupScope = null;
+        }
+    }
+
+    @Inject(
+        method = {
+            "addSkyPass",
+            "executeSolid",
+            "executeClassicTransparency",
+            "executeOit",
+            "executeOitWaterMask",
+            "executeSeeThrough",
+            "executeAlwaysOnTop",
+            "executeOutline"
+        },
+        at = @At("HEAD"),
+        cancellable = true
+    )
+    private void lumina$skipWorldRasterPassesInRayTracedMode(CallbackInfo ci) {
+        if (LuminaConfig.INSTANCE.getEnabled()
+            && LuminaConfig.INSTANCE.getPrimarySurfaceMode() == PrimarySurfaceMode.RAY_TRACED) {
+            ci.cancel();
         }
     }
 }
