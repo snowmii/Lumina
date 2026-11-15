@@ -56,7 +56,7 @@ __pycache__/
 /docs/reports/
 /logs/
 /.scratch/
-/scripts/scratch/
+/run/scripts/scratch/
 /docs/*
 !/docs/cpu-work.md
 !/docs/chunk-acceleration.md
