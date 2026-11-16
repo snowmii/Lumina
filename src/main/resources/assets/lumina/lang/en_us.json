@@ -54,7 +54,7 @@
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",
   "debug.options.lumina.blas_triangles": "Lumina BLAS triangles",
   "options.lumina.sharc": "Radiance Cache",
-  "options.lumina.sharc.tooltip": "Ends paths at their second diffuse bounce with light cached per block face. Less noise and shorter paths, at the cost of slightly lagging, blurred bounce light. Needs light sampling; off in reference mode.",
+  "options.lumina.sharc.tooltip": "Ends bounce paths once their footprint covers a cache cell, using light cached per block face. Less noise and shorter paths, at the cost of slightly lagging, blurred bounce light. Off in reference mode.",
   "options.lumina.mip_bias": "Upscaling texture mip bias",
   "options.lumina.mip_bias.tooltip": "Preserve texture detail when DLSS upscales by sampling sharper texture mips. Applies to raster color and material guides. Disable to compare or reduce fine-texture flicker.",
   "options.lumina.reference_mode": "Reference mode",

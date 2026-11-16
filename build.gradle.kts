@@ -170,7 +170,6 @@ tasks.processTestResources {
 }
 
 tasks.processResources {
-    exclude("assets/lumina/shaders/sharc_resolve.spv")
 	val version = version
 	inputs.property("version", version)
 	dependsOn(
@@ -179,6 +178,7 @@ tasks.processResources {
         compileNeeAtPrepareShader,
         compileNeeAtEnvironmentShader,
         compileSkyCacheShader,
+        compileSharcResolveShader,
         compileHwTakerProfileShader,
 		compileHwTakerShader,
 	)

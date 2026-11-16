@@ -27,6 +27,17 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         return replacement.handle()
     }
 
+    internal var sharc: SharcCache? = null
+        private set
+
+    internal fun sharcForFrame(enabled: Boolean): SharcCache? {
+        if (enabled) return sharc ?: SharcCache(context).also { sharc = it }
+        val previous = sharc ?: return null
+        sharc = null
+        context.retire(context.lastSubmittedToken(), previous::close)
+        return null
+    }
+
     internal fun lightsForFrame(enabled: Boolean): NeeAtLights? {
         if (enabled) return neeAtLights ?: NeeAtLights(context).also { neeAtLights = it }
         val previous = neeAtLights ?: return null
@@ -39,12 +50,15 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         skySettings = null
         reference.invalidate()
         neeAtLights?.invalidate()
+        sharc?.invalidate()
     }
 
     override fun close() {
         reference.close()
         neeAtLights?.close()
         neeAtLights = null
+        sharc?.close()
+        sharc = null
         rrDisocclusion.close()
         skyCache.close()
         primaryHits?.destroy(context.requireVkDevice())

@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val RR_GUIDES_MODE = 2
 private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_SUN_NEE_MODE = 1024
+private const val SHARC_MODE = 2048
 
 object HardwarePathTracer : AutoCloseable {
 
@@ -44,6 +45,7 @@ object HardwarePathTracer : AutoCloseable {
     private var neeAtPreparePipeline: HardwareRayPipeline? = null
     private var environmentPipeline: HardwareRayPipeline? = null
     private var skyPipeline: HardwareRayPipeline? = null
+    private var sharcResolvePipeline: HardwareRayPipeline? = null
     private var takerPipeline: HardwareRayPipeline? = null
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var takerProfiler: TakerProfiler? = null
@@ -86,12 +88,14 @@ object HardwarePathTracer : AutoCloseable {
                 }
                 environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv")
                 skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv")
+                sharcResolvePipeline = createPipeline(registered, "assets/lumina/shaders/sharc_resolve.spv")
                 val baseSpecs = intArrayOf(
                     0, 1,
                     RR_GUIDES_MODE, RR_GUIDES_MODE or 1,
                 )
-                val takerSpecs = baseSpecs + baseSpecs.map { it or NO_BOUNCES_MODE } +
-                    baseSpecs.filter { it and 1 != 0 }.map { it or BOUNCE_SUN_NEE_MODE }
+                val bounceSpecs = baseSpecs + baseSpecs.filter { it and 1 != 0 }.map { it or BOUNCE_SUN_NEE_MODE }
+                val takerSpecs = bounceSpecs + baseSpecs.map { it or NO_BOUNCES_MODE } +
+                    bounceSpecs.map { it or SHARC_MODE }
                 takerPipeline = createPipeline(registered, "assets/lumina/shaders/path_trace.spv").also { pipeline ->
                     for (spec in takerSpecs) pipeline.specialization = spec
                 }
@@ -136,6 +140,8 @@ object HardwarePathTracer : AutoCloseable {
 
     internal fun discardRadiance() { radianceReadback?.discardCompleted() }
 
+    fun markBlockChanged(pos: net.minecraft.core.BlockPos) { state?.sharc?.markBlockChanged(pos) }
+
     fun invalidate() {
         dimensionEpoch.incrementAndGet()
         neeAtReprojection.invalidate()
@@ -178,6 +184,9 @@ object HardwarePathTracer : AutoCloseable {
                 }
                 val referenceComplete = referenceTarget != null && activeState.reference.progress.samplesThisFrame(referenceTarget) == 0
                 val lights = if (referenceComplete) null else activeState.lightsForFrame(LuminaConfig.neeAt && frame.neeAtScene != null)
+                val sharcResolve = sharcResolvePipeline
+                val sharc = activeState.sharcForFrame(LuminaConfig.sharc && referenceTarget == null &&
+                    frame.takerMaxBounces > 0 && sharcResolve != null)
                 if (radianceReadback == null) radianceReadback = RadianceReadback(activeContext)
                 val commandBuffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_COMMAND).use {
                     activeContext.allocateRecordingCommandBuffer()
@@ -239,6 +248,9 @@ object HardwarePathTracer : AutoCloseable {
                         if (lights != null) activeState.primaryHits(frame.width, frame.height)
                         else activeState.unusedStorage.handle()
                     )
+                    extraStorageMap[PathTraceLayout.SHARC_STORAGE_BINDING] =
+                        StorageBufferBinding(sharc?.handle() ?: activeState.unusedStorage.handle())
+                    sharc?.prepare(commandBuffer)
 
                     prepareFrameBindings(frame, activeState, commandBuffer, descriptorSlot, lights, skyChanged)
                     taker.writeSettings(settings, descriptorSlot)
@@ -311,7 +323,8 @@ object HardwarePathTracer : AutoCloseable {
                     val pathSpec = (if (lights != null) 1 else 0) or
                         (if (rrGuides) RR_GUIDES_MODE else 0) or
                         (if (frame.takerMaxBounces <= 0) NO_BOUNCES_MODE else 0) or
-                        (if (lights != null && frame.takerMaxBounces > 0 && LuminaConfig.sunNeeMaxBounce > 0) BOUNCE_SUN_NEE_MODE else 0)
+                        (if (lights != null && frame.takerMaxBounces > 0 && LuminaConfig.sunNeeMaxBounce > 0) BOUNCE_SUN_NEE_MODE else 0) or
+                        (if (sharc != null) SHARC_MODE else 0)
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         activeTaker.useSettingsOf(taker)
                         updateBindings(activeTaker, storageOutput, accelerationBindings, storageGuides, profileBuffer)
@@ -325,6 +338,12 @@ object HardwarePathTracer : AutoCloseable {
                     }
 
                     recordComputeBarrier(commandBuffer)
+
+                    if (sharc != null && sharcResolve != null) LuminaFrameProfiler.gpu(commandBuffer, "g-sharc-resolve").use {
+                        sharcResolve.useSettingsOf(taker)
+                        updateBindings(sharcResolve, storageOutput, accelerationBindings, storageGuides)
+                        sharcResolve.dispatchGroups(commandBuffer, SharcCache.CAPACITY / SharcCache.RESOLVE_GROUP_SIZE, 1)
+                    }
 
                     if (!referenceComplete) accelerationBindings.recordProxyReadback(commandBuffer)
                     if (me.snowmii.lumina.debug.ReferenceScenario.wantsRadiance()) {
@@ -570,6 +589,8 @@ object HardwarePathTracer : AutoCloseable {
         environmentPipeline = null
         skyPipeline?.close()
         skyPipeline = null
+        sharcResolvePipeline?.close()
+        sharcResolvePipeline = null
         takerPipeline?.close()
         takerPipeline = null
         takerProfilePipeline?.close()

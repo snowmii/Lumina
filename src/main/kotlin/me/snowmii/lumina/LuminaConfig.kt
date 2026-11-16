@@ -15,9 +15,11 @@ object LuminaConfig {
     const val MIN_SUN_AZIMUTH_DEGREES = -180.0
     const val MAX_SUN_AZIMUTH_DEGREES = 180.0
     const val MIN_SUN_INTENSITY = 0.0
-    const val MAX_SUN_INTENSITY = 20.0
+    const val MAX_SUN_INTENSITY = 4.0
     const val MIN_SUN_DISK_SIZE_DEGREES = 0.1
-    const val MAX_SUN_DISK_SIZE_DEGREES = 10.0
+    const val MAX_SUN_DISK_SIZE_DEGREES = 4.0
+    const val MIN_BLOCK_LIGHT_INTENSITY = 0.1
+    const val MAX_BLOCK_LIGHT_INTENSITY = 4.0
     const val MIN_TAKER_MAX_BOUNCES = 0
     const val MAX_TAKER_MAX_BOUNCES = 16
     const val MIN_TAKER_SAMPLES = 1
@@ -63,8 +65,11 @@ object LuminaConfig {
     var centerWeight = 0.6
     var sunAzimuthOffsetDegrees = 0.0
     var sunIntensityMultiplier = 1.0
+        set(value) { field = value.coerceIn(MIN_SUN_INTENSITY, MAX_SUN_INTENSITY) }
     var sunDiskSizeDegrees = 2.0
+        set(value) { field = value.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES) }
     var blockLightIntensityMultiplier = 1.0
+        set(value) { field = value.coerceAtMost(MAX_BLOCK_LIGHT_INTENSITY) }
     var transparentIor = DEFAULT_TRANSPARENT_IOR
         set(value) {
             field = if (value.isFinite()) value.coerceIn(MIN_TRANSPARENT_IOR, MAX_TRANSPARENT_IOR) else DEFAULT_TRANSPARENT_IOR
@@ -118,12 +123,8 @@ object LuminaConfig {
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
             }
-            json.get("sunIntensityMultiplier")?.asDouble?.let {
-                sunIntensityMultiplier = it.coerceIn(MIN_SUN_INTENSITY, MAX_SUN_INTENSITY)
-            }
-            json.get("sunDiskSizeDegrees")?.asDouble?.let {
-                sunDiskSizeDegrees = it.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES)
-            }
+            json.get("sunIntensityMultiplier")?.asDouble?.let { sunIntensityMultiplier = it }
+            json.get("sunDiskSizeDegrees")?.asDouble?.let { sunDiskSizeDegrees = it }
             json.get("blockLightIntensityMultiplier")?.asDouble?.let { blockLightIntensityMultiplier = it }
             json.get("transparentIor")?.asDouble?.let { transparentIor = it }
 
@@ -181,8 +182,8 @@ object LuminaConfig {
             addProperty("maxEv", maxEv)
             addProperty("centerWeight", centerWeight)
             addProperty("sunAzimuthOffsetDegrees", sunAzimuthOffsetDegrees.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES))
-            addProperty("sunIntensityMultiplier", sunIntensityMultiplier.coerceIn(MIN_SUN_INTENSITY, MAX_SUN_INTENSITY))
-            addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees.coerceIn(MIN_SUN_DISK_SIZE_DEGREES, MAX_SUN_DISK_SIZE_DEGREES))
+            addProperty("sunIntensityMultiplier", sunIntensityMultiplier)
+            addProperty("sunDiskSizeDegrees", sunDiskSizeDegrees)
             addProperty("blockLightIntensityMultiplier", blockLightIntensityMultiplier)
             addProperty("transparentIor", transparentIor)
             addProperty("takerMaxBounces", takerMaxBounces.coerceIn(MIN_TAKER_MAX_BOUNCES, MAX_TAKER_MAX_BOUNCES))

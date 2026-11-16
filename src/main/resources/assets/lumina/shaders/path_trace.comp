@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_atomic_float : require
 #ifdef LUMINA_PROFILE_TAKER
 #extension GL_EXT_shader_realtime_clock : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -12,11 +13,13 @@ layout(constant_id = 0) const uint atMode = 0u;
 const bool rrGuides = (atMode & 2u) != 0u;
 const bool noBounces = (atMode & 512u) != 0u;
 const bool bounceSunNee = (atMode & 1024u) != 0u;
+const bool sharcMode = (atMode & 2048u) != 0u;
 bool atTilesShared() { return true; }
 #define LUMINA_NEE_AT_SPECIALIZED
 #include "include/primary_surface.glsl"
 #define LUMINA_TAKER_SHARED_AT_CACHE
 #include "include/nee_at.glsl"
+#include "include/sharc.glsl"
 layout(push_constant) uniform Phase { int phase; } dispatchPhase;
 layout(std430, set = 0, binding = 28) restrict buffer PrimaryHits { uint primaryHits[]; };
 const bool storedPrimaryHit = (atMode & 1u) != 0u;
@@ -189,9 +192,17 @@ vec3 traceSunNee(PathVertex vertex, float maxDistance, bool hasContinuation, boo
     return sun * scattering / max(atSunPdf() + competitor, 1e-30);
 }
 
+uint sharcVertexEntry(PathVertex vertex, float footprint, bool insert) {
+    if (luminaExactDelta(vertex.material)) return SHARC_NONE;
+    float cameraDistance = distance(cameraOffset.xyz, vertex.position);
+    if (footprint < float(1u << sharcLevel(cameraDistance))) return SHARC_NONE;
+    return sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, cameraDistance), insert);
+}
+
 vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSpread, float blockLightIntensity,
     int totalLimit, int diffuseLimit, int rrStart, bool rrEnabled, int sunNeeMaxBounce, uint tile, bool localAvailable,
-    float invSpp, bool recordMirrorGuide, out RrMirrorGuide mirrorGuide, inout AtFeedback feedback, inout uint seed) {
+    float invSpp, bool recordMirrorGuide, bool sharcTraining, out RrMirrorGuide mirrorGuide, inout AtFeedback feedback,
+    inout uint seed) {
     mirrorGuide.hit = false;
     mirrorGuide.sky = false;
     mirrorGuide.distance = 0.0;
@@ -206,10 +217,31 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
     float remaining = max(maxDistance, 0.001);
     float coneSpread = pixelConeSpread;
     float coneWidth = primary.distance * pixelConeSpread;
-    float rouletteReference = 0.0;
     int diffuseEvents = 0;
+    uint trainedEntry = SHARC_NONE;
+    vec3 trainedThroughput = vec3(0.0);
+    vec3 trainedPrefix = vec3(0.0);
+    vec3 trainedShown = vec3(-1.0);
 
     for (int bounce = 0;; ++bounce) {
+        if (sharcMode && bounce > 0) {
+            bool pathEnds = bounce >= totalLimit || diffuseEvents >= diffuseLimit;
+            bool record = sharcTraining && trainedEntry == SHARC_NONE && !pathEnds;
+            if (!sharcTraining || record || pathEnds) {
+                uint entry = sharcVertexEntry(current, coneWidth, record);
+                bool warm = sharcWarm(entry);
+                vec3 cached = warm ? throughput * sharcRatio(entry) : vec3(0.0);
+                if (record && entry != SHARC_NONE) {
+                    trainedEntry = entry;
+                    trainedThroughput = throughput;
+                    trainedPrefix = accumulated;
+                    if (warm) trainedShown = accumulated + cached;
+                } else if (warm) {
+                    accumulated += cached;
+                    break;
+                }
+            }
+        }
         bool diffuseContinues = diffuseEvents < diffuseLimit;
         if (currentNee) {
             LUMINA_PROFILE_BEGIN(nee);
@@ -237,11 +269,9 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         float strength = max(max(throughput.r, throughput.g), throughput.b);
         if (strength <= 0.0) break;
 
-        if (rouletteReference <= 0.0) rouletteReference = strength;
-        if (rrEnabled && bounce + 1 >= rrStart) {
-            float keep = clamp(strength / max(rouletteReference, 1.0e-4), 0.25, 1.0);
-            if (luminaNextFloat(seed) >= keep) break;
-            throughput /= keep;
+        if (rrEnabled && bounce + 1 >= rrStart && strength < 1.0) {
+            if (luminaNextFloat(seed) >= strength) break;
+            throughput /= strength;
         }
 
         coneSpread = max(coneSpread, sampleEvent.specular ? current.material.linearRoughness * 0.25 : 0.25);
@@ -250,7 +280,10 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         LuminaBounceHit hit;
         if (!luminaRayQueryNearestMaterial(origin, sampleEvent.direction, remaining, coneWidth, coneSpread, hit)) {
 #ifdef LUMINA_PROXY_REQUEST_BINDING
-            if (luminaHitProxy) break;
+            if (luminaHitProxy) {
+                trainedEntry = SHARC_NONE;
+                break;
+            }
 #endif
             if (recordMirrorGuide && bounce == 0 && sampleEvent.exactDelta) {
                 mirrorGuide.sky = true;
@@ -279,7 +312,7 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         int nextVertex = bounce + 1;
         bool nextNee = bounceSunNee && atEnabled() && nextVertex <= sunNeeMaxBounce;
         bool recordGuideHere = recordMirrorGuide && bounce == 0 && sampleEvent.exactDelta;
-        bool nextShaded = nextVertex < totalLimit || nextNee || recordGuideHere;
+        bool nextShaded = nextVertex < totalLimit || nextNee || recordGuideHere || sharcMode;
         PathVertex next = nextShaded
             ? vertexFromHit(hit, sampleEvent.direction, blockLightIntensity)
             : terminalVertexFromHit(hit, sampleEvent.direction, blockLightIntensity);
@@ -316,6 +349,11 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         coneWidth += hit.distance * coneSpread;
         current = next;
         currentNee = nextNee && !luminaExactDelta(current.material);
+    }
+    if (trainedEntry != SHARC_NONE && luminaFinite(accumulated)) {
+        sharcAddThroughput(trainedEntry, trainedThroughput);
+        sharcAddRadiance(trainedEntry, accumulated - trainedPrefix);
+        if (trainedShown.x >= 0.0) return trainedShown;
     }
     return accumulated;
 }
@@ -445,6 +483,7 @@ void main() {
     int rrStart = int((uint(lightParams.z) >> 16u) & 255u);
     bool rrEnabled = (samplingInfo.z & 8) != 0;
     int sunNeeMaxBounce = int((uint(lightParams.z) >> 24u) & 255u);
+    bool sharcTraining = sharcMode && sharcTrains(uvec2(pixel), uint(samplingInfo.y));
     vec3 sampleSum = vec3(0.0);
     for (int sampleIndex = 0; sampleIndex < spp; ++sampleIndex) {
         uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y),
@@ -465,7 +504,7 @@ void main() {
         bool recordGuide = deferredMirrorGuide && sampleIndex == 0;
         vec3 indirect = traceBouncePath(samplePrimary, traceParams.x, pixelConeSpread, blockLightIntensity,
             noBounces ? 0 : totalLimit, diffuseLimit, rrStart, rrEnabled, sunNeeMaxBounce, tile, localAvailable, invSpp,
-            recordGuide, sampleMirrorGuide, feedback, seed);
+            recordGuide, sharcTraining, sampleMirrorGuide, feedback, seed);
         if (recordGuide) mirrorGuide = sampleMirrorGuide;
         if (luminaFinite(indirect)) sampleSum += indirect;
     }

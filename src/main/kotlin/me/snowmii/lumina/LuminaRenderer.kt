@@ -202,7 +202,9 @@ class LuminaRenderer {
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
     fun markBlockChanged(pos: net.minecraft.core.BlockPos) {
-        if (LuminaConfig.enabled) hwRayScene.markBlockChanged(pos)
+        if (!LuminaConfig.enabled) return
+        hwRayScene.markBlockChanged(pos)
+        HardwarePathTracer.markBlockChanged(pos)
     }
 
     fun markSectionUncompiled(sectionKey: Long) {

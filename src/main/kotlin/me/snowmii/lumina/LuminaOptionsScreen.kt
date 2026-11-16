@@ -2,6 +2,8 @@ package me.snowmii.lumina
 
 import com.mojang.serialization.Codec
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.TonemapOperator
 import net.minecraft.client.Minecraft
 import net.minecraft.client.OptionInstance
 import net.minecraft.client.gui.screens.Screen
@@ -10,8 +12,6 @@ import net.minecraft.network.chat.Component
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.TonemapOperator
 
 @Suppress("MagicNumber")
 class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
@@ -74,21 +74,22 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.sunAzimuthOffsetDegrees / 360.0 + 0.5,
         { LuminaConfig.sunAzimuthOffsetDegrees = (it - 0.5) * 360.0 },
     )
-    private val sunIntensity = OptionInstance(
-        "options.lumina.sun_intensity", OptionInstance.noTooltip(),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${(value * 200.0).roundToInt() / 10.0}")) },
-        OptionInstance.UnitDouble.INSTANCE,
-        LuminaConfig.sunIntensityMultiplier / 20.0,
-        { LuminaConfig.sunIntensityMultiplier = it * 20.0 },
-    )
-    private val sunDiskSize = OptionInstance(
-        "options.lumina.sun_disk_size", OptionInstance.noTooltip(),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 9.9 + 0.1) * 10.0).roundToInt() / 10.0}°")) },
-        OptionInstance.UnitDouble.INSTANCE,
-        (LuminaConfig.sunDiskSizeDegrees - 0.1) / 9.9,
-        { LuminaConfig.sunDiskSizeDegrees = it * 9.9 + 0.1 },
-    )
-    private val blockLightIntensity = intensityOption("options.lumina.block_light_intensity", LuminaConfig.blockLightIntensityMultiplier) { LuminaConfig.blockLightIntensityMultiplier = it }
+    private val sunIntensity = decimalOption(
+        "options.lumina.sun_intensity",
+        LuminaConfig.MIN_SUN_INTENSITY..LuminaConfig.MAX_SUN_INTENSITY,
+        LuminaConfig.sunIntensityMultiplier,
+    ) { LuminaConfig.sunIntensityMultiplier = it }
+    private val sunDiskSize = decimalOption(
+        "options.lumina.sun_disk_size",
+        LuminaConfig.MIN_SUN_DISK_SIZE_DEGREES..LuminaConfig.MAX_SUN_DISK_SIZE_DEGREES,
+        LuminaConfig.sunDiskSizeDegrees,
+        suffix = "°",
+    ) { LuminaConfig.sunDiskSizeDegrees = it }
+    private val blockLightIntensity = decimalOption(
+        "options.lumina.block_light_intensity",
+        LuminaConfig.MIN_BLOCK_LIGHT_INTENSITY..LuminaConfig.MAX_BLOCK_LIGHT_INTENSITY,
+        LuminaConfig.blockLightIntensityMultiplier,
+    ) { LuminaConfig.blockLightIntensityMultiplier = it }
     private val takerMaxBounces = intOption(
         "options.lumina.taker_max_bounces", "options.lumina.taker_max_bounces.tooltip",
         LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES,
@@ -180,6 +181,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             Lumina.luminaRenderer.requestHistoryReset()
         },
     )
+    private val sharc = toggle("options.lumina.sharc", LuminaConfig.sharc) { LuminaConfig.sharc = it }
     private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
         LuminaConfig.mipBias = it
     }
@@ -235,6 +237,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(sunNeeMaxBounce)
             addBig(russianRoulette)
             addBig(russianRouletteStart)
+        addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
             addBig(hwAccelSectionRadius)
@@ -262,12 +265,26 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         setter,
     )
 
-    private fun intensityOption(key: String, initial: Double, setter: (Double) -> Unit) = OptionInstance(
-        key,
-        OptionInstance.noTooltip(),
-        { caption, value -> Component.translatable("options.generic_value", caption, Component.literal("${((value * 19.9 + 0.1) * 10.0).roundToInt() / 10.0}")) },
-        OptionInstance.UnitDouble.INSTANCE,
-        (initial - 0.1) / 19.9,
-        { setter(it * 19.9 + 0.1) },
-    )
+    private fun decimalOption(
+        key: String,
+        range: ClosedFloatingPointRange<Double>,
+        initial: Double,
+        suffix: String = "",
+        setter: (Double) -> Unit,
+    ): OptionInstance<Double> {
+        val min = range.start
+        val span = range.endInclusive - min
+        fun sliderValue(position: Double) = min + position * span
+        return OptionInstance(
+            key,
+            OptionInstance.noTooltip(),
+            { caption, position ->
+                val displayValue = (sliderValue(position) * 10.0).roundToInt() / 10.0
+                Component.translatable("options.generic_value", caption, Component.literal("$displayValue$suffix"))
+            },
+            OptionInstance.UnitDouble.INSTANCE,
+            (initial.coerceIn(range) - min) / span,
+            { setter(sliderValue(it)) },
+        )
+    }
 }
