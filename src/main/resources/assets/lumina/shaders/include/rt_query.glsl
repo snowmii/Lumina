@@ -99,7 +99,7 @@ uint64_t luminaRecordReference(LuminaGeometryInfo info, uint index) {
 
 LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
-        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0), false);
+        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0), false, false, false, vec4(0.0));
     }
     return luminaDecodeTriangleRecord(info.fallbackRecords.records[info.primitiveRefBase + prim]);
 }
@@ -159,6 +159,8 @@ struct LuminaBounceHit {
     bool blockMaterial;
     bool particle;
     bool thin;
+    bool submerged;
+    float rain;
 };
 
 LuminaBounceHit luminaEmptyBounceHit() {
@@ -179,6 +181,8 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.blockMaterial = true;
     hit.particle = false;
     hit.thin = false;
+    hit.submerged = false;
+    hit.rain = 0.0;
     return hit;
 }
 
@@ -205,6 +209,8 @@ LuminaBounceHit luminaMakeBounceHit(
     hit.tint = tri.tint;
     hit.cutoutLayer = tri.layer == 2u;
     hit.thin = tri.thin;
+    hit.submerged = tri.submerged;
+    hit.rain = luminaQuadRainReach(tri, barycentric);
     bool sampleMaterial = footprint <= 0.0;
     hit.emissionLevel = sampleMaterial ? luminaResolveEmissionLevel(tri.emissionLevel, hit.uv) : 0.0;
     hit.texel = sampleMaterial ? textureLod(blockAtlas, hit.uv, 0.0) : vec4(0.0);
@@ -214,12 +220,19 @@ LuminaBounceHit luminaMakeBounceHit(
 #ifdef LUMINA_BSDF_GLSL
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed);
 
-LuminaHitSurface luminaSurfaceFromRayHit(LuminaBounceHit hit, vec3 normal, float handedness, vec3 outgoing) {
+LuminaWetness luminaSurfaceWetness(LuminaBounceHit hit, vec3 normal, float rainWetness) {
+    if (hit.submerged) return LuminaWetness(1.0, 1.0, true);
+    float facing = normal.y >= 0.0 ? mix(0.3, 1.0, normal.y) : 0.3 * (1.0 + normal.y);
+    return LuminaWetness(rainWetness * facing, hit.rain, false);
+}
+
+LuminaHitSurface luminaSurfaceFromRayHit(
+    LuminaBounceHit hit, vec3 normal, float handedness, vec3 outgoing, float rainWetness, vec3 worldPosition
+) {
     if (hit.blockMaterial) {
-        LuminaHitSurface surface = luminaSurfaceFromHit(hit.texel, hit.tint, hit.uv, normal,
-            hit.tangent, handedness, outgoing, hit.lod);
-        if (!hit.thin) surface.material.transmissionWeight = 0.0;
-        return surface;
+        LuminaWetness wet = luminaSurfaceWetness(hit, normal, rainWetness);
+        return luminaSurfaceFromHit(hit.texel, hit.tint, hit.uv, normal,
+            hit.tangent, handedness, outgoing, hit.lod, wet, worldPosition, true);
     }
     LuminaHitSurface surface;
     surface.shadingNormal = normalize(normal);
@@ -466,14 +479,156 @@ bool luminaRayQueryNearestMaterial(
     return true;
 }
 
+bool luminaSssSolidQuery(
+    vec3 origin,
+    vec3 direction,
+    float maxDist,
+    out float hitT,
+    out vec3 hitNormal,
+    out bool hitHasSss
+) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsSkipClosestHitShaderEXT, 0x1Fu,
+        origin, LUMINA_RAY_T_MIN, direction, maxDist);
+    while (rayQueryProceedEXT(query)) {
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT) {
+        return false;
+    }
+    hitT = rayQueryGetIntersectionTEXT(query, true);
+    uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
+    uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    LuminaGeometryInfo committedGeom = geometry[geometrySlot + geom];
+    if (uint64_t(committedGeom.fallbackRecords) == 0ul || (committedGeom.flags & 24u) != 0u) return false;
+    LuminaTriangleRecord record = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + prim];
+    if (luminaRecordLayer(record.uv2Meta) > 0.5) return false;
+    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    vec2 normalXy = unpackSnorm2x16(record.frame.x);
+    vec2 normalZ = unpackSnorm2x16(record.frame.y);
+    hitNormal = normalize(vec3(normalXy, normalZ.x));
+    vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary);
+    vec4 materialProps = luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0);
+    uint packedProps = uint(round(materialProps.a * 255.0));
+    hitHasSss = (packedProps & 192u) == 0u && (packedProps & 63u) > 0u;
+    return true;
+}
 
+const int LUMINA_SSS_WALK_LEG = 0;
+const int LUMINA_SSS_NORMAL_PROBE_LEG = 1;
+const int LUMINA_SSS_ENTRY_PROBE_LEG = 2;
+const int LUMINA_SSS_MAX_QUERIES = 64;
 
+void luminaTraceSubsurfaceWalk(
+    vec3 entry,
+    vec3 normal,
+    float meanFreePath,
+    inout uint seed,
+    out vec3 exitPos,
+    out vec3 exitNormal
+) {
+    vec3 pos = entry - normal * 0.002;
+    vec3 dir = luminaToWorld(luminaSampleCosineHemisphere(seed), -normal);
+    vec3 walkEnd = pos;
+    int leg = LUMINA_SSS_WALK_LEG;
+    int step = 0;
+    int seg = 0;
+    float remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
+    bool legOver = false;
+    bool airCheck = false;
+    vec3 pendingPoint = vec3(0.0);
+    vec3 pendingNormal = vec3(0.0);
 
+    for (int queryIndex = 0; queryIndex < LUMINA_SSS_MAX_QUERIES; ++queryIndex) {
+        if (!airCheck) {
+            while (legOver || remaining <= 1.0e-5 || seg >= (leg == LUMINA_SSS_WALK_LEG ? 4 : 3)) {
+                legOver = false;
+                seg = 0;
+                if (leg == LUMINA_SSS_WALK_LEG) {
+                    dir = luminaSampleSphere(seed);
+                    if (++step < LUMINA_SSS_STEPS) {
+                        remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
+                        continue;
+                    }
+                    leg = LUMINA_SSS_NORMAL_PROBE_LEG;
+                    walkEnd = pos;
+                    dir = normal;
+                    remaining = max(meanFreePath * 9.0, 0.9);
+                    continue;
+                }
+                vec3 toEntry = entry - walkEnd;
+                float distToEntry = length(toEntry);
+                if (leg == LUMINA_SSS_ENTRY_PROBE_LEG || !(distToEntry > 1.0e-4)) {
+                    exitPos = entry;
+                    exitNormal = normal;
+                    return;
+                }
+                leg = LUMINA_SSS_ENTRY_PROBE_LEG;
+                pos = walkEnd;
+                dir = toEntry / distToEntry;
+                remaining = distToEntry + 0.02;
+            }
+        }
 
+        float hitT;
+        vec3 hitNormal;
+        bool hitSss;
+        bool hit = luminaSssSolidQuery(
+            airCheck ? pendingPoint + pendingNormal * 0.002 : pos,
+            airCheck ? vec3(0.0, 1.0, 0.0) : dir,
+            airCheck ? 0.95 : remaining,
+            hitT, hitNormal, hitSss);
 
+        if (airCheck) {
+            airCheck = false;
+            if (!(hit && hitNormal.y > 0.5)) {
+                exitPos = pendingPoint;
+                exitNormal = pendingNormal;
+                return;
+            }
+            if (hitSss) {
+                pos = pendingPoint + pendingNormal * 0.002;
+            } else if (leg == LUMINA_SSS_WALK_LEG) {
+                pos = pendingPoint - pendingNormal * 0.002;
+                dir = reflect(dir, -pendingNormal);
+            } else {
+                legOver = true;
+            }
+            continue;
+        }
 
+        ++seg;
+        if (!hit) {
+            if (leg == LUMINA_SSS_WALK_LEG) pos += dir * remaining;
+            legOver = true;
+            continue;
+        }
+        vec3 hitPoint = pos + dir * hitT;
+        remaining = max(remaining - hitT, 0.0);
+        if (dot(dir, hitNormal) > 0.0) {
+            if (hitSss) {
+                airCheck = true;
+                pendingPoint = hitPoint;
+                pendingNormal = hitNormal;
+            } else if (leg == LUMINA_SSS_WALK_LEG) {
+                pos = hitPoint - hitNormal * 0.002;
+                dir = reflect(dir, -hitNormal);
+            } else {
+                legOver = true;
+            }
+        } else if (hitSss) {
+            pos = hitPoint - hitNormal * 0.002;
+        } else if (leg == LUMINA_SSS_WALK_LEG) {
+            pos = hitPoint + hitNormal * 0.002;
+            dir = reflect(dir, hitNormal);
+        } else {
+            legOver = true;
+        }
+    }
 
-
+    exitPos = entry;
+    exitNormal = normal;
+}
 
 #endif
 

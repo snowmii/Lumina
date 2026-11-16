@@ -40,7 +40,7 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
     fun byte(value: Float) = (value.coerceIn(0f, 1f) * 255f).roundToInt()
     if (kind == MaterialMip.LINEAR) {
-        return argb(average(24), average(16), average(8), mergeMetalCodes(IntArray(pixels.size) { pixels[it] and 255 }))
+        return argb(mergePackedProperties(IntArray(pixels.size) { pixels[it] ushr 24 }), average(16), average(8), mergeMetalCodes(IntArray(pixels.size) { pixels[it] and 255 }))
     }
     var x = 0f
     var y = 0f
@@ -82,6 +82,15 @@ internal fun mergeMetalCodes(codes: IntArray): Int {
     return best
 }
 
+internal fun mergePackedProperties(packed: IntArray): Int {
+    val counts = IntArray(4)
+    for (byte in packed) counts[byte ushr 6 and 3]++
+    var kind = 0
+    for (candidate in counts.indices) if (counts[candidate] > counts[kind]) kind = candidate
+    val winners = packed.filter { it ushr 6 and 3 == kind }
+    return (kind shl 6) or (winners.sumOf { it and 63 }.toFloat() / winners.size).roundToInt()
+}
+
 internal fun downsampleSpecularPixel(pixels: IntArray): Int {
     fun average(shift: Int) = (pixels.sumOf { it ushr shift and 255 }.toFloat() / pixels.size).roundToInt()
     val metal = mergeMetalCodes(IntArray(pixels.size) { pixels[it] ushr 8 and 255 })
@@ -96,8 +105,7 @@ internal fun neutralizeTransparentTexels(
     var height = 0
     var roughness = 0
     var emission = 0
-    var porosity = 0
-    val flags = IntArray(4)
+    val packedProperties = ArrayList<Int>()
     val metals = IntArray(256)
     for (index in 0..<pixelCount) {
         if (baseArgb[index] ushr 24 == 0) continue
@@ -106,8 +114,7 @@ internal fun neutralizeTransparentTexels(
         height += normalAo[index] and 255
         roughness += material[index] ushr 16 and 255
         emission += material[index] ushr 8 and 255
-        porosity += material[index] ushr 24 and 63
-        flags[material[index] ushr 30 and 3]++
+        packedProperties += material[index] ushr 24
         metals[material[index] and 255]++
     }
     if (visible == 0 || visible == pixelCount) return
@@ -118,7 +125,7 @@ internal fun neutralizeTransparentTexels(
         return best
     }
     val normalPixel = (mean(ao) shl 24) or (128 shl 16) or (128 shl 8) or mean(height)
-    val packed = (mostFrequent(flags) shl 6) or mean(porosity)
+    val packed = mergePackedProperties(packedProperties.toIntArray())
     val materialPixel = (packed shl 24) or (mean(roughness) shl 16) or (mean(emission) shl 8) or mostFrequent(metals)
     for (index in 0..<pixelCount) {
         if (baseArgb[index] ushr 24 != 0) continue
@@ -375,7 +382,7 @@ object PbrMaterialAtlases {
         val specularSource = loadCompanion(resources, id, "_s", width, height, frameWidth, frameHeight)
         val isWater = id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))
 
-        val defaultSss = if (specularSource == null && isFoliageSprite(id)) 0.40f else 0f
+        val defaultSss = if (specularSource == null) defaultSubsurface(id) else 0f
 
         try {
             for (index in 0..<pixelCount) {
@@ -568,7 +575,7 @@ object PbrMaterialAtlases {
 
     private fun usesDefaultMaterial(resources: ResourceManager, id: Identifier, base: TextureAtlasSprite): Boolean {
         if ((base.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`() == null) return false
-        if (isFoliageSprite(id) || (id.namespace == "minecraft" &&
+        if (defaultSubsurface(id) > 0f || (id.namespace == "minecraft" &&
                 (id.path.contains("water_still") || id.path.contains("water_flow")))) return false
         val converter = SpriteSource.TEXTURE_ID_CONVERTER
         val file = converter.idToFile(id)
@@ -639,9 +646,14 @@ object PbrMaterialAtlases {
         metalCode: Int,
         isWater: Boolean,
     ): Int {
-        val transmissionOrSubsurface = if (isWater) 1.0f else sample.subsurface
-        val packedExtra = (transmissionOrSubsurface.coerceIn(0f, 1f) * 63f).roundToInt() or
-            if (isWater) 64 else 0
+        val porosityKind = !isWater && sample.subsurface <= 0f
+        val value = when {
+            isWater -> 1f
+            porosityKind -> sample.porosity
+            else -> sample.subsurface
+        }
+        val packedExtra = (value.coerceIn(0f, 1f) * 63f).roundToInt() or
+            (if (isWater) 64 else 0) or (if (porosityKind) 128 else 0)
         return argb(
             packedExtra,
             byte(sample.linearRoughness),
@@ -650,10 +662,22 @@ object PbrMaterialAtlases {
         )
     }
 
-    internal fun isFoliageSprite(id: Identifier): Boolean {
-        if (id.namespace != "minecraft") return false
+    private val fleshyThinKeywords = arrayOf(
+        "mushroom", "fungus", "nether_wart", "coral", "cobweb", "chorus", "sea_pickle", "frogspawn",
+        "melon_stem", "pumpkin_stem",
+    )
+
+    private val fullBlockSubsurface = mapOf("snow" to 0.6f, "wool" to 0.3f)
+
+    internal fun defaultSubsurface(id: Identifier): Float {
+        if (id.namespace != "minecraft") return 0f
         val path = id.path
-        if (path.contains("grass_block")) return false
+        if (path.contains("grass_block")) return 0f
+        if (isFoliageSprite(path) || (!path.contains("dead_") && fleshyThinKeywords.any { path.contains(it) })) return 0.40f
+        return fullBlockSubsurface.entries.firstOrNull { path.contains(it.key) }?.value ?: 0f
+    }
+
+    private fun isFoliageSprite(path: String): Boolean {
         val keywords = arrayOf(
             "leaves", "short_grass", "tall_grass", "fern", "large_fern", "seagrass", "kelp",
             "sapling", "vine", "lily_pad", "moss_carpet", "pink_petals", "spore_blossom",

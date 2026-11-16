@@ -22,6 +22,7 @@ data class CanonicalMaterialSample(
     val ior: Float = 1.5f,
     val height: Float = 1f,
     val subsurface: Float = 0f,
+    val porosity: Float = 0f,
 ) {
     companion object {
         val UNMATERIALLED = CanonicalMaterialSample(
@@ -48,6 +49,7 @@ data class LabPbr13Sample(
 
 object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
     private const val CHANNEL_MAX = 255f
+    const val DEFAULT_POROSITY = 0.3f
     override fun translate(source: LabPbr13Sample): CanonicalMaterialSample {
         val (baseColor, normalTexel, specularTexel) = source
         val normal = normalTexel?.let(::decodeNormal) ?: CanonicalMaterialSample.UNMATERIALLED.tangentNormal
@@ -58,6 +60,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
                 normalAvailable = normalTexel != null,
                 ambientOcclusion = ao,
                 height = normalTexel?.a?.div(CHANNEL_MAX) ?: 1f,
+                porosity = DEFAULT_POROSITY,
             )
         }
 
@@ -70,6 +73,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
         }
         val emission = if (specularTexel.a == 255) 0f else specularTexel.a / 254f
         val subsurface = if (!metallic && specularTexel.b >= 65) (specularTexel.b - 65) / 190f else 0f
+        val porosity = if (!metallic && specularTexel.b <= 64) specularTexel.b / 64f else 0f
 
         return CanonicalMaterialSample(
             tangentNormal = normal,
@@ -81,6 +85,7 @@ object LabPbr13Adapter : PbrMaterialAdapter<LabPbr13Sample> {
             diffuseWeight = if (metallic) 0f else 1f,
             emissionStrength = emission,
             subsurface = subsurface,
+            porosity = porosity,
         )
     }
 

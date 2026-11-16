@@ -6,6 +6,7 @@ import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
@@ -505,6 +506,7 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
     val vertices = FloatArray((opaqueCount + nonOpaqueCount) * 9)
     val attrs = IntArray((opaqueCount + nonOpaqueCount) * TriangleRecord.UINTS)
     val normal = FloatArray(3)
+    val atlas = AtlasAlphaMask.current
     var opaqueIndex = 0
     var nonOpaqueIndex = opaqueCount
     for (i in 0..<packed.count) {
@@ -531,6 +533,9 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             emissionLevel = d[base + 15],
             tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
             thin = PackedTriangles.thin(meta),
+            faceFlags = PackedTriangles.faceFlags(meta),
+            texelsPerBlock = TriangleRecord.texelsPerBlock(d, base, atlas.width, atlas.height),
+            rainReach = packed.rainReach(i),
         )
         TriangleRecord.writeTangent(attrs, out * TriangleRecord.UINTS, d, base)
     }

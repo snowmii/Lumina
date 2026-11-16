@@ -301,10 +301,12 @@ float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 inc
         && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1e-8) return 0.0;
     float nDotV = dot(normal, outgoing);
     float nDotL = dot(normal, incoming);
-    if (nDotL <= 1.0e-8 || luminaExactDelta(material)) return 0.0;
+    if (abs(nDotL) <= 1.0e-8 || luminaExactDelta(material)) return 0.0;
 
     float pDiffuse = luminaDiffuseSpecularMix(material, nDotV);
-    float pdfDiffuse = nDotL / LUMINA_BSDF_PI;
+    float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
+    if (nDotL < 0.0) return pDiffuse * tTrans * (-nDotL) / LUMINA_BSDF_PI;
+    float pdfDiffuse = (1.0 - tTrans) * nDotL / LUMINA_BSDF_PI;
     if (luminaLuminance(material.specularF0) <= 1.0e-8 || nDotV <= 0.0) return pDiffuse * pdfDiffuse;
     vec3 h = normalize(outgoing + incoming);
     float pdfSpecular = luminaSpecularSamplePdf(max(dot(normal, h), 0.0), nDotV,
@@ -341,7 +343,7 @@ vec3 luminaEvaluateBsdfAndPdf(
 
     if (noSpec) {
         if (luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight > 1.0e-8 && !exactDelta) {
-            pdf = luminaDiffuseSpecularMix(material, nDotV) * nDotL * (1.0 / LUMINA_BSDF_PI);
+            pdf = luminaDiffuseSpecularMix(material, nDotV) * (1.0 - tTrans) * nDotL * (1.0 / LUMINA_BSDF_PI);
         }
         return material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI) * diffWeight * (1.0 - tTrans);
     }
@@ -365,7 +367,7 @@ vec3 luminaEvaluateBsdfAndPdf(
 
     if (!exactDelta) {
         float pDiffuse = luminaDiffuseSpecularMix(material, nDotV);
-        float diffPdf = nDotL / LUMINA_BSDF_PI;
+        float diffPdf = (1.0 - tTrans) * nDotL / LUMINA_BSDF_PI;
         if (nDotV <= 0.0) {
             pdf = pDiffuse * diffPdf;
         } else {
@@ -411,7 +413,7 @@ float luminaBsdfPdfPrepared(LuminaBsdfVertex v, vec3 normal, vec3 outgoing, vec3
     if (nDotL < -1.0e-8) {
         return v.tTrans > 0.0 ? v.pDiffuse * v.tTrans * (-nDotL) * LUMINA_INV_PI : 0.0;
     }
-    float diffPdf = nDotL * LUMINA_INV_PI;
+    float diffPdf = (1.0 - v.tTrans) * nDotL * LUMINA_INV_PI;
     float specPdf = 0.0;
     if (v.specPdfScale > 0.0) {
         vec3 halfVec = normalize(outgoing + incoming);
@@ -421,6 +423,127 @@ float luminaBsdfPdfPrepared(LuminaBsdfVertex v, vec3 normal, vec3 outgoing, vec3
         }
     }
     return v.pDiffuse * diffPdf + specPdf;
+}
+
+vec3 luminaSampleDiffuseDirection(LuminaSurface material, vec3 normal, inout uint seed) {
+    vec3 direction = luminaToWorld(luminaSampleCosineHemisphere(seed), normal);
+    float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
+    if (tTrans > 0.0 && luminaNextFloat(seed) < tTrans) direction -= 2.0 * dot(normal, direction) * normal;
+    return direction;
+}
+
+const int LUMINA_SSS_STEPS = 4;
+const float LUMINA_SSS_MEAN_FREE_PATH = 0.1;
+
+vec3 luminaSampleSphere(inout uint seed) {
+    float z = 1.0 - 2.0 * luminaNextFloat(seed);
+    float phi = 2.0 * LUMINA_BSDF_PI * luminaNextFloat(seed);
+    float r = sqrt(max(1.0 - z * z, 0.0));
+    return vec3(r * cos(phi), r * sin(phi), z);
+}
+
+vec3 luminaSssFaceNormal(uint face) {
+    if (face == 0u) return vec3(1.0, 0.0, 0.0);
+    if (face == 1u) return vec3(-1.0, 0.0, 0.0);
+    if (face == 2u) return vec3(0.0, 1.0, 0.0);
+    if (face == 3u) return vec3(0.0, -1.0, 0.0);
+    if (face == 4u) return vec3(0.0, 0.0, 1.0);
+    return vec3(0.0, 0.0, -1.0);
+}
+
+vec3 luminaClampSssExit(vec3 position, vec3 boxMin, vec3 boxMax, uint exitFace) {
+    vec3 margin = min((boxMax - boxMin) * 0.25, vec3(1.0e-3));
+    vec3 clamped = clamp(position, boxMin + margin, boxMax - margin);
+    if (exitFace == 0u) clamped.x = boxMax.x;
+    else if (exitFace == 1u) clamped.x = boxMin.x;
+    else if (exitFace == 2u) clamped.y = boxMax.y;
+    else if (exitFace == 3u) clamped.y = boxMin.y;
+    else if (exitFace == 4u) clamped.z = boxMax.z;
+    else clamped.z = boxMin.z;
+    return clamped;
+}
+
+vec3 luminaSubsurfaceWalk(
+    vec3 entry,
+    vec3 normal,
+    uint exposedMask,
+    float yMinFrac,
+    float yMaxFrac,
+    inout uint seed,
+    out vec3 exitNormal,
+    out int scatterCount
+) {
+    vec3 cell = floor(entry - normal * 1.0e-3);
+    vec3 boxMin = cell + vec3(0.0, yMinFrac, 0.0);
+    vec3 boxMax = cell + vec3(1.0, yMaxFrac, 1.0);
+    vec3 position = clamp(entry, boxMin, boxMax);
+    vec3 direction = luminaToWorld(luminaSampleCosineHemisphere(seed), -normal);
+    scatterCount = 0;
+
+    for (int scatter = 0; scatter < LUMINA_SSS_STEPS; ++scatter) {
+        float remaining = -log(1.0 - luminaNextFloat(seed)) * LUMINA_SSS_MEAN_FREE_PATH;
+        for (int bounce = 0; bounce < 4; ++bounce) {
+            float tHit = remaining;
+            uint hitFace = 6u;
+
+            if (direction.x > 1.0e-6) {
+                float t = (boxMax.x - position.x) / direction.x;
+                if (t < tHit) { tHit = t; hitFace = 0u; }
+            } else if (direction.x < -1.0e-6) {
+                float t = (boxMin.x - position.x) / direction.x;
+                if (t < tHit) { tHit = t; hitFace = 1u; }
+            }
+            if (direction.y > 1.0e-6) {
+                float t = (boxMax.y - position.y) / direction.y;
+                if (t < tHit) { tHit = t; hitFace = 2u; }
+            } else if (direction.y < -1.0e-6) {
+                float t = (boxMin.y - position.y) / direction.y;
+                if (t < tHit) { tHit = t; hitFace = 3u; }
+            }
+            if (direction.z > 1.0e-6) {
+                float t = (boxMax.z - position.z) / direction.z;
+                if (t < tHit) { tHit = t; hitFace = 4u; }
+            } else if (direction.z < -1.0e-6) {
+                float t = (boxMin.z - position.z) / direction.z;
+                if (t < tHit) { tHit = t; hitFace = 5u; }
+            }
+
+            position = clamp(position + direction * max(tHit, 0.0), boxMin, boxMax);
+            if (hitFace == 6u) {
+                break;
+            }
+            if ((exposedMask & (1u << hitFace)) != 0u) {
+                exitNormal = luminaSssFaceNormal(hitFace);
+                return luminaClampSssExit(position, boxMin, boxMax, hitFace);
+            }
+            remaining = max(remaining - max(tHit, 0.0), 0.0);
+            uint axis = hitFace >> 1u;
+            if (axis == 0u) direction.x = -direction.x;
+            else if (axis == 1u) direction.y = -direction.y;
+            else direction.z = -direction.z;
+        }
+        direction = luminaSampleSphere(seed);
+        scatterCount++;
+    }
+
+    uint bestFace = 0u;
+    float bestDist = 1.0e30;
+    float dists[6] = float[6](
+        boxMax.x - position.x,
+        position.x - boxMin.x,
+        boxMax.y - position.y,
+        position.y - boxMin.y,
+        boxMax.z - position.z,
+        position.z - boxMin.z
+    );
+    for (uint f = 0u; f < 6u; ++f) {
+        if ((exposedMask & (1u << f)) != 0u && dists[f] < bestDist) {
+            bestDist = dists[f];
+            bestFace = f;
+        }
+    }
+    exitNormal = luminaSssFaceNormal(bestFace);
+    return luminaClampSssExit(position, boxMin, boxMax, bestFace);
 }
 
 LuminaBsdfSample luminaSampleBsdf(
@@ -457,12 +580,10 @@ LuminaBsdfSample luminaSampleBsdf(
     }
 
     if (luminaLuminance(material.specularF0) <= 1.0e-8) {
-        sampleValue.direction = luminaToWorld(luminaSampleCosineHemisphere(seed), normal);
-        float nDotL = dot(normal, sampleValue.direction);
-        if (nDotL <= 1.0e-8) return sampleValue;
-        sampleValue.f = material.diffuseAlbedo * (1.0 / LUMINA_BSDF_PI)
-            * clamp(material.diffuseWeight, 0.0, 1.0) * (1.0 - 0.5 * clamp(material.transmissionWeight, 0.0, 1.0));
-        sampleValue.pdf = nDotL * (1.0 / LUMINA_BSDF_PI);
+        sampleValue.direction = luminaSampleDiffuseDirection(material, normal, seed);
+        if (abs(dot(normal, sampleValue.direction)) <= 1.0e-8) return sampleValue;
+        sampleValue.f = luminaEvaluateBsdf(material, normal, outgoing, sampleValue.direction);
+        sampleValue.pdf = luminaBsdfPdf(material, normal, outgoing, sampleValue.direction);
         return sampleValue;
     }
 
@@ -471,8 +592,8 @@ LuminaBsdfSample luminaSampleBsdf(
     float lobeSelect = luminaNextFloat(seed);
 
     if (lobeSelect < pDiffuse) {
-        sampleValue.direction = luminaToWorld(luminaSampleCosineHemisphere(seed), normal);
-        if (dot(normal, sampleValue.direction) <= 1.0e-8) {
+        sampleValue.direction = luminaSampleDiffuseDirection(material, normal, seed);
+        if (abs(dot(normal, sampleValue.direction)) <= 1.0e-8) {
             return sampleValue;
         }
         sampleValue.specular = false;
@@ -548,6 +669,71 @@ vec3 luminaDecodeMetalF0(uint code, vec3 baseColor) {
 }
 #endif
 
+const float LUMINA_FILM_ROUGHNESS = 0.04;
+const float LUMINA_FILM_F0 = 0.02;
+const float LUMINA_WATER_DIFFUSE_REFLECTANCE = 0.066;
+
+struct LuminaWetness {
+    float amount;
+    float coverage;
+    bool submerged;
+};
+
+LuminaWetness luminaDry() {
+    return LuminaWetness(0.0, 0.0, false);
+}
+
+float luminaWetHash(ivec2 cell) {
+    uvec2 u = uvec2(cell & 255);
+    uint h = luminaPcgHash(u.x ^ luminaPcgHash(u.y + 0x9E3779B9u));
+    return float(h & 0xFFFFFFu) / 16777216.0;
+}
+
+float luminaWetValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    ivec2 c = ivec2(i);
+    float a = luminaWetHash(c);
+    float b = luminaWetHash(c + ivec2(1, 0));
+    float d = luminaWetHash(c + ivec2(0, 1));
+    float e = luminaWetHash(c + ivec2(1, 1));
+    return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
+}
+
+float luminaWetBreakup(vec3 worldPos, float height, float coverage) {
+    if (coverage <= 0.0) return 0.0;
+    if (coverage >= 1.0) return 1.0;
+    vec2 p = worldPos.xz + vec2(worldPos.y, -worldPos.y);
+    float n = 0.65 * luminaWetValueNoise(p * 0.25) + 0.35 * luminaWetValueNoise(p);
+    float bias = clamp(n * 0.65 + clamp(height, 0.0, 1.0) * 0.35, 0.0, 1.0);
+    return smoothstep(bias * 0.55, bias * 0.55 + 0.45, coverage);
+}
+
+vec3 luminaUnderWaterAlbedo(vec3 albedo) {
+    float trapped = 1.0 - (1.0 - LUMINA_WATER_DIFFUSE_REFLECTANCE) / (LUMINA_WATER_IOR * LUMINA_WATER_IOR);
+    return albedo * (1.0 - trapped) / (1.0 - trapped * albedo);
+}
+
+void luminaApplyWetness(inout LuminaHitSurface hit, vec3 n, LuminaWetness wet, float porosity, bool metal) {
+    if (wet.amount <= 0.0 || wet.coverage <= 0.0) return;
+    float absorbed = min(wet.amount, porosity);
+    float saturation = porosity > 0.0 ? absorbed / porosity : 0.0;
+    float standing = wet.submerged ? 0.0 : wet.amount - absorbed;
+    float film = wet.coverage * clamp(standing / max(hit.material.linearRoughness, LUMINA_FILM_ROUGHNESS), 0.0, 1.0);
+    if (!metal) {
+        vec3 albedo = max(hit.material.diffuseAlbedo, vec3(0.0));
+        hit.material.diffuseAlbedo = mix(albedo, luminaUnderWaterAlbedo(albedo), max(wet.coverage * saturation, film));
+        hit.material.specularF0 = mix(hit.material.specularF0, max(hit.material.specularF0, vec3(LUMINA_FILM_F0)), film);
+    }
+    float roughness = hit.material.linearRoughness;
+    if (roughness > LUMINA_FILM_ROUGHNESS) {
+        float perceptual = mix(sqrt(roughness), sqrt(LUMINA_FILM_ROUGHNESS), film);
+        hit.material.linearRoughness = perceptual * perceptual;
+    }
+    hit.shadingNormal = normalize(mix(hit.shadingNormal, n, film));
+}
+
 LuminaHitSurface luminaSurfaceFromHit(
     vec4 baseTexel,
     vec3 tint,
@@ -556,7 +742,10 @@ LuminaHitSurface luminaSurfaceFromHit(
     vec3 tangent,
     float tangentHandedness,
     vec3 outgoingDirection,
-    float lod
+    float lod,
+    LuminaWetness wet,
+    vec3 worldPosition,
+    bool applyBreakup
 ) {
     vec4 normalAo;
     vec4 materialProps;
@@ -598,10 +787,25 @@ LuminaHitSurface luminaSurfaceFromHit(
         diffuseWeight
     );
     if (normalAo.a < 0.999) hit.material.diffuseAlbedo *= clamp(normalAo.a, 0.15, 1.0);
-    hit.material.transmissionWeight = isWater ? 1.0 : float(packedProperties & 63u) / 63.0;
+    bool porosityKind = (packedProperties & 128u) != 0u;
+    hit.material.transmissionWeight = isWater ? 1.0 : (porosityKind ? 0.0 : float(packedProperties & 63u) / 63.0);
     hit.material.ior = surfaceIor;
     hit.emissionRadiance = baseColor * materialProps.g;
+    float porosity = porosityKind ? float(packedProperties & 63u) / 63.0 : 0.0;
+    if (isWater) wet.amount = 0.0;
+    if (applyBreakup && !wet.submerged && wet.amount > 0.0) {
+        wet.coverage = luminaWetBreakup(worldPosition, normalAo.b, wet.coverage);
+    }
+    luminaApplyWetness(hit, n, wet, porosity, metalCode >= 230u);
     return hit;
+}
+
+LuminaHitSurface luminaSurfaceFromHit(
+    vec4 baseTexel, vec3 tint, vec2 uv, vec3 geometricNormal,
+    vec3 tangent, float tangentHandedness, vec3 outgoingDirection, float lod
+) {
+    return luminaSurfaceFromHit(baseTexel, tint, uv, geometricNormal,
+        tangent, tangentHandedness, outgoingDirection, lod, luminaDry(), vec3(0.0), false);
 }
 
 

@@ -141,6 +141,35 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.russianRoulette = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val wetSurfaces = toggle("options.lumina.wet_surfaces", LuminaConfig.wetSurfaces) {
+        LuminaConfig.wetSurfaces = it
+    }
+    private val rainSoakMinutes = intOption(
+        "options.lumina.rain_soak_minutes", "options.lumina.rain_soak_minutes.tooltip",
+        LuminaConfig.MIN_RAIN_MINUTES, LuminaConfig.MAX_RAIN_SOAK_MINUTES, LuminaConfig.rainSoakMinutes,
+    ) { LuminaConfig.rainSoakMinutes = it }
+    private val rainDryMinutes = intOption(
+        "options.lumina.rain_dry_minutes", "options.lumina.rain_dry_minutes.tooltip",
+        LuminaConfig.MIN_RAIN_MINUTES, LuminaConfig.MAX_RAIN_DRY_MINUTES, LuminaConfig.rainDryMinutes,
+    ) { LuminaConfig.rainDryMinutes = it }
+    private val subsurface = toggle("options.lumina.subsurface", LuminaConfig.subsurface) {
+        LuminaConfig.subsurface = it
+        Lumina.luminaRenderer.requestHistoryReset()
+    }
+    private val subsurfaceDistance = OptionInstance(
+        "options.lumina.subsurface_distance",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.subsurface_distance.tooltip")),
+        { caption, cm -> Component.translatable("options.generic_value", caption, Component.literal("$cm cm")) },
+        OptionInstance.IntRange(
+            (LuminaConfig.MIN_SUBSURFACE_MEAN_FREE_PATH * 100).roundToInt(),
+            (LuminaConfig.MAX_SUBSURFACE_MEAN_FREE_PATH * 100).roundToInt(),
+        ),
+        (LuminaConfig.subsurfaceMeanFreePath * 100).roundToInt(),
+        {
+            LuminaConfig.subsurfaceMeanFreePath = it / 100.0
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val tyndallEffect = toggle("options.lumina.tyndall_effect", LuminaConfig.tyndallEffect) {
         LuminaConfig.tyndallEffect = it
         Lumina.luminaRenderer.requestHistoryReset()
@@ -220,6 +249,11 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(autoExposure)
             addBig(exposureCompensation)
             addBig(tonemapOperatorOption)
+            addBig(wetSurfaces)
+            addBig(rainSoakMinutes)
+            addBig(rainDryMinutes)
+            addBig(subsurface)
+            addBig(subsurfaceDistance)
             addBig(tyndallEffect)
             addBig(tyndallDensity)
             addBig(waterTyndallDensity)

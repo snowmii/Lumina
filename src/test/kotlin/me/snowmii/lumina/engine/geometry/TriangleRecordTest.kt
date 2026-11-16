@@ -35,6 +35,28 @@ class TriangleRecordTest {
     }
 
     @Test
+    fun fourCornerRainReachAndSecondTriFlagRoundTrip() {
+        val out = IntArray(TriangleRecord.UINTS)
+        val rainReach = 3 or (7 shl 4) or (11 shl 8) or (15 shl 12)
+        TriangleRecord.write(
+            out, 0,
+            TriangleRecord.LAYER_SOLID,
+            0f, 0f, 1f, 0f, 1f, 1f,
+            0f, 1f, 0f,
+            faceFlags = TriangleRecord.FLAG_QUAD_SECOND_TRI,
+            texelsPerBlock = 64f,
+            rainReach = rainReach,
+        )
+        val flags = out[6]
+        assertTrue(flags and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0)
+        assertEquals(3, (out[11] ushr 24) and 15)
+        assertEquals(7, (out[11] ushr 28) and 15)
+        assertEquals(11, (flags ushr 16) and 15)
+        assertEquals(15, (flags ushr 20) and 15)
+        assertEquals(64f, TriangleRecord.unpackRho(flags), 0.5f)
+    }
+
+    @Test
     fun snormPackingMatchesGlslSemantics() {
         // GLSL packSnorm2x16: round(clamp(v, -1, 1) * 32767)
         assertEquals(0x7FFF, TriangleRecord.packSnorm2x16(1f, 0f))

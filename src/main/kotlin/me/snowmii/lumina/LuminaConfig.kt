@@ -39,6 +39,16 @@ object LuminaConfig {
     const val MIN_WATER_TYNDALL_DENSITY = 0.001
     const val MAX_WATER_TYNDALL_DENSITY = 1.000
 
+    const val MIN_RAIN_MINUTES = 1
+    const val MAX_RAIN_SOAK_MINUTES = 30
+    const val MAX_RAIN_DRY_MINUTES = 60
+    const val DEFAULT_RAIN_SOAK_MINUTES = 5
+    const val DEFAULT_RAIN_DRY_MINUTES = 10
+
+    const val MIN_SUBSURFACE_MEAN_FREE_PATH = 0.01
+    const val MAX_SUBSURFACE_MEAN_FREE_PATH = 0.50
+    const val DEFAULT_SUBSURFACE_MEAN_FREE_PATH = 0.10
+
     const val MIN_EXPOSURE_COMPENSATION = -4.0
     const val MAX_EXPOSURE_COMPENSATION = 4.0
     const val DEFAULT_EXPOSURE_COMPENSATION = 0.0
@@ -103,6 +113,16 @@ object LuminaConfig {
     var russianRoulette = true
     var mipBias = true
     var sharc = false
+    var wetSurfaces = true
+    var subsurface = true
+    var subsurfaceMeanFreePath = DEFAULT_SUBSURFACE_MEAN_FREE_PATH
+        set(value) {
+            field = if (value.isFinite()) value.coerceIn(MIN_SUBSURFACE_MEAN_FREE_PATH, MAX_SUBSURFACE_MEAN_FREE_PATH) else DEFAULT_SUBSURFACE_MEAN_FREE_PATH
+        }
+    var rainSoakMinutes = DEFAULT_RAIN_SOAK_MINUTES
+        set(value) { field = value.coerceIn(MIN_RAIN_MINUTES, MAX_RAIN_SOAK_MINUTES) }
+    var rainDryMinutes = DEFAULT_RAIN_DRY_MINUTES
+        set(value) { field = value.coerceIn(MIN_RAIN_MINUTES, MAX_RAIN_DRY_MINUTES) }
     var tyndallEffect = true
     var tyndallLightLines = true
     var tyndallDensity = DEFAULT_TYNDALL_DENSITY
@@ -155,6 +175,11 @@ object LuminaConfig {
             json.get("hwAccelSectionRadius")?.asInt?.let {
                 hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
             }
+            json.get("wetSurfaces")?.asBoolean?.let { wetSurfaces = it }
+            json.get("subsurface")?.asBoolean?.let { subsurface = it }
+            json.get("subsurfaceMeanFreePath")?.asDouble?.let { subsurfaceMeanFreePath = it }
+            json.get("rainSoakMinutes")?.asInt?.let { rainSoakMinutes = it }
+            json.get("rainDryMinutes")?.asInt?.let { rainDryMinutes = it }
             json.get("tyndallEffect")?.asBoolean?.let { tyndallEffect = it }
             json.get("hazeDensity")?.asDouble?.let { tyndallDensity = it }
             json.get("waterTyndallDensity")?.asDouble?.let { waterTyndallDensity = it }
@@ -201,6 +226,11 @@ object LuminaConfig {
             addProperty("russianRoulette", russianRoulette)
             addProperty("mipBias", mipBias)
             addProperty("sharc", sharc)
+            addProperty("wetSurfaces", wetSurfaces)
+            addProperty("subsurface", subsurface)
+            addProperty("subsurfaceMeanFreePath", subsurfaceMeanFreePath)
+            addProperty("rainSoakMinutes", rainSoakMinutes)
+            addProperty("rainDryMinutes", rainDryMinutes)
             addProperty("tyndallEffect", tyndallEffect)
             addProperty("hazeDensity", tyndallDensity)
             addProperty("waterTyndallDensity", waterTyndallDensity)

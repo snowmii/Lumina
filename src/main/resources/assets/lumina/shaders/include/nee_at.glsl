@@ -43,7 +43,7 @@ float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, float con
     return bsdfPdf / max(continuationPdf + q, 1e-30);
 }
 
-bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, float remaining, float maxDist2,
+bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, bool backSide, float remaining, float maxDist2,
     float exposure, uint samplesBase, out AtLightSample candidate, inout uint seed) {
     candidate.light = light;
     candidate.distance = remaining;
@@ -66,7 +66,7 @@ bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, float re
             candidate.direction = atSquareToSphere((vec2(n.yz) + rnd) / float(n.x));
             candidate.radianceOverPdf = envRadiance * (4.0 * AT_PI / float(n.x * n.x));
         }
-        return dot(geometricNormal, candidate.direction) > 0.0 && candidate.radianceOverPdf > 0.0;
+        return (backSide || dot(geometricNormal, candidate.direction) > 0.0) && candidate.radianceOverPdf > 0.0;
     }
     if (!(exposure > 0.0)) return false;
     uint b = samplesBase + (light - AT_DISTANT) * 4u;
@@ -79,7 +79,7 @@ bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, float re
     float v = r - u;
     vec3 d = (p0 - position) + e1 * u + e2 * v;
     float distance2 = dot(d, d);
-    if (distance2 <= 1e-8 || distance2 > maxDist2 || dot(geometricNormal, d) <= 0.0) return false;
+    if (distance2 <= 1e-8 || distance2 > maxDist2 || (!backSide && dot(geometricNormal, d) <= 0.0)) return false;
     float negDotN = -dot(scaledNormal, d);
     if (negDotN <= 0.0) return false;
     float invDist = inversesqrt(distance2);
@@ -129,7 +129,7 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
         }
         if (!(sourcePdf > 0.0) || light >= atCount()) continue;
         AtLightSample candidate;
-        if (!atSampleCandidate(light, position, geometricNormal, remaining, maxDist2, exposure, samplesBase,
+        if (!atSampleCandidate(light, position, geometricNormal, bsdfVertex.tTrans > 0.0, remaining, maxDist2, exposure, samplesBase,
             candidate, seed)) continue;
         float scatteringPdf = luminaBsdfPdfPrepared(bsdfVertex, normal, outgoing, candidate.direction);
         if (!(scatteringPdf > 0.0)) continue;
@@ -173,8 +173,10 @@ void atChosenPdfs(AtLightSample chosen, uint tile, int localCount, out float glo
 }
 
 float atDiffuseLobePdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
-    return luminaDiffuseSpecularMix(material, dot(normal, outgoing)) * max(dot(normal, incoming), 0.0)
-        * (1.0 / LUMINA_BSDF_PI);
+    float nDotL = dot(normal, incoming);
+    float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
+    float lobe = nDotL >= 0.0 ? 1.0 - tTrans : tTrans;
+    return luminaDiffuseSpecularMix(material, dot(normal, outgoing)) * lobe * abs(nDotL) * (1.0 / LUMINA_BSDF_PI);
 }
 
 vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 normal, vec3 outgoing, LuminaSurface material,

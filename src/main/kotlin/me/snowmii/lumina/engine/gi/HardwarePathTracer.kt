@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import kotlin.math.roundToInt
 import com.mojang.blaze3d.buffers.Std140Builder
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.debug.GpuCaptureSettings
@@ -479,7 +480,9 @@ object HardwarePathTracer : AutoCloseable {
                 .putIVec4(frame.currentSectionX, frame.currentSectionY, frame.currentSectionZ, frame.width)
                 .putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
                 .putIVec4(
-                    if (frame.specularReprojection != null) 1 else 0,
+                    (if (frame.specularReprojection != null) 1 else 0) or
+                        (if (LuminaConfig.subsurface) 2 else 0) or
+                        ((frame.rainWetness.coerceIn(0f, 1f) * 255f).roundToInt() shl 16),
                     when {
                         priorSamples >= 0 -> priorSamples
                         referenceTarget != null -> frame.frameIndex
@@ -504,7 +507,7 @@ object HardwarePathTracer : AutoCloseable {
                     frame.skylight.sunIntensity,
                     frame.skylight.moonIntensity,
                     frame.skylight.diskAngularRadiusRadians,
-                    0f,
+                    LuminaConfig.subsurfaceMeanFreePath.toFloat(),
                 )
                 .putMat4f(frame.specularReprojection ?: identityMatrix)
                 .putIVec4(

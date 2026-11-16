@@ -16,8 +16,18 @@ object TriangleRecord {
     const val FLAG_LEFT_HANDED = 8
     const val FLAG_THIN = 32
     const val FLAG_TANGENT = 1 shl 12
-
-
+    const val FLAG_MEDIA_DIFFER = 1 shl 6
+    const val FLAG_REFLECTIVE = 1 shl 7
+    const val THICKNESS_SHIFT = 8
+    const val THICKNESS_MASK = 15 shl THICKNESS_SHIFT
+    const val THICKNESS_PANE = 1
+    const val FLAG_SUBMERGED = 1 shl 13
+    const val FLAG_QUAD_SECOND_TRI = 1 shl 14
+    const val FLAG_WATER = 1 shl 15
+    const val FACE_FLAGS_MASK = FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
+        FLAG_SUBMERGED or FLAG_QUAD_SECOND_TRI or FLAG_WATER
+    const val RHO_SHIFT = 24
+    const val RHO_FRACTION_BITS = 0
 
     fun layerOf(translucent: Boolean, cutout: Boolean): Int = when {
         cutout -> LAYER_CUTOUT
@@ -37,8 +47,12 @@ object TriangleRecord {
         emissionLevel: Float = 0f,
         tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
         thin: Boolean = false,
+        faceFlags: Int = 0,
+        texelsPerBlock: Float = 0f,
+        rainReach: Int = 0,
     ) {
-        var flags = layer and LAYER_MASK
+        var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or
+            packRho(texelsPerBlock) or ((rainReach and 0xFF00) shl 8)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
         out[base] = u0.toRawBits()
@@ -52,7 +66,7 @@ object TriangleRecord {
         out[base + 8] = packSnorm2x16(nx, ny)
         out[base + 9] = packSnorm2x16(nz, 0f)
         out[base + 10] = 0
-        out[base + 11] = packUnorm4x8(tintR, tintG, tintB, 0f)
+        out[base + 11] = packUnorm4x8(tintR, tintG, tintB, 0f) or ((rainReach and 0xFF) shl 24)
     }
 
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
@@ -103,6 +117,36 @@ object TriangleRecord {
             out[1] = 1f
             out[2] = 0f
         }
+    }
+
+    fun packRho(texelsPerBlock: Float): Int {
+        if (!(texelsPerBlock > 0f)) return 0
+        val fixed = (texelsPerBlock * (1 shl RHO_FRACTION_BITS)).roundToInt().coerceAtMost(0xFF)
+        return fixed shl RHO_SHIFT
+    }
+
+    fun unpackRho(flags: Int): Float = (flags ushr RHO_SHIFT).toFloat() / (1 shl RHO_FRACTION_BITS)
+
+    fun thicknessCode(flags: Int): Int = (flags and THICKNESS_MASK) ushr THICKNESS_SHIFT
+
+    fun texelsPerBlock(positionsAndUvs: FloatArray, p: Int, atlasWidth: Int, atlasHeight: Int): Float {
+        val ax = positionsAndUvs[p + 3] - positionsAndUvs[p]
+        val ay = positionsAndUvs[p + 4] - positionsAndUvs[p + 1]
+        val az = positionsAndUvs[p + 5] - positionsAndUvs[p + 2]
+        val bx = positionsAndUvs[p + 6] - positionsAndUvs[p]
+        val by = positionsAndUvs[p + 7] - positionsAndUvs[p + 1]
+        val bz = positionsAndUvs[p + 8] - positionsAndUvs[p + 2]
+        val cx = ay * bz - az * by
+        val cy = az * bx - ax * bz
+        val cz = ax * by - ay * bx
+        val positionArea = sqrt(cx * cx + cy * cy + cz * cz)
+        val du1 = (positionsAndUvs[p + 11] - positionsAndUvs[p + 9]) * atlasWidth
+        val dv1 = (positionsAndUvs[p + 12] - positionsAndUvs[p + 10]) * atlasHeight
+        val du2 = (positionsAndUvs[p + 13] - positionsAndUvs[p + 9]) * atlasWidth
+        val dv2 = (positionsAndUvs[p + 14] - positionsAndUvs[p + 10]) * atlasHeight
+        val texelArea = kotlin.math.abs(du1 * dv2 - dv1 * du2)
+        if (!(positionArea > 1e-8f) || !texelArea.isFinite()) return 0f
+        return sqrt(texelArea / positionArea)
     }
 
 

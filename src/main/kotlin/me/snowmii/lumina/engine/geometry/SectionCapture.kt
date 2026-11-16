@@ -6,8 +6,19 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.client.renderer.block.BlockAndTintGetter
+import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
 import net.minecraft.core.BlockPos
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import net.minecraft.world.level.Level
+import net.minecraft.world.level.LightLayer
+import net.minecraft.world.level.biome.Biome
+import net.minecraft.world.level.levelgen.Heightmap
+import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.IceBlock
+import net.minecraft.world.level.block.StainedGlassPaneBlock
 import net.minecraft.world.level.block.StainedGlassBlock
 import net.minecraft.world.level.block.TintedGlassBlock
 import net.minecraft.world.level.block.TransparentBlock
@@ -66,6 +77,47 @@ private class CaptureScratch {
 private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
 private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
+interface RainProbe {
+    fun rainsInBiome(pos: BlockPos): Boolean
+
+    fun lowestOpenY(x: Int, z: Int): Int
+
+    companion object {
+        val NEVER = object : RainProbe {
+            override fun rainsInBiome(pos: BlockPos) = false
+            override fun lowestOpenY(x: Int, z: Int) = Int.MAX_VALUE
+        }
+
+        fun of(level: Level, origin: BlockPos): RainProbe = CachedRainProbe(level, origin)
+    }
+}
+
+private const val SKY_LIGHT_DRY = 13
+private const val SKY_LIGHT_RANGE = 2f
+private const val RAIN_CORNER_MAX = 15
+private const val HEIGHT_CACHE_RADIUS = 1
+private const val HEIGHT_CACHE_SPAN = SECTION_SIZE + 2 * HEIGHT_CACHE_RADIUS + 1
+
+private class CachedRainProbe(private val level: Level, origin: BlockPos) : RainProbe {
+    private val minX = origin.x - HEIGHT_CACHE_RADIUS
+    private val minZ = origin.z - HEIGHT_CACHE_RADIUS
+    private val heights = IntArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN) { Int.MIN_VALUE }
+
+    override fun rainsInBiome(pos: BlockPos) =
+        level.getBiome(pos).value().getPrecipitationAt(pos, level.seaLevel) == Biome.Precipitation.RAIN
+
+    override fun lowestOpenY(x: Int, z: Int): Int {
+        val cx = x - minX
+        val cz = z - minZ
+        if (cx !in 0..<HEIGHT_CACHE_SPAN || cz !in 0..<HEIGHT_CACHE_SPAN) {
+            return level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+        }
+        val index = cz * HEIGHT_CACHE_SPAN + cx
+        if (heights[index] == Int.MIN_VALUE) heights[index] = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+        return heights[index]
+    }
+}
+
 fun interface SectionQuadConsumer {
     fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int)
 }
@@ -81,6 +133,7 @@ fun captureSectionQuads(
     epoch: Long,
     sourceRevision: Long,
     publish: (SectionCapture) -> Unit,
+    rain: RainProbe = RainProbe.NEVER,
     walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
     val scratch = captureScratch.get()
@@ -98,14 +151,16 @@ fun captureSectionQuads(
         val emission = if (meshEmission > 0 || mapped) 1f else 0f
         if (emission != 0f) emitters.add(cell, meshEmission / 15f, quadArea(vertices),
             PbrMaterialAtlases.emissiveCoverage(uvs), quadOnCellBoundary(vertices))
-        if (translucent &&
-            (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))) {
-            colors.fill(1f)
-        }
+        val water = translucent &&
+            (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))
+        if (water) colors.fill(1f)
         val cutout = layer == ChunkSectionLayer.CUTOUT
         val thin = isThinSheet(region, origin, vertices, scratch.pos)
-        builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout, thin)
-        builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout, thin)
+        val faceFlags = faceFlags(region, origin, vertices, translucent, water, scratch.pos)
+        val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos)
+        builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
+        builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout, thin,
+            faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, rainReach)
     })
     builder.resolveEmission(emitters::emission)
     publish(SectionCapture(epoch, builder.borrowHw(),
@@ -126,6 +181,168 @@ private fun isThinSheet(
     return !region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)).canOcclude()
 }
 
+private const val MAX_GLASS_RUN = 14
+
+private fun inCaptureRegion(x: Int, y: Int, z: Int) =
+    x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
+
+private fun isWaterCell(state: BlockState) = state.fluidState.type.isSame(Fluids.WATER)
+
+private fun isGlassPane(state: BlockState) = state.block == Blocks.GLASS_PANE || state.block is StainedGlassPaneBlock
+
+private fun isReflectiveSlab(state: BlockState) =
+    state.block is TransparentBlock || state.block is IceBlock || isGlassPane(state)
+
+private fun faceFlags(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    vertices: FloatArray,
+    translucent: Boolean,
+    water: Boolean,
+    pos: BlockPos.MutableBlockPos,
+): Int {
+    var flags = if (water) TriangleRecord.FLAG_WATER else 0
+    val fx = EmissiveCellResolver.blockBehindQuad(vertices, 0, 0.01f)
+    val fy = EmissiveCellResolver.blockBehindQuad(vertices, 1, 0.01f)
+    val fz = EmissiveCellResolver.blockBehindQuad(vertices, 2, 0.01f)
+    if (!inCaptureRegion(fx, fy, fz)) return flags
+    pos.set(origin.x + fx, origin.y + fy, origin.z + fz)
+    val frontWater = isWaterCell(region.getBlockState(pos))
+    if (frontWater) flags = flags or TriangleRecord.FLAG_SUBMERGED
+    if (!translucent || water) return flags
+    return flags or glassFlags(region, origin, vertices, frontWater, pos)
+}
+
+internal fun cornerRainReach(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    vertices: FloatArray,
+    rain: RainProbe,
+    pos: BlockPos.MutableBlockPos,
+): Int {
+    if (rain === RainProbe.NEVER) return 0
+    val fx = EmissiveCellResolver.blockBehindQuad(vertices, 0, 0.01f)
+    val fy = EmissiveCellResolver.blockBehindQuad(vertices, 1, 0.01f)
+    val fz = EmissiveCellResolver.blockBehindQuad(vertices, 2, 0.01f)
+    if (!inCaptureRegion(fx, fy, fz)) return 0
+    val bx = EmissiveCellResolver.blockBehindQuad(vertices, 0)
+    val by = EmissiveCellResolver.blockBehindQuad(vertices, 1)
+    val bz = EmissiveCellResolver.blockBehindQuad(vertices, 2)
+    val (faceAxis, upwardInsideBlock) = quadOrientation(vertices, fx == bx && fy == by && fz == bz)
+    val a1 = if (faceAxis == 0) 1 else 0
+    val a2 = if (faceAxis == 2) 1 else 2
+    val frontLocal = when (faceAxis) {
+        0 -> fx
+        1 -> if (upwardInsideBlock) fy + 1 else fy
+        else -> fz
+    }
+    var reach = 0
+    for (corner in 0..3) {
+        val v1 = vertices[corner * 3 + a1]
+        val v2 = vertices[corner * 3 + a2]
+        val lo1 = floor(v1 - 0.05f).toInt()
+        val hi1 = floor(v1 + 0.05f).toInt()
+        val lo2 = floor(v2 - 0.05f).toInt()
+        val hi2 = floor(v2 + 0.05f).toInt()
+        var sum = 0f
+        var samples = 0
+        for (c1 in lo1..hi1) for (c2 in lo2..hi2) {
+            val lx = if (faceAxis == 0) frontLocal else c1
+            val ly = if (faceAxis == 1) frontLocal else if (faceAxis == 0) c1 else c2
+            val lz = if (faceAxis == 2) frontLocal else c2
+            if (!inCaptureRegion(lx, ly, lz)) continue
+            val wx = origin.x + lx
+            val wy = origin.y + ly
+            val wz = origin.z + lz
+            if (region.getBlockState(pos.set(wx, wy, wz)).canOcclude()) continue
+            sum += blockRainExposure(region, rain, wx, wy, wz, pos)
+            samples++
+        }
+        val avg = if (samples > 0) {
+            sum / samples
+        } else {
+            val fallbackY = origin.y + if (upwardInsideBlock && fy < SECTION_SIZE) fy + 1 else fy
+            blockRainExposure(region, rain, origin.x + fx, fallbackY, origin.z + fz, pos)
+        }
+        val level = (avg * RAIN_CORNER_MAX).roundToInt().coerceIn(0, RAIN_CORNER_MAX)
+        reach = reach or (level shl (corner * PackedTriangles.CORNER_REACH_BITS))
+    }
+    return reach
+}
+
+private fun quadOrientation(vertices: FloatArray, insideOwnBlock: Boolean): Pair<Int, Boolean> {
+    val e1x = vertices[3] - vertices[0]
+    val e1y = vertices[4] - vertices[1]
+    val e1z = vertices[5] - vertices[2]
+    val e2x = vertices[6] - vertices[0]
+    val e2y = vertices[7] - vertices[1]
+    val e2z = vertices[8] - vertices[2]
+    val nx = e1y * e2z - e1z * e2y
+    val ny = e1z * e2x - e1x * e2z
+    val nz = e1x * e2y - e1y * e2x
+    val anx = abs(nx)
+    val any = abs(ny)
+    val anz = abs(nz)
+    return when {
+        any >= anx && any >= anz -> 1 to (insideOwnBlock && ny > 0f)
+        anx >= anz -> 0 to false
+        else -> 2 to false
+    }
+}
+
+private fun blockRainExposure(
+    region: BlockAndTintGetter,
+    rain: RainProbe,
+    wx: Int,
+    wy: Int,
+    wz: Int,
+    pos: BlockPos.MutableBlockPos,
+): Float {
+    if (!rain.rainsInBiome(pos.set(wx, wy, wz))) return 0f
+    if (rain.lowestOpenY(wx, wz) <= wy) return 1f
+    val sky = region.getBrightness(LightLayer.SKY, pos)
+    if (sky >= RAIN_CORNER_MAX) return 0f
+    return ((sky - SKY_LIGHT_DRY) / SKY_LIGHT_RANGE).coerceIn(0f, 1f)
+}
+
+private fun glassFlags(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    vertices: FloatArray,
+    frontWater: Boolean,
+    pos: BlockPos.MutableBlockPos,
+): Int {
+    var x = EmissiveCellResolver.blockBehindQuad(vertices, 0)
+    var y = EmissiveCellResolver.blockBehindQuad(vertices, 1)
+    var z = EmissiveCellResolver.blockBehindQuad(vertices, 2)
+    if (!inCaptureRegion(x, y, z)) return 0
+    val own = region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z))
+    if (!isReflectiveSlab(own)) return 0
+    if (isGlassPane(own)) return TriangleRecord.FLAG_REFLECTIVE or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
+    val step = axisStepIntoQuad(vertices) ?: return TriangleRecord.FLAG_REFLECTIVE
+    var run = 0
+    var beyond: BlockState? = own
+    while (beyond != null && isReflectiveSlab(beyond) && !isGlassPane(beyond)) {
+        run++
+        x += step[0]; y += step[1]; z += step[2]
+        beyond = if (inCaptureRegion(x, y, z)) region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)) else null
+    }
+    if (beyond == null) return TriangleRecord.FLAG_REFLECTIVE
+    val thickness = (minOf(run, MAX_GLASS_RUN) + 1) shl TriangleRecord.THICKNESS_SHIFT
+    val mediaDiffer = if (isWaterCell(beyond) != frontWater) TriangleRecord.FLAG_MEDIA_DIFFER else 0
+    return TriangleRecord.FLAG_REFLECTIVE or thickness or mediaDiffer
+}
+
+private fun axisStepIntoQuad(vertices: FloatArray): IntArray? {
+    val step = IntArray(3)
+    for (axis in 0..2) {
+        val front = EmissiveCellResolver.blockBehindQuad(vertices, axis, 0.01f)
+        val behind = EmissiveCellResolver.blockBehindQuad(vertices, axis)
+        step[axis] = behind - front
+    }
+    return if (step.sumOf { kotlin.math.abs(it) } == 1) step else null
+}
+
 fun captureSectionMeshes(
     region: RenderSectionRegion,
     origin: BlockPos,
@@ -141,8 +358,9 @@ fun captureSectionMeshes(
         ))
         return
     }
+    val rain = RainProbe.of((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
     captureSectionQuads(region, origin, sourceCanonical.epoch, sourceCanonical.sourceRevision,
-        publish) { consumer ->
+        publish, rain) { consumer ->
         walkMeshQuads(results) { layer, _, _, vertices, uvs, colors, emission ->
             consumer.accept(layer, vertices, uvs, colors, emission)
         }

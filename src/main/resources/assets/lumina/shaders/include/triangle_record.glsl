@@ -12,6 +12,8 @@ const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
 const uint LUMINA_TRI_FLAG_PLACEMENT_SHADING = 16u;
 const uint LUMINA_TRI_FLAG_THIN = 32u;
 const uint LUMINA_TRI_FLAG_TANGENT = 4096u;
+const uint LUMINA_TRI_FLAG_SUBMERGED = 1u << 13u;
+const uint LUMINA_TRI_FLAG_QUAD_SECOND_TRI = 1u << 14u;
 
 struct LuminaTriangle {
     vec2 uv0;
@@ -26,6 +28,9 @@ struct LuminaTriangle {
     float emissionLevel;
     vec3 tint;
     bool thin;
+    bool submerged;
+    bool secondTri;
+    vec4 rainReach;
 };
 
 float luminaRecordLayer(uvec4 uv2Meta) {
@@ -50,6 +55,16 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
     tri.handedness = (flags & LUMINA_TRI_FLAG_LEFT_HANDED) != 0u ? -1.0 : 1.0;
     tri.placementShading = (flags & LUMINA_TRI_FLAG_PLACEMENT_SHADING) != 0u;
     tri.thin = (flags & LUMINA_TRI_FLAG_THIN) != 0u;
+    tri.submerged = (flags & LUMINA_TRI_FLAG_SUBMERGED) != 0u;
+    tri.secondTri = (flags & LUMINA_TRI_FLAG_QUAD_SECOND_TRI) != 0u;
+    uint rainLow = record.frame.w >> 24u;
+    uint rainHigh = (flags >> 16u) & 255u;
+    tri.rainReach = vec4(
+        float(rainLow & 15u),
+        float((rainLow >> 4u) & 15u),
+        float(rainHigh & 15u),
+        float((rainHigh >> 4u) & 15u)
+    ) / 15.0;
     vec2 normalXy = unpackSnorm2x16(record.frame.x);
     vec2 normalZ = unpackSnorm2x16(record.frame.y);
     tri.normal = vec3(normalXy, normalZ.x);
@@ -58,6 +73,16 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
     tri.emissionLevel = uintBitsToFloat(record.uv2Meta.w);
     tri.tint = unpackUnorm4x8(record.frame.w).rgb;
     return tri;
+}
+
+float luminaQuadRainReach(LuminaTriangle tri, vec2 barycentric) {
+    float u = tri.secondTri ? (1.0 - barycentric.x - barycentric.y) : (barycentric.x + barycentric.y);
+    float v = tri.secondTri ? (1.0 - barycentric.y) : barycentric.y;
+    return mix(
+        mix(tri.rainReach.x, tri.rainReach.y, clamp(u, 0.0, 1.0)),
+        mix(tri.rainReach.w, tri.rainReach.z, clamp(u, 0.0, 1.0)),
+        clamp(v, 0.0, 1.0)
+    );
 }
 
 #endif

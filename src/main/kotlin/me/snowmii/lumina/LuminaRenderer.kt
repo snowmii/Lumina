@@ -1,5 +1,6 @@
 package me.snowmii.lumina
 
+import me.snowmii.lumina.frame.RainWetness
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.textures.FilterMode
@@ -52,6 +53,7 @@ class LuminaRenderer {
     var frameIndex = 0
         private set
     private val levelProjectionMatrix = Matrix4f()
+    private val rainWetness = RainWetness()
     private var projectionCaptured = false
 
     private val pendingHistoryReset = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -129,6 +131,7 @@ class LuminaRenderer {
             (cameraPosition.y - anchor.blockY).toFloat(),
             (cameraPosition.z - anchor.blockZ).toFloat(),
         )
+        val rainLevel = if (LuminaConfig.wetSurfaces) mc.level?.getRainLevel(1f) ?: 0f else 0f
         val giUsed = if (materialAtlas != null) {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI).use {
                 HardwarePathTracer.render(
@@ -162,6 +165,10 @@ class LuminaRenderer {
                         neeAtScene = hwRayScene,
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = currentMipBias(width),
+                        rainWetness = rainWetness.update(
+                            rainLevel, System.nanoTime(),
+                            LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
+                        ),
                     )
                 )
             }

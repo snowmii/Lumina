@@ -4,8 +4,10 @@ class PackedTriangles(
     val count: Int,
     val posUvLight: FloatArray,
     val meta: IntArray,
+    val rainCorners: ShortArray = ShortArray(0),
 ) {
     fun isEmpty(): Boolean = count == 0
+    fun rainReach(index: Int): Int = if (index < rainCorners.size) rainCorners[index].toInt() and 0xFFFF else 0
 
     companion object {
         const val FLOATS_PER_TRI = 19
@@ -13,6 +15,7 @@ class PackedTriangles(
         const val META_TRANSLUCENT = 1 shl 13
         const val META_CUTOUT = 1 shl 14
         const val META_THIN = 1 shl 15
+        private const val META_FACE_FLAGS_SHIFT = 16
         val EMPTY = PackedTriangles(0, FloatArray(0), IntArray(0))
 
         fun opaque(meta: Int): Boolean = meta and META_OPAQUE != 0
@@ -20,6 +23,9 @@ class PackedTriangles(
         fun cutout(meta: Int): Boolean = meta and META_CUTOUT != 0
         fun thin(meta: Int): Boolean = meta and META_THIN != 0
         fun cellIndex(meta: Int): Int = meta and 0xFFF
+        fun faceFlags(meta: Int): Int = meta ushr META_FACE_FLAGS_SHIFT
+        fun metaFaceFlags(faceFlags: Int): Int = (faceFlags and 0xFFFF) shl META_FACE_FLAGS_SHIFT
+        const val CORNER_REACH_BITS = 4
     }
 }
 
@@ -28,10 +34,11 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private var metaCap = initialTris
     private var posUvLight = FloatArray(posCap)
     private var meta = IntArray(metaCap)
+    private var rainCorners = ShortArray(metaCap)
     private val trianglePositions = TrianglePositions(initialTris)
     var count = 0
         private set
-    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + trianglePositions.retainedBytes
+    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + rainCorners.size * Short.SIZE_BYTES + trianglePositions.retainedBytes
 
     fun appendTri(
         vertices: FloatArray,
@@ -46,6 +53,8 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         cellIndex: Int,
         cutout: Boolean = false,
         thin: Boolean = false,
+        faceFlags: Int = 0,
+        cornerRainReach: Int = 0,
     ) {
         if (!trianglePositions.add(vertices, uvs, a, b, c)) return
         ensure(count + 1)
@@ -74,7 +83,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             (if (opaque) PackedTriangles.META_OPAQUE else 0) or
             (if (translucent) PackedTriangles.META_TRANSLUCENT else 0) or
             (if (cutout) PackedTriangles.META_CUTOUT else 0) or
-            (if (thin) PackedTriangles.META_THIN else 0)
+            (if (thin) PackedTriangles.META_THIN else 0) or
+            PackedTriangles.metaFaceFlags(faceFlags)
+        rainCorners[count] = cornerRainReach.toShort()
         count++
     }
 
@@ -96,15 +107,19 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             count,
             posUvLight.copyOf(count * PackedTriangles.FLOATS_PER_TRI),
             meta.copyOf(count),
+            rainCorners.copyOf(count),
         )
     }
 
     internal fun borrowHw(): PackedTriangles =
-        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta)
+        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners)
 
     internal fun matches(triangles: PackedTriangles, positionTolerance: Float): Boolean {
         if (count != triangles.count) return false
-        for (index in 0..<count) if (meta[index] != triangles.meta[index]) return false
+        for (index in 0..<count) {
+            if (meta[index] != triangles.meta[index]) return false
+            if ((rainCorners[index].toInt() and 0xFFFF) != triangles.rainReach(index)) return false
+        }
         for (index in 0..<count * PackedTriangles.FLOATS_PER_TRI) {
             val first = posUvLight[index]
             val second = triangles.posUvLight[index]
@@ -120,6 +135,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         val cap = maxOf(needed * 2, metaCap * 2, 64)
         posUvLight = posUvLight.copyOf(cap * PackedTriangles.FLOATS_PER_TRI)
         meta = meta.copyOf(cap)
+        rainCorners = rainCorners.copyOf(cap)
         metaCap = cap
     }
 

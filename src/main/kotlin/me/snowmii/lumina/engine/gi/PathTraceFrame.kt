@@ -34,4 +34,5 @@ data class PathTraceFrame(
     val neeAtScene: HardwareRayScene? = null,
     val cameraInWater: Boolean = false,
     val mipBias: Float = 0f,
+    val rainWetness: Float = 0f,
 )
