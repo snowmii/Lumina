@@ -80,22 +80,22 @@ class ProfilerGpuTest {
                             profiler.beginFrame(0)
                             context.enqueueOnEngineEncoder(record("old"))
                             profiler.beginFrame(1)
-                            assertEquals("old", profiler.snapshot().spans().single().label().name())
+                            assertEquals("old", profiler.snapshot().spans.single().label.name)
                             val recycled = record("new")
                             profiler.beginFrame(2)
-                            assertTrue(profiler.snapshot().spans().isEmpty(), "old availability must not masquerade as a new write")
+                            assertTrue(profiler.snapshot().spans.isEmpty(), "old availability must not masquerade as a new write")
                             context.enqueueOnEngineEncoder(recycled)
                             profiler.beginFrame(3)
-                            assertEquals("new", profiler.snapshot().spans().single().label().name())
+                            assertEquals("new", profiler.snapshot().spans.single().label.name)
                             val first = record("first")
                             val second = record("second")
                             context.enqueueOnEngineEncoder(first)
                             profiler.beginFrame(4)
-                            assertTrue(profiler.snapshot().spans().isEmpty(), "partial GPU frames must not be published")
+                            assertTrue(profiler.snapshot().spans.isEmpty(), "partial GPU frames must not be published")
                             context.enqueueOnEngineEncoder(second)
                             profiler.beginFrame(5)
-                            assertEquals(setOf("first", "second"), profiler.snapshot().spans().map { it.label().name() }.toSet())
-                            assertTrue(profiler.snapshot().spans().all { it.frame() == 3L })
+                            assertEquals(setOf("first", "second"), profiler.snapshot().spans.map { it.label.name }.toSet())
+                            assertTrue(profiler.snapshot().spans.all { it.frame == 3L })
                             val full = record("full")
                             val full2 = record("full2")
                             val dropped = record("dropped")
@@ -103,8 +103,8 @@ class ProfilerGpuTest {
                             context.enqueueOnEngineEncoder(full2)
                             context.enqueueOnEngineEncoder(dropped)
                             profiler.beginFrame(6)
-                            assertTrue(profiler.snapshot().spans().isEmpty(), "exhausted frames must not become partial averages")
-                            assertEquals(1L, profiler.snapshot().droppedGpuSpans())
+                            assertTrue(profiler.snapshot().spans.isEmpty(), "exhausted frames must not become partial averages")
+                            assertEquals(1L, profiler.snapshot().droppedGpuSpans)
                             val buffer = DeviceBuffer.createDeviceLocal(
                                 device, physical, 8L * 1024 * 1024, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
                             )
@@ -120,18 +120,18 @@ class ProfilerGpuTest {
                                 context.enqueueOnEngineEncoder(begin)
                                 context.enqueueOnEngineEncoder(work)
                                 profiler.beginFrame(7)
-                                assertTrue(profiler.snapshot().spans().isEmpty())
+                                assertTrue(profiler.snapshot().spans.isEmpty())
                                 context.enqueueOnEngineEncoder(end)
                                 profiler.beginFrame(8)
-                                val spans = profiler.snapshot().spans().associateBy { it.label().name() }
+                                val spans = profiler.snapshot().spans.associateBy { it.label.name }
                                 val outer = spans.getValue("frame")
                                 val inner = spans.getValue("fill")
-                                assertEquals(outer.id(), inner.parent())
-                                assertEquals(outer.frame(), inner.frame())
-                                assertTrue(inner.durationNanos() > 0, "real GPU work must have nonzero elapsed time")
-                                val offset = (inner.startTick() - outer.startTick()) * profiler.snapshot().gpuNanosPerTick()
+                                assertEquals(outer.id, inner.parent)
+                                assertEquals(outer.frame, inner.frame)
+                                assertTrue(inner.durationNanos > 0, "real GPU work must have nonzero elapsed time")
+                                val offset = (inner.startTick - outer.startTick) * profiler.snapshot().gpuNanosPerTick
                                 assertTrue(offset >= 0)
-                                assertTrue(offset + inner.durationNanos() <= outer.durationNanos() + 2,
+                                assertTrue(offset + inner.durationNanos <= outer.durationNanos + 2,
                                     "nested GPU interval must fit in its parent across command buffers")
 
                                 val siblings = context.allocateRecordingCommandBuffer()
@@ -141,12 +141,12 @@ class ProfilerGpuTest {
                                 profiler.gpu(siblings, profiler.label("copy")).close()
                                 context.enqueueOnEngineEncoder(siblings)
                                 profiler.beginFrame(9)
-                                val adjacent = profiler.snapshot().spans().associateBy { it.label().name() }
+                                val adjacent = profiler.snapshot().spans.associateBy { it.label.name }
                                 val taker = adjacent.getValue("taker")
                                 val copy = adjacent.getValue("copy")
-                                val startDelta = (copy.startTick() - taker.startTick()) * profiler.snapshot().gpuNanosPerTick()
+                                val startDelta = (copy.startTick - taker.startTick) * profiler.snapshot().gpuNanosPerTick
                                 assertTrue(startDelta >= 0, "TOP timestamps preserve command order")
-                                assertTrue(startDelta + copy.durationNanos() + 2 >= taker.durationNanos(),
+                                assertTrue(startDelta + copy.durationNanos + 2 >= taker.durationNanos,
                                     "the following BOTTOM timestamp must include preceding work completion")
                             } finally {
                                 buffer.destroy(device)
@@ -163,14 +163,14 @@ class ProfilerGpuTest {
                                 if (index != 16) context.enqueueOnEngineEncoder(command)
                             }
                             profiler.beginFrame(1)
-                            assertEquals(1, profiler.snapshot().pendingGpuSpans())
-                            assertTrue(profiler.snapshot().spans().isEmpty(), "incomplete frame stays unpublished")
+                            assertEquals(1, profiler.snapshot().pendingGpuSpans)
+                            assertTrue(profiler.snapshot().spans.isEmpty(), "incomplete frame stays unpublished")
                             context.enqueueOnEngineEncoder(commands[16])
                             profiler.beginFrame(2)
-                            val spans = profiler.snapshot().spans()
+                            val spans = profiler.snapshot().spans
                             assertEquals(35, spans.size)
-                            assertEquals((0..<35).map { "batch-$it" }.toSet(), spans.map { it.label().name() }.toSet())
-                            assertTrue(spans.all { it.frame() == 0L })
+                            assertEquals((0..<35).map { "batch-$it" }.toSet(), spans.map { it.label.name }.toSet())
+                            assertTrue(spans.all { it.frame == 0L })
                         }
                     } finally {
                         VK10.vkDestroyCommandPool(device, pool, null)

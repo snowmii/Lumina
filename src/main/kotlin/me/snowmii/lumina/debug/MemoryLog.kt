@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory
 import java.lang.management.BufferPoolMXBean
 import java.lang.management.ManagementFactory
 import javax.management.ObjectName
-import me.snowmii.lumina.Lumina
 
 internal object MemoryLog {
     private val logger = LoggerFactory.getLogger("lumina-memory")

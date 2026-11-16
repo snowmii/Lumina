@@ -15,14 +15,14 @@ class TokenRingAllocatorTest {
         val second = ring.allocate(128, 16)
         ring.seal(GpuCompletionToken(1, 2))
 
-        assertEquals(0, first.offset())
-        assertEquals(128, second.offset())
+        assertEquals(0, first.offset)
+        assertEquals(128, second.offset)
         assertFailsWith<IllegalStateException> { ring.allocate(16, 16) }
         assertEquals(256, ring.liveBytes())
 
         ring.reclaim(GpuCompletionToken(1, 1))
         assertEquals(128, ring.liveBytes())
-        assertEquals(0, ring.allocate(64, 16).offset())
+        assertEquals(0, ring.allocate(64, 16).offset)
         assertEquals(192, ring.liveBytes())
         ring.abortPending()
         ring.reclaim(GpuCompletionToken(1, 2))
@@ -36,7 +36,7 @@ class TokenRingAllocatorTest {
         ring.allocate(64, 16)
         ring.abortPending()
 
-        assertEquals(0, ring.allocate(256, 16).offset())
+        assertEquals(0, ring.allocate(256, 16).offset)
     }
 
     @Test

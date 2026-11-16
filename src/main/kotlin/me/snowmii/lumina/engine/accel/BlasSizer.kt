@@ -112,9 +112,9 @@ internal object BlasSizer {
         opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
     ): AccelerationBuildCost {
         val alignments = activeAlignments
-        val addressAlignment = alignments?.bufferDeviceAddress() ?: 64L
-        val storageAlignment = alignments?.accelerationStructureStorage() ?: 256L
-        val scratchAlignment = alignments?.scratch() ?: 128L
+        val addressAlignment = alignments?.bufferDeviceAddress ?: 64L
+        val storageAlignment = alignments?.accelerationStructureStorage ?: 256L
+        val scratchAlignment = alignments?.scratch ?: 128L
         val vertices = budgetAligned(prepared.vertices.size.toLong() * Float.SIZE_BYTES, addressAlignment)
         val metadata = budgetAligned(fallbackRecordWords.toLong() * Int.SIZE_BYTES, addressAlignment)
         return AccelerationBuildCost(

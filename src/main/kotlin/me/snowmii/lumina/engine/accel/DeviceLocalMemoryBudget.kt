@@ -7,8 +7,8 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VkExtensionProperties
 import org.lwjgl.vulkan.VkPhysicalDevice
-import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties
 import org.lwjgl.vulkan.VkPhysicalDeviceMemoryBudgetPropertiesEXT
+import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties
 import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties2
 import java.nio.ByteBuffer
 

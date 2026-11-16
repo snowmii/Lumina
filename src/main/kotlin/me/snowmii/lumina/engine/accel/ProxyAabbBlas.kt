@@ -8,7 +8,6 @@ import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
-import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR
@@ -19,6 +18,7 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
 import org.lwjgl.vulkan.VkDeviceOrHostAddressKHR
 import org.lwjgl.vulkan.VkMemoryBarrier
+import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 
 internal class ProxyAabbBlas private constructor(
     private val context: VulkanContext,
@@ -40,7 +40,7 @@ internal class ProxyAabbBlas private constructor(
         fun record(context: VulkanContext, command: VkCommandBuffer): ProxyAabbBlas {
             val device = context.requireVkDevice()
             val physical = context.requireVkPhysicalDevice()
-            val scratchAlignment = VulkanAlignments.query(device, physical).scratch()
+            val scratchAlignment = VulkanAlignments.query(device, physical).scratch
             var input: DeviceBuffer? = null
             var storage: DeviceBuffer? = null
             var scratch: DeviceBuffer? = null

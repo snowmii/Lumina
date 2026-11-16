@@ -48,7 +48,7 @@ class GpuCompletionTokenTest {
         )
 
         assertFailsWith<IllegalStateException> { context.enqueueOnEngineEncoder(null) }
-        assertEquals(0L, context.lastSubmittedToken().value())
+        assertEquals(0L, context.lastSubmittedToken().value)
     }
 
     @Test

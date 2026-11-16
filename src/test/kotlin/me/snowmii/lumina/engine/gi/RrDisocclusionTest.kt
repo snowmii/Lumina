@@ -213,7 +213,7 @@ internal object RrDisocclusionVulkanChecks {
                     val consumer = context.allocateRecordingCommandBuffer()
                     copyOut(consumer, binding, frame)
                     val consumed = context.enqueueOnEngineEncoder(consumer)
-                    assertTrue(consumed.value() > produced.value())
+                    assertTrue(consumed.value > produced.value)
                     assertTrue(!context.isComplete(consumed))
                 }
                 assertNotSame(retained, field("storage"))

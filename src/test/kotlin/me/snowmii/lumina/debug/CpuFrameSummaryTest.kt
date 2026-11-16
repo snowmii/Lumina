@@ -40,7 +40,7 @@ class CpuFrameSummaryTest {
         window.add(span(3, "frame", 20), 1_000_000_000)
         window.add(span(21, "frame", 30), 2_000_000_000)
         window.trim(4_000_000_000)
-        assertEquals(listOf(3L, 21L), window.spans().map { it.first().frame() })
+        assertEquals(listOf(3L, 21L), window.spans().map { it.first().frame })
         window.trim(6_000_000_000)
         assertTrue(window.spans().isEmpty())
     }

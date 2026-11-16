@@ -138,9 +138,9 @@ object LuminaFrameProfiler {
         }
         cpu(Zone.PROFILE_PROCESS).use {
             val snapshot = active.profiler.snapshot()
-            pendingGpuSpans = snapshot.pendingGpuSpans().toLong()
-            droppedGpuSpans = snapshot.droppedGpuSpans()
-            recordFrames(snapshot.spans())
+            pendingGpuSpans = snapshot.pendingGpuSpans.toLong()
+            droppedGpuSpans = snapshot.droppedGpuSpans
+            recordFrames(snapshot.spans)
             capture?.accept(snapshot, active.profiler::gpuElapsedNanos)
             if (capture?.isFinished == true) {
                 net.minecraft.client.Minecraft.getInstance().stop()
@@ -457,8 +457,8 @@ object LuminaFrameProfiler {
         if (spans.isEmpty()) return
         val now = System.nanoTime()
         for (span in spans) {
-            if (span.domain() == ProfileSpan.Domain.GPU) ReferenceScenario.recordGpu(span.label().name(), span.durationNanos())
-            val target = if (span.domain() == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
+            if (span.domain == ProfileSpan.Domain.GPU) ReferenceScenario.recordGpu(span.label.name, span.durationNanos)
+            val target = if (span.domain == ProfileSpan.Domain.CPU) cpuFrames else gpuFrames
             target.add(span, now)
         }
         trimFrames(now)
@@ -501,9 +501,9 @@ internal class ProfileFrameWindow {
     private val frames = LinkedHashMap<Long, Entry>()
 
     fun add(span: ProfileSpan, now: Long) {
-        val entry = frames.getOrPut(span.frame()) { Entry(now) }
+        val entry = frames.getOrPut(span.frame) { Entry(now) }
         entry.spans.add(span)
-        entry.values.addTo(span.label().name(), span.durationNanos())
+        entry.values.addTo(span.label.name, span.durationNanos)
     }
 
     fun spans(): List<List<ProfileSpan>> = frames.values.map { it.spans }
@@ -525,7 +525,7 @@ private fun frameValues(frame: List<ProfileSpan>): Object2LongMap<String> {
     val map = Object2LongOpenHashMap<String>(frame.size)
     map.defaultReturnValue(0L)
     for (span in frame) {
-        map.addTo(span.label().name(), span.durationNanos())
+        map.addTo(span.label.name, span.durationNanos)
     }
     return map
 }
@@ -555,7 +555,7 @@ private fun summarizeFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZon
     summarizeValues(frames.map(::frameValues))
 
 internal fun summarizeCpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> {
-    val complete = frames.filter { frame -> frame.any { it.label().name() == LuminaFrameProfiler.Zone.FRAME.text } }
+    val complete = frames.filter { frame -> frame.any { it.label.name == LuminaFrameProfiler.Zone.FRAME.text } }
     return summarizeFrames(complete)
 }
 

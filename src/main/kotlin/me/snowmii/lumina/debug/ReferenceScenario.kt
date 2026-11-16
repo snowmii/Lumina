@@ -1,5 +1,7 @@
 package me.snowmii.lumina.debug
 
+import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.minecraft.client.Minecraft
 import org.slf4j.LoggerFactory
@@ -10,8 +12,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.math.pow
-import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.LuminaConfig
 
 internal object ReferenceScenario {
     private val logger = LoggerFactory.getLogger("lumina-reference")

@@ -5,8 +5,8 @@ import com.mojang.renderpearl.api.pipeline.ColorTargetState
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import com.mojang.renderpearl.api.pipeline.UniformType
-import net.minecraft.client.renderer.RenderPipelines
 import me.snowmii.lumina.Lumina
+import net.minecraft.client.renderer.RenderPipelines
 
 object Pipelines {
     private val inputs = BindGroupLayout.builder()

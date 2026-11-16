@@ -1,9 +1,9 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaConfig;
-import me.snowmii.lumina.LuminaRenderState;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;

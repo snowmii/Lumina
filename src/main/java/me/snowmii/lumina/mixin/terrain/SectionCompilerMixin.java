@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin.terrain;
 
+import com.mojang.blaze3d.vertex.VertexSorting;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.engine.geometry.GeometryCapture;
@@ -14,7 +15,6 @@ import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
-import com.mojang.blaze3d.vertex.VertexSorting;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;

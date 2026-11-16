@@ -17,7 +17,7 @@ class AccelerationOwnershipTest {
         private val tokens = listOf(context.lastSubmittedToken()) + (1..12).map { context.enqueueOnEngineEncoder(null) }
         fun token(value: Int): GpuCompletionToken = tokens[value]
         fun collect(value: Int) {
-            while (context.completedToken().value() < value) callbacks.removeFirst().run()
+            while (context.completedToken().value < value) callbacks.removeFirst().run()
         }
     }
     @Test

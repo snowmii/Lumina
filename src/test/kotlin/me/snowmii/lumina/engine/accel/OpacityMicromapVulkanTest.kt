@@ -271,7 +271,7 @@ class OpacityMicromapVulkanTest {
                 val micromap = OpacityMicromap.create(device, opacity, arena::allocate)
                 cleanup.addFirst { micromap.close() }
                 val sizing = BlasSizer.querySizing(intArrayOf(1), 0, opacity = opacity, micromapHandle = micromap.handle)
-                val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), alignments.scratch())
+                val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), alignments.scratch)
                 val begin = VkCommandBufferBeginInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                 assertEquals(VK_SUCCESS, vkBeginCommandBuffer(cmd, begin))
                 val indices = micromap.record(cmd, opacity, scratch.deviceAddress(), ::upload)
@@ -287,7 +287,7 @@ class OpacityMicromapVulkanTest {
                     vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
                         info[0], stack.ints(1), sizes)
                     assertTrue(sizes.buildScratchSize() <= scratch.size)
-                    val storage = alloc(sizes.accelerationStructureSize(), alignments.accelerationStructureStorage())
+                    val storage = alloc(sizes.accelerationStructureSize(), alignments.accelerationStructureStorage)
                     val result = AccelerationStructure.createOnRange(device, storage.range, type)
                     cleanup.addFirst { result.destroy() }
                     info[0].dstAccelerationStructure(result.handle())

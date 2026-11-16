@@ -1,0 +1,178 @@
+package me.snowmii.lumina.vk
+
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VK12
+import org.lwjgl.vulkan.VkCommandBuffer
+import org.lwjgl.vulkan.VkDevice
+import org.lwjgl.vulkan.VkPhysicalDevice
+import java.util.TreeMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.function.Consumer
+import java.util.function.Supplier
+
+class VulkanContext private constructor(
+    val vkPhysicalDevice: VkPhysicalDevice?,
+    private val vkDevice: VkDevice?,
+    val graphicsQueueHandle: Long,
+    val graphicsQueueFamily: Int,
+    val timestampPeriod: Double,
+    private val recordingCommandBufferSource: Supplier<out VkCommandBuffer?>,
+    private val submittedCommandBufferSink: Consumer<VkCommandBuffer?>,
+    private val completedSubmitRetirementSink: Consumer<Runnable>?,
+) {
+    init {
+        require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
+    }
+
+    private val contextId = nextContextId.incrementAndGet()
+    private val submittedToken = AtomicLong()
+    private val completedToken = AtomicLong()
+    private val retirements = TreeMap<Long, ArrayList<Runnable>>()
+
+    fun requireVkDevice(): VkDevice =
+        checkNotNull(vkDevice) { "VulkanContext has no live VkDevice (handle-only context)" }
+
+    fun requireVkPhysicalDevice(): VkPhysicalDevice =
+        checkNotNull(vkPhysicalDevice) { "VulkanContext has no live VkPhysicalDevice (handle-only context)" }
+
+    fun allocateRecordingCommandBuffer(): VkCommandBuffer =
+        checkNotNull(recordingCommandBufferSource.get()) { "VulkanContext did not supply a command buffer" }
+
+    fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): GpuCompletionToken {
+        submittedCommandBufferSink.accept(commandBuffer)
+        val value = submittedToken.incrementAndGet()
+        completedSubmitRetirementSink?.accept { complete(value) }
+        return GpuCompletionToken(contextId, value)
+    }
+
+    fun lastSubmittedToken(): GpuCompletionToken = GpuCompletionToken(contextId, submittedToken.get())
+
+    fun completedToken(): GpuCompletionToken = GpuCompletionToken(contextId, completedToken.get())
+
+    fun isComplete(token: GpuCompletionToken): Boolean {
+        requireOwnToken(token)
+        return completedToken.get() >= token.value
+    }
+
+    private fun requireOwnToken(token: GpuCompletionToken) {
+        require(token.contextId == contextId) { "Completion token belongs to another Vulkan context" }
+        require(token.value <= submittedToken.get()) { "Completion token has not been submitted" }
+    }
+
+    fun retire(token: GpuCompletionToken, destroy: Runnable) {
+        requireOwnToken(token)
+        check(completedSubmitRetirementSink != null || isComplete(token)) {
+            "VulkanContext has no engine completion source"
+        }
+        val runNow = synchronized(retirements) {
+            val complete = completedToken.get() >= token.value
+            if (!complete) retirements.computeIfAbsent(token.value) { ArrayList() }.add(destroy)
+            complete
+        }
+        if (runNow) destroy.run()
+    }
+
+    private fun complete(value: Long) {
+        completedToken.accumulateAndGet(value, ::maxOf)
+        val ready = ArrayList<Runnable>()
+        synchronized(retirements) {
+            val completed = retirements.headMap(completedToken.get(), true)
+            for (batch in completed.values) ready.addAll(batch)
+            completed.clear()
+        }
+        var failure: Throwable? = null
+        for (retirement in ready) {
+            try {
+                retirement.run()
+            } catch (thrown: Throwable) {
+                if (thrown !is RuntimeException && thrown !is Error) throw thrown
+                if (failure == null) failure = thrown else failure.addSuppressed(thrown)
+            }
+        }
+        if (failure != null) throw failure
+    }
+
+    fun waitForDeviceIdle() {
+        VulkanMemory.checkVk(VK10.vkDeviceWaitIdle(requireVkDevice()), "vkDeviceWaitIdle")
+    }
+
+    fun completeAfterDeviceIdle() {
+        complete(submittedToken.get())
+    }
+
+    companion object {
+        private val nextContextId = AtomicLong()
+        private val listeners = ArrayList<Consumer<VulkanContext>>()
+        @Volatile private var currentContext: VulkanContext? = null
+
+        @JvmStatic
+        fun getCurrent(): VulkanContext? = currentContext
+
+        @JvmStatic
+        fun register(context: VulkanContext) {
+            synchronized(VulkanContext::class.java) {
+                currentContext = context
+                for (listener in listeners) listener.accept(context)
+            }
+        }
+
+        @JvmStatic
+        fun onRegistered(listener: Consumer<VulkanContext>) {
+            synchronized(VulkanContext::class.java) {
+                listeners.add(listener)
+                currentContext?.let(listener::accept)
+            }
+        }
+
+        @JvmStatic
+        fun capture(device: VulkanDevice): VulkanContext? {
+            val vkDevice = device.vkDevice()
+            val physicalDevice = vkDevice.physicalDevice
+            val queueHandle = device.graphicsQueue().vkQueue().address()
+            val queueFamily = device.graphicsQueue().queueFamilyIndex()
+            if (device.instance().vkInstance().address() == 0L || physicalDevice.address() == 0L ||
+                vkDevice.address() == 0L || queueHandle == 0L || queueFamily < 0
+            ) return null
+
+            val encoder = device.createCommandEncoder()
+            return VulkanContext(
+                physicalDevice, vkDevice, queueHandle, queueFamily, device.deviceInfo.timestampPeriod().toDouble(),
+                encoder::allocateAndBeginTransientCommandBuffer,
+                { commandBuffer ->
+                    requireNotNull(commandBuffer)
+                    VulkanMemory.checkVk(VK12.vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer")
+                    encoder.execute(commandBuffer)
+                },
+                { destroy -> encoder.queueForDestroy(destroy::run) },
+            )
+        }
+
+        @JvmStatic
+        fun fromCapturedDevice(
+            vkPhysicalDevice: VkPhysicalDevice,
+            vkDevice: VkDevice,
+            vkQueue: Long,
+            graphicsQueueFamily: Int,
+            commandBufferSource: Supplier<VkCommandBuffer>,
+            commandBufferSink: Consumer<VkCommandBuffer>,
+            completedSubmitRetirementSink: Consumer<Runnable>,
+        ): VulkanContext = VulkanContext(
+            vkPhysicalDevice, vkDevice, vkQueue, graphicsQueueFamily, 0.0,
+            commandBufferSource, { commandBuffer -> commandBufferSink.accept(requireNotNull(commandBuffer)) },
+            completedSubmitRetirementSink,
+        )
+
+        @JvmStatic
+        fun fromNativeHandles(
+            vkQueue: Long,
+            graphicsQueueFamily: Int,
+            commandBufferSource: Supplier<out VkCommandBuffer?>,
+            commandBufferSink: Consumer<VkCommandBuffer?>,
+            completedSubmitRetirementSink: Consumer<Runnable>?,
+        ): VulkanContext = VulkanContext(
+            null, null, vkQueue, graphicsQueueFamily, 0.0,
+            commandBufferSource, commandBufferSink, completedSubmitRetirementSink,
+        )
+    }
+}

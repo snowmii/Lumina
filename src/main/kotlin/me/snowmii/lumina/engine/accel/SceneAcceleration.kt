@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.TriangleRecord
@@ -29,8 +28,8 @@ import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
 import org.lwjgl.vulkan.VkDeviceOrHostAddressKHR
 import org.lwjgl.vulkan.VkPhysicalDevice
 import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties
-import java.nio.ByteBuffer
 import org.slf4j.LoggerFactory
+import java.nio.ByteBuffer
 import kotlin.math.max
 
 internal fun tlasSlotCapacity(neededInstances: Int): Int {
@@ -69,7 +68,7 @@ internal class SceneAcceleration(
     private val physicalDevice: VkPhysicalDevice = context.requireVkPhysicalDevice()
     private val uploadArena = GpuUploadArena(context, UPLOAD_ARENA_BYTES)
     private val alignments = VulkanAlignments.query(device, physicalDevice)
-    private val scratchAlign = alignments.scratch()
+    private val scratchAlign = alignments.scratch
 
     init {
         BlasSizer.setContext(device, physicalDevice, alignments)
@@ -715,7 +714,7 @@ internal class SceneAcceleration(
                 else fallbackAddress + input.accel.attrs.size * Int.SIZE_BYTES.toLong()
             accelerationStorage = persistentArena.allocate(
                 storageBytes,
-                alignments.accelerationStructureStorage(),
+                alignments.accelerationStructureStorage,
             )
             acceleration = AccelerationStructure.createOnRange(
                 device,
@@ -927,7 +926,7 @@ internal class SceneAcceleration(
 
     private fun uploadTransientFloatArray(cmd: VkCommandBuffer, data: FloatArray): Long {
         val size = (data.size * Float.SIZE_BYTES).coerceAtLeast(Float.SIZE_BYTES).toLong()
-        val range = transientArena.allocate(size, alignments.bufferDeviceAddress())
+        val range = transientArena.allocate(size, alignments.bufferDeviceAddress)
         uploadInto(cmd, range) { dst ->
             dst.asFloatBuffer().put(data)
             dst.position(data.size * Float.SIZE_BYTES)
@@ -946,7 +945,7 @@ internal class SceneAcceleration(
         return slice
     }
 
-    private fun recordAlignment(): Long = max(alignments.bufferDeviceAddress(), TriangleRecord.DEVICE_ALIGNMENT)
+    private fun recordAlignment(): Long = max(alignments.bufferDeviceAddress, TriangleRecord.DEVICE_ALIGNMENT)
 
     private fun uploadInto(
         cmd: VkCommandBuffer,
@@ -1030,7 +1029,7 @@ internal class SceneAcceleration(
         val tlasSizing = queryTlasSizing(totalCapacity)
         val storage = allocPersistent(
             tlasSizing.storageBytes,
-            alignments.accelerationStructureStorage(),
+            alignments.accelerationStructureStorage,
         )
         val tlas = try {
             AccelerationStructure.createOnRange(
@@ -1046,12 +1045,12 @@ internal class SceneAcceleration(
         var geometryTableBuf: GpuBufferArena.Slice? = null
         try {
             instancesBuf = allocPersistent(
-                budgetAligned(totalCapacity * 64L, alignments.instanceData()),
-                alignments.instanceData(),
+                budgetAligned(totalCapacity * 64L, alignments.instanceData),
+                alignments.instanceData,
             )
             geometryTableBuf = allocPersistent(
-                budgetAligned(totalCapacity * SLOT_GEOMETRY_BYTES, alignments.bufferDeviceAddress()),
-                alignments.bufferDeviceAddress(),
+                budgetAligned(totalCapacity * SLOT_GEOMETRY_BYTES, alignments.bufferDeviceAddress),
+                alignments.bufferDeviceAddress,
             )
             return FrameSlot(
                 index = index,

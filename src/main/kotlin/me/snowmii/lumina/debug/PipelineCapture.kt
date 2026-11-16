@@ -106,16 +106,16 @@ internal class PipelineCapture(
 
     fun accept(snapshot: ProfileSnapshot, elapsedNanos: (Long, Long) -> Long) {
         if (finished) return
-        timestampPeriodNs = snapshot.gpuNanosPerTick()
-        droppedSpans = snapshot.droppedGpuSpans()
+        timestampPeriodNs = snapshot.gpuNanosPerTick
+        droppedSpans = snapshot.droppedGpuSpans
         val gpuByFrame = LinkedHashMap<Long, MutableList<ProfileSpan>>()
-        for (span in snapshot.spans()) {
-            if (span.domain() == ProfileSpan.Domain.CPU) timings.recordCpuSpan(span)
-            else gpuByFrame.getOrPut(span.frame()) { ArrayList() }.add(span)
+        for (span in snapshot.spans) {
+            if (span.domain == ProfileSpan.Domain.CPU) timings.recordCpuSpan(span)
+            else gpuByFrame.getOrPut(span.frame) { ArrayList() }.add(span)
         }
         timings.trim()
         for ((id, spans) in gpuByFrame) {
-            if (spans.none { it.label().name() in CAPTURE_FRAME_STAGES }) continue
+            if (spans.none { it.label.name in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
             val frameTiming = timings.take(id)
             val now = nanoTime()
@@ -126,7 +126,7 @@ internal class PipelineCapture(
                 seen++
                 continue
             }
-            frames += captureFrame(id, spans, snapshot.gpuNanosPerTick(), elapsedNanos)
+            frames += captureFrame(id, spans, snapshot.gpuNanosPerTick, elapsedNanos)
                 .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming)
             if (frames.size < frameCount) continue
             finish()
@@ -155,14 +155,14 @@ internal class CaptureFrameTimings {
     }
 
     fun recordCpu(spans: List<ProfileSpan>) {
-        for (span in spans) if (span.domain() == ProfileSpan.Domain.CPU) {
+        for (span in spans) if (span.domain == ProfileSpan.Domain.CPU) {
             recordCpuSpan(span)
         }
         trim()
     }
 
     fun recordCpuSpan(span: ProfileSpan) {
-        cpu.getOrPut(span.frame()) { ArrayList() }.add(span)
+        cpu.getOrPut(span.frame) { ArrayList() }.add(span)
     }
 
     fun trim() {
@@ -171,11 +171,11 @@ internal class CaptureFrameTimings {
 
     fun take(frame: Long): CaptureCpuFrame {
         val spans = cpu.remove(frame).orEmpty()
-        val origin = spans.firstOrNull { it.label().name() == "frame" }?.startTick()
-            ?: spans.minOfOrNull { it.startTick() } ?: 0L
+        val origin = spans.firstOrNull { it.label.name == "frame" }?.startTick
+            ?: spans.minOfOrNull { it.startTick } ?: 0L
         return CaptureCpuFrame(spans.map {
-            GpuCaptureSpan(it.id(), it.parent(), it.label().name(), it.startTick().toString(),
-                it.startTick() - origin, it.durationNanos())
+            GpuCaptureSpan(it.id, it.parent, it.label.name, it.startTick.toString(),
+                it.startTick - origin, it.durationNanos)
         }, intervals.remove(frame))
     }
 }
@@ -193,10 +193,10 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
 
 internal fun captureFrame(id: Long, spans: List<ProfileSpan>, period: Double,
     elapsedNanos: (Long, Long) -> Long = { begin, end -> ((end - begin) * period).toLong() }): GpuCaptureFrame {
-    val origin = spans.firstOrNull { it.label().name() == "g-frame" }?.startTick() ?: spans.minOf { it.startTick() }
+    val origin = spans.firstOrNull { it.label.name == "g-frame" }?.startTick ?: spans.minOf { it.startTick }
     return GpuCaptureFrame(id, spans.map {
-        GpuCaptureSpan(it.id(), it.parent(), it.label().name(), java.lang.Long.toUnsignedString(it.startTick()),
-            elapsedNanos(origin, it.startTick()), it.durationNanos())
+        GpuCaptureSpan(it.id, it.parent, it.label.name, java.lang.Long.toUnsignedString(it.startTick),
+            elapsedNanos(origin, it.startTick), it.durationNanos)
     })
 }
 

@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.GeometryCapture
+import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.SectionCapture
 import me.snowmii.lumina.engine.geometry.TriangleRecord
