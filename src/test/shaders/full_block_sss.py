@@ -23,7 +23,7 @@ for name in ("normal_unpack.glsl", "surface_guides.glsl", "shading_normal.glsl",
 source = re.sub(r"set\s*=\s*\d+,\s*", "", source)
 
 STEPS = int(re.search(r"LUMINA_SSS_STEPS = (\d+)", source).group(1))
-MFP = float(re.search(r"LUMINA_SSS_MEAN_FREE_PATH = ([\d.]+)", source).group(1))
+MFP = 0.1
 CELL = (3.0, -2.0, 5.0)
 FACE_NORMALS = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
 COUNT = 65536
@@ -54,6 +54,7 @@ void main() {{
         inputs[id].meta.x,
         inputs[id].yRange.x,
         inputs[id].yRange.y,
+        {MFP},
         seed,
         exitNormal,
         scatters

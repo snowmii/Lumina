@@ -47,6 +47,8 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
         add(frame.skyColor.hashCode()); add(frame.viewEyeOffset.hashCode())
+        add(LuminaConfig.subsurface.hashCode()); add(LuminaConfig.subsurfaceMeanFreePath.hashCode())
+        add(frame.mipBias.toRawBits()); add(frame.rainWetness.toRawBits())
         if (!valid || projection != frame.projection || viewToWorld != frame.viewToWorld ||
             camera.x != x || camera.y != y || camera.z != z || sceneRevision != revision || settings != key) {
             progress.reset()

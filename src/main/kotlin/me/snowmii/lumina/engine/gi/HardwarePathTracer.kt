@@ -35,6 +35,7 @@ private const val RR_GUIDES_MODE = 2
 private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_SUN_NEE_MODE = 1024
 private const val SHARC_MODE = 2048
+private const val MULTI_SAMPLE_MODE = 4096
 
 object HardwarePathTracer : AutoCloseable {
 
@@ -47,6 +48,7 @@ object HardwarePathTracer : AutoCloseable {
     private var environmentPipeline: HardwareRayPipeline? = null
     private var skyPipeline: HardwareRayPipeline? = null
     private var sharcResolvePipeline: HardwareRayPipeline? = null
+    private var primaryDepthPipeline: HardwareRayPipeline? = null
     private var takerPipeline: HardwareRayPipeline? = null
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var takerProfiler: TakerProfiler? = null
@@ -90,6 +92,7 @@ object HardwarePathTracer : AutoCloseable {
                 environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv")
                 skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv")
                 sharcResolvePipeline = createPipeline(registered, "assets/lumina/shaders/sharc_resolve.spv")
+                primaryDepthPipeline = createPipeline(registered, "assets/lumina/shaders/primary_depth.spv")
                 val baseSpecs = intArrayOf(
                     0, 1,
                     RR_GUIDES_MODE, RR_GUIDES_MODE or 1,
@@ -165,6 +168,7 @@ object HardwarePathTracer : AutoCloseable {
         if (System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1") return false
         if (!HardwareRaySupport.available() || frame.width <= 0 || frame.height <= 0) return false
         val activeContext = context ?: return false
+        val primaryDepth = primaryDepthPipeline ?: return false
         val taker = takerPipeline ?: return false
         val neeAtPrepare = neeAtPreparePipeline ?: return false
         val environment = environmentPipeline ?: return false
@@ -257,10 +261,10 @@ object HardwarePathTracer : AutoCloseable {
                     taker.writeSettings(settings, descriptorSlot)
 
                     if (lights != null) {
-                        updateBindings(taker, storageOutput, accelerationBindings, storageGuides)
-                        taker.specialization = 0
+                        primaryDepth.useSettingsOf(taker)
+                        updateBindings(primaryDepth, storageOutput, accelerationBindings, storageGuides)
                         LuminaFrameProfiler.gpu(commandBuffer, "g-primary-depth").use {
-                            taker.dispatch(commandBuffer, frame.width, frame.height, phase = 1)
+                            primaryDepth.dispatch(commandBuffer, frame.width, frame.height)
                             recordComputeBarrier(commandBuffer)
                         }
                     }
@@ -321,11 +325,13 @@ object HardwarePathTracer : AutoCloseable {
                     } else null
 
                     val activeTaker = if (profileBuffer != null && profilePipeline != null) profilePipeline else taker
+                    val multiSample = frame.takerSamplesPerPixel > 1 || referenceTarget != null
                     val pathSpec = (if (lights != null) 1 else 0) or
                         (if (rrGuides) RR_GUIDES_MODE else 0) or
                         (if (frame.takerMaxBounces <= 0) NO_BOUNCES_MODE else 0) or
                         (if (lights != null && frame.takerMaxBounces > 0 && LuminaConfig.sunNeeMaxBounce > 0) BOUNCE_SUN_NEE_MODE else 0) or
-                        (if (sharc != null) SHARC_MODE else 0)
+                        (if (sharc != null) SHARC_MODE else 0) or
+                        (if (multiSample) MULTI_SAMPLE_MODE else 0)
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         activeTaker.useSettingsOf(taker)
                         updateBindings(activeTaker, storageOutput, accelerationBindings, storageGuides, profileBuffer)
@@ -594,6 +600,8 @@ object HardwarePathTracer : AutoCloseable {
         skyPipeline = null
         sharcResolvePipeline?.close()
         sharcResolvePipeline = null
+        primaryDepthPipeline?.close()
+        primaryDepthPipeline = null
         takerPipeline?.close()
         takerPipeline = null
         takerProfilePipeline?.close()

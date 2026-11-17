@@ -50,7 +50,7 @@ class FaceFlagsCaptureTest {
         }) { consumer ->
             consumer.accept(layer, faceQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
         }
-        assertEquals(2, packed.count)
+        lastTriangleCount = packed.count
         val attrs = packHwSectionAccel(packed).attrs
         assertEquals(
             PackedTriangles.faceFlags(packed.meta[0]) and TriangleRecord.FACE_FLAGS_MASK,
@@ -62,6 +62,7 @@ class FaceFlagsCaptureTest {
     }
 
     private var lastRainReach = 0
+    private var lastTriangleCount = 0
 
     private fun uniformRainCode(level: Int) = level * (1 or (1 shl 4) or (1 shl 8) or (1 shl 12))
 
@@ -192,12 +193,14 @@ class FaceFlagsCaptureTest {
     fun glassWithAirOnBothSidesHasSameMedia() {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to glass))
         assertEquals(TriangleRecord.FLAG_REFLECTIVE or (2 shl TriangleRecord.THICKNESS_SHIFT), flags)
+        assertEquals(4, lastTriangleCount, "a glass block face is also captured inward so the far wall is seen")
     }
 
     @Test
     fun glassPaneIsThicknessCodeOne() {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to Blocks.GLASS_PANE.defaultBlockState()))
         assertEquals(TriangleRecord.THICKNESS_PANE, TriangleRecord.thicknessCode(flags))
+        assertEquals(2, lastTriangleCount)
     }
 
     @Test

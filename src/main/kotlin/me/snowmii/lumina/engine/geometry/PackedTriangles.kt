@@ -55,8 +55,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         thin: Boolean = false,
         faceFlags: Int = 0,
         cornerRainReach: Int = 0,
+        deduplicate: Boolean = true,
     ) {
-        if (!trianglePositions.add(vertices, uvs, a, b, c)) return
+        if (deduplicate && !trianglePositions.add(vertices, uvs, a, b, c)) return
         ensure(count + 1)
         val base = count * PackedTriangles.FLOATS_PER_TRI
         posUvLight[base] = vertices[a * 3]

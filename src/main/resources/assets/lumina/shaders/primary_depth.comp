@@ -1,0 +1,31 @@
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "include/path_trace_interface.glsl"
+#include "include/primary_hits.glsl"
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size))) return;
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
+    LuminaBounceHit hit;
+    float depth = 0.0;
+    uint base = primaryHitBase(pixel, size);
+    if (luminaRayQueryNearestMaterial(eye, luminaCameraRayDirection(uv), traceParams.x,
+        1e-5, luminaPixelConeSpread(projection, vec2(size)), hit)) {
+        vec3 viewPos = transpose(mat3(viewToWorld)) * (hit.position - cameraOffset.xyz);
+        vec4 clip = projection * vec4(viewPos, 1.0);
+        depth = clip.w > 0.0 ? clip.z / clip.w : 0.0;
+        primaryHits[base] = luminaCommittedInstanced || luminaGlassData[0] != 0u
+            ? PRIMARY_HIT_RETRACE : hit.triangleId.x;
+        primaryHits[base + 1u] = hit.triangleId.y;
+        primaryHits[base + 2u] = floatBitsToUint(luminaCommittedBary.x);
+        primaryHits[base + 3u] = floatBitsToUint(luminaCommittedBary.y);
+        primaryHits[base + 4u] = floatBitsToUint(hit.distance);
+    } else {
+        primaryHits[base] = luminaGlassData[0] != 0u ? PRIMARY_HIT_RETRACE : PRIMARY_HIT_MISS;
+    }
+    imageStore(outputDepth, pixel, vec4(depth));
+}

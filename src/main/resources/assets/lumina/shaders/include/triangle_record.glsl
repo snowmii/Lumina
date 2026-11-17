@@ -11,9 +11,11 @@ const uint LUMINA_TRI_LAYER_MASK = 3u;
 const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
 const uint LUMINA_TRI_FLAG_PLACEMENT_SHADING = 16u;
 const uint LUMINA_TRI_FLAG_THIN = 32u;
+const uint LUMINA_TRI_FLAG_REFLECTIVE = 1u << 7u;
 const uint LUMINA_TRI_FLAG_TANGENT = 4096u;
 const uint LUMINA_TRI_FLAG_SUBMERGED = 1u << 13u;
 const uint LUMINA_TRI_FLAG_QUAD_SECOND_TRI = 1u << 14u;
+const uint LUMINA_TRI_FLAG_WATER = 1u << 15u;
 
 struct LuminaTriangle {
     vec2 uv0;
@@ -32,6 +34,10 @@ struct LuminaTriangle {
     bool secondTri;
     vec4 rainReach;
 };
+
+vec3 luminaRecordNormal(LuminaTriangleRecord record) {
+    return vec3(unpackSnorm2x16(record.frame.x), unpackSnorm2x16(record.frame.y).x);
+}
 
 float luminaRecordLayer(uvec4 uv2Meta) {
     return float(uv2Meta.z & LUMINA_TRI_LAYER_MASK);

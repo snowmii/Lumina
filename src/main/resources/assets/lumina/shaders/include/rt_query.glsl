@@ -277,6 +277,57 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
         : -tri.emissionLevel * luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g;
 }
 
+#ifndef LUMINA_GLASS_SLOTS
+#define LUMINA_GLASS_SLOTS 2
+#endif
+const uint LUMINA_GLASS_REFLECTIVE = 1u << 24u;
+const uint LUMINA_GLASS_AXIS_SHIFT = 25u;
+const uint LUMINA_GLASS_VALID = 1u << 27u;
+
+float luminaGlassT[LUMINA_GLASS_SLOTS];
+uint luminaGlassData[LUMINA_GLASS_SLOTS];
+
+vec3 luminaGlassTint(vec4 texel, LuminaTriangleRecord record) {
+    vec3 tinted = clamp(texel.rgb * unpackUnorm4x8(record.frame.w).rgb, vec3(0.0), vec3(1.0));
+    return luminaTranslucentTransmittance(luminaSrgbToLinear(tinted), texel.a);
+}
+
+float luminaGlassSlabReflectance(float cosIncident, float ior) {
+    float r = luminaDielectricFresnel(cosIncident, 1.0, ior);
+    return 2.0 * r / (1.0 + r);
+}
+
+uint luminaGlassCrossingData(vec4 texel, LuminaTriangleRecord record) {
+    vec3 n = abs(luminaRecordNormal(record));
+    uint axis = n.x >= max(n.y, n.z) ? 0u : (n.y >= n.z ? 1u : 2u);
+    uint reflective = (record.uv2Meta.z & LUMINA_TRI_FLAG_REFLECTIVE) != 0u ? LUMINA_GLASS_REFLECTIVE : 0u;
+    return (packUnorm4x8(vec4(luminaGlassTint(texel, record), 0.0)) & 0xFFFFFFu)
+        | reflective | (axis << LUMINA_GLASS_AXIS_SHIFT) | LUMINA_GLASS_VALID;
+}
+
+void luminaClearGlassCrossings() {
+    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) luminaGlassData[i] = 0u;
+}
+
+void luminaRecordGlassCrossing(float t, uint data) {
+    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) {
+        if (luminaGlassData[i] == 0u || t < luminaGlassT[i]) {
+            float slotT = luminaGlassT[i];
+            uint slotData = luminaGlassData[i];
+            luminaGlassT[i] = t;
+            luminaGlassData[i] = data;
+            t = slotT;
+            data = slotData;
+        }
+    }
+}
+
+void luminaDropGlassCrossingsBeyond(float t) {
+    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) {
+        if (luminaGlassT[i] >= t) luminaGlassData[i] = 0u;
+    }
+}
+
 vec2 luminaCommittedBary = vec2(0.0);
 bool luminaCommittedInstanced = false;
 
@@ -333,6 +384,7 @@ bool luminaRayQueryNearestMaterial(
     LuminaTriangleRecordBuffer curFallbackRecords;
     uint curPrimitiveRefBase = 0u;
     LuminaPixelBuffer curTexturePixels = LuminaPixelBuffer(0ul);
+    luminaClearGlassCrossings();
 
     while (true) {
 #ifdef LUMINA_PROFILE_TAKER
@@ -402,21 +454,23 @@ bool luminaRayQueryNearestMaterial(
         uvec4 uv2Meta = record.uv2Meta;
         vec2 uv = luminaRecordBarycentricUv(uv01, uv2Meta, bary);
         float layerType = luminaRecordLayer(uv2Meta);
-        if (layerType > 0.5 && layerType < 1.5) {
+        bool glass = layerType > 0.5 && layerType < 1.5;
+        if (glass && (uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u) {
 #ifdef LUMINA_PROFILE_TAKER
             LUMINA_PROFILE_END(3, alphaTest);
 #endif
             continue;
         }
-        float alpha;
+        vec4 texel;
         if ((curFlags & 1u) != 0u) {
             uint width = curTexturePixels.words[0];
             uint height = curTexturePixels.words[1];
             uvec2 px = min(uvec2(clamp(uv, vec2(0.0), vec2(1.0)) * vec2(width, height)), uvec2(width - 1u, height - 1u));
-            alpha = unpackUnorm4x8(curTexturePixels.words[2u + px.y * width + px.x]).a;
+            texel = unpackUnorm4x8(curTexturePixels.words[2u + px.y * width + px.x]);
         } else {
-            alpha = textureLod(blockAtlas, uv, 0.0).a;
+            texel = textureLod(blockAtlas, uv, 0.0);
         }
+        float alpha = texel.a;
         if ((curFlags & 2u) != 0u) {
             alpha *= unpackUnorm4x8(record.frame.w).a;
         }
@@ -426,11 +480,15 @@ bool luminaRayQueryNearestMaterial(
             opaque = alpha >= 0.01;
             transmits = false;
         } else {
-            luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layerType, opaque, transmits);
+            luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), glass ? 0.0 : layerType, opaque, transmits);
         }
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_END(3, alphaTest);
 #endif
+        if (glass && !opaque) {
+            luminaRecordGlassCrossing(hitT, luminaGlassCrossingData(texel, record));
+            continue;
+        }
         if (!opaque && !transmits) continue;
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_BEGIN(confirmHit);
@@ -457,6 +515,7 @@ bool luminaRayQueryNearestMaterial(
     LUMINA_PROFILE_BEGIN(finalHit);
 #endif
     float hitT = rayQueryGetIntersectionTEXT(query, true);
+    luminaDropGlassCrossingsBeyond(hitT);
     uvec2 attr = luminaTriangleAttrIndex(query, true);
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
     LuminaGeometryInfo committedGeom = geometry[attr.x];
@@ -504,9 +563,7 @@ bool luminaSssSolidQuery(
     LuminaTriangleRecord record = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + prim];
     if (luminaRecordLayer(record.uv2Meta) > 0.5) return false;
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    vec2 normalXy = unpackSnorm2x16(record.frame.x);
-    vec2 normalZ = unpackSnorm2x16(record.frame.y);
-    hitNormal = normalize(vec3(normalXy, normalZ.x));
+    hitNormal = normalize(luminaRecordNormal(record));
     vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary);
     vec4 materialProps = luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0);
     uint packedProps = uint(round(materialProps.a * 255.0));

@@ -232,6 +232,16 @@ bool luminaExactDelta(LuminaSurface material) {
         && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8;
 }
 
+const float LUMINA_GLOSSY_ROUGHNESS = 0.2;
+
+bool luminaGlossy(LuminaSurface material) {
+    return material.linearRoughness < LUMINA_GLOSSY_ROUGHNESS;
+}
+
+bool luminaGlossyMirror(LuminaSurface material) {
+    return luminaGlossy(material) && luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight <= 1.0e-8;
+}
+
 float luminaDiffuseSpecularMix(LuminaSurface material, float nDotV) {
     if (nDotV <= 0.0) {
         return luminaLuminance(material.diffuseAlbedo) * material.diffuseWeight > 1.0e-8 ? 1.0 : 0.0;
@@ -245,7 +255,7 @@ float luminaDiffuseSpecularMix(LuminaSurface material, float nDotV) {
         return 1.0;
     }
     float pDiffuse = clamp(diffWeight / sum, 0.0, 1.0);
-    float smoothFactor = clamp(1.0 - luminaClampRoughness(material.linearRoughness) / 0.2, 0.0, 1.0);
+    float smoothFactor = clamp(1.0 - luminaClampRoughness(material.linearRoughness) / LUMINA_GLOSSY_ROUGHNESS, 0.0, 1.0);
     return min(pDiffuse, 1.0 - 0.5 * smoothFactor);
 }
 
@@ -433,7 +443,6 @@ vec3 luminaSampleDiffuseDirection(LuminaSurface material, vec3 normal, inout uin
 }
 
 const int LUMINA_SSS_STEPS = 4;
-const float LUMINA_SSS_MEAN_FREE_PATH = 0.1;
 
 vec3 luminaSampleSphere(inout uint seed) {
     float z = 1.0 - 2.0 * luminaNextFloat(seed);
@@ -469,6 +478,7 @@ vec3 luminaSubsurfaceWalk(
     uint exposedMask,
     float yMinFrac,
     float yMaxFrac,
+    float meanFreePath,
     inout uint seed,
     out vec3 exitNormal,
     out int scatterCount
@@ -481,7 +491,7 @@ vec3 luminaSubsurfaceWalk(
     scatterCount = 0;
 
     for (int scatter = 0; scatter < LUMINA_SSS_STEPS; ++scatter) {
-        float remaining = -log(1.0 - luminaNextFloat(seed)) * LUMINA_SSS_MEAN_FREE_PATH;
+        float remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
         for (int bounce = 0; bounce < 4; ++bounce) {
             float tHit = remaining;
             uint hitFace = 6u;

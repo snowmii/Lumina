@@ -161,12 +161,22 @@ fun captureSectionQuads(
         builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
         builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout, thin,
             faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, rainReach)
+        if (translucent && isHollowGlassWall(faceFlags)) {
+            builder.appendTri(vertices, uvs, colors, 0, 2, 1, opaque, translucent, emission, cell, cutout, thin,
+                faceFlags, deduplicate = false)
+            builder.appendTri(vertices, uvs, colors, 2, 0, 3, opaque, translucent, emission, cell, cutout, thin,
+                faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, deduplicate = false)
+        }
     })
     builder.resolveEmission(emitters::emission)
     publish(SectionCapture(epoch, builder.borrowHw(),
         CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
         if (hasTranslucent) mediumCells(region, origin) else null))
 }
+
+private fun isHollowGlassWall(faceFlags: Int) =
+    (faceFlags and TriangleRecord.FLAG_REFLECTIVE) != 0 &&
+        TriangleRecord.thicknessCode(faceFlags) != TriangleRecord.THICKNESS_PANE
 
 private fun isThinSheet(
     region: BlockAndTintGetter,

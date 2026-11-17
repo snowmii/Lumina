@@ -52,6 +52,7 @@ internal object ReferenceScenario {
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "sunNeeBounce" to ({ LuminaConfig.sunNeeMaxBounce } to { v -> LuminaConfig.sunNeeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
+        "subsurface" to ({ LuminaConfig.subsurface } to { v -> LuminaConfig.subsurface = v.flag() }),
         "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),
         "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
         "tyndallDensity" to ({ LuminaConfig.tyndallDensity } to { v -> LuminaConfig.tyndallDensity = v.toDouble() }),
