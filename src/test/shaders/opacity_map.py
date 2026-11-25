@@ -28,7 +28,8 @@ def function(source, signature):
 
 
 lookup = function((SHADERS / "rt_query.glsl").read_text(encoding="utf-8"), "float luminaCandidateAlpha(")
-accept = function((SHADERS / "lumina_atlas_hit.glsl").read_text(encoding="utf-8"), "void luminaHitOpacity(vec4 texel, float layerType")
+atlas_hit = (SHADERS / "lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+accept = function(atlas_hit, "bool luminaCutoutCovered(") + function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 header = """#version 430
 layout(local_size_x=64) in;
 layout(binding=0) uniform sampler2D blockAtlas;

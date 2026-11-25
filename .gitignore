@@ -1,63 +1,47 @@
-# gradle
-
+# Build
 .gradle/
 .kotlin/
 build/
 out/
 classes/
+*.spv
 
-# eclipse
-
-*.launch
-
-# idea
-
+# IDEs
 .idea/
 *.iml
 *.ipr
 *.iws
-
-# vscode
-
-.settings/
 .vscode/
-bin/
+.settings/
 .classpath
 .project
+*.launch
+bin/
 
-# macos
+# OS
+.DS_Store
+Thumbs.db
 
-*.DS_Store
-
-# fabric
-
+# Runtime & JVM dumps
 run/
-
-# java
-
+/logs/
 hs_err_*.log
 replay_*.log
 *.hprof
 *.jfr
 *.rdc
+*.ngfx-gputrace
 *.log.gz
 
-# python
+# Python
 __pycache__/
 *.pyc
 
-# project local
-*.spv
-/.codegraph/
-/run/tools/
-/tools/renderdoc/
+# Local tooling, docs & agent state
+/docs/
+/.scratch/
+/.claude/
 /.cursor/
 /.agents/
-/docs/reports/
-/logs/
-/.scratch/
-/run/scripts/scratch/
-/docs/*
-!/docs/cpu-work.md
-!/docs/chunk-acceleration.md
-/.claude/
+/.codegraph/
+AGENTS.md

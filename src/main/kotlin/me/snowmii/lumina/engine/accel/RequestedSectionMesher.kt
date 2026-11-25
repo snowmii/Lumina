@@ -10,22 +10,25 @@ import net.minecraft.core.SectionPos
 import net.minecraft.util.Util
 import net.minecraft.world.phys.Vec3
 
+/**
+ * Compiler for ray-requested sections. Only the vertex meshes are read, so `SectionCompilerMixin` skips
+ * translucent index sorting and visibility-graph resolution for it.
+ */
+class RayOnlySectionCompiler internal constructor(mc: Minecraft) : SectionCompiler(
+    mc.options.ambientOcclusion().get(),
+    mc.options.cutoutLeaves().get(),
+    mc.modelManager.blockStateModelSet,
+    mc.modelManager.fluidStateModelSet,
+    mc.blockColors,
+)
+
 internal object RequestedSectionMesher {
     private class Task(val pos: SectionPos, val region: RenderSectionRegion, val compiler: SectionCompiler, val finished: () -> Unit)
 
     private val tasks = ArrayList<Task>()
     @Volatile var camera: Vec3 = Vec3.ZERO
 
-    fun compiler(): SectionCompiler {
-        val mc = Minecraft.getInstance()
-        return SectionCompiler(
-            mc.options.ambientOcclusion().get(),
-            mc.options.cutoutLeaves().get(),
-            mc.modelManager.blockStateModelSet,
-            mc.modelManager.fluidStateModelSet,
-            mc.blockColors,
-        )
-    }
+    fun compiler(): SectionCompiler = RayOnlySectionCompiler(Minecraft.getInstance())
 
     fun submit(level: ClientLevel, key: Long, compiler: SectionCompiler, regions: RenderRegionCache, finished: () -> Unit) {
         val task = Task(SectionPos.of(key), regions.createRegion(level, key), compiler, finished)

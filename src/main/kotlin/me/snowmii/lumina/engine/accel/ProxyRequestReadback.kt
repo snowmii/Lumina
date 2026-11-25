@@ -15,6 +15,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     private val slots = ArrayList<Slot>()
     private var closed = false
     private var generation = 0L
+    private var merged = IntArray(0)
 
     @Synchronized
     fun acquire(slotCount: Int): Lease? {
@@ -44,23 +45,32 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
     @Synchronized
     fun poll(): IntArray {
-        val result = it.unimi.dsi.fastutil.ints.IntOpenHashSet()
+        var wordCount = 0
         for (slot in slots) {
             val token = slot.token ?: continue
             if (!context.isComplete(token)) continue
             val bytes = slot.readback.pollIfComplete()
             if (bytes != null && slot.generation == generation) {
-                for (wordIndex in 0 until (slot.slotCount + 31) / 32) {
-                    var bits = bytes.getInt(wordIndex * Int.SIZE_BYTES)
-                    while (bits != 0) {
-                        result.add(wordIndex * 32 + Integer.numberOfTrailingZeros(bits))
-                        bits = bits and (bits - 1)
-                    }
-                }
+                val words = (slot.slotCount + 31) / 32
+                if (merged.size < words) merged = merged.copyOf(words)
+                for (wordIndex in 0 until words) merged[wordIndex] = merged[wordIndex] or bytes.getInt(wordIndex * Int.SIZE_BYTES)
+                wordCount = maxOf(wordCount, words)
             }
             slot.token = null
         }
-        return result.toIntArray()
+        var count = 0
+        for (wordIndex in 0 until wordCount) count += Integer.bitCount(merged[wordIndex])
+        val result = IntArray(count)
+        var next = 0
+        for (wordIndex in 0 until wordCount) {
+            var bits = merged[wordIndex]
+            merged[wordIndex] = 0
+            while (bits != 0) {
+                result[next++] = wordIndex * 32 + Integer.numberOfTrailingZeros(bits)
+                bits = bits and (bits - 1)
+            }
+        }
+        return result
     }
 
     internal inner class Lease internal constructor(private val slot: Slot) : AutoCloseable {
@@ -121,7 +131,8 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
     internal inner class Slot(val size: Long) {
         val deviceBuffer = DeviceBuffer.createDeviceLocal(device, context.requireVkPhysicalDevice(), size,
-            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
+            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
         val readback = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         var leased = false
         var token: GpuCompletionToken? = null

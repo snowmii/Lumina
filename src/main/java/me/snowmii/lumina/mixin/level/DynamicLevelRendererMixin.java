@@ -3,7 +3,12 @@ package me.snowmii.lumina.mixin.level;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.ParticlesRenderState;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import me.snowmii.lumina.Lumina;
@@ -29,10 +34,47 @@ public abstract class DynamicLevelRendererMixin {
         boolean outline,
         Operation<Void> original
     ) {
-        if (Lumina.skipsWorldRaster()) return;
         try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_FEATURES)) {
             original.call(instance, state, collector, outline);
         }
+    }
+
+    @WrapWithCondition(method = "submitFeatures", at = {
+        @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;submitEntities(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/state/level/LevelRenderState;Lnet/minecraft/client/renderer/SubmitNodeCollector;)V"),
+        @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;submitBlockEntities(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/state/level/LevelRenderState;Lnet/minecraft/client/renderer/SubmitNodeCollector;)V")
+    })
+    private boolean lumina$rasterSubmitsEntities(
+        LevelRenderer instance, PoseStack poseStack,
+        net.minecraft.client.renderer.state.level.LevelRenderState state, SubmitNodeCollector collector
+    ) {
+        return !Lumina.skipsWorldRaster();
+    }
+
+    @WrapWithCondition(method = "submitFeatures", at = {
+        @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;submitBlockDestroyAnimation(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V"),
+        @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;submitBlockOutline(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V")
+    })
+    private boolean lumina$rasterSubmitsBlockOverlays(
+        LevelRenderer instance, PoseStack poseStack, SubmitNodeCollector collector,
+        net.minecraft.client.renderer.state.level.LevelRenderState state
+    ) {
+        return !Lumina.skipsWorldRaster();
+    }
+
+    @WrapWithCondition(method = "submitFeatures", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/state/level/ParticlesRenderState;submit(Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
+    private boolean lumina$rasterSubmitsParticles(
+        ParticlesRenderState particles, SubmitNodeCollector collector, CameraRenderState camera
+    ) {
+        return !Lumina.skipsWorldRaster();
+    }
+
+    @WrapWithCondition(method = "submitFeatures", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/gizmos/DrawableGizmoPrimitives;submit(Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;Z)V"))
+    private boolean lumina$rasterSubmitsGizmos(
+        DrawableGizmoPrimitives primitives, SubmitNodeCollector collector, CameraRenderState camera, boolean onTop
+    ) {
+        return !Lumina.skipsWorldRaster();
     }
 
     @org.spongepowered.asm.mixin.Unique

@@ -211,29 +211,23 @@ class LuminaRenderer {
     fun markBlockChanged(pos: net.minecraft.core.BlockPos) {
         if (!LuminaConfig.enabled) return
         hwRayScene.markBlockChanged(pos)
-        HardwarePathTracer.markBlockChanged(pos)
     }
 
     fun markSectionUncompiled(sectionKey: Long) {
         hwRayScene.markUncompiled(sectionKey)
     }
 
-    fun markSectionCaptureStarted(sectionPos: SectionPos, sourceRevision: Long, lightEngine: net.minecraft.world.level.lighting.LevelLightEngine) {
-        if (LuminaConfig.enabled && hwRayScene.wantsSection(sectionPos)) {
-            hwRayScene.markCaptureStarted(sectionPos.asLong(), sourceRevision, lightEngine)
-        }
-    }
+    fun beginSectionCapture(
+        sectionPos: SectionPos,
+        sourceRevision: Long,
+        lightEngine: net.minecraft.world.level.lighting.LevelLightEngine,
+    ): Boolean =
+        LuminaConfig.enabled && hwRayScene.markCaptureStarted(sectionPos.asLong(), sourceRevision, lightEngine)
 
     fun isSectionTraceable(pos: net.minecraft.core.BlockPos): Boolean {
         val level = mc.level ?: return false
         return hwRayScene.isSectionTraceable(level, pos)
     }
-
-    fun wantsSectionCapture(sectionPos: SectionPos): Boolean = LuminaConfig.enabled && hwRayScene.wantsSection(sectionPos)
-
-    fun isCaptureLevel(lightEngine: net.minecraft.world.level.lighting.LevelLightEngine): Boolean =
-        hwRayScene.isCaptureLevel(lightEngine)
-
 
     fun captureSection(
         sectionPos: SectionPos,
@@ -241,17 +235,13 @@ class LuminaRenderer {
         results: SectionCompiler.Results,
         canonical: CanonicalCapture = CanonicalCapture.EMPTY,
     ) {
-        if (!wantsSectionCapture(sectionPos)) return
+        if (!LuminaConfig.enabled) return
         val effectiveCanonical = if (canonical.epoch == Long.MIN_VALUE) {
             canonical.copy(epoch = GeometryStore.epoch())
         } else canonical
         captureSectionMeshes(region, sectionPos.origin(), results, effectiveCanonical) { capture ->
             hwRayScene.capture(sectionPos, capture)
         }
-    }
-
-    fun captureSection(sectionPos: SectionPos, capture: me.snowmii.lumina.engine.geometry.SectionCapture) {
-        if (LuminaConfig.enabled && hwRayScene.wantsSection(sectionPos)) hwRayScene.capture(sectionPos, capture)
     }
 
     fun refreshAccelRadius() {

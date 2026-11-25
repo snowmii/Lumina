@@ -4,7 +4,7 @@
 const float EMISSIVE_GUIDE_ALPHA = 0.75;
 
 float luminaClampRoughness(float linearRoughness) {
-    return clamp(linearRoughness, 1.0 / 255.0, 1.0);
+    return clamp(linearRoughness, 1.0 / (255.0 * 255.0), 1.0);
 }
 
 vec3 luminaEnvBRDFApprox(vec3 specularF0, float alpha, float nDotV) {

@@ -32,7 +32,12 @@ LuminaMaterialUv luminaRemapMaterialUv(sampler2DArray atlas, vec2 uv) {
 
 vec4 luminaDefaultMaterialLayer(int layer) {
     return layer == 0 ? vec4(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0)
-        : vec4(1.0, 1.0, 10.0 / 255.0, 0.0);
+        : vec4(1.0, 1.0, 10.0 / 255.0, (128.0 + 19.0) / 255.0);
+}
+
+vec4 luminaDecodeMaterialProperties(vec4 properties) {
+    properties.r *= properties.r;
+    return properties;
 }
 
 vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {
@@ -42,10 +47,11 @@ vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, floa
     float lodHi = min(lodLo + 1.0, maxLod);
     float frac = fract(clamped);
     vec4 lo = textureLod(atlas, vec3(uv, float(layer)), lodLo);
+    if (layer == 1) lo = luminaDecodeMaterialProperties(lo);
     if (frac <= 1.0e-3 || lodHi <= lodLo) return lo;
     vec4 hi = textureLod(atlas, vec3(uv, float(layer)), lodHi);
     if (layer == 1) {
-        return vec4(mix(lo.rg, hi.rg, frac), lo.ba);
+        return vec4(mix(lo.rg, luminaDecodeMaterialProperties(hi).rg, frac), lo.ba);
     }
     return mix(lo, hi, frac);
 }
@@ -75,12 +81,12 @@ void luminaSampleMaterialLayersLod(
     float lodHi = min(lodLo + 1.0, maxLod);
     float frac = fract(clamped);
     normalAo = textureLod(atlas, vec3(mapped.uv, 0.0), lodLo);
-    materialProps = textureLod(atlas, vec3(mapped.uv, 1.0), lodLo);
+    materialProps = luminaDecodeMaterialProperties(textureLod(atlas, vec3(mapped.uv, 1.0), lodLo));
     if (frac > 1.0e-3 && lodHi > lodLo) {
         vec4 normalAoHi = textureLod(atlas, vec3(mapped.uv, 0.0), lodHi);
         vec4 materialPropsHi = textureLod(atlas, vec3(mapped.uv, 1.0), lodHi);
         normalAo = mix(normalAo, normalAoHi, frac);
-        materialProps.rg = mix(materialProps.rg, materialPropsHi.rg, frac);
+        materialProps.rg = mix(materialProps.rg, luminaDecodeMaterialProperties(materialPropsHi).rg, frac);
     }
 }
 

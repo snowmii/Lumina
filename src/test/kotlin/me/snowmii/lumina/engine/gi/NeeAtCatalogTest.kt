@@ -15,6 +15,12 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NeeAtCatalogTest {
+    private companion object {
+        val PATH_WAVE_STEPS = listOf(
+            "camera", "primary", "walk", "reflection", "indirect", "resolve", "specular_motion",
+        )
+    }
+
     private fun triangle(emission: Float = 1f): IntArray {
         val attrs = IntArray(TriangleRecord.UINTS)
         TriangleRecord.write(attrs, 0, TriangleRecord.LAYER_SOLID,
@@ -29,6 +35,7 @@ class NeeAtCatalogTest {
         assertEquals(NeeAtCatalog.TRIANGLE_WORDS, triangles.size)
         assertEquals(0.5f, Float.fromBits(triangles[15]))
         assertEquals(-0.5f, Float.fromBits(triangles[7]))
+        assertEquals(0, triangles[NeeAtCatalog.CUTOUT_WORD])
         assertTrue(Float.fromBits(triangles[23]) > 0f)
         assertTrue(triangle(0f).isEmpty())
     }
@@ -51,6 +58,7 @@ class NeeAtCatalogTest {
         val triangles = sectionNeeAtTriangles(SectionAccelArrays(
             floatArrayOf(0.4f, 0f, 0.5f, 1.3f, 0f, 0.5f, 0.4f, 1f, 0.5f), attrs, 1, 0))
         val catalog = NeeAtCatalog.build { consume -> consume(0, 0, 0, triangles) }
+        assertEquals(1, catalog.words[NeeAtCatalog.CUTOUT_WORD])
         assertTrue(0 in lights(catalog, 0, 0, 0))
         assertTrue(0 in lights(catalog, 1, 0, 0))
     }
@@ -169,7 +177,7 @@ class NeeAtCatalogTest {
                 cleanup.addFirst { vkDestroyDevice(device, null) }
 
                 val descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT
-                val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 6
+                val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 7
                 val storageImageBindings = PathTraceLayout.STORAGE_IMAGE_BINDINGS
                 val layoutBindings = VkDescriptorSetLayoutBinding.calloc(descriptorCount, stack)
                 layoutBindings[0].binding(0).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
@@ -208,55 +216,67 @@ class NeeAtCatalogTest {
                 val pipelineLayout = handle[0]
                 cleanup.addFirst { vkDestroyPipelineLayout(device, pipelineLayout, null) }
 
-                val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/path_trace.spv")!!.readAllBytes()
-                val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
-                cleanup.addFirst { MemoryUtil.memFree(spirv) }
-                val moduleInfo = VkShaderModuleCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO).pCode(spirv)
-                assertEquals(VK_SUCCESS, vkCreateShaderModule(device, moduleInfo, null, handle))
-                val shaderModule = handle[0]
-                cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
+                val probe = System.getenv("LUMINA_PIPE_SPV")
+                val shaders = if (probe != null) {
+                    val specs = System.getenv("LUMINA_PIPE_SPECS").orEmpty().split(',').filter { it.isNotBlank() }
+                        .map { it.trim().toInt() }.ifEmpty { listOf(0) }
+                    listOf(Triple("probe", java.io.File(probe).readBytes(), specs))
+                } else {
+                    val takerSpecs = listOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
+                    (listOf("path_trace") + PATH_WAVE_STEPS.map { "path_$it" }).map { name ->
+                        val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
+                        Triple(name, bytes, takerSpecs)
+                    }
+                }
+                for ((name, bytes, testSpecs) in shaders) {
+                    val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
+                    cleanup.addFirst { MemoryUtil.memFree(spirv) }
+                    val moduleInfo = VkShaderModuleCreateInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO).pCode(spirv)
+                    assertEquals(VK_SUCCESS, vkCreateShaderModule(device, moduleInfo, null, handle))
+                    val shaderModule = handle[0]
+                    cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
 
-                val testSpecs = intArrayOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
-                for (spec in testSpecs) {
-                    val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
-                    val specInfo = VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
-                        .pData(stack.malloc(4).putInt(0, spec))
-                    val createInfo = VkComputePipelineCreateInfo.calloc(1, stack)
-                    createInfo[0].sType(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
-                        .layout(pipelineLayout)
-                        .flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
-                    createInfo[0].stage().sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                        .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(shaderModule)
-                        .pName(stack.ASCII("main")).pSpecializationInfo(specInfo)
-                    val pipeOut = LongArray(1)
-                    assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, 0L, createInfo, null, pipeOut))
-                    val pipe = pipeOut[0]
-                    cleanup.addFirst { vkDestroyPipeline(device, pipe, null) }
+                    for (spec in testSpecs) MemoryStack.stackPush().use { specStack ->
+                        val specEntry = VkSpecializationMapEntry.calloc(1, specStack).constantID(0).offset(0).size(4)
+                        val specInfo = VkSpecializationInfo.calloc(specStack).pMapEntries(specEntry)
+                            .pData(specStack.malloc(4).putInt(0, spec))
+                        val createInfo = VkComputePipelineCreateInfo.calloc(1, specStack)
+                        createInfo[0].sType(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
+                            .layout(pipelineLayout)
+                            .flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
+                        createInfo[0].stage().sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                            .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(shaderModule)
+                            .pName(specStack.ASCII("main")).pSpecializationInfo(specInfo)
+                        val pipeOut = LongArray(1)
+                        assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, 0L, createInfo, null, pipeOut))
+                        val pipe = pipeOut[0]
+                        cleanup.addFirst { vkDestroyPipeline(device, pipe, null) }
 
-                    val info = VkPipelineInfoKHR.calloc(stack)
-                        .sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR).pipeline(pipe)
-                    val execCount = stack.mallocInt(1)
-                    KHRPipelineExecutableProperties.vkGetPipelineExecutablePropertiesKHR(device, info, execCount, null)
-                    for (e in 0..<execCount[0]) {
-                        val exec = VkPipelineExecutableInfoKHR.calloc(stack)
-                            .sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR)
-                            .pipeline(pipe).executableIndex(e)
-                        val statCount = stack.mallocInt(1)
-                        KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, null)
-                        val stats = VkPipelineExecutableStatisticKHR.calloc(statCount[0], stack)
-                        stats.forEach { it.sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR) }
-                        KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, stats)
-                        val text = stats.joinToString(", ") { s ->
-                            val v = when (s.format()) {
-                                KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR -> s.value().b32().toString()
-                                KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR -> s.value().i64().toString()
-                                KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR -> s.value().u64().toString()
-                                else -> s.value().f64().toString()
+                        val info = VkPipelineInfoKHR.calloc(specStack)
+                            .sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR).pipeline(pipe)
+                        val execCount = specStack.mallocInt(1)
+                        KHRPipelineExecutableProperties.vkGetPipelineExecutablePropertiesKHR(device, info, execCount, null)
+                        for (e in 0..<execCount[0]) {
+                            val exec = VkPipelineExecutableInfoKHR.calloc(specStack)
+                                .sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR)
+                                .pipeline(pipe).executableIndex(e)
+                            val statCount = specStack.mallocInt(1)
+                            KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, null)
+                            val stats = VkPipelineExecutableStatisticKHR.calloc(statCount[0], specStack)
+                            stats.forEach { it.sType(KHRPipelineExecutableProperties.VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR) }
+                            KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, stats)
+                            val text = stats.joinToString(", ") { s ->
+                                val v = when (s.format()) {
+                                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR -> s.value().b32().toString()
+                                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR -> s.value().i64().toString()
+                                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR -> s.value().u64().toString()
+                                    else -> s.value().f64().toString()
+                                }
+                                "${s.nameString()}=$v"
                             }
-                            "${s.nameString()}=$v"
+                            println("PIPE_STATS shader=$name spec=$spec exec=$e: $text")
                         }
-                        println("PIPE_STATS spec=$spec exec=$e: $text")
                     }
                 }
             }

@@ -21,8 +21,8 @@ object LuminaRenderState {
 
     @JvmStatic
     fun clearBlockState() {
-        terrainState.remove()
-        lightEmission.remove()
+        terrainState.set(null)
+        lightEmission.set(0)
     }
 
     @JvmStatic
@@ -43,7 +43,7 @@ object LuminaRenderState {
 
     @JvmStatic
     fun clearQuad() {
-        quadEmits.remove()
+        quadEmits.set(true)
     }
 
     @JvmStatic

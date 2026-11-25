@@ -1,0 +1,73 @@
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "include/path_trace_interface.glsl"
+#include "include/primary_hits.glsl"
+#include "include/specular_fill.glsl"
+#include "include/surface_guides.glsl"
+
+const int TILE = 8;
+const int WINDOW = TILE + 2 * SPECULAR_FILL_RADIUS;
+
+shared vec2 windowGuide[WINDOW * WINDOW];
+shared uint tileNeedsFill;
+
+float fallbackDepth(vec4 guide, ivec2 pixel) {
+    return guide.x > 0.0 ? 0.0 : guide.z > 0.0 ? guide.z : imageLoad(outputDepth, pixel).r;
+}
+
+float fillLength(ivec2 center, float centerDepth) {
+    for (int tap = 0; tap < SPECULAR_FILL_OFFSETS.length(); ++tap) {
+        ivec2 coord = center + SPECULAR_FILL_OFFSETS[tap];
+        vec2 guide = windowGuide[coord.y * WINDOW + coord.x];
+        if (luminaSpecularFillTap(guide.x, guide.y, centerDepth)) return guide.x;
+    }
+    return 0.0;
+}
+
+void writeMotionAndBias(ivec2 pixel, ivec2 size, float unfolded, float centerDepth) {
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec4 clip = unfolded > 0.0
+        ? luminaSpecularClip(cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz,
+            luminaCameraRayDirection(uv), unfolded,
+            cameraOffset.xyz, mat3(viewToWorld), projection)
+        : vec4(uv * 2.0 - 1.0, centerDepth, 1.0);
+    imageStore(outputSpecularMotion, pixel, vec4(luminaSpecularMotion(clip, specularReprojection), 0.0, 0.0));
+    bool emissive = abs(imageLoad(outputDiffuse, pixel).a - EMISSIVE_GUIDE_ALPHA) < 0.1;
+    imageStore(outputBiasCurrentColor, pixel, vec4(emissive ? 1.0 : 0.0));
+}
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    bool inBounds = all(lessThan(pixel, size));
+    if (gl_LocalInvocationIndex == 0u) tileNeedsFill = 0u;
+    barrier();
+    vec4 centerGuide = inBounds ? imageLoad(specularHitDistance, pixel) : vec4(0.0, SPECULAR_GUIDE_NONE, 0.0, 0.0);
+    if (centerGuide.y == SPECULAR_GUIDE_HOLE) {
+        atomicOr(tileNeedsFill, 1u);
+    }
+    barrier();
+    if (tileNeedsFill == 0u) {
+        if (!inBounds) return;
+        writeMotionAndBias(pixel, size, centerGuide.x, fallbackDepth(centerGuide, pixel));
+        return;
+    }
+
+    ivec2 origin = ivec2(gl_WorkGroupID.xy) * TILE - SPECULAR_FILL_RADIUS;
+    for (int index = int(gl_LocalInvocationIndex); index < WINDOW * WINDOW; index += TILE * TILE) {
+        ivec2 samplePixel = origin + ivec2(index % WINDOW, index / WINDOW);
+        bool inside = all(greaterThanEqual(samplePixel, ivec2(0))) && all(lessThan(samplePixel, size));
+        vec4 guide = inside ? imageLoad(specularHitDistance, samplePixel) : vec4(0.0, SPECULAR_GUIDE_NONE, 0.0, 0.0);
+        bool sampled = guide.y == SPECULAR_GUIDE_SAMPLED;
+        float depth = !sampled ? 0.0 : guide.z > 0.0 ? -guide.z : imageLoad(outputDepth, samplePixel).r;
+        windowGuide[index] = vec2(sampled ? guide.x : 0.0, depth);
+    }
+    barrier();
+    if (!inBounds) return;
+    ivec2 center = ivec2(gl_LocalInvocationID.xy) + SPECULAR_FILL_RADIUS;
+    float centerDepth = fallbackDepth(centerGuide, pixel);
+    float unfolded = centerGuide.y == SPECULAR_GUIDE_HOLE
+        ? fillLength(center, centerGuide.z > 0.0 ? -centerDepth : centerDepth) : centerGuide.x;
+    writeMotionAndBias(pixel, size, unfolded, centerDepth);
+}

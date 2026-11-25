@@ -32,7 +32,7 @@ void main() {{
     LuminaHitSurface hit;
     hit.material = luminaSurfaceFromPrimary(c.albedoRoughness.rgb, vec3(0.04), c.albedoRoughness.a, 1.0);
     hit.shadingNormal = normalize(c.normal.xyz + vec3(0.2, 0.0, 0.1));
-    hit.emissionRadiance = vec3(0.0);
+    hit.atlasEmission = 0.0;
     LuminaWetness wet = LuminaWetness(c.params.x, c.position.w, c.params.y > 0.5);
     luminaApplyWetness(hit, normalize(c.normal.xyz), wet, c.params.z, c.position.z > 0.5);
     results[id * 3u] = vec4(hit.material.diffuseAlbedo, hit.material.linearRoughness);

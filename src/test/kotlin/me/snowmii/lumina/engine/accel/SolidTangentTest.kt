@@ -29,4 +29,26 @@ class SolidTangentTest {
             assertEquals(expected[2] < 0f, words[6] and TriangleRecord.FLAG_LEFT_HANDED != 0)
         }
     }
+
+    @Test
+    fun cutoutAndTranslucentTrianglesPreserveMirroredTangentLikeSolid() {
+        val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
+        val mirroredUv = floatArrayOf(1f, 0f, 0f, 0f, 1f, 1f)
+        val builder = PackedTrianglesBuilder()
+        builder.appendTri(vertices, mirroredUv, FloatArray(9) { 1f }, 0, 1, 2,
+            opaque = true, translucent = false, emissionLevel = 0f, cellIndex = 0)
+        builder.appendTri(vertices, mirroredUv, FloatArray(9) { 1f }, 0, 1, 2,
+            opaque = false, translucent = false, emissionLevel = 0f, cellIndex = 0, cutout = true, deduplicate = false)
+        builder.appendTri(vertices, mirroredUv, FloatArray(9) { 1f }, 0, 1, 2,
+            opaque = false, translucent = true, emissionLevel = 0f, cellIndex = 0, deduplicate = false)
+        val accel = packHwSectionAccel(builder.buildHw())
+        for (tri in 0..<3) {
+            val base = tri * TriangleRecord.UINTS
+            assertEquals(TriangleRecord.FLAG_TANGENT, accel.attrs[base + 6] and TriangleRecord.FLAG_TANGENT)
+            assertEquals(TriangleRecord.FLAG_LEFT_HANDED, accel.attrs[base + 6] and TriangleRecord.FLAG_LEFT_HANDED)
+            assertEquals(-1f, TriangleRecord.unpackSnorm16(accel.attrs[base + 9], high = true))
+            assertEquals(0f, TriangleRecord.unpackSnorm16(accel.attrs[base + 10], high = false))
+            assertEquals(0f, TriangleRecord.unpackSnorm16(accel.attrs[base + 10], high = true))
+        }
+    }
 }

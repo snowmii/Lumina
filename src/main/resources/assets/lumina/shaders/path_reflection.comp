@@ -1,0 +1,168 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_KHR_shader_subgroup_ballot : require
+layout(local_size_x = 64) in;
+#define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
+#define LUMINA_MAX_NEE_CANDIDATES 2
+#include "include/path_wave.glsl"
+#include "include/path_dielectric.glsl"
+#include "include/path_decode.glsl"
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    pathBindSize(size);
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= primaryHits[pathReflArgs() + PATH_LIST_COUNT]) return;
+
+    ivec2 pixel = pathUnpackPixel(primaryHits[pathReflIndex(REFL_PIXEL, slot)]);
+    uint flags = primaryHits[pathReflIndex(REFL_FLAGS, slot)];
+    uint seed = primaryHits[pathReflIndex(REFL_SEED, slot)];
+    vec3 origin = vec3(
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN, slot)]),
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN + 1u, slot)]),
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN + 2u, slot)])
+    );
+    vec3 dir = pathUnpackDirection(primaryHits[pathReflIndex(REFL_DIRECTION, slot)]);
+    vec2 cone = unpackHalf2x16(primaryHits[pathReflIndex(REFL_CONE, slot)]);
+    float coneSpread = cone.x;
+    float coneWidth = cone.y;
+    vec3 throughput = vec3(
+        unpackHalf2x16(primaryHits[pathReflIndex(REFL_THROUGHPUT, slot)]),
+        unpackHalf2x16(primaryHits[pathReflIndex(REFL_THROUGHPUT + 1u, slot)]).x
+    );
+    float misPdf = uintBitsToFloat(primaryHits[pathReflIndex(REFL_MIS_PDF, slot)]);
+    float unfolded = uintBitsToFloat(primaryHits[pathReflIndex(REFL_UNFOLDED, slot)]);
+
+    bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
+    bool lightListMis = (flags & PATH_LIGHT_LIST_MIS) != 0u;
+    bool localAvailable = (flags & PATH_NEE_LOCAL) != 0u;
+    bool dielectricRefl = (flags & PATH_REFL_DIELECTRIC) != 0u;
+    bool mirrorGuides = (flags & PATH_MIRROR_GUIDES) != 0u;
+
+    vec3 previousPos = origin;
+    bool prevPrimary = true;
+    float remaining = max(traceParams.x, 0.001);
+    vec3 radiance = vec3(0.0);
+    int maxHops = totalBounceLimit();
+    int diffuseLimit = clamp(int(traceParams.z + 0.5), 0, totalBounceLimit());
+    int diffuseEvents = 0;
+    bool recordGuide = rrGuides && stepSample() == 0u && (flags & PATH_REFL_NO_GUIDE) == 0u;
+
+    for (int hop = 1; hop <= maxHops; ++hop) {
+        LuminaNearest nearest;
+        uint kind = LUMINA_NEAREST_MISS;
+        bool terminated = false;
+        for (int sub = 0; ; ++sub) {
+            luminaInMedium = inMedium;
+            kind = luminaTraceNearest(origin, dir, remaining, nearest);
+            if (kind != LUMINA_NEAREST_TRIANGLE || !nearest.dielectric) break;
+            if (!pathAdvanceSecondaryInterface(sub, nearest.t, remaining)) {
+                terminated = true;
+                break;
+            }
+            if (recordGuide) unfolded += nearest.t;
+            if (!pathStepIndirectDielectric(nearest, origin, dir, previousPos, throughput,
+                    coneWidth, coneSpread, inMedium, lightListMis, seed)) {
+                terminated = true;
+                break;
+            }
+        }
+        if (terminated) break;
+
+        if (kind != LUMINA_NEAREST_TRIANGLE) {
+            if (recordGuide) {
+                if (mirrorGuides) {
+                    vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
+                    writeReflectedSkyGuide(pixel, camDir, true, imageLoad(outputDepth, pixel).r);
+                } else {
+                    float fillGateDepth = dielectricRefl ? imageLoad(specularHitDistance, pixel).z : 0.0;
+                    writeSpecularHop(pixel, vec3(0.0), LUMINA_SPECULAR_SKY, false, 0.0, fillGateDepth);
+                }
+            }
+            radiance += throughput * pathEvaluateSkyMis(dir, pixel, lightListMis, localAvailable, misPdf);
+            break;
+        }
+
+        int neeMaxBounce = int((uint(lightParams.z) >> 24u) & 255u);
+        bool hasNext = hop < maxHops;
+        bool canNee = atEnabled()
+            && ((hop == 1 && (dielectricRefl || mirrorGuides)) || (bounceNee && hop <= neeMaxBounce));
+        float footprint = coneWidth + nearest.t * coneSpread;
+        float sharcCamDist = hop >= 2 && sharcMode ? distance(cameraOffset.xyz, origin + dir * nearest.t) : 0.0;
+        bool sharcNeeded = hop >= 2 && sharcMode && sharcFootprintEligible(sharcCamDist, footprint);
+        bool guideNeedsVertex = recordGuide && mirrorGuides;
+        bool shaded = hasNext || canNee || sharcNeeded || guideNeedsVertex;
+
+        LuminaBounceHit hit;
+        pathDecodeNearest(nearest, origin, dir, footprint, hit);
+        float blockLight = max(cameraOffset.w, 0.0);
+        PathVertex vertex = shaded
+            ? vertexFromHit(hit, dir, blockLight)
+            : terminalVertexFromHit(hit, dir, blockLight);
+        if (!vertex.valid) break;
+        if (shaded) {
+            vertex.material.diffuseWeight += vertex.subsurface;
+            vertex.subsurface = 0.0;
+        }
+        if (hit.submerged) throughput *= luminaWaterBeerLambert(hit.distance);
+        coneWidth = footprint;
+        unfolded += hit.distance;
+
+        if (recordGuide) {
+            if (mirrorGuides) {
+                vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
+                writeReflectedRrGuides(pixel, camDir, unfolded, vertex, true, imageLoad(outputDepth, pixel).r);
+            } else {
+                float fillGateDepth = dielectricRefl ? imageLoad(specularHitDistance, pixel).z : 0.0;
+                writeSpecularHop(pixel, vec3(0.0), unfolded, false, 0.0, fillGateDepth);
+            }
+        }
+
+        vec3 emitted = pathEvaluateEmissionMis(pixel, hit, vertex.emission, previousPos, throughput,
+            prevPrimary, lightListMis, localAvailable, misPdf, seed);
+        radiance += throughput * emitted;
+
+        remaining -= hit.distance;
+        if (remaining <= 0.0001 || !shaded) break;
+
+        if (sharcNeeded) {
+            uint entry = sharcVertexEntry(vertex, sharcCamDist, false);
+            if (sharcWarm(entry)) {
+                radiance += throughput * sharcRadiance(entry);
+                break;
+            }
+        }
+
+        bool runNee = canNee && !luminaExactDelta(vertex.material);
+        if (runNee) {
+            radiance += throughput * pathEvaluateInlineNee(pixel, size, vertex, remaining, hasNext,
+                diffuseEvents < diffuseLimit, 0x5B00u + uint(hop), localAvailable, seed);
+        }
+        if (!hasNext) break;
+
+        LuminaBsdfSample s = pathSampleContinuation(vertex, diffuseLimit - diffuseEvents, maxHops - hop, seed);
+        if (!(s.pdf > 0.0)) break;
+        if (!s.specular) {
+            diffuseEvents++;
+            coneSpread = max(coneSpread, 0.25);
+        }
+        throughput *= s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
+        if (!luminaFinite(throughput)) break;
+        float strength = max(max(throughput.r, throughput.g), throughput.b);
+        if (strength <= 0.0) break;
+        if (!s.exactDelta && !pathSurvivesRoulette(throughput, seed)) break;
+        previousPos = vertex.position;
+        origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, s.direction);
+        dir = s.direction;
+        lightListMis = runNee && s.misPdf > 0.0;
+        misPdf = s.misPdf;
+        prevPrimary = false;
+        recordGuide = recordGuide && mirrorGuides && s.exactDelta && hop < SPECULAR_GUIDE_HOPS;
+    }
+
+    if (radiance != vec3(0.0) && luminaFinite(radiance)) {
+        pathBindPixel(pixel, size);
+        pathStoreVec3(PATH_RADIANCE, pathLoadVec3(PATH_RADIANCE) + radiance);
+    }
+}

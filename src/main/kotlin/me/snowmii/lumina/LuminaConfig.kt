@@ -24,7 +24,7 @@ object LuminaConfig {
     const val MAX_TAKER_MAX_BOUNCES = 16
     const val MIN_TAKER_SAMPLES = 1
     const val MAX_TAKER_SAMPLES = 16
-    const val MAX_SUN_NEE_BOUNCE = 3
+    const val MAX_NEE_BOUNCE = 3
     const val DEFAULT_TAKER_SAMPLES = 1
     const val MIN_ACCEL_SECTION_RADIUS = 1
     const val MAX_ACCEL_SECTION_RADIUS = 32
@@ -104,17 +104,15 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(0, 95) }
     var neeAtHistoryDropoff = 0.005
         set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
-    var sunNeeMaxBounce = 1
-        set(value) { field = value.coerceIn(0, MAX_SUN_NEE_BOUNCE) }
-    var russianRouletteStart = 3
-        set(value) { field = value.coerceIn(1, MAX_TAKER_MAX_BOUNCES) }
+    var neeMaxBounce = 1
+        set(value) { field = value.coerceIn(0, MAX_NEE_BOUNCE) }
     var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES
         set(value) { field = value.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES) }
     var russianRoulette = true
     var mipBias = true
     var sharc = false
     var wetSurfaces = true
-    var subsurface = true
+    var subsurface = false
     var subsurfaceMeanFreePath = DEFAULT_SUBSURFACE_MEAN_FREE_PATH
         set(value) {
             field = if (value.isFinite()) value.coerceIn(MIN_SUBSURFACE_MEAN_FREE_PATH, MAX_SUBSURFACE_MEAN_FREE_PATH) else DEFAULT_SUBSURFACE_MEAN_FREE_PATH
@@ -167,8 +165,7 @@ object LuminaConfig {
             json.get("neeAtLocalShare")?.asInt?.let { neeAtLocalShare = it }
             json.get("neeAtGlobalFeedback")?.asInt?.let { neeAtGlobalFeedback = it }
             json.get("neeAtHistoryDropoff")?.asDouble?.let { neeAtHistoryDropoff = it }
-            json.get("russianRouletteStart")?.asInt?.let { russianRouletteStart = it }
-            json.get("sunNeeMaxBounce")?.asInt?.let { sunNeeMaxBounce = it }
+            (json.get("neeMaxBounce") ?: json.get("sunNeeMaxBounce"))?.asInt?.let { neeMaxBounce = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("sharc")?.asBoolean?.let { sharc = it }
@@ -221,8 +218,7 @@ object LuminaConfig {
             addProperty("neeAtLocalShare", neeAtLocalShare)
             addProperty("neeAtGlobalFeedback", neeAtGlobalFeedback)
             addProperty("neeAtHistoryDropoff", neeAtHistoryDropoff)
-            addProperty("russianRouletteStart", russianRouletteStart)
-            addProperty("sunNeeMaxBounce", sunNeeMaxBounce)
+            addProperty("neeMaxBounce", neeMaxBounce)
             addProperty("russianRoulette", russianRoulette)
             addProperty("mipBias", mipBias)
             addProperty("sharc", sharc)

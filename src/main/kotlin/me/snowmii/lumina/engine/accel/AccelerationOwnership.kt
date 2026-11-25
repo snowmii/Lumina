@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.vk.BufferRange
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.vulkan.VkDevice
@@ -105,8 +106,9 @@ internal class GpuBufferArena(
             chunk.allocator.allocate(size, alignment)?.let { return Slice(chunk, it) }
         }
         val capacity = maxOf(chunkBytes, VulkanMemory.alignUp(size, alignment))
-        check(reservedBytes() <= reservationLimit - capacity) {
-            "GPU arena exhausted: requested=$size live=${liveBytes()} reserved=${reservedBytes()} cap=$reservationLimit"
+        if (reservedBytes() > reservationLimit - capacity) {
+            throw GpuMemoryExhaustedException(
+                "GPU arena exhausted: requested=$size live=${liveBytes()} reserved=${reservedBytes()} cap=$reservationLimit")
         }
         val chunk = Chunk(
             DeviceBuffer.createDeviceLocal(device, physicalDevice, capacity, usage, deviceAddress),
@@ -249,7 +251,7 @@ internal class SceneSnapshot<R : SnapshotResource> private constructor(
         check(ownerLive) { "snapshot owner was released" }
         val nextGroups = HashMap(groups)
         for ((index, keys) in changedKeys.groupBy(::groupIndex)) {
-            val resources = it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap(
+            val resources = Long2ObjectOpenHashMap(
                 groups[index]?.resources ?: emptyMap(),
             )
             for (key in keys) {

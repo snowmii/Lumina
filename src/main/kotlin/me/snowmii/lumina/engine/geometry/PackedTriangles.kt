@@ -36,9 +36,11 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private var meta = IntArray(metaCap)
     private var rainCorners = ShortArray(metaCap)
     private val trianglePositions = TrianglePositions(initialTris)
+    private val solidPositions = SolidTrianglePositions(initialTris)
+    private val overlayNormal = FloatArray(3)
     var count = 0
         private set
-    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + rainCorners.size * Short.SIZE_BYTES + trianglePositions.retainedBytes
+    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + rainCorners.size * Short.SIZE_BYTES + trianglePositions.retainedBytes + solidPositions.retainedBytes
 
     fun appendTri(
         vertices: FloatArray,
@@ -58,6 +60,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         deduplicate: Boolean = true,
     ) {
         if (deduplicate && !trianglePositions.add(vertices, uvs, a, b, c)) return
+        if (opaque) solidPositions.add(vertices, a, b, c)
         ensure(count + 1)
         val base = count * PackedTriangles.FLOATS_PER_TRI
         posUvLight[base] = vertices[a * 3]
@@ -97,9 +100,34 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         }
     }
 
+    fun offsetCoplanarOverlays(offset: Float = OVERLAY_NORMAL_OFFSET) {
+        if (solidPositions.isEmpty()) return
+        val normal = overlayNormal
+        for (i in 0..<count) {
+            if (!PackedTriangles.cutout(meta[i])) continue
+            val base = i * PackedTriangles.FLOATS_PER_TRI
+            if (!solidPositions.contains(posUvLight, base)) continue
+            TriangleRecord.geometricNormal(
+                posUvLight[base], posUvLight[base + 1], posUvLight[base + 2],
+                posUvLight[base + 3], posUvLight[base + 4], posUvLight[base + 5],
+                posUvLight[base + 6], posUvLight[base + 7], posUvLight[base + 8],
+                normal,
+            )
+            val dx = normal[0] * offset
+            val dy = normal[1] * offset
+            val dz = normal[2] * offset
+            for (v in 0..<3) {
+                posUvLight[base + v * 3] += dx
+                posUvLight[base + v * 3 + 1] += dy
+                posUvLight[base + v * 3 + 2] += dz
+            }
+        }
+    }
+
     fun clear() {
         count = 0
         trianglePositions.clear()
+        solidPositions.clear()
     }
 
     fun buildHw(): PackedTriangles {
@@ -215,5 +243,98 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             }
             return 0
         }
+    }
+
+    private class SolidTrianglePositions(initialSize: Int) {
+        private val scratch = IntArray(9)
+        private var keys = IntArray(maxOf(initialSize, 1) * scratch.size)
+        private var slots = IntArray(it.unimi.dsi.fastutil.HashCommon.arraySize(maxOf(initialSize, 1), 0.65f))
+        private var size = 0
+        val retainedBytes: Int get() = (keys.size + slots.size + scratch.size) * Int.SIZE_BYTES
+        fun isEmpty(): Boolean = size == 0
+
+        fun clear() {
+            slots.fill(0)
+            size = 0
+        }
+
+        fun add(vertices: FloatArray, a: Int, b: Int, c: Int) {
+            fillKey(vertices, a * 3, b * 3, c * 3)
+            var slot = hash(scratch, 0) and (slots.size - 1)
+            while (slots[slot] != 0) {
+                if (matches((slots[slot] - 1) * scratch.size)) return
+                slot = (slot + 1) and (slots.size - 1)
+            }
+            if ((size + 1) * 10 >= slots.size * 6) {
+                growSlots()
+                slot = hash(scratch, 0) and (slots.size - 1)
+                while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
+            }
+            val offset = size * scratch.size
+            if (offset == keys.size) keys = keys.copyOf(keys.size * 2)
+            scratch.copyInto(keys, offset)
+            slots[slot] = ++size
+        }
+
+        fun contains(posUvLight: FloatArray, base: Int): Boolean {
+            if (size == 0) return false
+            fillKey(posUvLight, base, base + 3, base + 6)
+            var slot = hash(scratch, 0) and (slots.size - 1)
+            while (slots[slot] != 0) {
+                if (matches((slots[slot] - 1) * scratch.size)) return true
+                slot = (slot + 1) and (slots.size - 1)
+            }
+            return false
+        }
+
+        private fun fillKey(values: FloatArray, a: Int, b: Int, c: Int) {
+            var first = a
+            var second = b
+            var third = c
+            if (compareOffset(values, first, second) > 0) { val swap = first; first = second; second = swap }
+            if (compareOffset(values, second, third) > 0) {
+                val swap = second; second = third; third = swap
+                if (compareOffset(values, first, second) > 0) { val next = first; first = second; second = next }
+            }
+            for (axis in 0..2) {
+                scratch[axis] = coordBits(values[first + axis])
+                scratch[3 + axis] = coordBits(values[second + axis])
+                scratch[6 + axis] = coordBits(values[third + axis])
+            }
+        }
+
+        private fun matches(offset: Int): Boolean {
+            for (index in scratch.indices) if (keys[offset + index] != scratch[index]) return false
+            return true
+        }
+
+        private fun growSlots() {
+            slots = IntArray(slots.size * 2)
+            for (index in 0..<size) {
+                var slot = hash(keys, index * scratch.size) and (slots.size - 1)
+                while (slots[slot] != 0) slot = (slot + 1) and (slots.size - 1)
+                slots[slot] = index + 1
+            }
+        }
+
+        private fun hash(values: IntArray, offset: Int): Int {
+            var hash = 0
+            for (index in scratch.indices) hash = Integer.rotateLeft(hash xor values[offset + index], 13) * -1640531527
+            return it.unimi.dsi.fastutil.HashCommon.mix(hash)
+        }
+
+        private fun coordBits(value: Float): Int = if (value == 0f) 0 else value.toBits()
+
+        private fun compareOffset(values: FloatArray, left: Int, right: Int): Int {
+            for (axis in 0..2) {
+                val comparison = values[left + axis].compareTo(values[right + axis])
+                if (comparison != 0) return comparison
+            }
+            return 0
+        }
+    }
+
+    companion object {
+        const val OVERLAY_NORMAL_OFFSET = 2e-4f
     }
 }

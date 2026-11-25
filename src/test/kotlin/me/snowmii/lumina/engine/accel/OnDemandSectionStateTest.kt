@@ -89,4 +89,44 @@ class OnDemandSectionStateTest {
         scene.acknowledgeBuilds(listOf(packet))
         assertEquals(OnDemandSectionState.REQUESTED, scene.sectionState(key))
     }
+
+    @Test
+    fun blockEditLandsOnlyWhenItsRebuildIsAcknowledged() {
+        val scene = HardwareRayScene()
+        val pos = SectionPos.of(2, 3, 4)
+        val key = pos.asLong()
+        scene.registerNonAir(key)
+        val identity = scene.pendingProxies().single()
+        scene.acknowledgeProxies(listOf(identity))
+        scene.markRayRequested(listOf(identity))
+        val vertices = FloatArray(PackedTriangles.FLOATS_PER_TRI)
+        vertices[3] = 1f
+        vertices[7] = 1f
+        fun build(revision: Long) {
+            scene.markCaptureStarted(key, revision)
+            scene.capture(pos, SectionCapture(GeometryStore.epoch(), PackedTriangles(1, vertices, intArrayOf(PackedTriangles.META_OPAQUE)),
+                CanonicalCapture(GeometryStore.epoch(), revision)))
+            scene.acknowledgeBuilds(listOf(scene.pendingBuilds().single { it.key == key }))
+        }
+        build(GeometryCapture.reserveRevision())
+        assertEquals(emptyList(), scene.takeLandedEdits())
+        scene.markBlockChanged(BlockPos(40, 56, 72))
+        assertEquals(emptyList(), scene.takeLandedEdits())
+        build(GeometryCapture.reserveRevision())
+        assertEquals(listOf(key), scene.takeLandedEdits())
+        assertEquals(emptyList(), scene.takeLandedEdits())
+
+        scene.markBlockChanged(BlockPos(40, 56, 72))
+        scene.markAllAir(key)
+        assertNull(scene.sectionState(key))
+        assertEquals(listOf(identity), scene.pendingRetires())
+        assertEquals(emptyList(), scene.takeLandedEdits())
+        scene.registerNonAir(key)
+        assertNotEquals(identity, scene.pendingProxies().single { it.key == key })
+        scene.acknowledgeRetires(listOf(identity))
+        assertEquals(listOf(key), scene.takeLandedEdits())
+        assertEquals(OnDemandSectionState.PROXY, scene.sectionState(key))
+        scene.acknowledgeRetires(listOf(identity))
+        assertEquals(emptyList(), scene.takeLandedEdits())
+    }
 }

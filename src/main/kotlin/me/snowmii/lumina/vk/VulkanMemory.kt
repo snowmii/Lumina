@@ -69,6 +69,12 @@ object VulkanMemory {
 
     @JvmStatic
     fun checkVk(result: Int, label: String) {
+        if (result == VK10.VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            throw GpuMemoryExhaustedException("$label failed with VkResult $result")
+        }
         check(result == VK10.VK_SUCCESS) { "$label failed with VkResult $result" }
     }
 }
+
+/** Recoverable GPU memory exhaustion: the caller may shed resident data and retry next frame. */
+class GpuMemoryExhaustedException(message: String) : IllegalStateException(message)

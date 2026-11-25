@@ -13,7 +13,7 @@ import kotlin.math.pow
 internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable {
     private val pipeline = HardwareRayPipeline(
         context, "assets/lumina/shaders/exposure_meter.spv", SAMPLE_BINDING + 1, -1, -1,
-        setOf(SAMPLE_BINDING), emptySet(), setOf(1, 2),
+        setOf(SAMPLE_BINDING), emptySet(), setOf(1, 2, 3),
     )
     private val samples = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     private val sampleValues = FloatArray(SAMPLE_COUNT)
@@ -107,11 +107,13 @@ internal fun centerWeightedLuminance(
     }
     if (count == 0) return null
     java.util.Arrays.sort(order, 0, count)
-    fun weight(i: Int): Float {
-        val x = (i % width + 0.5f) / width - 0.5f
-        val y = (i / width + 0.5f) / height - 0.5f
-        return (1f - c) + c * kotlin.math.exp(-(x * x + y * y) / (2f * CENTER_SIGMA * CENTER_SIGMA))
+    fun gaussian(cells: Int) = FloatArray(cells) {
+        val d = (it + 0.5f) / cells - 0.5f
+        kotlin.math.exp(-d * d / (2f * CENTER_SIGMA * CENTER_SIGMA))
     }
+    val columns = gaussian(width)
+    val rows = gaussian(height)
+    fun weight(i: Int): Float = (1f - c) + c * columns[i % width] * rows[i / width]
     var total = 0.0
     for (k in 0 until count) total += weight((order[k] and 0xffffffffL).toInt())
     val lo = total * TRIM_FRACTION

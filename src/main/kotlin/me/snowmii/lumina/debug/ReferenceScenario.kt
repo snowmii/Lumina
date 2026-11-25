@@ -3,7 +3,10 @@ package me.snowmii.lumina.debug
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.minecraft.client.Minecraft
+import net.minecraft.server.MinecraftServer
+import net.minecraft.world.level.gamerules.GameRules
 import org.slf4j.LoggerFactory
 import java.awt.image.BufferedImage
 import java.nio.ByteBuffer
@@ -19,7 +22,8 @@ internal object ReferenceScenario {
     private val referenceFrames = Integer.getInteger("lumina.reference.frames", 1024)
     private val measureFrames = Integer.getInteger("lumina.reference.measure", 120)
     private val warmupFrames = Integer.getInteger("lumina.reference.warmup", 90)
-    private val settleSeconds = Integer.getInteger("lumina.reference.settleSeconds", 20)
+    private val settleSeconds = Integer.getInteger("lumina.reference.settleSeconds", 10)
+    private val saveMovingRawFlag = java.lang.Boolean.getBoolean("lumina.reference.saveMovingRaw")
     private val dayTime = System.getProperty("lumina.reference.time")
     private val freezeTicks = System.getProperty("lumina.reference.freeze", "true").toBoolean()
     private val viewSpec = System.getProperty("lumina.reference.views").orEmpty()
@@ -45,13 +49,14 @@ internal object ReferenceScenario {
         "globalFeedback" to ({ LuminaConfig.neeAtGlobalFeedback } to { v -> LuminaConfig.neeAtGlobalFeedback = v.toInt() }),
         "historyDropoff" to ({ LuminaConfig.neeAtHistoryDropoff } to { v -> LuminaConfig.neeAtHistoryDropoff = v.toDouble() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
-        "rrStart" to ({ LuminaConfig.russianRouletteStart } to { v -> LuminaConfig.russianRouletteStart = v.toInt() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
-        "sunNeeBounce" to ({ LuminaConfig.sunNeeMaxBounce } to { v -> LuminaConfig.sunNeeMaxBounce = v.toInt() }),
+        "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
+        "megakernel" to ({ HardwarePathTracer.megakernel } to { v -> HardwarePathTracer.megakernel = v.flag() }),
+        "shaderDir" to ({ "classpath" } to { v -> HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) }) }),
         "subsurface" to ({ LuminaConfig.subsurface } to { v -> LuminaConfig.subsurface = v.flag() }),
         "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),
         "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
@@ -112,13 +117,27 @@ internal object ReferenceScenario {
     @Volatile private var shotWidth = 0
     private var original: Map<String, String> = emptyMap()
 
+    private var savedVsync: Boolean? = null
+    private var savedFramerateLimit: Int? = null
+    private var savedPauseOnLostFocus: Boolean? = null
+    private var commandBlocksDisabledOn: MinecraftServer? = null
+    private var measureSum = DoubleArray(0)
+    private var measureSamples = 0
+
     val active: Boolean get() = directory != null && phase != Phase.DONE
 
     private val perfOnly = java.lang.Boolean.getBoolean("lumina.reference.perf")
 
+    init {
+        if (directory != null && dayTime != null) ServerLifecycleEvents.SERVER_STOPPING.register(::restoreCommandBlocks)
+    }
+
     @JvmStatic
-    fun wantsRadiance(): Boolean = active && !perfOnly && phase != Phase.START && phase != Phase.SETTLE && phase != Phase.WARMUP &&
-        !(LuminaConfig.referenceMode && phase == Phase.REFERENCE && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples)
+    fun wantsRadiance(): Boolean = active && !perfOnly && (
+        phase == Phase.MEASURE ||
+        (phase == Phase.REFERENCE && !(LuminaConfig.referenceMode && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples)) ||
+        (saveMovingRawFlag && phase == Phase.MOTION_MOVE && (count >= MOTION_FRAMES / 2 - 1 || saveMovingRaw))
+    )
 
     fun rendered(width: Int, height: Int) {
         renderWidth = width
@@ -143,9 +162,17 @@ internal object ReferenceScenario {
                     .flatMap { if (it == "all") namedViews.values.toList() else listOf(namedViews[it] ?: it) }
                     .map { v -> v.split(',').map { it.trim().toDouble() }.toDoubleArray() }
                     .ifEmpty { listOf(doubleArrayOf(player.x, player.y, player.z, player.yRot.toDouble(), player.xRot.toDouble())) }
+                savedVsync = mc.options.enableVsync().get()
+                savedFramerateLimit = mc.options.framerateLimit().get()
+                savedPauseOnLostFocus = mc.options.pauseOnLostFocus
                 mc.options.enableVsync().set(false)
                 mc.options.framerateLimit().set(260)
+                mc.options.pauseOnLostFocus = false
                 server.execute {
+                    if (dayTime != null && server.gameRules.get(GameRules.COMMAND_BLOCKS_WORK)) {
+                        server.gameRules.set(GameRules.COMMAND_BLOCKS_WORK, false, server)
+                        commandBlocksDisabledOn = server
+                    }
                     for (command in listOfNotNull("gamemode spectator @a", "gamerule advance_time false",
                         "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze".takeIf { freezeTicks })) {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
@@ -200,23 +227,22 @@ internal object ReferenceScenario {
                     return
                 }
                 val frame = poll() ?: return
-                errors += relMse(frame)
-                brightness += frame.average() / reference.average().coerceAtLeast(1e-12)
-                last = frame
+                if (measureSum.size != frame.size) measureSum = DoubleArray(frame.size)
+                for (i in frame.indices) measureSum[i] += frame[i]
+                measureSamples++
                 if (++count < measureFrames) return
                 if (motion) begin(Phase.MOTION_A, now) else nextConfig(mc, now)
             }
             Phase.MOTION_A -> {
-                checkValidity()
                 place(player, 0.0)
                 if (++count >= MOTION_SETTLE) begin(Phase.MOTION_MOVE, now)
             }
             Phase.MOTION_MOVE -> {
-                checkValidity()
+                if (saveMovingRawFlag) checkValidity()
                 place(player, ++count / MOTION_FRAMES.toDouble())
                 if (count == MOTION_FRAMES / 2) {
                     shoot(mc, -1)
-                    saveMovingRaw = true
+                    if (saveMovingRawFlag) saveMovingRaw = true
                 }
                 if (count >= MOTION_FRAMES) {
                     shots.clear()
@@ -224,7 +250,6 @@ internal object ReferenceScenario {
                 }
             }
             Phase.MOTION_AFTER -> {
-                checkValidity()
                 place(player, 1.0)
                 if (count < AFTER_FRAMES) {
                     val frame = ++count
@@ -346,6 +371,7 @@ internal object ReferenceScenario {
     private fun startConfig(now: Long) {
         setConfig(configs[config].second)
         errors.clear(); brightness.clear(); gpuMs.values.forEach { it.clear() }; wallMs.clear()
+        measureSum.fill(0.0); measureSamples = 0; last = null
         invalid.fill(0L); invalidFrames = 0; invalidHits.fill(0)
         begin(Phase.WARMUP, now)
     }
@@ -388,7 +414,11 @@ internal object ReferenceScenario {
         if (phase == Phase.MEASURE) {
             countInvalid(readback.nonFinite)
             if (invalidHits.size != readback.rgb.size / 3) invalidHits = IntArray(readback.rgb.size / 3)
-            readback.invalidColor.stream().forEach { invalidHits[it]++ }
+            var bit = readback.invalidColor.nextSetBit(0)
+            while (bit >= 0) {
+                invalidHits[bit]++
+                bit = readback.invalidColor.nextSetBit(bit + 1)
+            }
         }
         val frame = readback.rgb
         if (size.first != width || size.second != height) {
@@ -412,6 +442,12 @@ internal object ReferenceScenario {
 
     private fun finishConfig() {
         val name = configs[config].first
+        if (!perfOnly && measureSamples > 0) {
+            val meanFrame = FloatArray(measureSum.size) { (measureSum[it] / measureSamples).toFloat() }
+            errors += relMse(meanFrame)
+            brightness += meanFrame.average() / reference.average().coerceAtLeast(1e-12)
+            last = meanFrame
+        }
         last?.let { write("v${view}_${if (name == "reference") "reference_sample" else name}", it) }
         if (invalidHits.any { it > 0 }) {
             val image = BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY)
@@ -425,7 +461,7 @@ internal object ReferenceScenario {
         val frame = gpuMs.getValue(GPU_FRAME)
         val gi = gpuMs.getValue(GPU_GI)
         val row = listOf(view, name, errors.mean(), brightness.mean(), frame.mean(), frame.p95(), gi.mean(), gi.p95(),
-            gpuMs.getValue(GPU_NEE_AT).mean().let { if (it.isNaN()) 0.0 else it }, if (perfOnly) count else errors.size,
+            gpuMs.getValue(GPU_NEE_AT).mean().let { if (it.isNaN()) 0.0 else it }, if (perfOnly) count else measureSamples,
             if (LuminaConfig.referenceMode) 1 else LuminaConfig.takerSamplesPerPixel, LuminaConfig.takerMaxBounces,
             renderWidth, renderHeight).joinToString(",") +
             (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
@@ -440,9 +476,13 @@ internal object ReferenceScenario {
     private fun finish(mc: Minecraft) {
         phase = Phase.DONE
         setConfig(original)
+        savedVsync?.let { mc.options.enableVsync().set(it) }
+        savedFramerateLimit?.let { mc.options.framerateLimit().set(it) }
+        savedPauseOnLostFocus?.let { mc.options.pauseOnLostFocus = it }
         ReferenceWorld.release()
         mc.singleplayerServer?.let { server ->
             server.execute {
+                restoreCommandBlocks(server)
                 for (command in listOf("gamerule advance_time true", "gamerule advance_weather true", "tick unfreeze")) {
                     server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                 }
@@ -461,6 +501,12 @@ internal object ReferenceScenario {
             zoneRows.joinToString("") { it + "\n" })
         logger.info("Reference run saved to {}", out.toAbsolutePath())
         mc.stop()
+    }
+
+    private fun restoreCommandBlocks(server: MinecraftServer) {
+        if (commandBlocksDisabledOn !== server) return
+        server.gameRules.set(GameRules.COMMAND_BLOCKS_WORK, true, server)
+        commandBlocksDisabledOn = null
     }
 
     private fun writeLuma(name: String, luma: FloatArray?) {

@@ -4,8 +4,6 @@ import me.snowmii.lumina.LuminaConfig;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HalfTransparentBlock;
-import net.minecraft.world.level.block.TintedGlassBlock;
-import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -19,14 +17,12 @@ public abstract class HalfTransparentBlockMixin extends Block {
     }
 
     @Inject(method = "skipRendering", at = @At("HEAD"), cancellable = true)
-    private void lumina$skipRenderingBetweenGlass(
+    private void lumina$skipRenderingAgainstFullFace(
         BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
     ) {
         if (!LuminaConfig.INSTANCE.getEnabled()) return;
-        if (state.getBlock() instanceof TransparentBlock && neighborState.getBlock() instanceof TransparentBlock) {
-            if (!(state.getBlock() instanceof TintedGlassBlock) && !(neighborState.getBlock() instanceof TintedGlassBlock)) {
-                cir.setReturnValue(true);
-            }
+        if (neighborState.canOcclude() && Block.isFaceFull(neighborState.getFaceOcclusionShape(direction.getOpposite()), direction.getOpposite())) {
+            cir.setReturnValue(true);
         }
     }
 }

@@ -13,6 +13,7 @@ internal class SectionSlots(initialCapacity: Int) {
     private var incarnations = LongArray(keys.size)
     private var blases = arrayOfNulls<SceneAcceleration.CachedBlas>(keys.size)
     private var addresses = LongArray(keys.size)
+    private var touchedFrames = LongArray(keys.size)
     private val allocated = BitSet(keys.size)
     private val keyToSlot = Long2IntOpenHashMap().apply { defaultReturnValue(-1) }
     private var nextFree = 0
@@ -60,6 +61,13 @@ internal class SectionSlots(initialCapacity: Int) {
     fun getBlas(slot: Int): SceneAcceleration.CachedBlas? = blases[slot]
     fun getBlasAddress(slot: Int): Long = addresses[slot]
 
+    fun touch(slot: Int, frame: Long) { touchedFrames[slot] = frame }
+
+    fun touchedFrame(key: Long): Long {
+        val slot = getSlot(key)
+        return if (slot < 0) 0L else touchedFrames[slot]
+    }
+
     fun identity(slot: Int): SectionIdentity? =
         if (slot in 0 until capacity && allocated[slot]) SectionIdentity(keys[slot], incarnations[slot]) else null
 
@@ -89,6 +97,7 @@ internal class SectionSlots(initialCapacity: Int) {
             nextFree = slot + 1
             keyToSlot.put(key, slot)
             keys[slot] = key
+            touchedFrames[slot] = 0L
             highWaterMark = maxOf(highWaterMark, slot + 1)
         } else {
             record(slot)
@@ -137,6 +146,7 @@ internal class SectionSlots(initialCapacity: Int) {
         incarnations = incarnations.copyOf(size)
         blases = blases.copyOf(size)
         addresses = addresses.copyOf(size)
+        touchedFrames = touchedFrames.copyOf(size)
     }
 
     companion object {

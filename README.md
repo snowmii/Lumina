@@ -15,11 +15,15 @@ specular and emission maps in primary shading and ray-traced reflections/GI. Par
 occlusion mapping was removed: surfaces are shaded on the actual triangles, and resource-pack
 height is not used. The normal/AO atlas stores normal XY in RG, height in B, and AO in A.
 
-Check with `gradlew.bat test compileHwTakerShader compileNeeAtPrepareShader compileNeeAtEnvironmentShader`.
+Check with `gradlew.bat test processResources`.
 
 ## Tracer
 
-The production tracer uses BSDF-sampled taker paths plus NEE-AT candidate sampling. Sun disk endpoints and NEE use complementary power-heuristic MIS. Emissive triangles are discovered both via NEE-AT and taker rays.
+The default tracer is a wavefront of small compute passes (`PathWave`, one shader per step);
+`-Dlumina.megakernel=true` restores the single-dispatch megakernel kept as the performance and image
+reference. The production tracer uses BSDF-sampled taker paths plus NEE-AT candidate sampling. Sun
+disk endpoints and NEE use complementary power-heuristic MIS. Emissive triangles are discovered both
+via NEE-AT and taker rays.
 
 Run `python src/test/shaders/path_selection.py` for independent sun/BSDF MIS integral checks. Supplemental shader scripts require ModernGL; `gradlew.bat check` runs the headless JVM suite and compiles production shaders.
 

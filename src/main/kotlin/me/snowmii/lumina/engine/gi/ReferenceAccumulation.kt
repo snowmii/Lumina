@@ -39,11 +39,11 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         fun add(value: Int) { key = 31 * key + value }
         add(frame.takerMaxBounces); add(LuminaConfig.diffuseMaxBounces); add(frame.accelMaxDistance.toRawBits())
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
-        add(frame.russianRoulette.hashCode()); add(LuminaConfig.russianRouletteStart); add(frame.cameraInWater.hashCode())
+        add(frame.russianRoulette.hashCode());add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
         add(LuminaConfig.tyndallEffect.hashCode()); add(LuminaConfig.tyndallLightLines.hashCode()); add(LuminaConfig.tyndallDensity.hashCode()); add(LuminaConfig.waterTyndallDensity.hashCode())
         add(LuminaConfig.neeAtCandidates); add(LuminaConfig.neeAtLocalShare)
-        add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.sunNeeMaxBounce); add(LuminaConfig.referenceSamples)
+        add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
         add(frame.skyColor.hashCode()); add(frame.viewEyeOffset.hashCode())

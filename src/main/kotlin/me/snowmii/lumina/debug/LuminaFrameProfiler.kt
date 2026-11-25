@@ -49,7 +49,6 @@ object LuminaFrameProfiler {
         GPU_ACCEL_BARRIER("g-accel-barrier"),
         GPU_SKY_CACHE("g-sky-cache"),
         GPU_TAKER("g-taker"), GPU_TAKER_NEE("g-taker-nee"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
-        GPU_RR_DISOCCLUSION("g-rr-disocclusion"),
         GPU_COPY("g-copy"),
     }
 
@@ -102,7 +101,7 @@ object LuminaFrameProfiler {
             lastDebugComputeNanos = 0L
             runCatching { previous?.profiler?.close() }
             runCatching {
-                val profiler = Profiler.create(context, Profiler.Config(256))
+                val profiler = Profiler.create(context, Profiler.Config(1024))
                 state = State(context, profiler, Zone.entries.associateWith { profiler.label(it.text) })
             }.onFailure { logger.warn("Frame profiler unavailable", it) }
         }

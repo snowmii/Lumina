@@ -106,7 +106,7 @@ class LabPbr13AdapterTest {
             MaterialMip.NORMAL_AO,
         )
 
-        assertEquals(argb(0, 128, 128, 0), linear)
+        assertEquals(argb(0, 180, 128, 0), linear)
         assertEquals(128, normal ushr 24)
         assertEquals(255, normal and 255)
     }

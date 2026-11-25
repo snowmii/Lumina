@@ -1,6 +1,6 @@
 """GPU equivalence test for committed-hit filtering (no ray traversal).
 
-Executes production helpers against a frozen pre-optimization reference, with
+Executes production helpers against an unpacked-attribute reference, with
 synthetic attributes and real mipmapped color, emission and property textures.
 The production side decodes a packed 48-byte triangle record built here with the
 same encoding as TriangleRecord.kt, so record packing is covered end to end.
@@ -79,7 +79,7 @@ const float attributes[15] = float[15](0, 0, {", ".join(str(v) for v in UV)}, {"
 float luminaAttrValue(uvec2 attr, uint component) {{ return component == 0u ? layer : attributes[component]; }}
 float luminaShadingValue(uvec2 attr, uint component) {{ return component == 0u ? encodedEmission : 0.2 * float(component); }}
 float luminaResolveEmissionLevel(float encoded, vec2 uv) {{
-    return encoded >= 0.0 ? encoded : textureLod(luminaPropertiesAtlas, uv, 0.0).g;
+    return encoded >= 0.0 ? encoded : -encoded * textureLod(luminaPropertiesAtlas, uv, 0.0).g;
 }}
 """
 
@@ -117,6 +117,7 @@ production_setup = """
     LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUv01, recordUv2Meta, recordFrame));
     LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, tri, bary, footprint);
     luminaFilterHit(tri, direction, footprint, hit);
+    hit.emissionLevel = luminaResolveEmissionLevel(hit.emissionLevel, hit.uv, hit.lod);
 """
 
 ctx = moderngl.create_standalone_context(require=430)
@@ -185,7 +186,7 @@ materials.use(3)
 output = ctx.buffer(reserve=64 * 6 * 16)
 output.bind_to_storage_buffer(0)
 cases = 0
-for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (-1, 0, 3), (0, 2)):
+for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (-1, -0.5, 0, 3), (0, 1, 2)):
     results = []
     reference_program["footprint"].value = footprint
     reference_program["viewEyeOffset"].value = (0, 0, 0, 0)

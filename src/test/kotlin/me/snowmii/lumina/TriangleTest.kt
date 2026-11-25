@@ -2,7 +2,7 @@ package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.EmissiveCellResolver
+import me.snowmii.lumina.engine.geometry.QuadCells
 import me.snowmii.lumina.engine.geometry.EmitterCells
 
 import kotlin.test.Test
@@ -64,6 +64,14 @@ class TriangleTest {
                 cell++
             }
         }
+    }
+
+    @Test
+    fun `quad cells straddle the face along its normal`() {
+        val cells = QuadCells().of(boundaryQuad)
+        assertEquals(listOf(0, 0, 0, 1, 0, 0), listOf(cells.bx, cells.by, cells.bz, cells.fx, cells.fy, cells.fz))
+        assertEquals(0, cells.emitterCell)
+        assertTrue(!cells.flat)
     }
 
     @Test

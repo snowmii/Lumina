@@ -13,15 +13,20 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     ivec4 lightParams;
     mat4 feedbackReprojection;
     mat4 inverseProjection;
+#ifdef LUMINA_REFRACTION_MOTION
+    vec4 cameraDelta;
+#endif
 };
 
 layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
 layout(set = 0, binding = 6) uniform sampler2D blockAtlas;
 layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D outputNormal;
-layout(set = 0, binding = 18, rgba16f) uniform writeonly image2D outputDiffuse;
+layout(set = 0, binding = 18, rgba16f) uniform image2D outputDiffuse;
 layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
 layout(set = 0, binding = 20, r32f) uniform image2D outputDepth;
 layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMotion;
+layout(set = 0, binding = 29, rgba16f) uniform image2D specularHitDistance;
+layout(set = 0, binding = 30, r8) uniform writeonly image2D outputBiasCurrentColor;
 
 #define LUMINA_TYNDALL_MEDIUM
 #define LUMINA_GEOMETRY_TABLE_BINDING 7

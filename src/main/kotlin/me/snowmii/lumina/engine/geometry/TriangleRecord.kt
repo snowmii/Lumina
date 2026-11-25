@@ -7,6 +7,7 @@ object TriangleRecord {
     const val UINTS = 12
     const val BYTES = UINTS * Int.SIZE_BYTES
     const val DEVICE_ALIGNMENT = 16L
+    internal const val FLAGS_WORD = 6
 
     const val LAYER_SOLID = 0
     const val LAYER_TRANSLUCENT = 1
@@ -14,6 +15,7 @@ object TriangleRecord {
     const val LAYER_MASK = 3
     const val FLAG_TILED = 4
     const val FLAG_LEFT_HANDED = 8
+    const val FLAG_GLASS_SEAM = 16
     const val FLAG_THIN = 32
     const val FLAG_TANGENT = 1 shl 12
     const val FLAG_MEDIA_DIFFER = 1 shl 6
@@ -24,7 +26,7 @@ object TriangleRecord {
     const val FLAG_SUBMERGED = 1 shl 13
     const val FLAG_QUAD_SECOND_TRI = 1 shl 14
     const val FLAG_WATER = 1 shl 15
-    const val FACE_FLAGS_MASK = FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
+    const val FACE_FLAGS_MASK = FLAG_GLASS_SEAM or FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
         FLAG_SUBMERGED or FLAG_QUAD_SECOND_TRI or FLAG_WATER
     const val RHO_SHIFT = 24
     const val RHO_FRACTION_BITS = 0
@@ -61,7 +63,7 @@ object TriangleRecord {
         out[base + 3] = v1.toRawBits()
         out[base + 4] = u2.toRawBits()
         out[base + 5] = v2.toRawBits()
-        out[base + 6] = flags
+        out[base + FLAGS_WORD] = flags
         out[base + 7] = emissionLevel.toRawBits()
         out[base + 8] = packSnorm2x16(nx, ny)
         out[base + 9] = packSnorm2x16(nz, 0f)
@@ -70,7 +72,6 @@ object TriangleRecord {
     }
 
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
-        if (out[base + 6] and LAYER_MASK != LAYER_SOLID) return
         val du1 = positionsAndUvs[p + 11] - positionsAndUvs[p + 9]
         val dv1 = positionsAndUvs[p + 12] - positionsAndUvs[p + 10]
         val du2 = positionsAndUvs[p + 13] - positionsAndUvs[p + 9]

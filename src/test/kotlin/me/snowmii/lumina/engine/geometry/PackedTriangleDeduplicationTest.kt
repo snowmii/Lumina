@@ -48,4 +48,31 @@ class PackedTriangleDeduplicationTest {
             assertEquals(4095f, packed.posUvLight[4095 * PackedTriangles.FLOATS_PER_TRI])
         }
     }
+
+    @Test fun offsetCoplanarOverlaysNudgesCutoutAlongNormalInEitherOrder() {
+        val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
+        val standalone = floatArrayOf(2f, 0f, 0f, 3f, 0f, 0f, 2f, 1f, 0f)
+        val sideUv = floatArrayOf(0f, 0f, 0.25f, 0f, 0f, 0.25f)
+        val overlayUv = floatArrayOf(0.5f, 0f, 0.75f, 0f, 0.5f, 0.25f)
+        val colors = FloatArray(9) { 1f }
+        for (overlayFirst in listOf(false, true)) {
+            val builder = PackedTrianglesBuilder()
+            if (overlayFirst) {
+                builder.appendTri(vertices, overlayUv, colors, 0, 1, 2, false, false, 0f, 0, cutout = true)
+                builder.appendTri(vertices, sideUv, colors, 0, 1, 2, true, false, 0f, 0)
+            } else {
+                builder.appendTri(vertices, sideUv, colors, 0, 1, 2, true, false, 0f, 0)
+                builder.appendTri(vertices, overlayUv, colors, 0, 1, 2, false, false, 0f, 0, cutout = true)
+            }
+            builder.appendTri(standalone, overlayUv, colors, 0, 1, 2, false, false, 0f, 0, cutout = true)
+            builder.offsetCoplanarOverlays()
+            val packed = builder.buildHw()
+            val overlayIndex = if (overlayFirst) 0 else 1
+            val solidIndex = if (overlayFirst) 1 else 0
+            assertEquals(0f, packed.posUvLight[solidIndex * PackedTriangles.FLOATS_PER_TRI + 2])
+            assertEquals(PackedTrianglesBuilder.OVERLAY_NORMAL_OFFSET,
+                packed.posUvLight[overlayIndex * PackedTriangles.FLOATS_PER_TRI + 2])
+            assertEquals(0f, packed.posUvLight[2 * PackedTriangles.FLOATS_PER_TRI + 2])
+        }
+    }
 }

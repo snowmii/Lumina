@@ -23,6 +23,7 @@ public abstract class MinecraftMixin {
 
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void lumina$beginFrameProbe(boolean advanceGameTime, CallbackInfo ci) {
+        Lumina.latchFrameState();
         LuminaFrameProfiler.beginFrame();
     }
 

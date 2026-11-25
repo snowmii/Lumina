@@ -1,9 +1,11 @@
 package me.snowmii.lumina.engine.gi
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
 import me.snowmii.lumina.engine.accel.emitterCell
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import net.minecraft.core.SectionPos
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.pow
@@ -47,6 +49,8 @@ internal fun sectionNeeAtTriangles(accel: SectionAccelArrays): IntArray {
         out[cursor + 11] = tint
         out[cursor + 15] = area.toRawBits()
         for (uv in 0..<6) out[cursor + 16 + uv] = accel.attrs[attr + uv]
+        val layer = accel.attrs[attr + TriangleRecord.FLAGS_WORD] and TriangleRecord.LAYER_MASK
+        out[cursor + NeeAtCatalog.CUTOUT_WORD] = if (layer == TriangleRecord.LAYER_CUTOUT) 1 else 0
         out[cursor + 23] = power.toRawBits()
         cursor += NeeAtCatalog.TRIANGLE_WORDS
     }
@@ -59,7 +63,13 @@ internal class NeeAtCatalog(
     val hashSize: Int,
     val power: Float,
     val wordCount: Int = words.size,
+    private val spans: List<SectionSpan> = emptyList(),
 ) {
+    /** One section's lights at `[first, first + count)`; [source] is the section's capture array, compared by identity. */
+    internal class SectionSpan(val x: Int, val y: Int, val z: Int, val source: IntArray, val count: Int, val first: Int) {
+        val key: Long get() = SectionPos.asLong(x, y, z)
+    }
+
     val lightCount: Int get() = triangleCount + DISTANT_LIGHTS
 
     fun sameWords(other: NeeAtCatalog): Boolean =
@@ -68,6 +78,7 @@ internal class NeeAtCatalog(
     class Workspace {
         private var words = IntArray(0)
         internal val remapIndex = Long2IntOpenHashMap().apply { defaultReturnValue(NO_LIGHT) }
+        internal val spanIndex = Long2ObjectOpenHashMap<SectionSpan>()
 
         fun storage(required: Int): IntArray {
             if (words.size < required) {
@@ -79,23 +90,22 @@ internal class NeeAtCatalog(
 
     companion object {
         const val TRIANGLE_WORDS = 28
+        const val CUTOUT_WORD = 22
         const val ENVIRONMENT_NODES = 88
         const val DISTANT_LIGHTS = ENVIRONMENT_NODES + 1
         const val MAX_TRIANGLES = 262_144 - DISTANT_LIGHTS
-
-        private class SectionInput(val x: Int, val y: Int, val z: Int, val words: IntArray, val count: Int)
 
         fun build(
             workspace: Workspace? = null,
             forEachSection: ((Int, Int, Int, IntArray) -> Unit) -> Unit,
         ): NeeAtCatalog {
-            val sections = ArrayList<SectionInput>()
+            val sections = ArrayList<SectionSpan>()
             var count = 0
             forEachSection { x, y, z, triangles ->
                 require(triangles.size % TRIANGLE_WORDS == 0)
                 val take = minOf(triangles.size / TRIANGLE_WORDS, MAX_TRIANGLES - count)
                 if (take > 0) {
-                    sections += SectionInput(x, y, z, triangles, take)
+                    sections += SectionSpan(x, y, z, triangles, take, count)
                     count += take
                 }
             }
@@ -108,7 +118,7 @@ internal class NeeAtCatalog(
             var totalPower = 0.0
             for (section in sections) {
                 val end = offset + section.count * TRIANGLE_WORDS
-                section.words.copyInto(words, offset, endIndex = end - offset)
+                section.source.copyInto(words, offset, endIndex = end - offset)
                 while (offset < end) {
                     words[offset] = section.x
                     words[offset + 1] = section.y
@@ -156,7 +166,7 @@ internal class NeeAtCatalog(
             }
             val used = hashBase + hashSize + entries * 2
             val data = if (workspace == null) words.copyOf(used) else words
-            return NeeAtCatalog(data, count, hashSize, totalPower.toFloat(), used)
+            return NeeAtCatalog(data, count, hashSize, totalPower.toFloat(), used, sections)
         }
 
         const val MAX_CELLS = 8
@@ -166,15 +176,31 @@ internal class NeeAtCatalog(
 
         fun hash(x: Int, y: Int, z: Int): Int = (x * 73856093) xor (y * 19349663) xor (z * 83492791)
 
+        /**
+         * Maps each previous light index to its index in [next], or [NO_LIGHT]. Sections whose capture array is
+         * unchanged map by offset; only rebuilt sections match triangles by content.
+         */
         fun remap(previous: NeeAtCatalog, next: NeeAtCatalog, workspace: Workspace = Workspace()): IntArray {
             if (previous.triangleCount == 0) return IntArray(0)
+            val result = IntArray(previous.triangleCount) { NO_LIGHT }
+            val spans = workspace.spanIndex
+            spans.clear()
+            for (span in next.spans) spans.put(span.key, span)
             val index = workspace.remapIndex
-            index.clear()
-            index.ensureCapacity(next.triangleCount)
-            for (i in next.triangleCount - 1 downTo 0) index.put(key(next.words, i * TRIANGLE_WORDS), i + DISTANT_LIGHTS)
-            return IntArray(previous.triangleCount) { i ->
-                index.get(key(previous.words, i * TRIANGLE_WORDS))
+            for (old in previous.spans) {
+                val fresh = spans.get(old.key) ?: continue
+                if (fresh.source === old.source) {
+                    for (i in 0..<minOf(old.count, fresh.count)) result[old.first + i] = fresh.first + i + DISTANT_LIGHTS
+                    continue
+                }
+                index.clear()
+                for (i in fresh.first + fresh.count - 1 downTo fresh.first) {
+                    index.put(key(next.words, i * TRIANGLE_WORDS), i + DISTANT_LIGHTS)
+                }
+                for (i in old.first..<old.first + old.count) result[i] = index.get(key(previous.words, i * TRIANGLE_WORDS))
             }
+            spans.clear()
+            return result
         }
 
         private fun key(words: IntArray, b: Int): Long {

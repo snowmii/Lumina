@@ -132,6 +132,7 @@ internal class SceneAcceleration(
     private var lastQuickStamp = Long.MIN_VALUE
     private var commandPhaseSerial = 0L
     private val traceAsPhases = System.getenv(TRACE_AS_PHASE_ENV) == "1"
+    private val tlasInstanceLimit = System.getenv(TLAS_INSTANCE_LIMIT_ENV)?.toIntOrNull()
     @Volatile
     var ready: Boolean = false
         private set
@@ -174,7 +175,20 @@ internal class SceneAcceleration(
         return SceneUse(slot::markSubmitted, slot::release, requests)
     }
 
-    fun pollRequestedSections(): List<SectionIdentity> = proxyRequests.poll().asList().mapNotNull(registry::identity)
+    /**
+     * Drains completed ray-hit feedback. Hits on built sections only stamp [frame] for
+     * least-recently-queried demotion; hits on everything else are returned for meshing.
+     */
+    fun pollRequestedSections(frame: Long): List<SectionIdentity> {
+        val result = ArrayList<SectionIdentity>()
+        for (slot in proxyRequests.poll()) {
+            if (slot >= registry.capacity || !registry.isAllocated(slot)) continue
+            if (registry.getBlas(slot) != null) registry.touch(slot, frame) else registry.identity(slot)?.let(result::add)
+        }
+        return result
+    }
+
+    fun touchedFrame(key: Long): Long = registry.touchedFrame(key)
 
     internal class SceneUse internal constructor(
         private val submit: (GpuCompletionToken) -> Unit,
@@ -593,7 +607,7 @@ internal class SceneAcceleration(
                 uploadInto(cmd, slot.instancesSlice, start * 64L, bytes) { host ->
                     var addr = MemoryUtil.memAddress(host)
                     for (s in start until end) {
-                        writeInstanceDescriptor(addr, s, registry.getBlas(s), originX, originY, originZ, faceCulled = true)
+                        writeInstanceDescriptor(addr, s, registry.getBlas(s), originX, originY, originZ)
                         addr += 64
                     }
                     host.position(bytes.toInt())
@@ -604,7 +618,7 @@ internal class SceneAcceleration(
         }
 
         var activePrimitiveCount = registry.highWaterMark
-        val instanceLimit = System.getenv(TLAS_INSTANCE_LIMIT_ENV)?.toIntOrNull()
+        val instanceLimit = tlasInstanceLimit
         if (instanceLimit != null && instanceLimit in 0 until activePrimitiveCount) {
             activePrimitiveCount = instanceLimit
         }
@@ -704,14 +718,11 @@ internal class SceneAcceleration(
                 "section=${input.key} revision=${rebuild.revision} triangles=${flattened.triangleCount} " +
                     "geometries=${flattened.geometryCounts.contentToString()}"
             }
-            val mediumCells = input.accel.mediumCells
             if (input.accel.triangleCount > 0) {
-                fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs, mediumCells)
+                fallbackAttrs = uploadTriangleRecords(cmd, input.accel.attrs)
             }
             val positionAddress = uploadTransientFloatArray(cmd, flattened.vertices)
             val fallbackAddress = fallbackAttrs?.deviceAddress(device) ?: 0L
-            val mediumCellsAddress = if (mediumCells == null || fallbackAddress == 0L) 0L
-                else fallbackAddress + input.accel.attrs.size * Int.SIZE_BYTES.toLong()
             accelerationStorage = persistentArena.allocate(
                 storageBytes,
                 alignments.accelerationStructureStorage,
@@ -726,23 +737,7 @@ internal class SceneAcceleration(
             var refBase = 0
             for (i in flattened.geometryCounts.indices) {
                 val count = flattened.geometryCounts[i]
-                val flags = GEOMETRY_FLAG_DIRECT
-                tableRecords += GeometryTableRecord(
-                    0L,
-                    0L,
-                    fallbackAddress,
-                    0L,
-                    mediumCellsAddress,
-                    refBase,
-                    count,
-                    flags,
-                    rebuild.revision,
-                    input.sectionX,
-                    input.sectionY,
-                    input.sectionZ,
-                    0L,
-                    directLightCount = 0,
-                )
+                tableRecords += GeometryTableRecord(fallbackAddress, refBase)
                 refBase += count
             }
             return PreparedBlasBuild(
@@ -934,13 +929,12 @@ internal class SceneAcceleration(
         return transientArena.deviceAddress(range)
     }
 
-    private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray, mediumCells: IntArray?): GpuBufferArena.Slice {
-        val words = records.size + (mediumCells?.size ?: 0)
-        val size = (words * Int.SIZE_BYTES).coerceAtLeast(TriangleRecord.BYTES).toLong()
+    private fun uploadTriangleRecords(cmd: VkCommandBuffer, records: IntArray): GpuBufferArena.Slice {
+        val size = (records.size * Int.SIZE_BYTES).coerceAtLeast(TriangleRecord.BYTES).toLong()
         val slice = persistentArena.allocate(size, recordAlignment())
         uploadInto(cmd, slice, 0L, size) { dst ->
-            dst.asIntBuffer().put(records).apply { mediumCells?.let(::put) }
-            dst.position(words * Int.SIZE_BYTES)
+            dst.asIntBuffer().put(records)
+            dst.position(records.size * Int.SIZE_BYTES)
         }
         return slice
     }
@@ -1070,21 +1064,10 @@ internal class SceneAcceleration(
     }
 
     private fun writeGeometryRecordToAddr(addr: Long, record: GeometryTableRecord) {
-        MemoryUtil.memPutLong(addr, record.resolvedRecordsAddress)
-        MemoryUtil.memPutLong(addr + 8, record.resolvedShadingAddress)
-        MemoryUtil.memPutLong(addr + 16, record.fallbackAttrsAddress)
-        MemoryUtil.memPutLong(addr + 24, record.shadingAddress)
-        MemoryUtil.memPutLong(addr + 32, record.mediumCellsAddress)
-        MemoryUtil.memPutLong(addr + 40, record.textureAddress)
-
-        MemoryUtil.memPutInt(addr + 48, record.primitiveRefBase)
-        MemoryUtil.memPutInt(addr + 52, record.primitiveCount)
-        MemoryUtil.memPutInt(addr + 56, record.flags)
-        MemoryUtil.memPutInt(addr + 60, record.revision)
-        MemoryUtil.memPutInt(addr + 64, record.sectionX)
-        MemoryUtil.memPutInt(addr + 68, record.sectionY)
-        MemoryUtil.memPutInt(addr + 72, record.sectionZ)
-        MemoryUtil.memPutInt(addr + 76, record.directLightCount)
+        MemoryUtil.memPutLong(addr, record.trianglesAddress)
+        MemoryUtil.memPutLong(addr + 8, record.textureAddress)
+        MemoryUtil.memPutInt(addr + 16, record.primitiveRefBase)
+        MemoryUtil.memPutInt(addr + 20, record.flags)
     }
 
     private fun writeInstanceDescriptor(
@@ -1094,7 +1077,6 @@ internal class SceneAcceleration(
         originX: Int,
         originY: Int,
         originZ: Int,
-        faceCulled: Boolean,
     ) {
         if (blas != null) {
             val tx = (blas.debugBounds.minBlockX - originX).toFloat()
@@ -1117,10 +1099,9 @@ internal class SceneAcceleration(
             val customIndex = slotId * GEOMETRIES_PER_SLOT
             val mask = if (blas.glass) TERRAIN_INSTANCE_MASK or GLASS_INSTANCE_MASK else TERRAIN_INSTANCE_MASK
             MemoryUtil.memPutInt(addr + 48, (mask shl 24) or (customIndex and 0x00FFFFFF))
-            val instanceFlags = if (faceCulled) 0 else KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
-            MemoryUtil.memPutInt(addr + 52, instanceFlags shl 24)
+            MemoryUtil.memPutInt(addr + 52, 0)
             MemoryUtil.memPutLong(addr + 56, blas.address)
-        } else if (faceCulled && registry.isAllocated(slotId)) {
+        } else if (registry.isAllocated(slotId)) {
             val key = registry.sectionKey(slotId)
             MemoryUtil.memSet(addr, 0, 64)
             MemoryUtil.memPutFloat(addr, 1f)
@@ -1321,21 +1302,12 @@ internal class SceneAcceleration(
         val micromap: OpacityMicromap?,
     )
 
+    /** Mirrors `LuminaGeometryInfo` in `rt_query.glsl` (std430, [GEOMETRY_INFO_BYTES]). */
     internal data class GeometryTableRecord(
-        val resolvedRecordsAddress: Long,
-        val resolvedShadingAddress: Long,
-        val fallbackAttrsAddress: Long,
-        val shadingAddress: Long,
-        val mediumCellsAddress: Long,
+        val trianglesAddress: Long,
         val primitiveRefBase: Int,
-        val primitiveCount: Int,
-        val flags: Int,
-        val revision: Int,
-        val sectionX: Int,
-        val sectionY: Int,
-        val sectionZ: Int,
         val textureAddress: Long = 0L,
-        val directLightCount: Int = 0,
+        val flags: Int = 0,
     )
 
     companion object {
@@ -1345,11 +1317,8 @@ internal class SceneAcceleration(
         internal const val TLAS_RING_SIZE = 3
         internal const val MAX_BLAS_TRIANGLES_PER_FRAME = 120_000
         private const val MAX_SCRATCH_BYTES = 64L * 1024L * 1024L
-        private const val GEOMETRY_INFO_BYTES = 80L
+        private const val GEOMETRY_INFO_BYTES = 24L
         private const val MAX_POOLED_SCRATCH_BYTES = 16L * 1024 * 1024
-        internal const val GEOMETRY_FLAG_CUSTOM_TEXTURE = 1
-        internal const val GEOMETRY_FLAG_DIRECT = 4
-        internal const val GEOMETRY_FLAG_PARTICLE = 16
         internal const val GLASS_INSTANCE_MASK = 0x40
         internal const val TERRAIN_INSTANCE_MASK = 0x1F
         internal const val GEOMETRIES_PER_SLOT = 2

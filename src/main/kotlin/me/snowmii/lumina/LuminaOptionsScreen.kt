@@ -2,6 +2,7 @@ package me.snowmii.lumina
 
 import com.mojang.serialization.Codec
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.TonemapOperator
 import net.minecraft.client.Minecraft
@@ -127,12 +128,9 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val neeAtGlobalFeedback = intOption(
         "options.lumina.nee_at_global_feedback", "options.lumina.nee_at_global_feedback.tooltip", 0, 95, LuminaConfig.neeAtGlobalFeedback,
     ) { LuminaConfig.neeAtGlobalFeedback = it }
-    private val sunNeeMaxBounce = intOption(
-        "options.lumina.sun_nee_max_bounce", "options.lumina.sun_nee_max_bounce.tooltip", 0, LuminaConfig.MAX_SUN_NEE_BOUNCE, LuminaConfig.sunNeeMaxBounce,
-    ) { LuminaConfig.sunNeeMaxBounce = it }
-    private val russianRouletteStart = intOption(
-        "options.lumina.rr_start", "options.lumina.rr_start.tooltip", 1, 16, LuminaConfig.russianRouletteStart,
-    ) { LuminaConfig.russianRouletteStart = it }
+    private val neeMaxBounce = intOption(
+        "options.lumina.nee_max_bounce", "options.lumina.nee_max_bounce.tooltip", 0, LuminaConfig.MAX_NEE_BOUNCE, LuminaConfig.neeMaxBounce,
+    ) { LuminaConfig.neeMaxBounce = it }
     private val russianRoulette = OptionInstance.createBoolean(
         "options.lumina.russian_roulette", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.russian_roulette.tooltip")
@@ -268,9 +266,8 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(neeAtCandidates)
             addBig(neeAtLocalShare)
             addBig(neeAtGlobalFeedback)
-            addBig(sunNeeMaxBounce)
+            addBig(neeMaxBounce)
             addBig(russianRoulette)
-            addBig(russianRouletteStart)
         addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
@@ -280,6 +277,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
 
     override fun removed() {
         LuminaConfig.saveConfig()
+        HardwarePathTracer.precompileForConfig()
         super.removed()
     }
 

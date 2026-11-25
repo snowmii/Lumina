@@ -100,7 +100,7 @@ void main() {
             float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
             vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
             uint sampleBase = at[27] / 4u + (index - AT_DISTANT) * 4u;
-            atSamples[sampleBase] = vec4(atTriangleOrigin(b), 0.0);
+            atSamples[sampleBase] = vec4(atTriangleOrigin(b), maximum);
             atSamples[sampleBase + 1u] = vec4(scaledNormal, 0.0);
             atSamples[sampleBase + 2u] = vec4(e1, 0.0);
             atSamples[sampleBase + 3u] = vec4(e2, 0.0);

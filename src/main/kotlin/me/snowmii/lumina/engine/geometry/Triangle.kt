@@ -5,33 +5,38 @@ import kotlin.math.sqrt
 
 private const val SECTION_CELL_SIZE = 16
 
-object EmissiveCellResolver {
-    fun cellIndexFromQuad(vertices: FloatArray, normalOffset: Float = -0.01f): Int {
-        val x = blockBehindQuad(vertices, 0, normalOffset).coerceIn(0, SECTION_CELL_SIZE - 1)
-        val y = blockBehindQuad(vertices, 1, normalOffset).coerceIn(0, SECTION_CELL_SIZE - 1)
-        val z = blockBehindQuad(vertices, 2, normalOffset).coerceIn(0, SECTION_CELL_SIZE - 1)
-        return x + y * SECTION_CELL_SIZE + z * SECTION_CELL_SIZE * SECTION_CELL_SIZE
+/** Block cells just behind (`b*`) and just in front of (`f*`) a quad, from one normal evaluation. */
+internal class QuadCells {
+    var bx = 0; var by = 0; var bz = 0
+    var fx = 0; var fy = 0; var fz = 0
+
+    val flat: Boolean get() = bx == fx && by == fy && bz == fz
+
+    val emitterCell: Int get() {
+        val last = SECTION_CELL_SIZE - 1
+        return bx.coerceIn(0, last) + by.coerceIn(0, last) * SECTION_CELL_SIZE +
+            bz.coerceIn(0, last) * SECTION_CELL_SIZE * SECTION_CELL_SIZE
     }
 
-    fun blockBehindQuad(vertices: FloatArray, axis: Int, normalOffset: Float = -0.01f): Int {
-        val edge1X = vertices[3] - vertices[0]
-        val edge1Y = vertices[4] - vertices[1]
-        val edge1Z = vertices[5] - vertices[2]
-        val edge2X = vertices[6] - vertices[0]
-        val edge2Y = vertices[7] - vertices[1]
-        val edge2Z = vertices[8] - vertices[2]
-        val normalX = edge1Y * edge2Z - edge1Z * edge2Y
-        val normalY = edge1Z * edge2X - edge1X * edge2Z
-        val normalZ = edge1X * edge2Y - edge1Y * edge2X
-        val normalLength = sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ)
-        val offset = if (normalLength > 0.000001f) normalOffset / normalLength else 0.0f
-        val normal = when (axis) {
-            0 -> normalX
-            1 -> normalY
-            else -> normalZ
-        }
-        val centroid = (vertices[axis] + vertices[3 + axis] + vertices[6 + axis] + vertices[9 + axis]) * 0.25f
-        return floor(centroid + normal * offset).toInt()
+    fun of(v: FloatArray): QuadCells {
+        val e1x = v[3] - v[0]; val e1y = v[4] - v[1]; val e1z = v[5] - v[2]
+        val e2x = v[6] - v[0]; val e2y = v[7] - v[1]; val e2z = v[8] - v[2]
+        val nx = e1y * e2z - e1z * e2y
+        val ny = e1z * e2x - e1x * e2z
+        val nz = e1x * e2y - e1y * e2x
+        val length = sqrt(nx * nx + ny * ny + nz * nz)
+        val back = if (length > 0.000001f) -CELL_PROBE / length else 0f
+        val front = if (length > 0.000001f) CELL_PROBE / length else 0f
+        val cx = (v[0] + v[3] + v[6] + v[9]) * 0.25f
+        val cy = (v[1] + v[4] + v[7] + v[10]) * 0.25f
+        val cz = (v[2] + v[5] + v[8] + v[11]) * 0.25f
+        bx = floor(cx + nx * back).toInt(); by = floor(cy + ny * back).toInt(); bz = floor(cz + nz * back).toInt()
+        fx = floor(cx + nx * front).toInt(); fy = floor(cy + ny * front).toInt(); fz = floor(cz + nz * front).toInt()
+        return this
+    }
+
+    private companion object {
+        const val CELL_PROBE = 0.01f
     }
 }
 

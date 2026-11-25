@@ -4,6 +4,7 @@
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_memory_scope_semantics : require
 
 #include "lumina_atlas_hit.glsl"
 #include "triangle_record.glsl"
@@ -13,46 +14,28 @@
 #endif
 
 layout(set = 0, binding = 5) uniform accelerationStructureEXT sceneTlas;
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer LuminaAttributeBuffer {
-    float values[];
-};
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer LuminaTriangleRecordBuffer {
     LuminaTriangleRecord records[];
-};
-layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer LuminaResolvedRecordBuffer {
-    uint64_t packedRecordAddress[];
-};
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer LuminaResolvedShadingBuffer {
-    uint shadingBase[];
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer LuminaPixelBuffer {
     uint words[];
 };
 struct LuminaGeometryInfo {
-    LuminaResolvedRecordBuffer resolvedRecords;
-    LuminaResolvedShadingBuffer resolvedShading;
     LuminaTriangleRecordBuffer fallbackRecords;
-    LuminaAttributeBuffer shading;
-    LuminaPixelBuffer mediumCells;
     LuminaPixelBuffer texturePixels;
     uint primitiveRefBase;
-    uint primitiveCount;
     uint flags;
-    uint revision;
-    int sectionX;
-    int sectionY;
-    int sectionZ;
-    uint directLightCount;
 };
 #ifndef LUMINA_MAX_SECTION_GEOMETRIES
 #define LUMINA_MAX_SECTION_GEOMETRIES 8u
 #endif
-const uint LUMINA_GEOM_FLAG_DIRECT = 4u;
 
 layout(std430, set = 0, binding = LUMINA_GEOMETRY_TABLE_BINDING) readonly buffer LuminaGeometryTable {
     LuminaGeometryInfo geometry[];
 };
+
+const uint LUMINA_PROXY_INSTANCE_MASK = 0x20u;
 
 #ifdef LUMINA_PROXY_REQUEST_BINDING
 layout(std430, set = 0, binding = LUMINA_PROXY_REQUEST_BINDING) buffer LuminaProxyRequestBuffer {
@@ -85,32 +68,31 @@ float luminaIntersectSectionProxy(vec3 origin, vec3 direction, float tMin, float
 }
 #endif
 
-uint64_t luminaRecordReference(uint flags, LuminaResolvedRecordBuffer resolved,
-    LuminaTriangleRecordBuffer directRecords, uint index) {
-    if ((flags & LUMINA_GEOM_FLAG_DIRECT) != 0u) {
-        return uint64_t(directRecords) + uint64_t(index) * uint64_t(48);
-    }
-    return resolved.packedRecordAddress[index];
-}
-
-uint64_t luminaRecordReference(LuminaGeometryInfo info, uint index) {
-    return luminaRecordReference(info.flags, info.resolvedRecords, info.fallbackRecords, index);
-}
+#ifdef LUMINA_PROXY_REQUEST_BINDING
+#define LUMINA_TRACE_PROXIES
+const uint LUMINA_NEAREST_INSTANCE_MASK = 0xFFu;
+#else
+const uint LUMINA_NEAREST_INSTANCE_MASK = 0xFFu & ~LUMINA_PROXY_INSTANCE_MASK;
+#endif
 
 LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
-        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, false, 0.0, vec3(1.0), false, false, false, vec4(0.0));
+        return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, 0.0, vec3(1.0), false, false, false, vec4(0.0));
     }
     return luminaDecodeTriangleRecord(info.fallbackRecords.records[info.primitiveRefBase + prim]);
 }
 
-float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
+float luminaResolveEmissionLevel(float encodedLevel, vec2 uv, float lod) {
     if (encodedLevel >= 0.0) return encodedLevel;
 #ifdef LUMINA_PBR_EMISSION_ATLAS
-    return -encodedLevel * luminaSampleMaterialLod(LUMINA_PBR_EMISSION_ATLAS, uv, 1, 0.0).g;
+    return -encodedLevel * luminaSampleMaterialLod(LUMINA_PBR_EMISSION_ATLAS, uv, 1, lod).g;
 #else
     return 0.0;
 #endif
+}
+
+float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
+    return luminaResolveEmissionLevel(encodedLevel, uv, 0.0);
 }
 
 const float LUMINA_RAY_ORIGIN_EPSILON = 0.0001;
@@ -212,7 +194,7 @@ LuminaBounceHit luminaMakeBounceHit(
     hit.submerged = tri.submerged;
     hit.rain = luminaQuadRainReach(tri, barycentric);
     bool sampleMaterial = footprint <= 0.0;
-    hit.emissionLevel = sampleMaterial ? luminaResolveEmissionLevel(tri.emissionLevel, hit.uv) : 0.0;
+    hit.emissionLevel = tri.emissionLevel;
     hit.texel = sampleMaterial ? textureLod(blockAtlas, hit.uv, 0.0) : vec4(0.0);
     return hit;
 }
@@ -241,7 +223,7 @@ LuminaHitSurface luminaSurfaceFromRayHit(
     bool isThinSheet = hit.cutoutLayer || hit.particle;
     surface.material.transmissionWeight = isThinSheet ? ((hit.emissionLevel > 0.001) ? 0.0 : (hit.particle ? 1.0 : 0.45)) : 0.0;
     surface.material.ior = 1.5;
-    surface.emissionRadiance = vec3(0.0);
+    surface.atlasEmission = 0.0;
     return surface;
 }
 
@@ -273,69 +255,14 @@ void luminaFilterHit(LuminaTriangle tri, vec3 direction, float footprint, inout 
     }
     hit.uv = uvLo;
     hit.lod = exactLod;
-    hit.emissionLevel = tri.emissionLevel >= 0.0 ? tri.emissionLevel
-        : -tri.emissionLevel * luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g;
-}
-
-#ifndef LUMINA_GLASS_SLOTS
-#define LUMINA_GLASS_SLOTS 2
-#endif
-const uint LUMINA_GLASS_REFLECTIVE = 1u << 24u;
-const uint LUMINA_GLASS_AXIS_SHIFT = 25u;
-const uint LUMINA_GLASS_VALID = 1u << 27u;
-
-float luminaGlassT[LUMINA_GLASS_SLOTS];
-uint luminaGlassData[LUMINA_GLASS_SLOTS];
-
-vec3 luminaGlassTint(vec4 texel, LuminaTriangleRecord record) {
-    vec3 tinted = clamp(texel.rgb * unpackUnorm4x8(record.frame.w).rgb, vec3(0.0), vec3(1.0));
-    return luminaTranslucentTransmittance(luminaSrgbToLinear(tinted), texel.a);
-}
-
-float luminaGlassSlabReflectance(float cosIncident, float ior) {
-    float r = luminaDielectricFresnel(cosIncident, 1.0, ior);
-    return 2.0 * r / (1.0 + r);
-}
-
-uint luminaGlassCrossingData(vec4 texel, LuminaTriangleRecord record) {
-    vec3 n = abs(luminaRecordNormal(record));
-    uint axis = n.x >= max(n.y, n.z) ? 0u : (n.y >= n.z ? 1u : 2u);
-    uint reflective = (record.uv2Meta.z & LUMINA_TRI_FLAG_REFLECTIVE) != 0u ? LUMINA_GLASS_REFLECTIVE : 0u;
-    return (packUnorm4x8(vec4(luminaGlassTint(texel, record), 0.0)) & 0xFFFFFFu)
-        | reflective | (axis << LUMINA_GLASS_AXIS_SHIFT) | LUMINA_GLASS_VALID;
-}
-
-void luminaClearGlassCrossings() {
-    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) luminaGlassData[i] = 0u;
-}
-
-void luminaRecordGlassCrossing(float t, uint data) {
-    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) {
-        if (luminaGlassData[i] == 0u || t < luminaGlassT[i]) {
-            float slotT = luminaGlassT[i];
-            uint slotData = luminaGlassData[i];
-            luminaGlassT[i] = t;
-            luminaGlassData[i] = data;
-            t = slotT;
-            data = slotData;
-        }
-    }
-}
-
-void luminaDropGlassCrossingsBeyond(float t) {
-    for (int i = 0; i < LUMINA_GLASS_SLOTS; ++i) {
-        if (luminaGlassT[i] >= t) luminaGlassData[i] = 0u;
-    }
 }
 
 vec2 luminaCommittedBary = vec2(0.0);
-bool luminaCommittedInstanced = false;
 
 LuminaBounceHit luminaResolveHit(vec3 worldOrigin, vec3 direction, float hitT, uvec2 attr, vec2 bary,
     float footprint, LuminaGeometryInfo committedGeom, LuminaTriangle tri) {
 #ifdef LUMINA_PROXY_REQUEST_BINDING
-    bool terrainHit = (committedGeom.flags & 8u) == 0u;
-    if (terrainHit) luminaFlagProxySlot(attr.x >> 1u);
+    luminaFlagProxySlot(attr.x >> 1u);
 #endif
     LuminaBounceHit result = luminaMakeBounceHit(worldOrigin, direction, hitT, tri, bary, footprint);
     result.triangleId = attr;
@@ -350,21 +277,47 @@ LuminaBounceHit luminaResolveHit(vec3 worldOrigin, vec3 direction, float hitT, u
             result.texel.a *= unpackUnorm4x8(rec.frame.w).a;
             result.geometricNormal = vec3(0.0, 1.0, 0.0);
         }
-        result.emissionLevel = tri.emissionLevel;
     }
     return result;
 }
 
-bool luminaRayQueryNearestMaterial(
-    vec3 worldOrigin,
-    vec3 direction,
-    float maxDistance,
-    float coneWidth,
-    float coneSpread,
-    out LuminaBounceHit result
-) {
+const uint LUMINA_NEAREST_MISS = 0u;
+const uint LUMINA_NEAREST_PROXY = 1u;
+const uint LUMINA_NEAREST_TRIANGLE = 2u;
+
+struct LuminaNearest {
+    uint kind;
+    uvec2 attr;
+    vec2 bary;
+    float t;
+    bool dielectric;
+    bool backFace;
+};
+
+#ifdef LUMINA_SOLID_DIELECTRICS
+bool luminaInMedium = false;
+
+float luminaGlassIor() { return traceParams.w > 0.0 ? traceParams.w : 1.5; }
+
+vec3 luminaGlassTransmittance(vec4 texel, vec3 tint, float distance) {
+    return luminaGlassBeerLambert(luminaAtlasSrgbToLinear(texel.rgb * tint), texel.a, distance);
+}
+
+float luminaGlassRunBlocks(uint triFlags) {
+    uint code = (triFlags >> LUMINA_TRI_THICKNESS_SHIFT) & LUMINA_TRI_THICKNESS_MASK;
+    return code > LUMINA_TRI_THICKNESS_PANE ? float(code - 1u) : 1.0;
+}
+#endif
+
+uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, out LuminaNearest nearest) {
+    nearest.kind = LUMINA_NEAREST_MISS;
+    nearest.attr = uvec2(0xFFFFFFFFu);
+    nearest.bary = vec2(0.0);
+    nearest.t = 0.0;
+    nearest.dielectric = false;
+    nearest.backFace = false;
     float nearestT = maxDistance + 1.0;
-#ifdef LUMINA_PROXY_REQUEST_BINDING
+#ifdef LUMINA_TRACE_PROXIES
     luminaHitProxy = false;
 #endif
 #ifdef LUMINA_PROFILE_TAKER
@@ -372,19 +325,17 @@ bool luminaRayQueryNearestMaterial(
 #endif
     rayQueryEXT query;
     uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsCullBackFacingTrianglesEXT;
+#ifdef LUMINA_SOLID_DIELECTRICS
+    if (luminaInMedium) queryFlags = gl_RayFlagsSkipClosestHitShaderEXT;
+    float dielectricT = -1.0;
+#endif
     rayQueryInitializeEXT(
-        query, sceneTlas, queryFlags, 0xFFu,
+        query, sceneTlas, queryFlags, LUMINA_NEAREST_INSTANCE_MASK,
         worldOrigin, LUMINA_RAY_T_MIN, direction, maxDistance
     );
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_END(5, queryInit);
 #endif
-    uint lastTableIndex = 0xFFFFFFFFu;
-    uint curFlags = 0u;
-    LuminaTriangleRecordBuffer curFallbackRecords;
-    uint curPrimitiveRefBase = 0u;
-    LuminaPixelBuffer curTexturePixels = LuminaPixelBuffer(0ul);
-    luminaClearGlassCrossings();
 
     while (true) {
 #ifdef LUMINA_PROFILE_TAKER
@@ -398,7 +349,7 @@ bool luminaRayQueryNearestMaterial(
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_BEGIN(candidateSetup);
 #endif
-#ifdef LUMINA_PROXY_REQUEST_BINDING
+#ifdef LUMINA_TRACE_PROXIES
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
             float proxyT = luminaIntersectSectionProxy(
                 rayQueryGetIntersectionObjectRayOriginEXT(query, false),
@@ -429,15 +380,10 @@ bool luminaRayQueryNearestMaterial(
         uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
         uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
         uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
-        uint tableIndex = geometrySlot + geom;
-        if (tableIndex != lastTableIndex) {
-            lastTableIndex = tableIndex;
-            LuminaGeometryInfo g = geometry[tableIndex];
-            curFlags = g.flags;
-            curFallbackRecords = g.fallbackRecords;
-            curPrimitiveRefBase = g.primitiveRefBase;
-            curTexturePixels = g.texturePixels;
-        }
+        LuminaGeometryInfo g = geometry[geometrySlot + geom];
+        uint curFlags = g.flags;
+        LuminaTriangleRecordBuffer curFallbackRecords = g.fallbackRecords;
+        uint curPrimitiveRefBase = g.primitiveRefBase;
         vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_END(6, candidateSetup);
@@ -450,19 +396,33 @@ bool luminaRayQueryNearestMaterial(
             continue;
         }
         LuminaTriangleRecord record = curFallbackRecords.records[curPrimitiveRefBase + prim];
-        uvec4 uv01 = record.uv01;
         uvec4 uv2Meta = record.uv2Meta;
-        vec2 uv = luminaRecordBarycentricUv(uv01, uv2Meta, bary);
-        float layerType = luminaRecordLayer(uv2Meta);
-        bool glass = layerType > 0.5 && layerType < 1.5;
+        uint layer = uv2Meta.z & LUMINA_TRI_LAYER_MASK;
+        bool glass = layer == 1u;
+#ifdef LUMINA_SOLID_DIELECTRICS
+        bool frontFace = rayQueryGetIntersectionFrontFaceEXT(query, false);
+        bool water = (uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u;
+        if (glass && water && (uv2Meta.z & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
+        if (glass && !frontFace && (uv2Meta.z & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u) continue;
+        if (glass && (!frontFace || water)) {
+            nearestT = hitT;
+            dielectricT = hitT;
+            rayQueryConfirmIntersectionEXT(query);
+            continue;
+        }
+        if (!frontFace) continue;
+#else
         if (glass && (uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u) {
 #ifdef LUMINA_PROFILE_TAKER
             LUMINA_PROFILE_END(3, alphaTest);
 #endif
             continue;
         }
+#endif
+        vec2 uv = luminaRecordBarycentricUv(record.uv01, uv2Meta, bary);
         vec4 texel;
         if ((curFlags & 1u) != 0u) {
+            LuminaPixelBuffer curTexturePixels = g.texturePixels;
             uint width = curTexturePixels.words[0];
             uint height = curTexturePixels.words[1];
             uvec2 px = min(uvec2(clamp(uv, vec2(0.0), vec2(1.0)) * vec2(width, height)), uvec2(width - 1u, height - 1u));
@@ -480,16 +440,19 @@ bool luminaRayQueryNearestMaterial(
             opaque = alpha >= 0.01;
             transmits = false;
         } else {
-            luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), glass ? 0.0 : layerType, opaque, transmits);
+            luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), glass ? 0.0 : float(layer), opaque, transmits);
         }
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_END(3, alphaTest);
 #endif
-        if (glass && !opaque) {
-            luminaRecordGlassCrossing(hitT, luminaGlassCrossingData(texel, record));
-            continue;
-        }
+#ifdef LUMINA_SOLID_DIELECTRICS
+        bool glassInterface = glass && !opaque;
+        if (!glassInterface && !opaque && !transmits) continue;
+        dielectricT = glassInterface ? hitT : -1.0;
+#else
+        if (glass && !opaque) continue;
         if (!opaque && !transmits) continue;
+#endif
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_BEGIN(confirmHit);
 #endif
@@ -499,39 +462,52 @@ bool luminaRayQueryNearestMaterial(
         LUMINA_PROFILE_END(7, confirmHit);
 #endif
     }
-#ifdef LUMINA_PROXY_REQUEST_BINDING
+#ifdef LUMINA_TRACE_PROXIES
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionGeneratedEXT) {
         luminaFlagProxySlot((rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu) >> 1u);
         luminaHitProxy = true;
-        result = luminaEmptyBounceHit();
-        return false;
+        nearest.kind = LUMINA_NEAREST_PROXY;
+        return nearest.kind;
     }
 #endif
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        return nearest.kind;
+    }
+    nearest.kind = LUMINA_NEAREST_TRIANGLE;
+    nearest.t = rayQueryGetIntersectionTEXT(query, true);
+    nearest.attr = luminaTriangleAttrIndex(query, true);
+#ifdef LUMINA_SOLID_DIELECTRICS
+    nearest.dielectric = nearest.t == dielectricT;
+    nearest.backFace = nearest.dielectric && !rayQueryGetIntersectionFrontFaceEXT(query, true);
+#endif
+    nearest.bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    return nearest.kind;
+}
+
+LuminaBounceHit luminaResolveNearest(vec3 worldOrigin, vec3 direction, LuminaNearest nearest, float footprint) {
+    LuminaGeometryInfo committedGeom = geometry[nearest.attr.x];
+    return luminaResolveHit(worldOrigin, direction, nearest.t, nearest.attr, nearest.bary, footprint,
+        committedGeom, luminaLoadTriangle(committedGeom, nearest.attr.y));
+}
+
+bool luminaRayQueryNearestMaterial(
+    vec3 worldOrigin,
+    vec3 direction,
+    float maxDistance,
+    float coneWidth,
+    float coneSpread,
+    out LuminaBounceHit result
+) {
+    LuminaNearest nearest;
+    if (luminaTraceNearest(worldOrigin, direction, maxDistance, nearest) != LUMINA_NEAREST_TRIANGLE) {
         result = luminaEmptyBounceHit();
         return false;
     }
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_BEGIN(finalHit);
 #endif
-    float hitT = rayQueryGetIntersectionTEXT(query, true);
-    luminaDropGlassCrossingsBeyond(hitT);
-    uvec2 attr = luminaTriangleAttrIndex(query, true);
-    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    LuminaGeometryInfo committedGeom = geometry[attr.x];
-    LuminaTriangle tri = luminaLoadTriangle(committedGeom, attr.y);
-    luminaCommittedBary = bary;
-    luminaCommittedInstanced = (committedGeom.flags & 8u) != 0u;
-    if ((committedGeom.flags & 8u) != 0u) {
-        mat3 objectToWorld = mat3(rayQueryGetIntersectionObjectToWorldEXT(query, true));
-        mat3 worldToObject = mat3(rayQueryGetIntersectionWorldToObjectEXT(query, true));
-        float orientation = determinant(objectToWorld) < 0.0 ? -1.0 : 1.0;
-        tri.normal = normalize(transpose(worldToObject) * tri.normal) * orientation;
-        vec3 tangent = objectToWorld * tri.tangent;
-        tri.tangent = tangent - tri.normal * dot(tri.normal, tangent);
-    }
-    result = luminaResolveHit(worldOrigin, direction, hitT, attr, bary, coneWidth + hitT * coneSpread,
-        committedGeom, tri);
+    luminaCommittedBary = nearest.bary;
+    result = luminaResolveNearest(worldOrigin, direction, nearest, coneWidth + nearest.t * coneSpread);
 #ifdef LUMINA_PROFILE_TAKER
     LUMINA_PROFILE_END(4, finalHit);
 #endif
@@ -542,18 +518,22 @@ bool luminaSssSolidQuery(
     vec3 origin,
     vec3 direction,
     float maxDist,
+    bool boundaryProbe,
     out float hitT,
     out vec3 hitNormal,
     out bool hitHasSss
 ) {
     rayQueryEXT query;
-    rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsSkipClosestHitShaderEXT, 0x1Fu,
-        origin, LUMINA_RAY_T_MIN, direction, maxDist);
+    uint facingFlags = boundaryProbe ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsCullBackFacingTrianglesEXT;
+    rayQueryInitializeEXT(query, sceneTlas,
+        gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsCullNoOpaqueEXT | facingFlags,
+        0x1Fu, origin, LUMINA_RAY_T_MIN, direction, maxDist);
     while (rayQueryProceedEXT(query)) {
     }
     if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT) {
         return false;
     }
+    if (boundaryProbe) return true;
     hitT = rayQueryGetIntersectionTEXT(query, true);
     uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
     uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
@@ -571,12 +551,17 @@ bool luminaSssSolidQuery(
     return true;
 }
 
-const int LUMINA_SSS_WALK_LEG = 0;
-const int LUMINA_SSS_NORMAL_PROBE_LEG = 1;
-const int LUMINA_SSS_ENTRY_PROBE_LEG = 2;
-const int LUMINA_SSS_MAX_QUERIES = 64;
+float luminaSampleBurleyRadius(float d, inout uint seed) {
+    float u = luminaNextFloat(seed);
+    if (u < 0.2777438) {
+        float t = (u / 0.2777438) * 0.99752125;
+        return -d * log(1.0 - t);
+    }
+    float t = ((u - 0.2777438) / (1.0 - 0.2777438)) * 0.86466472;
+    return -3.0 * d * log(1.0 - t);
+}
 
-void luminaTraceSubsurfaceWalk(
+bool luminaTraceSubsurfaceWalk(
     vec3 entry,
     vec3 normal,
     float meanFreePath,
@@ -584,107 +569,70 @@ void luminaTraceSubsurfaceWalk(
     out vec3 exitPos,
     out vec3 exitNormal
 ) {
-    vec3 pos = entry - normal * 0.002;
-    vec3 dir = luminaToWorld(luminaSampleCosineHemisphere(seed), -normal);
-    vec3 walkEnd = pos;
-    int leg = LUMINA_SSS_WALK_LEG;
-    int step = 0;
-    int seg = 0;
-    float remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
-    bool legOver = false;
-    bool airCheck = false;
-    vec3 pendingPoint = vec3(0.0);
-    vec3 pendingNormal = vec3(0.0);
+    float d = meanFreePath * 0.5;
+    float rMax = 6.0 * d;
+    float r = luminaSampleBurleyRadius(d, seed);
+    float phi = 2.0 * LUMINA_BSDF_PI * luminaNextFloat(seed);
 
-    for (int queryIndex = 0; queryIndex < LUMINA_SSS_MAX_QUERIES; ++queryIndex) {
-        if (!airCheck) {
-            while (legOver || remaining <= 1.0e-5 || seg >= (leg == LUMINA_SSS_WALK_LEG ? 4 : 3)) {
-                legOver = false;
-                seg = 0;
-                if (leg == LUMINA_SSS_WALK_LEG) {
-                    dir = luminaSampleSphere(seed);
-                    if (++step < LUMINA_SSS_STEPS) {
-                        remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
-                        continue;
-                    }
-                    leg = LUMINA_SSS_NORMAL_PROBE_LEG;
-                    walkEnd = pos;
-                    dir = normal;
-                    remaining = max(meanFreePath * 9.0, 0.9);
-                    continue;
-                }
-                vec3 toEntry = entry - walkEnd;
-                float distToEntry = length(toEntry);
-                if (leg == LUMINA_SSS_ENTRY_PROBE_LEG || !(distToEntry > 1.0e-4)) {
-                    exitPos = entry;
-                    exitNormal = normal;
-                    return;
-                }
-                leg = LUMINA_SSS_ENTRY_PROBE_LEG;
-                pos = walkEnd;
-                dir = toEntry / distToEntry;
-                remaining = distToEntry + 0.02;
-            }
-        }
+    vec3 tangent, bitangent;
+    luminaOrthonormalBasis(normal, tangent, bitangent);
 
+    float uAxis = luminaNextFloat(seed);
+    vec3 projNormal, projT, projB;
+    if (uAxis < 0.60) {
+        projNormal = normal;
+        projT = tangent;
+        projB = bitangent;
+    } else if (uAxis < 0.75) {
+        projNormal = uAxis < 0.675 ? tangent : -tangent;
+        projT = bitangent;
+        projB = normal;
+    } else if (uAxis < 0.90) {
+        projNormal = uAxis < 0.825 ? bitangent : -bitangent;
+        projT = normal;
+        projB = tangent;
+    } else {
+        projNormal = -normal;
+        projT = tangent;
+        projB = bitangent;
+    }
+
+    float halfLen = max(sqrt(max(rMax * rMax - r * r, 0.0)), 0.01);
+    vec3 diskOffset = (cos(phi) * projT + sin(phi) * projB) * r;
+    vec3 probeOrigin = entry + diskOffset + projNormal * halfLen;
+    vec3 probeDir = -projNormal;
+    float probeLength = 2.0 * halfLen;
+    vec3 candidatePos, candidateNormal;
+    for (int probe = 0; probe < 2; ++probe) {
         float hitT;
         vec3 hitNormal;
-        bool hitSss;
-        bool hit = luminaSssSolidQuery(
-            airCheck ? pendingPoint + pendingNormal * 0.002 : pos,
-            airCheck ? vec3(0.0, 1.0, 0.0) : dir,
-            airCheck ? 0.95 : remaining,
-            hitT, hitNormal, hitSss);
+        bool hitHasSss;
+        bool boundaryProbe = probe == 1;
+        bool hit = luminaSssSolidQuery(probeOrigin, probeDir, probeLength, boundaryProbe, hitT, hitNormal, hitHasSss);
+        if (boundaryProbe) {
+            if (hit) break;
+            exitPos = candidatePos;
+            exitNormal = candidateNormal;
+            return true;
+        }
+        if (!hit || !hitHasSss || dot(probeDir, hitNormal) >= 0.0) break;
 
-        if (airCheck) {
-            airCheck = false;
-            if (!(hit && hitNormal.y > 0.5)) {
-                exitPos = pendingPoint;
-                exitNormal = pendingNormal;
-                return;
-            }
-            if (hitSss) {
-                pos = pendingPoint + pendingNormal * 0.002;
-            } else if (leg == LUMINA_SSS_WALK_LEG) {
-                pos = pendingPoint - pendingNormal * 0.002;
-                dir = reflect(dir, -pendingNormal);
-            } else {
-                legOver = true;
-            }
-            continue;
-        }
+        candidatePos = probeOrigin + probeDir * hitT;
+        candidateNormal = hitNormal;
+        vec3 chord = candidatePos - entry;
+        const float inset = LUMINA_RAY_ORIGIN_EPSILON;
+        if (dot(chord, normal) > inset || dot(chord, hitNormal) < -inset) break;
 
-        ++seg;
-        if (!hit) {
-            if (leg == LUMINA_SSS_WALK_LEG) pos += dir * remaining;
-            legOver = true;
-            continue;
-        }
-        vec3 hitPoint = pos + dir * hitT;
-        remaining = max(remaining - hitT, 0.0);
-        if (dot(dir, hitNormal) > 0.0) {
-            if (hitSss) {
-                airCheck = true;
-                pendingPoint = hitPoint;
-                pendingNormal = hitNormal;
-            } else if (leg == LUMINA_SSS_WALK_LEG) {
-                pos = hitPoint - hitNormal * 0.002;
-                dir = reflect(dir, -hitNormal);
-            } else {
-                legOver = true;
-            }
-        } else if (hitSss) {
-            pos = hitPoint - hitNormal * 0.002;
-        } else if (leg == LUMINA_SSS_WALK_LEG) {
-            pos = hitPoint + hitNormal * 0.002;
-            dir = reflect(dir, hitNormal);
-        } else {
-            legOver = true;
-        }
+        probeOrigin = entry - normal * inset;
+        vec3 interiorChord = (candidatePos - hitNormal * inset) - probeOrigin;
+        probeLength = length(interiorChord);
+        if (probeLength <= inset) break;
+        probeDir = interiorChord / probeLength;
     }
 
     exitPos = entry;
     exitNormal = normal;
+    return false;
 }
 
 #endif

@@ -193,7 +193,7 @@ class FaceFlagsCaptureTest {
     fun glassWithAirOnBothSidesHasSameMedia() {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to glass))
         assertEquals(TriangleRecord.FLAG_REFLECTIVE or (2 shl TriangleRecord.THICKNESS_SHIFT), flags)
-        assertEquals(4, lastTriangleCount, "a glass block face is also captured inward so the far wall is seen")
+        assertEquals(2, lastTriangleCount)
     }
 
     @Test

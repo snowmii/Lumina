@@ -17,9 +17,11 @@ vec3 luminaDirectBrightness(vec4 texel, float emissionLevel, float intensityScal
     return luminaAtlasSrgbToLinear(texel.rgb) * texel.a * emissionLevel * intensityScale;
 }
 
+bool luminaCutoutCovered(float alpha) { return alpha >= 0.5; }
+
 void luminaHitOpacity(vec4 texel, float layerType, out bool opaque, out bool transmits) {
     if (layerType > 1.5) {
-        opaque = texel.a >= 0.5;
+        opaque = luminaCutoutCovered(texel.a);
         transmits = false;
     } else if (layerType > 0.5) {
         opaque = false;

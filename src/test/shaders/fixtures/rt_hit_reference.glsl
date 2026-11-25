@@ -97,7 +97,7 @@ LuminaBounceHit luminaMakeBounceHit(
 uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed);
 
 void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footprint, inout LuminaBounceHit hit) {
-    if (footprint <= 0.0 && (hit.translucentLayer || viewEyeOffset.w <= 0.0)) return;
+    if (footprint <= 0.0) return;
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
     vec2 uv0 = vec2(luminaAttrValue(attr, 2u), luminaAttrValue(attr, 3u));
     vec2 uv1 = vec2(luminaAttrValue(attr, 4u), luminaAttrValue(attr, 5u));
@@ -106,21 +106,24 @@ void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footpr
     vec2 uvMax = max(uv0, max(uv1, uv2));
     vec2 regionTexels = (uvMax - uvMin) * atlasSize;
 
-    // Density: in Minecraft, standard block face textures have ~16 texels per block meter (or larger with HD packs).
     float density = max(max(regionTexels.x, regionTexels.y), 16.0);
     float facing = max(abs(dot(hit.geometricNormal, direction)), 0.05);
-    float texels = footprint * density / facing;
-
-    if (footprint <= 0.0) return;
+    float texels = footprint * density * inversesqrt(facing);
     float maxLod = float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaNormalAoAtlas)) - 1);
-    hit.lod = clamp(floor(log2(max(texels, 1.0)) + 0.5), 0.0, max(maxLod, 0.0));
-
-    vec2 inset = min(vec2(0.5) * exp2(hit.lod) / atlasSize, (uvMax - uvMin) * 0.5);
-    hit.uv = clamp(hit.uv, uvMin + inset, uvMax - inset);
-    hit.texel = textureLod(blockAtlas, hit.uv, hit.lod);
+    hit.lod = clamp(log2(max(texels, 1.0)) + viewEyeOffset.w, 0.0, maxLod);
+    float lower = floor(hit.lod);
+    float upper = ceil(hit.lod);
+    float blend = fract(hit.lod) > 0.001 ? fract(hit.lod) : 0.0;
+    vec2 halfSpan = (uvMax - uvMin) * 0.5;
+    vec2 lowInset = min(halfSpan, exp2(lower - 1.0) / atlasSize);
+    vec2 highInset = min(halfSpan, exp2(upper - 1.0) / atlasSize);
+    vec2 highUv = clamp(hit.uv, uvMin + highInset, uvMax - highInset);
+    hit.uv = clamp(hit.uv, uvMin + lowInset, uvMax - lowInset);
+    hit.texel = mix(textureLod(blockAtlas, hit.uv, lower), textureLod(blockAtlas, highUv, upper), blend);
     float encodedEmission = luminaShadingValue(attr, 0u);
     hit.emissionLevel = encodedEmission >= 0.0 ? encodedEmission
-        : textureLod(luminaPropertiesAtlas, hit.uv, hit.lod).g;
+        : -encodedEmission * mix(textureLod(luminaPropertiesAtlas, hit.uv, lower).g,
+            textureLod(luminaPropertiesAtlas, hit.uv, upper).g, blend);
 }
 
 bool luminaTraceSunVisibility(

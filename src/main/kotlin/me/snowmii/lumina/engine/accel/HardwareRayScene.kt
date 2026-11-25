@@ -16,12 +16,11 @@ import net.minecraft.world.level.chunk.EmptyLevelChunk
 import net.minecraft.world.level.chunk.LevelChunk
 import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 data class SectionAccelArrays(
     val vertices: FloatArray, val attrs: IntArray, val opaqueTriCount: Int,
-    val nonOpaqueTriCount: Int, val mediumCells: IntArray? = null,
+    val nonOpaqueTriCount: Int,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
     fun mayContainGlass(): Boolean {
@@ -50,9 +49,19 @@ internal fun prepareBlas(accel: SectionAccelArrays): PreparedBlas {
 
 data class SectionIdentity(val key: Long, val incarnation: Long)
 
+/**
+ * Chunk-cache change feed. The revision moves when the loaded window itself moves or resizes and
+ * forces a full column scan; single column loads and drops arrive through [`lumina$takeChangedColumns`]
+ * as [columnKey] values. An overflowing column queue also moves the revision.
+ */
 interface LoadedChunkRevision {
     fun `lumina$getLoadedChunksRevision`(): Long
+    fun `lumina$takeChangedColumns`(): LongArray
 }
+
+fun columnKey(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xFFFFFFFFL)
+private fun columnX(column: Long): Int = (column shr 32).toInt()
+private fun columnZ(column: Long): Int = column.toInt()
 
 private const val PRESSURE_EVICT_FRAMES = 30
 private const val PRESSURE_EVICTIONS = 256
@@ -71,8 +80,11 @@ class HardwareRayScene : AutoCloseable {
     }
 
     private val lock = Any()
-    private val sections = HashMap<Long, Entry>()
+    private val sections = it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Entry>()
     private val editRevisions = HashMap<Long, Long>()
+    private val pendingEdits = HashSet<Long>()
+    private val editedRetires = HashSet<SectionIdentity>()
+    private val landedEdits = ArrayList<Long>()
     private val occupancyChecks = HashSet<Long>()
     private val proxyKeys = LinkedHashSet<Long>()
     private val buildKeys = LinkedHashSet<Long>()
@@ -97,9 +109,6 @@ class HardwareRayScene : AutoCloseable {
 
     internal fun <T> withStableUpdates(block: () -> T): T = synchronized(lock, block)
 
-    internal fun isCaptureLevel(lightEngine: net.minecraft.world.level.lighting.LevelLightEngine): Boolean =
-        synchronized(lock) { level?.lightEngine === lightEngine }
-
     internal fun forEachSectionNeeAtTriangles(consume: (Int, Int, Int, IntArray) -> Unit) = synchronized(lock) {
         emissive.forEach { (key, words) -> consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), words) }
     }
@@ -114,7 +123,7 @@ class HardwareRayScene : AutoCloseable {
     }
 
     internal fun registerNonAir(key: Long) = synchronized(lock) {
-        if (key !in sections) {
+        if (!sections.containsKey(key)) {
             sections[key] = Entry(SectionIdentity(key, ++nextIncarnation), OnDemandSectionState.PROXY).also {
                 it.editRevision = editRevisions.remove(key) ?: Long.MIN_VALUE
             }
@@ -154,9 +163,22 @@ class HardwareRayScene : AutoCloseable {
     internal fun acknowledgeRetires(ids: List<SectionIdentity>) = synchronized(lock) {
         ids.forEach { id ->
             retires.remove(id)
+            if (editedRetires.remove(id)) landedEdits.add(id.key)
             val entry = sections[id.key]
-            if (entry?.identity == id && entry.state == OnDemandSectionState.EMPTY_MESH) removeEmissive(id.key)
+            if (entry?.identity == id && entry.state == OnDemandSectionState.EMPTY_MESH) {
+                removeEmissive(id.key)
+                landEdit(id.key)
+            }
         }
+    }
+
+    private fun landEdit(key: Long) {
+        if (pendingEdits.remove(key)) landedEdits.add(key)
+    }
+
+    /** Sections whose edited geometry and emitters reached the TLAS since the last call. */
+    internal fun takeLandedEdits(): List<Long> = synchronized(lock) {
+        if (landedEdits.isEmpty()) emptyList() else ArrayList(landedEdits).also { landedEdits.clear() }
     }
     internal fun acknowledgeBuilds(packets: List<SectionBuildPacket>) = synchronized(lock) {
         packets.forEach { packet ->
@@ -173,6 +195,7 @@ class HardwareRayScene : AutoCloseable {
                 }
                 proxyKeys.remove(packet.key)
                 buildKeys.remove(packet.key)
+                landEdit(packet.key)
                 revision++
             }
         }
@@ -193,43 +216,33 @@ class HardwareRayScene : AutoCloseable {
         requestKeys.add(entry.identity.key)
     }
 
-    fun wantsSection(sectionPos: SectionPos): Boolean = synchronized(lock) {
-        when (sections[sectionPos.asLong()]?.state) {
-            OnDemandSectionState.REQUESTED, OnDemandSectionState.READY_TO_BUILD, OnDemandSectionState.BUILT -> true
-            else -> false
-        }
-    }
-
-    internal fun markCaptureStarted(key: Long, sourceRevision: Long, lightEngine: net.minecraft.world.level.lighting.LevelLightEngine? = null) = synchronized(lock) {
-        if (lightEngine != null && level?.lightEngine !== lightEngine) return@synchronized
-        val entry = sections[key] ?: return@synchronized
-        if (entry.state == OnDemandSectionState.PROXY || entry.state == OnDemandSectionState.EMPTY_MESH) return@synchronized
-        if (sourceRevision <= entry.editRevision) return@synchronized
-        if (sourceRevision > entry.sourceRevision) {
+    /** Records a mesh compile of [key] at [sourceRevision]; returns whether the compile should capture geometry. */
+    internal fun markCaptureStarted(key: Long, sourceRevision: Long, lightEngine: net.minecraft.world.level.lighting.LevelLightEngine? = null): Boolean = synchronized(lock) {
+        if (lightEngine != null && level?.lightEngine !== lightEngine) return@synchronized false
+        val entry = sections[key] ?: return@synchronized false
+        if (entry.state == OnDemandSectionState.PROXY || entry.state == OnDemandSectionState.EMPTY_MESH) return@synchronized false
+        if (sourceRevision > entry.editRevision && sourceRevision > entry.sourceRevision) {
             entry.sourceRevision = sourceRevision
             starts[key] = entry.identity to sourceRevision
         }
+        true
     }
 
     internal fun capture(pos: SectionPos, capture: SectionCapture) {
         val key = pos.asLong()
-        val identity = synchronized(lock) {
-            val start = starts[key] ?: return
-            if (start.second != capture.canonical.sourceRevision || capture.epoch != GeometryStore.epoch()) return
-            start.first
-        }
-        val accel = packHwSectionAccel(capture.fallback).let {
-            if (capture.mediumCells == null || it.triangleCount == 0) it else it.copy(mediumCells = capture.mediumCells)
-        }
+        if (capture.epoch != GeometryStore.epoch()) return
+        val accel = packHwSectionAccel(capture.fallback)
         val lights = me.snowmii.lumina.engine.gi.sectionNeeAtTriangles(accel)
         val prepared = prepareBlas(accel)
         val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
-            else OpacityMicromapData.bake(prepared, accel, me.snowmii.lumina.engine.material.AtlasAlphaMask.current)
+            else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
         val sizing = if (accel.triangleCount == 0) BlasSizing.EMPTY
             else BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, opacity)
         synchronized(lock) {
+            val start = starts[key] ?: return
+            val identity = start.first
             val entry = sections[key] ?: return
-            if (entry.identity != identity || starts[key] != (identity to capture.canonical.sourceRevision) || capture.epoch != GeometryStore.epoch()) return
+            if (entry.identity != identity || start.second != capture.canonical.sourceRevision || capture.epoch != GeometryStore.epoch()) return
             starts.remove(key)
             requestKeys.remove(key)
             if (accel.triangleCount == 0) {
@@ -243,7 +256,7 @@ class HardwareRayScene : AutoCloseable {
                 entry.pendingLights = lights
                 entry.packet = SectionBuildPacket(key, capture.epoch, pos.x(), pos.y(), pos.z(), accel, prepared,
                     capture.canonical.sourceRevision, ++nextRevision, sizing = sizing,
-                    cost = BlasSizer.computeCost(prepared, accel.attrs.size + (accel.mediumCells?.size ?: 0), sizing, opacity),
+                    cost = BlasSizer.computeCost(prepared, accel.attrs.size, sizing, opacity),
                     incarnation = identity.incarnation, opacity = opacity)
                 buildKeys.add(key)
             }
@@ -258,6 +271,7 @@ class HardwareRayScene : AutoCloseable {
             if (entry == null) editRevisions[key] = editRevision else entry.editRevision = editRevision
             invalidateSection(key)
             occupancyChecks.add(key)
+            pendingEdits.add(key)
         }
     }
 
@@ -300,18 +314,23 @@ class HardwareRayScene : AutoCloseable {
         proxyKeys.remove(key)
         buildKeys.remove(key)
         requestKeys.remove(key)
+        pendingEdits.remove(key)
         retire(entry)
         revision++
+    }
+
+    internal fun markAllAir(key: Long) = synchronized(lock) {
+        val entry = sections.remove(key) ?: return@synchronized
+        if (entry.editRevision != Long.MIN_VALUE) editRevisions[key] = entry.editRevision
+        if (key in pendingEdits) editedRetires.add(entry.identity)
+        removeSection(key, entry)
     }
 
     private fun refreshOccupancy(key: Long, chunk: LevelChunk) {
         val index = chunk.getSectionIndexFromSectionY(SectionPos.y(key))
         if (index !in chunk.sections.indices) return
         if (chunk.sections[index].hasOnlyAir()) {
-            sections.remove(key)?.let { entry ->
-                if (entry.editRevision != Long.MIN_VALUE) editRevisions[key] = entry.editRevision
-                removeSection(key, entry)
-            }
+            markAllAir(key)
         } else {
             registerNonAir(key)
         }
@@ -327,53 +346,79 @@ class HardwareRayScene : AutoCloseable {
         val cz = SectionPos.blockToSectionCoord(camera.z)
         val cameraKey = SectionPos.asLong(cx, 0, cz)
         val radius = LuminaConfig.accelSectionRadius
-        val chunkRevision = (current.chunkSource as? LoadedChunkRevision)?.`lumina$getLoadedChunksRevision`() ?: 0L
-        synchronized(lock) {
+        val chunkEvents = current.chunkSource as? LoadedChunkRevision
+        val chunkRevision = chunkEvents?.`lumina$getLoadedChunksRevision`() ?: 0L
+        val changedColumns = chunkEvents?.`lumina$takeChangedColumns`()
+        val requests = synchronized(lock) {
             frame++
             if (cameraKey != cameraSection || scannedRadius != radius || chunkRevision != loadedRevision) {
                 val evicted = columns.long2ObjectEntrySet().iterator()
                 while (evicted.hasNext()) {
                     val column = evicted.next().longKey
-                    val x = (column shr 32).toInt()
-                    val z = column.toInt()
+                    val x = columnX(column)
+                    val z = columnZ(column)
                     if (abs(x - cx) <= radius + 4 && abs(z - cz) <= radius + 4 && current.chunkSource.hasChunk(x, z)) continue
                     evicted.remove()
-                    for (y in current.minSectionY until current.maxSectionY) {
-                        val key = SectionPos.asLong(x, y, z)
-                        sections.remove(key)?.let { removeSection(key, it) }
-                        editRevisions.remove(key)
-                    }
+                    removeColumnSections(current, x, z)
                 }
-                for (x in cx - radius..cx + radius) for (z in cz - radius..cz + radius) {
-                    if (!current.chunkSource.hasChunk(x, z)) continue
-                    val chunk = current.getChunk(x, z)
-                    if (chunk is EmptyLevelChunk) continue
-                    val previous = columns.put((x.toLong() shl 32) or (z.toLong() and 0xFFFFFFFFL), chunk)
-                    if (previous === chunk) continue
-                    val replacementRevision = if (previous != null) GeometryCapture.reserveRevision() else Long.MIN_VALUE
-                    for (y in current.minSectionY until current.maxSectionY) {
-                        val key = SectionPos.asLong(x, y, z)
-                        if (previous != null) {
-                            sections.remove(key)?.let { removeSection(key, it) }
-                            editRevisions[key] = replacementRevision
-                        }
-                        refreshOccupancy(key, chunk)
-                    }
-                }
+                for (x in cx - radius..cx + radius) for (z in cz - radius..cz + radius) loadColumn(current, x, z)
                 cameraSection = cameraKey; scannedRadius = radius; loadedRevision = chunkRevision
+            } else if (changedColumns != null) {
+                for (column in changedColumns) {
+                    val x = columnX(column)
+                    val z = columnZ(column)
+                    if (current.chunkSource.hasChunk(x, z)) {
+                        if (abs(x - cx) <= radius && abs(z - cz) <= radius) loadColumn(current, x, z)
+                    } else if (columns.remove(column) != null) {
+                        removeColumnSections(current, x, z)
+                    }
+                }
             }
             for (key in occupancyChecks) {
                 val x = SectionPos.x(key)
                 val z = SectionPos.z(key)
-                if (key !in sections && (abs(x - cx) > radius || abs(z - cz) > radius)) continue
+                if (!sections.containsKey(key) && (abs(x - cx) > radius || abs(z - cz) > radius)) continue
                 if (!current.chunkSource.hasChunk(x, z)) continue
                 val chunk = current.getChunk(x, z)
                 if (chunk !is EmptyLevelChunk) refreshOccupancy(key, chunk)
             }
             occupancyChecks.clear()
-            relieveMemoryPressure()
             sections[SectionPos.asLong(BlockPos.containing(camera))]?.let { if (it.state == OnDemandSectionState.PROXY) request(it) }
-            meshRequestedSections(current)
+            takeRequests()
+        }
+        meshRequestedSections(current, requests)
+    }
+
+    private fun removeColumnSections(current: ClientLevel, x: Int, z: Int) {
+        for (y in current.minSectionY until current.maxSectionY) {
+            val key = SectionPos.asLong(x, y, z)
+            sections.remove(key)?.let { removeSection(key, it) }
+            editRevisions.remove(key)
+        }
+    }
+
+    private fun loadColumn(current: ClientLevel, x: Int, z: Int) {
+        if (!current.chunkSource.hasChunk(x, z)) return
+        val chunk = current.getChunk(x, z)
+        if (chunk is EmptyLevelChunk) return
+        val previous = columns.put(columnKey(x, z), chunk)
+        if (previous === chunk) return
+        val replacementRevision = if (previous != null) GeometryCapture.reserveRevision() else Long.MIN_VALUE
+        for (y in current.minSectionY until current.maxSectionY) {
+            val key = SectionPos.asLong(x, y, z)
+            if (previous != null) {
+                sections.remove(key)?.let { removeSection(key, it) }
+                editRevisions[key] = replacementRevision
+            }
+            refreshOccupancy(key, chunk)
+            val index = chunk.getSectionIndexFromSectionY(y)
+            if (index in chunk.sections.indices && !chunk.sections[index].hasOnlyAir()) invalidateHorizontalNeighbours(x, y, z)
+        }
+    }
+
+    private fun invalidateHorizontalNeighbours(x: Int, y: Int, z: Int) {
+        for (dx in -1..1) for (dz in -1..1) {
+            if (dx != 0 || dz != 0) invalidateSection(SectionPos.asLong(x + dx, y, z + dz))
         }
     }
 
@@ -382,18 +427,22 @@ class HardwareRayScene : AutoCloseable {
     private fun holdsBlas(entry: Entry): Boolean =
         entry.resident && entry.state != OnDemandSectionState.EMPTY_MESH
 
-    private fun relieveMemoryPressure() {
-        if (!memoryPressure || frame - pressureEvictFrame < PRESSURE_EVICT_FRAMES) return
+    internal val currentFrame: Long get() = synchronized(lock) { frame }
+
+    /** Demotes the least recently ray-queried resident sections; [touchedFrame] supplies built-section hits by key. */
+    internal fun relieveMemoryPressure(touchedFrame: (Long) -> Long) = synchronized(lock) {
+        if (!memoryPressure || frame - pressureEvictFrame < PRESSURE_EVICT_FRAMES) return@synchronized
         memoryPressure = false
         pressureEvictFrame = frame
-        val oldest = java.util.PriorityQueue<Map.Entry<Long, Entry>>(PRESSURE_EVICTIONS + 1,
-            compareByDescending { it.value.queriedFrame })
-        for (candidate in sections.entries) {
-            if (!holdsBlas(candidate.value) || frame - candidate.value.queriedFrame <= RECENTLY_QUERIED_FRAMES) continue
+        val oldest = java.util.PriorityQueue<Entry>(PRESSURE_EVICTIONS + 1, compareByDescending { it.queriedFrame })
+        for (candidate in sections.values) {
+            if (!holdsBlas(candidate)) continue
+            candidate.queriedFrame = maxOf(candidate.queriedFrame, touchedFrame(candidate.identity.key))
+            if (frame - candidate.queriedFrame <= RECENTLY_QUERIED_FRAMES) continue
             oldest.add(candidate)
             if (oldest.size > PRESSURE_EVICTIONS) oldest.poll()
         }
-        oldest.map { it.key }.forEach(::demoteSection)
+        oldest.map { it.identity.key }.forEach(::demoteSection)
     }
 
     private fun demoteSection(key: Long) {
@@ -408,15 +457,18 @@ class HardwareRayScene : AutoCloseable {
         revision++
     }
 
-    private fun meshRequestedSections(current: ClientLevel) {
-        if (requestKeys.isEmpty()) return
+    private fun takeRequests(): List<SectionIdentity> {
+        if (requestKeys.isEmpty()) return emptyList()
+        return requestKeys.mapNotNull { sections[it]?.identity }.also { requestKeys.clear() }
+    }
+
+    private fun meshRequestedSections(current: ClientLevel, requests: List<SectionIdentity>) {
+        if (requests.isEmpty()) return
         val compiler = RequestedSectionMesher.compiler()
         val regions = RenderRegionCache()
-        for (key in requestKeys) {
-            val identity = sections[key]?.identity ?: continue
-            RequestedSectionMesher.submit(current, key, compiler, regions) { requeueIfUncaptured(identity) }
+        for (identity in requests) {
+            RequestedSectionMesher.submit(current, identity.key, compiler, regions) { requeueIfUncaptured(identity) }
         }
-        requestKeys.clear()
     }
 
     private fun requeueIfUncaptured(identity: SectionIdentity) = synchronized(lock) {
@@ -429,8 +481,9 @@ class HardwareRayScene : AutoCloseable {
     fun onLevelChange(newLevel: ClientLevel?) { synchronized(lock) { clearSceneState(); level = newLevel } }
     fun consumeInvalidate(): Boolean = synchronized(lock) { val result = invalidate; invalidate = false; result }
     private fun clearSceneState(): Unit = synchronized(lock) {
-        sections.clear(); editRevisions.clear(); proxyKeys.clear(); buildKeys.clear(); requestKeys.clear(); columns.clear(); retires.clear(); starts.clear(); emissive.clear()
+        sections.clear(); editRevisions.clear(); pendingEdits.clear(); landedEdits.clear(); proxyKeys.clear(); buildKeys.clear(); requestKeys.clear(); columns.clear(); retires.clear(); starts.clear(); emissive.clear()
         occupancyChecks.clear()
+        editedRetires.clear()
         RequestedSectionMesher.clear()
         emissiveRevision++; revision++; invalidate = true; level = null
         cameraSection = Long.MIN_VALUE; scannedRadius = -1; loadedRevision = Long.MIN_VALUE
@@ -450,50 +503,6 @@ internal fun emitterCell(v: FloatArray, b: Int): Int {
     val cz = floor((v[b + 2] + v[b + 5] + v[b + 8]) / 3f - nz / length * 0.01f).toInt()
     if (cx !in 0..15 || cy !in 0..15 || cz !in 0..15) return -1
     return cx + cy * 16 + cz * 256
-}
-
-private const val FULL_BLOCK_AREA = 6f
-internal const val MAX_EMITTER_BOOST = 16f
-
-internal fun compensateSmallEmitters(vertices: FloatArray, attrs: IntArray, triangleCount: Int) {
-    var bounds: FloatArray? = null
-    var partial: java.util.BitSet? = null
-    val cells = IntArray(triangleCount) { -1 }
-    for (t in 0..<triangleCount) {
-        val emission = Float.fromBits(attrs[t * TriangleRecord.UINTS + 7])
-        if (!(emission > 0f)) continue
-        val b = t * 9
-        val cell = emitterCell(vertices, b)
-        if (cell < 0) continue
-        cells[t] = cell
-        val box = bounds ?: FloatArray(4096 * 6) { if (it % 6 < 3) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY }
-            .also { bounds = it }
-        val flags = partial ?: java.util.BitSet(4096).also { partial = it }
-        var onBoundary = false
-        for (axis in 0..2) {
-            val a = vertices[b + axis]
-            if (vertices[b + 3 + axis] == a && vertices[b + 6 + axis] == a && abs(a - a.roundToInt()) < 1.0e-3f) onBoundary = true
-        }
-        if (!onBoundary) flags.set(cell)
-        for (vertex in 0..2) for (axis in 0..2) {
-            val value = vertices[b + vertex * 3 + axis]
-            box[cell * 6 + axis] = minOf(box[cell * 6 + axis], value)
-            box[cell * 6 + 3 + axis] = maxOf(box[cell * 6 + 3 + axis], value)
-        }
-    }
-    val flags = partial ?: return
-    val box = checkNotNull(bounds)
-    for (t in 0..<triangleCount) {
-        val cell = cells[t]
-        if (cell < 0 || !flags[cell]) continue
-        val w = box[cell * 6 + 3] - box[cell * 6]
-        val h = box[cell * 6 + 4] - box[cell * 6 + 1]
-        val d = box[cell * 6 + 5] - box[cell * 6 + 2]
-        val area = 2f * (w * h + h * d + w * d)
-        val boost = (FULL_BLOCK_AREA / maxOf(area, 1.0e-3f)).coerceIn(1f, MAX_EMITTER_BOOST)
-        val index = t * TriangleRecord.UINTS + 7
-        attrs[index] = (Float.fromBits(attrs[index]) * boost).toRawBits()
-    }
 }
 
 internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {

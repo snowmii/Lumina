@@ -84,7 +84,7 @@ class TokenRingAllocator(private val capacity: Long) {
     }
 
     private fun exhausted(size: Long): IllegalStateException =
-        IllegalStateException("Ring exhausted for $size bytes; wait for completion or grow arena")
+        GpuMemoryExhaustedException("Ring exhausted for $size bytes; wait for completion or grow arena")
 
     @JvmRecord
     data class Range(val offset: Long, val size: Long)

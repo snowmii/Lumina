@@ -189,6 +189,87 @@ for transmission in (0.0, 0.5, 1.0):
                 assert back == 0.0, f"Opaque surface sent light through: {back}"
 print("Sampled vs evaluated over both hemispheres: PASSED")
 
+for roughness in (0.0225, 0.2, 0.6, 1.0):
+    for cosine in (0.03, 0.1, 0.312, 1.0):
+        outgoing = (math.sqrt(1.0 - cosine**2), 0.0, cosine)
+        energy, _, _, _ = sampled_and_evaluated(1.0, roughness, 1.0, 0.04, outgoing)
+        assert 0.0 < energy <= 1.005, (roughness, cosine, energy)
+print("Glossy white furnace across roughness and grazing angle: PASSED")
+
+continuation_glsl = f"""#version 430
+layout(local_size_x = 64) in;
+
+{bsdf_source}
+
+layout(std430, binding = 1) buffer ContinuationOutput {{
+    vec4 sums[64];
+    uvec4 sides[64];
+}};
+
+float sampleWeight(LuminaBsdfSample s, vec3 normal) {{
+    return s.pdf > 0.0 ? s.f.r * abs(dot(normal, s.direction)) / s.pdf : 0.0;
+}}
+
+void main() {{
+    uint id = gl_GlobalInvocationID.x;
+    uint seed = luminaPcgHash(id * 7919u + 17u);
+    vec3 geometric = vec3(0.0, 0.0, 1.0);
+    vec3 tilted = normalize(vec3(0.819152, 0.0, 0.573576));
+    LuminaSurface mixed = luminaSurfaceFromPrimary(vec3(0.8), vec3(0.04), 0.0025, 1.0);
+    LuminaSurface sheet = luminaSurfaceFromPrimary(vec3(1.0), vec3(0.04), 0.0225, 1.0);
+    sheet.transmissionWeight = 1.0;
+    LuminaSurface diffuseOnly = mixed;
+    diffuseOnly.specularF0 = vec3(0.0);
+    vec4 energy = vec4(0.0);
+    uvec4 exits = uvec4(0u);
+    for (int i = 0; i < {SAMPLES_PER_THREAD}; ++i) {{
+        LuminaBsdfSample capped = luminaSampleBsdf(mixed, geometric, geometric, geometric, 0, 1, seed);
+        energy.x += sampleWeight(capped, geometric);
+        if (capped.pdf > 0.0 && !capped.specular) exits.w++;
+        LuminaBsdfSample noBudget = luminaSampleBsdf(diffuseOnly, geometric, geometric, geometric, 0, 1, seed);
+        if (noBudget.pdf > 0.0) exits.w++;
+
+        LuminaBsdfSample partial = luminaSampleBsdf(mixed, geometric, geometric, geometric, 1, 2, seed);
+        energy.y += sampleWeight(partial, geometric) * (partial.specular ? 1.0 : 0.25);
+        vec3 direction = luminaToWorld(luminaSampleCosineHemisphere(seed), geometric);
+        LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(mixed, geometric, geometric, direction);
+        energy.z += lobes.diffuse.r * LUMINA_BSDF_PI;
+        if (partial.pdf > 0.0 && partial.specular) {{
+            LuminaBsdfLobes selected = luminaEvaluateBsdfLobes(mixed, geometric, geometric, partial.direction);
+            energy.w = max(energy.w, abs(partial.f.r - selected.specular.r) / max(selected.specular.r, 1.0e-8));
+        }}
+
+        LuminaBsdfSample tiltedSample = luminaSampleBsdf(sheet, tilted, geometric, geometric, 1, 1, seed);
+        if (tiltedSample.pdf > 0.0) {{
+            float shadingSide = dot(tilted, tiltedSample.direction);
+            bool front = tiltedSample.direction.z > 0.0;
+            if ((shadingSide > 0.0) != front || (tiltedSample.specular && !front)) exits.x++;
+            if (front) exits.y++;
+            else exits.z++;
+        }}
+    }}
+    sums[id] = vec4(energy.xyz / {SAMPLES_PER_THREAD}.0, energy.w);
+    sides[id] = exits;
+}}
+"""
+continuation_program = ctx.compute_shader(continuation_glsl)
+continuation_out = ctx.buffer(reserve=64 * 32)
+continuation_out.bind_to_storage_buffer(1)
+continuation_program.run()
+ctx.memory_barrier()
+raw = continuation_out.read()
+energies = list(struct.iter_unpack("4f", raw[:64 * 16]))
+exits = list(struct.iter_unpack("4I", raw[64 * 16:]))
+capped, partial, diffuse = (sum(row[i] for row in energies) / 64 for i in range(3))
+assert math.isclose(capped, 0.04, abs_tol=1e-4), capped
+assert math.isclose(partial, capped + 0.25 * diffuse, abs_tol=0.002), (partial, capped, diffuse)
+worst_specular_error = max(row[3] for row in energies)
+assert worst_specular_error < 1.0e-4, worst_specular_error
+assert sum(row[3] for row in exits) == 0
+assert sum(row[0] for row in exits) == 0
+assert all(sum(row[i] for row in exits) > 1000 for i in (1, 2)), exits
+print(f"Diffuse budget and thin-sheet hemispheres: PASSED (capped {capped:.6f}, partial {partial:.6f})")
+
 transmission = 1.0
 alpha = 0.4
 for quad in range(4):

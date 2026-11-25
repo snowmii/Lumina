@@ -35,12 +35,54 @@ private fun srgb(channel: Int): Float {
 
 internal fun unmappedEmissionPixel(material: Int): Int = (material and 0xFFFF00FF.toInt()) or (255 shl 8)
 
+internal fun unlitCounterpartPath(path: String): String? = when {
+    path.endsWith("_lit") -> path.removeSuffix("_lit")
+    path.endsWith("_on") -> path.removeSuffix("_on")
+    path.endsWith("/jack_o_lantern") -> path.removeSuffix("/jack_o_lantern") + "/carved_pumpkin"
+    path.endsWith("/redstone_torch") -> path + "_off"
+    else -> null
+}
+
+internal fun inferDiffEmissionMask(
+    litArgb: IntArray,
+    unlitArgb: IntArray,
+    pixelCount: Int = litArgb.size,
+): FloatArray? {
+    val mask = FloatArray(pixelCount)
+    var visible = 0
+    var emissive = 0
+    for (index in 0..<pixelCount) {
+        val lit = litArgb[index]
+        if (lit ushr 24 == 0) continue
+        visible++
+        val unlit = unlitArgb[index]
+        val differs = unlit ushr 24 == 0 ||
+            abs((lit shr 16 and 255) - (unlit shr 16 and 255)) +
+            abs((lit shr 8 and 255) - (unlit shr 8 and 255)) +
+            abs((lit and 255) - (unlit and 255)) > 24
+        if (differs) {
+            mask[index] = 1f
+            emissive++
+        }
+    }
+    return if (emissive > 0 && emissive < visible) mask else null
+}
+
 internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     fun average(shift: Int) = pixels.sumOf { it ushr shift and 255 }.div(pixels.size.toFloat()).roundToInt()
     fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
     fun byte(value: Float) = (value.coerceIn(0f, 1f) * 255f).roundToInt()
     if (kind == MaterialMip.LINEAR) {
-        return argb(mergePackedProperties(IntArray(pixels.size) { pixels[it] ushr 24 }), average(16), average(8), mergeMetalCodes(IntArray(pixels.size) { pixels[it] and 255 }))
+        val roughnessSquared = pixels.sumOf {
+            val roughness = it ushr 16 and 255
+            (roughness * roughness).toLong()
+        }
+        return argb(
+            mergePackedProperties(IntArray(pixels.size) { pixels[it] ushr 24 }),
+            meanRoughnessByte(roughnessSquared, pixels.size),
+            average(8),
+            mergeMetalCodes(IntArray(pixels.size) { pixels[it] and 255 }),
+        )
     }
     var x = 0f
     var y = 0f
@@ -62,6 +104,9 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
     }
     return argb(average(24), byte(x * 0.5f + 0.5f), byte(y * 0.5f + 0.5f), average(0))
 }
+
+private fun meanRoughnessByte(sumSquared: Long, count: Int): Int =
+    if (sumSquared == 0L) 0 else sqrt(sumSquared.toDouble() / count).roundToInt().coerceAtLeast(1)
 
 /**
  * Metal codes are lookup keys (230-237 metals, 238+ base colour), not quantities: averaging them makes gold beside
@@ -92,9 +137,35 @@ internal fun mergePackedProperties(packed: IntArray): Int {
 }
 
 internal fun downsampleSpecularPixel(pixels: IntArray): Int {
-    fun average(shift: Int) = (pixels.sumOf { it ushr shift and 255 }.toFloat() / pixels.size).roundToInt()
     val metal = mergeMetalCodes(IntArray(pixels.size) { pixels[it] ushr 8 and 255 })
-    return average(24) shl 24 or (average(16) shl 16) or (metal shl 8) or average(0)
+    var roughnessSquared = 0L
+    var emissionSum = 0f
+    var porosityCount = 0
+    var porositySum = 0L
+    var subsurfaceSum = 0L
+    for (pixel in pixels) {
+        val roughness = 255 - (pixel ushr 16 and 255)
+        roughnessSquared += roughness * roughness
+        val alpha = pixel ushr 24 and 255
+        if (alpha in 1..254) emissionSum += alpha / 254f
+        val blue = pixel and 255
+        if (blue <= 64) {
+            porosityCount++
+            porositySum += blue
+        } else {
+            subsurfaceSum += blue
+        }
+    }
+    val subsurfaceCount = pixels.size - porosityCount
+    val blue = if (porosityCount >= subsurfaceCount) {
+        (porositySum.toDouble() / porosityCount).roundToInt()
+    } else {
+        (subsurfaceSum.toDouble() / subsurfaceCount).roundToInt()
+    }
+    val smoothness = 255 - meanRoughnessByte(roughnessSquared, pixels.size)
+    val avgEmission = emissionSum / pixels.size
+    val emissionAlpha = if (avgEmission <= 0f) 255 else (avgEmission * 254f).roundToInt().coerceIn(1, 254)
+    return emissionAlpha shl 24 or (smoothness shl 16) or (metal shl 8) or blue
 }
 
 internal fun neutralizeTransparentTexels(
@@ -103,8 +174,7 @@ internal fun neutralizeTransparentTexels(
     var visible = 0
     var ao = 0
     var height = 0
-    var roughness = 0
-    var emission = 0
+    var roughnessSquared = 0L
     val packedProperties = ArrayList<Int>()
     val metals = IntArray(256)
     for (index in 0..<pixelCount) {
@@ -112,8 +182,8 @@ internal fun neutralizeTransparentTexels(
         visible++
         ao += normalAo[index] ushr 24 and 255
         height += normalAo[index] and 255
-        roughness += material[index] ushr 16 and 255
-        emission += material[index] ushr 8 and 255
+        val roughness = material[index] ushr 16 and 255
+        roughnessSquared += roughness * roughness
         packedProperties += material[index] ushr 24
         metals[material[index] and 255]++
     }
@@ -126,7 +196,7 @@ internal fun neutralizeTransparentTexels(
     }
     val normalPixel = (mean(ao) shl 24) or (128 shl 16) or (128 shl 8) or mean(height)
     val packed = mergePackedProperties(packedProperties.toIntArray())
-    val materialPixel = (packed shl 24) or (mean(roughness) shl 16) or (mean(emission) shl 8) or mostFrequent(metals)
+    val materialPixel = (packed shl 24) or (meanRoughnessByte(roughnessSquared, visible) shl 16) or mostFrequent(metals)
     for (index in 0..<pixelCount) {
         if (baseArgb[index] ushr 24 != 0) continue
         normalAo[index] = normalPixel
@@ -218,7 +288,7 @@ object PbrMaterialAtlases {
 
         materials.upload(blocks, packing) {
             for ((id, baseSprite) in blocks.regions()) {
-                if (id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))) {
+                if (isWaterSprite(id)) {
                     waterBounds.add(floatArrayOf(baseSprite.u0, baseSprite.v0, baseSprite.u1, baseSprite.v1))
                 }
                 val position = packing?.positions?.get(id)
@@ -380,7 +450,7 @@ object PbrMaterialAtlases {
         val materialPixels = scratch.material
         val normalSource = loadCompanion(resources, id, "_n", width, height, frameWidth, frameHeight)
         val specularSource = loadCompanion(resources, id, "_s", width, height, frameWidth, frameHeight)
-        val isWater = id.namespace == "minecraft" && (id.path.contains("water_still") || id.path.contains("water_flow"))
+        val isWater = isWaterSprite(id)
 
         val defaultSss = if (specularSource == null) defaultSubsurface(id) else 0f
 
@@ -416,11 +486,25 @@ object PbrMaterialAtlases {
                 images[0].setPixel(index % width, index / width, normalPixels[index])
                 images[1].setPixel(index % width, index / width, materialPixels[index])
             }
-            if (maxEmission > 0) markEmissionMapped(images[1])
-            else for (index in 0..<pixelCount) {
-                val x = index % width
-                val y = index / width
-                images[1].setPixel(x, y, unmappedEmissionPixel(images[1].getPixel(x, y)))
+            if (maxEmission == 0) {
+                val inferred = inferUnlitDiffEmission(resources, id, basePixels, width, height, frameWidth, frameHeight)
+                if (inferred != null) {
+                    maxEmission = 255
+                    for (index in 0..<pixelCount) {
+                        val weight = inferred[index]
+                        pbrWeights[index] = weight
+                        val x = index % width
+                        val y = index / width
+                        val pixel = images[1].getPixel(x, y) and 0xFFFF00FF.toInt()
+                        images[1].setPixel(x, y, pixel or (byte(weight) shl 8))
+                    }
+                } else {
+                    for (index in 0..<pixelCount) {
+                        val x = index % width
+                        val y = index / width
+                        images[1].setPixel(x, y, unmappedEmissionPixel(images[1].getPixel(x, y)))
+                    }
+                }
             }
         } finally {
             normalSource?.close()
@@ -479,7 +563,8 @@ object PbrMaterialAtlases {
             val resource = companionResource(resources, baseFile, file) ?: return null
             val image = resource.open().use(NativeImage::read)
             val (imageWidth, imageHeight) = image.width to image.height
-            fitCompanion(image, width, height, frameWidth, frameHeight, specular = suffix == "_s").also {
+            val kind = if (suffix == "_s") CompanionKind.SPECULAR else CompanionKind.NORMAL_AO
+            fitCompanion(image, width, height, frameWidth, frameHeight, kind).also {
                 if (it == null) logger.warn("Ignoring LabPBR texture {}: {}x{} does not fit {}x{}", file, imageWidth, imageHeight, width, height)
             }
         } catch (failure: Exception) {
@@ -497,13 +582,15 @@ object PbrMaterialAtlases {
         return top.takeUnless { companion -> resources.getResourceStack(baseFile).any { it.sourcePackId() == companion.sourcePackId() } }
     }
 
+    internal enum class CompanionKind { NORMAL_AO, SPECULAR, COLOR }
+
     internal fun fitCompanion(
         image: NativeImage,
         width: Int,
         height: Int,
         frameWidth: Int,
         frameHeight: Int,
-        specular: Boolean,
+        kind: CompanionKind,
     ): NativeImage? {
         if (image.width == width && image.height == height) return image
         try {
@@ -525,14 +612,14 @@ object PbrMaterialAtlases {
             }
             val sheetScale = image.width / width
             if (image.width % width == 0 && sheetScale > 1 && image.height == sheetScale * height) {
-                return downsampleBlocks(image, sheetScale, width, height, specular)
+                return downsampleBlocks(image, sheetScale, width, height, kind)
             }
             val frameScale = image.width / frameWidth
             if (
                 image.width % frameWidth == 0 && frameScale > 1 && image.height == frameScale * frameHeight &&
                 width % frameWidth == 0 && height % frameHeight == 0
             ) {
-                val frame = downsampleBlocks(image, frameScale, frameWidth, frameHeight, specular)
+                val frame = downsampleBlocks(image, frameScale, frameWidth, frameHeight, kind)
                 try {
                     val tiled = NativeImage(width, height, true)
                     for (y in 0..<height) for (x in 0..<width) {
@@ -549,34 +636,83 @@ object PbrMaterialAtlases {
         }
     }
 
-    private fun downsampleBlocks(source: NativeImage, scale: Int, width: Int, height: Int, specular: Boolean): NativeImage {
+    private fun downsampleBlocks(source: NativeImage, scale: Int, width: Int, height: Int, kind: CompanionKind): NativeImage {
         val output = NativeImage(width, height, true)
         for (y in 0..<height) for (x in 0..<width) {
             val pixels = IntArray(scale * scale) { source.getPixel(x * scale + it % scale, y * scale + it / scale) }
             output.setPixel(
                 x,
                 y,
-                if (specular) downsampleSpecularPixel(pixels) else materialMipPixel(pixels, MaterialMip.NORMAL_AO),
+                when (kind) {
+                    CompanionKind.SPECULAR -> downsampleSpecularPixel(pixels)
+                    CompanionKind.NORMAL_AO -> materialMipPixel(pixels, MaterialMip.NORMAL_AO)
+                    CompanionKind.COLOR -> downsampleColorPixel(pixels)
+                },
             )
         }
         return output
+    }
+
+    private fun downsampleColorPixel(pixels: IntArray): Int {
+        var a = 0
+        var r = 0
+        var g = 0
+        var b = 0
+        for (pixel in pixels) {
+            a += pixel ushr 24 and 0xFF
+            r += pixel ushr 16 and 0xFF
+            g += pixel ushr 8 and 0xFF
+            b += pixel and 0xFF
+        }
+        val count = pixels.size
+        val half = count / 2
+        return argb((a + half) / count, (r + half) / count, (g + half) / count, (b + half) / count)
     }
 
     private fun defaultSprite(id: Identifier, width: Int, height: Int): TranslatedSprite {
         fun image(pixel: Int) = NativeImage(width, height, true).also { output ->
             for (y in 0..<height) for (x in 0..<width) output.setPixel(x, y, pixel)
         }
+        val sample = CanonicalMaterialSample.UNMATERIALLED.copy(porosity = LabPbr13Adapter.DEFAULT_POROSITY)
+        val properties = unmappedEmissionPixel(materialPixel(sample, byte(sample.specularF0.r), false))
         return TranslatedSprite(
             SpriteContents(id, FrameSize(width, height), image(argb(255, 128, 128, 255))),
-            SpriteContents(id, FrameSize(width, height), image(argb(0, 255, 0, 10))),
+            SpriteContents(id, FrameSize(width, height), image(properties)),
             ByteArray(0),
         )
     }
 
+    private fun isWaterSprite(id: Identifier): Boolean =
+        id.namespace == "minecraft" && (id.path.contains("water_still") ||
+            id.path.contains("water_flow") || id.path.contains("water_overlay"))
+
+    private fun inferUnlitDiffEmission(
+        resources: ResourceManager,
+        id: Identifier,
+        basePixels: IntArray,
+        width: Int,
+        height: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): FloatArray? {
+        val counterpartPath = unlitCounterpartPath(id.path) ?: return null
+        val counterpartId = Identifier.fromNamespaceAndPath(id.namespace, counterpartPath)
+        val converter = SpriteSource.TEXTURE_ID_CONVERTER
+        val resource = companionResource(resources, converter.idToFile(id), converter.idToFile(counterpartId)) ?: return null
+        val raw = runCatching { resource.open().use(NativeImage::read) }.getOrNull() ?: return null
+        val fitted = fitCompanion(raw, width, height, frameWidth, frameHeight, CompanionKind.COLOR) ?: return null
+        try {
+            val pixelCount = width * height
+            val unlitPixels = IntArray(pixelCount) { fitted.getPixel(it % width, it / width) }
+            return inferDiffEmissionMask(basePixels, unlitPixels, pixelCount)
+        } finally {
+            fitted.close()
+        }
+    }
+
     private fun usesDefaultMaterial(resources: ResourceManager, id: Identifier, base: TextureAtlasSprite): Boolean {
         if ((base.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`() == null) return false
-        if (defaultSubsurface(id) > 0f || (id.namespace == "minecraft" &&
-                (id.path.contains("water_still") || id.path.contains("water_flow")))) return false
+        if (defaultSubsurface(id) > 0f || isWaterSprite(id) || unlitCounterpartPath(id.path) != null) return false
         val converter = SpriteSource.TEXTURE_ID_CONVERTER
         val file = converter.idToFile(id)
         return try {
@@ -599,8 +735,7 @@ object PbrMaterialAtlases {
         val levels = arrayOfNulls<NativeImage>(maxLevel + 1)
         levels[0] = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
         val id = contents.name()
-        val water = kind == MaterialMip.NORMAL_AO && id.namespace == "minecraft" &&
-            (id.path.contains("water_still") || id.path.contains("water_flow"))
+        val water = kind == MaterialMip.NORMAL_AO && isWaterSprite(id)
         if (water) centerWaterNormalFrames(requireNotNull(levels[0]), contents.width(), contents.height())
         val pixels = IntArray(4)
         try {
@@ -641,7 +776,7 @@ object PbrMaterialAtlases {
         byte(sample.height),
     )
 
-    private fun materialPixel(
+    internal fun materialPixel(
         sample: CanonicalMaterialSample,
         metalCode: Int,
         isWater: Boolean,
@@ -656,7 +791,7 @@ object PbrMaterialAtlases {
             (if (isWater) 64 else 0) or (if (porosityKind) 128 else 0)
         return argb(
             packedExtra,
-            byte(sample.linearRoughness),
+            byte(sqrt(sample.linearRoughness.coerceIn(0f, 1f))),
             byte(sample.emissionStrength),
             metalCode.coerceIn(0, 255),
         )
@@ -703,12 +838,6 @@ object PbrMaterialAtlases {
         val y0 = (base.v0 * destination.height).roundToInt()
         for (y in 0..<frameHeight) for (x in 0..<frameWidth) {
             destination[x0 + x, y0 + y] = translated.emission[x + y * frameWidth].toInt() and 0xFF
-        }
-    }
-
-    private fun markEmissionMapped(image: NativeImage) {
-        for (y in 0..<image.height) for (x in 0..<image.width) {
-            image.setPixel(x, y, image.getPixel(x, y) or (128 shl 24))
         }
     }
 

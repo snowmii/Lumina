@@ -5,7 +5,6 @@ import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.gi.PathTraceLayout
-import me.snowmii.lumina.engine.gi.RrDisocclusionVulkanChecks
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
@@ -106,10 +105,7 @@ class LazyOnDemandBlasVulkanTest {
     @Test
     fun visibleProxyRequestsARealBlas() {
         assumeTrue(System.getenv("LUMINA_TEST_VULKAN") == "1")
-        withVulkan { context, discard, withPending ->
-            checkProxyRealization(context, withPending)
-            RrDisocclusionVulkanChecks.runWithInputs(context, discard, withPending)
-        }
+        withVulkan(::checkProxyRealization)
     }
 
     private fun checkProxyRealization(context: VulkanContext, withPending: (() -> Unit) -> Unit) {
@@ -118,8 +114,8 @@ class LazyOnDemandBlasVulkanTest {
         val device = context.requireVkDevice()
         val cleanup = ArrayDeque<() -> Unit>()
         try {
-            val inputs = RrDisocclusionVulkanChecks.RasterInputs(context, cleanup)
-            inputs.initialize(1f)
+            val inputs = RasterInputs(context, cleanup)
+            inputs.initialize()
             val materialAtlas = inputs.diffuseArrayView()
             val textures = (5 until 29).filterNot { it in setOf(5, 7, PathTraceLayout.PROXY_REQUEST_BINDING, 28) }
                 .map { if (it == 10) materialAtlas else inputs.diffuse }
@@ -128,7 +124,7 @@ class LazyOnDemandBlasVulkanTest {
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
             cleanup.addFirst { distance.destroy(device) }
             HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
-                setOf(PathTraceLayout.PROXY_REQUEST_BINDING, 28), emptySet()).use { pipeline ->
+                setOf(PathTraceLayout.PROXY_REQUEST_BINDING, 28), emptySet(), setOf(3)).use { pipeline ->
                 SceneAcceleration(context).use { scene ->
                     fun update(proxies: List<SectionIdentity>, builds: List<SectionBuildPacket> = emptyList(), anchorX: Int = 0) {
                         scene.beginFrame()
@@ -185,19 +181,22 @@ class LazyOnDemandBlasVulkanTest {
                     update(listOf(occluded, visible))
                     withPending {
                         trace()
-                        assertTrue(scene.pollRequestedSections().isEmpty())
+                        assertTrue(scene.pollRequestedSections(1L).isEmpty())
                         update(emptyList(), listOf(packet))
                     }
-                    assertEquals(listOf(visible), scene.pollRequestedSections())
+                    assertTrue(scene.pollRequestedSections(2L).isEmpty())
+                    assertEquals(2L, scene.touchedFrame(visible.key))
                     assertEquals(-1f, hitDistance())
                     assertEquals(listOf(packet), scene.takeRebuiltPackets())
                     trace()
                     assertEquals(12f, hitDistance(), 0.001f)
-                    assertEquals(listOf(visible), scene.pollRequestedSections())
+                    assertTrue(scene.pollRequestedSections(3L).isEmpty())
+                    assertEquals(3L, scene.touchedFrame(visible.key))
                     update(emptyList(), anchorX = 1)
                     trace(anchorX = 1)
                     assertEquals(12f, hitDistance(), 0.001f)
-                    assertEquals(listOf(visible), scene.pollRequestedSections())
+                    assertTrue(scene.pollRequestedSections(4L).isEmpty())
+                    assertEquals(4L, scene.touchedFrame(visible.key))
                 }
             }
         } finally {
@@ -206,7 +205,7 @@ class LazyOnDemandBlasVulkanTest {
     }
 
     private fun withVulkan(
-        verify: (VulkanContext, (VkCommandBuffer) -> Unit, (() -> Unit) -> Unit) -> Unit,
+        verify: (VulkanContext, (() -> Unit) -> Unit) -> Unit,
     ) {
         val errors = Collections.synchronizedList(ArrayList<String>())
         val cleanup = ArrayDeque<() -> Unit>()
@@ -325,7 +324,7 @@ class LazyOnDemandBlasVulkanTest {
                         if (!deferCompletion) finish()
                     },
                 )
-                verify(context, { vkFreeCommandBuffers(device, pool, it) }) { body ->
+                verify(context) { body ->
                     deferCompletion = true
                     try {
                         body()

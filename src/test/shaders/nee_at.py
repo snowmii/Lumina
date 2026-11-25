@@ -1,7 +1,8 @@
 """Exact estimator checks; --gpu also executes the production NEE-AT preparation GLSL.
 
-GPU execution must be wrapped in scripts/profiling/with-gpu-lock.ps1.
+GPU execution must be wrapped in run/scripts/profiling/with-gpu-lock.ps1.
 Python dependencies: pip install --target build/nee-at-test-python moderngl.
+Use --pane-endpoint to run the pane emissive-hit GLSL regression on its own.
 """
 from itertools import product
 from math import isclose, pi, sin, cos, sqrt, ceil, asin, exp, tanh
@@ -75,7 +76,7 @@ def stability_checks():
     assert "feedback.weight *= atDropoff()" not in taker
     assert "if (primary.valid && atEnabled())" not in taker
     assert "max(chosenGlobalPdf, minimumGlobalPdf)" in direct
-    assert "dispatchPhase.phase == 1" in taker
+    assert "referenceComplete()" in taker
     assert "samplingInfo.w >= 0 || (spp > 1 && (!rrGuides || sampleIndex > 0))" in taker
     assert "sampleSum += evaluateSky(sampleDirection)" in taker
     kotlin = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
@@ -90,7 +91,7 @@ def stability_checks():
     gi = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/HardwarePathTracer.kt").read_text(encoding="utf-8")
     assert gi.index('"g-primary-depth"') < gi.index('"g-nee-histogram"')
     visibility = (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
-    shadow = function(visibility, "bool atVisible(")
+    shadow = function(visibility, "vec3 atTransmittance(")
     assert "0x5fu" in shadow and "AABB" not in shadow
     assert shadow.index("luminaFlagProxySlot(committedTable >> 1u)") > shadow.index("gl_RayQueryCommittedIntersectionNoneEXT")
     query = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
@@ -101,7 +102,8 @@ def stability_checks():
     assert "if (skyChanged) LuminaFrameProfiler" in gi
     assert "if (lights.environmentUpdateRequired)" in gi
     assert ".putMat4f(frame.specularReprojection ?: identityMatrix)" in gi
-    assert ".putMat4f(neeAtReprojection.matrix(frame))" in gi
+    assert "val feedbackReprojection = neeAtReprojection.matrix(frame)" in gi
+    assert ".putMat4f(feedbackReprojection)" in gi
     assert ".putMat4f(inverseProjection.set(frame.projection).invert())" in gi
     assert "feedbackReprojection * vec4(ndc, depth, 1.0)" in data
     for count in (89, 91, 4096, 262144):
@@ -171,9 +173,184 @@ def estimator_checks():
     print("Exact NEE-AT multi-source RIS / complementary balance MIS expectations passed")
 
 
+def pane_endpoint_source():
+    dielectric = (SHADERS / "include/path_dielectric.glsl").read_text(encoding="utf-8")
+    triangle_record = (SHADERS / "include/triangle_record.glsl").read_text(encoding="utf-8")
+    normal_unpack = (SHADERS / "include/normal_unpack.glsl").read_text(encoding="utf-8")
+    surface_guides = (SHADERS / "include/surface_guides.glsl").read_text(encoding="utf-8")
+    bsdf = (SHADERS / "include/bsdf.glsl").read_text(encoding="utf-8")
+    rt_query = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
+    data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8")
+    dielectric_consts = dielectric[dielectric.index("const uint BRANCH_SEED"):dielectric.index("vec3 pathInterfaceNormal")]
+    source = "\n".join((
+        """#version 430
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Results { vec4 results[]; };
+uint at[44];
+ivec3 sceneData = ivec3(0);
+struct LuminaBounceHit { bool blockMaterial; vec3 position; vec3 geometricNormal; };
+const uint AT_DISTANT = 89u;
+const uint AT_NONE = 0x7fffffffu;
+uint atHdr(uint i) { return at[i]; }
+bool luminaFinite(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
+float luminaGlassIor() { return 1.5; }
+int luminaMaterialAtlas = 0;
+vec4 luminaSampleMaterialLod(int atlas, vec2 uv, int layer, float lod) { return vec4(0.5); }
+vec3 luminaGlassTransmittance(vec4 texel, vec3 tint, float dist) { return vec3(1.0); }
+""",
+        triangle_record,
+        normal_unpack,
+        surface_guides,
+        """
+struct LuminaTriangleRecordBuffer { LuminaTriangleRecord records[2]; };
+struct LuminaGeometryInfo { LuminaTriangleRecordBuffer fallbackRecords; uint primitiveRefBase; uint flags; };
+LuminaGeometryInfo geometry[1];
+vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv) { return vec4(0.0); }
+struct LuminaNearest {
+    uint kind;
+    uvec2 attr;
+    vec2 bary;
+    float t;
+    bool dielectric;
+    bool backFace;
+};
+const float LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0;
+const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
+const float LUMINA_BSDF_PI = 3.14159265359;
+const float LUMINA_RAY_ORIGIN_EPSILON = 0.0001;
+const float LUMINA_RAY_ORIGIN_MAX = 0.001;
+struct LuminaInterfaceEvent {
+    vec3 refracted;
+    float reflectance;
+    bool totalInternal;
+    vec2 ior;
+    float radianceScale;
+};
+""",
+        *(function(bsdf, name) for name in ("uint luminaPcg32(", "float luminaNextFloat(",
+            "vec3 luminaWaterBeerLambert(", "float luminaSlabReflectance(",
+            "LuminaInterfaceEvent luminaInterfaceEvent(", "void luminaOrthonormalBasis(")),
+        *(function(rt_query, name) for name in ("vec2 luminaTriangleHitUv(", "vec3 luminaOffsetRayOrigin(", "float luminaGlassRunBlocks(")),
+        dielectric_consts,
+        *(function(dielectric, name) for name in ("vec3 pathInterfaceNormal(", "bool pathStepIndirectDielectric(")),
+        *(function(data, name) for name in ("uint atHash(", "uint atTriangleBase(", "vec3 atVec(",
+            "float atTrianglePdf(", "vec3 atTriangleOrigin(", "uint atHitLight(")),
+        """
+uint seedForReflect(bool wantReflect) {
+    for (uint s = 1u; s < 1024u; ++s) {
+        uint tmp = s;
+        float u = luminaNextFloat(tmp);
+        if (wantReflect ? (u < 0.05) : (u >= 0.15)) return s;
+    }
+    return 1u;
+}
+
+void main() {
+    for (uint i = 0u; i < 44u; ++i) at[i] = 0u;
+    at[1] = 16u;
+    at[2] = 8u;
+    at[8] = 1u;
+    at[9] = 1u;
+    at[20] = floatBitsToUint(-1.0);
+    at[21] = floatBitsToUint(-1.0);
+    at[22] = floatBitsToUint(8.0);
+    at[25] = floatBitsToUint(4.0);
+    at[28] = floatBitsToUint(4.0);
+    at[31] = floatBitsToUint(8.0);
+
+    LuminaTriangleRecord paneRec;
+    paneRec.uv01 = uvec4(0u);
+    paneRec.uv2Meta = uvec4(0u, 0u, 1u | (LUMINA_TRI_THICKNESS_PANE << LUMINA_TRI_THICKNESS_SHIFT), 0u);
+    paneRec.frame = uvec4(packSnorm2x16(vec2(0.0, 0.0)), packSnorm2x16(vec2(1.0, 0.0)), 0u, 0xFFFFFFFFu);
+    geometry[0].fallbackRecords.records[0] = paneRec;
+    geometry[0].primitiveRefBase = 0u;
+    geometry[0].flags = 0u;
+
+    uint transmitSeed = seedForReflect(false);
+    uint reflectSeed = seedForReflect(true);
+
+    for (uint n = 0u; n <= 3u; ++n) {
+        vec3 origin = vec3(0, 0, 2);
+        vec3 previousPos = origin;
+        vec3 dir = vec3(0, 0, 1);
+        vec3 throughput = vec3(1.0);
+        float coneWidth = 0.0;
+        bool inMedium = false;
+        bool lightListMis = true;
+        bool keptDirection = true;
+        for (uint i = 0u; i < n; ++i) {
+            float z = 3.0 + float(i) * 2.0;
+            LuminaNearest nearest = LuminaNearest(2u, uvec2(0u, 0u), vec2(0.25), z - origin.z,
+                true, false);
+            uint stepSeed = transmitSeed;
+            vec3 stepAtten;
+            pathStepIndirectDielectric(nearest, origin, dir, previousPos, throughput,
+                coneWidth, 0.0, inMedium, lightListMis, stepSeed, stepAtten);
+            keptDirection = keptDirection && length(dir - vec3(0, 0, 1)) < 1.0e-5 && lightListMis;
+        }
+        LuminaBounceHit hit = LuminaBounceHit(true, vec3(0, 0, 8), vec3(0, 0, -1));
+        float solidAnglePdf;
+        uint light = atHitLight(hit, previousPos, solidAnglePdf);
+        results[n] = vec4(light == AT_DISTANT ? 1.0 : 0.0, solidAnglePdf, keptDirection ? 1.0 : 0.0, 0.0);
+    }
+
+    vec3 origin = vec3(0, 0, 2);
+    vec3 previousPos = origin;
+    vec3 dir = vec3(0, 0, 1);
+    vec3 throughput = vec3(1.0);
+    float coneWidth = 0.0;
+    bool inMedium = false;
+    bool lightListMis = true;
+    LuminaNearest bentNearest = LuminaNearest(2u, uvec2(0u, 0u), vec2(0.25), 5.5,
+        true, false);
+    uint stepSeed = reflectSeed;
+    vec3 stepAtten;
+    pathStepIndirectDielectric(bentNearest, origin, dir, previousPos, throughput,
+        coneWidth, 0.0, inMedium, lightListMis, stepSeed, stepAtten);
+    results[4] = vec4(!lightListMis ? 1.0 : 0.0, length(dir - vec3(0, 0, 1)) > 1.0e-3 ? 1.0 : 0.0, 0.0, 0.0);
+
+    geometry[0].fallbackRecords.records[0].uv2Meta.z = 1u | LUMINA_TRI_FLAG_WATER;
+    origin = vec3(0, 0, 2);
+    previousPos = origin;
+    dir = vec3(0.6, 0, 0.8);
+    float straightX = origin.x + (8.0 - origin.z) * dir.x / dir.z;
+    throughput = vec3(1.0);
+    coneWidth = 0.0;
+    inMedium = false;
+    lightListMis = true;
+    stepSeed = transmitSeed;
+    LuminaNearest water = LuminaNearest(2u, uvec2(0u, 0u), vec2(0.25), 2.5, true, false);
+    bool survives = pathStepIndirectDielectric(water, origin, dir, previousPos, throughput,
+        coneWidth, 0.0, inMedium, lightListMis, stepSeed, stepAtten);
+    float refractedX = origin.x + (8.0 - origin.z) * dir.x / dir.z;
+    results[5] = vec4(straightX, refractedX, dir.x, survives && inMedium ? 1.0 : 0.0);
+}
+"""))
+    return re.sub(r"\bpacked\b", "packedValue", source)
+
+
+def pane_endpoint_checks(ctx):
+    program = ctx.compute_shader(pane_endpoint_source())
+    output = ctx.buffer(reserve=96)
+    output.bind_to_storage_buffer(0)
+    program.run()
+    ctx.memory_barrier()
+    results = tuple(struct.iter_unpack("4f", output.read()))
+    output.release()
+    program.release()
+    for light, pdf, kept_direction, _ in results[:4]:
+        assert light == kept_direction == 1.0 and isclose(pdf, 4.5, rel_tol=1e-6), results
+    assert results[4] == (1.0, 1.0, 0.0, 0.0), results
+    straight, refracted, direction_x, transmitted = results[5]
+    assert transmitted == 1.0 and isclose(direction_x, .6 / (1.0 + 42.0 / 127.0), rel_tol=1e-6), results[5]
+    assert isclose(straight, 4.5, rel_tol=1e-6) and 3.5 < refracted < 3.6, results[5]
+    print("Production GLSL preserved the emissive-hit PDF across straight-through panes")
+    print(f"Water probe reaches x={refracted:.3f} after refraction and x={straight:.3f} on the straight connection")
+
+
 def camera_gpu_checks(ctx):
-    taker = read_path_trace_shader()
-    camera_ray = taker[taker.index('vec3 luminaCameraRayDirection'):taker.index('void evaluateSkyComponents')]
+    primary_hits = (SHADERS / "include/primary_hits.glsl").read_text(encoding="utf-8")
+    camera_ray = function(primary_hits, "vec3 luminaCameraRayDirection(")
     program = ctx.compute_shader('''#version 430
 layout(local_size_x = 8, local_size_y = 8) in;
 uniform mat4 projection, inverseProjection, viewToWorld;
@@ -223,19 +400,77 @@ void main() {
     print('Production primary-ray GPU round trips passed: perspective, jitter, bob translation, roll/pitch and view rotation')
 
 
-def gpu_checks():
+def mis_handoff_checks(ctx, prefix):
+    direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
+    path = (SHADERS / "include/path_decode.glsl").read_text(encoding="utf-8")
+    state = (SHADERS / "include/path_state.glsl").read_text(encoding="utf-8")
+    flag = next(line for line in state.splitlines() if line.startswith("const uint PATH_NEE_LOCAL"))
+    shader = ctx.compute_shader("\n".join((prefix, flag, function(direct, "float atEndpointWeight("), r'''
+uniform bool writeContinuation;
+layout(std430, binding = 26) buffer Results { uint flags; float weight; };
+void evaluateSkyComponents(vec3 direction, out vec3 sky, out vec3 sun) {
+    sky = vec3(1.0);
+    sun = vec3(0.0);
+}
+''', function(path, "vec3 pathEvaluateSkyMis("), r'''
+void main() {
+    if (gl_LocalInvocationIndex != 0u) return;
+    if (writeContinuation) {
+        flags = atLocalCount(atCandidateCount()) > 0 ? PATH_NEE_LOCAL : 0u;
+    } else {
+        bool localAvailable = (flags & PATH_NEE_LOCAL) != 0u;
+        weight = pathEvaluateSkyMis(vec3(0, 1, 0), ivec2(0), true, localAvailable, 0.2 / (4.0 * AT_PI)).x;
+    }
+}
+''')))
+    words = [0] * (176 + 4096)
+    words[0], words[4], words[7], words[9] = 3, 32, 10, 1
+    words[14], words[15], words[21], words[22] = 40, 1, 168, 176
+    words[33] = 1
+    words[40:168] = [1 | (64 << 23)] * 64 + [2 | (64 << 23)] * 64
+    words[176:] = [1] * 4096
+    storage = ctx.buffer(struct.pack(f"{len(words)}I", *words))
+    storage.bind_to_storage_buffer(25)
+    results = ctx.buffer(reserve=8)
+    results.bind_to_storage_buffer(26)
+    shader["samplingInfo"].value = (0, 0, 0, 0)
+    for share in (20, 65):
+        shader["writeContinuation"].value = True
+        shader["lightParams"].value = (1, 5, share, 0)
+        shader.run()
+        ctx.memory_barrier()
+        shader["writeContinuation"].value = False
+        shader["lightParams"].value = (1, 2, share, 0)
+        shader.run()
+        ctx.memory_barrier()
+        _, weight = struct.unpack("If", results.read())
+        assert isclose(weight, .25, rel_tol=1e-6), (share, weight)
+    results.release()
+    storage.release()
+    shader.release()
+    print("Production sky MIS uses the queued local proposal at 20% and 65% shares")
+
+
+def gpu_checks(pane_only=False):
     lock = Path(os.environ["USERPROFILE"]) / "gpu-bench.lock"
     owner = lock.read_text(encoding="utf-8").strip() if lock.exists() else ""
     assert owner.startswith("codex-lumina-nee-at "), "Run through with-gpu-lock.ps1"
-    sys.path[:0] = [str(ROOT / "build/nee-at-test-python"), str(ROOT / "build/sky-test-python")]
-    import moderngl
+    try:
+        import moderngl
+    except ImportError:
+        sys.path[:0] = [str(ROOT / "build/nee-at-test-python"), str(ROOT / "build/sky-test-python")]
+        import moderngl
     ctx = moderngl.create_standalone_context(require=430)
+    pane_endpoint_checks(ctx)
+    if pane_only:
+        return
     camera_gpu_checks(ctx)
     data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
     shader = (SHADERS / "nee_at_prepare.comp").read_text(encoding="utf-8")
     shader = shader.replace("layout(constant_id = 0) const int atPhase = 0;\n#define phase atPhase", "")
     shader = shader.replace("#version 460", "#version 430").replace("#extension GL_EXT_ray_query : require", "")
-    shader = shader.replace('#include "include/path_trace_interface.glsl"', r'''
+    hit_policy = (SHADERS / "include/lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+    shader = shader.replace('#include "include/path_trace_interface.glsl"', function(hit_policy, "bool luminaCutoutCovered(") + r'''
 uniform int phase;
 uniform ivec4 samplingInfo;
 uniform ivec4 lightParams;
@@ -245,7 +480,7 @@ uniform vec4 sunDirection;
 uniform vec4 celestialParams;
 uniform vec4 cameraOffset;
 uniform mat4 feedbackReprojection;
-layout(r32f, binding = 20) uniform readonly image2D outputDepth;
+layout(r32f, binding = 0) uniform readonly image2D outputDepth;
 uniform sampler2D blockAtlas;
 uniform sampler2DArray luminaMaterialAtlas;
 struct LuminaBounceHit {
@@ -332,7 +567,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         storage.bind_to_storage_buffer(25)
         storage.bind_to_storage_buffer(23)
         depth = ctx.texture((width, height), 1, struct.pack(f"{pixels}f", *([.5] * pixels)), dtype="f4")
-        depth.bind_to_image(20, read=True, write=False)
+        depth.bind_to_image(0, read=True, write=False)
         atlas = ctx.texture((1, 1), 4, struct.pack("4f", .8, .4, .2, 1), dtype="f4")
         atlas.use(1)
         materials = ctx.texture_array((1, 1, 3), 4, struct.pack("12f", *([0.0] * 12)), dtype="f4")
@@ -374,12 +609,12 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
             values = struct.unpack(f"{len(words)}I", storage.read())
             for triangle in range(2):
                 packed = struct.unpack("16f", struct.pack("16I", *values[h[27]+triangle*16:h[27]+(triangle+1)*16]))
-                assert packed[:4] == (.25 - frame*16, .5, .75, 0), packed
+                assert packed[:3] == (.25 - frame*16, .5, .75), packed
                 assert packed[4:6] == (0, 0) and packed[7:] == (0, 1, 0, 0, 0, 0, 1, 0, 0), packed
                 for channel, srgb in enumerate((.8, .4, .2)):
                     baked = struct.unpack("f", struct.pack("I", values[offsets[0] + triangle*28 + 25 + channel]))[0]
                     assert isclose(baked, ((srgb+.055)/1.055)**2.4, rel_tol=1e-5)
-                    if channel == 0: assert isclose(packed[6], baked*.5, rel_tol=1e-6)
+                    if channel == 0: assert isclose(packed[3], baked, rel_tol=1e-6) and isclose(packed[6], baked*.5, rel_tol=1e-6)
             assert values[cursor:] == (0xDEADBEEF,) * 16
             proxy_count = values[7]
             counts = values[h[4]:h[4]+count]
@@ -529,8 +764,21 @@ void main() {
         assert light == 89 and isclose(pdf, 2.25/32, rel_tol=1e-6), (light, pdf)
         assert result[4:] == (1.0, 0.0, 0.0, 0.0), result
         output.release()
+        storage.write(struct.pack("28I", *words[b:b + 28]), offset=b * 4)
+        storage.write(struct.pack("I", 1), offset=(b + 22) * 4)
+        storage.write(struct.pack("I", 1), offset=25 * 4)
+        program["phase"].value = 0
+        for alpha in (.49, .5):
+            atlas.write(struct.pack("4f", .8, .4, .2, alpha))
+            program.run(group_x=(count + 64) // 64)
+            ctx.memory_barrier()
+            power, _, red = struct.unpack("3f", storage.read(size=12, offset=(b + 23) * 4))
+            if alpha < .5:
+                assert power == red == 0.0, (alpha, power, red)
+            else:
+                assert power > 0.0 and isclose(red, alpha * ((.8 + .055) / 1.055)**2.4, rel_tol=1e-5)
         storage.release(); depth.release(); atlas.release(); materials.release()
-    prefix = shader[:shader.index("shared uint scan[128];")]
+    mis_handoff_checks(ctx, prefix)
     maps = ctx.compute_shader(prefix + r'''
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
@@ -591,6 +839,9 @@ void main() {
 
 
 if __name__ == "__main__":
+    if "--pane-endpoint" in sys.argv:
+        gpu_checks(pane_only=True)
+        sys.exit(0)
     nee_at_gl43_source()
     preparation_scaling_checks()
     stability_checks()

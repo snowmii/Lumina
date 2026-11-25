@@ -42,17 +42,18 @@ internal val PIPELINE_STATS = java.lang.Boolean.getBoolean("lumina.profile.pipel
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
 
 class HardwareRayPipeline(
-    context: VulkanContext,
-    private val shaderResource: String,
+    private val context: VulkanContext,
+    val shaderResource: String,
     private val descriptorCount: Int,
     private val tlasBinding: Int,
     private val geometryTableBinding: Int,
     private val extraStorageBufferBindings: Set<Int>,
     private val extraStorageImageBindings: Set<Int> = PathTraceLayout.STORAGE_IMAGE_BINDINGS,
     private val omittedBindings: Set<Int> = emptySet(),
+    private val bindingSource: HardwareRayPipeline? = null,
 ) : AutoCloseable {
     private val device: VkDevice = context.requireVkDevice()
-    private val shaderModule: Long
+    private var shaderModule: Long
     private val descriptorSetLayout: Long
     private val pipelineLayout: Long
     private val pipelines = HashMap<Int, Long>()
@@ -71,36 +72,46 @@ class HardwareRayPipeline(
     }
     private val presentBindings = (0..<descriptorCount).filter { it !in omittedBindings }
     private val writeIndex = IntArray(descriptorCount) { presentBindings.indexOf(it) }
+    private val bindingTypes = presentBindings.map { binding ->
+        when (binding) {
+            0 -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+            4 -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+            tlasBinding -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+            in storageBufferBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+            in extraStorageImageBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+            else -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+        }
+    }
 
     init {
         require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == geometryTableBinding })
-        require(omittedBindings.none { it == 0 || it == 3 || it == 4 || it == tlasBinding || it in storageBufferBindings || it in extraStorageImageBindings })
-        val spirv = loadSpirv()
-        shaderModule = createShaderModule(spirv)
+        require(omittedBindings.none { it == 0 || it == 4 || it == tlasBinding || it in storageBufferBindings || it in extraStorageImageBindings })
+        shaderModule = createShaderModule(spirvBuffer(classpathSpirv()))
         val layoutBindings = VkDescriptorSetLayoutBinding.calloc(presentBindings.size)
         try {
-            for (binding in presentBindings) {
-                val type = when (binding) {
-                    0 -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                    3, 4 -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                    tlasBinding -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
-                    in storageBufferBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                    in extraStorageImageBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                    else -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                }
-                layoutBindings[writeIndex[binding]].binding(binding).descriptorType(type)
+            for ((index, binding) in presentBindings.withIndex()) {
+                layoutBindings[index].binding(binding).descriptorType(bindingTypes[index])
                     .descriptorCount(1).stageFlags(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
             }
             descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
             pipelineLayout = createPipelineLayout(descriptorSetLayout)
             pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
-            descriptorPool = createDescriptorPool()
-            descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(descriptorSetLayout) }
+            if (bindingSource == null) {
+                descriptorPool = createDescriptorPool()
+                descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(descriptorSetLayout) }
+            } else {
+                require(bindingSource.bindingSource == null) { "binding source must own its descriptor sets" }
+                require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
+                    "$shaderResource layout differs from ${bindingSource.shaderResource}"
+                }
+                descriptorPool = VK10.VK_NULL_HANDLE
+                descriptorSets = bindingSource.descriptorSets
+            }
         } finally {
             layoutBindings.free()
         }
-        sampler = createSampler()
-        settingsRing = Array(SETTINGS_RING) {
+        sampler = if (bindingSource == null) createSampler() else VK10.VK_NULL_HANDLE
+        settingsRing = Array(if (bindingSource == null) SETTINGS_RING else 0) {
             DeviceBuffer.create(
                 device,
                 physicalDevice,
@@ -129,7 +140,6 @@ class HardwareRayPipeline(
         albedo: ImageBinding?,
         normal: ImageBinding?,
         output: ImageBinding,
-        hitDistanceOutput: ImageBinding? = null,
         tlas: Long = 0L,
         geometryTable: Long = 0L,
         geometryTableOffset: Long = 0L,
@@ -138,11 +148,12 @@ class HardwareRayPipeline(
         extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
     ) {
+        check(bindingSource == null) { "$shaderResource binds the descriptor sets of ${bindingSource?.shaderResource}" }
         val previous = cachedBindings[frameSlot]
         val uniformBuffer = settingsBinding.takeIf { it != 0L } ?: settingsRing[frameSlot].handle()
         if (previous != null && previous.uniformBuffer == uniformBuffer
             && previous.albedo == albedo && previous.normal == normal
-            && previous.output == output && previous.hitDistanceOutput == hitDistanceOutput
+            && previous.output == output
             && previous.tlas == tlas && previous.geometryTable == geometryTable
             && previous.geometryTableOffset == geometryTableOffset && previous.geometryTableSize == geometryTableSize
             && previous.extraTextures == extraTextures && previous.extraStorageBuffers == extraStorageBuffers
@@ -163,7 +174,6 @@ class HardwareRayPipeline(
             writeUniformBuffer(stack, writes, set, uniformBuffer)
             if (1 !in omittedBindings) writeCombinedImage(stack, writes, set, 1, requireNotNull(albedo).view, sampler)
             if (2 !in omittedBindings) writeCombinedImage(stack, writes, set, 2, requireNotNull(normal).view, sampler)
-            writeStorageImage(stack, writes, set, 3, (hitDistanceOutput ?: output).view)
             writeStorageImage(stack, writes, set, 4, output.view)
             var texIndex = 0
             for (binding in 5..<descriptorCount) {
@@ -187,7 +197,7 @@ class HardwareRayPipeline(
             }
             VK10.vkUpdateDescriptorSets(device, writes, null)
         }
-        cachedBindings[frameSlot] = FrameBindings(uniformBuffer, albedo, normal, output, hitDistanceOutput, tlas,
+        cachedBindings[frameSlot] = FrameBindings(uniformBuffer, albedo, normal, output, tlas,
             geometryTable, geometryTableOffset, geometryTableSize, extraTextures.toList(),
             extraStorageBuffers.toMap(), extraStorageImages.toMap())
     }
@@ -197,7 +207,6 @@ class HardwareRayPipeline(
         val albedo: ImageBinding?,
         val normal: ImageBinding?,
         val output: ImageBinding,
-        val hitDistanceOutput: ImageBinding?,
         val tlas: Long,
         val geometryTable: Long,
         val geometryTableOffset: Long,
@@ -253,6 +262,11 @@ class HardwareRayPipeline(
         require(groupsX >= 0 && groupsY >= 0) { "dispatch group counts must be non-negative" }
         bindDispatch(commandBuffer, phase)
         VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, 1)
+    }
+
+    fun dispatchIndirect(commandBuffer: VkCommandBuffer, buffer: Long, offset: Long, phase: Int = 0) {
+        bindDispatch(commandBuffer, phase)
+        VK10.vkCmdDispatchIndirect(commandBuffer, buffer, offset)
     }
 
 
@@ -328,14 +342,13 @@ class HardwareRayPipeline(
         writes[writeIndex[binding]].pImageInfo(info)
     }
 
-    private fun loadSpirv(): ByteBuffer {
+    private fun classpathSpirv(): ByteArray {
         val stream = javaClass.classLoader.getResourceAsStream(shaderResource)
             ?: error("Missing $shaderResource")
-        return stream.use { input ->
-            val bytes = input.readAllBytes()
-            MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
-        }
+        return stream.use { it.readAllBytes() }
     }
+
+    private fun spirvBuffer(bytes: ByteArray): ByteBuffer = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
 
     private fun createShaderModule(spirv: ByteBuffer): Long {
         val createInfo = VkShaderModuleCreateInfo.calloc()
@@ -392,6 +405,28 @@ class HardwareRayPipeline(
             field = value
             pipeline = pipelines.getOrPut(value) { createComputePipeline(shaderModule, pipelineLayout, value) }
         }
+
+    fun reloadSpirv(bytes: ByteArray) {
+        val module = createShaderModule(spirvBuffer(bytes))
+        val rebuilt = HashMap<Int, Long>(pipelines.size)
+        try {
+            for (spec in pipelines.keys) rebuilt[spec] = createComputePipeline(module, pipelineLayout, spec)
+        } catch (failure: Throwable) {
+            rebuilt.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
+            VK10.vkDestroyShaderModule(device, module, null)
+            throw failure
+        }
+        val retiredModule = shaderModule
+        val retiredPipelines = pipelines.values.toList()
+        shaderModule = module
+        pipelines.clear()
+        pipelines.putAll(rebuilt)
+        pipeline = pipelines.getValue(specialization)
+        context.retire(context.lastSubmittedToken()) {
+            retiredPipelines.forEach { VK10.vkDestroyPipeline(device, it, null) }
+            VK10.vkDestroyShaderModule(device, retiredModule, null)
+        }
+    }
 
     private fun createComputePipeline(shaderModule: Long, pipelineLayout: Long, specValue: Int): Long {
         val stage = VkPipelineShaderStageCreateInfo.calloc(1)
@@ -511,8 +546,8 @@ class HardwareRayPipeline(
 
     override fun close() {
         settingsRing.forEach { it.destroy(device) }
-        VK10.vkDestroySampler(device, sampler, null)
-        VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
+        if (bindingSource == null) VK10.vkDestroySampler(device, sampler, null)
+        if (bindingSource == null) VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
         pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
         VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
         VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
@@ -521,7 +556,7 @@ class HardwareRayPipeline(
 
     companion object {
         const val SETTINGS_RING = 8
-        const val SETTINGS_SIZE = 464
+        const val SETTINGS_SIZE = 480
     }
 }
 

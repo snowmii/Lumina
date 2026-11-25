@@ -183,9 +183,15 @@ uint atSampleLocal(uint tile, float rnd, out float pdf) {
     return value & 0x7fffffu;
 }
 
-int atLocalCount(bool screenCoherent) {
-    int count = clamp(lightParams.y, 1, 32);
-    return screenCoherent && atHdr(9) != 0u ? clamp(int(round(float(count) * atLocalRatio())), 0, count - 1) : 0;
+int atCandidateCount() {
+#ifdef LUMINA_MAX_NEE_CANDIDATES
+    return clamp(min(lightParams.y, LUMINA_MAX_NEE_CANDIDATES), 1, 32);
+#else
+    return clamp(lightParams.y, 1, 32);
+#endif
+}
+int atLocalCount(int count) {
+    return atHdr(9) != 0u ? clamp(int(round(float(count) * atLocalRatio())), 0, count - 1) : 0;
 }
 float atSelectionSum(uint light, uint tile, bool localAvailable) {
     return atGlobalPdf(light) + (localAvailable ? atLocalPdf(tile, light) : 0.0);
@@ -247,8 +253,10 @@ vec3 atEmitterRadiance(uint light, vec2 barycentric) {
     vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
     vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
     vec2 uv = uv0 * (1.0 - barycentric.x - barycentric.y) + uv1 * barycentric.x + uv2 * barycentric.y;
+    vec4 texel = textureLod(blockAtlas, uv, 0.0);
+    if (!luminaCutoutCovered(texel.a) && at[b + 22u] != 0u) return vec3(0.0);
     float level = luminaResolveEmissionLevel(uintBitsToFloat(at[b + 7u]), uv);
-    return luminaBlockEmission(textureLod(blockAtlas, uv, 0.0), unpackUnorm4x8(at[b + 11u]).rgb, level);
+    return luminaBlockEmission(texel, unpackUnorm4x8(at[b + 11u]).rgb, level);
 }
 float atTrianglePdf(uint b, vec3 normal, vec3 direction, float distance2) {
     float cosine = -dot(normalize(normal), direction);

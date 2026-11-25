@@ -38,9 +38,16 @@ object Lumina : ClientModInitializer {
     @JvmStatic
     fun accelDebugVisible(): Boolean = Minecraft.getInstance().debugEntries.isCurrentlyEnabled(BLAS_TLAS_DEBUG)
 
+    @Volatile
+    private var worldRasterSkipped = false
+
     @JvmStatic
-    fun skipsWorldRaster(): Boolean =
-        LuminaConfig.enabled && !accelDebugVisible()
+    fun latchFrameState() {
+        worldRasterSkipped = LuminaConfig.enabled && !accelDebugVisible()
+    }
+
+    @JvmStatic
+    fun skipsWorldRaster(): Boolean = worldRasterSkipped
 
     @JvmField
     var luminaRenderer: LuminaRenderer = LuminaRenderer()
