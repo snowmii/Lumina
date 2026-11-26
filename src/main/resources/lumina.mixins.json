@@ -37,7 +37,8 @@
     "terrain.HalfTransparentBlockMixin",
     "terrain.IronBarsBlockMixin",
     "vulkan.VulkanCommandEncoderMixin",
-    "vulkan.VulkanGpuTextureViewMixin"
+    "vulkan.VulkanGpuTextureViewMixin",
+    "vulkan.VulkanGpuTextureMixin"
   ],
   "injectors": {
     "defaultRequire": 1

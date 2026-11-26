@@ -13,6 +13,10 @@ import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
 import org.lwjgl.vulkan.VkPhysicalDevice
 import kotlin.math.max
 
+/** Sizing and building must pass identical flags; compaction needs ALLOW_COMPACTION at build time. */
+internal const val TERRAIN_BLAS_BUILD_FLAGS = KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR or
+    KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
+
 internal fun fillTriangleGeom(
     stack: MemoryStack,
     geom: VkAccelerationStructureGeometryKHR,
@@ -87,7 +91,7 @@ internal object BlasSizer {
             val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(stack)
                 .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
                 .type(KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                .flags(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                .flags(TERRAIN_BLAS_BUILD_FLAGS)
                 .mode(KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                 .geometryCount(counts.size)
                 .pGeometries(geom)

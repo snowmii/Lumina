@@ -95,10 +95,9 @@ class TerrainSections {
             val key = SectionPos.asLong(x, from.getSectionYFromSectionIndex(index), z)
             updateOccupancy(key, chunk.sections[index].hasOnlyAir())
         }
-        for (dx in -1..1) for (dz in -1..1) for (index in 0 until from.sectionsCount) {
-            val key = SectionPos.asLong(x + dx, from.getSectionYFromSectionIndex(index), z + dz)
-            if (dx == 0 || dz == 0) updateProxy(key)
-            rerequest(key)
+        for (dx in -1..1) for (dz in -1..1) {
+            if (dx != 0 && dz != 0) continue
+            for (index in 0 until from.sectionsCount) updateProxy(SectionPos.asLong(x + dx, from.getSectionYFromSectionIndex(index), z + dz))
         }
     }
 
@@ -198,6 +197,14 @@ class TerrainSections {
         for (direction in Direction.entries) frontierChanges.add(SectionPos.offset(section.key, direction))
     }
 
+    /** Swaps [section]'s current BLAS for an equivalent one, such as its compacted copy. */
+    internal fun replaceBlas(section: Section, blas: TerrainBlas) {
+        section.blas?.let(retired::add)
+        section.blas = blas
+        if (section.slot >= 0) changed.set(section.slot)
+        sceneRevision++
+    }
+
     /** Discards the old mesh and lets the frontier determine whether the section can be requested again. */
     internal fun demote(section: Section) {
         section.blas?.let(retired::add)
@@ -280,7 +287,7 @@ class TerrainSections {
         if (capacity <= 0) return
         val compiler = RequestedSectionMesher.compiler()
         val regions = RenderRegionCache()
-        val queued = toSubmit.mapNotNull { sections[it] }.sortedWith(nearestFirst(camera))
+        val queued = toSubmit.mapNotNull { sections[it] }.filter { neighborColumnsLoaded(it.key) }.sortedWith(nearestFirst(camera))
         for (section in queued.take(capacity)) {
             val pack = pool.acquire() ?: break
             val request = section.request
@@ -294,6 +301,14 @@ class TerrainSections {
             meshing.add(request)
             toSubmit.remove(section.key)
         }
+    }
+
+    /** The mesher reads one block past each edge, across the 3x3 columns vanilla's chunk-load remesh covers. */
+    private fun neighborColumnsLoaded(key: Long): Boolean {
+        val x = SectionPos.x(key)
+        val z = SectionPos.z(key)
+        for (dx in -1..1) for (dz in -1..1) if (!columns.contains(ChunkPos.pack(x + dx, z + dz))) return false
+        return true
     }
 
     private fun nearestFirst(camera: Vec3) = Comparator<Section> { a, b ->

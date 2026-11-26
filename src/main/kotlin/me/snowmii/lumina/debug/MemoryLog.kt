@@ -3,6 +3,8 @@ package me.snowmii.lumina.debug
 import com.mojang.blaze3d.systems.RenderSystem
 import com.sun.management.OperatingSystemMXBean
 import me.snowmii.lumina.engine.accel.DeviceLocalMemoryBudget
+import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import org.lwjgl.vulkan.VkPhysicalDevice
@@ -62,10 +64,11 @@ internal object MemoryLog {
             gpuBudget = DeviceLocalMemoryBudget.create(device)
             physical = device
         }
-        return gpuBudget?.heaps()?.joinToString(" ") {
+        val heaps = gpuBudget?.heaps()?.joinToString(" ") {
             val kind = if (it.deviceLocal) "local" else "nonlocal"
             "${it.index}:$kind:${mib(it.usage)}/${mib(it.budget)}"
         } ?: "unsupported"
+        return "$heaps; breakdown MiB: ${GpuMemoryLedger.describe(device)}; ${TerrainAccel.memorySummary()}"
     }
 
     private fun mib(bytes: Long) = bytes shr 20

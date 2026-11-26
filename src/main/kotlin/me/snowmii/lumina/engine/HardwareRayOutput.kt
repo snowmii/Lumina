@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine
 
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -186,6 +187,7 @@ class HardwareRayOutput(
                     )
                     VulkanMemory.checkVk(VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory")
                     memory = memoryHandle.get(0)
+                    GpuMemoryLedger.record(memory, requirements.size(), physicalDevice, allocateInfo.memoryTypeIndex())
                 } finally {
                     allocateInfo.free()
                 }
@@ -235,7 +237,10 @@ class HardwareRayOutput(
     private fun destroyImage(view: Long, target: Long, allocation: Long) {
         if (view != 0L) VK10.vkDestroyImageView(device, view, null)
         if (target != 0L) VK10.vkDestroyImage(device, target, null)
-        if (allocation != 0L) VK10.vkFreeMemory(device, allocation, null)
+        if (allocation != 0L) {
+            GpuMemoryLedger.release(allocation)
+            VK10.vkFreeMemory(device, allocation, null)
+        }
     }
 
     override fun close() {

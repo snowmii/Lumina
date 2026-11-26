@@ -115,7 +115,10 @@ class DeviceBuffer private constructor(
                 while (destroyedAddresses.size > ADDRESS_HISTORY_LIMIT) destroyedAddresses.pollLast()
             }
         }
-        if (memoryToFree != 0L) VK10.vkFreeMemory(device, memoryToFree, null)
+        if (memoryToFree != 0L) {
+            GpuMemoryLedger.release(memoryToFree)
+            VK10.vkFreeMemory(device, memoryToFree, null)
+        }
     }
 
     private class AddressRange(val address: Long, val size: Long)
@@ -253,6 +256,7 @@ class DeviceBuffer private constructor(
                             VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory",
                         )
                         allocatedMemory = memoryHandle[0]
+                        GpuMemoryLedger.record(allocatedMemory, requirements.size(), physicalDevice, allocateInfo.memoryTypeIndex())
                         VulkanMemory.checkVk(
                             VK10.vkBindBufferMemory(device, createdBuffer, allocatedMemory, 0L), "vkBindBufferMemory",
                         )
@@ -265,7 +269,10 @@ class DeviceBuffer private constructor(
                 }
             } catch (failure: Throwable) {
                 if (createdBuffer != 0L) VK10.vkDestroyBuffer(device, createdBuffer, null)
-                if (allocatedMemory != 0L) VK10.vkFreeMemory(device, allocatedMemory, null)
+                if (allocatedMemory != 0L) {
+                    GpuMemoryLedger.release(allocatedMemory)
+                    VK10.vkFreeMemory(device, allocatedMemory, null)
+                }
                 throw failure
             } finally {
                 allocateFlags?.free()

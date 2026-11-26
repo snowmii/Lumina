@@ -13,6 +13,7 @@ import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.Vec3
 import org.lwjgl.system.MemoryStack
@@ -28,6 +29,8 @@ import org.lwjgl.vulkan.VkAccelerationStructureGeometryKHR
 import org.lwjgl.vulkan.VkAccelerationStructureGeometryTrianglesDataKHR
 import org.lwjgl.vulkan.VkAccelerationStructureInstanceKHR
 import org.lwjgl.vulkan.VkAccelerationStructureTrianglesOpacityMicromapEXT
+import org.lwjgl.vulkan.VkCopyAccelerationStructureInfoKHR
+import org.lwjgl.vulkan.VkQueryPoolCreateInfo
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
@@ -70,15 +73,26 @@ internal class TerrainBlas(
     val address: Long = acceleration.deviceAddress()
     val recordsAddress: Long = records.deviceAddress()
     val micromapHandle: Long get() = micromap?.handle ?: 0L
+    val storageBytes: Long get() = storage.size
     private var closed = false
+    private var ownsGeometry = true
+
+    /** A BLAS on [compacted] that takes over this one's triangle records and micromap; this one keeps only its storage. */
+    fun moveInto(compacted: AccelerationStructure, compactedStorage: GpuBufferArena.Slice): TerrainBlas {
+        check(ownsGeometry && !closed) { "terrain BLAS geometry already moved" }
+        ownsGeometry = false
+        return TerrainBlas(compacted, compactedStorage, records, micromap, geometryCounts, glass, debugBounds, onClose)
+    }
 
     override fun close() {
         if (closed) return
         closed = true
         acceleration.destroy()
-        micromap?.close()
         storage.close()
-        records.close()
+        if (ownsGeometry) {
+            micromap?.close()
+            records.close()
+        }
         onClose(this)
     }
 }
@@ -120,6 +134,8 @@ object TerrainAccel : AutoCloseable {
     fun install() = Unit
 
     internal fun worldAnchor(): StationaryWorldAnchor? = committedAnchor
+
+    fun memorySummary(): String = gpu?.memorySummary() ?: "terrain not created"
 
     fun beginFrame(sections: TerrainSections): Boolean {
         if (!HardwareRaySupport.available()) return false
@@ -242,6 +258,10 @@ object TerrainAccel : AutoCloseable {
     }
 }
 
+private class CompactionBatch(val queryPool: Long, val builds: List<Pair<TerrainSections.Section, TerrainBlas>>) {
+    lateinit var token: GpuCompletionToken
+}
+
 private class BlasBuild(val section: TerrainSections.Section, val blas: TerrainBlas, val packet: SectionBuildPacket,
     val positions: Long, val scratch: Long, val opacityIndices: Long)
 
@@ -257,6 +277,8 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     private var frameBlases = 0
     private var frameStagedBytes = 0L
     private var frameGrownBytes = 0L
+    private var firstBuilds = 0L
+    private var rebuilds = 0L
     private val memoryBudget = DeviceLocalMemoryBudget.create(physicalDevice)
     private val persistent = GpuBufferArena(device, ::deviceLocalHeadroom, timedGrowth("persistent") {
         DeviceBuffer.createDeviceLocal(device, physicalDevice, it, usage, true)
@@ -276,6 +298,9 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     private var proxyBlas: ProxyAabbBlas? = null
     private var buildStack = MemoryStack.create(BUILD_STACK_BYTES)
     private var lastBlasBatch: GpuCompletionToken? = null
+    private val compactions = ArrayDeque<CompactionBatch>()
+    private var recordedCompaction: CompactionBatch? = null
+    private var compactedBytesSaved = 0L
     private var pressured = false
     var committed: TerrainAccel.TlasSlot? = null
         private set
@@ -284,6 +309,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         val completed = context.completedToken()
         transient.reclaim(completed)
         staging.reclaim(completed)
+        persistent.trimEmptyChunks()
         sections.refreshLandedFrontier()
         proxyRequests.poll(sections::requestHit)
     }
@@ -297,7 +323,8 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             return false
         }
         val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
-        if (ready.isEmpty() && sections.changed.isEmpty && committed?.origin == origin) return true
+        val compactable = takeCompletedCompactions()
+        if (ready.isEmpty() && compactable.isEmpty() && sections.changed.isEmpty && committed?.origin == origin) return true
         val capacity = sections.instanceCount + ready.count { it.slot < 0 && it.ready?.empty == false }
         val slot = acquireSlot(nextPowerOfTwo(capacity))
         val commandBuffer = context.allocateRecordingCommandBuffer()
@@ -306,6 +333,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
                 val proxy = proxyBlas ?: ProxyAabbBlas.record(context, commandBuffer).also { proxyBlas = it }
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
+                    compact(commandBuffer, sections, compactable)
                     built = buildBlases(commandBuffer, sections, ready)
                 }
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
@@ -318,6 +346,11 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         staging.seal(token)
         slot.markUsed(token)
         if (built) lastBlasBatch = token
+        recordedCompaction?.let {
+            it.token = token
+            compactions.addLast(it)
+        }
+        recordedCompaction = null
         LuminaFrameProfiler.recordAccel(AccelCaptureStats(frameBlases, frameStagedBytes, frameGrownBytes))
         frameBlases = 0
         frameStagedBytes = 0L
@@ -337,8 +370,14 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         frameGrownBytes += bytes
         logger.info("Terrain {} arena grew by {} bytes in {} us at frame {}", arena, bytes,
             TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - start), LuminaFrameProfiler.currentFrameId())
+        MemoryLog.mark("terrain.$arena.grew")
         buffer
     }
+
+    fun memorySummary(): String =
+        "terrain persistent live ${persistent.liveBytes() shr 20}/${persistent.reservedBytes() shr 20} MiB " +
+            "(${persistent.liveBytesByPurpose().entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${it.value shr 20}" }}), " +
+            "blases ${blases.size}, first builds $firstBuilds, rebuilds $rebuilds, compaction saved ${compactedBytesSaved shr 20} MiB"
 
     fun bindings(anchor: StationaryWorldAnchor): TerrainAccel.Bindings? {
         val slot = committed ?: return null
@@ -396,7 +435,11 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         GpuBarriers.afterTransfer(commandBuffer)
         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS).use { recordBuilds(commandBuffer, builds) }
         GpuBarriers.afterAccelerationStructureBuild(commandBuffer)
-        for (build in builds) sections.land(build.section, build.blas)
+        recordedCompaction = recordCompactedSizes(commandBuffer, builds)
+        for (build in builds) {
+            if (build.section.blas == null) firstBuilds++ else rebuilds++
+            sections.land(build.section, build.blas)
+        }
         return true
     }
 
@@ -406,12 +449,12 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         val owned = ArrayList<AutoCloseable>()
         try {
             val micromap = if (!BlasSizer.micromapsEnabled || packet.opacity.indices.isEmpty()) null
-                else OpacityMicromap.create(device, packet.opacity, persistent::allocate).also(owned::add)
+                else OpacityMicromap.create(device, packet.opacity) { size, alignment -> persistent.allocate(size, alignment, "micromap") }.also(owned::add)
             val sizing = if (micromap == null) packet.sizing
                 else BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, packet.opacity, micromap.handle)
             val records = persistent.allocate(maxOf(attrs.size * Int.SIZE_BYTES.toLong(), TriangleRecord.BYTES.toLong()),
-                maxOf(alignments.bufferDeviceAddress, TriangleRecord.DEVICE_ALIGNMENT)).also(owned::add)
-            val storage = persistent.allocate(sizing.storageBytes, alignments.accelerationStructureStorage).also(owned::add)
+                maxOf(alignments.bufferDeviceAddress, TriangleRecord.DEVICE_ALIGNMENT), "triangle-records").also(owned::add)
+            val storage = persistent.allocate(sizing.storageBytes, alignments.accelerationStructureStorage, "blas").also(owned::add)
             val acceleration = AccelerationStructure.createOnRange(device, storage.range,
                 AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR).also(owned::add)
             val scratch = transient.allocate(sizing.scratchBytes, alignments.scratch).address
@@ -460,7 +503,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
                 }
                 infos[index].sType(AS.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR)
                     .type(AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-                    .flags(AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                    .flags(TERRAIN_BLAS_BUILD_FLAGS)
                     .mode(AS.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
                     .geometryCount(counts.size)
                     .pGeometries(geometries)
@@ -470,6 +513,77 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             }
             AS.vkCmdBuildAccelerationStructuresKHR(commandBuffer, infos, ranges)
         }
+    }
+
+    private fun recordCompactedSizes(commandBuffer: VkCommandBuffer, builds: List<BlasBuild>): CompactionBatch {
+        val pool = MemoryStack.stackPush().use { stack ->
+            val info = VkQueryPoolCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                .queryType(AS.VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR).queryCount(builds.size)
+            val output = stack.mallocLong(1)
+            VulkanMemory.checkVk(VK10.vkCreateQueryPool(device, info, null, output), "vkCreateQueryPool")
+            output[0]
+        }
+        VK10.vkCmdResetQueryPool(commandBuffer, pool, 0, builds.size)
+        MemoryStack.stackPush().use { stack ->
+            val handles = stack.mallocLong(builds.size)
+            for ((index, build) in builds.withIndex()) handles.put(index, build.blas.handle)
+            AS.vkCmdWriteAccelerationStructuresPropertiesKHR(commandBuffer, handles,
+                AS.VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, pool, 0)
+        }
+        return CompactionBatch(pool, builds.map { it.section to it.blas })
+    }
+
+    private fun takeCompletedCompactions(): List<CompactionBatch> {
+        val done = ArrayList<CompactionBatch>()
+        while (compactions.firstOrNull()?.let { context.isComplete(it.token) } == true) done += compactions.removeFirst()
+        return done
+    }
+
+    /** Copies each still-current BLAS of the finished [batches] into storage of its compacted size. */
+    private fun compact(commandBuffer: VkCommandBuffer, sections: TerrainSections, batches: List<CompactionBatch>) {
+        if (batches.isEmpty()) return
+        var copied = false
+        var exhausted = false
+        for (batch in batches) {
+            val sizes = LongArray(batch.builds.size)
+            VulkanMemory.checkVk(VK10.vkGetQueryPoolResults(device, batch.queryPool, 0, sizes.size, sizes, Long.SIZE_BYTES.toLong(),
+                VK10.VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults")
+            VK10.vkDestroyQueryPool(device, batch.queryPool, null)
+            if (exhausted) continue
+            for ((index, entry) in batch.builds.withIndex()) {
+                val (section, blas) = entry
+                val size = sizes[index]
+                if (sections.section(section.key) !== section || section.blas !== blas || size <= 0L || size >= blas.storageBytes) continue
+                val compacted = try {
+                    copyCompacted(commandBuffer, blas, size)
+                } catch (_: GpuMemoryExhaustedException) {
+                    exhausted = true
+                    break
+                }
+                compactedBytesSaved += blas.storageBytes - size
+                blases += compacted
+                sections.replaceBlas(section, compacted)
+                copied = true
+            }
+        }
+        if (copied) GpuBarriers.afterAccelerationStructureBuild(commandBuffer)
+    }
+
+    private fun copyCompacted(commandBuffer: VkCommandBuffer, source: TerrainBlas, size: Long): TerrainBlas {
+        val storage = persistent.allocate(size, alignments.accelerationStructureStorage, "blas")
+        val acceleration = try {
+            AccelerationStructure.createOnRange(device, storage.range, AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+        } catch (failure: Throwable) {
+            storage.close()
+            throw failure
+        }
+        MemoryStack.stackPush().use { stack ->
+            AS.vkCmdCopyAccelerationStructureKHR(commandBuffer, VkCopyAccelerationStructureInfoKHR.calloc(stack)
+                .sType(AS.VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR)
+                .src(source.handle).dst(acceleration.handle())
+                .mode(AS.VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR))
+        }
+        return source.moveInto(acceleration, storage)
     }
 
     private fun writeTlas(commandBuffer: VkCommandBuffer, sections: TerrainSections, anchor: StationaryWorldAnchor,
@@ -551,13 +665,13 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         }
         val owned = ArrayList<AutoCloseable>()
         try {
-            val storage = persistent.allocate(sizing.storageBytes, alignments.accelerationStructureStorage).also(owned::add)
+            val storage = persistent.allocate(sizing.storageBytes, alignments.accelerationStructureStorage, "tlas").also(owned::add)
             val tlas = AccelerationStructure.createOnRange(device, storage.range, AS.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
                 .also(owned::add)
-            val instances = persistent.allocate(capacity * TerrainLayout.INSTANCE_BYTES, alignments.instanceData).also(owned::add)
-            val table = persistent.allocate(capacity * TerrainLayout.SLOT_GEOMETRY_BYTES, alignments.bufferDeviceAddress)
+            val instances = persistent.allocate(capacity * TerrainLayout.INSTANCE_BYTES, alignments.instanceData, "tlas").also(owned::add)
+            val table = persistent.allocate(capacity * TerrainLayout.SLOT_GEOMETRY_BYTES, alignments.bufferDeviceAddress, "tlas")
                 .also(owned::add)
-            val scratch = persistent.allocate(sizing.scratchBytes, alignments.scratch).also(owned::add)
+            val scratch = persistent.allocate(sizing.scratchBytes, alignments.scratch, "tlas").also(owned::add)
             return TerrainAccel.TlasSlot(capacity, storage, tlas, instances, table, scratch)
         } catch (failure: Throwable) {
             owned.asReversed().forEach(AutoCloseable::close)
@@ -669,6 +783,10 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     }
 
     override fun close() {
+        compactions.forEach { VK10.vkDestroyQueryPool(device, it.queryPool, null) }
+        compactions.clear()
+        recordedCompaction?.let { VK10.vkDestroyQueryPool(device, it.queryPool, null) }
+        recordedCompaction = null
         proxyRequests.close()
         proxyBlas?.close()
         proxyBlas = null

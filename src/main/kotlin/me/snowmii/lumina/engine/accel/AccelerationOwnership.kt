@@ -94,11 +94,12 @@ internal class GpuBufferArena(
     private val create: (Long) -> DeviceBuffer,
 ) : AutoCloseable {
     private val chunks = ArrayList<Chunk>()
+    private val liveByPurpose = HashMap<String, Long>()
 
-    fun allocate(size: Long, alignment: Long = 1L): Slice {
+    fun allocate(size: Long, alignment: Long = 1L, purpose: String = "other"): Slice {
         require(size > 0L) { "size must be positive" }
         for (chunk in chunks) {
-            chunk.allocator.allocate(size, alignment)?.let { return Slice(chunk, it) }
+            chunk.allocator.allocate(size, alignment)?.let { return Slice(chunk, it, purpose) }
         }
         val needed = VulkanMemory.alignUp(size, alignment)
         val capacity = arenaChunkBytes(needed, reservedBytes(), headroom())
@@ -108,8 +109,10 @@ internal class GpuBufferArena(
             BestFitSuballocator(capacity),
         )
         chunks += chunk
-        return Slice(chunk, requireNotNull(chunk.allocator.allocate(size, alignment)))
+        return Slice(chunk, requireNotNull(chunk.allocator.allocate(size, alignment)), purpose)
     }
+
+    fun liveBytesByPurpose(): Map<String, Long> = HashMap(liveByPurpose)
 
     fun liveBytes(): Long = chunks.sumOf { it.allocator.liveBytes() }
     fun reservedBytes(): Long = chunks.sumOf { it.buffer.size() }
@@ -134,8 +137,13 @@ internal class GpuBufferArena(
     internal inner class Slice internal constructor(
         private val chunk: Chunk,
         private val allocation: BestFitSuballocator.Allocation,
+        private val purpose: String,
     ) : AutoCloseable {
         private var live = true
+
+        init {
+            liveByPurpose.merge(purpose, allocation.size, Long::plus)
+        }
         val size: Long get() = allocation.size
         val offset: Long get() = allocation.offset
         val buffer: DeviceBuffer get() = chunk.buffer
@@ -156,6 +164,7 @@ internal class GpuBufferArena(
         override fun close() {
             if (!live) return
             live = false
+            liveByPurpose.merge(purpose, -allocation.size, Long::plus)
             chunk.allocator.free(allocation)
         }
     }
