@@ -119,7 +119,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     }
 
     internal inner class Slot(val size: Long) {
-        val deviceBuffer = DeviceBuffer.createDeviceLocal(device, context.requireVkPhysicalDevice(), size,
+        val deviceBuffer = DeviceBuffer.createDeviceLocal(device, size,
             VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
         val readback = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
@@ -131,7 +131,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
         fun destroy() {
             readback.close()
-            deviceBuffer.destroy(device)
+            deviceBuffer.close()
         }
     }
 

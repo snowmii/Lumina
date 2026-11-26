@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.AsyncGpuReadback
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
@@ -8,7 +9,6 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 
 internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
     class Frame(val rgb: FloatArray, val nonFinite: IntArray, val invalidColor: java.util.BitSet)
@@ -50,14 +50,11 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
         width = newWidth
         height = newHeight
         images = newImages
+        GpuBarriers.memory(
+            command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
+        )
         MemoryStack.stackPush().use { stack ->
-            fun barrier(src: Int, srcStage: Int, dst: Int, dstStage: Int) {
-                val b = VkMemoryBarrier.calloc(1, stack)
-                b[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(src).dstAccessMask(dst)
-                VK10.vkCmdPipelineBarrier(command, srcStage, dstStage, 0, b, null, null)
-            }
-            barrier(VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_ACCESS_TRANSFER_READ_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
             val region = VkBufferImageCopy.calloc(1, stack)
             region[0].imageSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)
             region[0].imageExtent().set(width, height, 1)

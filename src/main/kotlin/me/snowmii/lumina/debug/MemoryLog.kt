@@ -2,12 +2,10 @@ package me.snowmii.lumina.debug
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.sun.management.OperatingSystemMXBean
-import me.snowmii.lumina.engine.accel.DeviceLocalMemoryBudget
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
-import org.lwjgl.vulkan.VkPhysicalDevice
 import org.slf4j.LoggerFactory
 import java.lang.management.BufferPoolMXBean
 import java.lang.management.ManagementFactory
@@ -19,8 +17,6 @@ internal object MemoryLog {
     private val nmtTotal = Regex("""Total: reserved=\d+KB, committed=(\d+)KB""")
     private val capture = java.lang.Boolean.getBoolean("lumina.memoryCapture")
     private var nextGpuSample = 0L
-    private var physical: VkPhysicalDevice? = null
-    private var gpuBudget: DeviceLocalMemoryBudget? = null
 
     fun install() {
         if (capture) {
@@ -59,16 +55,8 @@ internal object MemoryLog {
     }
 
     private fun vulkanUsage(): String {
-        val device = VulkanContext.getCurrent()?.vkPhysicalDevice ?: return "no-device"
-        if (physical !== device) {
-            gpuBudget = DeviceLocalMemoryBudget.create(device)
-            physical = device
-        }
-        val heaps = gpuBudget?.heaps()?.joinToString(" ") {
-            val kind = if (it.deviceLocal) "local" else "nonlocal"
-            "${it.index}:$kind:${mib(it.usage)}/${mib(it.budget)}"
-        } ?: "unsupported"
-        return "$heaps; breakdown MiB: ${GpuMemoryLedger.describe(device)}; ${TerrainAccel.memorySummary()}"
+        val device = VulkanContext.getCurrent()?.requireVkDevice() ?: return "no-device"
+        return "${GpuMemoryLedger.describe(device)}; ${TerrainAccel.memorySummary()}"
     }
 
     private fun mib(bytes: Long) = bytes shr 20

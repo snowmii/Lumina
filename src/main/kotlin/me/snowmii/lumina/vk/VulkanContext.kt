@@ -1,6 +1,9 @@
 package me.snowmii.lumina.vk
 
+import com.mojang.renderpearl.api.textures.GpuTextureView
+import com.mojang.renderpearl.backend.vulkan.VulkanConst
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -10,6 +13,60 @@ import java.util.TreeMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import java.util.function.Supplier
+
+@JvmRecord
+data class GpuCompletionToken(val contextId: Long, val value: Long) : Comparable<GpuCompletionToken> {
+    init {
+        require(contextId > 0L) { "contextId must be positive" }
+        require(value >= 0L) { "value must not be negative" }
+    }
+
+    override fun compareTo(other: GpuCompletionToken): Int {
+        require(contextId == other.contextId) { "Cannot compare completion tokens from different Vulkan contexts" }
+        return value.compareTo(other.value)
+    }
+}
+
+class CompletionRing(private val size: Int) {
+    private val lastUse = arrayOfNulls<GpuCompletionToken>(size)
+    private var cursor = -1
+    var deferrals: Long = 0
+        private set
+
+    init {
+        require(size > 1) { "completion ring needs at least two slots" }
+    }
+
+    fun acquire(completed: GpuCompletionToken, protectedSlot: Int = -1): Int? {
+        repeat(size) { step ->
+            val slot = (cursor + 1 + step) % size
+            if (slot != protectedSlot && (lastUse[slot]?.let { it <= completed } != false)) {
+                cursor = slot
+                return slot
+            }
+        }
+        deferrals++
+        return null
+    }
+
+    fun markUsed(slot: Int, token: GpuCompletionToken) {
+        require(slot in lastUse.indices) { "invalid ring slot $slot" }
+        val previous = lastUse[slot]
+        if (previous == null || previous < token) lastUse[slot] = token
+    }
+}
+
+@JvmRecord
+data class ImageBinding(
+    val view: Long,
+    val image: Long,
+    val format: Int,
+)
+
+fun imageBindingOf(view: GpuTextureView?): ImageBinding? {
+    val vulkan = view as? VulkanGpuTextureView ?: return null
+    return ImageBinding(vulkan.vkImageView(), vulkan.texture().vkImage(), VulkanConst.toVk(vulkan.texture().format))
+}
 
 class VulkanContext private constructor(
     val vkPhysicalDevice: VkPhysicalDevice?,

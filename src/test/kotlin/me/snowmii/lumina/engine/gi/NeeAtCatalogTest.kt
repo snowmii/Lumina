@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.vk.VulkanMemory
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import org.junit.Assume.assumeTrue
@@ -175,6 +176,8 @@ class NeeAtCatalogTest {
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }
+                VulkanMemory.createAllocator(device)
+                cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
 
                 val descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT
                 val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 7

@@ -2,10 +2,14 @@ package me.snowmii.lumina.mixin.vulkan;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.renderpearl.backend.vulkan.VulkanBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanPhysicalDevice;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
 import me.snowmii.lumina.LuminaVkBootstrap;
+import me.snowmii.lumina.vk.VulkanMemory;
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -28,5 +32,22 @@ public abstract class VulkanBackendExtensionMixin {
             "lumina", LuminaVkBootstrap.deviceExtensions(), LuminaVkBootstrap.deviceFeatures()
         ));
         return original.call(merged, physicalDevice);
+    }
+
+    @WrapOperation(
+        method = "createVma",
+        at = @At(
+            value = "INVOKE",
+            target = "Lorg/lwjgl/util/vma/Vma;vmaCreateAllocator(Lorg/lwjgl/util/vma/VmaAllocatorCreateInfo;Lorg/lwjgl/PointerBuffer;)I"
+        )
+    )
+    private static int luminaCreateVmaWithLuminaFlags(
+        final VmaAllocatorCreateInfo info,
+        final PointerBuffer allocator,
+        final Operation<Integer> original,
+        @Local(argsOnly = true) final VkDevice device
+    ) {
+        info.flags(info.flags() | VulkanMemory.requiredAllocatorFlags(device));
+        return original.call(info, allocator);
     }
 }

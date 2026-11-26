@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
+import org.lwjgl.util.vma.VmaAllocationCreateInfo
+import org.lwjgl.util.vma.Vma
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
@@ -11,8 +13,6 @@ import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkImageCreateInfo
 import org.lwjgl.vulkan.VkImageMemoryBarrier
 import org.lwjgl.vulkan.VkImageViewCreateInfo
-import org.lwjgl.vulkan.VkMemoryAllocateInfo
-import org.lwjgl.vulkan.VkMemoryRequirements
 import java.nio.ByteOrder
 import kotlin.test.assertEquals
 
@@ -20,10 +20,9 @@ internal class RasterInputs(private val context: VulkanContext, private val clea
     private val device = context.requireVkDevice()
     val depth = image()
     val diffuse = image()
-    private val staging = DeviceBuffer.create(device, context.requireVkPhysicalDevice(),
-        SIZE.toLong() * SIZE * TEXEL_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
-        .also { buffer -> cleanup.addFirst { buffer.destroy(device) } }
+    private val staging = DeviceBuffer.createHostVisible(device,
+        SIZE.toLong() * SIZE * TEXEL_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+        .also { buffer -> cleanup.addFirst { buffer.close() } }
     private val host = MemoryUtil.memAlloc(SIZE * SIZE * TEXEL_BYTES).order(ByteOrder.nativeOrder())
         .also { buffer -> cleanup.addFirst { MemoryUtil.memFree(buffer) } }
 
@@ -50,18 +49,13 @@ internal class RasterInputs(private val context: VulkanContext, private val clea
             .samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
             .usage(VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_STORAGE_BIT)
         info.extent().set(SIZE, SIZE, 1)
-        assertEquals(VK_SUCCESS, vkCreateImage(device, info, null, handle))
+        val vma = VulkanMemory.allocatorOf(device)
+        val allocation = stack.mallocPointer(1)
+        val placement = VmaAllocationCreateInfo.calloc(stack).requiredFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        assertEquals(VK_SUCCESS, Vma.vmaCreateImage(vma, info, placement, handle, allocation, null))
         val image = handle[0]
-        val requirements = VkMemoryRequirements.calloc(stack)
-        vkGetImageMemoryRequirements(device, image, requirements)
-        val allocation = VkMemoryAllocateInfo.calloc(stack)
-            .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO).allocationSize(requirements.size())
-            .memoryTypeIndex(VulkanMemory.findMemoryType(context.requireVkPhysicalDevice(),
-                requirements.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
-        assertEquals(VK_SUCCESS, vkAllocateMemory(device, allocation, null, handle))
-        val memory = handle[0]
-        cleanup.addFirst { vkDestroyImage(device, image, null); vkFreeMemory(device, memory, null) }
-        assertEquals(VK_SUCCESS, vkBindImageMemory(device, image, memory, 0))
+        val memory = allocation[0]
+        cleanup.addFirst { Vma.vmaDestroyImage(vma, image, memory) }
         val viewInfo = VkImageViewCreateInfo.calloc(stack)
             .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO).image(image).viewType(VK_IMAGE_VIEW_TYPE_2D)
             .format(FORMAT)
@@ -76,7 +70,7 @@ internal class RasterInputs(private val context: VulkanContext, private val clea
         host.clear()
         repeat(SIZE * SIZE) { texel.forEach(host::putFloat) }
         host.flip()
-        staging.write(device, host)
+        staging.write(host)
         MemoryStack.stackPush().use { stack ->
             val command = context.allocateRecordingCommandBuffer()
             val barrier = VkImageMemoryBarrier.calloc(1, stack)

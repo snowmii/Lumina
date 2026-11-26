@@ -1,10 +1,8 @@
 package me.snowmii.lumina.vk
 
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -36,12 +34,7 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
     }
 
     fun recordHostBarrier(command: VkCommandBuffer, srcStage: Int, srcAccess: Int) {
-        MemoryStack.stackPush().use { stack ->
-            val barrier = VkMemoryBarrier.calloc(1, stack)
-            barrier[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(srcAccess).dstAccessMask(VK10.VK_ACCESS_HOST_READ_BIT)
-            VK10.vkCmdPipelineBarrier(command, srcStage, VK10.VK_PIPELINE_STAGE_HOST_BIT, 0, barrier, null, null)
-        }
+        GpuBarriers.memory(command, srcStage, VK10.VK_PIPELINE_STAGE_HOST_BIT, srcAccess, VK10.VK_ACCESS_HOST_READ_BIT)
         recording = true
     }
 
@@ -54,15 +47,12 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
 
     private fun replace(size: Long) {
         require(size in 1..Int.MAX_VALUE) { "readback size $size exceeds a mapped ByteBuffer" }
-        val device = context.requireVkDevice()
-        val replacement = DeviceBuffer.createHostTransfer(device, context.requireVkPhysicalDevice(), size, usage, true)
-        val replacementBytes = prepareReadback(replacement, {
-            MemoryUtil.memByteBuffer(it.mapPersistently(device), size.toInt()).order(ByteOrder.nativeOrder())
-        }, { it.destroy(device) })
+        val replacement = DeviceBuffer.createHostVisible(context.requireVkDevice(), size, usage, preferCached = true)
+        val replacementBytes = MemoryUtil.memByteBuffer(replacement.mappedAddress(), size.toInt()).order(ByteOrder.nativeOrder())
         val previous = buffer
         buffer = replacement
         mapped = replacementBytes
-        previous?.destroy(device)
+        previous?.close()
     }
 
     override fun close() {
@@ -71,14 +61,6 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
         mapped = null
         pending = null
         recording = false
-        previous?.destroy(context.requireVkDevice())
+        previous?.close()
     }
-}
-
-internal inline fun <T, R> prepareReadback(allocation: T, initialize: (T) -> R, release: (T) -> Unit): R {
-    val initialized = runCatching { initialize(allocation) }
-    initialized.exceptionOrNull()?.let { failure ->
-        runCatching { release(allocation) }.exceptionOrNull()?.let(failure::addSuppressed)
-    }
-    return initialized.getOrThrow()
 }

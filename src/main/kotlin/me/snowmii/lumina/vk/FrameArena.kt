@@ -1,15 +1,6 @@
 package me.snowmii.lumina.vk
 
-import org.lwjgl.vulkan.VkDevice
-
-/**
- * Linear space for one frame's command buffer. Blocks are sealed with that frame's completion token and reused
- * once the GPU has finished it. A frame takes any free block that fits before allocating; a new block holds at
- * least everything the frame has asked for so far, so the arena settles at the peak frame's need per frame in
- * flight and allocates nothing in steady state.
- */
-class FrameArena(private val device: VkDevice, private val create: (Long) -> DeviceBuffer, private val base: (DeviceBuffer) -> Long) :
-    AutoCloseable {
+class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (DeviceBuffer) -> Long) : AutoCloseable {
     class Range(val buffer: DeviceBuffer, val offset: Long, val size: Long, val address: Long)
 
     private class Block(val buffer: DeviceBuffer, val base: Long) {
@@ -47,7 +38,7 @@ class FrameArena(private val device: VkDevice, private val create: (Long) -> Dev
 
     override fun close() {
         check(open.isEmpty() && sealed.isEmpty()) { "frame arena still has unfinished blocks" }
-        free.forEach { it.buffer.destroy(device) }
+        free.forEach { it.buffer.close() }
         free.clear()
     }
 

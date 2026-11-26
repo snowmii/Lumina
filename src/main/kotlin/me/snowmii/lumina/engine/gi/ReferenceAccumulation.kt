@@ -24,9 +24,9 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
     fun prepare(frame: PathTraceFrame): Long {
         if (width != frame.width || height != frame.height || buffer == null) {
             val bytes = Math.multiplyExact(frame.width.toLong() * frame.height, 16L)
-            val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
+            val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(),
                 bytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
-            buffer?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(context.requireVkDevice()) } }
+            buffer?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
             buffer = replacement
             width = frame.width; height = frame.height
             valid = false
@@ -59,12 +59,12 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
     }
 
     fun release() {
-        buffer?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(context.requireVkDevice()) } }
+        buffer?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
         buffer = null
         invalidate()
     }
 
-    override fun close() { buffer?.destroy(context.requireVkDevice()); buffer = null }
+    override fun close() { buffer?.close(); buffer = null }
 }
 
 internal class ReferenceProgress {

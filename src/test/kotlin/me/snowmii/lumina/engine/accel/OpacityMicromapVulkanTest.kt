@@ -3,7 +3,8 @@ package me.snowmii.lumina.engine.accel
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import me.snowmii.lumina.vk.AccelerationStructure
 import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.VulkanAlignments
+import me.snowmii.lumina.vk.GpuBufferPool
+import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -214,10 +215,12 @@ class OpacityMicromapVulkanTest {
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }
+                VulkanMemory.createAllocator(device)
+                cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
                 vkGetDeviceQueue(device, family, 0, pointer)
                 val queue = VkQueue(pointer[0], device)
-                val alignments = VulkanAlignments.query(device, physical)
-                BlasSizer.setContext(device, physical, alignments)
+                val scratchAlignment = VulkanMemory.scratchAlignment(physical)
+                BlasSizer.setContext(device)
                 cleanup.addFirst { BlasSizer.clear() }
                 val poolInfo = VkCommandPoolCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
                     .queueFamilyIndex(family)
@@ -232,9 +235,9 @@ class OpacityMicromapVulkanTest {
                     VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
                     VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT or VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
-                val arena = GpuBufferArena(device, { Long.MAX_VALUE }) { DeviceBuffer.createDeviceLocal(device, physical, it, usage, true) }
+                val arena = GpuBufferPool(device, usage, maxOf(256L, scratchAlignment), "test")
                 cleanup.addFirst { arena.close() }
-                fun alloc(size: Long, alignment: Long): GpuBufferArena.Slice = arena.allocate(size, alignment).also {
+                fun alloc(size: Long, alignment: Long): GpuBufferPool.Slice = arena.allocate(size, alignment).also {
                     cleanup.addFirst { it.close() }
                 }
                 fun barrier() {
@@ -246,17 +249,17 @@ class OpacityMicromapVulkanTest {
                 }
                 fun upload(size: Long, fill: (ByteBuffer) -> Unit): Long {
                     val slice = alloc(size, 256L)
-                    val staging = DeviceBuffer.createStaging(device, physical, size)
-                    cleanup.addFirst { staging.destroy(device) }
+                    val staging = DeviceBuffer.createStaging(device, size)
+                    cleanup.addFirst { staging.close() }
                     val host = MemoryUtil.memCalloc(size.toInt())
                     try {
                         fill(host)
                         host.position(0).limit(size.toInt())
-                        staging.write(device, host)
+                        staging.write(host)
                     } finally { MemoryUtil.memFree(host) }
                     val copy = VkBufferCopy.calloc(1, stack)
-                    copy[0].srcOffset(0).dstOffset(slice.offset).size(size)
-                    vkCmdCopyBuffer(cmd, staging.handle(), slice.handle(), copy)
+                    copy[0].srcOffset(0).dstOffset(0L).size(size)
+                    vkCmdCopyBuffer(cmd, staging.handle(), slice.handle, copy)
                     return slice.deviceAddress()
                 }
                 val alpha = IntArray(128)
@@ -268,10 +271,10 @@ class OpacityMicromapVulkanTest {
                     floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f))
                 val opacity = OpacityMicromapData(intArrayOf(0), listOf(baked), intArrayOf(1), booleanArrayOf(true))
                 BlasSizer.querySizing(intArrayOf(1), 0, opacity = opacity)
-                val micromap = OpacityMicromap.create(device, opacity, arena::allocate)
+                val micromap = OpacityMicromap.create(device, opacity)
                 cleanup.addFirst { micromap.close() }
                 val sizing = BlasSizer.querySizing(intArrayOf(1), 0, opacity = opacity, micromapHandle = micromap.handle)
-                val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), alignments.scratch)
+                val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), scratchAlignment)
                 val begin = VkCommandBufferBeginInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                 assertEquals(VK_SUCCESS, vkBeginCommandBuffer(cmd, begin))
                 val indices = micromap.record(cmd, opacity, scratch.deviceAddress(), ::upload)
@@ -287,9 +290,9 @@ class OpacityMicromapVulkanTest {
                     vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
                         info[0], stack.ints(1), sizes)
                     assertTrue(sizes.buildScratchSize() <= scratch.size)
-                    val storage = alloc(sizes.accelerationStructureSize(), alignments.accelerationStructureStorage)
-                    val result = AccelerationStructure.createOnRange(device, storage.range, type)
-                    cleanup.addFirst { result.destroy() }
+                    val storage = alloc(sizes.accelerationStructureSize(), 256L)
+                    val result = AccelerationStructure.create(device, storage.buffer, type)
+                    cleanup.addFirst { result.close() }
                     info[0].dstAccelerationStructure(result.handle())
                     info[0].scratchData().deviceAddress(scratch.deviceAddress())
                     val range = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack)
@@ -317,10 +320,9 @@ class OpacityMicromapVulkanTest {
                 }
                 val mapped = scene(true)
                 val baseline = scene(false)
-                val output = DeviceBuffer.create(device, physical, 4096L * 8 * 2,
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)
-                cleanup.addFirst { output.destroy(device) }
+                val output = DeviceBuffer.createHostVisible(device, 4096L * 8 * 2,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceAddress = true)
+                cleanup.addFirst { output.close() }
                 val bytes = Files.readAllBytes(shader)
                 val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
                 try {
@@ -363,7 +365,7 @@ class OpacityMicromapVulkanTest {
                 assertEquals(VK_SUCCESS, vkQueueWaitIdle(queue))
                 val readback = MemoryUtil.memAlloc(output.size().toInt())
                 try {
-                    output.read(device, readback)
+                    output.read(readback)
                     var candidates = 0
                     var baselineCandidates = 0
                     for (i in 0 until 4096) {

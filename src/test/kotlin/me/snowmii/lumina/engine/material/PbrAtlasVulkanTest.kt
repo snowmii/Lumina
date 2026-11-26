@@ -1,5 +1,9 @@
 package me.snowmii.lumina.engine.material
 
+import org.lwjgl.util.vma.VmaAllocationCreateInfo
+import org.lwjgl.util.vma.Vma
+import org.lwjgl.vulkan.VK12
+import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
@@ -7,7 +11,6 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.EXTValidationFeatures
-import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VkApplicationInfo
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkClearColorValue
@@ -26,9 +29,7 @@ import org.lwjgl.vulkan.VkImageMemoryBarrier
 import org.lwjgl.vulkan.VkImageSubresourceRange
 import org.lwjgl.vulkan.VkInstance
 import org.lwjgl.vulkan.VkInstanceCreateInfo
-import org.lwjgl.vulkan.VkMemoryAllocateInfo
 import org.lwjgl.vulkan.VkMemoryBarrier
-import org.lwjgl.vulkan.VkMemoryRequirements
 import org.lwjgl.vulkan.VkPhysicalDevice
 import org.lwjgl.vulkan.VkQueue
 import org.lwjgl.vulkan.VkQueueFamilyProperties
@@ -66,30 +67,23 @@ import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
 import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO
 import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
 import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
 import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER
 import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_SUBMIT_INFO
 import org.lwjgl.vulkan.VK10.VK_SUCCESS
 import org.lwjgl.vulkan.VK10.vkAllocateCommandBuffers
-import org.lwjgl.vulkan.VK10.vkAllocateMemory
 import org.lwjgl.vulkan.VK10.vkBeginCommandBuffer
-import org.lwjgl.vulkan.VK10.vkBindImageMemory
 import org.lwjgl.vulkan.VK10.vkCmdClearColorImage
 import org.lwjgl.vulkan.VK10.vkCmdCopyImageToBuffer
 import org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier
 import org.lwjgl.vulkan.VK10.vkCreateCommandPool
 import org.lwjgl.vulkan.VK10.vkCreateDevice
-import org.lwjgl.vulkan.VK10.vkCreateImage
 import org.lwjgl.vulkan.VK10.vkCreateInstance
 import org.lwjgl.vulkan.VK10.vkDestroyCommandPool
 import org.lwjgl.vulkan.VK10.vkDestroyDevice
-import org.lwjgl.vulkan.VK10.vkDestroyImage
 import org.lwjgl.vulkan.VK10.vkDestroyInstance
 import org.lwjgl.vulkan.VK10.vkEndCommandBuffer
 import org.lwjgl.vulkan.VK10.vkEnumeratePhysicalDevices
-import org.lwjgl.vulkan.VK10.vkFreeMemory
 import org.lwjgl.vulkan.VK10.vkGetDeviceQueue
-import org.lwjgl.vulkan.VK10.vkGetImageMemoryRequirements
 import org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceQueueFamilyProperties
 import org.lwjgl.vulkan.VK10.vkQueueSubmit
 import org.lwjgl.vulkan.VK10.vkQueueWaitIdle
@@ -127,9 +121,8 @@ class PbrAtlasVulkanTest {
                 val readbackSize = allMips.sumOf { copy ->
                     (0..<copy.mipLevels).sumOf { level -> (32 shr level) * (16 shr level) * 4L }
                 }
-                val readback = DeviceBuffer.create(gpu.device, gpu.physical, readbackSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
-                cleanup.addFirst { readback.destroy(gpu.device) }
+                val readback = DeviceBuffer.createHostVisible(gpu.device, readbackSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                cleanup.addFirst { readback.close() }
                 gpu.recordReadback(allMips, readback)
                 copies.forEach { clear(it.source, it.mipLevels, 0.25f * (it.layer + 1)) }
                 copyPbrAtlasFrames(cmd, copies)
@@ -149,7 +142,7 @@ class PbrAtlasVulkanTest {
                 assertEquals(VK_SUCCESS, vkQueueWaitIdle(gpu.queue))
                 val result = MemoryUtil.memAlloc(readbackSize.toInt())
                 try {
-                    readback.read(gpu.device, result)
+                    readback.read(result)
                     assertAtlasPixels(result, copies)
                 } finally {
                     MemoryUtil.memFree(result)
@@ -199,7 +192,7 @@ class PbrAtlasVulkanTest {
                 EXTValidationFeatures.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT))
             .pNext(debug.address())
         val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-            .apiVersion(VK11.VK_API_VERSION_1_1)
+            .apiVersion(VK12.VK_API_VERSION_1_2)
         val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
             .pApplicationInfo(app).pNext(validation.address())
             .ppEnabledLayerNames(stack.pointers(stack.UTF8("VK_LAYER_KHRONOS_validation")))
@@ -224,11 +217,15 @@ class PbrAtlasVulkanTest {
         val queueInfo = VkDeviceQueueCreateInfo.calloc(1, stack)
         queueInfo[0].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family)
             .pQueuePriorities(stack.floats(1f))
+        val features12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
+            .sType(VK12.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES).bufferDeviceAddress(true)
         val deviceInfo = VkDeviceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
-            .pQueueCreateInfos(queueInfo)
+            .pQueueCreateInfos(queueInfo).pNext(features12.address())
         assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
         val device = VkDevice(pointer[0], physical, deviceInfo)
         cleanup.addFirst { vkDestroyDevice(device, null) }
+        VulkanMemory.createAllocator(device)
+        cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
         vkGetDeviceQueue(device, family, 0, pointer)
         val queue = VkQueue(pointer[0], device)
         val poolInfo = VkCommandPoolCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
@@ -244,14 +241,13 @@ class PbrAtlasVulkanTest {
         assertEquals(VK_SUCCESS, vkBeginCommandBuffer(cmd,
             VkCommandBufferBeginInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)))
 
-        return TestGpu(stack, cleanup, device, physical, queue, cmd)
+        return TestGpu(stack, cleanup, device, queue, cmd)
     }
 
     private class TestGpu(
         val stack: MemoryStack,
         val cleanup: ArrayDeque<() -> Unit>,
         val device: VkDevice,
-        val physical: VkPhysicalDevice,
         val queue: VkQueue,
         val cmd: VkCommandBuffer,
     ) {
@@ -279,17 +275,13 @@ class PbrAtlasVulkanTest {
                 .arrayLayers(layers).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
                 .usage(VK_IMAGE_USAGE_TRANSFER_SRC_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT)
             info.extent().set(width, height, 1)
-            assertEquals(VK_SUCCESS, vkCreateImage(device, info, null, handle))
+            val vma = VulkanMemory.allocatorOf(device)
+            val allocation = stack.mallocPointer(1)
+            val placement = VmaAllocationCreateInfo.calloc(stack).requiredFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            assertEquals(VK_SUCCESS, Vma.vmaCreateImage(vma, info, placement, handle, allocation, null))
             val image = handle[0]
-            val requirements = VkMemoryRequirements.calloc(stack)
-            vkGetImageMemoryRequirements(device, image, requirements)
-            val memoryInfo = VkMemoryAllocateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                .allocationSize(requirements.size()).memoryTypeIndex(VulkanMemory.findMemoryType(
-                    physical, requirements.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
-            assertEquals(VK_SUCCESS, vkAllocateMemory(device, memoryInfo, null, handle))
-            val memory = handle[0]
-            cleanup.addFirst { vkDestroyImage(device, image, null); vkFreeMemory(device, memory, null) }
-            assertEquals(VK_SUCCESS, vkBindImageMemory(device, image, memory, 0))
+            val memory = allocation[0]
+            cleanup.addFirst { Vma.vmaDestroyImage(vma, image, memory) }
             val barrier = VkImageMemoryBarrier.calloc(1, stack)
             barrier[0].sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image)
                 .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)

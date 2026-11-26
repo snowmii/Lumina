@@ -1,22 +1,20 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.core.SectionPos
 import org.joml.Vector3f
 import org.joml.Vector3fc
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.cos
 
 internal class SharcCache(context: VulkanContext) : AutoCloseable {
-    private val device = context.requireVkDevice()
     private val buffer = DeviceBuffer.createDeviceLocal(
-        device, context.requireVkPhysicalDevice(), BYTE_SIZE,
+        context.requireVkDevice(), BYTE_SIZE,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
     )
     private val changed = ConcurrentLinkedQueue<Long>()
@@ -79,25 +77,19 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
         return sections.size
     }
 
-    private fun beforeTransfer(command: VkCommandBuffer) =
-        barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
+    private fun beforeTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
+        command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+    )
 
-    private fun afterTransfer(command: VkCommandBuffer) =
-        barrier(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
-
-    private fun barrier(command: VkCommandBuffer, srcAccess: Int, srcStage: Int, dstAccess: Int, dstStage: Int) {
-        MemoryStack.stackPush().use { stack ->
-            val b = VkMemoryBarrier.calloc(1, stack)
-            b[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(srcAccess).dstAccessMask(dstAccess)
-            VK10.vkCmdPipelineBarrier(command, srcStage, dstStage, 0, b, null, null)
-        }
-    }
+    private fun afterTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
+        command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+    )
 
     override fun close() {
         MemoryUtil.memFree(header)
-        buffer.destroy(device)
+        buffer.close()
     }
 
     companion object {

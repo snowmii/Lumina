@@ -23,6 +23,7 @@ object LuminaVkBootstrap {
         "VK_KHR_deferred_host_operations",
         "VK_EXT_opacity_micromap",
         "VK_EXT_shader_atomic_float",
+        "VK_EXT_memory_budget",
     )
     private val features = linkedSetOf<VulkanFeature>()
 

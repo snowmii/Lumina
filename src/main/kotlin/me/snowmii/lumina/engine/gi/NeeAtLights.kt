@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
@@ -10,7 +11,6 @@ import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties
 import java.util.concurrent.Future
 
@@ -18,7 +18,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val physical = context.requireVkPhysicalDevice()
     private val staging = Array(HardwareRayPipeline.SETTINGS_RING) {
-        DeviceBuffer.createStaging(device, physical, HEADER_WORDS * 4L)
+        DeviceBuffer.createStaging(device, HEADER_WORDS * 4L)
     }
     private var buffer: DeviceBuffer? = null
     private val catalogStaging = arrayOfNulls<DeviceBuffer>(2)
@@ -62,8 +62,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         if (existing != null && existing.size() >= requiredBytes) {
             return@synchronized existing
         }
-        existing?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
-        val replacement = DeviceBuffer.createStaging(device, physical, maxOf(requiredBytes, (existing?.size() ?: 0L) * 2))
+        existing?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
+        val replacement = DeviceBuffer.createStaging(device, maxOf(requiredBytes, (existing?.size() ?: 0L) * 2))
         catalogStaging[slot] = replacement
         replacement
     }
@@ -71,7 +71,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     fun invalidate() {
         historyReady = false
         environmentReady = false
-        copySources.forEach { old -> context.retire(context.lastSubmittedToken()) { old.destroy(device) } }
+        copySources.forEach { old -> context.retire(context.lastSubmittedToken(), old::close) }
         copySources.clear()
         uploaded = null
         revision = Long.MIN_VALUE
@@ -87,7 +87,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     fun submitted(token: GpuCompletionToken) {
         historyReady = true
         environmentReady = true
-        copySources.forEach { old -> context.retire(token) { old.destroy(device) } }
+        copySources.forEach { old -> context.retire(token, old::close) }
         copySources.clear()
         parity = parity xor 1
         if (catalogCopySlot >= 0) catalogStagingUse[catalogCopySlot] = token
@@ -186,7 +186,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             val nextCapacity = lower
             val nextOffsets = layout(frame.width, frame.height, nextCapacity)
             val bytes = nextOffsets.last().toLong() * 4
-            val replacement = DeviceBuffer.createDeviceLocal(device, physical, bytes,
+            val replacement = DeviceBuffer.createDeviceLocal(device, bytes,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
                     VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
             val previous = buffer
@@ -306,25 +306,20 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         )
     }
 
-    private fun barrier(command: VkCommandBuffer, srcAccess: Int, srcStage: Int, dstAccess: Int, dstStage: Int) {
-        MemoryStack.stackPush().use { stack ->
-            val b = VkMemoryBarrier.calloc(1, stack)
-            b[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(srcAccess).dstAccessMask(dstAccess)
-            VK10.vkCmdPipelineBarrier(command, srcStage, dstStage, 0, b, null, null)
-        }
-    }
+    private fun barrier(command: VkCommandBuffer, srcAccess: Int, srcStage: Int, dstAccess: Int, dstStage: Int) =
+        GpuBarriers.memory(command, srcStage, dstStage, srcAccess, dstAccess)
 
     override fun close() {
         job?.cancel(false)
         job = null
         emissiveRevision = -1L
         requestedEmissiveRevision = -1L
-        buffer?.destroy(device); buffer = null
-        copySources.forEach { it.destroy(device) }
+        buffer?.close(); buffer = null
+        copySources.forEach(DeviceBuffer::close)
         copySources.clear()
-        staging.forEach { it.destroy(device) }
+        staging.forEach(DeviceBuffer::close)
         synchronized(catalogStaging) {
-            catalogStaging.forEach { it?.destroy(device) }
+            catalogStaging.forEach { it?.close() }
             catalogStaging.fill(null)
         }
         catalogStaged.fill(null)

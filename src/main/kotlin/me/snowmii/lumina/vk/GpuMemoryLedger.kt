@@ -1,42 +1,37 @@
 package me.snowmii.lumina.vk
 
-import me.snowmii.lumina.engine.accel.DeviceLocalMemoryBudget
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationInfo
 import org.lwjgl.util.vma.VmaBudget
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VkPhysicalDevice
+import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties
 import java.util.concurrent.ConcurrentHashMap
 
-/** Device memory by owner: Lumina's own allocations, Minecraft's textures, and Minecraft's VMA heap totals. */
 object GpuMemoryLedger {
     private class Entry(val owner: String, val bytes: Long, val heap: Int)
 
+    private val enabled = java.lang.Boolean.getBoolean("lumina.memoryCapture")
     private val lumina = ConcurrentHashMap<Long, Entry>()
     private val minecraftTextures = ConcurrentHashMap<Long, Entry>()
 
-    @Volatile
-    private var minecraftAllocator = 0L
-
-    @JvmStatic
-    fun setMinecraftAllocator(vma: Long) {
-        minecraftAllocator = vma
-    }
-
-    fun record(memory: Long, bytes: Long, physical: VkPhysicalDevice, memoryTypeIndex: Int) {
-        lumina[memory] = Entry(callerOwner(), bytes, heapOf(physical, memoryTypeIndex))
+    fun record(vma: Long, allocation: Long, bytes: Long, memoryTypeIndex: Int) {
+        if (!enabled) return
+        lumina[allocation] = Entry(
+            callerOwner(), bytes,
+            MemoryStack.stackPush().use { memoryProperties(vma, it).memoryTypes(memoryTypeIndex).heapIndex() },
+        )
     }
 
     fun release(memory: Long) {
+        if (!enabled) return
         lumina.remove(memory)
     }
 
     @JvmStatic
-    fun recordMinecraftTexture(allocation: Long, label: String?) {
-        val vma = minecraftAllocator
-        if (vma == 0L || allocation == 0L) return
+    fun recordMinecraftTexture(vma: Long, allocation: Long, label: String?) {
+        if (!enabled || allocation == 0L) return
         MemoryStack.stackPush().use { stack ->
             val info = VmaAllocationInfo.calloc(stack)
             Vma.vmaGetAllocationInfo(vma, allocation, info)
@@ -46,31 +41,35 @@ object GpuMemoryLedger {
 
     @JvmStatic
     fun releaseMinecraftTexture(allocation: Long) {
+        if (!enabled) return
         minecraftTextures.remove(allocation)
     }
 
-    /** One line per device-local heap: driver usage and budget, Minecraft's VMA, Lumina owners, and the untracked rest. */
-    fun describe(physical: VkPhysicalDevice): String = MemoryStack.stackPush().use { stack ->
-        val properties = VkPhysicalDeviceMemoryProperties.calloc(stack)
-        VK10.vkGetPhysicalDeviceMemoryProperties(physical, properties)
+    fun describe(device: VkDevice): String = MemoryStack.stackPush().use { stack ->
+        val vma = VulkanMemory.allocatorOf(device)
+        val properties = memoryProperties(vma, stack)
         val heaps = properties.memoryHeapCount()
-        val driver = DeviceLocalMemoryBudget.create(physical)?.heaps()?.associateBy { it.index }.orEmpty()
-        val vma = minecraftAllocator
-        val vmaBudgets = if (vma == 0L) null else VmaBudget.calloc(heaps, stack).also { Vma.vmaGetHeapBudgets(vma, it) }
-        (0 until heaps).filter { properties.memoryHeaps(it).flags() and VK10.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0 }
-            .joinToString(" | ") { heap ->
-                val luminaOwners = lumina.values.filter { it.heap == heap }.groupingBy { it.owner }
-                    .fold(0L) { total, entry -> total + entry.bytes }
-                val luminaTotal = luminaOwners.values.sum()
-                val vmaBlocks = vmaBudgets?.get(heap)?.statistics()?.blockBytes() ?: 0L
-                val vmaUsed = vmaBudgets?.get(heap)?.statistics()?.allocationBytes() ?: 0L
-                val usage = driver[heap]?.usage ?: 0L
-                val budget = driver[heap]?.budget ?: 0L
-                "heap $heap usage ${mib(usage)}/${mib(budget)} MiB; minecraft vma blocks ${mib(vmaBlocks)} used ${mib(vmaUsed)}" +
-                    " (textures ${minecraftTextureSummary()}); lumina ${mib(luminaTotal)}" +
-                    " (${luminaOwners.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${mib(it.value)}" }})" +
-                    "; untracked ${mib(usage - vmaBlocks - luminaTotal)}"
-            }
+        val budgets = VmaBudget.calloc(heaps, stack).also { Vma.vmaGetHeapBudgets(vma, it) }
+        val local = (0 until heaps).filter { properties.memoryHeaps(it).flags() and VK10.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0 }
+        val usage = (0 until heaps).joinToString(" ") {
+            "$it:${if (it in local) "local" else "nonlocal"}:${mib(budgets[it].usage())}/${mib(budgets[it].budget())}"
+        }
+        val textures = minecraftTextures.values.sumOf { it.bytes }
+        val breakdown = local.joinToString(" | ") { heap ->
+            val luminaOwners = lumina.values.filter { it.heap == heap }.groupingBy { it.owner }
+                .fold(0L) { total, entry -> total + entry.bytes }
+            val luminaTotal = luminaOwners.values.sum()
+            val budget = budgets[heap]
+            val stats = budget.statistics()
+            val vmaBlocks = stats.blockBytes()
+            val vmaUsed = stats.allocationBytes()
+            "heap $heap usage ${mib(budget.usage())}/${mib(budget.budget())} MiB; " +
+                "vma ${stats.blockCount()} blocks ${mib(vmaBlocks)} used ${mib(vmaUsed)} (${stats.allocationCount()} allocs): " +
+                "lumina ${mib(luminaTotal)} (${luminaOwners.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${mib(it.value)}" }}), " +
+                "minecraft textures ${minecraftTextureSummary()}, minecraft other ${mib(vmaUsed - luminaTotal - textures)}" +
+                "; outside vma ${mib(budget.usage() - vmaBlocks)}"
+        }
+        "$usage; breakdown MiB: $breakdown"
     }
 
     private fun minecraftTextureSummary(): String {
@@ -82,10 +81,10 @@ object GpuMemoryLedger {
         return "total ${mib(byLabel.values.sum())}: $shown, other ${mib(rest)}"
     }
 
-    private fun heapOf(physical: VkPhysicalDevice, memoryTypeIndex: Int): Int = MemoryStack.stackPush().use { stack ->
-        val properties = VkPhysicalDeviceMemoryProperties.calloc(stack)
-        VK10.vkGetPhysicalDeviceMemoryProperties(physical, properties)
-        properties.memoryTypes(memoryTypeIndex).heapIndex()
+    private fun memoryProperties(vma: Long, stack: MemoryStack): VkPhysicalDeviceMemoryProperties {
+        val pointer = stack.mallocPointer(1)
+        Vma.vmaGetMemoryProperties(vma, pointer)
+        return VkPhysicalDeviceMemoryProperties.create(pointer[0])
     }
 
     private fun callerOwner(): String = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk { frames ->

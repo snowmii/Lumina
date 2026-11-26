@@ -4,12 +4,11 @@ import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.TakerSample
 import me.snowmii.lumina.debug.TakerStage
 import me.snowmii.lumina.vk.AsyncGpuReadback
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 import java.nio.ByteBuffer
 
 internal class TakerProfiler(context: VulkanContext) : AutoCloseable {
@@ -37,13 +36,10 @@ internal class TakerProfiler(context: VulkanContext) : AutoCloseable {
         frameId = LuminaFrameProfiler.currentFrameId()
         val handle = readback.handle
         VK10.vkCmdFillBuffer(command, handle, 0, size.toLong(), 0)
-        MemoryStack.stackPush().use { stack ->
-            val barrier = VkMemoryBarrier.calloc(1, stack)
-            barrier[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier, null, null)
-        }
+        GpuBarriers.memory(
+            command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
         LuminaFrameProfiler.markTakerInstrumented(frameId)
         return handle
     }

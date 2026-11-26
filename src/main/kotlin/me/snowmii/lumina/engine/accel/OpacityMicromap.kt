@@ -1,7 +1,10 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT
@@ -71,7 +74,7 @@ internal fun queryMicromapSizing(device: VkDevice, data: OpacityMicromapData): B
 internal class OpacityMicromap private constructor(
     private val device: VkDevice,
     val handle: Long,
-    private val storage: GpuBufferArena.Slice?,
+    private val storage: DeviceBuffer?,
 ) : AutoCloseable {
     private var closed = false
 
@@ -82,8 +85,8 @@ internal class OpacityMicromap private constructor(
         upload: (Long, (ByteBuffer) -> Unit) -> Long,
     ): Long {
         if (data.indices.isEmpty()) return 0L
-        val triangleOffset = budgetAligned(data.indices.size * Int.SIZE_BYTES.toLong(), OpacityMicromapData.ALIGNMENT)
-        val dataOffset = triangleOffset + budgetAligned(
+        val triangleOffset = VulkanMemory.alignUp(data.indices.size * Int.SIZE_BYTES.toLong(), OpacityMicromapData.ALIGNMENT)
+        val dataOffset = triangleOffset + VulkanMemory.alignUp(
             data.triangles.size * OpacityMicromapData.DESCRIPTOR_BYTES, OpacityMicromapData.ALIGNMENT)
         val address = upload(data.uploadBytes) { host ->
             host.asIntBuffer().put(data.indices)
@@ -99,15 +102,16 @@ internal class OpacityMicromap private constructor(
         }
         if (handle == 0L) return address
         MemoryStack.stackPush().use { stack ->
-            barrier(cmd, stack, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT)
+            GpuBarriers.memory(cmd, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT)
             val info = micromapBuildInfo(stack, data.triangles.size)
             info[0].dstMicromap(handle)
             info[0].data().deviceAddress(address + dataOffset)
             info[0].triangleArray().deviceAddress(address + triangleOffset)
             info[0].scratchData().deviceAddress(scratchAddress)
             vkCmdBuildMicromapsEXT(cmd, info)
-            barrier(cmd, stack, VK10.VK_ACCESS_MEMORY_WRITE_BIT,
-                VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT)
+            GpuBarriers.memory(cmd, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT)
         }
         return address
     }
@@ -120,18 +124,16 @@ internal class OpacityMicromap private constructor(
     }
 
     companion object {
-        fun create(
-            device: VkDevice,
-            data: OpacityMicromapData,
-            allocate: (Long, Long) -> GpuBufferArena.Slice,
-        ): OpacityMicromap {
+        fun create(device: VkDevice, data: OpacityMicromapData): OpacityMicromap {
             if (data.triangles.isEmpty()) return OpacityMicromap(device, 0L, null)
             val sizes = queryMicromapSizing(device, data)
-            val storage = allocate(sizes.storageBytes, OpacityMicromapData.ALIGNMENT)
+            val storage = DeviceBuffer.createDeviceLocal(
+                device, sizes.storageBytes, VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT, deviceAddress = true,
+            )
             try {
                 return MemoryStack.stackPush().use { stack ->
                     val info = VkMicromapCreateInfoEXT.calloc(stack).sType(VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT)
-                        .buffer(storage.handle()).offset(storage.offset).size(sizes.storageBytes)
+                        .buffer(storage.handle()).offset(0L).size(sizes.storageBytes)
                         .type(VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT)
                     val handle = stack.mallocLong(1)
                     VulkanMemory.checkVk(vkCreateMicromapEXT(device, info, null, handle), "vkCreateMicromapEXT")
@@ -141,13 +143,6 @@ internal class OpacityMicromap private constructor(
                 storage.close()
                 throw failure
             }
-        }
-
-        private fun barrier(cmd: VkCommandBuffer, stack: MemoryStack, source: Int, destination: Int) {
-            val memory = VkMemoryBarrier.calloc(1, stack)
-            memory[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(source).dstAccessMask(destination)
-            VK10.vkCmdPipelineBarrier(cmd, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, memory, null, null)
         }
     }
 }

@@ -1,32 +1,12 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.vk.prepareReadback
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertSame
 
 class TakerProfilerTest {
-    @Test
-    fun failedReadbackInitializationReleasesReplacementAndPreservesFailure() {
-        val replacement = Any()
-        val original = IllegalStateException("map failure")
-        val cleanup = IllegalStateException("cleanup failure")
-        val released = ArrayList<Any>()
-        val thrown = assertFailsWith<IllegalStateException> {
-            prepareReadback(replacement, { throw original }, {
-                released.add(it)
-                throw cleanup
-            })
-        }
-        assertEquals(listOf(replacement), released)
-        assertSame(original, thrown)
-        assertEquals(listOf(cleanup), thrown.suppressed.toList())
-        assertEquals("ready", prepareReadback(replacement, { "ready" }, { error("Released live replacement") }))
-    }
-
     @Test
     fun contiguousDecodePreservesUnsignedCountersFrameIdentityAndStageOrder() {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {

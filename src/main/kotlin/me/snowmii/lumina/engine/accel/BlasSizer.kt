@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.VulkanAlignments
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VK10
@@ -10,7 +9,6 @@ import org.lwjgl.vulkan.VkAccelerationStructureGeometryKHR
 import org.lwjgl.vulkan.VkAccelerationStructureGeometryTrianglesDataKHR
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
-import org.lwjgl.vulkan.VkPhysicalDevice
 import kotlin.math.max
 
 /** Sizing and building must pass identical flags; compaction needs ALLOW_COMPACTION at build time. */
@@ -45,26 +43,14 @@ internal object BlasSizer {
     var activeDevice: VkDevice? = null
         private set
 
-    @Volatile
-    var activePhysicalDevice: VkPhysicalDevice? = null
-        private set
-
-    @Volatile
-    var activeAlignments: VulkanAlignments? = null
-        private set
-
-    fun setContext(device: VkDevice, physicalDevice: VkPhysicalDevice, alignments: VulkanAlignments) {
+    fun setContext(device: VkDevice) {
         activeDevice = device
-        activePhysicalDevice = physicalDevice
-        activeAlignments = alignments
     }
 
     val micromapsEnabled: Boolean get() = activeDevice?.capabilities?.VK_EXT_opacity_micromap == true
 
     fun clear() {
         activeDevice = null
-        activePhysicalDevice = null
-        activeAlignments = null
     }
 
     fun querySizing(

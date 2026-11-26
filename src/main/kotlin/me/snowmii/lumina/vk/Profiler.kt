@@ -1,7 +1,6 @@
 package me.snowmii.lumina.vk
 
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -119,19 +118,14 @@ class Profiler private constructor(private val context: VulkanContext, config: C
     private var droppedGpuSpans = 0L
     @Volatile private var closed = false
 
-    private fun createQueryPool(gpuSpanCapacity: Int): Long {
-        val info = VkQueryPoolCreateInfo.calloc()
-        val output = MemoryUtil.memAllocLong(1)
-        try {
-            info.sType(VK10.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
-                .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP)
-                .queryCount(gpuSpanCapacity * 2)
-            VulkanMemory.checkVk(VK10.vkCreateQueryPool(context.requireVkDevice(), info, null, output), "vkCreateQueryPool")
-            return output[0]
-        } finally {
-            MemoryUtil.memFree(output)
-            info.free()
-        }
+    private fun createQueryPool(gpuSpanCapacity: Int): Long = MemoryStack.stackPush().use { stack ->
+        val info = VkQueryPoolCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+            .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP)
+            .queryCount(gpuSpanCapacity * 2)
+        val output = stack.mallocLong(1)
+        VulkanMemory.checkVk(VK10.vkCreateQueryPool(context.requireVkDevice(), info, null, output), "vkCreateQueryPool")
+        output[0]
     }
 
     fun label(name: String?): ProfileLabel {

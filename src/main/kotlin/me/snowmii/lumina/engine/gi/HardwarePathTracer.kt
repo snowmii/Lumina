@@ -5,7 +5,6 @@ import com.mojang.blaze3d.buffers.Std140Builder
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.accel.CompletionRing
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.HardwareRayOutput
@@ -16,6 +15,8 @@ import me.snowmii.lumina.engine.requireBinding
 import me.snowmii.lumina.engine.exposure.ExposureMeter
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.frame.toDlss
+import me.snowmii.lumina.vk.CompletionRing
+import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f
@@ -612,29 +613,23 @@ object HardwarePathTracer : AutoCloseable {
     }
 
     private fun recordRenderInputBarrier(commandBuffer: VkCommandBuffer) {
-        MemoryStack.stackPush().use { stack ->
-            val barrier = VkMemoryBarrier.calloc(1, stack)
-            barrier[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(
-                    VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                        or VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                        or VK10.VK_ACCESS_TRANSFER_WRITE_BIT
-                        or VK10.VK_ACCESS_SHADER_READ_BIT
-                        or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-                )
-                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or
-                    VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT or VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT or
-                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT or VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT or
-                    VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier, null, null,
-            )
-        }
+        GpuBarriers.memory(
+            commandBuffer,
+            VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or
+                VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT or VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT or
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT or VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT or
+                VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                or VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                or VK10.VK_ACCESS_TRANSFER_WRITE_BIT
+                or VK10.VK_ACCESS_SHADER_READ_BIT
+                or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
     }
 
-    private fun recordComputeBarrier(commandBuffer: VkCommandBuffer) = recordBarrier(
+    private fun recordComputeBarrier(commandBuffer: VkCommandBuffer) = GpuBarriers.memory(
         commandBuffer,
         VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -642,7 +637,7 @@ object HardwarePathTracer : AutoCloseable {
         VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
     )
 
-    private fun recordGuidePublishBarrier(commandBuffer: VkCommandBuffer) = recordBarrier(
+    private fun recordGuidePublishBarrier(commandBuffer: VkCommandBuffer) = GpuBarriers.memory(
         commandBuffer,
         VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -650,29 +645,13 @@ object HardwarePathTracer : AutoCloseable {
         VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT,
     )
 
-    private fun recordIndirectBarrier(commandBuffer: VkCommandBuffer) = recordBarrier(
+    private fun recordIndirectBarrier(commandBuffer: VkCommandBuffer) = GpuBarriers.memory(
         commandBuffer,
         VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
         VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
     )
-
-    private fun recordBarrier(
-        commandBuffer: VkCommandBuffer,
-        srcStage: Int,
-        dstStage: Int,
-        srcAccess: Int,
-        dstAccess: Int,
-    ) {
-        MemoryStack.stackPush().use { stack ->
-            val barrier = VkMemoryBarrier.calloc(1, stack)
-            barrier[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(srcAccess)
-                .dstAccessMask(dstAccess)
-            VK10.vkCmdPipelineBarrier(commandBuffer, srcStage, dstStage, 0, barrier, null, null)
-        }
-    }
 
     override fun close() = closeResources()
 

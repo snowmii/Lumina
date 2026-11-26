@@ -5,8 +5,8 @@ import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.Vec3
 import org.junit.Assume.assumeTrue
@@ -116,10 +116,9 @@ class LazyOnDemandBlasVulkanTest {
             val materialAtlas = inputs.diffuseArrayView()
             val textures = (5 until 29).filterNot { it in setOf(5, 7, PathTraceLayout.PROXY_REQUEST_BINDING, 28) }
                 .map { if (it == 10) materialAtlas else inputs.diffuse }
-            val distance = DeviceBuffer.create(device, context.requireVkPhysicalDevice(), Float.SIZE_BYTES.toLong(),
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, false)
-            cleanup.addFirst { distance.destroy(device) }
+            val distance = DeviceBuffer.createHostVisible(device, Float.SIZE_BYTES.toLong(),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            cleanup.addFirst { distance.close() }
             HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
                 setOf(PathTraceLayout.PROXY_REQUEST_BINDING, 28), emptySet(), setOf(3)).use { pipeline ->
                 TerrainGpu(context).use { gpu ->
@@ -163,7 +162,7 @@ class LazyOnDemandBlasVulkanTest {
 
                     fun hitDistance() = MemoryStack.stackPush().use { stack ->
                         val host = stack.malloc(Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
-                        distance.read(device, host)
+                        distance.read(host)
                         host.getFloat(0)
                     }
 
@@ -277,9 +276,11 @@ class LazyOnDemandBlasVulkanTest {
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }
+                VulkanMemory.createAllocator(device)
+                cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
                 vkGetDeviceQueue(device, family, 0, pointer)
                 val queue = VkQueue(pointer[0], device)
-                BlasSizer.setContext(device, physical, VulkanAlignments.query(device, physical))
+                BlasSizer.setContext(device)
                 cleanup.addFirst { BlasSizer.clear() }
                 val poolInfo = VkCommandPoolCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
                     .queueFamilyIndex(family).flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)

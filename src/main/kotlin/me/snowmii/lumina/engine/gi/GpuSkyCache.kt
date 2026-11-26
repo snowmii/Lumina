@@ -5,15 +5,14 @@ import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.VK10
 
 internal class GpuSkyCache(context: VulkanContext) : AutoCloseable {
-    private val device = context.requireVkDevice()
     private val buffer = DeviceBuffer.createDeviceLocal(
-        device, context.requireVkPhysicalDevice(), BYTE_SIZE.toLong(),
+        context.requireVkDevice(), BYTE_SIZE.toLong(),
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false,
     )
 
     fun handle(): Long = buffer.handle()
 
-    override fun close() = buffer.destroy(device)
+    override fun close() = buffer.close()
 
     companion object {
         const val WIDTH = 256

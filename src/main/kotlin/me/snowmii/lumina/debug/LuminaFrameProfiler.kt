@@ -72,29 +72,33 @@ object LuminaFrameProfiler {
             capture?.finish("Client stopped before capture completed")
         }
         VulkanContext.onRegistered { context ->
-            val previous = state
-            state = null
-            frameCpu = null
-            worldCpu = null
-            updateCpu = null
-            extractCpu = null
-            renderCpu = null
-            frameGpu = null
-            worldGpu = null
-            pendingGpuSpans = 0L
-            droppedGpuSpans = 0L
-            cpuFrames.clear()
-            gpuFrames.clear()
-            wallIntervals.clear()
-            lastFrameNanos = 0L
-            cachedDebugLines = emptyList()
-            lastDebugComputeNanos = 0L
-            runCatching { previous?.profiler?.close() }
+            close()
             runCatching {
                 val profiler = Profiler.create(context, Profiler.Config(1024))
                 state = State(context, profiler, Zone.entries.associateWith { profiler.label(it.text) })
             }.onFailure { logger.warn("Frame profiler unavailable", it) }
         }
+    }
+
+    fun close() {
+        val previous = state
+        state = null
+        frameCpu = null
+        worldCpu = null
+        updateCpu = null
+        extractCpu = null
+        renderCpu = null
+        frameGpu = null
+        worldGpu = null
+        pendingGpuSpans = 0L
+        droppedGpuSpans = 0L
+        cpuFrames.clear()
+        gpuFrames.clear()
+        wallIntervals.clear()
+        lastFrameNanos = 0L
+        cachedDebugLines = emptyList()
+        lastDebugComputeNanos = 0L
+        runCatching { previous?.profiler?.close() }
     }
 
     @JvmStatic

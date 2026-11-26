@@ -201,6 +201,10 @@ class TerrainSections {
     internal fun replaceBlas(section: Section, blas: TerrainBlas) {
         section.blas?.let(retired::add)
         section.blas = blas
+        markSlotDirty(section)
+    }
+
+    internal fun markSlotDirty(section: Section) {
         if (section.slot >= 0) changed.set(section.slot)
         sceneRevision++
     }

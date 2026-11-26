@@ -1,11 +1,13 @@
 package me.snowmii.lumina.engine
 
+import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
+import org.lwjgl.util.vma.Vma
+import org.lwjgl.util.vma.VmaAllocationCreateInfo
+import org.lwjgl.util.vma.VmaAllocationInfo
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
@@ -13,17 +15,13 @@ import org.lwjgl.vulkan.VkImageCopy
 import org.lwjgl.vulkan.VkImageCreateInfo
 import org.lwjgl.vulkan.VkImageMemoryBarrier
 import org.lwjgl.vulkan.VkImageViewCreateInfo
-import org.lwjgl.vulkan.VkMemoryAllocateInfo
 import org.lwjgl.vulkan.VkMemoryBarrier
-import org.lwjgl.vulkan.VkMemoryRequirements
-import org.lwjgl.vulkan.VkPhysicalDevice
 
 class HardwareRayOutput(
     private val context: VulkanContext,
     private val format: Int = VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
 ) : AutoCloseable {
     private val device: VkDevice = context.requireVkDevice()
-    private val physicalDevice: VkPhysicalDevice = context.requireVkPhysicalDevice()
 
     private var width = 0
     private var height = 0
@@ -143,81 +141,48 @@ class HardwareRayOutput(
         }
     }
 
-    private fun createImage() {
-        val imageInfo = VkImageCreateInfo.calloc()
-        val imageHandle = MemoryUtil.memAllocLong(1)
-        try {
-            imageInfo.sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-            imageInfo.imageType(VK10.VK_IMAGE_TYPE_2D)
-            imageInfo.format(format)
-            imageInfo.extent().set(width, height, 1)
-            imageInfo.mipLevels(1)
-            imageInfo.arrayLayers(1)
-            imageInfo.samples(VK10.VK_SAMPLE_COUNT_1_BIT)
-            imageInfo.tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
-            imageInfo.usage(
+    private fun createImage() = MemoryStack.stackPush().use { stack ->
+        val vma = VulkanMemory.allocatorOf(device)
+        val imageInfo = VkImageCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+            .imageType(VK10.VK_IMAGE_TYPE_2D)
+            .format(format)
+            .mipLevels(1)
+            .arrayLayers(1)
+            .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+            .tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+            .usage(
                 VK10.VK_IMAGE_USAGE_STORAGE_BIT
                     or VK10.VK_IMAGE_USAGE_SAMPLED_BIT
                     or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
             )
-            imageInfo.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
-            imageInfo.initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
-            VulkanMemory.checkVk(VK10.vkCreateImage(device, imageInfo, null, imageHandle), "vkCreateImage")
-            image = imageHandle.get(0)
-        } finally {
-            imageInfo.free()
-            MemoryUtil.memFree(imageHandle)
-        }
+            .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+            .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+        imageInfo.extent().set(width, height, 1)
+        val placement = VmaAllocationCreateInfo.calloc(stack)
+            .usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
+            .requiredFlags(VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        val handle = stack.mallocLong(1)
+        val allocation = stack.mallocPointer(1)
+        val info = VmaAllocationInfo.calloc(stack)
+        VulkanMemory.checkVk(Vma.vmaCreateImage(vma, imageInfo, placement, handle, allocation, info), "vmaCreateImage")
+        image = handle[0]
+        memory = allocation[0]
+        GpuMemoryLedger.record(vma, memory, info.size(), info.memoryType())
 
-        val requirements = VkMemoryRequirements.calloc()
-        try {
-            VK10.vkGetImageMemoryRequirements(device, image, requirements)
-            val memoryHandle = MemoryUtil.memAllocLong(1)
-            try {
-                val allocateInfo = VkMemoryAllocateInfo.calloc()
-                try {
-                    allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    allocateInfo.allocationSize(requirements.size())
-                    allocateInfo.memoryTypeIndex(
-                        VulkanMemory.findMemoryType(
-                            physicalDevice,
-                            requirements.memoryTypeBits(),
-                            VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                        )
-                    )
-                    VulkanMemory.checkVk(VK10.vkAllocateMemory(device, allocateInfo, null, memoryHandle), "vkAllocateMemory")
-                    memory = memoryHandle.get(0)
-                    GpuMemoryLedger.record(memory, requirements.size(), physicalDevice, allocateInfo.memoryTypeIndex())
-                } finally {
-                    allocateInfo.free()
-                }
-                VulkanMemory.checkVk(VK10.vkBindImageMemory(device, image, memory, 0), "vkBindImageMemory")
-            } finally {
-                MemoryUtil.memFree(memoryHandle)
-            }
-        } finally {
-            requirements.free()
-        }
-
-        val viewInfo = VkImageViewCreateInfo.calloc()
-        val viewHandle = MemoryUtil.memAllocLong(1)
-        try {
-            viewInfo.sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
-            viewInfo.image(image)
-            viewInfo.viewType(VK10.VK_IMAGE_VIEW_TYPE_2D)
-            viewInfo.format(format)
-            viewInfo.subresourceRange()
-                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                .baseMipLevel(0)
-                .levelCount(1)
-                .baseArrayLayer(0)
-                .layerCount(1)
-            VulkanMemory.checkVk(VK10.vkCreateImageView(device, viewInfo, null, viewHandle), "vkCreateImageView")
-            imageView = viewHandle.get(0)
-        } finally {
-            viewInfo.free()
-            MemoryUtil.memFree(viewHandle)
-        }
+        val viewInfo = VkImageViewCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+            .image(image)
+            .viewType(VK10.VK_IMAGE_VIEW_TYPE_2D)
+            .format(format)
+        viewInfo.subresourceRange()
+            .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+            .baseMipLevel(0)
+            .levelCount(1)
+            .baseArrayLayer(0)
+            .layerCount(1)
+        VulkanMemory.checkVk(VK10.vkCreateImageView(device, viewInfo, null, handle), "vkCreateImageView")
+        imageView = handle[0]
     }
 
     private fun retireImage() {
@@ -236,11 +201,8 @@ class HardwareRayOutput(
 
     private fun destroyImage(view: Long, target: Long, allocation: Long) {
         if (view != 0L) VK10.vkDestroyImageView(device, view, null)
-        if (target != 0L) VK10.vkDestroyImage(device, target, null)
-        if (allocation != 0L) {
-            GpuMemoryLedger.release(allocation)
-            VK10.vkFreeMemory(device, allocation, null)
-        }
+        if (allocation != 0L) GpuMemoryLedger.release(allocation)
+        if (target != 0L || allocation != 0L) Vma.vmaDestroyImage(VulkanMemory.allocatorOf(device), target, allocation)
     }
 
     override fun close() {

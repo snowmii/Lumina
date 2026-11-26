@@ -15,9 +15,7 @@ class AccelerationStructure private constructor(
 
     fun deviceAddress(): Long = deviceAddress
 
-    override fun close() = destroy()
-
-    fun destroy() {
+    override fun close() {
         val handleToDestroy = handle
         handle = 0L
         if (handleToDestroy != 0L) {
@@ -27,23 +25,20 @@ class AccelerationStructure private constructor(
 
     companion object {
         @JvmStatic
-        fun createOnRange(device: VkDevice, storage: BufferRange, type: Int): AccelerationStructure =
-            createOnRange(device, storage.buffer, storage.offset, storage.size, type)
+        fun create(device: VkDevice, storage: DeviceBuffer, type: Int, size: Long = storage.size()): AccelerationStructure {
+            require(size in 1L..storage.size()) { "Acceleration structure size $size exceeds storage buffer ${storage.size()}" }
+            return createOnHandle(device, storage.handle(), size, type)
+        }
 
         @JvmStatic
-        fun createOnRange(device: VkDevice, storage: DeviceBuffer, offset: Long, size: Long, type: Int): AccelerationStructure {
-            require(offset >= 0L && size > 0L && offset <= storage.size() - size) {
-                "Acceleration structure range exceeds storage buffer"
-            }
-            VulkanAlignments.requireAligned(
-                offset, VulkanAlignments.MIN_ACCELERATION_STRUCTURE_STORAGE, "Acceleration structure storage offset",
-            )
+        fun createOnHandle(device: VkDevice, bufferHandle: Long, size: Long, type: Int): AccelerationStructure {
+            require(size > 0L) { "Acceleration structure size must be positive" }
             var handle = 0L
             try {
                 return MemoryStack.stackPush().use { stack ->
                     val info = VkAccelerationStructureCreateInfoKHR.calloc(stack)
                         .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR)
-                        .buffer(storage.handle()).offset(offset).size(size).type(type)
+                        .buffer(bufferHandle).offset(0L).size(size).type(type)
                     val handleOut = stack.mallocLong(1)
                     VulkanMemory.checkVk(
                         KHRAccelerationStructure.vkCreateAccelerationStructureKHR(device, info, null, handleOut),

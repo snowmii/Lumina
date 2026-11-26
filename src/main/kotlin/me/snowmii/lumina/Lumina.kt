@@ -114,6 +114,13 @@ object Lumina : ClientModInitializer {
         worldRendered = true
         if (LuminaConfig.enabled) luminaRenderer.render()
     }
+
+    @JvmStatic
+    fun closeGpu() {
+        runCatching { HardwarePathTracer.close() }
+        runCatching { TerrainAccel.close() }
+        runCatching { LuminaFrameProfiler.close() }
+    }
 }
 
 private object LuminaDebugEntry : DebugScreenEntry {

@@ -229,8 +229,6 @@ class LuminaRenderer {
         TerrainAccel.invalidate(terrain)
     }
 
-    fun reclaimReloadGeometry() = TerrainAccel.reclaimReloadGeometry()
-
     fun accelDebugSnapshot() = TerrainAccel.debugSnapshot(terrain)
 
     fun onLevelChange(newLevel: ClientLevel?) {

@@ -1,14 +1,14 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 
 class PathTraceState(private val context: VulkanContext) : AutoCloseable {
-    internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
+    internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(),
         16L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
     internal val skyCache = GpuSkyCache(context)
     internal var skySettings: FloatArray? = null
@@ -32,10 +32,10 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
             Math.multiplyExact(pixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL),
             PATH_HEADER_BYTES,
         )
-        val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(), context.requireVkPhysicalDevice(),
+        val replacement = DeviceBuffer.createDeviceLocal(context.requireVkDevice(),
             bytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT or
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
-        current?.let { old -> context.retire(context.lastSubmittedToken()) { old.destroy(context.requireVkDevice()) } }
+        current?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
         primaryHits = replacement
         primaryHitPixels = pixels
         primaryHitsZeroed = false
@@ -45,28 +45,16 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal fun clearPrimaryHitsIfNeeded(commandBuffer: VkCommandBuffer) {
         if (primaryHitsZeroed) return
         val buffer = primaryHits ?: return
+        GpuBarriers.memory(
+            commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+        )
+        VK10.vkCmdFillBuffer(commandBuffer, buffer.handle(), 0L, VK10.VK_WHOLE_SIZE, 0)
+        GpuBarriers.memory(
+            commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+        )
         MemoryStack.stackPush().use { stack ->
-            val pre = VkMemoryBarrier.calloc(1, stack)
-            pre[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, pre, null, null,
-            )
-            VK10.vkCmdFillBuffer(commandBuffer, buffer.handle(), 0L, VK10.VK_WHOLE_SIZE, 0)
-            val fillToUpdate = VkMemoryBarrier.calloc(1, stack)
-            fillToUpdate[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, fillToUpdate, null, null,
-            )
             val headers = stack.ints(
                 0, 1, 1, 0,
                 0, 1, 1, 0,
@@ -78,17 +66,11 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
                 Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL),
                 headers,
             )
-            val post = VkMemoryBarrier.calloc(1, stack)
-            post[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(
-                commandBuffer,
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                0, post, null, null,
-            )
         }
+        GpuBarriers.memory(
+            commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
         primaryHitsZeroed = true
     }
 
@@ -133,8 +115,8 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         sharc?.close()
         sharc = null
         skyCache.close()
-        primaryHits?.destroy(context.requireVkDevice())
+        primaryHits?.close()
         primaryHits = null
-        unusedStorage.destroy(context.requireVkDevice())
+        unusedStorage.close()
     }
 }

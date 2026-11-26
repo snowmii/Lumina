@@ -7,9 +7,6 @@ internal const val SECTION_BLOCK_SIZE = 16
 private const val VERTEX_FLOATS_PER_TRIANGLE = 9
 private const val POSITION_COMPONENTS = 3
 
-internal fun budgetAligned(size: Long, alignment: Long): Long =
-    (size + alignment - 1L) and -alignment
-
 internal fun computeSectionDebugBounds(
     sectionX: Int,
     sectionY: Int,

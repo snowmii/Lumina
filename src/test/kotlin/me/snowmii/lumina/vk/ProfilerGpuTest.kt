@@ -42,6 +42,7 @@ class ProfilerGpuTest {
                     .pQueueCreateInfos(queues).pNext(features.address())
                 VulkanMemory.checkVk(VK10.vkCreateDevice(physical, deviceInfo, null, pointer), "test device")
                 val device = VkDevice(pointer[0], physical, deviceInfo)
+                VulkanMemory.createAllocator(device)
                 try {
                     VK10.vkGetDeviceQueue(device, family, 0, pointer)
                     val queue = VkQueue(pointer[0], device)
@@ -106,7 +107,7 @@ class ProfilerGpuTest {
                             assertTrue(profiler.snapshot().spans.isEmpty(), "exhausted frames must not become partial averages")
                             assertEquals(1L, profiler.snapshot().droppedGpuSpans)
                             val buffer = DeviceBuffer.createDeviceLocal(
-                                device, physical, 8L * 1024 * 1024, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
+                                device, 8L * 1024 * 1024, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
                             )
                             try {
                                 val begin = context.allocateRecordingCommandBuffer()
@@ -149,7 +150,7 @@ class ProfilerGpuTest {
                                 assertTrue(startDelta + copy.durationNanos + 2 >= taker.durationNanos,
                                     "the following BOTTOM timestamp must include preceding work completion")
                             } finally {
-                                buffer.destroy(device)
+                                buffer.close()
                             }
                         }
                         Profiler.create(context, Profiler.Config(35)).use { profiler ->
@@ -176,6 +177,7 @@ class ProfilerGpuTest {
                         VK10.vkDestroyCommandPool(device, pool, null)
                     }
                 } finally {
+                    VulkanMemory.destroyAllocator(device)
                     VK10.vkDestroyDevice(device, null)
                 }
             } finally {

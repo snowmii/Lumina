@@ -65,7 +65,6 @@ class HardwareRayPipeline(
     private var frameSlot = 0
     private var settingsBinding = 0L
     private val cachedBindings = arrayOfNulls<FrameBindings>(SETTINGS_RING)
-    private val physicalDevice = context.requireVkPhysicalDevice()
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
@@ -112,21 +111,14 @@ class HardwareRayPipeline(
         }
         sampler = if (bindingSource == null) createSampler() else VK10.VK_NULL_HANDLE
         settingsRing = Array(if (bindingSource == null) SETTINGS_RING else 0) {
-            DeviceBuffer.create(
-                device,
-                physicalDevice,
-                SETTINGS_SIZE.toLong(),
-                VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                false,
-            ).also { it.mapPersistently(device) }
+            DeviceBuffer.createHostVisible(device, SETTINGS_SIZE.toLong(), VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
         }
     }
 
     fun writeSettings(data: ByteBuffer, slot: Int) {
         require(slot in 0..<SETTINGS_RING) { "invalid descriptor ring slot $slot" }
         frameSlot = slot
-        settingsRing[frameSlot].write(device, data)
+        settingsRing[frameSlot].write(data)
         settingsBinding = settingsRing[frameSlot].handle()
     }
 
@@ -545,7 +537,7 @@ class HardwareRayPipeline(
     }
 
     override fun close() {
-        settingsRing.forEach { it.destroy(device) }
+        settingsRing.forEach(DeviceBuffer::close)
         if (bindingSource == null) VK10.vkDestroySampler(device, sampler, null)
         if (bindingSource == null) VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
         pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
