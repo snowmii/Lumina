@@ -43,15 +43,4 @@ class CompiledMeshCaptureTest {
             }
         }
     }
-
-    @Test
-    fun meshCaptureRetainsOriginalEpochAndRevision() {
-        val epoch = GeometryStore.epoch()
-        val revision = GeometryCapture.beginMeshCapture()
-        GeometryStore.clear()
-        val capture = GeometryCapture.finish()
-        assertEquals(epoch, capture.epoch)
-        assertEquals(revision, capture.sourceRevision)
-        assertEquals(CanonicalCapture.EMPTY, GeometryCapture.finish())
-    }
 }

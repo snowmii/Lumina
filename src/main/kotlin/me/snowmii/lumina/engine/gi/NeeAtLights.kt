@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.engine.HardwareRayPipeline
-import me.snowmii.lumina.engine.accel.HardwareRayScene
+import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
@@ -110,7 +110,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
     }
 
-    private fun schedule(scene: HardwareRayScene, frame: PathTraceFrame) {
+    private fun schedule(scene: TerrainSections, frame: PathTraceFrame) {
         if (job == null && scene.sceneRevision != revision) {
             val requestedRevision = scene.sceneRevision
             val currentEmissiveRev = scene.emissiveRevision
@@ -166,7 +166,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
     }
 
-    fun prepare(command: VkCommandBuffer, slot: Int, frame: PathTraceFrame, scene: HardwareRayScene,
+    fun prepare(command: VkCommandBuffer, slot: Int, frame: PathTraceFrame, scene: TerrainSections,
                 skyChanged: Boolean): Long {
         catalogCopySlot = -1
         poll()

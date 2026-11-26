@@ -33,9 +33,8 @@ class ThinSheetCaptureTest {
     private fun capture(behind: BlockState): PackedTriangles {
         val region = region(mapOf(behindFace to behind))
         lateinit var packed: PackedTriangles
-        captureSectionQuads(region, BlockPos.ZERO, 0L, 0L, publish = { capture ->
-            val fallback = capture.fallback
-            packed = PackedTriangles(fallback.count, fallback.posUvLight.copyOf(), fallback.meta.copyOf())
+        captureSectionQuads(region, BlockPos.ZERO, publish = { borrowed ->
+            packed = PackedTriangles(borrowed.count, borrowed.posUvLight.copyOf(), borrowed.meta.copyOf())
         }) { consumer ->
             consumer.accept(
                 ChunkSectionLayer.SOLID, faceQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0,

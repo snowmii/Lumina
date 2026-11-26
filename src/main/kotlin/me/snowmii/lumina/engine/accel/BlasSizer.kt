@@ -69,10 +69,11 @@ internal object BlasSizer {
         opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
         micromapHandle: Long = 0L,
     ): BlasSizing {
-        val dev = activeDevice ?: return BlasSizing(counts.sum() * 64L, counts.sum() * 64L)
+        val sum = counts.sum()
+        if (sum == 0) return BlasSizing.EMPTY
+        val dev = checkNotNull(activeDevice) { "Non-empty terrain BLAS sizing requires a Vulkan device" }
         return MemoryStack.stackPush().use { stack ->
             val geom = VkAccelerationStructureGeometryKHR.calloc(counts.size, stack)
-            val sum = counts.sum()
             for (i in counts.indices) {
                 fillTriangleGeom(
                     stack,
@@ -103,29 +104,5 @@ internal object BlasSizer {
             BlasSizing(max(sizes.buildScratchSize(), micromap.scratchBytes),
                 sizes.accelerationStructureSize(), micromap.storageBytes)
         }
-    }
-
-    fun computeCost(
-        prepared: PreparedBlas,
-        fallbackRecordWords: Int,
-        sizing: BlasSizing,
-        opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
-    ): AccelerationBuildCost {
-        val alignments = activeAlignments
-        val addressAlignment = alignments?.bufferDeviceAddress ?: 64L
-        val storageAlignment = alignments?.accelerationStructureStorage ?: 256L
-        val scratchAlignment = alignments?.scratch ?: 128L
-        val vertices = budgetAligned(prepared.vertices.size.toLong() * Float.SIZE_BYTES, addressAlignment)
-        val metadata = budgetAligned(fallbackRecordWords.toLong() * Int.SIZE_BYTES, addressAlignment)
-        return AccelerationBuildCost(
-            triangles = prepared.triangleCount,
-            stagingBytes = vertices + metadata + opacity.uploadBytes,
-            expandedVertexBytes = vertices + opacity.uploadBytes,
-            metadataBytes = metadata,
-            accelerationStorageBytes = budgetAligned(sizing.storageBytes, storageAlignment) +
-                budgetAligned(sizing.micromapStorageBytes, OpacityMicromapData.ALIGNMENT),
-            instanceBytes = 0L,
-            scratchBytes = budgetAligned(sizing.scratchBytes, scratchAlignment),
-        )
     }
 }

@@ -1,25 +1,22 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.GpuCompletionToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AccelerationOwnershipTest {
-    private class RetirementContext {
-        private val callbacks = ArrayList<Runnable>()
-        val context = VulkanContext.fromNativeHandles(4L, 0, { null }, { }, { callbacks += it })
-        private val tokens = listOf(context.lastSubmittedToken()) + (1..12).map { context.enqueueOnEngineEncoder(null) }
-        fun token(value: Int): GpuCompletionToken = tokens[value]
-        fun collect(value: Int) {
-            while (context.completedToken().value < value) callbacks.removeFirst().run()
-        }
+    @Test
+    fun arenaChunkDoublesWithinHalfTheBudgetHeadroom() {
+        assertEquals(64L, arenaChunkBytes(needed = 8, reserved = 64, headroom = Long.MAX_VALUE))
+        assertEquals(40L, arenaChunkBytes(needed = 8, reserved = 64, headroom = 80))
+        assertEquals(30L, arenaChunkBytes(needed = 30, reserved = 64, headroom = 40))
+        assertNull(arenaChunkBytes(needed = 50, reserved = 64, headroom = 40))
     }
+
     @Test
     fun bestFitUsesSmallestSufficientHole() {
         val allocator = BestFitSuballocator(128)
@@ -118,39 +115,6 @@ class AccelerationOwnershipTest {
     }
 
     @Test
-    fun buildPlannerUsesFullTransientArenaBudget() {
-        val cap = 96L * 1024L * 1024L
-        val planner = AccelerationBuildPlanner(maxBuilds = 1, maxTriangles = 1, maxTransientBytes = cap)
-        val cost = AccelerationBuildCost(1, cap, 0, 0, 0, 0, 0)
-        assertTrue(planner.admit(cost))
-        assertTrue(!planner.admit(cost.copy(stagingBytes = 1)))
-    }
-
-    @Test
-    fun buildPlannerRejectsWorkWhenAnyFixedBudgetWouldOverflow() {
-        val planner = AccelerationBuildPlanner(maxBuilds = 2, maxTriangles = 10, maxTransientBytes = 100)
-        fun cost(triangles: Int, bytes: Long) = AccelerationBuildCost(
-            triangles, bytes, 0, 0, 0, 0, 0,
-        )
-
-        assertTrue(planner.admit(cost(4, 40)))
-        assertTrue(!planner.admit(cost(7, 10)))
-        assertTrue(!planner.admit(cost(1, 61)))
-        assertTrue(planner.admit(cost(6, 60)))
-        assertTrue(!planner.admit(cost(0, 0)))
-        assertEquals(100, planner.transientBytes)
-    }
-
-    @Test
-    fun transientLimitIncludesTlasReservation() {
-        val planner = AccelerationBuildPlanner(4, 30_000, 100)
-        assertTrue(planner.reserveTransient(20))
-        assertTrue(!planner.admit(AccelerationBuildCost(30_001, 81, 0, 0, 0, 0, 0)))
-        assertTrue(planner.admit(AccelerationBuildCost(30_001, 80, 0, 0, 0, 0, 0)))
-        assertTrue(!planner.admit(AccelerationBuildCost(1, 0, 0, 0, 0, 0, 0)))
-    }
-
-    @Test
     fun completionRingDefersInsteadOfReusingBusySlots() {
         val ring = CompletionRing(3)
         val completed = GpuCompletionToken(1, 0)
@@ -163,95 +127,5 @@ class AccelerationOwnershipTest {
 
         assertNull(ring.acquire(completed, third))
         assertEquals(1, ring.deferrals)
-    }
-
-    @Test
-    fun sceneSnapshotRetiresOnlyWhenLastUseCompletesAndPinCloses() {
-        var destroyed = false
-        val retirement = RetirementContext()
-        val context = retirement.context
-        val resource = object : SnapshotResource(retirement.token(2)) {
-            override fun close() {
-                destroyed = true
-            }
-        }
-        val snapshot = SceneSnapshot(mapOf(42L to resource))
-        val pin = snapshot.pin()
-        val otherPin = snapshot.pin()
-        snapshot.release(context)
-        assertFalse(destroyed)
-
-        pin.markSubmitted(retirement.token(5))
-        pin.markSubmitted(retirement.token(3))
-        pin.close(context)
-        otherPin.markSubmitted(retirement.token(4))
-        otherPin.close(context)
-        assertFalse(destroyed)
-
-        retirement.collect(4)
-        assertFalse(destroyed)
-
-        retirement.collect(5)
-        assertTrue(destroyed)
-    }
-
-    @Test
-    fun sharedResourceWaitsForBothSnapshotsAndLatestOwnerUse() {
-        var destroyed = 0
-        val retirement = RetirementContext()
-        val context = retirement.context
-        val resource = object : SnapshotResource(retirement.token(0)) {
-            override fun close() { destroyed++ }
-        }
-        val first = SceneSnapshot(mapOf(1L to resource))
-        val second = SceneSnapshot(mapOf(1L to resource))
-        val pin = first.pin()
-        first.markUsed(retirement.token(9))
-        pin.markSubmitted(retirement.token(4))
-        pin.close(context)
-        pin.close(context)
-        first.release(context)
-        retirement.collect(8)
-        assertEquals(0, destroyed)
-        second.markUsed(retirement.token(6))
-        second.release(context)
-        retirement.collect(8)
-        assertEquals(0, destroyed)
-        retirement.collect(9)
-        assertEquals(1, destroyed)
-    }
-
-    @Test
-    fun successorPreservesPinnedResourcesAndLatestSharedGroupUse() {
-        val destroyed = ArrayList<Int>()
-        val retirement = RetirementContext()
-        val context = retirement.context
-        fun resource(id: Int) = object : SnapshotResource(retirement.token(0)) {
-            override fun close() { destroyed += id }
-        }
-        val original = resource(1)
-        val unchanged = resource(2)
-        val replacement = resource(3)
-        val first = SceneSnapshot(mapOf(1L to original, 2L to unchanged))
-        val pin = first.pin()
-        val second = first.successor(mapOf(1L to replacement, 2L to unchanged), setOf(1L))
-        first.release(context)
-        second.markUsed(retirement.token(8))
-        pin.markSubmitted(retirement.token(10))
-        pin.close(context)
-        retirement.collect(9)
-        assertTrue(destroyed.isEmpty())
-        retirement.collect(10)
-        assertEquals(listOf(1), destroyed)
-        val third = second.successor(mapOf(2L to unchanged), setOf(1L))
-        second.release(context)
-        retirement.collect(10)
-        assertEquals(setOf(1, 3), destroyed.toSet())
-        third.markUsed(retirement.token(12))
-        third.release(context)
-        retirement.collect(11)
-        assertEquals(setOf(1, 3), destroyed.toSet())
-        retirement.collect(12)
-        assertEquals(setOf(1, 2, 3), destroyed.toSet())
     }
 }

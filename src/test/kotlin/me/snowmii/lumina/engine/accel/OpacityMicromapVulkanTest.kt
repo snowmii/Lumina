@@ -232,7 +232,7 @@ class OpacityMicromapVulkanTest {
                     VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
                     VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT or VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
-                val arena = GpuBufferArena(device, physical, 4L * 1024 * 1024, usage, true)
+                val arena = GpuBufferArena(device, { Long.MAX_VALUE }) { DeviceBuffer.createDeviceLocal(device, physical, it, usage, true) }
                 cleanup.addFirst { arena.close() }
                 fun alloc(size: Long, alignment: Long): GpuBufferArena.Slice = arena.allocate(size, alignment).also {
                     cleanup.addFirst { it.close() }

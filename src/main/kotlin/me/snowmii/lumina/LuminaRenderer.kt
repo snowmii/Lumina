@@ -9,19 +9,16 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
-import me.snowmii.lumina.engine.accel.HardwareRayScene
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
-import me.snowmii.lumina.engine.geometry.CanonicalCapture
-import me.snowmii.lumina.engine.geometry.GeometryStore
-import me.snowmii.lumina.engine.geometry.captureSectionMeshes
 import me.snowmii.lumina.engine.gi.PathTraceFrame
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import net.minecraft.client.Minecraft
-import net.minecraft.client.renderer.chunk.RenderSectionRegion
-import net.minecraft.client.renderer.chunk.SectionCompiler
+import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
@@ -46,7 +43,7 @@ internal fun effectiveEyeInView(
 
 class LuminaRenderer {
     private val mc get() = Minecraft.getInstance()
-    private val hwRayScene = HardwareRayScene()
+    private val terrain = TerrainSections()
     private var width = 0
     private var height = 0
     private var targets: Target? = null
@@ -100,9 +97,13 @@ class LuminaRenderer {
             DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
         }
 
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { hwRayScene.upload() }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECLAIM).use {
-            HardwareRayAcceleration.beginFrame()
+        val cameraPosition = mc.gameRenderer.mainCamera().position()
+        val renderDistanceBlocks = mc.options.effectiveRenderDistance * SectionPos.SECTION_SIZE
+        val terrainReady = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECLAIM).use {
+            TerrainAccel.beginFrame(terrain)
+        }
+        if (terrainReady) {
+            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
         }
 
         if (hasSkyLight) {
@@ -113,14 +114,13 @@ class LuminaRenderer {
         mc.gameRenderer.mainCamera().getViewRotationMatrix(scratchViewToWorld).invert()
         scratchBaseProjection.set(mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.projectionMatrix)
         effectiveEyeInView(scratchBaseProjection, levelProjectionMatrix, scratchViewEyeOffset, scratchInvMat)
-        val cameraPosition = mc.gameRenderer.mainCamera().position()
         val noisy = currentTargets.view
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val materialAtlas = PbrMaterialAtlases.textureView
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
-            HardwareRayAcceleration.prepare(hwRayScene, cameraPosition.x, cameraPosition.y, cameraPosition.z)
+        if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
+            TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks)
         }
-        val anchor = HardwareRayAcceleration.worldAnchor()
+        val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
             HardwareRaySupport.lastGiverTakerHardware = false
             if (Lumina.skipsWorldRaster()) clearColor(color.texture())
@@ -154,7 +154,7 @@ class LuminaRenderer {
                         frameIndex = currentFrameIndex,
                         takerMaxBounces = LuminaConfig.takerMaxBounces,
                         blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
-                        accelMaxDistance = LuminaConfig.accelBlockRadius.toFloat(),
+                        accelMaxDistance = renderDistanceBlocks.toFloat(),
                         transparentIor = LuminaConfig.transparentIor.toFloat(),
                         takerSamplesPerPixel = LuminaConfig.takerSamplesPerPixel,
                         russianRoulette = LuminaConfig.russianRoulette,
@@ -162,7 +162,7 @@ class LuminaRenderer {
                             DLSSIntegration.specularReprojection()
                         } else null,
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
-                        neeAtScene = hwRayScene,
+                        neeAtScene = terrain,
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = currentMipBias(width),
                         rainWetness = rainWetness.update(
@@ -208,69 +208,46 @@ class LuminaRenderer {
 
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
-    fun markBlockChanged(pos: net.minecraft.core.BlockPos) {
-        if (!LuminaConfig.enabled) return
-        hwRayScene.markBlockChanged(pos)
+    fun markBlockChanged(level: ClientLevel, pos: BlockPos) {
+        if (LuminaConfig.enabled) terrain.markBlockChanged(level, pos)
     }
 
-    fun markSectionUncompiled(sectionKey: Long) {
-        hwRayScene.markUncompiled(sectionKey)
-    }
+    fun loadColumn(level: ClientLevel, x: Int, z: Int) = terrain.loadColumn(level, x, z)
 
-    fun beginSectionCapture(
-        sectionPos: SectionPos,
-        sourceRevision: Long,
-        lightEngine: net.minecraft.world.level.lighting.LevelLightEngine,
-    ): Boolean =
-        LuminaConfig.enabled && hwRayScene.markCaptureStarted(sectionPos.asLong(), sourceRevision, lightEngine)
+    fun unloadColumn(level: ClientLevel, x: Int, z: Int) = terrain.unloadColumn(level, x, z)
 
-    fun isSectionTraceable(pos: net.minecraft.core.BlockPos): Boolean {
+    fun dropUnloadedColumns(level: ClientLevel) = terrain.dropUnloadedColumns(level)
+
+    fun isSectionTraceable(pos: BlockPos): Boolean {
         val level = mc.level ?: return false
-        return hwRayScene.isSectionTraceable(level, pos)
-    }
-
-    fun captureSection(
-        sectionPos: SectionPos,
-        region: RenderSectionRegion,
-        results: SectionCompiler.Results,
-        canonical: CanonicalCapture = CanonicalCapture.EMPTY,
-    ) {
-        if (!LuminaConfig.enabled) return
-        val effectiveCanonical = if (canonical.epoch == Long.MIN_VALUE) {
-            canonical.copy(epoch = GeometryStore.epoch())
-        } else canonical
-        captureSectionMeshes(region, sectionPos.origin(), results, effectiveCanonical) { capture ->
-            hwRayScene.capture(sectionPos, capture)
-        }
-    }
-
-    fun refreshAccelRadius() {
-        hwRayScene.refreshAccelRadius()
+        return terrain.isSectionTraceable(level, pos)
     }
 
     fun invalidateGeometryEpoch() {
         requestHistoryReset()
-        HardwareRayAcceleration.invalidateForResourceReload()
-        GeometryStore.clear()
-        hwRayScene.invalidateGeometryEpoch()
+        terrain.rebuildAll()
+        TerrainAccel.invalidate(terrain)
     }
 
-    fun reclaimReloadGeometry() = HardwareRayAcceleration.reclaimReloadGeometry()
+    fun reclaimReloadGeometry() = TerrainAccel.reclaimReloadGeometry()
 
-    fun onLevelChange(newLevel: net.minecraft.client.multiplayer.ClientLevel?) {
+    fun accelDebugSnapshot() = TerrainAccel.debugSnapshot(terrain)
+
+    fun onLevelChange(newLevel: ClientLevel?) {
         LuminaExposure.reset()
         requestHistoryReset()
         projectionCaptured = false
-        hwRayScene.onLevelChange(newLevel)
+        terrain.onLevelChange(newLevel)
         if (newLevel == null) {
             val hadTargets = targets != null
             closeTargets()
             if (hadTargets) waitForRenderPearl()
             HardwarePathTracer.releaseWorldResources()
+            TerrainAccel.releaseWorld(terrain)
         } else {
             targets?.let { clearColor(it.texture) }
+            TerrainAccel.invalidate(terrain)
         }
-        HardwareRayAcceleration.invalidateForLevelChange(worldLeaving = newLevel == null)
     }
 
     private fun clearColor(texture: GpuTexture) {
@@ -290,7 +267,7 @@ class LuminaRenderer {
     }
 
     fun waitForGpuIdle() {
-        HardwareRayAcceleration.waitForDeviceIdle()
+        TerrainAccel.waitForDeviceIdle()
     }
 
     private fun currentMipBias(renderWidth: Int): Float = rasterMipBias(

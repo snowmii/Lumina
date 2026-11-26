@@ -6,7 +6,7 @@ import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.CompletionRing
-import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
+import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.HardwareRayOutput
 import me.snowmii.lumina.LuminaConfig
@@ -228,7 +228,7 @@ object HardwarePathTracer : AutoCloseable {
         val output = takerOutput ?: return false
         val referenceTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
         val descriptorSlot = descriptorRing.acquire(activeContext.completedToken()) ?: return false
-        val accelerationBindings = HardwareRayAcceleration.bindingsFor(activeContext) ?: return false
+        val accelerationBindings = TerrainAccel.bindingsFor(activeContext) ?: return false
         return try {
             if (frame.anchorVersion != accelerationBindings.anchorVersion) return false
             runCatching {
@@ -511,7 +511,7 @@ object HardwarePathTracer : AutoCloseable {
     private fun updateBindings(
         pipeline: HardwareRayPipeline,
         storageOutput: ImageBinding,
-        accelerationBindings: HardwareRayAcceleration.Bindings,
+        accelerationBindings: TerrainAccel.Bindings,
         storageGuides: Map<Int, ImageBinding>,
         profileBufferHandle: Long? = null,
     ) {

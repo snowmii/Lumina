@@ -33,6 +33,7 @@ internal class PipelineCapture(
     private var exportThread: Thread? = null
     private var lastProgressNanos: Long? = null
     private val settings = LinkedHashMap<Long, GpuCaptureSettings>()
+    private val accel = LinkedHashMap<Long, AccelCaptureStats>()
     private val timings = CaptureFrameTimings()
 
     init {
@@ -91,9 +92,14 @@ internal class PipelineCapture(
         if (!finished) timings.recordInterval(frame, nanos)
     }
     fun recordSettings(frame: Long, value: GpuCaptureSettings) {
-        if (finished) return
-        settings[frame] = value
-        while (settings.size > 256) settings.remove(settings.keys.first())
+        if (!finished) settings.putPending(frame, value)
+    }
+    fun recordAccel(frame: Long, value: AccelCaptureStats) {
+        if (!finished) accel.putPending(frame, value)
+    }
+    private fun <T> LinkedHashMap<Long, T>.putPending(frame: Long, value: T) {
+        this[frame] = value
+        while (size > 256) remove(keys.first())
     }
     val isActive: Boolean get() = !finished
     val instrumented = HashSet<Long>()
@@ -117,6 +123,7 @@ internal class PipelineCapture(
         for ((id, spans) in gpuByFrame) {
             if (spans.none { it.label.name in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
+            val frameAccel = accel.remove(id)
             val frameTiming = timings.take(id)
             val now = nanoTime()
             val start = firstRtNanos ?: now.also { firstRtNanos = it }
@@ -127,7 +134,8 @@ internal class PipelineCapture(
                 continue
             }
             frames += captureFrame(id, spans, snapshot.gpuNanosPerTick, elapsedNanos)
-                .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming)
+                .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming,
+                    accel = frameAccel)
             if (frames.size < frameCount) continue
             finish()
             return
@@ -142,7 +150,8 @@ internal data class GpuCaptureSettings(val width: Int, val height: Int, val boun
     val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
     val referenceMode: Boolean = false, val fixedSeed: Int? = null)
 internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
-    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null)
+    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val accel: AccelCaptureStats? = null)
+internal data class AccelCaptureStats(val blases: Int = 0, val stagedBytes: Long = 0L, val grownBytes: Long = 0L)
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
 
 internal class CaptureFrameTimings {

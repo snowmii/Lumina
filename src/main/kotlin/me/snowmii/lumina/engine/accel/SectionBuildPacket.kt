@@ -1,9 +1,9 @@
 package me.snowmii.lumina.engine.accel
 
+import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.AABB
 
 internal const val SECTION_BLOCK_SIZE = 16
-internal const val MAX_SCRATCH_BYTES = 64L * 1024L * 1024L
 private const val VERTEX_FLOATS_PER_TRIANGLE = 9
 private const val POSITION_COMPONENTS = 3
 
@@ -69,65 +69,19 @@ internal data class BlasSizing(val scratchBytes: Long, val storageBytes: Long, v
     companion object { val EMPTY = BlasSizing(0L, 0L) }
 }
 
-internal data class SectionBuildPacket(
+internal class SectionBuildPacket(
     val key: Long,
-    val epoch: Long,
-    val sectionX: Int,
-    val sectionY: Int,
-    val sectionZ: Int,
     val accel: SectionAccelArrays,
     val prepared: PreparedBlas,
-    val sourceRevision: Long,
-    val revision: Int,
-    val sizing: BlasSizing = BlasSizing.EMPTY,
-    val cost: AccelerationBuildCost = AccelerationBuildCost.EMPTY,
-    val debugBounds: AccelDebugBlas = computeSectionDebugBounds(sectionX, sectionY, sectionZ, prepared.triangleCount, prepared.vertices),
-    val incarnation: Long = 0L,
-    val opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
-)
-
-internal data class AccelerationBuildCost(
-    val triangles: Int,
-    val stagingBytes: Long,
-    val expandedVertexBytes: Long,
-    val metadataBytes: Long,
-    val accelerationStorageBytes: Long,
-    val instanceBytes: Long,
-    val scratchBytes: Long,
+    val sizing: BlasSizing,
+    val opacity: OpacityMicromapData,
+    val lights: IntArray,
 ) {
-    val transientBytes: Long
-        get() = stagingBytes + expandedVertexBytes + metadataBytes + accelerationStorageBytes + instanceBytes + scratchBytes
-
-    companion object { val EMPTY = AccelerationBuildCost(0, 0L, 0L, 0L, 0L, 0L, 0L) }
-}
-
-internal class AccelerationBuildPlanner(
-    private val maxBuilds: Int,
-    private val maxTriangles: Int,
-    private val maxTransientBytes: Long,
-) {
-    var builds: Int = 0
-        private set
-    var triangles: Int = 0
-        private set
-    var transientBytes: Long = 0L
-        private set
-
-    fun reserveTransient(bytes: Long): Boolean {
-        require(bytes >= 0L)
-        if (transientBytes > maxTransientBytes - bytes) return false
-        transientBytes += bytes
-        return true
-    }
-
-    fun admit(cost: AccelerationBuildCost, buildCount: Int = 1): Boolean {
-        require(buildCount >= 0)
-        if (maxBuilds <= 0 && buildCount > 0) return false
-        if (builds > 0 && (builds + buildCount > maxBuilds || triangles.toLong() + cost.triangles > maxTriangles) ||
-            transientBytes > maxTransientBytes - cost.transientBytes) return false
-        builds += buildCount
-        triangles += cost.triangles
-        transientBytes += cost.transientBytes
-        return true
-    }
+    val sectionX: Int get() = SectionPos.x(key)
+    val sectionY: Int get() = SectionPos.y(key)
+    val sectionZ: Int get() = SectionPos.z(key)
+    val empty: Boolean get() = prepared.triangleCount == 0
+    val debugBounds: AccelDebugBlas = computeSectionDebugBounds(
+        sectionX, sectionY, sectionZ, prepared.triangleCount, prepared.vertices,
+    ).copy(triangleVertices = FloatArray(0))
 }

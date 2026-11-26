@@ -5,29 +5,21 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.engine.accel.RayOnlySectionCompiler;
-import me.snowmii.lumina.engine.geometry.GeometryCapture;
-import me.snowmii.lumina.engine.geometry.RenderSectionRegionRevision;
 import me.snowmii.lumina.engine.material.TerrainLayerOutput;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
-import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
-import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.client.renderer.chunk.VisibilitySet;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(SectionCompiler.class)
 public abstract class SectionCompilerMixin {
@@ -79,33 +71,5 @@ public abstract class SectionCompilerMixin {
     )
     private VisibilitySet lumina$skipRayOnlyVisibility(VisGraph graph, Operation<VisibilitySet> original) {
         return (Object) this instanceof RayOnlySectionCompiler ? new VisibilitySet() : original.call(graph);
-    }
-
-    @Inject(method = "compile", at = @At("HEAD"))
-    private void lumina$beginGeometryCapture(
-        SectionPos sectionPos,
-        RenderSectionRegion region,
-        VertexSorting vertexSorting,
-        SectionBufferBuilderPack builders,
-        CallbackInfoReturnable<SectionCompiler.Results> cir
-    ) {
-        long sourceRevision = ((RenderSectionRegionRevision) region).lumina$snapshotRevision();
-        if (Lumina.luminaRenderer.beginSectionCapture(sectionPos, sourceRevision, region.getLightEngine())) {
-            GeometryCapture.beginMeshCapture(sourceRevision);
-        }
-    }
-
-    @Inject(method = "compile", at = @At("RETURN"))
-    private void lumina$captureHardwareRayScene(
-        SectionPos sectionPos,
-        RenderSectionRegion region,
-        VertexSorting vertexSorting,
-        SectionBufferBuilderPack builders,
-        CallbackInfoReturnable<SectionCompiler.Results> cir
-    ) {
-        var canonical = GeometryCapture.finish();
-        if (canonical.getSourceRevision() != Long.MIN_VALUE) {
-            Lumina.luminaRenderer.captureSection(sectionPos, region, cir.getReturnValue(), canonical);
-        }
     }
 }

@@ -1,6 +1,6 @@
 package me.snowmii.lumina.debug
 
-import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
+import me.snowmii.lumina.Lumina
 import net.minecraft.client.renderer.culling.Frustum
 import net.minecraft.client.renderer.debug.DebugRenderer
 import net.minecraft.gizmos.GizmoStyle
@@ -20,7 +20,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
         frustum: Frustum,
         partialTicks: Float,
     ) {
-        val snapshot = HardwareRayAcceleration.debugSnapshot() ?: return
+        val snapshot = Lumina.luminaRenderer.accelDebugSnapshot() ?: return
         if (!snapshot.ready || snapshot.blases.isEmpty()) return
 
         val origin = AABB(

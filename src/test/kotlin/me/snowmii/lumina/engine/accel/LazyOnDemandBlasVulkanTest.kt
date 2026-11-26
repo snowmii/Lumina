@@ -2,13 +2,13 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.engine.geometry.GeometryStore
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanAlignments
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.core.SectionPos
+import net.minecraft.world.phys.Vec3
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.EXTDebugUtils
@@ -84,15 +84,12 @@ import java.nio.ByteOrder
 import java.util.Collections
 import kotlin.collections.ArrayDeque
 import kotlin.collections.ArrayList
-import kotlin.collections.List
-import kotlin.collections.emptyList
 import kotlin.collections.emptySet
 import kotlin.collections.filterNot
 import kotlin.collections.first
 import kotlin.collections.forEach
 import kotlin.collections.isNotEmpty
 import kotlin.collections.joinToString
-import kotlin.collections.listOf
 import kotlin.collections.map
 import kotlin.collections.mapOf
 import kotlin.collections.plusAssign
@@ -108,9 +105,9 @@ class LazyOnDemandBlasVulkanTest {
         withVulkan(::checkProxyRealization)
     }
 
-    private fun checkProxyRealization(context: VulkanContext, withPending: (() -> Unit) -> Unit) {
-        val visible = SectionIdentity(SectionPos.asLong(0, 0, 0), 1)
-        val occluded = SectionIdentity(SectionPos.asLong(0, 0, -1), 2)
+    private fun checkProxyRealization(context: VulkanContext, holdCompletions: (Boolean) -> Unit) {
+        val visible = SectionPos.asLong(0, 0, 0)
+        val occluded = SectionPos.asLong(0, 0, -1)
         val device = context.requireVkDevice()
         val cleanup = ArrayDeque<() -> Unit>()
         try {
@@ -125,31 +122,35 @@ class LazyOnDemandBlasVulkanTest {
             cleanup.addFirst { distance.destroy(device) }
             HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
                 setOf(PathTraceLayout.PROXY_REQUEST_BINDING, 28), emptySet(), setOf(3)).use { pipeline ->
-                SceneAcceleration(context).use { scene ->
-                    fun update(proxies: List<SectionIdentity>, builds: List<SectionBuildPacket> = emptyList(), anchorX: Int = 0) {
-                        scene.beginFrame()
-                        val command = context.allocateRecordingCommandBuffer()
-                        assertTrue(scene.sync(builds, emptyList(), anchorX, 0, 0, 4, command, proxies))
-                        scene.markTransactionEnqueued(context.enqueueOnEngineEncoder(command))
-                        scene.commitUploads()
+                TerrainGpu(context).use { gpu ->
+                    val sections = TerrainSections()
+                    sections.refresh(occluded, onlyAir = false)
+                    sections.refresh(visible, onlyAir = false)
+
+                    fun frame(anchorX: Int = 0): StationaryWorldAnchor {
+                        val anchor = StationaryWorldAnchor.at(anchorX * SectionPos.SECTION_SIZE.toDouble(), 0.0, 0.0)
+                        gpu.beginFrame(sections)
+                        sections.acceptResults()
+                        assertTrue(gpu.update(sections, anchor, Vec3.ZERO))
+                        return anchor
                     }
 
-                    fun trace(anchorX: Int = 0) = requireNotNull(scene.pinCommittedScene()).use { pin ->
+                    fun trace(anchor: StationaryWorldAnchor, anchorX: Int = 0) = requireNotNull(gpu.bindings(anchor)).use { bindings ->
                         val command = context.allocateRecordingCommandBuffer()
-                        pin.clearProxyRequests(command)
+                        bindings.clearProxyRequests(command)
                         pipeline.updateFrameBindings(inputs.diffuse, inputs.diffuse, inputs.depth,
-                            tlas = scene.tlasHandle(),
-                            geometryTable = scene.geometryTableHandle(),
-                            geometryTableOffset = scene.geometryTableOffset(),
-                            geometryTableSize = scene.geometryTableSize(),
+                            tlas = bindings.tlasHandle,
+                            geometryTable = bindings.geometryTableHandle,
+                            geometryTableOffset = bindings.geometryTableOffset,
+                            geometryTableSize = bindings.geometryTableSize,
                             extraTextures = textures,
                             extraStorageBuffers = mapOf(
                                 PathTraceLayout.PROXY_REQUEST_BINDING to StorageBufferBinding(
-                                    pin.proxyRequestBufferHandle, 0, pin.proxyRequestSizeBytes),
+                                    bindings.proxyRequestBufferHandle, 0, bindings.proxyRequestSizeBytes),
                                 28 to StorageBufferBinding(distance.handle()),
                             ))
                         pipeline.dispatchGroups(command, 1, 1, anchorX)
-                        pin.recordProxyReadback(command)
+                        bindings.recordProxyReadback(command)
                         MemoryStack.stackPush().use { stack ->
                             val barrier = VkMemoryBarrier.calloc(1, stack)
                             barrier[0].sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER)
@@ -157,7 +158,7 @@ class LazyOnDemandBlasVulkanTest {
                             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                 VK_PIPELINE_STAGE_HOST_BIT, 0, barrier, null, null)
                         }
-                        pin.markSubmitted(context.enqueueOnEngineEncoder(command))
+                        bindings.markSubmitted(context.enqueueOnEngineEncoder(command))
                     }
 
                     fun hitDistance() = MemoryStack.stackPush().use { stack ->
@@ -171,32 +172,32 @@ class LazyOnDemandBlasVulkanTest {
                             floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), FloatArray(9) { 1f },
                             0, 1, 2, true, false, 0f, 0, false)
                     }.buildHw()
-                    val arrays = packHwSectionAccel(packed)
-                    val prepared = prepareBlas(arrays)
-                    val sizing = BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount)
-                    val packet = SectionBuildPacket(visible.key, GeometryStore.epoch(), 0, 0, 0,
-                        arrays, prepared, 1, 1, sizing = sizing,
-                        cost = BlasSizer.computeCost(prepared, arrays.attrs.size, sizing), incarnation = visible.incarnation)
 
-                    update(listOf(occluded, visible))
-                    withPending {
-                        trace()
-                        assertTrue(scene.pollRequestedSections(1L).isEmpty())
-                        update(emptyList(), listOf(packet))
-                    }
-                    assertTrue(scene.pollRequestedSections(2L).isEmpty())
-                    assertEquals(2L, scene.touchedFrame(visible.key))
+                    trace(frame())
                     assertEquals(-1f, hitDistance())
-                    assertEquals(listOf(packet), scene.takeRebuiltPackets())
-                    trace()
+                    frame()
+                    assertEquals(SectionState.REQUESTED, sections.sectionState(visible))
+                    assertEquals(SectionState.PROXY, sections.sectionState(occluded))
+                    sections.post(MeshResult(visible, requireNotNull(sections.section(visible)).request,
+                        packSectionBuild(visible, packed)))
+                    holdCompletions(true)
+                    val visibleAnchor = frame()
+                    assertEquals(SectionState.BUILT, sections.sectionState(visible))
+                    val waiting = requireNotNull(sections.section(occluded))
+                    sections.requestHit(waiting.slot, sections.sceneRevision)
+                    sections.post(MeshResult(occluded, waiting.request, packSectionBuild(occluded, packed)))
+                    frame()
+                    assertEquals(SectionState.REQUESTED, waiting.state)
+                    holdCompletions(false)
+                    trace(visibleAnchor)
                     assertEquals(12f, hitDistance(), 0.001f)
-                    assertTrue(scene.pollRequestedSections(3L).isEmpty())
-                    assertEquals(3L, scene.touchedFrame(visible.key))
-                    update(emptyList(), anchorX = 1)
-                    trace(anchorX = 1)
+                    trace(frame(anchorX = 1), anchorX = 1)
                     assertEquals(12f, hitDistance(), 0.001f)
-                    assertTrue(scene.pollRequestedSections(4L).isEmpty())
-                    assertEquals(4L, scene.touchedFrame(visible.key))
+                    assertEquals(SectionState.BUILT, waiting.state)
+                    sections.refresh(visible, onlyAir = true)
+                    sections.refresh(occluded, onlyAir = true)
+                    trace(frame())
+                    assertEquals(-1f, hitDistance())
                 }
             }
         } finally {
@@ -204,9 +205,7 @@ class LazyOnDemandBlasVulkanTest {
         }
     }
 
-    private fun withVulkan(
-        verify: (VulkanContext, (() -> Unit) -> Unit) -> Unit,
-    ) {
+    private fun withVulkan(verify: (VulkanContext, holdCompletions: (Boolean) -> Unit) -> Unit) {
         val errors = Collections.synchronizedList(ArrayList<String>())
         val cleanup = ArrayDeque<() -> Unit>()
         val callback = VkDebugUtilsMessengerCallbackEXT.create { _, _, data, _ ->
@@ -289,9 +288,9 @@ class LazyOnDemandBlasVulkanTest {
                 cleanup.addFirst { vkDestroyCommandPool(device, pool, null) }
                 val allocate = VkCommandBufferAllocateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
                     .commandPool(pool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1)
-                var deferCompletion = false
                 val commands = ArrayList<VkCommandBuffer>()
                 val completions = ArrayDeque<Runnable>()
+                var holdCompletions = false
                 fun finish() {
                     assertEquals(VK_SUCCESS, vkQueueWaitIdle(queue))
                     while (completions.isNotEmpty()) completions.removeFirst().run()
@@ -321,17 +320,12 @@ class LazyOnDemandBlasVulkanTest {
                     },
                     {
                         completions.addLast(it)
-                        if (!deferCompletion) finish()
+                        if (!holdCompletions) finish()
                     },
                 )
-                verify(context) { body ->
-                    deferCompletion = true
-                    try {
-                        body()
-                    } finally {
-                        deferCompletion = false
-                        finish()
-                    }
+                verify(context) { hold ->
+                    holdCompletions = hold
+                    if (!hold) finish()
                 }
             } finally {
                 try {

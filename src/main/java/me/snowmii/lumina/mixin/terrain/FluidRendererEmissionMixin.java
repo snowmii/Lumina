@@ -22,13 +22,6 @@ public abstract class FluidRendererEmissionMixin {
         if (LuminaConfig.INSTANCE.getEnabled()) LuminaRenderState.setBlockState(fluidState.createLegacyBlock());
     }
 
-    @Inject(method = "tesselate", at = @At("RETURN"))
-    private void lumina$endFluidEmission(
-        BlockAndTintGetter level, BlockPos pos, FluidRenderer.Output output, BlockState blockState, FluidState fluidState, CallbackInfo ci
-    ) {
-        if (LuminaConfig.INSTANCE.getEnabled()) LuminaRenderState.clearBlockState();
-    }
-
     @ModifyArg(
         method = "vertex",
         index = 7,

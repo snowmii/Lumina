@@ -64,8 +64,9 @@ float rayQueryGetIntersectionTEXT(Query q,bool committed) { return 1.0; }
 void rayQueryConfirmIntersectionEXT(inout Query q) { q.committed=true; }
 vec4 luminaTextureTexel(LuminaGeometryInfo info,vec2 uv) { return textureLod(blockAtlas,uv,0); }
 """
-shader += function((INCLUDE / "lumina_atlas_hit.glsl").read_text(),
-                   "void luminaHitOpacity(vec4 texel, float layerType")
+atlas_hit = (INCLUDE / "lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+shader += function(atlas_hit, "bool luminaCutoutCovered(")
+shader += function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 shader += function(source, "LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo")
 visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
 shader += function(visibility, "bool atCandidateBlocks(")

@@ -1,0 +1,142 @@
+package me.snowmii.lumina.engine.accel
+
+import me.snowmii.lumina.engine.geometry.PackedTriangles
+import net.minecraft.core.Direction
+import net.minecraft.core.SectionPos
+import net.minecraft.world.phys.Vec3
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class TerrainSectionsTest {
+    private val key = SectionPos.asLong(2, 3, 4)
+
+    private fun requestedSection(sections: TerrainSections): TerrainSections.Section {
+        sections.refresh(key, onlyAir = false)
+        val section = requireNotNull(sections.section(key))
+        assertEquals(SectionState.PROXY, section.state)
+        sections.requestHit(section.slot, sections.sceneRevision)
+        assertEquals(SectionState.REQUESTED, section.state)
+        return section
+    }
+
+    private fun TerrainSections.deliver(request: Long, packet: SectionBuildPacket?) {
+        post(MeshResult(key, request, packet))
+        acceptResults()
+    }
+
+    private fun emptyMesh() = packSectionBuild(key, PackedTriangles.EMPTY)
+
+    @Test
+    fun hitRequestsAProxyAndItsMeshLands() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        sections.deliver(section.request, emptyMesh())
+        assertEquals(listOf(section), sections.readySections(Vec3.ZERO))
+        sections.land(section, null)
+        assertEquals(SectionState.EMPTY, section.state)
+        assertEquals(emptyList(), sections.readySections(Vec3.ZERO))
+    }
+
+    @Test
+    fun editDuringMeshingDiscardsTheStaleResult() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        val stale = section.request
+        sections.markSectionEdited(key, onlyAir = false)
+        assertNotEquals(stale, section.request)
+        sections.deliver(stale, emptyMesh())
+        assertEquals(SectionState.REQUESTED, section.state)
+        assertEquals(emptyList(), sections.readySections(Vec3.ZERO))
+        assertEquals(emptyList(), sections.takeLandedEdits())
+        sections.deliver(section.request, emptyMesh())
+        sections.land(section, null)
+        assertEquals(listOf(key), sections.takeLandedEdits())
+    }
+
+    @Test
+    fun failedMeshReturnsToProxyUntilTheNextHit() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        sections.deliver(section.request, null)
+        assertEquals(SectionState.PROXY, section.state)
+        sections.requestHit(section.slot, sections.sceneRevision)
+        assertEquals(SectionState.REQUESTED, section.state)
+    }
+
+    @Test
+    fun clearedSectionIgnoresItsLateResultAndFreesItsSlot() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        val slot = section.slot
+        val revision = sections.sceneRevision
+        sections.markSectionEdited(key, onlyAir = true)
+        assertNull(sections.section(key))
+        sections.deliver(section.request, emptyMesh())
+        assertEquals(emptyList(), sections.readySections(Vec3.ZERO))
+        sections.refresh(key, onlyAir = false)
+        val replacement = requireNotNull(sections.section(key))
+        assertEquals(slot, replacement.slot)
+        sections.requestHit(slot, revision)
+        assertEquals(SectionState.PROXY, replacement.state)
+    }
+
+    @Test
+    fun enclosedSectionsStayOutOfTheTlasUntilTheCameraOrAirExposesThem() {
+        val sections = enclosedSection()
+        val center = requireNotNull(sections.section(key))
+        assertEquals(SectionState.DORMANT, center.state)
+        assertEquals(Direction.entries.size, sections.instanceCount)
+
+        sections.moveCamera(key)
+        assertEquals(SectionState.PROXY, center.state)
+        sections.requestHit(center.slot, sections.sceneRevision)
+        assertEquals(SectionState.REQUESTED, center.state)
+        val stale = center.request
+        sections.moveCamera(SectionPos.offset(key, Direction.UP))
+        sections.deliver(stale, emptyMesh())
+        assertEquals(SectionState.DORMANT, center.state)
+        assertEquals(emptyList(), sections.readySections(Vec3.ZERO))
+
+        sections.refresh(SectionPos.offset(key, Direction.UP), onlyAir = true)
+        assertEquals(SectionState.PROXY, center.state)
+        assertTrue(center.slot in 0 until sections.instanceCount)
+    }
+
+    @Test
+    fun landingAnEmptyMeshOpensTheNextSectionAndShrinksTheTlas() {
+        val sections = enclosedSection()
+        val upper = requireNotNull(sections.section(SectionPos.offset(key, Direction.UP)))
+        sections.requestHit(upper.slot, sections.sceneRevision)
+        sections.post(MeshResult(upper.key, upper.request, packSectionBuild(upper.key, PackedTriangles.EMPTY)))
+        sections.acceptResults()
+        sections.land(upper, null)
+        assertEquals(SectionState.EMPTY, upper.state)
+        assertEquals(Direction.entries.size - 1, sections.instanceCount)
+        sections.refreshLandedFrontier()
+        assertEquals(SectionState.PROXY, sections.sectionState(key))
+    }
+
+    @Test
+    fun compactedSlotRejectsFeedbackFromItsPreviousOccupant() {
+        val sections = TerrainSections()
+        val other = SectionPos.offset(key, Direction.EAST)
+        sections.refresh(key, onlyAir = false)
+        sections.refresh(other, onlyAir = false)
+        val revision = sections.sceneRevision
+        sections.refresh(key, onlyAir = true)
+        val moved = requireNotNull(sections.section(other))
+        assertEquals(0, moved.slot)
+        sections.requestHit(moved.slot, revision)
+        assertEquals(SectionState.PROXY, moved.state)
+        sections.requestHit(moved.slot, sections.sceneRevision)
+        assertEquals(SectionState.REQUESTED, moved.state)
+    }
+
+    private fun enclosedSection() = TerrainSections().apply {
+        refresh(key, onlyAir = false)
+        for (direction in Direction.entries) refresh(SectionPos.offset(key, direction), onlyAir = false)
+    }
+}

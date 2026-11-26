@@ -1,6 +1,6 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.accel.HardwareRayAcceleration
+import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.mixin.accessor.DebugScreenEntriesInvoker
@@ -62,7 +62,7 @@ object Lumina : ClientModInitializer {
         LuminaConfig.loadConfig()
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(ReferenceWorld::stopping)
         HardwareRaySupport.refreshEnabled()
-        HardwareRayAcceleration.install()
+        TerrainAccel.install()
         HardwarePathTracer.install()
         LuminaFrameProfiler.install()
         MemoryLog.install()

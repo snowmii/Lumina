@@ -22,19 +22,7 @@ internal class DeviceLocalMemoryBudget private constructor(private val physical:
         }
     }
 
-    fun sample(): Long? = query { memory, budget ->
-        var heap = -1
-        var largest = 0L
-        for (i in 0 until memory.memoryHeapCount()) {
-            val candidate = memory.memoryHeaps(i)
-            if (candidate.flags() and VK10.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0 && candidate.size() > largest) {
-                heap = i
-                largest = candidate.size()
-            }
-        }
-        if (heap < 0 || budget.heapBudget(heap) == 0L) null
-        else terrainGrowthBytes(budget.heapBudget(heap), budget.heapUsage(heap))
-    }
+    fun deviceLocalHeadroom(): Long = heaps().filter { it.deviceLocal }.maxOfOrNull { maxOf(0L, it.budget - it.usage) } ?: 0L
 
     private inline fun <T> query(
         read: (VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceMemoryBudgetPropertiesEXT) -> T,
@@ -77,6 +65,3 @@ internal class DeviceLocalMemoryBudget private constructor(private val physical:
         }
     }
 }
-
-internal fun terrainGrowthBytes(budget: Long, usage: Long): Long =
-    (budget - usage - minOf(budget / 8, 1536L shl 20)).coerceAtLeast(0L)

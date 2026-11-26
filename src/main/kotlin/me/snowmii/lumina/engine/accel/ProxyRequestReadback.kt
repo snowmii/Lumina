@@ -15,26 +15,24 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     private val slots = ArrayList<Slot>()
     private var closed = false
     private var generation = 0L
-    private var merged = IntArray(0)
 
     @Synchronized
-    fun acquire(slotCount: Int): Lease? {
+    fun acquire(slotCount: Int, sceneRevision: Long): Lease {
         check(!closed)
-        val size = Integer.highestOneBit(maxOf(1, (slotCount + 31) / 32 * 2 - 1)).toLong() * Int.SIZE_BYTES
+        val size = Integer.highestOneBit(maxOf(1, wordsFor(slotCount) * 2 - 1)).toLong() * Int.SIZE_BYTES
         var slot = slots.firstOrNull { !it.leased && it.token == null && it.size >= size }
         if (slot == null) {
             val unused = slots.firstOrNull { !it.leased && it.token == null }
             if (unused != null) {
                 slots.remove(unused)
                 unused.destroy()
-            } else if (slots.size >= RING_SIZE) {
-                return null
             }
             slot = Slot(size).also(slots::add)
         }
         slot.leased = true
         slot.slotCount = slotCount
         slot.generation = generation
+        slot.sceneRevision = sceneRevision
         return Lease(slot)
     }
 
@@ -44,33 +42,24 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     }
 
     @Synchronized
-    fun poll(): IntArray {
-        var wordCount = 0
+    fun poll(onHit: (Int, Long) -> Unit) {
         for (slot in slots) {
             val token = slot.token ?: continue
             if (!context.isComplete(token)) continue
             val bytes = slot.readback.pollIfComplete()
             if (bytes != null && slot.generation == generation) {
-                val words = (slot.slotCount + 31) / 32
-                if (merged.size < words) merged = merged.copyOf(words)
-                for (wordIndex in 0 until words) merged[wordIndex] = merged[wordIndex] or bytes.getInt(wordIndex * Int.SIZE_BYTES)
-                wordCount = maxOf(wordCount, words)
+                val words = wordsFor(slot.slotCount)
+                for (wordIndex in 0 until words) {
+                    var bits = bytes.getInt(wordIndex * Int.SIZE_BYTES)
+                    while (bits != 0) {
+                        val index = wordIndex * Int.SIZE_BITS + Integer.numberOfTrailingZeros(bits)
+                        if (index < slot.slotCount) onHit(index, slot.sceneRevision)
+                        bits = bits and (bits - 1)
+                    }
+                }
             }
             slot.token = null
         }
-        var count = 0
-        for (wordIndex in 0 until wordCount) count += Integer.bitCount(merged[wordIndex])
-        val result = IntArray(count)
-        var next = 0
-        for (wordIndex in 0 until wordCount) {
-            var bits = merged[wordIndex]
-            merged[wordIndex] = 0
-            while (bits != 0) {
-                result[next++] = wordIndex * 32 + Integer.numberOfTrailingZeros(bits)
-                bits = bits and (bits - 1)
-            }
-        }
-        return result
     }
 
     internal inner class Lease internal constructor(private val slot: Slot) : AutoCloseable {
@@ -138,6 +127,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         var token: GpuCompletionToken? = null
         var slotCount = 0
         var generation = 0L
+        var sceneRevision = 0L
 
         fun destroy() {
             readback.close()
@@ -157,8 +147,6 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         for (slot in slots) if (!slot.leased) retire(slot)
         slots.clear()
     }
-
-    private companion object {
-        const val RING_SIZE = 8
-    }
 }
+
+private fun wordsFor(slots: Int): Int = (slots + Int.SIZE_BITS - 1) / Int.SIZE_BITS

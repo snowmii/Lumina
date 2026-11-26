@@ -28,12 +28,6 @@ import java.nio.ByteOrder
 
 private const val SECTION_SIZE = 16
 
-class SectionCapture(
-    val epoch: Long,
-    val fallback: PackedTriangles,
-    val canonical: CanonicalCapture,
-)
-
 private class CaptureScratch {
     val quadVertices = FloatArray(12)
     val quadUvs = FloatArray(8)
@@ -109,17 +103,10 @@ fun interface SectionQuadConsumer {
     fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int)
 }
 
-fun emptySectionCapture(epoch: Long, sourceRevision: Long): SectionCapture = SectionCapture(
-    epoch,
-    PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision),
-)
-
 fun captureSectionQuads(
     region: BlockAndTintGetter,
     origin: BlockPos,
-    epoch: Long,
-    sourceRevision: Long,
-    publish: (SectionCapture) -> Unit,
+    publish: (PackedTriangles) -> Unit,
     rain: RainProbe = RainProbe.NEVER,
     walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
@@ -152,8 +139,7 @@ fun captureSectionQuads(
     })
     builder.offsetCoplanarOverlays()
     builder.resolveEmission(emitters::emission)
-    publish(SectionCapture(epoch, builder.borrowHw(),
-        CanonicalCapture.EMPTY.copy(epoch = epoch, sourceRevision = sourceRevision)))
+    publish(builder.borrowHw())
 }
 
 private fun isThinSheet(
@@ -336,12 +322,13 @@ private fun blockRainExposure(
     wz: Int,
     pos: BlockPos.MutableBlockPos,
 ): Float {
-    if (!rain.rainsInBiome(pos.set(wx, wy, wz))) return 0f
-    if (rain.lowestOpenY(wx, wz) <= wy) return 1f
-    val sky = region.getBrightness(LightLayer.SKY, pos)
-    if (sky >= RAIN_CORNER_MAX) return 0f
-    return ((sky - SKY_LIGHT_DRY) / SKY_LIGHT_RANGE).coerceIn(0f, 1f)
+    pos.set(wx, wy, wz)
+    val exposure = if (rain.lowestOpenY(wx, wz) <= wy) 1f else skyLightExposure(region.getBrightness(LightLayer.SKY, pos))
+    return if (exposure > 0f && rain.rainsInBiome(pos)) exposure else 0f
 }
+
+private fun skyLightExposure(sky: Int): Float =
+    if (sky >= RAIN_CORNER_MAX) 0f else ((sky - SKY_LIGHT_DRY) / SKY_LIGHT_RANGE).coerceIn(0f, 1f)
 
 private fun glassFlags(
     region: BlockAndTintGetter,
@@ -377,20 +364,11 @@ fun captureSectionMeshes(
     region: RenderSectionRegion,
     origin: BlockPos,
     results: SectionCompiler.Results,
-    canonical: CanonicalCapture = CanonicalCapture.EMPTY,
-    publish: (SectionCapture) -> Unit,
+    publish: (PackedTriangles) -> Unit,
 ) {
-    val sourceCanonical = if (canonical.epoch == Long.MIN_VALUE) canonical.copy(epoch = GeometryStore.epoch()) else canonical
-    if (results.renderedLayers.isEmpty()) {
-        publish(SectionCapture(
-            sourceCanonical.epoch,
-            PackedTriangles.EMPTY, CanonicalCapture.EMPTY.copy(epoch = sourceCanonical.epoch, sourceRevision = sourceCanonical.sourceRevision),
-        ))
-        return
-    }
+    if (results.renderedLayers.isEmpty()) return publish(PackedTriangles.EMPTY)
     val rain = RainProbe.of((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
-    captureSectionQuads(region, origin, sourceCanonical.epoch, sourceCanonical.sourceRevision,
-        publish, rain) { consumer ->
+    captureSectionQuads(region, origin, publish, rain) { consumer ->
         walkMeshQuads(results) { layer, _, _, vertices, uvs, colors, emission ->
             consumer.accept(layer, vertices, uvs, colors, emission)
         }

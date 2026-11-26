@@ -1,19 +1,19 @@
 package me.snowmii.lumina.mixin.terrain;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.engine.material.EmissiveSprites;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView;
+import net.fabricmc.fabric.impl.client.indigo.renderer.mesh.MutableQuadViewImpl;
+import net.fabricmc.fabric.impl.client.indigo.renderer.render.AltModelBlockRendererImpl;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.Coerce;
 
 @Mixin(targets = "net.fabricmc.fabric.impl.client.indigo.renderer.render.AltModelBlockRendererImpl", remap = false)
 public class AltModelBlockRendererMixin {
@@ -21,19 +21,22 @@ public class AltModelBlockRendererMixin {
     private BlockState blockState;
 
     // Indigo owns its AO setting separately from ModelBlockRenderer. Skip its
-    // lighting before tinting, exactly as the Sodium adapter does.
-    @Inject(method = "shadeQuad", at = @At("HEAD"), cancellable = true, remap = false)
-    private void lumina$unlitTerrain(
-        @Coerce Object quad,
-        boolean ao, boolean emissive, boolean vanillaShade, CallbackInfo ci
+    // lighting before tinting.
+    @WrapWithCondition(
+        method = "transform",
+        at = @At(value = "INVOKE", target = "Lnet/fabricmc/fabric/impl/client/indigo/renderer/render/AltModelBlockRendererImpl;shadeQuad(Lnet/fabricmc/fabric/impl/client/indigo/renderer/mesh/MutableQuadViewImpl;ZZZ)V"),
+        remap = false
+    )
+    private boolean lumina$unlitTerrain(
+        AltModelBlockRendererImpl renderer, MutableQuadViewImpl quad, boolean ao, boolean emissive, boolean vanillaShade
     ) {
-        if (LuminaConfig.INSTANCE.getEnabled()) ci.cancel();
+        return !LuminaConfig.INSTANCE.getEnabled();
     }
 
-    @Inject(method = "transform", at = @At("RETURN"), remap = false)
-    private void lumina$encodeIndigoEmission(MutableQuadView quad, CallbackInfoReturnable<Boolean> cir) {
-        if (!LuminaConfig.INSTANCE.getEnabled() || !cir.getReturnValueZ()) {
-            return;
+    @ModifyReturnValue(method = "transform", at = @At("RETURN"), remap = false)
+    private boolean lumina$encodeIndigoEmission(boolean kept, MutableQuadView quad) {
+        if (!kept || !LuminaConfig.INSTANCE.getEnabled()) {
+            return kept;
         }
 
         if (quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT && !TerrainLayerRule.keepsTranslucent(blockState)) {
@@ -48,5 +51,6 @@ public class AltModelBlockRendererMixin {
         for (int i = 0; i < 4; i++) {
             quad.lightmap(i, LuminaRenderState.packEmission(quad.lightmap(i), emission));
         }
+        return true;
     }
 }

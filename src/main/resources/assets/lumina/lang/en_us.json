@@ -55,8 +55,6 @@
   "options.lumina.taker_max_bounces.tooltip": "Maximum continuation rays after the first camera-ray hit (0–16). Zero keeps primary emission and direct NEE.",
   "options.lumina.transparent_ior": "Transparent material IOR",
   "options.lumina.transparent_ior.tooltip": "Index of refraction for glass and translucent materials (1.00 = air, 1.33 = water, 1.50 = glass, 2.42 = diamond).",
-  "options.lumina.hw_accel_section_radius": "HW accel section radius",
-  "options.lumina.hw_accel_section_radius.tooltip": "Sections around camera retaining hardware BLAS. Higher uses more VRAM.",
   "options.lumina.russian_roulette": "Russian roulette",
   "options.lumina.russian_roulette.tooltip": "Randomly end dim rough-surface bounces after the first hit to save time. Mirror and glossy reflections always continue.",
   "debug.options.lumina.blas_tlas": "Lumina BLAS / TLAS",

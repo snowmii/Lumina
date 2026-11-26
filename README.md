@@ -1,6 +1,6 @@
 # Lumina
 
-Terrain ray acceleration architecture, lifetime invariants and regular-world streaming verification are documented in [Chunk streaming and ray acceleration](docs/chunk-acceleration.md).
+Terrain ray acceleration architecture, lifetime invariants and streaming verification are documented in [CPU work design and regression guide](docs/cpu-work.md).
 
 ## Setup
 

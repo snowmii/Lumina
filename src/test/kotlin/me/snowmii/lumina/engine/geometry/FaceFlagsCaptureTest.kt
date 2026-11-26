@@ -39,15 +39,14 @@ class FaceFlagsCaptureTest {
         skyAt: (BlockPos) -> Int = { 0 },
     ): Int {
         lateinit var packed: PackedTriangles
-        captureSectionQuads(region(states, skyAt), BlockPos.ZERO, 0L, 0L, rain = rain, publish = { capture ->
-            val fallback = capture.fallback
+        captureSectionQuads(region(states, skyAt), BlockPos.ZERO, publish = { borrowed ->
             packed = PackedTriangles(
-                fallback.count,
-                fallback.posUvLight.copyOf(),
-                fallback.meta.copyOf(),
-                fallback.rainCorners.copyOf(),
+                borrowed.count,
+                borrowed.posUvLight.copyOf(),
+                borrowed.meta.copyOf(),
+                borrowed.rainCorners.copyOf(),
             )
-        }) { consumer ->
+        }, rain = rain) { consumer ->
             consumer.accept(layer, faceQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
         }
         lastTriangleCount = packed.count

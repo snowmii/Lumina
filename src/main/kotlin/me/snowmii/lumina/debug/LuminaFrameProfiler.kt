@@ -27,26 +27,16 @@ object LuminaFrameProfiler {
         GUI("gui"), SWAPCHAIN_BLIT("swapchain-blit"),
         SUBMIT("submit"), SUBMIT_WAIT("submit-wait"), PRESENT("present"), LIMITER("frame-limiter"),
         LUMINA("lumina"), BLIT("blit"), UPLOAD("upload"),
-        UPLOAD_EVICT("upload-evict"), UPLOAD_SCAN("upload-scan"), UPLOAD_RECAPTURE("upload-recapture"),
-        ACCEL("accel"), ACCEL_LOCK("accel-lock"), SCENE_LOCK("scene-lock"),
-        ACCEL_SELECT("accel-select"), ACCEL_CANDIDATES("accel-candidates"), ACCEL_REACHABILITY("accel-reachability"), ACCEL_SYNC("accel-sync"),
-        ACCEL_PLAN("accel-plan"), ACCEL_BLAS("accel-blas"), ACCEL_TLAS("accel-tlas"),
-        ACCEL_COMMIT("accel-commit"), ACCEL_COMMIT_SHARED("accel-commit-shared"),
-        ACCEL_RECLAIM("accel-reclaim"), ACCEL_UPLOAD("accel-upload"),
-        ACCEL_TABLES("accel-tables"), ACCEL_TERRAIN("accel-terrain"),
-        ACCEL_OPACITY_RECORD("accel-opacity-record"), ACCEL_BLAS_BUILD_CPU("accel-blas-build-cpu"),
-        ACCEL_BLAS_REGISTER("accel-blas-register"), DLSS("dlss"),
+        ACCEL("accel"), ACCEL_BLAS("accel-blas"), ACCEL_TLAS("accel-tlas"), ACCEL_GROW("accel-grow"),
+        ACCEL_RECLAIM("accel-reclaim"), DLSS("dlss"),
         GI("gi"), GI_BINDINGS("gi-bindings"), GI_COMMAND("gi-command"),
         GI_DISPATCH_RECORD("gi-dispatch-record"), TAKER_READBACK("taker-readback"), TAKER_DECODE("taker-decode"),
         GI_SUBMIT("gi-submit"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
         GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
-        GPU_ACCEL_BLAS("g-accel-blas"), GPU_ACCEL_TERRAIN("g-accel-terrain"),
-        GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
-        GPU_ACCEL_OPACITY("g-accel-opacity"), GPU_ACCEL_BUILD("g-accel-build"),
+        GPU_ACCEL_BLAS("g-accel-blas"), GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
         GPU_ACCEL_UPLOAD("g-accel-upload"),
-        GPU_ACCEL_BARRIER("g-accel-barrier"),
         GPU_SKY_CACHE("g-sky-cache"),
         GPU_TAKER("g-taker"), GPU_TAKER_NEE("g-taker-nee"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
         GPU_COPY("g-copy"),
@@ -242,6 +232,7 @@ object LuminaFrameProfiler {
     internal fun markTakerInstrumented(id: Long) { capture?.instrumented?.add(id) }
     internal fun recordTaker(sample: TakerSample) { capture?.recordTaker(sample) }
     internal fun recordSettings(settings: GpuCaptureSettings) { capture?.recordSettings(currentFrameId(), settings) }
+    internal fun recordAccel(stats: AccelCaptureStats) { capture?.recordAccel(currentFrameId(), stats) }
 
     fun gpu(commandBuffer: VkCommandBuffer, zone: Zone): Profiler.Scope {
         GpuBreadcrumbs.begin(commandBuffer, zone.text)
@@ -350,10 +341,8 @@ object LuminaFrameProfiler {
         } ?: 0L
 
         val accel = cpu[Zone.ACCEL.text]
-        val select = cpu[Zone.ACCEL_SELECT.text]
-        val sync = cpu[Zone.ACCEL_SYNC.text]
-        val accelPlan = cpu[Zone.ACCEL_PLAN.text]
-        val accelLock = cpu[Zone.ACCEL_LOCK.text]
+        val sections = cpu[Zone.UPLOAD.text]
+        val reclaim = cpu[Zone.ACCEL_RECLAIM.text]
         val gi = cpu[Zone.GI.text]
         val bindings = cpu[Zone.GI_BINDINGS.text]
         val giCmd = cpu[Zone.GI_COMMAND.text]
@@ -380,13 +369,8 @@ object LuminaFrameProfiler {
             "      World Sub : chunks ${ms(worldChunks?.meanNanos ?: 0L)}, entities ${ms(worldFeatures?.meanNanos ?: 0L)}, raster ${ms(worldGraph?.meanNanos ?: 0L)} ms"
         } else null
 
-        val lockDetail = if (accelLock != null && accelLock.maxFrameNanos >= 50_000L) {
-            ", lock ${ms(accelLock.meanNanos)}"
-        } else ""
-        val planDetail = if (accelPlan != null && accelPlan.maxFrameNanos >= 50_000L) {
-            "plan ${ms(accelPlan.meanNanos)}, "
-        } else ""
-        val accelSubLine = "      Accel Sub : select ${ms(select?.meanNanos ?: 0L)}, sync ${ms(sync?.meanNanos ?: 0L)} (${planDetail}blas ${ms(cpuBlas?.meanNanos ?: 0L)}, tlas ${ms(cpuTlas?.meanNanos ?: 0L)})$lockDetail ms"
+        val accelSubLine = "      Accel Sub : readback ${ms(reclaim?.meanNanos ?: 0L)}, sections ${ms(sections?.meanNanos ?: 0L)}, " +
+            "blas ${ms(cpuBlas?.meanNanos ?: 0L)}, tlas ${ms(cpuTlas?.meanNanos ?: 0L)} ms"
 
         val compositeCpu = if (composite != null && composite.maxFrameNanos >= 50_000L) ", comp ${ms(composite.meanNanos)}" else ""
         val luminaDetail = "  (accel ${ms(accel?.meanNanos ?: 0L)}, gi ${ms(gi?.meanNanos ?: 0L)}, blit ${ms(blit?.meanNanos ?: 0L)}$compositeCpu)"

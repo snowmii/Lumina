@@ -34,7 +34,6 @@ internal class OpacityMicromapData(
         const val UNKNOWN = -3
         const val CUTOUT_OPACITY = 128
         val EMPTY = OpacityMicromapData(IntArray(0), emptyList(), IntArray(0), BooleanArray(0))
-        private const val MAX_CACHED_TRIANGLES = 16_384
         private data class BakedTriangle(val data: ByteArray, val uniform: Int)
         private class TriangleCache(mask: AtlasAlphaMask) {
             val mask = WeakReference(mask)
@@ -48,15 +47,11 @@ internal class OpacityMicromapData(
                     ?: TriangleCache(mask).also { sharedCache = it }
             }
 
-        private fun cachedTriangle(cache: TriangleCache, mask: AtlasAlphaMask, uv: UvTriangle): BakedTriangle {
-            cache.triangles[uv]?.let { return it }
-            fun bake(): BakedTriangle {
+        private fun cachedTriangle(cache: TriangleCache, mask: AtlasAlphaMask, uv: UvTriangle): BakedTriangle =
+            cache.triangles.computeIfAbsent(uv) {
                 val data = bakeTriangle(mask, uv.values())
-                return BakedTriangle(data, uniformState(data))
+                BakedTriangle(data, uniformState(data))
             }
-            return if (cache.triangles.size >= MAX_CACHED_TRIANGLES) bake()
-            else cache.triangles.computeIfAbsent(uv) { bake() }
-        }
 
         fun bake(
             prepared: PreparedBlas,
@@ -110,19 +105,15 @@ internal class OpacityMicromapData(
             else -> -1
         }
 
-        private fun texelSpan(min: Double, max: Double, size: Int): IntRange {
-            var first = floor(min + TEXEL_TOLERANCE).toInt()
-            var last = floor(max - TEXEL_TOLERANCE).toInt()
+        private fun texelSpan(min: Double, max: Double, size: Int, tolerance: Double): IntRange {
+            var first = floor(min + tolerance).toInt()
+            var last = floor(max - tolerance).toInt()
             if (last < first) { first = floor((min + max) * 0.5).toInt(); last = first }
             return first.coerceIn(0, size - 1)..last.coerceIn(0, size - 1)
         }
 
-        /**
-         * Microtriangles of block faces line up with texel edges; Minecraft's UV shrink and
-         * interpolation roundoff only move those edges by a sliver. Counting a neighbour texel
-         * for that sliver made every microtriangle along a cutout edge unknown (shader alpha test).
-         */
-        internal const val TEXEL_TOLERANCE = 1.0 / 32.0
+        // TextureAtlasSprite.getU/getV in 26.3 map sprite edges directly with float multiply and add.
+        internal fun texelTolerance(atlasSize: Int): Double = Math.ulp(1f).toDouble() * atlasSize
 
         internal fun bakeTriangle(mask: AtlasAlphaMask, uv: FloatArray): ByteArray {
             require(uv.size == 6)
@@ -132,6 +123,8 @@ internal class OpacityMicromapData(
                 return data
             }
             val n = 1 shl LEVEL
+            val toleranceU = texelTolerance(mask.width)
+            val toleranceV = texelTolerance(mask.height)
             fun write(x: Int, y: Int, upper: Boolean) {
                 val corner = if (upper) 1 else 0
                 var minU = Double.POSITIVE_INFINITY
@@ -148,7 +141,8 @@ internal class OpacityMicromapData(
                     minU = minOf(minU, u); maxU = maxOf(maxU, u)
                     minV = minOf(minV, v); maxV = maxOf(maxV, v)
                 }
-                val state = classifyTexels(mask, texelSpan(minU, maxU, mask.width), texelSpan(minV, maxV, mask.height))
+                val state = classifyTexels(mask, texelSpan(minU, maxU, mask.width, toleranceU),
+                    texelSpan(minV, maxV, mask.height, toleranceV))
                 val index = microtriangleIndex(x, y, upper, LEVEL)
                 val shift = (index and 3) * 2
                 data[index ushr 2] = (data[index ushr 2].toInt() or (state shl shift)).toByte()
@@ -161,7 +155,6 @@ internal class OpacityMicromapData(
         }
 
         private fun classifyTexels(mask: AtlasAlphaMask, xs: IntRange, ys: IntRange): Int {
-            if ((xs.last - xs.first + 1).toLong() * (ys.last - ys.first + 1) > 4096L) return 2
             var state = -1
             for (y in ys) for (x in xs) {
                 val alpha = mask.opacity(x, y)

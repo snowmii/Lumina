@@ -1,15 +1,11 @@
 package me.snowmii.lumina.engine.accel
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.vk.BufferRange
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.GpuMemoryExhaustedException
-import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkPhysicalDevice
 import java.util.*
 
 internal class BestFitSuballocator(val capacity: Long) {
@@ -83,35 +79,32 @@ internal class BestFitSuballocator(val capacity: Long) {
     private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and -alignment
 }
 
+/**
+ * Size of the next arena chunk: the doubling step (everything already reserved), capped at half of [headroom] so
+ * growth approaches the device-local budget by the same factor of two and never claims all of it at once.
+ * Null when [needed] alone exceeds [headroom]; VK_EXT_memory_budget allows allocations past the budget to fail.
+ */
+internal fun arenaChunkBytes(needed: Long, reserved: Long, headroom: Long): Long? =
+    if (needed > headroom) null else maxOf(needed, minOf(reserved, headroom / 2))
+
+/** Long-lived suballocations; new chunks double the reservation within the device-local budget [headroom]. */
 internal class GpuBufferArena(
     private val device: VkDevice,
-    private val physicalDevice: VkPhysicalDevice,
-    private val chunkBytes: Long,
-    private val usage: Int,
-    private val deviceAddress: Boolean,
-    private val maxReservedBytes: Long = Long.MAX_VALUE,
+    private val headroom: () -> Long,
+    private val create: (Long) -> DeviceBuffer,
 ) : AutoCloseable {
     private val chunks = ArrayList<Chunk>()
-    var reservationLimit: Long = maxReservedBytes
-        set(value) { field = value.coerceIn(0L, maxReservedBytes) }
-
-    init {
-        require(chunkBytes > 0L) { "chunkBytes must be positive" }
-        require(maxReservedBytes >= chunkBytes) { "maxReservedBytes must fit one chunk" }
-    }
 
     fun allocate(size: Long, alignment: Long = 1L): Slice {
         require(size > 0L) { "size must be positive" }
         for (chunk in chunks) {
             chunk.allocator.allocate(size, alignment)?.let { return Slice(chunk, it) }
         }
-        val capacity = maxOf(chunkBytes, VulkanMemory.alignUp(size, alignment))
-        if (reservedBytes() > reservationLimit - capacity) {
-            throw GpuMemoryExhaustedException(
-                "GPU arena exhausted: requested=$size live=${liveBytes()} reserved=${reservedBytes()} cap=$reservationLimit")
-        }
+        val needed = VulkanMemory.alignUp(size, alignment)
+        val capacity = arenaChunkBytes(needed, reservedBytes(), headroom())
+            ?: throw GpuMemoryExhaustedException("terrain arena needs $needed bytes beyond the device-local budget")
         val chunk = Chunk(
-            DeviceBuffer.createDeviceLocal(device, physicalDevice, capacity, usage, deviceAddress),
+            create(capacity),
             BestFitSuballocator(capacity),
         )
         chunks += chunk
@@ -197,176 +190,5 @@ class CompletionRing(private val size: Int) {
         require(slot in lastUse.indices) { "invalid ring slot $slot" }
         val previous = lastUse[slot]
         if (previous == null || previous < token) lastUse[slot] = token
-    }
-}
-
-internal abstract class SnapshotResource(initialToken: GpuCompletionToken) : AutoCloseable {
-    private var references = 0
-    private var lastUse = initialToken
-    private var retirementQueued = false
-
-    @Synchronized
-    fun retain() {
-        check(!retirementQueued) { "resource is already retired" }
-        references++
-    }
-
-    @Synchronized
-    fun markUsed(token: GpuCompletionToken) {
-        check(!retirementQueued) { "resource is already retired" }
-        if (lastUse < token) lastUse = token
-    }
-
-    @Synchronized
-    fun release(context: VulkanContext) {
-        check(references > 0) { "resource has no snapshot reference" }
-        references--
-        if (references != 0) return
-        retirementQueued = true
-        context.retire(lastUse) { close() }
-    }
-}
-
-internal class SceneSnapshot<R : SnapshotResource> private constructor(
-    val sections: Map<Long, R>,
-    private val groups: Map<Int, ResourceGroup<R>>,
-) {
-    constructor(sections: Map<Long, R>, copy: Boolean = true) : this(
-        if (copy) {
-            if (sections is Long2ObjectOpenHashMap<R>) sections.clone()
-            else Long2ObjectOpenHashMap(sections)
-        } else sections,
-        buildResourceGroups(sections),
-    )
-    private var ownerLive = true
-    private var references = 1
-    private var lastUse: GpuCompletionToken? = null
-
-    init {
-        for (group in groups.values) group.retain()
-    }
-
-    @Synchronized
-    fun successor(sections: Map<Long, R>, changedKeys: Set<Long>): SceneSnapshot<R> {
-        check(ownerLive) { "snapshot owner was released" }
-        val nextGroups = HashMap(groups)
-        for ((index, keys) in changedKeys.groupBy(::groupIndex)) {
-            val resources = Long2ObjectOpenHashMap(
-                groups[index]?.resources ?: emptyMap(),
-            )
-            for (key in keys) {
-                val replacement = sections[key]
-                if (replacement == null) resources.remove(key) else resources[key] = replacement
-            }
-            if (resources.isEmpty()) nextGroups.remove(index)
-            else nextGroups[index] = ResourceGroup(resources)
-        }
-        return SceneSnapshot(sections, nextGroups)
-    }
-
-    @Synchronized
-    fun markUsed(token: GpuCompletionToken) {
-        check(references > 0) { "snapshot is released" }
-        if (lastUse?.let { it < token } != false) lastUse = token
-    }
-
-    @Synchronized
-    fun pin(): Pin<R> {
-        check(ownerLive) { "snapshot owner was released" }
-        references++
-        return Pin(this)
-    }
-
-    @Synchronized
-    fun release(context: VulkanContext) {
-        check(ownerLive) { "snapshot owner was already released" }
-        ownerLive = false
-        releaseReference(context)
-    }
-
-    @Synchronized
-    private fun releaseReference(context: VulkanContext) {
-        check(references > 0) { "snapshot is released" }
-        if (--references != 0) return
-        for (group in groups.values) group.release(context, lastUse)
-    }
-
-    private class ResourceGroup<R : SnapshotResource>(val resources: Map<Long, R>) {
-        private var references = 0
-        private var lastUse: GpuCompletionToken? = null
-
-        init { for (resource in resources.values) resource.retain() }
-
-        @Synchronized
-        fun retain() { references++ }
-
-        @Synchronized
-        fun release(context: VulkanContext, token: GpuCompletionToken?) {
-            if (token != null && lastUse?.let { it < token } != false) lastUse = token
-            check(references > 0) { "resource group is released" }
-            if (--references != 0) return
-            for (resource in resources.values) {
-                lastUse?.let(resource::markUsed)
-                resource.release(context)
-            }
-        }
-    }
-
-    companion object {
-        private fun groupIndex(key: Long): Int = it.unimi.dsi.fastutil.HashCommon.mix(key).toInt() and 255
-
-        private fun <R : SnapshotResource> buildResourceGroups(sections: Map<Long, R>): Map<Int, ResourceGroup<R>> {
-            if (sections.isEmpty()) return emptyMap()
-            val groupBuilders = Int2ObjectOpenHashMap<Long2ObjectOpenHashMap<R>>()
-            if (sections is Long2ObjectOpenHashMap<R>) {
-                val iter = sections.long2ObjectEntrySet().fastIterator()
-                while (iter.hasNext()) {
-                    val entry = iter.next()
-                    val key = entry.longKey
-                    val group = groupIndex(key)
-                    var bucket = groupBuilders.get(group)
-                    if (bucket == null) {
-                        bucket = Long2ObjectOpenHashMap<R>()
-                        groupBuilders.put(group, bucket)
-                    }
-                    bucket.put(key, entry.value)
-                }
-            } else {
-                for ((key, value) in sections) {
-                    val group = groupIndex(key)
-                    var bucket = groupBuilders.get(group)
-                    if (bucket == null) {
-                        bucket = Long2ObjectOpenHashMap<R>()
-                        groupBuilders.put(group, bucket)
-                    }
-                    bucket.put(key, value)
-                }
-            }
-            val result = Int2ObjectOpenHashMap<ResourceGroup<R>>(groupBuilders.size)
-            val groupIter = groupBuilders.int2ObjectEntrySet().fastIterator()
-            while (groupIter.hasNext()) {
-                val entry = groupIter.next()
-                result.put(entry.intKey, ResourceGroup(entry.value))
-            }
-            return result
-        }
-    }
-
-    class Pin<R : SnapshotResource> internal constructor(private val snapshot: SceneSnapshot<R>) {
-        internal val sections: Map<Long, R> get() = snapshot.sections
-        private var live = true
-
-        @Synchronized
-        fun markSubmitted(token: GpuCompletionToken) {
-            check(live) { "snapshot pin is closed" }
-            snapshot.markUsed(token)
-        }
-
-        @Synchronized
-        fun close(context: VulkanContext) {
-            if (!live) return
-            live = false
-            snapshot.releaseReference(context)
-        }
     }
 }

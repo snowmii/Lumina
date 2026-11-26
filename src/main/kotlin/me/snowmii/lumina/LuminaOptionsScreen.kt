@@ -26,7 +26,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.enabled = it
         if (Lumina.mcDlssLoaded) DLSSIntegration.updateReferenceMode()
         HardwareRaySupport.refreshEnabled()
-        if (it) Lumina.luminaRenderer.refreshAccelRadius()
     }
     private val autoExposure = OptionInstance.createBoolean(
         "options.lumina.auto_exposure", OptionInstance.cachedConstantTooltip(
@@ -230,14 +229,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             Lumina.luminaRenderer.requestHistoryReset()
         },
     )
-    private val hwAccelSectionRadius = intOption(
-        "options.lumina.hw_accel_section_radius", "options.lumina.hw_accel_section_radius.tooltip",
-        LuminaConfig.MIN_ACCEL_SECTION_RADIUS, LuminaConfig.MAX_ACCEL_SECTION_RADIUS,
-        LuminaConfig.accelSectionRadius,
-    ) {
-        LuminaConfig.hwAccelSectionRadius = it
-        Lumina.luminaRenderer.refreshAccelRadius()
-    }
 
     override fun addOptions() {
         checkNotNull(list).apply {
@@ -271,7 +262,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
-            addBig(hwAccelSectionRadius)
         }
     }
 

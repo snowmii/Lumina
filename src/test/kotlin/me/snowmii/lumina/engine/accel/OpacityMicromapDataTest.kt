@@ -66,9 +66,9 @@ class OpacityMicromapDataTest {
                     classified++
                     val u = (uv[0] * (1f - b - c) + uv[2] * b + uv[4] * c) * mask.width
                     val v = (uv[1] * (1f - b - c) + uv[3] * b + uv[5] * c) * mask.height
-                    fun nearEdge(t: Float) = minOf(t - kotlin.math.floor(t), kotlin.math.ceil(t) - t) <
-                        OpacityMicromapData.TEXEL_TOLERANCE
-                    if (nearEdge(u) || nearEdge(v)) return@repeat
+                    fun nearEdge(t: Float, size: Int) = minOf(t - kotlin.math.floor(t), kotlin.math.ceil(t) - t) <
+                        OpacityMicromapData.texelTolerance(size)
+                    if (nearEdge(u, mask.width) || nearEdge(v, mask.height)) return@repeat
                     val alpha = mask.opacity(u.toInt().coerceIn(0, mask.width - 1),
                         v.toInt().coerceIn(0, mask.height - 1))
                     assertTrue(alpha <= 255)
@@ -81,8 +81,7 @@ class OpacityMicromapDataTest {
 
     @Test
     fun blockFaceCutoutEdgesNeedNoShaderAlphaTest() {
-        val shrink = 4f / 16384f
-        val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f).map { it + (0.5f - it) * shrink }.toFloatArray()
+        val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
         val data = OpacityMicromapData.bakeTriangle(mask { x, y -> if ((x + y) % 2 == 0) 255 else 0 }, uv)
         val n = 1 shl OpacityMicromapData.LEVEL
         for (index in 0 until n * n) assertTrue((data[index / 4].toInt() ushr ((index % 4) * 2)) and 3 < 2, "microtriangle $index")

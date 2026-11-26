@@ -26,8 +26,6 @@ object LuminaConfig {
     const val MAX_TAKER_SAMPLES = 16
     const val MAX_NEE_BOUNCE = 3
     const val DEFAULT_TAKER_SAMPLES = 1
-    const val MIN_ACCEL_SECTION_RADIUS = 1
-    const val MAX_ACCEL_SECTION_RADIUS = 32
     const val DEFAULT_TRANSPARENT_IOR = 1.5
     const val MIN_TRANSPARENT_IOR = 1.0
     const val MAX_TRANSPARENT_IOR = 3.0
@@ -128,9 +126,6 @@ object LuminaConfig {
     var waterTyndallDensity = DEFAULT_WATER_TYNDALL_DENSITY
         set(value) { field = if (value.isFinite()) value.coerceIn(MIN_WATER_TYNDALL_DENSITY, MAX_WATER_TYNDALL_DENSITY) else DEFAULT_WATER_TYNDALL_DENSITY }
 
-    var hwAccelSectionRadius = 4
-    val accelSectionRadius: Int get() = hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
-    val accelBlockRadius: Int get() = accelSectionRadius * 16
 
     fun loadConfig() {
         val path = configFile
@@ -169,9 +164,6 @@ object LuminaConfig {
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("sharc")?.asBoolean?.let { sharc = it }
-            json.get("hwAccelSectionRadius")?.asInt?.let {
-                hwAccelSectionRadius = it.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS)
-            }
             json.get("wetSurfaces")?.asBoolean?.let { wetSurfaces = it }
             json.get("subsurface")?.asBoolean?.let { subsurface = it }
             json.get("subsurfaceMeanFreePath")?.asDouble?.let { subsurfaceMeanFreePath = it }
@@ -230,7 +222,6 @@ object LuminaConfig {
             addProperty("tyndallEffect", tyndallEffect)
             addProperty("hazeDensity", tyndallDensity)
             addProperty("waterTyndallDensity", waterTyndallDensity)
-            addProperty("hwAccelSectionRadius", hwAccelSectionRadius.coerceIn(MIN_ACCEL_SECTION_RADIUS, MAX_ACCEL_SECTION_RADIUS))
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))
     }
