@@ -1,10 +1,10 @@
 package me.snowmii.lumina.frame
 
-import org.joml.Vector3f
+import me.snowmii.lumina.LuminaConfig
 import org.joml.Quaternionf
+import org.joml.Vector3f
 import kotlin.math.cos
 import kotlin.math.sin
-import me.snowmii.lumina.LuminaConfig
 
 object Skylight {
     private var cachedFrameIndex = Int.MIN_VALUE

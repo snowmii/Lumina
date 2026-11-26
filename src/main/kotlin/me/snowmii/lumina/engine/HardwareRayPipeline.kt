@@ -1,8 +1,9 @@
 package me.snowmii.lumina.engine
 
+import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.gi.PathTraceLayout
-import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.BufferSlice
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
@@ -11,15 +12,13 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
+import org.lwjgl.vulkan.KHRPushDescriptor
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo
 import org.lwjgl.vulkan.VkDescriptorBufferInfo
 import org.lwjgl.vulkan.VkDescriptorImageInfo
-import org.lwjgl.vulkan.VkDescriptorPoolCreateInfo
-import org.lwjgl.vulkan.VkDescriptorPoolSize
-import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
 import org.lwjgl.vulkan.VkDevice
@@ -35,7 +34,6 @@ import org.lwjgl.vulkan.VkSpecializationMapEntry
 import org.lwjgl.vulkan.VkWriteDescriptorSet
 import org.lwjgl.vulkan.VkWriteDescriptorSetAccelerationStructureKHR
 import java.nio.ByteBuffer
-import kotlin.math.max
 
 internal val PIPELINE_STATS = java.lang.Boolean.getBoolean("lumina.profile.pipelineStats")
 
@@ -58,19 +56,14 @@ class HardwareRayPipeline(
     private val pipelineLayout: Long
     private val pipelines = HashMap<Int, Long>()
     private var pipeline = 0L
-    private val descriptorPool: Long
-    private val descriptorSets: LongArray
     private val sampler: Long
-    private val settingsRing: Array<DeviceBuffer>
-    private var frameSlot = 0
-    private var settingsBinding = 0L
-    private val cachedBindings = arrayOfNulls<FrameBindings>(SETTINGS_RING)
+    private var settings: BufferSlice? = null
+    private var frameBindings: FrameBindings? = null
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
     }
     private val presentBindings = (0..<descriptorCount).filter { it !in omittedBindings }
-    private val writeIndex = IntArray(descriptorCount) { presentBindings.indexOf(it) }
     private val bindingTypes = presentBindings.map { binding ->
         when (binding) {
             0 -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -85,6 +78,9 @@ class HardwareRayPipeline(
     init {
         require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == geometryTableBinding })
         require(omittedBindings.none { it == 0 || it == 4 || it == tlasBinding || it in storageBufferBindings || it in extraStorageImageBindings })
+        require(presentBindings.size <= context.maxPushDescriptors) {
+            "$shaderResource needs ${presentBindings.size} push descriptors, device allows ${context.maxPushDescriptors}"
+        }
         shaderModule = createShaderModule(spirvBuffer(classpathSpirv()))
         val layoutBindings = VkDescriptorSetLayoutBinding.calloc(presentBindings.size)
         try {
@@ -95,37 +91,25 @@ class HardwareRayPipeline(
             descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
             pipelineLayout = createPipelineLayout(descriptorSetLayout)
             pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
-            if (bindingSource == null) {
-                descriptorPool = createDescriptorPool()
-                descriptorSets = LongArray(SETTINGS_RING) { allocateDescriptorSet(descriptorSetLayout) }
-            } else {
-                require(bindingSource.bindingSource == null) { "binding source must own its descriptor sets" }
+            if (bindingSource != null) {
+                require(bindingSource.bindingSource == null) { "binding source must own its bindings" }
                 require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
                     "$shaderResource layout differs from ${bindingSource.shaderResource}"
                 }
-                descriptorPool = VK10.VK_NULL_HANDLE
-                descriptorSets = bindingSource.descriptorSets
             }
         } finally {
             layoutBindings.free()
         }
         sampler = if (bindingSource == null) createSampler() else VK10.VK_NULL_HANDLE
-        settingsRing = Array(if (bindingSource == null) SETTINGS_RING else 0) {
-            DeviceBuffer.createHostVisible(device, SETTINGS_SIZE.toLong(), VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
-        }
     }
 
-    fun writeSettings(data: ByteBuffer, slot: Int) {
-        require(slot in 0..<SETTINGS_RING) { "invalid descriptor ring slot $slot" }
-        frameSlot = slot
-        settingsRing[frameSlot].write(data)
-        settingsBinding = settingsRing[frameSlot].handle()
+    fun writeSettings(data: ByteBuffer) {
+        require(data.remaining() == SETTINGS_SIZE) { "settings must be $SETTINGS_SIZE bytes, got ${data.remaining()}" }
+        settings = context.uploadTransient(data, context.minUniformBufferOffsetAlignment, GpuBuffer.USAGE_UNIFORM)
     }
 
     fun useSettingsOf(source: HardwareRayPipeline) {
-        check(source.settingsBinding != 0L) { "source settings must be uploaded before sharing" }
-        frameSlot = source.frameSlot
-        settingsBinding = source.settingsBinding
+        settings = checkNotNull(source.settings) { "source settings must be uploaded before sharing" }
     }
 
     fun updateFrameBindings(
@@ -140,62 +124,20 @@ class HardwareRayPipeline(
         extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
     ) {
-        check(bindingSource == null) { "$shaderResource binds the descriptor sets of ${bindingSource?.shaderResource}" }
-        val previous = cachedBindings[frameSlot]
-        val uniformBuffer = settingsBinding.takeIf { it != 0L } ?: settingsRing[frameSlot].handle()
-        if (previous != null && previous.uniformBuffer == uniformBuffer
-            && previous.albedo == albedo && previous.normal == normal
-            && previous.output == output
-            && previous.tlas == tlas && previous.geometryTable == geometryTable
-            && previous.geometryTableOffset == geometryTableOffset && previous.geometryTableSize == geometryTableSize
-            && previous.extraTextures == extraTextures && previous.extraStorageBuffers == extraStorageBuffers
-            && previous.extraStorageImages == extraStorageImages) return
-        MemoryStack.stackPush().use { stack ->
-            val textureSlots = (5..<descriptorCount).count {
-                it !in storageBufferBindings && it !in extraStorageImageBindings && it != tlasBinding && it !in omittedBindings
-            }
-            check(extraTextures.size == textureSlots) {
-                "expected $textureSlots textures, got ${extraTextures.size}"
-            }
-            check(extraStorageBuffers.keys == extraStorageBufferBindings) {
-                "expected storage buffers $extraStorageBufferBindings, got ${extraStorageBuffers.keys}"
-            }
-            check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
-            val set = descriptorSets[frameSlot]
-            val writes = VkWriteDescriptorSet.calloc(presentBindings.size, stack)
-            writeUniformBuffer(stack, writes, set, uniformBuffer)
-            if (1 !in omittedBindings) writeCombinedImage(stack, writes, set, 1, requireNotNull(albedo).view, sampler)
-            if (2 !in omittedBindings) writeCombinedImage(stack, writes, set, 2, requireNotNull(normal).view, sampler)
-            writeStorageImage(stack, writes, set, 4, output.view)
-            var texIndex = 0
-            for (binding in 5..<descriptorCount) {
-                when (binding) {
-                    in omittedBindings -> Unit
-                    tlasBinding -> writeAccelerationStructure(stack, writes, set, binding, tlas)
-                    geometryTableBinding -> writeStorageBuffer(
-                        stack, writes, set, binding, geometryTable, geometryTableOffset, geometryTableSize,
-                    )
-                    in extraStorageBufferBindings -> extraStorageBuffers.getValue(binding).let { buffer ->
-                        writeStorageBuffer(stack, writes, set, binding, buffer.handle, buffer.offset, buffer.size)
-                    }
-                    in extraStorageImageBindings -> writeStorageImage(
-                        stack, writes, set, binding, extraStorageImages.getValue(binding).view,
-                    )
-                    else -> {
-                        writeCombinedImage(stack, writes, set, binding, extraTextures[texIndex].view, sampler)
-                        texIndex++
-                    }
-                }
-            }
-            VK10.vkUpdateDescriptorSets(device, writes, null)
+        check(bindingSource == null) { "$shaderResource binds the descriptors of ${bindingSource?.shaderResource}" }
+        val textureSlots = (5..<descriptorCount).count {
+            it !in storageBufferBindings && it !in extraStorageImageBindings && it != tlasBinding && it !in omittedBindings
         }
-        cachedBindings[frameSlot] = FrameBindings(uniformBuffer, albedo, normal, output, tlas,
-            geometryTable, geometryTableOffset, geometryTableSize, extraTextures.toList(),
-            extraStorageBuffers.toMap(), extraStorageImages.toMap())
+        check(extraTextures.size == textureSlots) { "expected $textureSlots textures, got ${extraTextures.size}" }
+        check(extraStorageBuffers.keys == extraStorageBufferBindings) {
+            "expected storage buffers $extraStorageBufferBindings, got ${extraStorageBuffers.keys}"
+        }
+        check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
+        frameBindings = FrameBindings(albedo, normal, output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
+            extraTextures.toList(), extraStorageBuffers.toMap(), extraStorageImages.toMap())
     }
 
     private data class FrameBindings(
-        val uniformBuffer: Long,
         val albedo: ImageBinding?,
         val normal: ImageBinding?,
         val output: ImageBinding,
@@ -210,8 +152,7 @@ class HardwareRayPipeline(
 
     private fun writeStorageBuffer(
         stack: MemoryStack,
-        writes: VkWriteDescriptorSet.Buffer,
-        set: Long,
+        write: VkWriteDescriptorSet,
         binding: Int,
         buffer: Long,
         offset: Long = 0L,
@@ -219,30 +160,27 @@ class HardwareRayPipeline(
     ) {
         val info = VkDescriptorBufferInfo.calloc(1, stack)
         info.get(0).buffer(buffer).offset(offset).range(range)
-        writes[writeIndex[binding]].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-        writes[writeIndex[binding]].dstSet(set)
-        writes[writeIndex[binding]].dstBinding(binding)
-        writes[writeIndex[binding]].descriptorCount(1)
-        writes[writeIndex[binding]].descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-        writes[writeIndex[binding]].pBufferInfo(info)
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+        write.dstBinding(binding)
+        write.descriptorCount(1)
+        write.descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+        write.pBufferInfo(info)
     }
 
     private fun writeAccelerationStructure(
         stack: MemoryStack,
-        writes: VkWriteDescriptorSet.Buffer,
-        set: Long,
+        write: VkWriteDescriptorSet,
         binding: Int,
         tlas: Long,
     ) {
         val asInfo = VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
         asInfo.sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR)
         asInfo.pAccelerationStructures(stack.longs(tlas))
-        writes[writeIndex[binding]].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-        writes[writeIndex[binding]].dstSet(set)
-        writes[writeIndex[binding]].dstBinding(binding)
-        writes[writeIndex[binding]].descriptorCount(1)
-        writes[writeIndex[binding]].descriptorType(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-        writes[writeIndex[binding]].pNext(asInfo.address())
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+        write.dstBinding(binding)
+        write.descriptorCount(1)
+        write.descriptorType(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+        write.pNext(asInfo.address())
     }
 
     fun dispatch(commandBuffer: VkCommandBuffer, width: Int, height: Int, phase: Int = 0) {
@@ -263,75 +201,73 @@ class HardwareRayPipeline(
 
 
     private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int) {
+        val owner = bindingSource ?: this
+        val bindings = checkNotNull(owner.frameBindings) { "${owner.shaderResource} frame bindings were never updated" }
         MemoryStack.stackPush().use { stack ->
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
-            VK10.vkCmdBindDescriptorSets(
-                commandBuffer,
-                VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
-                pipelineLayout,
-                0,
-                stack.longs(descriptorSets[frameSlot]),
-                null,
+            val writes = VkWriteDescriptorSet.calloc(presentBindings.size, stack)
+            settings?.let { writeUniformBuffer(stack, writes.get(), it) }
+            if (1 !in omittedBindings) writeCombinedImage(stack, writes.get(), 1, requireNotNull(bindings.albedo).view, owner.sampler)
+            if (2 !in omittedBindings) writeCombinedImage(stack, writes.get(), 2, requireNotNull(bindings.normal).view, owner.sampler)
+            writeStorageImage(stack, writes.get(), 4, bindings.output.view)
+            var texIndex = 0
+            for (binding in 5..<descriptorCount) {
+                when (binding) {
+                    in omittedBindings -> Unit
+                    tlasBinding -> writeAccelerationStructure(stack, writes.get(), binding, bindings.tlas)
+                    geometryTableBinding -> writeStorageBuffer(stack, writes.get(), binding,
+                        bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize)
+                    in extraStorageBufferBindings -> bindings.extraStorageBuffers.getValue(binding).let { buffer ->
+                        writeStorageBuffer(stack, writes.get(), binding, buffer.handle, buffer.offset, buffer.size)
+                    }
+                    in extraStorageImageBindings ->
+                        writeStorageImage(stack, writes.get(), binding, bindings.extraStorageImages.getValue(binding).view)
+                    else -> writeCombinedImage(stack, writes.get(), binding, bindings.extraTextures[texIndex++].view, owner.sampler)
+                }
+            }
+            KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
+                commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, writes.flip(),
             )
-            VK10.vkCmdPushConstants(
-                commandBuffer,
-                pipelineLayout,
-                VK10.VK_SHADER_STAGE_COMPUTE_BIT,
-                0,
-                stack.ints(phase),
-            )
+            VK10.vkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, stack.ints(phase))
         }
     }
 
-    private fun writeUniformBuffer(
-        stack: MemoryStack,
-        writes: VkWriteDescriptorSet.Buffer,
-        set: Long,
-        buffer: Long,
-    ) {
+    private fun writeUniformBuffer(stack: MemoryStack, write: VkWriteDescriptorSet, settings: BufferSlice) {
         val info = VkDescriptorBufferInfo.calloc(1, stack)
-        info.get(0).buffer(buffer).offset(0).range(SETTINGS_SIZE.toLong())
-        writes[0].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-        writes[0].dstSet(set)
-        writes[0].dstBinding(0)
-        writes[0].descriptorCount(1)
-        writes[0].descriptorType(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-        writes[0].pBufferInfo(info)
+        info.get(0).buffer(settings.buffer).offset(settings.offset).range(settings.size)
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstBinding(0).descriptorCount(1)
+            .descriptorType(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).pBufferInfo(info)
     }
 
     private fun writeCombinedImage(
         stack: MemoryStack,
-        writes: VkWriteDescriptorSet.Buffer,
-        set: Long,
+        write: VkWriteDescriptorSet,
         binding: Int,
         view: Long,
         sampler: Long,
     ) {
         val info = VkDescriptorImageInfo.calloc(1, stack)
         info.get(0).sampler(sampler).imageView(view).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
-        writes[writeIndex[binding]].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-        writes[writeIndex[binding]].dstSet(set)
-        writes[writeIndex[binding]].dstBinding(binding)
-        writes[writeIndex[binding]].descriptorCount(1)
-        writes[writeIndex[binding]].descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-        writes[writeIndex[binding]].pImageInfo(info)
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+        write.dstBinding(binding)
+        write.descriptorCount(1)
+        write.descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+        write.pImageInfo(info)
     }
 
     private fun writeStorageImage(
         stack: MemoryStack,
-        writes: VkWriteDescriptorSet.Buffer,
-        set: Long,
+        write: VkWriteDescriptorSet,
         binding: Int,
         view: Long,
     ) {
         val info = VkDescriptorImageInfo.calloc(1, stack)
         info.get(0).imageView(view).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
-        writes[writeIndex[binding]].sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
-        writes[writeIndex[binding]].dstSet(set)
-        writes[writeIndex[binding]].dstBinding(binding)
-        writes[writeIndex[binding]].descriptorCount(1)
-        writes[writeIndex[binding]].descriptorType(VK12.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-        writes[writeIndex[binding]].pImageInfo(info)
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+        write.dstBinding(binding)
+        write.descriptorCount(1)
+        write.descriptorType(VK12.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+        write.pImageInfo(info)
     }
 
     private fun classpathSpirv(): ByteArray {
@@ -362,6 +298,7 @@ class HardwareRayPipeline(
         val handle = MemoryUtil.memAllocLong(1)
         return try {
             createInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
+            createInfo.flags(KHRPushDescriptor.VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)
             createInfo.pBindings(bindings)
             VulkanMemory.checkVk(VK10.vkCreateDescriptorSetLayout(device, createInfo, null, handle), "vkCreateDescriptorSetLayout")
             handle.get(0)
@@ -474,48 +411,6 @@ class HardwareRayPipeline(
         }
     }
 
-    private fun createDescriptorPool(): Long {
-        val sizes = VkDescriptorPoolSize.calloc(5)
-        val createInfo = VkDescriptorPoolCreateInfo.calloc()
-        val handle = MemoryUtil.memAllocLong(1)
-        return try {
-            val sets = SETTINGS_RING
-            sizes[0].type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(sets)
-            sizes[1].type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                .descriptorCount(sets * max(1, descriptorCount))
-            sizes[2].type(VK12.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets * (2 + extraStorageImageBindings.size))
-            sizes[3].type(KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets)
-            sizes[4].type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-                .descriptorCount(sets * max(1, storageBufferBindings.size))
-            createInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-            createInfo.maxSets(sets)
-            createInfo.pPoolSizes(sizes)
-            VulkanMemory.checkVk(VK10.vkCreateDescriptorPool(device, createInfo, null, handle), "vkCreateDescriptorPool")
-            handle.get(0)
-        } finally {
-            sizes.free()
-            createInfo.free()
-            MemoryUtil.memFree(handle)
-        }
-    }
-
-    private fun allocateDescriptorSet(setLayout: Long): Long {
-        val allocateInfo = VkDescriptorSetAllocateInfo.calloc()
-        val handle = MemoryUtil.memAllocLong(1)
-        val setLayouts = MemoryUtil.memAllocLong(1).put(0, setLayout)
-        return try {
-            allocateInfo.sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
-            allocateInfo.descriptorPool(descriptorPool)
-            allocateInfo.pSetLayouts(setLayouts)
-            VulkanMemory.checkVk(VK10.vkAllocateDescriptorSets(device, allocateInfo, handle), "vkAllocateDescriptorSets")
-            handle.get(0)
-        } finally {
-            allocateInfo.free()
-            MemoryUtil.memFree(setLayouts)
-            MemoryUtil.memFree(handle)
-        }
-    }
-
     private fun createSampler(): Long {
         val createInfo = VkSamplerCreateInfo.calloc()
         val handle = MemoryUtil.memAllocLong(1)
@@ -537,9 +432,7 @@ class HardwareRayPipeline(
     }
 
     override fun close() {
-        settingsRing.forEach(DeviceBuffer::close)
         if (bindingSource == null) VK10.vkDestroySampler(device, sampler, null)
-        if (bindingSource == null) VK10.vkDestroyDescriptorPool(device, descriptorPool, null)
         pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
         VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
         VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
@@ -547,7 +440,6 @@ class HardwareRayPipeline(
     }
 
     companion object {
-        const val SETTINGS_RING = 8
         const val SETTINGS_SIZE = 480
     }
 }

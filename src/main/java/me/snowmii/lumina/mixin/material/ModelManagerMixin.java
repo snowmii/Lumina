@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin.material;
 
+import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.engine.material.EmissiveSprites;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.FluidStateModelSet;
@@ -18,5 +19,6 @@ public abstract class ModelManagerMixin {
     @Inject(method = "apply", at = @At("RETURN"))
     private void lumina$indexEmissiveSprites(CallbackInfo ci) {
         EmissiveSprites.rebuild(blockStateModelSet, fluidStateModelSet);
+        Lumina.luminaRenderer.invalidateGeometryEpoch();
     }
 }

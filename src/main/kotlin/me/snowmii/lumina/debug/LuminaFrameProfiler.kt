@@ -408,7 +408,7 @@ object LuminaFrameProfiler {
         if (worldSubLine != null) lines.add(worldSubLine)
         lines.add("    Lumina RT   : ${cpuValue(cpu[Zone.LUMINA.text])} ms$luminaDetail")
         lines.add(accelSubLine)
-        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)} ms | skips ${me.snowmii.lumina.engine.gi.HardwarePathTracer.deferredFrames}")
+        lines.add("    GI CPU      : bind ${cpuValue(bindings)}, cmd ${cpuValue(giCmd)}, submit ${cpuValue(giSubmit)} ms")
         if (engineWaitLine != null) lines.add(engineWaitLine)
         lines.add("  GPU elapsed (3s avg / max ms; nested scopes overlap)")
         lines.add("    Samples ${gpuValuesList.size} | lag ${gpuLag ?: "-"} frames | pending $pendingGpuSpans | dropped $droppedGpuSpans")

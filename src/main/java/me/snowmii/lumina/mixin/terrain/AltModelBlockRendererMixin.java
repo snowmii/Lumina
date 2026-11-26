@@ -2,8 +2,8 @@ package me.snowmii.lumina.mixin.terrain;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
-import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.engine.material.EmissiveSprites;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView;

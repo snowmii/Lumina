@@ -1,29 +1,29 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.MemoryLog
+import me.snowmii.lumina.debug.ReferenceWorld
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.GuideFrame
 import me.snowmii.lumina.mixin.accessor.DebugScreenEntriesInvoker
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
-import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.components.debug.DebugEntryCategory
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer
 import net.minecraft.client.gui.components.debug.DebugScreenEntry
 import net.minecraft.client.gui.screens.PauseScreen
+import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.chunk.LevelChunk
-import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.debug.MemoryLog
-import me.snowmii.lumina.debug.ReferenceWorld
-import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.GuideFrame
 
 @Suppress("MagicNumber")
 object Lumina : ClientModInitializer {

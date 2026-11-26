@@ -15,11 +15,11 @@ import me.snowmii.lumina.vk.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.core.SectionPos
+import net.minecraft.util.Mth
 import net.minecraft.world.phys.Vec3
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.EXTOpacityMicromap
-import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR
@@ -29,18 +29,38 @@ import org.lwjgl.vulkan.VkAccelerationStructureGeometryKHR
 import org.lwjgl.vulkan.VkAccelerationStructureGeometryTrianglesDataKHR
 import org.lwjgl.vulkan.VkAccelerationStructureInstanceKHR
 import org.lwjgl.vulkan.VkAccelerationStructureTrianglesOpacityMicromapEXT
-import org.lwjgl.vulkan.VkCopyAccelerationStructureInfoKHR
-import org.lwjgl.vulkan.VkQueryPoolCreateInfo
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
+import org.lwjgl.vulkan.VkCopyAccelerationStructureInfoKHR
 import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
 import org.lwjgl.vulkan.VkDeviceOrHostAddressKHR
 import org.lwjgl.vulkan.VkMicromapUsageEXT
+import org.lwjgl.vulkan.VkQueryPoolCreateInfo
 import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.BitSet
 import java.util.concurrent.TimeUnit
+import kotlin.collections.ArrayDeque
+import kotlin.collections.ArrayList
+import kotlin.collections.HashMap
+import kotlin.collections.HashSet
+import kotlin.collections.List
+import kotlin.collections.asReversed
+import kotlin.collections.count
+import kotlin.collections.emptyList
+import kotlin.collections.forEach
+import kotlin.collections.indexOfFirst
+import kotlin.collections.indices
+import kotlin.collections.isEmpty
+import kotlin.collections.listOf
+import kotlin.collections.map
+import kotlin.collections.plusAssign
+import kotlin.collections.set
+import kotlin.collections.sumOf
+import kotlin.collections.toList
+import kotlin.collections.withIndex
+import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 
 private val logger = LoggerFactory.getLogger("lumina-hwrt")
 
@@ -335,7 +355,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             return true
         }
         val capacity = sections.instanceCount + ready.count { it.slot < 0 && it.ready?.empty == false }
-        val slot = acquireSlot(nextPowerOfTwo(capacity))
+        val slot = acquireSlot(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)))
         val commandBuffer = context.allocateRecordingCommandBuffer()
         var built = false
         val recorded = runCatching {
@@ -461,7 +481,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             val acceleration = AccelerationStructure.create(device, storage.buffer,
                 AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR).also(owned::add)
             val scratch = transient.allocate(sizing.scratchBytes, scratchAlignment).address
-            val positions = transient.allocate(prepared.vertices.size * Float.SIZE_BYTES.toLong(), BDA_ALIGNMENT)
+            val positions = transient.allocate(prepared.vertices.size * Float.SIZE_BYTES.toLong(), Float.SIZE_BYTES.toLong())
             val recordUpload = stageUpload(attrs.size * Int.SIZE_BYTES.toLong()) { it.asIntBuffer().put(attrs) }
             val positionUpload = stageUpload(positions.size) { it.asFloatBuffer().put(prepared.vertices) }
             val opacityIndices = micromap?.record(commandBuffer, packet.opacity, scratch) { size, fill ->
@@ -600,8 +620,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun defragment(commandBuffer: VkCommandBuffer, sections: TerrainSections) {
-        val maxPerPass = maxOf(1, Runtime.getRuntime().availableProcessors())
-        val recordsMoved = recordsPool.recordDefragPass(maxPerPass) { slice, oldBuffer, newBuffer ->
+        val recordsMoved = recordsPool.recordDefragPass { slice, oldBuffer, newBuffer ->
             val blas = ownerByRecordSlice[slice] ?: return@recordDefragPass null
             if (sections.section(blas.section.key) !== blas.section || blas.section.blas !== blas) return@recordDefragPass null
             MemoryStack.stackPush().use { stack ->
@@ -614,7 +633,7 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
         }
         if (recordsMoved > 0) GpuBarriers.afterTransfer(commandBuffer)
 
-        val blasMoved = blasPool.recordDefragPass(maxPerPass) { slice, _, newBuffer ->
+        val blasMoved = blasPool.recordDefragPass { slice, _, newBuffer ->
             val blas = ownerByBlasSlice[slice] ?: return@recordDefragPass null
             if (sections.section(blas.section.key) !== blas.section || blas.section.blas !== blas) return@recordDefragPass null
             val replacement = AccelerationStructure.createOnHandle(
@@ -860,7 +879,6 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
 
     private companion object {
         const val AS_STORAGE_ALIGNMENT = 256L
-        const val BDA_ALIGNMENT = 16L
         const val STRUCT_ALIGNMENT = Long.SIZE_BYTES
         const val AXES = 3
         const val TRANSFORM_COLUMNS = AXES + 1
@@ -872,7 +890,5 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             VkAccelerationStructureGeometryTrianglesDataKHR.SIZEOF, VkDeviceOrHostAddressConstKHR.SIZEOF,
             VkAccelerationStructureTrianglesOpacityMicromapEXT.SIZEOF, VkMicromapUsageEXT.SIZEOF,
         ).sumOf { it + STRUCT_ALIGNMENT }
-
-        fun nextPowerOfTwo(value: Int): Int = if (value <= 1) 1 else Integer.highestOneBit(value - 1) shl 1
     }
 }

@@ -2,21 +2,16 @@ package me.snowmii.lumina.engine.geometry
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
+import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
-import net.minecraft.client.renderer.block.BlockAndTintGetter
-import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import kotlin.math.abs
-import kotlin.math.floor
-import kotlin.math.roundToInt
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.biome.Biome
-import net.minecraft.world.level.levelgen.Heightmap
-import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.CrossCollisionBlock
@@ -24,7 +19,13 @@ import net.minecraft.world.level.block.IceBlock
 import net.minecraft.world.level.block.StainedGlassPaneBlock
 import net.minecraft.world.level.block.TransparentBlock
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.levelgen.Heightmap
+import net.minecraft.world.level.lighting.LightEngine
+import net.minecraft.world.level.material.Fluids
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 private const val SECTION_SIZE = 16
 
@@ -56,9 +57,9 @@ interface RainProbe {
     }
 }
 
-private const val SKY_LIGHT_DRY = 13
-private const val SKY_LIGHT_RANGE = 2f
-private const val RAIN_CORNER_MAX = 15
+// Sideways drift cap of the slanted-rain model, docs/material-design.md "rain reach".
+private const val RAIN_DRIFT_BLOCKS = 8f
+private const val RAIN_CORNER_MAX = (1 shl PackedTriangles.CORNER_REACH_BITS) - 1
 private const val HEIGHT_CACHE_RADIUS = 1
 private const val HEIGHT_CACHE_SPAN = SECTION_SIZE + 2 * HEIGHT_CACHE_RADIUS + 1
 private const val RAIN_UNKNOWN: Byte = 0
@@ -327,8 +328,11 @@ private fun blockRainExposure(
     return if (exposure > 0f && rain.rainsInBiome(pos)) exposure else 0f
 }
 
-private fun skyLightExposure(sky: Int): Float =
-    if (sky >= RAIN_CORNER_MAX) 0f else ((sky - SKY_LIGHT_DRY) / SKY_LIGHT_RANGE).coerceIn(0f, 1f)
+private fun skyLightExposure(sky: Int): Float {
+    if (sky >= LightEngine.MAX_LEVEL) return 0f
+    val blocksFromOpenSky = LightEngine.MAX_LEVEL - sky
+    return (1f - blocksFromOpenSky / RAIN_DRIFT_BLOCKS).coerceIn(0f, 1f)
+}
 
 private fun glassFlags(
     region: BlockAndTintGetter,

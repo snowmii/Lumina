@@ -1,21 +1,19 @@
 package me.snowmii.lumina.engine.gi
 
-import kotlin.math.roundToInt
 import com.mojang.blaze3d.buffers.Std140Builder
-import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.accel.TerrainAccel
-import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.HardwareRayOutput
-import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.engine.requireBinding
+import me.snowmii.lumina.engine.accel.HardwareRaySupport
+import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.exposure.ExposureMeter
 import me.snowmii.lumina.engine.exposure.LuminaExposure
+import me.snowmii.lumina.engine.requireBinding
+import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.toDlss
-import me.snowmii.lumina.vk.CompletionRing
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
@@ -24,20 +22,18 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkMemoryBarrier
 import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 private const val RR_GUIDES_MODE = 2
 private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_NEE_MODE = 1024
 internal const val SHARC_MODE = 2048
 private const val MULTI_SAMPLE_MODE = 4096
-private const val MAX_SAMPLES_PER_FRAME = 16
-private const val MAX_BOUNCES = 16
 
 object HardwarePathTracer : AutoCloseable {
     private val dispatchDisabled = System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1"
@@ -68,8 +64,6 @@ object HardwarePathTracer : AutoCloseable {
         private set
     private val dimensionEpoch = AtomicInteger()
     private var settingsScratch: ByteBuffer? = null
-    private var descriptorRing = CompletionRing(HardwareRayPipeline.SETTINGS_RING)
-    val deferredFrames: Long get() = descriptorRing.deferrals
     private val extraTexturesList = ArrayList<ImageBinding>(2).apply {
         repeat(2) { add(ImageBinding(0, 0, 0)) }
     }
@@ -85,7 +79,6 @@ object HardwarePathTracer : AutoCloseable {
                 closeResources()
                 dimensionEpoch.incrementAndGet()
                 context = registered
-                descriptorRing = CompletionRing(HardwareRayPipeline.SETTINGS_RING)
                 val baseSpecs = intArrayOf(
                     0, 1,
                     RR_GUIDES_MODE, RR_GUIDES_MODE or 1,
@@ -228,7 +221,6 @@ object HardwarePathTracer : AutoCloseable {
         val sky = skyPipeline ?: return false
         val output = takerOutput ?: return false
         val referenceTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
-        val descriptorSlot = descriptorRing.acquire(activeContext.completedToken()) ?: return false
         val accelerationBindings = TerrainAccel.bindingsFor(activeContext) ?: return false
         return try {
             if (frame.anchorVersion != accelerationBindings.anchorVersion) return false
@@ -270,7 +262,6 @@ object HardwarePathTracer : AutoCloseable {
                 val tlas = accelerationBindings.tlasHandle
                 if (tlas == 0L) {
                     val token = activeContext.enqueueOnEngineEncoder(commandBuffer)
-                    descriptorRing.markUsed(descriptorSlot, token)
                     accelerationBindings.markSubmitted(token)
                     return@runCatching false
                 }
@@ -313,8 +304,8 @@ object HardwarePathTracer : AutoCloseable {
                         LuminaConfig.blockLightIntensityMultiplier)
                     val sharcChangedCount = sharc?.prepare(commandBuffer) ?: 0
 
-                    prepareFrameBindings(frame, activeState, commandBuffer, descriptorSlot, lights, skyChanged)
-                    taker.writeSettings(settings, descriptorSlot)
+                    prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
+                    taker.writeSettings(settings)
                     updateBindings(taker, storageOutput, accelerationBindings, storageGuides)
                     val multiSample = frame.takerSamplesPerPixel > 1 || referenceTarget != null
                     val pathSpec = (if (lights != null) 1 else 0) or
@@ -325,9 +316,9 @@ object HardwarePathTracer : AutoCloseable {
                         (if (multiSample) MULTI_SAMPLE_MODE else 0)
                     val samples = if (multiSample) {
                         (referenceTarget?.let(activeState.reference.progress::samplesThisFrame) ?: frame.takerSamplesPerPixel)
-                            .coerceIn(1, MAX_SAMPLES_PER_FRAME)
+                            .coerceIn(LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES)
                     } else 1
-                    val bounceLimit = if (frame.takerMaxBounces <= 0) 0 else frame.takerMaxBounces.coerceAtMost(MAX_BOUNCES)
+                    val bounceLimit = if (frame.takerMaxBounces <= 0) 0 else frame.takerMaxBounces.coerceAtMost(LuminaConfig.MAX_TAKER_MAX_BOUNCES)
                     val waveFrame = PathWaveFrame(frame.width, frame.height, pathSpec)
                     wave?.useSettingsOf(taker)
 
@@ -475,7 +466,6 @@ object HardwarePathTracer : AutoCloseable {
                     activeContext.enqueueOnEngineEncoder(commandBuffer)
                 }
                 me.snowmii.lumina.debug.ReferenceScenario.rendered(frame.width, frame.height)
-                descriptorRing.markUsed(descriptorSlot, token)
                 accelerationBindings.markSubmitted(token)
                 lights?.submitted(token)
                 activeState.skySettings = skySettings
@@ -496,13 +486,13 @@ object HardwarePathTracer : AutoCloseable {
     }
 
     private fun prepareFrameBindings(
-        frame: PathTraceFrame, activeState: PathTraceState, commandBuffer: VkCommandBuffer, slot: Int,
+        frame: PathTraceFrame, activeState: PathTraceState, commandBuffer: VkCommandBuffer,
         lights: NeeAtLights?, skyChanged: Boolean,
     ) {
         extraTexturesList[0] = requireBinding(frame.blockAtlas)
         extraTexturesList[1] = requireBinding(frame.materialAtlas)
         extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
-            lights?.prepare(commandBuffer, slot, frame, requireNotNull(frame.neeAtScene), skyChanged)
+            lights?.prepare(commandBuffer, frame, requireNotNull(frame.neeAtScene), skyChanged)
                 ?: activeState.unusedStorage.handle()
         )
         extraStorageMap[PathTraceLayout.NEE_AT_COMPACT_SAMPLES_BINDING] =
@@ -552,7 +542,7 @@ object HardwarePathTracer : AutoCloseable {
             val settings = Std140Builder.onStack(stack, HardwareRayPipeline.SETTINGS_SIZE)
                 .putVec4(
                     frame.accelMaxDistance.coerceAtLeast(0.001f),
-                    frame.takerMaxBounces.coerceIn(0, 16).toFloat(),
+                    frame.takerMaxBounces.coerceIn(LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES).toFloat(),
                     LuminaConfig.diffuseMaxBounces.toFloat(),
                     frame.transparentIor,
                 )
@@ -576,13 +566,14 @@ object HardwarePathTracer : AutoCloseable {
                         (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
                     priorSamples,
                 )
-                .putVec4(frame.skyColor.x, frame.skyColor.y, frame.skyColor.z, LuminaConfig.waterTyndallDensity.toFloat())
+                .putVec4(LuminaConfig.waterTyndallDensity.toFloat(), 0f, 0f, 0f)
                 .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, frame.mipBias)
                 .putVec4(
                     frame.skylight.sunDirection.x,
                     frame.skylight.sunDirection.y,
                     frame.skylight.sunDirection.z,
-                    (referenceTarget?.let(referenceProgress::samplesThisFrame) ?: frame.takerSamplesPerPixel).toFloat(),
+                    (referenceTarget?.let(referenceProgress::samplesThisFrame) ?: frame.takerSamplesPerPixel)
+                        .coerceIn(LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES).toFloat(),
                 )
                 .putVec4(
                     frame.skylight.sunIntensity,

@@ -1,14 +1,14 @@
 package me.snowmii.lumina.frame
 
+import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
-import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.vk.ImageBinding
 
 internal object DLSSIntegration {
     fun install() {

@@ -6,12 +6,12 @@ import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.commands.CommandEncoder
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.MemoryLog
-import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
+import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite

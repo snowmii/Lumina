@@ -72,7 +72,7 @@ class ReferenceAccumulationTest {
             override fun close() = Unit
         }
         return PathTraceFrame(unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
-            Vector3f(15.75f, 0f, 0f), Vector3f(), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1,
+            Vector3f(15.75f, 0f, 0f), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1,
             rrHistoryReset = true)
     }
 }

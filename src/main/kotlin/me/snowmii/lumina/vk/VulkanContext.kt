@@ -1,15 +1,23 @@
 package me.snowmii.lumina.vk
 
+import com.mojang.renderpearl.api.buffers.TransientMemory
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanConst
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
+import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.KHRPushDescriptor
 import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
-import java.util.TreeMap
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
+import org.lwjgl.vulkan.VkPhysicalDevicePushDescriptorPropertiesKHR
+import java.nio.ByteBuffer
+import java.util.*
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import java.util.function.Supplier
@@ -27,34 +35,8 @@ data class GpuCompletionToken(val contextId: Long, val value: Long) : Comparable
     }
 }
 
-class CompletionRing(private val size: Int) {
-    private val lastUse = arrayOfNulls<GpuCompletionToken>(size)
-    private var cursor = -1
-    var deferrals: Long = 0
-        private set
-
-    init {
-        require(size > 1) { "completion ring needs at least two slots" }
-    }
-
-    fun acquire(completed: GpuCompletionToken, protectedSlot: Int = -1): Int? {
-        repeat(size) { step ->
-            val slot = (cursor + 1 + step) % size
-            if (slot != protectedSlot && (lastUse[slot]?.let { it <= completed } != false)) {
-                cursor = slot
-                return slot
-            }
-        }
-        deferrals++
-        return null
-    }
-
-    fun markUsed(slot: Int, token: GpuCompletionToken) {
-        require(slot in lastUse.indices) { "invalid ring slot $slot" }
-        val previous = lastUse[slot]
-        if (previous == null || previous < token) lastUse[slot] = token
-    }
-}
+@JvmRecord
+data class BufferSlice(val buffer: Long, val offset: Long, val size: Long)
 
 @JvmRecord
 data class ImageBinding(
@@ -77,6 +59,7 @@ class VulkanContext private constructor(
     private val recordingCommandBufferSource: Supplier<out VkCommandBuffer?>,
     private val submittedCommandBufferSink: Consumer<VkCommandBuffer?>,
     private val completedSubmitRetirementSink: Consumer<Runnable>?,
+    private val transientMemory: Supplier<TransientMemory>? = null,
 ) {
     init {
         require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
@@ -92,6 +75,26 @@ class VulkanContext private constructor(
 
     fun requireVkPhysicalDevice(): VkPhysicalDevice =
         checkNotNull(vkPhysicalDevice) { "VulkanContext has no live VkPhysicalDevice (handle-only context)" }
+
+    val minUniformBufferOffsetAlignment: Long by lazy { deviceLimits.first }
+    val maxPushDescriptors: Int by lazy { deviceLimits.second }
+
+    private val deviceLimits: Pair<Long, Int> by lazy {
+        MemoryStack.stackPush().use { stack ->
+            val push = VkPhysicalDevicePushDescriptorPropertiesKHR.calloc(stack)
+                .sType(KHRPushDescriptor.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)
+            val properties = VkPhysicalDeviceProperties2.calloc(stack)
+                .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(push.address())
+            VK11.vkGetPhysicalDeviceProperties2(requireVkPhysicalDevice(), properties)
+            properties.properties().limits().minUniformBufferOffsetAlignment() to push.maxPushDescriptors()
+        }
+    }
+
+    fun uploadTransient(data: ByteBuffer, alignment: Long, usage: Int): BufferSlice {
+        val memory = checkNotNull(transientMemory) { "VulkanContext has no engine transient memory" }.get()
+        val slice = memory.uploadStaging(data, alignment, usage)
+        return BufferSlice((slice.buffer() as VulkanGpuBuffer).vkBuffer(), slice.offset(), slice.length())
+    }
 
     fun allocateRecordingCommandBuffer(): VkCommandBuffer =
         checkNotNull(recordingCommandBufferSource.get()) { "VulkanContext did not supply a command buffer" }
@@ -202,6 +205,7 @@ class VulkanContext private constructor(
                     encoder.execute(commandBuffer)
                 },
                 { destroy -> encoder.queueForDestroy(destroy::run) },
+                encoder::transientMemory,
             )
         }
 

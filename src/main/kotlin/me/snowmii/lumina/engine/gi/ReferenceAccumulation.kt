@@ -46,7 +46,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(LuminaConfig.neeAtGlobalFeedback); add(LuminaConfig.neeAtHistoryDropoff.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
-        add(frame.skyColor.hashCode()); add(frame.viewEyeOffset.hashCode())
+        add(frame.viewEyeOffset.hashCode())
         add(LuminaConfig.subsurface.hashCode()); add(LuminaConfig.subsurfaceMeanFreePath.hashCode())
         add(frame.mipBias.toRawBits()); add(frame.rainWetness.toRawBits())
         if (!valid || projection != frame.projection || viewToWorld != frame.viewToWorld ||

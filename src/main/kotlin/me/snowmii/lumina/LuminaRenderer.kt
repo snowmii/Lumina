@@ -1,21 +1,27 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.frame.RainWetness
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import com.mojang.renderpearl.frontend.FrontendCommandEncoder
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
-import me.snowmii.lumina.vk.VulkanContext
+import com.mojang.renderpearl.frontend.FrontendCommandEncoder
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
-import me.snowmii.lumina.engine.gi.PathTraceFrame
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import me.snowmii.lumina.engine.gi.PathTraceFrame
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.GuideFrame
+import me.snowmii.lumina.frame.Pipelines
+import me.snowmii.lumina.frame.RainWetness
+import me.snowmii.lumina.frame.Skylight
+import me.snowmii.lumina.vk.VulkanContext
+import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.BlockPos
@@ -26,12 +32,7 @@ import net.minecraft.world.level.material.FogType
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
-import java.util.Optional
-import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.GuideFrame
-import me.snowmii.lumina.frame.Pipelines
-import me.snowmii.lumina.frame.Skylight
+import java.util.*
 import kotlin.math.log2
 
 internal fun effectiveEyeInView(
@@ -58,7 +59,6 @@ class LuminaRenderer {
     private val scratchViewToWorld = Matrix4f()
     private val scratchBaseProjection = Matrix4f()
     private val scratchHwCameraOffset = Vector3f()
-    private val scratchSkyColor = Vector3f()
     private val scratchViewEyeOffset = Vector3f()
     private val scratchInvMat = Matrix4f()
 
@@ -91,7 +91,7 @@ class LuminaRenderer {
             .getValue(EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks) * (Math.PI / 180.0).toFloat()
         val skylight = if (hasSkyLight) Skylight.forFrame(currentFrameIndex, sunAngleRadians) else Skylight.NO_SKYLIGHT
         HardwarePathTracer.pollExposure()
-        LuminaExposure.update()
+        LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
         if (Lumina.mcDlssLoaded) {
             DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
             DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
@@ -106,11 +106,6 @@ class LuminaRenderer {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
         }
 
-        if (hasSkyLight) {
-            scratchSkyColor.set(0.45f, 0.65f, 1.0f)
-        } else {
-            scratchSkyColor.set(0f, 0f, 0f)
-        }
         mc.gameRenderer.mainCamera().getViewRotationMatrix(scratchViewToWorld).invert()
         scratchBaseProjection.set(mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.projectionMatrix)
         effectiveEyeInView(scratchBaseProjection, levelProjectionMatrix, scratchViewEyeOffset, scratchInvMat)
@@ -149,7 +144,6 @@ class LuminaRenderer {
                         anchorVersion = anchor.version,
                         cameraOffset = scratchHwCameraOffset,
                         viewEyeOffset = scratchViewEyeOffset,
-                        skyColor = scratchSkyColor,
                         skylight = skylight,
                         frameIndex = currentFrameIndex,
                         takerMaxBounces = LuminaConfig.takerMaxBounces,
@@ -166,7 +160,7 @@ class LuminaRenderer {
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = currentMipBias(width),
                         rainWetness = rainWetness.update(
-                            rainLevel, System.nanoTime(),
+                            rainLevel, mc.level?.levelData?.gameTime ?: 0L,
                             LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
                         ),
                     )

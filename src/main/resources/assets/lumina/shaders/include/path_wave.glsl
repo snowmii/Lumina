@@ -21,7 +21,7 @@ const bool multiSample = (atMode & 4096u) != 0u;
 #include "include/path_state.glsl"
 
 uint stepSample() { return multiSample ? pathStep : 0u; }
-int samplesPerPixel() { return multiSample ? clamp(int(sunDirection.w + 0.5), 1, 16) : 1; }
+int samplesPerPixel() { return multiSample ? int(sunDirection.w + 0.5) : 1; }
 int totalBounceLimit() { return noBounces ? 0 : clamp(int(traceParams.y + 0.5), 0, 16); }
 vec3 cameraEye() { return cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz; }
 

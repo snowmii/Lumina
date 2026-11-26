@@ -16,9 +16,6 @@ object LuminaExposure : AutoCloseable {
     private const val MIN_LUMINANCE = 1e-5f
     private const val MAX_LUMINANCE = 1e4f
     private const val EV100_LUMINANCE_SCALE = 8f
-    private const val DEFAULT_FRAME_NANOS = 16_666_667L
-    private const val NANOS_PER_SECOND = 1_000_000_000f
-    private const val MAX_FRAME_SECONDS = 0.25f
     private const val MIN_METER_EV = -16f
     private const val MAX_METER_EV = 16f
     private const val DEFAULT_MIN_EV = -8f
@@ -41,7 +38,6 @@ object LuminaExposure : AutoCloseable {
     var currentEv100: Float = 0.0f
         private set
 
-    private var lastUpdateNanos: Long = 0L
     private var hasMeasurement = false
     internal var generation = 0L
         private set
@@ -64,7 +60,6 @@ object LuminaExposure : AutoCloseable {
         sceneLuminance = 1.0f
         previousLuminance = 1.0f
         currentEv100 = 0.0f
-        lastUpdateNanos = 0L
     }
 
     internal fun acceptMeteredLuminance(luminance: Float, measurementGeneration: Long) {
@@ -73,11 +68,7 @@ object LuminaExposure : AutoCloseable {
         hasMeasurement = true
     }
 
-    fun update() {
-        val now = System.nanoTime()
-        val dtNanos = if (lastUpdateNanos == 0L) DEFAULT_FRAME_NANOS else (now - lastUpdateNanos)
-        lastUpdateNanos = now
-        val dt = (dtNanos / NANOS_PER_SECOND).coerceIn(0f, MAX_FRAME_SECONDS)
+    fun update(dt: Float) {
 
         if (!LuminaConfig.autoExposure || !hasMeasurement) {
             val manualExposure = computeManualExposure(LuminaConfig.exposureCompensation.toFloat())

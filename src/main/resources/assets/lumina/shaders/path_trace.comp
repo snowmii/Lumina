@@ -74,7 +74,7 @@ float pathBlockLightIntensity() { return max(cameraOffset.w, 0.0); }
 int pathTotalBounceLimit() { return noBounces ? 0 : clamp(int(traceParams.y + 0.5), 0, 16); }
 int pathDiffuseBounceLimit() { return clamp(int(traceParams.z + 0.5), 0, pathTotalBounceLimit()); }
 int pathNeeMaxBounce() { return int((uint(lightParams.z) >> 24u) & 255u); }
-int pathSamplesPerPixel() { return multiSample ? clamp(int(sunDirection.w + 0.5), 1, 16) : 1; }
+int pathSamplesPerPixel() { return multiSample ? int(sunDirection.w + 0.5) : 1; }
 float pathInvSamplesPerPixel() { return 1.0 / float(pathSamplesPerPixel()); }
 
 shared vec3 sharcSegWeight[gl_WorkGroupSize.x * gl_WorkGroupSize.y];

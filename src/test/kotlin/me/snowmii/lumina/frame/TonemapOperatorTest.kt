@@ -1,7 +1,5 @@
 package me.snowmii.lumina.frame
 
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -1,8 +1,8 @@
 package me.snowmii.lumina.debug
 
+import me.snowmii.lumina.LuminaConfig
 import net.minecraft.client.Minecraft
 import net.minecraft.server.MinecraftServer
-import me.snowmii.lumina.LuminaConfig
 
 internal object ReferenceWorld {
     private class Hold(val server: MinecraftServer, var wasFrozen: Boolean = false)

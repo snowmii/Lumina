@@ -4,10 +4,10 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
-import net.fabricmc.loader.api.FabricLoader
-import java.nio.file.Files
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.TonemapOperator
+import net.fabricmc.loader.api.FabricLoader
+import java.nio.file.Files
 
 object LuminaConfig {
     private val configFile get() = FabricLoader.getInstance().configDir.resolve("lumina.json")

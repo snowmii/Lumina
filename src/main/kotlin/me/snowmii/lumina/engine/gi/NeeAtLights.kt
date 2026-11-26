@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.HardwareRayPipeline
+import com.mojang.renderpearl.api.buffers.GpuBuffer
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
@@ -17,9 +17,6 @@ import java.util.concurrent.Future
 internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val physical = context.requireVkPhysicalDevice()
-    private val staging = Array(HardwareRayPipeline.SETTINGS_RING) {
-        DeviceBuffer.createStaging(device, HEADER_WORDS * 4L)
-    }
     private var buffer: DeviceBuffer? = null
     private val catalogStaging = arrayOfNulls<DeviceBuffer>(2)
     private val catalogStagingUse = arrayOfNulls<GpuCompletionToken>(2)
@@ -166,7 +163,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
     }
 
-    fun prepare(command: VkCommandBuffer, slot: Int, frame: PathTraceFrame, scene: TerrainSections,
+    fun prepare(command: VkCommandBuffer, frame: PathTraceFrame, scene: TerrainSections,
                 skyChanged: Boolean): Long {
         catalogCopySlot = -1
         poll()
@@ -257,18 +254,20 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             catalogStaging[catalogSlot]
         } else null
 
-        val upload = staging[slot]
-        MemoryUtil.memIntBuffer(upload.mappedAddress(), HEADER_WORDS).put(header)
+        val upload = MemoryStack.stackPush().use { stack ->
+            context.uploadTransient(stack.malloc(HEADER_WORDS * Int.SIZE_BYTES).also { it.asIntBuffer().put(header) },
+                Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
+        }
 
         barrier(command, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT)
         MemoryStack.stackPush().use { stack ->
             val copies = VkBufferCopy.calloc(4, stack)
-            copies[0].srcOffset(0).dstOffset(0).size(7L * 4)
-            copies[1].srcOffset(9L * 4).dstOffset(9L * 4).size(15L * 4)
-            copies[2].srcOffset(25L * 4).dstOffset(25L * 4).size(2L * 4)
-            copies[3].srcOffset(27L * 4).dstOffset(27L * 4).size(5L * 4)
-            VK10.vkCmdCopyBuffer(command, upload.handle(), target.handle(), copies)
+            copies[0].srcOffset(upload.offset).dstOffset(0).size(7L * 4)
+            copies[1].srcOffset(upload.offset + 9L * 4).dstOffset(9L * 4).size(15L * 4)
+            copies[2].srcOffset(upload.offset + 25L * 4).dstOffset(25L * 4).size(2L * 4)
+            copies[3].srcOffset(upload.offset + 27L * 4).dstOffset(27L * 4).size(5L * 4)
+            VK10.vkCmdCopyBuffer(command, upload.buffer, target.handle(), copies)
             if (changed && catStaging != null) {
                 val catCopies = VkBufferCopy.calloc(1 + (if (remap != null) 1 else 0), stack)
                 catCopies[0].srcOffset(0).dstOffset(offsets[0].toLong() * 4).size(catalog.wordCount.toLong() * 4)
@@ -317,7 +316,6 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         buffer?.close(); buffer = null
         copySources.forEach(DeviceBuffer::close)
         copySources.clear()
-        staging.forEach(DeviceBuffer::close)
         synchronized(catalogStaging) {
             catalogStaging.forEach { it?.close() }
             catalogStaging.fill(null)

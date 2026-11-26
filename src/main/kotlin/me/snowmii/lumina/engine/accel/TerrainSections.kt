@@ -12,7 +12,7 @@ import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.chunk.EmptyLevelChunk
 import net.minecraft.world.phys.Vec3
-import java.util.BitSet
+import java.util.*
 import java.util.concurrent.ConcurrentLinkedQueue
 
 internal enum class SectionState { DORMANT, PROXY, REQUESTED, BUILT, EMPTY }

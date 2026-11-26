@@ -5,7 +5,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     ivec4 sceneData;
     vec4 cameraOffset;
     ivec4 samplingInfo;
-    vec4 skyColor;
+    vec4 waterMedium;
     vec4 viewEyeOffset;
     vec4 sunDirection;
     vec4 celestialParams;

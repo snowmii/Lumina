@@ -1,16 +1,17 @@
 package me.snowmii.lumina.frame
 
-private const val MAX_STEP_SECONDS = 1f
+import net.minecraft.SharedConstants
 
 class RainWetness {
     var value = 0f
         private set
-    private var lastNanos = Long.MIN_VALUE
+    private var lastGameTick = Long.MIN_VALUE
 
-    fun update(rainLevel: Float, nowNanos: Long, wettingSeconds: Float, dryingSeconds: Float): Float {
+    fun update(rainLevel: Float, gameTick: Long, wettingSeconds: Float, dryingSeconds: Float): Float {
         val target = rainLevel.coerceIn(0f, 1f)
-        val seconds = if (lastNanos == Long.MIN_VALUE) 0f else ((nowNanos - lastNanos) / 1e9f).coerceIn(0f, MAX_STEP_SECONDS)
-        lastNanos = nowNanos
+        val ticks = if (lastGameTick == Long.MIN_VALUE) 0L else (gameTick - lastGameTick).coerceAtLeast(0L)
+        lastGameTick = gameTick
+        val seconds = ticks.toFloat() / SharedConstants.TICKS_PER_SECOND
         value = if (target > value) {
             minOf(target, value + seconds / wettingSeconds)
         } else {

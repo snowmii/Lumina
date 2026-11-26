@@ -275,10 +275,11 @@ class GpuBufferPool(
     /**
      * Runs one VMA defragmentation pass. For each suggested move, [relocate] receives the slice, old VkBuffer handle,
      * and newly bound destination VkBuffer handle, records the GPU copy, and returns an optional old resource to
-     * destroy once the GPU finishes the pass (or returns null to ignore the move).
+     * destroy once the GPU finishes the pass (or returns null to ignore the move). [maxAllocationsPerPass] 0 lets VMA
+     * size the pass.
      */
     fun recordDefragPass(
-        maxAllocationsPerPass: Int,
+        maxAllocationsPerPass: Int = 0,
         relocate: (slice: Slice, oldBuffer: Long, newBuffer: Long) -> DefragOutcome?,
     ): Int {
         if (pendingPass != null) return 0

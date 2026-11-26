@@ -19,7 +19,6 @@ data class PathTraceFrame(
     val currentSectionZ: Int,
     val cameraOffset: Vector3f,
     val viewEyeOffset: Vector3f,
-    val skyColor: Vector3f,
     val skylight: SkylightFrame,
     val frameIndex: Int,
     val takerMaxBounces: Int,

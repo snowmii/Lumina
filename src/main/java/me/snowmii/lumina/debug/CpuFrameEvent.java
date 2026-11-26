@@ -1,11 +1,6 @@
 package me.snowmii.lumina.debug;
 
-import jdk.jfr.Category;
-import jdk.jfr.Event;
-import jdk.jfr.Label;
-import jdk.jfr.Name;
-import jdk.jfr.StackTrace;
-import me.snowmii.lumina.Lumina;
+import jdk.jfr.*;
 
 @Name("lumina.CpuFrame")
 @Label("Lumina CPU frame")

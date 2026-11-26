@@ -21,8 +21,6 @@ import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
 import org.lwjgl.vulkan.VK10.VK_COMMAND_BUFFER_LEVEL_PRIMARY
 import org.lwjgl.vulkan.VK10.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
 import org.lwjgl.vulkan.VK10.VK_FALSE
-import org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-import org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_HOST_BIT
 import org.lwjgl.vulkan.VK10.VK_QUEUE_COMPUTE_BIT
@@ -83,17 +81,6 @@ import org.lwjgl.vulkan.VkValidationFeaturesEXT
 import java.nio.ByteOrder
 import java.util.Collections
 import kotlin.collections.ArrayDeque
-import kotlin.collections.ArrayList
-import kotlin.collections.emptySet
-import kotlin.collections.filterNot
-import kotlin.collections.first
-import kotlin.collections.forEach
-import kotlin.collections.isNotEmpty
-import kotlin.collections.joinToString
-import kotlin.collections.map
-import kotlin.collections.mapOf
-import kotlin.collections.plusAssign
-import kotlin.collections.setOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -272,7 +259,8 @@ class LazyOnDemandBlasVulkanTest {
                     .pEnabledFeatures(VkPhysicalDeviceFeatures.calloc(stack).shaderInt64(true))
                     .pNext(acceleration.address()).pQueueCreateInfos(queues)
                     .ppEnabledExtensionNames(stack.pointers(stack.UTF8("VK_KHR_acceleration_structure"),
-                        stack.UTF8("VK_KHR_deferred_host_operations"), stack.UTF8("VK_KHR_ray_query")))
+                        stack.UTF8("VK_KHR_deferred_host_operations"), stack.UTF8("VK_KHR_ray_query"),
+                        stack.UTF8("VK_KHR_push_descriptor")))
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }

@@ -1,10 +1,8 @@
 package me.snowmii.lumina.engine.material
 
 import com.mojang.blaze3d.platform.NativeImage
-import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.accessor.TextureAtlasSpriteInvoker
 import me.snowmii.lumina.vk.VulkanContext
@@ -18,8 +16,7 @@ import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.resources.Resource
 import net.minecraft.server.packs.resources.ResourceManager
 import org.slf4j.LoggerFactory
-import java.util.Optional
-import kotlin.collections.iterator
+import java.util.*
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.pow

@@ -4,7 +4,7 @@
 bool luminaTyndallEnabled() { return (samplingInfo.z & 32) != 0; }
 
 float luminaTyndallDensity() { return uintBitsToFloat(uint(samplingInfo.z) & 0xffffff00u); }
-float luminaWaterTyndallDensity() { return skyColor.w > 0.0 ? skyColor.w : 0.08; }
+float luminaWaterTyndallDensity() { return waterMedium.x; }
 
 const float LUMINA_HAZE_RANGE = 32.0;
 

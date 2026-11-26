@@ -1,12 +1,12 @@
 package me.snowmii.lumina.frame
 
+import me.snowmii.lumina.LuminaConfig
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import kotlin.test.Test
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import me.snowmii.lumina.LuminaConfig
 
 class SkylightTest {
     @Test

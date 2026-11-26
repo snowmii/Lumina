@@ -29,7 +29,6 @@ public abstract class AtlasManagerMixin {
     ) {
         lumina$resourceManager = state.resourceManager();
         MemoryLog.mark("atlas.reload.begin");
-        Lumina.luminaRenderer.invalidateGeometryEpoch();
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("HEAD"))
