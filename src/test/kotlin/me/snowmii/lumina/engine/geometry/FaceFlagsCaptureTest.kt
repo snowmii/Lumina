@@ -38,26 +38,22 @@ class FaceFlagsCaptureTest {
         rain: RainProbe = RainProbe.NEVER,
         skyAt: (BlockPos) -> Int = { 0 },
     ): Int {
-        lateinit var packed: PackedTriangles
+        var flags = 0
         captureSectionQuads(region(states, skyAt), BlockPos.ZERO, publish = { borrowed ->
-            packed = PackedTriangles(
-                borrowed.count,
-                borrowed.posUvLight.copyOf(),
-                borrowed.meta.copyOf(),
-                borrowed.rainCorners.copyOf(),
+            lastTriangleCount = borrowed.count
+            val accel = packHwSectionAccel(borrowed)
+            flags = accel.flags(0)
+            assertEquals(
+                PackedTriangles.faceFlags(borrowed.meta[0]) and TriangleRecord.FACE_FLAGS_MASK,
+                flags and TriangleRecord.FACE_FLAGS_MASK,
             )
+            assertEquals(TriangleRecord.UINTS, accel.attrs.size)
+            assertTrue(accel.flags(1) and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0)
         }, rain = rain) { consumer ->
             consumer.accept(layer, faceQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
         }
-        lastTriangleCount = packed.count
-        val attrs = packHwSectionAccel(packed).attrs
-        assertEquals(
-            PackedTriangles.faceFlags(packed.meta[0]) and TriangleRecord.FACE_FLAGS_MASK,
-            attrs[6] and TriangleRecord.FACE_FLAGS_MASK,
-        )
-        assertTrue(attrs[TriangleRecord.UINTS + 6] and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0)
-        lastRainReach = ((attrs[11] ushr 24) and 0xFF) or (((attrs[6] ushr 16) and 0xFF) shl 8)
-        return attrs[6] and TriangleRecord.FACE_FLAGS_MASK
+        lastRainReach = flags ushr Short.SIZE_BITS
+        return flags and TriangleRecord.FACE_FLAGS_MASK
     }
 
     private var lastRainReach = 0
@@ -214,13 +210,5 @@ class FaceFlagsCaptureTest {
         } finally {
             bounds.clear()
         }
-    }
-
-    @Test
-    fun texelDensityRoundTripsThroughRecord() {
-        val unitTriangle = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 16f / 1024f, 0f, 0f, 16f / 1024f)
-        val rho = TriangleRecord.texelsPerBlock(unitTriangle, 0, 1024, 1024)
-        assertEquals(16f, rho, 1e-3f)
-        assertEquals(16f, TriangleRecord.unpackRho(TriangleRecord.packRho(rho)))
     }
 }

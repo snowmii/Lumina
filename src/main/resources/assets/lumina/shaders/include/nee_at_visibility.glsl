@@ -1,13 +1,13 @@
-bool atCandidateBlocks(LuminaGeometryInfo info, LuminaTriangleRecord record, vec2 barycentric) {
-    float layer = luminaRecordLayer(record.uv2Meta);
-    bool glass = layer > 0.5 && layer < 1.5;
-    if (glass && (record.uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u) return false;
-    vec4 texel = luminaTextureTexel(info, luminaRecordBarycentricUv(record.uv01, record.uv2Meta, barycentric));
+bool atCandidateBlocks(LuminaGeometryInfo info, uint recordIndex, uvec4 uvFlags, vec2 barycentric) {
+    uint layer = luminaRecordLayer(uvFlags);
+    bool glass = layer == 1u;
+    if (glass && (uvFlags.w & LUMINA_TRI_FLAG_WATER) != 0u) return false;
+    vec4 texel = luminaTextureTexel(info, luminaRecordBarycentricUv(uvFlags, barycentric));
     bool opaque, transmits;
     if (!glass) {
         float alpha = texel.a;
-        if ((info.flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
-        luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layer, opaque, transmits);
+        if ((info.flags & 2u) != 0u) alpha *= unpackUnorm4x8(info.fallbackRecords.records[recordIndex].frame.z).a;
+        luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), float(layer), opaque, transmits);
         return opaque || transmits;
     }
     luminaHitOpacity(vec4(0.0, 0.0, 0.0, texel.a), 0.0, opaque, transmits);
@@ -45,47 +45,51 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
             continue;
         }
         LUMINA_PROFILE_BEGIN(shadowCandidate);
-        LuminaTriangleRecord record = candidateGeometry.fallbackRecords.records[candidateGeometry.primitiveRefBase +
-            rayQueryGetIntersectionPrimitiveIndexEXT(query, false)];
+        uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
+        bool sharedSecond;
+        uint recordIndex = luminaRecordIndex(primitive, candidateGeometry.quadCount, sharedSecond);
+        uvec4 uvFlags = luminaRecordUvFlags(candidateGeometry.fallbackRecords.records[recordIndex].uvFlags, sharedSecond);
 #ifdef LUMINA_SOLID_DIELECTRICS
-        uint layer = record.uv2Meta.z & LUMINA_TRI_LAYER_MASK;
+        uint layer = luminaRecordLayer(uvFlags);
         if (layer == 1u) {
-            if ((record.uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u) {
-                if ((record.uv2Meta.z & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
+            if ((uvFlags.w & LUMINA_TRI_FLAG_WATER) != 0u) {
+                if ((uvFlags.w & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
                 if (!rayQueryGetIntersectionFrontFaceEXT(query, false)) {
                     exitsWater = true;
                     waterExitT = min(waterExitT, rayQueryGetIntersectionTEXT(query, false));
                 }
-                float cosIncident = clamp(abs(dot(direction, luminaRecordNormal(record))), 0.0, 1.0);
+                vec3 normal = luminaDecodeDirection(candidateGeometry.fallbackRecords.records[recordIndex].frame.x);
+                float cosIncident = clamp(abs(dot(direction, normal)), 0.0, 1.0);
                 transmittance *= 1.0 - luminaDielectricFresnel(cosIncident, 1.0, LUMINA_WATER_IOR);
                 continue;
             }
             if (!rayQueryGetIntersectionFrontFaceEXT(query, false)) continue;
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
-            vec4 texel = textureLod(blockAtlas, luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary), 0.0);
+            vec4 texel = textureLod(blockAtlas, luminaRecordBarycentricUv(uvFlags, bary), 0.0);
             if (texel.a >= 0.99) {
                 rayQueryConfirmIntersectionEXT(query);
                 continue;
             }
+            uvec4 frame = candidateGeometry.fallbackRecords.records[recordIndex].frame;
             float ior = luminaGlassIor();
-            float cosIncident = clamp(abs(dot(direction, luminaRecordNormal(record))), 0.0, 1.0);
+            float cosIncident = clamp(abs(dot(direction, luminaDecodeDirection(frame.x))), 0.0, 1.0);
             float cosTransmitted = sqrt(max(1.0 - (1.0 - cosIncident * cosIncident) / (ior * ior), 0.25));
-            float slab = (record.uv2Meta.z & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u ? 0.0
+            float slab = (uvFlags.w & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u ? 0.0
                 : luminaSlabReflectance(luminaDielectricFresnel(cosIncident, 1.0, ior));
-            transmittance *= luminaGlassTransmittance(texel, unpackUnorm4x8(record.frame.w).rgb,
-                luminaGlassRunBlocks(record.uv2Meta.z) / cosTransmitted) * (1.0 - slab);
+            transmittance *= luminaGlassTransmittance(texel, unpackUnorm4x8(frame.z).rgb,
+                luminaGlassRunBlocks(uvFlags.w) / cosTransmitted) * (1.0 - slab);
             continue;
         }
         if (!rayQueryGetIntersectionFrontFaceEXT(query, false)) continue;
         vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
-        vec4 texel = luminaTextureTexel(candidateGeometry, luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary));
+        vec4 texel = luminaTextureTexel(candidateGeometry, luminaRecordBarycentricUv(uvFlags, bary));
         float alpha = texel.a;
-        if ((candidateGeometry.flags & 2u) != 0u) alpha *= unpackUnorm4x8(record.frame.w).a;
+        if ((candidateGeometry.flags & 2u) != 0u) alpha *= unpackUnorm4x8(candidateGeometry.fallbackRecords.records[recordIndex].frame.z).a;
         bool opaque, transmits;
         luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), float(layer), opaque, transmits);
         bool blocks = opaque || transmits;
 #else
-        bool blocks = atCandidateBlocks(candidateGeometry, record, rayQueryGetIntersectionBarycentricsEXT(query, false));
+        bool blocks = atCandidateBlocks(candidateGeometry, recordIndex, uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
 #endif
         LUMINA_PROFILE_END(15, shadowCandidate);
         if (blocks) rayQueryConfirmIntersectionEXT(query);

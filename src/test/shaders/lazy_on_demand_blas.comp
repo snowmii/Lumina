@@ -7,12 +7,15 @@ const vec4 viewEyeOffset = vec4(0.0);
 #define LUMINA_PROXY_REQUEST_BINDING 27
 #include "include/bsdf.glsl"
 #include "include/rt_query.glsl"
-layout(std430, set = 0, binding = 28) writeonly buffer TraceResult { float hitDistance; };
+layout(std430, set = 0, binding = 28) writeonly buffer TraceResult { vec4 hits[3]; };
 layout(push_constant) uniform TraceSettings { int anchorX; };
 
 void main() {
-    LuminaBounceHit hit;
-    vec3 origin = vec3(2 - 16 * anchorX, 2, 20);
-    bool found = luminaRayQueryNearestMaterial(origin, vec3(0, 0, -1), 64.0, 0.0, 0.0, hit);
-    hitDistance = found ? hit.distance : -1.0;
+    const vec2 rays[3] = vec2[3](vec2(4, 2), vec2(2, 4), vec2(10, 4));
+    for (int i = 0; i < rays.length(); ++i) {
+        LuminaBounceHit hit;
+        vec3 origin = vec3(rays[i] - vec2(16 * anchorX, 0), 20);
+        bool found = luminaRayQueryNearestMaterial(origin, vec3(0, 0, -1), 64.0, 0.0, 0.0, hit);
+        hits[i] = found ? vec4(hit.distance, hit.uv, hit.emissionLevel) : vec4(-1.0);
+    }
 }

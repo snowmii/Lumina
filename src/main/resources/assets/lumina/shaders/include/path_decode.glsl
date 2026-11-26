@@ -11,7 +11,7 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
 #ifdef LUMINA_PROXY_REQUEST_BINDING
     luminaFlagProxySlot(nearest.attr.x >> 1u);
 #endif
-    LuminaTriangleRecord record = geom.fallbackRecords.records[geom.primitiveRefBase + nearest.attr.y];
+    LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
     LuminaTriangle tri = luminaDecodeTriangleRecord(record);
     hit.blockMaterial = (geom.flags & 1u) == 0u;
     hit.particle = (geom.flags & 16u) != 0u;
@@ -19,7 +19,7 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     hit.submerged = tri.submerged;
     hit.cutoutLayer = tri.layer == 2u;
     hit.tangentHandedness = tri.handedness < 0.0 ? -1.0 : 1.0;
-    hit.tangent = dot(tri.tangent, tri.tangent) > 0.0 ? normalize(tri.tangent) : vec3(0.0);
+    hit.tangent = tri.tangent;
     hit.tint = tri.tint;
     hit.rain = luminaQuadRainReach(tri, nearest.bary);
     hit.uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
@@ -28,7 +28,7 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     if (!hit.blockMaterial) {
         hit.texel = luminaTextureTexel(geom, hit.uv);
         if (hit.particle) {
-            hit.texel.a *= unpackUnorm4x8(record.frame.w).a;
+            hit.texel.a *= unpackUnorm4x8(record.frame.z).a;
             hit.geometricNormal = vec3(0.0, 1.0, 0.0);
         }
     } else if (footprint > 0.0) {

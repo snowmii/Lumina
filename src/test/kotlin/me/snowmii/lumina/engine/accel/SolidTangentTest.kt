@@ -10,23 +10,22 @@ class SolidTangentTest {
     fun uvRotationAndMirroringPreserveTangentAndHandedness() {
         val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
         val cases = listOf(
-            floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f) to floatArrayOf(1f, 0f, 1f),
-            floatArrayOf(1f, 0f, 0f, 0f, 1f, 1f) to floatArrayOf(-1f, 0f, -1f),
-            floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f) to floatArrayOf(0f, 1f, 1f),
-            floatArrayOf(1f, 0f, 1f, 1f, 0f, 0f) to floatArrayOf(0f, -1f, 1f),
+            Triple(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), 0x00007FFF, false),
+            Triple(floatArrayOf(1f, 0f, 0f, 0f, 1f, 1f), 0x00008001, true),
+            Triple(floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f), 0x7FFF0000, false),
+            Triple(floatArrayOf(1f, 0f, 1f, 1f, 0f, 0f), 0x80010000.toInt(), false),
         )
-        for ((uv, expected) in cases) {
+        for ((uv, expected, leftHanded) in cases) {
             val builder = PackedTrianglesBuilder()
             builder.appendTri(vertices, uv, FloatArray(9) { 1f }, 0, 1, 2,
                 opaque = true, translucent = false, emissionLevel = 0f, cellIndex = 0)
             val accel = packHwSectionAccel(builder.buildHw())
             val words = accel.attrs
             assertEquals(1, accel.opaqueTriCount)
-            assertEquals(TriangleRecord.FLAG_TANGENT, words[6] and TriangleRecord.FLAG_TANGENT)
-            assertEquals(expected[0], TriangleRecord.unpackSnorm16(words[9], high = true))
-            assertEquals(expected[1], TriangleRecord.unpackSnorm16(words[10], high = false))
-            assertEquals(0f, TriangleRecord.unpackSnorm16(words[10], high = true))
-            assertEquals(expected[2] < 0f, words[6] and TriangleRecord.FLAG_LEFT_HANDED != 0)
+            val flags = TriangleRecord.flags(words, 0)
+            assertEquals(TriangleRecord.FLAG_TANGENT, flags and TriangleRecord.FLAG_TANGENT)
+            assertEquals(expected, words[TriangleRecord.TANGENT_WORD])
+            assertEquals(leftHanded, flags and TriangleRecord.FLAG_LEFT_HANDED != 0)
         }
     }
 
@@ -44,11 +43,10 @@ class SolidTangentTest {
         val accel = packHwSectionAccel(builder.buildHw())
         for (tri in 0..<3) {
             val base = tri * TriangleRecord.UINTS
-            assertEquals(TriangleRecord.FLAG_TANGENT, accel.attrs[base + 6] and TriangleRecord.FLAG_TANGENT)
-            assertEquals(TriangleRecord.FLAG_LEFT_HANDED, accel.attrs[base + 6] and TriangleRecord.FLAG_LEFT_HANDED)
-            assertEquals(-1f, TriangleRecord.unpackSnorm16(accel.attrs[base + 9], high = true))
-            assertEquals(0f, TriangleRecord.unpackSnorm16(accel.attrs[base + 10], high = false))
-            assertEquals(0f, TriangleRecord.unpackSnorm16(accel.attrs[base + 10], high = true))
+            val flags = TriangleRecord.flags(accel.attrs, base)
+            assertEquals(TriangleRecord.FLAG_TANGENT, flags and TriangleRecord.FLAG_TANGENT)
+            assertEquals(TriangleRecord.FLAG_LEFT_HANDED, flags and TriangleRecord.FLAG_LEFT_HANDED)
+            assertEquals(0x00008001, accel.attrs[base + TriangleRecord.TANGENT_WORD])
         }
     }
 }

@@ -54,7 +54,7 @@ def production_functions(source):
     ))
 
 
-UV = (0.05, 0.05, 0.95, 0.05, 0.05, 0.95)
+UV = (0.0625, 0.0625, 0.9375, 0.0625, 0.0625, 0.9375)
 NORMAL = (0, 0, 1)
 TANGENT = (1, 0, 0)
 HANDEDNESS = -1
@@ -89,8 +89,7 @@ production_header = common.replace(
 layout(binding = 3) uniform sampler2DArray luminaMaterialAtlas;
 #define LUMINA_PBR_EMISSION_ATLAS luminaMaterialAtlas
 """ + (SHADERS / "include/material_atlas_uv.glsl").read_text(encoding="utf-8") + """
-uniform uvec4 recordUv01;
-uniform uvec4 recordUv2Meta;
+uniform uvec4 recordUvFlags;
 uniform uvec4 recordFrame;
 """
 
@@ -114,7 +113,7 @@ reference_setup = """
     luminaFilterHit(0, uvec2(0), direction, footprint, hit);
 """
 production_setup = """
-    LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUv01, recordUv2Meta, recordFrame));
+    LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUvFlags, recordFrame));
     LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, tri, bary, footprint);
     luminaFilterHit(tri, direction, footprint, hit);
     hit.emissionLevel = luminaResolveEmissionLevel(hit.emissionLevel, hit.uv, hit.lod);
@@ -131,12 +130,6 @@ def float_bits(value):
     return struct.unpack("<I", struct.pack("<f", value))[0]
 
 
-def pack_snorm2x16(x, y):
-    def snorm(v):
-        return round(max(-1.0, min(1.0, v)) * 32767) & 0xFFFF
-    return snorm(x) | (snorm(y) << 16)
-
-
 def pack_unorm4x8(r, g, b, a):
     def unorm(v):
         return round(max(0.0, min(1.0, v)) * 255)
@@ -144,18 +137,18 @@ def pack_unorm4x8(r, g, b, a):
 
 
 def pack_record(layer, emission):
-    flags = int(layer) & 3
+    flags = int(layer) | (1 << 12)
     if HANDEDNESS < 0:
         flags |= 8
-    uv01 = tuple(float_bits(v) for v in UV[:4])
-    uv2_meta = (float_bits(UV[4]), float_bits(UV[5]), flags, float_bits(emission))
+    uv_scale = 1 << 15
+    uv_words = tuple(round(UV[i] * uv_scale) | (round(UV[i + 1] * uv_scale) << 16) for i in range(0, len(UV), 2))
     frame = (
-        pack_snorm2x16(NORMAL[0], NORMAL[1]),
-        pack_snorm2x16(NORMAL[2], TANGENT[0]),
-        pack_snorm2x16(TANGENT[1], TANGENT[2]),
-        pack_unorm4x8(*TINT, 0.0),
+        0,
+        0x7FFF,
+        pack_unorm4x8(*TINT, 1.0),
+        float_bits(emission),
     )
-    return uv01, uv2_meta, frame
+    return (*uv_words, flags), frame
 
 
 textures = []
@@ -196,10 +189,9 @@ for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.2
     ctx.memory_barrier()
     results.append(struct.unpack("1536f", output.read()))
 
-    uv01, uv2_meta, frame = pack_record(layer, emission)
+    uv_flags, frame = pack_record(layer, emission)
     production_program["footprint"].value = footprint
-    production_program["recordUv01"].value = uv01
-    production_program["recordUv2Meta"].value = uv2_meta
+    production_program["recordUvFlags"].value = uv_flags
     production_program["recordFrame"].value = frame
     production_program.run(group_x=8)
     ctx.memory_barrier()

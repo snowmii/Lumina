@@ -58,7 +58,8 @@ class ThinSheetCaptureTest {
         assertEquals(2, packed.count)
         assertTrue(PackedTriangles.thin(packed.meta[0]))
         assertTrue(PackedTriangles.thin(packed.meta[1]))
-        assertEquals(TriangleRecord.FLAG_THIN, packHwSectionAccel(packed).attrs[6] and TriangleRecord.FLAG_THIN)
+        val flags = TriangleRecord.flags(packHwSectionAccel(packed).attrs, 0)
+        assertEquals(TriangleRecord.FLAG_THIN, flags and TriangleRecord.FLAG_THIN)
     }
 
     @Test
@@ -66,6 +67,7 @@ class ThinSheetCaptureTest {
         val packed = capture(Blocks.STONE.defaultBlockState())
         assertFalse(PackedTriangles.thin(packed.meta[0]))
         assertFalse(PackedTriangles.thin(packed.meta[1]))
-        assertEquals(0, packHwSectionAccel(packed).attrs[6] and TriangleRecord.FLAG_THIN)
+        val flags = TriangleRecord.flags(packHwSectionAccel(packed).attrs, 0)
+        assertEquals(0, flags and TriangleRecord.FLAG_THIN)
     }
 }

@@ -134,9 +134,7 @@ fun captureSectionQuads(
         val thin = isThinSheet(region, origin, cells, scratch.pos)
         val faceFlags = faceFlags(region, origin, vertices, cells, translucent, water, scratch.pos)
         val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos, cells)
-        builder.appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
-        builder.appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emission, cell, cutout, thin,
-            faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, rainReach)
+        builder.appendQuad(vertices, uvs, colors, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
     })
     builder.offsetCoplanarOverlays()
     builder.resolveEmission(emitters::emission)

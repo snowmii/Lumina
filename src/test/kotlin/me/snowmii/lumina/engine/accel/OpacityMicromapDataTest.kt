@@ -91,12 +91,11 @@ class OpacityMicromapDataTest {
     fun repeatedUvTrianglesShareMicromapsAndGlassStaysUnknown() {
         val attrs = IntArray(TriangleRecord.UINTS * 4)
         for (i in 0..3) {
-            val base = i * TriangleRecord.UINTS
-            attrs[base + 2] = 1f.toBits()
-            attrs[base + 5] = 1f.toBits()
-            attrs[base + 6] = if (i < 2) TriangleRecord.LAYER_CUTOUT else TriangleRecord.LAYER_TRANSLUCENT
+            val layer = if (i == 2) TriangleRecord.LAYER_TRANSLUCENT else TriangleRecord.LAYER_CUTOUT
+            writeRecord(attrs, i * TriangleRecord.UINTS, layer)
         }
-        attrs[3 * TriangleRecord.UINTS + 6] = TriangleRecord.LAYER_CUTOUT or TriangleRecord.FLAG_TILED
+        val tiledFlags = 3 * TriangleRecord.UINTS + TriangleRecord.FLAGS_WORD
+        attrs[tiledFlags] = TriangleRecord.LAYER_CUTOUT or TriangleRecord.FLAG_TILED
         val fallback = SectionAccelArrays(FloatArray(36), attrs, 0, 4)
         val prepared = prepareBlas(fallback)
         val opacity = OpacityMicromapData.bake(prepared, fallback,
@@ -109,9 +108,7 @@ class OpacityMicromapDataTest {
     @Test
     fun uniformOnlyPacketsSkipOpacityMicromaps() {
         val attrs = IntArray(TriangleRecord.UINTS)
-        attrs[2] = 1f.toBits()
-        attrs[5] = 1f.toBits()
-        attrs[6] = TriangleRecord.LAYER_CUTOUT
+        writeRecord(attrs, 0, TriangleRecord.LAYER_CUTOUT)
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
         val prepared = prepareBlas(fallback)
         // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
@@ -123,9 +120,7 @@ class OpacityMicromapDataTest {
     @Test
     fun sectionWorkersShareBakedUvDataAndAtlasReplacementInvalidatesIt() {
         val attrs = IntArray(TriangleRecord.UINTS).apply {
-            this[2] = 1f.toBits()
-            this[5] = 1f.toBits()
-            this[6] = TriangleRecord.LAYER_CUTOUT
+            writeRecord(this, 0, TriangleRecord.LAYER_CUTOUT)
         }
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
         val prepared = prepareBlas(fallback)
@@ -146,6 +141,10 @@ class OpacityMicromapDataTest {
         }
         val replacement = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> 255 })
         assertSame(OpacityMicromapData.EMPTY, replacement)
+    }
+
+    private fun writeRecord(attrs: IntArray, base: Int, layer: Int) {
+        TriangleRecord.write(attrs, base, layer, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
     }
 
     private fun mask(alpha: (Int, Int) -> Int): AtlasAlphaMask {

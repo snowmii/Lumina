@@ -14,15 +14,15 @@ import kotlin.math.sqrt
 internal fun sectionNeeAtTriangles(accel: SectionAccelArrays): IntArray {
     var candidates = 0
     for (triangle in 0..<accel.triangleCount) {
-        val emission = Float.fromBits(accel.attrs[triangle * TriangleRecord.UINTS + 7])
+        val emission = TriangleRecord.emission(accel.attrs, accel.recordOffset(triangle))
         if (emission != 0f && emission.isFinite()) candidates++
     }
     if (candidates == 0) return IntArray(0)
     val out = IntArray(candidates * NeeAtCatalog.TRIANGLE_WORDS)
     var cursor = 0
     for (triangle in 0..<accel.triangleCount) {
-        val attr = triangle * TriangleRecord.UINTS
-        val emission = Float.fromBits(accel.attrs[attr + 7])
+        val attr = accel.recordOffset(triangle)
+        val emission = TriangleRecord.emission(accel.attrs, attr)
         if (emission == 0f || !emission.isFinite()) continue
         val base = triangle * 9
         val cell = emitterCell(accel.vertices, base)
@@ -35,7 +35,7 @@ internal fun sectionNeeAtTriangles(accel: SectionAccelArrays): IntArray {
         val nz = e1x * e2y - e1y * e2x
         val area = 0.5f * sqrt(nx * nx + ny * ny + nz * nz)
         if (!area.isFinite() || area <= 1e-10f) continue
-        val tint = accel.attrs[attr + 11]
+        val tint = TriangleRecord.tint(accel.attrs, attr)
         val luminance = 0.2126f * TriangleRecord.unpackUnorm8(tint, 0) +
             0.7152f * TriangleRecord.unpackUnorm8(tint, 1) + 0.0722f * TriangleRecord.unpackUnorm8(tint, 2)
         val power = (area * abs(emission) * maxOf(luminance, 1e-4f)).pow(0.8f)
@@ -48,14 +48,21 @@ internal fun sectionNeeAtTriangles(accel: SectionAccelArrays): IntArray {
         out[cursor + 7] = emission.toRawBits()
         out[cursor + 11] = tint
         out[cursor + 15] = area.toRawBits()
-        for (uv in 0..<6) out[cursor + 16 + uv] = accel.attrs[attr + uv]
-        val layer = accel.attrs[attr + TriangleRecord.FLAGS_WORD] and TriangleRecord.LAYER_MASK
+        val sharedSecond = accel.sharedSecond(triangle)
+        for (corner in 0..2) {
+            val uv = TriangleRecord.packedUv(accel.attrs, attr, corner, sharedSecond)
+            out[cursor + UV_WORD + corner * 2] = TriangleRecord.u(uv).toRawBits()
+            out[cursor + UV_WORD + corner * 2 + 1] = TriangleRecord.v(uv).toRawBits()
+        }
+        val layer = TriangleRecord.flags(accel.attrs, attr) and TriangleRecord.LAYER_MASK
         out[cursor + NeeAtCatalog.CUTOUT_WORD] = if (layer == TriangleRecord.LAYER_CUTOUT) 1 else 0
         out[cursor + 23] = power.toRawBits()
         cursor += NeeAtCatalog.TRIANGLE_WORDS
     }
     return if (cursor == out.size) out else out.copyOf(cursor)
 }
+
+private const val UV_WORD = 16
 
 internal class NeeAtCatalog(
     val words: IntArray,

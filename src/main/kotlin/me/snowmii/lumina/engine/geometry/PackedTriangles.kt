@@ -1,13 +1,17 @@
 package me.snowmii.lumina.engine.geometry
 
+import java.util.BitSet
+
 class PackedTriangles(
     val count: Int,
     val posUvLight: FloatArray,
     val meta: IntArray,
     val rainCorners: ShortArray = ShortArray(0),
+    private val pairedStarts: BitSet = BitSet(0),
 ) {
     fun isEmpty(): Boolean = count == 0
     fun rainReach(index: Int): Int = if (index < rainCorners.size) rainCorners[index].toInt() and 0xFFFF else 0
+    internal fun startsPair(index: Int): Boolean = pairedStarts[index]
 
     companion object {
         const val FLOATS_PER_TRI = 19
@@ -30,6 +34,7 @@ class PackedTriangles(
 }
 
 class PackedTrianglesBuilder(initialTris: Int = 512) {
+    private val pairedStarts = BitSet(initialTris)
     private var posCap = initialTris * PackedTriangles.FLOATS_PER_TRI
     private var metaCap = initialTris
     private var posUvLight = FloatArray(posCap)
@@ -40,7 +45,30 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private val overlayNormal = FloatArray(3)
     var count = 0
         private set
-    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES + rainCorners.size * Short.SIZE_BYTES + trianglePositions.retainedBytes + solidPositions.retainedBytes
+    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES +
+        rainCorners.size * Short.SIZE_BYTES + pairedStarts.size() / Byte.SIZE_BITS +
+        trianglePositions.retainedBytes + solidPositions.retainedBytes
+
+    fun appendQuad(
+        vertices: FloatArray,
+        uvs: FloatArray,
+        colors: FloatArray,
+        opaque: Boolean,
+        translucent: Boolean,
+        emissionLevel: Float,
+        cellIndex: Int,
+        cutout: Boolean,
+        thin: Boolean,
+        faceFlags: Int,
+        cornerRainReach: Int,
+    ) {
+        val first = count
+        appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex,
+            cutout, thin, faceFlags, cornerRainReach)
+        appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex,
+            cutout, thin, faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, cornerRainReach)
+        if (count == first + 2) pairedStarts.set(first)
+    }
 
     fun appendTri(
         vertices: FloatArray,
@@ -126,6 +154,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
 
     fun clear() {
         count = 0
+        pairedStarts.clear()
         trianglePositions.clear()
         solidPositions.clear()
     }
@@ -137,11 +166,12 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             posUvLight.copyOf(count * PackedTriangles.FLOATS_PER_TRI),
             meta.copyOf(count),
             rainCorners.copyOf(count),
+            pairedStarts.clone() as BitSet,
         )
     }
 
     internal fun borrowHw(): PackedTriangles =
-        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners)
+        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners, pairedStarts)
 
     internal fun matches(triangles: PackedTriangles, positionTolerance: Float): Boolean {
         if (count != triangles.count) return false

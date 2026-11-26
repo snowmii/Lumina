@@ -1,13 +1,21 @@
 package me.snowmii.lumina.engine.geometry
 
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 object TriangleRecord {
-    const val UINTS = 12
+    const val UINTS = 8
     const val BYTES = UINTS * Int.SIZE_BYTES
-    const val DEVICE_ALIGNMENT = 16L
-    internal const val FLAGS_WORD = 6
+    const val DEVICE_ALIGNMENT = 1L * BYTES
+    internal const val FLAGS_WORD = 3
+    private const val NORMAL_WORD = 4
+    internal const val TANGENT_WORD = 5
+    private const val TINT_WORD = 6
+    private const val EMISSION_WORD = 7
+    private const val UV_SCALE = 1 shl (Short.SIZE_BITS - 1)
+    private const val HALF_WORD_MASK = (1 shl Short.SIZE_BITS) - 1
+    private const val MAX_UV = HALF_WORD_MASK / (1f * UV_SCALE)
 
     const val LAYER_SOLID = 0
     const val LAYER_TRANSLUCENT = 1
@@ -28,8 +36,28 @@ object TriangleRecord {
     const val FLAG_WATER = 1 shl 15
     const val FACE_FLAGS_MASK = FLAG_GLASS_SEAM or FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
         FLAG_SUBMERGED or FLAG_QUAD_SECOND_TRI or FLAG_WATER
-    const val RHO_SHIFT = 24
-    const val RHO_FRACTION_BITS = 0
+
+    internal fun flags(words: IntArray, base: Int): Int = words[base + FLAGS_WORD]
+    internal fun tint(words: IntArray, base: Int): Int = words[base + TINT_WORD]
+    internal fun emission(words: IntArray, base: Int): Float = Float.fromBits(words[base + EMISSION_WORD])
+    internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int {
+        if (!sharedSecond) return words[base + corner]
+        return when (corner) {
+            0 -> words[base + 2]
+            1 -> fourthUv(words, base)
+            else -> words[base]
+        }
+    }
+
+    private fun fourthUv(words: IntArray, base: Int): Int = words[base] xor words[base + 1] xor words[base + 2]
+
+    internal fun canShareQuad(words: IntArray, first: Int, second: Int): Boolean =
+        words[second] == words[first + 2] && words[second + 1] == fourthUv(words, first) &&
+            words[second + 2] == words[first] &&
+            (flags(words, first) xor flags(words, second)) == FLAG_QUAD_SECOND_TRI &&
+            (NORMAL_WORD until UINTS).all { words[first + it] == words[second + it] }
+    internal fun u(uv: Int): Float = (uv and HALF_WORD_MASK).toFloat() / UV_SCALE
+    internal fun v(uv: Int): Float = (uv ushr Short.SIZE_BITS).toFloat() / UV_SCALE
 
     fun layerOf(translucent: Boolean, cutout: Boolean): Int = when {
         cutout -> LAYER_CUTOUT
@@ -50,25 +78,20 @@ object TriangleRecord {
         tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
         thin: Boolean = false,
         faceFlags: Int = 0,
-        texelsPerBlock: Float = 0f,
         rainReach: Int = 0,
     ) {
         var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or
-            packRho(texelsPerBlock) or ((rainReach and 0xFF00) shl 8)
+            (rainReach shl Short.SIZE_BITS)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
-        out[base] = u0.toRawBits()
-        out[base + 1] = v0.toRawBits()
-        out[base + 2] = u1.toRawBits()
-        out[base + 3] = v1.toRawBits()
-        out[base + 4] = u2.toRawBits()
-        out[base + 5] = v2.toRawBits()
+        out[base] = packUv(u0, v0)
+        out[base + 1] = packUv(u1, v1)
+        out[base + 2] = packUv(u2, v2)
         out[base + FLAGS_WORD] = flags
-        out[base + 7] = emissionLevel.toRawBits()
-        out[base + 8] = packSnorm2x16(nx, ny)
-        out[base + 9] = packSnorm2x16(nz, 0f)
-        out[base + 10] = 0
-        out[base + 11] = packUnorm4x8(tintR, tintG, tintB, 0f) or ((rainReach and 0xFF) shl 24)
+        out[base + NORMAL_WORD] = packDirection(nx, ny, nz)
+        out[base + TANGENT_WORD] = 0
+        out[base + TINT_WORD] = packUnorm4x8(tintR, tintG, tintB, 1f)
+        out[base + EMISSION_WORD] = emissionLevel.toRawBits()
     }
 
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
@@ -85,11 +108,10 @@ object TriangleRecord {
             (positionsAndUvs[p + 7] - positionsAndUvs[p + 1]) * dv1) * sign
         val tz = ((positionsAndUvs[p + 5] - positionsAndUvs[p + 2]) * dv2 -
             (positionsAndUvs[p + 8] - positionsAndUvs[p + 2]) * dv1) * sign
-        val length = sqrt(tx * tx + ty * ty + tz * tz)
+        val length = abs(tx) + abs(ty) + abs(tz)
         if (length <= 0f || !length.isFinite()) return
-        out[base + 6] = out[base + 6] or FLAG_TANGENT or (if (sign < 0f) FLAG_LEFT_HANDED else 0)
-        out[base + 9] = (out[base + 9] and 0xFFFF) or (packSnorm2x16(0f, tx / length) and -0x10000)
-        out[base + 10] = packSnorm2x16(ty / length, tz / length)
+        out[base + FLAGS_WORD] = out[base + FLAGS_WORD] or FLAG_TANGENT or (if (sign < 0f) FLAG_LEFT_HANDED else 0)
+        out[base + TANGENT_WORD] = packDirection(tx, ty, tz, length)
     }
 
     fun geometricNormal(
@@ -104,9 +126,9 @@ object TriangleRecord {
         val e2x = p2x - p0x
         val e2y = p2y - p0y
         val e2z = p2z - p0z
-        var nx = e1y * e2z - e1z * e2y
-        var ny = e1z * e2x - e1x * e2z
-        var nz = e1x * e2y - e1y * e2x
+        val nx = e1y * e2z - e1z * e2y
+        val ny = e1z * e2x - e1x * e2z
+        val nz = e1x * e2y - e1y * e2x
         val nLen = sqrt(nx * nx + ny * ny + nz * nz)
         if (nLen > 1e-8f) {
             val inv = 1f / nLen
@@ -120,47 +142,29 @@ object TriangleRecord {
         }
     }
 
-    fun packRho(texelsPerBlock: Float): Int {
-        if (!(texelsPerBlock > 0f)) return 0
-        val fixed = (texelsPerBlock * (1 shl RHO_FRACTION_BITS)).roundToInt().coerceAtMost(0xFF)
-        return fixed shl RHO_SHIFT
-    }
-
-    fun unpackRho(flags: Int): Float = (flags ushr RHO_SHIFT).toFloat() / (1 shl RHO_FRACTION_BITS)
-
     fun thicknessCode(flags: Int): Int = (flags and THICKNESS_MASK) ushr THICKNESS_SHIFT
 
-    fun texelsPerBlock(positionsAndUvs: FloatArray, p: Int, atlasWidth: Int, atlasHeight: Int): Float {
-        val ax = positionsAndUvs[p + 3] - positionsAndUvs[p]
-        val ay = positionsAndUvs[p + 4] - positionsAndUvs[p + 1]
-        val az = positionsAndUvs[p + 5] - positionsAndUvs[p + 2]
-        val bx = positionsAndUvs[p + 6] - positionsAndUvs[p]
-        val by = positionsAndUvs[p + 7] - positionsAndUvs[p + 1]
-        val bz = positionsAndUvs[p + 8] - positionsAndUvs[p + 2]
-        val cx = ay * bz - az * by
-        val cy = az * bx - ax * bz
-        val cz = ax * by - ay * bx
-        val positionArea = sqrt(cx * cx + cy * cy + cz * cz)
-        val du1 = (positionsAndUvs[p + 11] - positionsAndUvs[p + 9]) * atlasWidth
-        val dv1 = (positionsAndUvs[p + 12] - positionsAndUvs[p + 10]) * atlasHeight
-        val du2 = (positionsAndUvs[p + 13] - positionsAndUvs[p + 9]) * atlasWidth
-        val dv2 = (positionsAndUvs[p + 14] - positionsAndUvs[p + 10]) * atlasHeight
-        val texelArea = kotlin.math.abs(du1 * dv2 - dv1 * du2)
-        if (!(positionArea > 1e-8f) || !texelArea.isFinite()) return 0f
-        return sqrt(texelArea / positionArea)
+    private fun packUv(u: Float, v: Float): Int {
+        require(u in 0f..MAX_UV && v in 0f..MAX_UV) {
+            "Terrain UV ($u, $v) is outside unsigned Q1.15 range"
+        }
+        return (u * UV_SCALE).roundToInt() or ((v * UV_SCALE).roundToInt() shl Short.SIZE_BITS)
     }
 
-
-    fun packSnorm2x16(x: Float, y: Float): Int {
-        val lo = (x.coerceIn(-1f, 1f) * 32767f).roundToInt() and 0xFFFF
-        val hi = (y.coerceIn(-1f, 1f) * 32767f).roundToInt() and 0xFFFF
-        return lo or (hi shl 16)
+    private fun packDirection(x: Float, y: Float, z: Float, length: Float = abs(x) + abs(y) + abs(z)): Int {
+        val px = x / length
+        val py = y / length
+        if (z >= 0f) return packSnorm2x16(px, py)
+        return packSnorm2x16(
+            (1f - abs(py)) * (if (px < 0f) -1f else 1f),
+            (1f - abs(px)) * (if (py < 0f) -1f else 1f),
+        )
     }
 
-    fun unpackSnorm16(word: Int, high: Boolean): Float {
-        val bits = if (high) (word ushr 16) else (word and 0xFFFF)
-        val signed = bits.toShort().toInt()
-        return (signed / 32767f).coerceIn(-1f, 1f)
+    private fun packSnorm2x16(x: Float, y: Float): Int {
+        val lo = (x * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK
+        val hi = (y * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK
+        return lo or (hi shl Short.SIZE_BITS)
     }
 
     fun packUnorm4x8(x: Float, y: Float, z: Float, w: Float): Int =

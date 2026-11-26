@@ -69,7 +69,7 @@ internal object TerrainLayout {
     const val GEOMETRIES_PER_SLOT = 2
     const val GEOMETRY_RECORD_BYTES = 24L
     const val GEOMETRY_TRIANGLES_OFFSET = 0L
-    const val GEOMETRY_PRIMITIVE_BASE_OFFSET = 16L
+    const val GEOMETRY_QUAD_COUNT_OFFSET = 16L
     const val VERTICES_PER_TRIANGLE = 3
     const val VERTEX_BYTES = 3L * Float.SIZE_BYTES
     const val SLOT_GEOMETRY_BYTES = GEOMETRIES_PER_SLOT * GEOMETRY_RECORD_BYTES
@@ -86,13 +86,20 @@ internal class TerrainBlas(
     val records: GpuBufferPool.Slice,
     private val micromap: OpacityMicromap?,
     val geometryCounts: IntArray,
+    val firstGeometryQuadCount: Int,
+    val secondGeometryQuadCount: Int,
     val glass: Boolean,
     val debugBounds: AccelDebugBlas,
     private val onClose: (TerrainBlas, Boolean) -> Unit,
 ) : AutoCloseable {
     val handle: Long get() = acceleration.handle()
     val address: Long get() = acceleration.deviceAddress()
-    val recordsAddress: Long get() = records.deviceAddress()
+    val recordsAddress: Long
+        get() {
+            val address = records.deviceAddress()
+            check(address % TriangleRecord.DEVICE_ALIGNMENT == 0L) { "Misaligned terrain record address: $address" }
+            return address
+        }
     val micromapHandle: Long get() = micromap?.handle ?: 0L
     val storageBytes: Long get() = storage.size
     private var closed = false
@@ -108,7 +115,8 @@ internal class TerrainBlas(
     fun moveInto(compacted: AccelerationStructure, compactedStorage: GpuBufferPool.Slice): TerrainBlas {
         check(ownsGeometry && !closed) { "terrain BLAS geometry already moved" }
         ownsGeometry = false
-        return TerrainBlas(section, compacted, compactedStorage, records, micromap, geometryCounts, glass, debugBounds, onClose)
+        return TerrainBlas(section, compacted, compactedStorage, records, micromap, geometryCounts,
+            firstGeometryQuadCount, secondGeometryQuadCount, glass, debugBounds, onClose)
     }
 
     override fun close() {
@@ -491,7 +499,9 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             } ?: 0L
             copyUpload(commandBuffer, recordUpload, records.handle, 0L)
             copyUpload(commandBuffer, positionUpload, positions.buffer.handle(), positions.offset)
+            val firstQuadCount = if (prepared.opaqueTriCount > 0) packet.accel.opaqueQuadCount else packet.accel.nonOpaqueQuadCount
             val blas = TerrainBlas(section, acceleration, storage, records, micromap, prepared.geometryCounts,
+                firstQuadCount, packet.accel.nonOpaqueQuadCount,
                 packet.accel.mayContainGlass(), packet.debugBounds, ::onBlasClosed)
             blases += blas
             ownerByRecordSlice[records] = blas
@@ -828,12 +838,13 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     private fun writeGeometryRecords(address: Long, blas: TerrainBlas?) {
         MemoryUtil.memSet(address, 0, TerrainLayout.SLOT_GEOMETRY_BYTES)
         if (blas == null) return
-        var primitiveBase = 0
+        var recordsAddress = blas.recordsAddress
         for ((geometry, count) in blas.geometryCounts.withIndex()) {
             val record = address + geometry * TerrainLayout.GEOMETRY_RECORD_BYTES
-            MemoryUtil.memPutLong(record + TerrainLayout.GEOMETRY_TRIANGLES_OFFSET, blas.recordsAddress)
-            MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_PRIMITIVE_BASE_OFFSET, primitiveBase)
-            primitiveBase += count
+            val quadCount = if (geometry == 0) blas.firstGeometryQuadCount else blas.secondGeometryQuadCount
+            MemoryUtil.memPutLong(record + TerrainLayout.GEOMETRY_TRIANGLES_OFFSET, recordsAddress)
+            MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_QUAD_COUNT_OFFSET, quadCount)
+            recordsAddress += (count - quadCount) * TriangleRecord.BYTES.toLong()
         }
     }
 

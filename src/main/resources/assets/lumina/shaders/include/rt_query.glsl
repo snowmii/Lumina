@@ -14,7 +14,7 @@
 #endif
 
 layout(set = 0, binding = 5) uniform accelerationStructureEXT sceneTlas;
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer LuminaTriangleRecordBuffer {
+layout(buffer_reference, std430, buffer_reference_align = 32) readonly buffer LuminaTriangleRecordBuffer {
     LuminaTriangleRecord records[];
 };
 
@@ -24,7 +24,7 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Lum
 struct LuminaGeometryInfo {
     LuminaTriangleRecordBuffer fallbackRecords;
     LuminaPixelBuffer texturePixels;
-    uint primitiveRefBase;
+    uint quadCount;
     uint flags;
 };
 #ifndef LUMINA_MAX_SECTION_GEOMETRIES
@@ -75,11 +75,19 @@ const uint LUMINA_NEAREST_INSTANCE_MASK = 0xFFu;
 const uint LUMINA_NEAREST_INSTANCE_MASK = 0xFFu & ~LUMINA_PROXY_INSTANCE_MASK;
 #endif
 
+LuminaTriangleRecord luminaLoadTriangleRecord(LuminaGeometryInfo info, uint prim) {
+    bool sharedSecond;
+    uint index = luminaRecordIndex(prim, info.quadCount, sharedSecond);
+    LuminaTriangleRecord record = info.fallbackRecords.records[index];
+    record.uvFlags = luminaRecordUvFlags(record.uvFlags, sharedSecond);
+    return record;
+}
+
 LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
         return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, 0.0, vec3(1.0), false, false, false, vec4(0.0));
     }
-    return luminaDecodeTriangleRecord(info.fallbackRecords.records[info.primitiveRefBase + prim]);
+    return luminaDecodeTriangleRecord(luminaLoadTriangleRecord(info, prim));
 }
 
 float luminaResolveEmissionLevel(float encodedLevel, vec2 uv, float lod) {
@@ -273,8 +281,8 @@ LuminaBounceHit luminaResolveHit(vec3 worldOrigin, vec3 direction, float hitT, u
     } else {
         result.texel = luminaTextureTexel(committedGeom, result.uv);
         if (result.particle) {
-            LuminaTriangleRecord rec = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + attr.y];
-            result.texel.a *= unpackUnorm4x8(rec.frame.w).a;
+            LuminaTriangleRecord rec = luminaLoadTriangleRecord(committedGeom, attr.y);
+            result.texel.a *= unpackUnorm4x8(rec.frame.z).a;
             result.geometricNormal = vec3(0.0, 1.0, 0.0);
         }
     }
@@ -383,7 +391,6 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, out
         LuminaGeometryInfo g = geometry[geometrySlot + geom];
         uint curFlags = g.flags;
         LuminaTriangleRecordBuffer curFallbackRecords = g.fallbackRecords;
-        uint curPrimitiveRefBase = g.primitiveRefBase;
         vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
 #ifdef LUMINA_PROFILE_TAKER
         LUMINA_PROFILE_END(6, candidateSetup);
@@ -395,15 +402,16 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, out
 #endif
             continue;
         }
-        LuminaTriangleRecord record = curFallbackRecords.records[curPrimitiveRefBase + prim];
-        uvec4 uv2Meta = record.uv2Meta;
-        uint layer = uv2Meta.z & LUMINA_TRI_LAYER_MASK;
+        bool sharedSecond;
+        uint recordIndex = luminaRecordIndex(prim, g.quadCount, sharedSecond);
+        uvec4 uvFlags = luminaRecordUvFlags(curFallbackRecords.records[recordIndex].uvFlags, sharedSecond);
+        uint layer = luminaRecordLayer(uvFlags);
         bool glass = layer == 1u;
 #ifdef LUMINA_SOLID_DIELECTRICS
         bool frontFace = rayQueryGetIntersectionFrontFaceEXT(query, false);
-        bool water = (uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u;
-        if (glass && water && (uv2Meta.z & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
-        if (glass && !frontFace && (uv2Meta.z & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u) continue;
+        bool water = (uvFlags.w & LUMINA_TRI_FLAG_WATER) != 0u;
+        if (glass && water && (uvFlags.w & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
+        if (glass && !frontFace && (uvFlags.w & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u) continue;
         if (glass && (!frontFace || water)) {
             nearestT = hitT;
             dielectricT = hitT;
@@ -412,14 +420,14 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, out
         }
         if (!frontFace) continue;
 #else
-        if (glass && (uv2Meta.z & LUMINA_TRI_FLAG_WATER) != 0u) {
+        if (glass && (uvFlags.w & LUMINA_TRI_FLAG_WATER) != 0u) {
 #ifdef LUMINA_PROFILE_TAKER
             LUMINA_PROFILE_END(3, alphaTest);
 #endif
             continue;
         }
 #endif
-        vec2 uv = luminaRecordBarycentricUv(record.uv01, uv2Meta, bary);
+        vec2 uv = luminaRecordBarycentricUv(uvFlags, bary);
         vec4 texel;
         if ((curFlags & 1u) != 0u) {
             LuminaPixelBuffer curTexturePixels = g.texturePixels;
@@ -432,7 +440,7 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, out
         }
         float alpha = texel.a;
         if ((curFlags & 2u) != 0u) {
-            alpha *= unpackUnorm4x8(record.frame.w).a;
+            alpha *= unpackUnorm4x8(curFallbackRecords.records[recordIndex].frame.z).a;
         }
         bool opaque;
         bool transmits;
@@ -540,11 +548,11 @@ bool luminaSssSolidQuery(
     uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
     LuminaGeometryInfo committedGeom = geometry[geometrySlot + geom];
     if (uint64_t(committedGeom.fallbackRecords) == 0ul || (committedGeom.flags & 24u) != 0u) return false;
-    LuminaTriangleRecord record = committedGeom.fallbackRecords.records[committedGeom.primitiveRefBase + prim];
-    if (luminaRecordLayer(record.uv2Meta) > 0.5) return false;
+    LuminaTriangleRecord record = luminaLoadTriangleRecord(committedGeom, prim);
+    if (luminaRecordLayer(record.uvFlags) != 0u) return false;
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
-    hitNormal = normalize(luminaRecordNormal(record));
-    vec2 uv = luminaRecordBarycentricUv(record.uv01, record.uv2Meta, bary);
+    hitNormal = luminaDecodeDirection(record.frame.x);
+    vec2 uv = luminaRecordBarycentricUv(record.uvFlags, bary);
     vec4 materialProps = luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0);
     uint packedProps = uint(round(materialProps.a * 255.0));
     hitHasSss = (packedProps & 192u) == 0u && (packedProps & 63u) > 0u;

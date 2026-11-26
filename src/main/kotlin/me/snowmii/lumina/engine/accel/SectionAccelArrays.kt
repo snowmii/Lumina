@@ -4,18 +4,44 @@ import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.gi.sectionNeeAtTriangles
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
+import java.util.BitSet
 import kotlin.math.floor
 import kotlin.math.sqrt
 
 data class SectionAccelArrays(
     val vertices: FloatArray, val attrs: IntArray, val opaqueTriCount: Int,
     val nonOpaqueTriCount: Int,
+    val opaqueQuadCount: Int = 0,
+    val nonOpaqueQuadCount: Int = 0,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
+
+    internal fun recordOffset(triangle: Int): Int {
+        if (triangle < opaqueTriCount) return recordIndex(triangle, opaqueQuadCount) * TriangleRecord.UINTS
+        val local = triangle - opaqueTriCount
+        return (opaqueTriCount - opaqueQuadCount + recordIndex(local, nonOpaqueQuadCount)) * TriangleRecord.UINTS
+    }
+
+    internal fun sharedSecond(triangle: Int): Boolean = if (triangle < opaqueTriCount) {
+        sharedSecond(triangle, opaqueQuadCount)
+    } else {
+        sharedSecond(triangle - opaqueTriCount, nonOpaqueQuadCount)
+    }
+
+    private fun recordIndex(primitive: Int, quads: Int): Int =
+        if (primitive < quads * 2) primitive / 2 else primitive - quads
+
+    private fun sharedSecond(primitive: Int, quads: Int): Boolean = primitive < quads * 2 && primitive % 2 == 1
+
+    internal fun flags(triangle: Int): Int {
+        val flags = TriangleRecord.flags(attrs, recordOffset(triangle))
+        return if (sharedSecond(triangle)) flags or TriangleRecord.FLAG_QUAD_SECOND_TRI else flags
+    }
+
     fun mayContainGlass(): Boolean {
         if (attrs.isEmpty()) return true
         for (t in opaqueTriCount until triangleCount) {
-            if (attrs[t * TriangleRecord.UINTS + 6] and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT) return true
+            if (flags(t) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT) return true
         }
         return false
     }
@@ -61,23 +87,18 @@ internal fun emitterCell(v: FloatArray, b: Int): Int {
 internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
     if (packed.isEmpty()) return SectionAccelArrays.EMPTY
     var opaqueCount = 0
-    var nonOpaqueCount = 0
-    for (i in 0..<packed.count) {
-        if (PackedTriangles.opaque(packed.meta[i])) opaqueCount++ else nonOpaqueCount++
-    }
-    val vertices = FloatArray((opaqueCount + nonOpaqueCount) * 9)
-    val attrs = IntArray((opaqueCount + nonOpaqueCount) * TriangleRecord.UINTS)
+    var opaqueQuads = 0
+    var nonOpaqueQuads = 0
+    val triangles = IntArray(packed.count * TriangleRecord.UINTS)
+    val sharedStarts = BitSet(packed.count)
     val normal = FloatArray(3)
-    val atlas = AtlasAlphaMask.current
-    var opaqueIndex = 0
-    var nonOpaqueIndex = opaqueCount
+    val d = packed.posUvLight
     for (i in 0..<packed.count) {
         val base = i * PackedTriangles.FLOATS_PER_TRI
-        val d = packed.posUvLight
         val meta = packed.meta[i]
         val opaque = PackedTriangles.opaque(meta)
-        val out = if (opaque) opaqueIndex++ else nonOpaqueIndex++
-        System.arraycopy(d, base, vertices, out * 9, 9)
+        if (opaque) opaqueCount++
+        val record = i * TriangleRecord.UINTS
         TriangleRecord.geometricNormal(
             d[base], d[base + 1], d[base + 2],
             d[base + 3], d[base + 4], d[base + 5],
@@ -85,8 +106,8 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             normal,
         )
         TriangleRecord.write(
-            attrs,
-            out * TriangleRecord.UINTS,
+            triangles,
+            record,
             TriangleRecord.layerOf(PackedTriangles.translucent(meta), PackedTriangles.cutout(meta)),
             d[base + 9], d[base + 10],
             d[base + 11], d[base + 12],
@@ -96,10 +117,35 @@ internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
             tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
             thin = PackedTriangles.thin(meta),
             faceFlags = PackedTriangles.faceFlags(meta),
-            texelsPerBlock = TriangleRecord.texelsPerBlock(d, base, atlas.width, atlas.height),
             rainReach = packed.rainReach(i),
         )
-        TriangleRecord.writeTangent(attrs, out * TriangleRecord.UINTS, d, base)
+        TriangleRecord.writeTangent(triangles, record, d, base)
+        if (i > 0 && packed.startsPair(i - 1) && opaque == PackedTriangles.opaque(packed.meta[i - 1]) &&
+            TriangleRecord.canShareQuad(triangles, record - TriangleRecord.UINTS, record)
+        ) {
+            sharedStarts.set(i - 1)
+            if (opaque) opaqueQuads++ else nonOpaqueQuads++
+        }
     }
-    return SectionAccelArrays(vertices, attrs, opaqueCount, nonOpaqueCount)
+    val vertices = FloatArray(packed.count * 9)
+    val attrs = IntArray((packed.count - opaqueQuads - nonOpaqueQuads) * TriangleRecord.UINTS)
+    val accel = SectionAccelArrays(vertices, attrs, opaqueCount, packed.count - opaqueCount, opaqueQuads, nonOpaqueQuads)
+    var opaquePrefix = 0
+    var opaqueTail = opaqueQuads * 2
+    var nonOpaquePrefix = opaqueCount
+    var nonOpaqueTail = opaqueCount + nonOpaqueQuads * 2
+    for (i in 0..<packed.count) {
+        val sharedSecond = i > 0 && sharedStarts[i - 1]
+        val paired = sharedSecond || sharedStarts[i]
+        val out = if (PackedTriangles.opaque(packed.meta[i])) {
+            if (paired) opaquePrefix++ else opaqueTail++
+        } else {
+            if (paired) nonOpaquePrefix++ else nonOpaqueTail++
+        }
+        System.arraycopy(d, i * PackedTriangles.FLOATS_PER_TRI, vertices, out * 9, 9)
+        if (!sharedSecond) {
+            System.arraycopy(triangles, i * TriangleRecord.UINTS, attrs, accel.recordOffset(out), TriangleRecord.UINTS)
+        }
+    }
+    return accel
 }

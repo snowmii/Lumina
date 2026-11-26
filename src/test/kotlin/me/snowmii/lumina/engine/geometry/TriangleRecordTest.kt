@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.geometry
 
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class TriangleRecordTest {
@@ -12,26 +12,24 @@ class TriangleRecordTest {
         TriangleRecord.write(
             out, 0,
             TriangleRecord.LAYER_CUTOUT,
-            0.05f, 0.05f, 0.95f, 0.05f, 0.05f, 0.95f,
+            0.75f, 0.5f, 1f, 0.5f, 0.75f, 1f,
             0f, 0f, 1f,
-            emissionLevel = 7f,
+            emissionLevel = -2.5f,
             tintR = 0.2f, tintG = 0.4f, tintB = 0.6f,
             handedness = -1f,
         )
-        assertEquals(0.05f, Float.fromBits(out[0]))
-        assertEquals(0.95f, Float.fromBits(out[2]))
-        assertEquals(0.95f, Float.fromBits(out[5]))
-        val flags = out[6]
+        assertEquals(32, TriangleRecord.BYTES)
+        assertEquals(32L, TriangleRecord.DEVICE_ALIGNMENT)
+        assertEquals(0x40006000, out[0])
+        assertEquals(1f, TriangleRecord.u(TriangleRecord.packedUv(out, 0, 1)))
+        assertEquals(1f, TriangleRecord.v(TriangleRecord.packedUv(out, 0, 2)))
+        val flags = TriangleRecord.flags(out, 0)
         assertEquals(TriangleRecord.LAYER_CUTOUT, flags and TriangleRecord.LAYER_MASK)
         assertTrue(flags and TriangleRecord.FLAG_LEFT_HANDED != 0)
-        assertEquals(7f, Float.fromBits(out[7]))
-        assertEquals(0f, TriangleRecord.unpackSnorm16(out[8], high = false))
-        assertEquals(0f, TriangleRecord.unpackSnorm16(out[8], high = true))
-        assertEquals(1f, TriangleRecord.unpackSnorm16(out[9], high = false))
-        assertEquals(0f, TriangleRecord.unpackSnorm16(out[9], high = true))
-        assertTrue(abs(TriangleRecord.unpackUnorm8(out[11], 0) - 0.2f) < 1f / 255f)
-        assertTrue(abs(TriangleRecord.unpackUnorm8(out[11], 1) - 0.4f) < 1f / 255f)
-        assertTrue(abs(TriangleRecord.unpackUnorm8(out[11], 2) - 0.6f) < 1f / 255f)
+        assertEquals((-2.5f).toRawBits(), out[7])
+        assertEquals(0, out[4])
+        assertEquals(0, flags and TriangleRecord.FLAG_TANGENT)
+        assertEquals(0xFF996633.toInt(), out[6])
     }
 
     @Test
@@ -44,28 +42,59 @@ class TriangleRecordTest {
             0f, 0f, 1f, 0f, 1f, 1f,
             0f, 1f, 0f,
             faceFlags = TriangleRecord.FLAG_QUAD_SECOND_TRI,
-            texelsPerBlock = 64f,
             rainReach = rainReach,
         )
-        val flags = out[6]
+        val flags = TriangleRecord.flags(out, 0)
         assertTrue(flags and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0)
-        assertEquals(3, (out[11] ushr 24) and 15)
-        assertEquals(7, (out[11] ushr 28) and 15)
-        assertEquals(11, (flags ushr 16) and 15)
-        assertEquals(15, (flags ushr 20) and 15)
-        assertEquals(64f, TriangleRecord.unpackRho(flags), 0.5f)
+        assertEquals(rainReach, flags ushr Short.SIZE_BITS)
+        assertEquals(1f, TriangleRecord.unpackUnorm8(TriangleRecord.tint(out, 0), 3))
     }
 
     @Test
-    fun snormPackingMatchesGlslSemantics() {
-        // GLSL packSnorm2x16: round(clamp(v, -1, 1) * 32767)
-        assertEquals(0x7FFF, TriangleRecord.packSnorm2x16(1f, 0f))
-        assertEquals(0x8001, TriangleRecord.packSnorm2x16(-1f, 0f))
-        assertEquals(0x7FFF shl 16, TriangleRecord.packSnorm2x16(0f, 2f))
-        val packed = TriangleRecord.packSnorm2x16(0.5f, -0.25f)
-        assertTrue(abs(TriangleRecord.unpackSnorm16(packed, false) - 0.5f) < 1e-4f)
-        assertTrue(abs(TriangleRecord.unpackSnorm16(packed, true) + 0.25f) < 1e-4f)
-        assertEquals(0x00FF00FF, TriangleRecord.packUnorm4x8(1f, 0f, 1f, 0f))
+    fun q15KeepsTexelEdgesAndCentersAt16k() {
+        val atlasSize = 16_384
+        val out = IntArray(TriangleRecord.UINTS)
+        for (texel in 0..<atlasSize) {
+            val edge = texel.toFloat() / atlasSize
+            val center = (texel + 0.5f) / atlasSize
+            TriangleRecord.write(out, 0, TriangleRecord.LAYER_SOLID,
+                edge, center, 0f, 1f, 1f, 0f, 0f, 0f, 1f)
+            val uv = TriangleRecord.packedUv(out, 0, 0)
+            assertEquals(edge, TriangleRecord.u(uv))
+            assertEquals(center, TriangleRecord.v(uv))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            TriangleRecord.write(out, 0, TriangleRecord.LAYER_SOLID,
+                -1f, 0f, 0f, 1f, 1f, 0f, 0f, 0f, 1f)
+        }
+    }
+
+    @Test
+    fun allAxisNormalsHaveExactOctahedralEncodings() {
+        val cases = listOf(
+            floatArrayOf(1f, 0f, 0f) to 0x00007FFF,
+            floatArrayOf(-1f, 0f, 0f) to 0x00008001,
+            floatArrayOf(0f, 1f, 0f) to 0x7FFF0000,
+            floatArrayOf(0f, -1f, 0f) to 0x80010000.toInt(),
+            floatArrayOf(0f, 0f, 1f) to 0,
+            floatArrayOf(0f, 0f, -1f) to 0x7FFF7FFF,
+        )
+        val out = IntArray(TriangleRecord.UINTS)
+        for ((normal, word) in cases) {
+            TriangleRecord.write(out, 0, TriangleRecord.LAYER_SOLID,
+                0f, 0f, 0f, 1f, 1f, 0f, normal[0], normal[1], normal[2])
+            assertEquals(word, out[4])
+        }
+    }
+
+    @Test
+    fun negativeZDirectionHasOneEncodingForSignedZeros() {
+        val out = IntArray(TriangleRecord.UINTS)
+        for (x in listOf(0f, -0f)) for (y in listOf(0f, -0f)) {
+            TriangleRecord.write(out, 0, TriangleRecord.LAYER_SOLID,
+                0f, 0f, 0f, 1f, 1f, 0f, x, y, -1f)
+            assertEquals(0x7FFF7FFF, out[4])
+        }
     }
 
     @Test
@@ -90,12 +119,5 @@ class TriangleRecordTest {
         assertEquals(0f, normal[0], 1e-6f)
         assertEquals(1f, normal[1], 1e-6f)
         assertEquals(0f, normal[2], 1e-6f)
-    }
-
-
-
-
-    private fun assertEquals(expected: Float, actual: Float, tolerance: Float) {
-        assertTrue(abs(expected - actual) <= tolerance, "expected $expected but was $actual")
     }
 }

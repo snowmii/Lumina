@@ -38,14 +38,14 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
 #ifdef LUMINA_PROXY_REQUEST_BINDING
     luminaFlagProxySlot(nearest.attr.x >> 1u);
 #endif
-    LuminaTriangleRecord record = geom.fallbackRecords.records[geom.primitiveRefBase + nearest.attr.y];
+    LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
     LuminaTriangle tri = luminaDecodeTriangleRecord(record);
-    uint triFlags = record.uv2Meta.z;
+    uint triFlags = record.uvFlags.w;
     bool water = (triFlags & LUMINA_TRI_FLAG_WATER) != 0u;
     bool pane = !water && ((triFlags >> LUMINA_TRI_THICKNESS_SHIFT) & LUMINA_TRI_THICKNESS_MASK) == LUMINA_TRI_THICKNESS_PANE;
     bool seam = !water && (triFlags & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u;
     bool back = nearest.backFace;
-    vec3 geometric = normalize(tri.normal);
+    vec3 geometric = tri.normal;
     vec3 facing = dot(direction, geometric) < 0.0 ? geometric : -geometric;
     vec2 uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
     coneWidth += nearest.t * coneSpread;

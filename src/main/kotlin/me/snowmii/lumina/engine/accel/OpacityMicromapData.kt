@@ -69,12 +69,12 @@ internal class OpacityMicromapData(
             var primitive = 0
             for (g in prepared.geometryCounts.indices) {
                 repeat(prepared.geometryCounts[g]) {
-                    val offset = primitive * TriangleRecord.UINTS
-                    val flags = fallback.attrs[offset + 6]
+                    val offset = fallback.recordOffset(primitive)
+                    val flags = TriangleRecord.flags(fallback.attrs, offset)
                     val layerAndTiling = flags and (TriangleRecord.LAYER_MASK or TriangleRecord.FLAG_TILED)
                     if (layerAndTiling == TriangleRecord.LAYER_CUTOUT) {
                         enabled[g] = true
-                        probe.read(fallback.attrs, offset)
+                        probe.read(fallback.attrs, offset, fallback.sharedSecond(primitive))
                         indices[primitive] = cache[probe] ?: run {
                             val uv = probe.copy()
                             val baked = cachedTriangle(shared, mask, uv)
@@ -169,19 +169,20 @@ internal class OpacityMicromapData(
 }
 
 private data class UvTriangle(
-    private var u0: Int = 0, private var v0: Int = 0,
-    private var u1: Int = 0, private var v1: Int = 0,
-    private var u2: Int = 0, private var v2: Int = 0,
+    private var uv0: Int = 0,
+    private var uv1: Int = 0,
+    private var uv2: Int = 0,
 ) {
-    fun values(): FloatArray = floatArrayOf(Float.fromBits(u0), Float.fromBits(v0), Float.fromBits(u1),
-        Float.fromBits(v1), Float.fromBits(u2), Float.fromBits(v2))
-    fun read(words: IntArray, offset: Int) {
-        u0 = words[offset]
-        v0 = words[offset + 1]
-        u1 = words[offset + 2]
-        v1 = words[offset + 3]
-        u2 = words[offset + 4]
-        v2 = words[offset + 5]
+    fun values(): FloatArray = floatArrayOf(
+        TriangleRecord.u(uv0), TriangleRecord.v(uv0),
+        TriangleRecord.u(uv1), TriangleRecord.v(uv1),
+        TriangleRecord.u(uv2), TriangleRecord.v(uv2),
+    )
+
+    fun read(words: IntArray, offset: Int, sharedSecond: Boolean) {
+        uv0 = TriangleRecord.packedUv(words, offset, 0, sharedSecond)
+        uv1 = TriangleRecord.packedUv(words, offset, 1, sharedSecond)
+        uv2 = TriangleRecord.packedUv(words, offset, 2, sharedSecond)
     }
 }
 

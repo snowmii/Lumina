@@ -103,7 +103,8 @@ class LazyOnDemandBlasVulkanTest {
             val materialAtlas = inputs.diffuseArrayView()
             val textures = (5 until 29).filterNot { it in setOf(5, 7, PathTraceLayout.PROXY_REQUEST_BINDING, 28) }
                 .map { if (it == 10) materialAtlas else inputs.diffuse }
-            val distance = DeviceBuffer.createHostVisible(device, Float.SIZE_BYTES.toLong(),
+            val resultBytes = 3 * 4 * Float.SIZE_BYTES
+            val distance = DeviceBuffer.createHostVisible(device, resultBytes.toLong(),
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
             cleanup.addFirst { distance.close() }
             HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
@@ -147,20 +148,29 @@ class LazyOnDemandBlasVulkanTest {
                         bindings.markSubmitted(context.enqueueOnEngineEncoder(command))
                     }
 
-                    fun hitDistance() = MemoryStack.stackPush().use { stack ->
-                        val host = stack.malloc(Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+                    fun hits() = MemoryStack.stackPush().use { stack ->
+                        val host = stack.malloc(resultBytes).order(ByteOrder.nativeOrder())
                         distance.read(host)
-                        host.getFloat(0)
+                        FloatArray(resultBytes / Float.SIZE_BYTES) { host.getFloat(it * Float.SIZE_BYTES) }
                     }
 
-                    val packed = PackedTrianglesBuilder(1).apply {
-                        appendTri(floatArrayOf(0f, 0f, 8f, 12f, 0f, 8f, 0f, 12f, 8f),
-                            floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f), FloatArray(9) { 1f },
-                            0, 1, 2, true, false, 0f, 0, false)
+                    fun checkHits() {
+                        val expected = floatArrayOf(12f, 2f / 3f, 1f / 3f, 2f,
+                            12f, 1f / 3f, 2f / 3f, 2f, 12f, 1f / 3f, 2f / 3f, 4f)
+                        hits().forEachIndexed { i, value -> assertEquals(expected[i], value, 0.001f, "Hit component $i") }
+                    }
+
+                    val packed = PackedTrianglesBuilder(4).apply {
+                        val uv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+                        val colors = FloatArray(12) { 1f }
+                        appendQuad(floatArrayOf(0f, 0f, 8f, 6f, 0f, 8f, 6f, 6f, 8f, 0f, 6f, 8f), uv, colors,
+                            true, false, 2f, 0, false, false, 0, 0)
+                        appendQuad(floatArrayOf(8f, 0f, 8f, 14f, 0f, 8f, 14f, 6f, 8f, 8f, 6f, 8f), uv, colors,
+                            false, false, 4f, 0, true, false, 0, 0)
                     }.buildHw()
 
                     trace(frame())
-                    assertEquals(-1f, hitDistance())
+                    assertTrue(hits().all { it == -1f })
                     frame()
                     assertEquals(SectionState.REQUESTED, sections.sectionState(visible))
                     assertEquals(SectionState.PROXY, sections.sectionState(occluded))
@@ -176,14 +186,14 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(SectionState.REQUESTED, waiting.state)
                     holdCompletions(false)
                     trace(visibleAnchor)
-                    assertEquals(12f, hitDistance(), 0.001f)
+                    checkHits()
                     trace(frame(anchorX = 1), anchorX = 1)
-                    assertEquals(12f, hitDistance(), 0.001f)
+                    checkHits()
                     assertEquals(SectionState.BUILT, waiting.state)
                     sections.refresh(visible, onlyAir = true)
                     sections.refresh(occluded, onlyAir = true)
                     trace(frame())
-                    assertEquals(-1f, hitDistance())
+                    assertTrue(hits().all { it == -1f })
                 }
             }
         } finally {

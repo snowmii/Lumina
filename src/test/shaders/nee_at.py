@@ -203,7 +203,7 @@ vec3 luminaGlassTransmittance(vec4 texel, vec3 tint, float dist) { return vec3(1
         surface_guides,
         """
 struct LuminaTriangleRecordBuffer { LuminaTriangleRecord records[2]; };
-struct LuminaGeometryInfo { LuminaTriangleRecordBuffer fallbackRecords; uint primitiveRefBase; uint flags; };
+struct LuminaGeometryInfo { LuminaTriangleRecordBuffer fallbackRecords; uint quadCount; uint flags; };
 LuminaGeometryInfo geometry[1];
 vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv) { return vec4(0.0); }
 struct LuminaNearest {
@@ -231,6 +231,7 @@ struct LuminaInterfaceEvent {
             "vec3 luminaWaterBeerLambert(", "float luminaSlabReflectance(",
             "LuminaInterfaceEvent luminaInterfaceEvent(", "void luminaOrthonormalBasis(")),
         *(function(rt_query, name) for name in ("vec2 luminaTriangleHitUv(", "vec3 luminaOffsetRayOrigin(", "float luminaGlassRunBlocks(")),
+        function(rt_query, "LuminaTriangleRecord luminaLoadTriangleRecord("),
         dielectric_consts,
         *(function(dielectric, name) for name in ("vec3 pathInterfaceNormal(", "bool pathStepIndirectDielectric(")),
         *(function(data, name) for name in ("uint atHash(", "uint atTriangleBase(", "vec3 atVec(",
@@ -259,11 +260,10 @@ void main() {
     at[31] = floatBitsToUint(8.0);
 
     LuminaTriangleRecord paneRec;
-    paneRec.uv01 = uvec4(0u);
-    paneRec.uv2Meta = uvec4(0u, 0u, 1u | (LUMINA_TRI_THICKNESS_PANE << LUMINA_TRI_THICKNESS_SHIFT), 0u);
-    paneRec.frame = uvec4(packSnorm2x16(vec2(0.0, 0.0)), packSnorm2x16(vec2(1.0, 0.0)), 0u, 0xFFFFFFFFu);
+    paneRec.uvFlags = uvec4(0u, 0u, 0u, 1u | (LUMINA_TRI_THICKNESS_PANE << LUMINA_TRI_THICKNESS_SHIFT));
+    paneRec.frame = uvec4(0u, 0u, 0xFFFFFFFFu, 0u);
     geometry[0].fallbackRecords.records[0] = paneRec;
-    geometry[0].primitiveRefBase = 0u;
+    geometry[0].quadCount = 0u;
     geometry[0].flags = 0u;
 
     uint transmitSeed = seedForReflect(false);
@@ -309,7 +309,7 @@ void main() {
         coneWidth, 0.0, inMedium, lightListMis, stepSeed, stepAtten);
     results[4] = vec4(!lightListMis ? 1.0 : 0.0, length(dir - vec3(0, 0, 1)) > 1.0e-3 ? 1.0 : 0.0, 0.0, 0.0);
 
-    geometry[0].fallbackRecords.records[0].uv2Meta.z = 1u | LUMINA_TRI_FLAG_WATER;
+    geometry[0].fallbackRecords.records[0].uvFlags.w = 1u | LUMINA_TRI_FLAG_WATER;
     origin = vec3(0, 0, 2);
     previousPos = origin;
     dir = vec3(0.6, 0, 0.8);
