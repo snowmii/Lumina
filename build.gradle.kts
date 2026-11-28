@@ -1,5 +1,3 @@
-import net.fabricmc.loom.task.RenderDocRunTask
-import net.fabricmc.loom.task.RenderDocRunUITask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -125,7 +123,7 @@ tasks.withType<JavaExec>()
         forwardProperty("MC_DEBUG_HOTKEYS")
         systemProperty("lumina.debug.deviceFault", providers.gradleProperty("lumina.debug.deviceFault").getOrElse("false"))
         systemProperty("lumina.debug.gpuMarkers",
-            providers.gradleProperty("lumina.debug.gpuMarkers").getOrElse((name == "runClientRenderDoc").toString()))
+            providers.gradleProperty("lumina.debug.gpuMarkers").getOrElse("false"))
         forwardProperty("lumina.memoryLog")
         systemProperty("mc.dlss.sdk-path", dlssDataDir.absolutePath)
         systemProperty("mc.dlss.data-path", dlssDataDir.absolutePath)
@@ -142,11 +140,6 @@ tasks.withType<JavaExec>()
             "legacy-present", "profile-present-alternate",
         )) {
             forwardProperty("mc.dlss.$dlssProp")
-        }
-
-        // Streamline/DLSS interferes with RenderDoc Vulkan capture unless explicitly enabled.
-        if (name == "runClientRenderDoc" && providers.gradleProperty("mc.dlss.enabled").orNull == null) {
-            systemProperty("mc.dlss.enabled", "false")
         }
 
         if (name == "runProfilePipeline") {
@@ -184,25 +177,3 @@ tasks.withType<JavaExec>()
             }
         }
     }
-
-val renderDocCmd = extra["renderDocCmd"] as RegularFile
-val renderDocUi = extra["renderDocUi"] as RegularFile
-val renderDocCaptureTemplate = extra["renderDocCaptureTemplate"] as RegularFile
-@Suppress("UNCHECKED_CAST")
-val invokeLoomWriteArgFile = extra["invokeLoomWriteArgFile"] as (Task) -> Unit
-
-tasks.named<RenderDocRunTask>("runClientRenderDoc").configure {
-    dependsOn("ensureRenderDoc")
-    renderDocExecutable.set(renderDocCmd)
-    renderDocArgs.addAll("--capture-file", renderDocCaptureTemplate.asFile.absolutePath, "--opt-hook-children")
-    doFirst {
-        renderDocCaptureTemplate.asFile.parentFile.mkdirs()
-        // Loom's RenderDocRunTask.exec() passes @argFile without calling AbstractRunTask.writeArgFile().
-        invokeLoomWriteArgFile(this)
-    }
-}
-
-tasks.named<RenderDocRunUITask>("startRenderDocUI").configure {
-    dependsOn("ensureRenderDoc")
-    renderDocExecutable.set(renderDocUi)
-}

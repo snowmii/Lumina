@@ -1,16 +1,8 @@
 import java.io.File
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
-
-val renderDocVersion = providers.gradleProperty("renderdoc_version").getOrElse("1.45")
-val renderDocRoot = layout.projectDirectory.dir("tools/renderdoc")
-val renderDocHome = renderDocRoot.dir("RenderDoc_${renderDocVersion}_64")
-val renderDocCmd = renderDocHome.file("renderdoccmd.exe")
-val renderDocUi = renderDocHome.file("qrenderdoc.exe")
-val renderDocCaptureTemplate = layout.projectDirectory.file("run/renderdoc/lumina")
 
 fun invokeLoomWriteArgFile(task: Task) {
     val writeArgFile = generateSequence(task.javaClass as Class<*>?) { it.superclass }
@@ -21,55 +13,10 @@ fun invokeLoomWriteArgFile(task: Task) {
     writeArgFile.invoke(task)
 }
 
-extra["renderDocCmd"] = renderDocCmd
-extra["renderDocUi"] = renderDocUi
-extra["renderDocCaptureTemplate"] = renderDocCaptureTemplate
-extra["invokeLoomWriteArgFile"] = { task: Task -> invokeLoomWriteArgFile(task) }
-
 tasks.register("profilePipeline") {
     group = "verification"
     description = "Records 6000 world frames from manual world entry to build/reports/gpu"
     dependsOn("runProfilePipeline")
-}
-
-val ensureRenderDoc = tasks.register("ensureRenderDoc") {
-    group = "fabric"
-    description = "Downloads RenderDoc $renderDocVersion into tools/renderdoc if renderdoccmd.exe is missing"
-    outputs.file(renderDocCmd)
-    doLast {
-        val cmd = renderDocCmd.asFile
-        if (cmd.isFile) return@doLast
-        val archiveName = "RenderDoc_${renderDocVersion}_64.zip"
-        val zip = temporaryDir.resolve(archiveName)
-        val mirror = URI.create("https://renderdoc.org/stable/$renderDocVersion/$archiveName").toURL()
-        logger.lifecycle("Downloading RenderDoc {} from {}", renderDocVersion, mirror)
-        mirror.openStream().use { input -> zip.outputStream().use(input::copyTo) }
-        copy {
-            from(zipTree(zip))
-            into(renderDocRoot)
-        }
-        check(cmd.isFile) { "RenderDoc extract failed: missing ${cmd.absolutePath}" }
-    }
-}
-
-tasks.register("verifyRenderDoc") {
-    group = "verification"
-    description = "Checks that RenderDoc $renderDocVersion exists and its Vulkan capture layer is registered"
-    dependsOn(ensureRenderDoc)
-    doLast {
-        val cmd = renderDocCmd.asFile
-        check(cmd.isFile) { "RenderDoc missing at ${cmd.absolutePath}; run ensureRenderDoc" }
-        val process = ProcessBuilder(cmd.absolutePath, "vulkanlayer", "--explain")
-            .redirectErrorStream(true)
-            .start()
-        val result = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
-        process.waitFor()
-        logger.lifecycle(result.ifEmpty { "(no output from vulkanlayer --explain)" })
-        check(result.contains("correctly registered")) {
-            "RenderDoc Vulkan layer is not registered for ${cmd.parentFile.absolutePath}. " +
-                "As Administrator run: \"${cmd.absolutePath}\" vulkanlayer --register --system"
-        }
-    }
 }
 
 fun resolveNgfx(): File {
