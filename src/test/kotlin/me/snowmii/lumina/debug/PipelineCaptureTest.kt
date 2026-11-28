@@ -306,12 +306,12 @@ class PipelineCaptureTest {
         assertEquals(3_500_000L, peakCpu.work.mcWorkNanos)
         val cpuLine = formatPeakCpuLine(
             peakCpu,
-            AccelCaptureStats(fixedFeatureBlases = 2, terrainBlases = 3, grownBytes = 512L * 1024L),
+            AccelCaptureStats(featureBlases = 2, terrainBlases = 3, grownBytes = 512L * 1024L),
         )
         assertTrue(cpuLine.contains("9.000 ms"))
         assertTrue(cpuLine.contains("mc 3.500 [ext 1.200]"))
         assertTrue(cpuLine.contains("rt 5.500 [accel 4.200: be 0.300/ent 1.800/part 0.500/blas 1.400]"))
-        assertTrue(cpuLine.contains("[fixed-blas:2, terrain:3, grow:512KB]"))
+        assertTrue(cpuLine.contains("[feature-blas:2, terrain:3, grow:512KB]"))
 
         val gpuFrames = mapOf(
             10L to mapOf(LuminaFrameProfiler.Zone.GPU_FRAME.text to 8_000_000L),

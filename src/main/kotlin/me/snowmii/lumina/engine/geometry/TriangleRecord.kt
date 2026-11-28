@@ -9,7 +9,7 @@ object TriangleRecord {
     const val BYTES = UINTS * Int.SIZE_BYTES
     const val DEVICE_ALIGNMENT = 1L * BYTES
     internal const val FLAGS_WORD = 3
-    private const val NORMAL_WORD = 4
+    internal const val NORMAL_WORD = 4
     internal const val TANGENT_WORD = 5
     private const val TINT_WORD = 6
     private const val EMISSION_WORD = 7

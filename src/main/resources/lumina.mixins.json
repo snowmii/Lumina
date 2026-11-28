@@ -21,6 +21,7 @@
     "accessor.EntityRendererInvoker",
     "level.DynamicLevelRendererMixin",
     "level.RenderTypeFeatureRendererMixin",
+    "level.ModelPartCubePlacementMixin",
     "accessor.DynamicTextureAtlasAccessor",
     "level.FramerateLimitTrackerMixin",
     "accessor.FrontendGpuDeviceAccessor",

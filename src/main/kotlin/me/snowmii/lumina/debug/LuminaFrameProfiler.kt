@@ -674,8 +674,8 @@ object LuminaFrameProfiler {
         lines.add(accelSubLine)
         hud.lastAccelStats?.let { s ->
             lines.add(
-                "      Features  : fixed ${s.fixedFeatureOwners} in ${s.fixedFeatureSections} sections, live ${s.liveFeatureOwners} | " +
-                    "Tris F:${s.fixedFeatureTris} L:${s.liveFeatureTris} V:${s.viewerFeatureTris} | Tex ${s.textureUsed}/${s.textureCapacity}"
+                "      Features  : fixed ${s.fixedFeatureOwners}, live ${s.liveFeatureOwners} | " +
+                    "Tris world:${s.worldFeatureTris} viewer:${s.viewerFeatureTris} | Tex ${s.textureUsed}/${s.textureCapacity}"
             )
         }
         formatAllocLine(hud.recentAllocs, displayFrameAvgMs)?.let(lines::add)
@@ -909,7 +909,7 @@ internal fun formatPeakCpuLine(peak: PeakCpuFrame, stats: AccelCaptureStats?): S
     val m = peak.metrics
     val tags = buildList {
         if (stats != null) {
-            if (stats.fixedFeatureBlases > 0) add("fixed-blas:${stats.fixedFeatureBlases}")
+            if (stats.featureBlases > 0) add("feature-blas:${stats.featureBlases}")
             if (stats.terrainBlases > 0) add("terrain:${stats.terrainBlases}")
             if (stats.grownBytes > 0L) add("grow:${stats.grownBytes / 1024L}KB")
         }

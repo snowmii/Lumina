@@ -1,0 +1,133 @@
+package me.snowmii.lumina.engine.accel
+
+import com.mojang.blaze3d.vertex.PoseStack
+import me.snowmii.lumina.engine.geometry.DirectFeatureSink
+import me.snowmii.lumina.engine.geometry.FeatureMaterial
+import me.snowmii.lumina.engine.geometry.GpuPoseStream
+import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.vk.DeviceBuffer
+import me.snowmii.lumina.vk.GpuBarriers
+import me.snowmii.lumina.vk.VulkanContext
+import net.minecraft.client.model.geom.ModelPart
+import net.minecraft.core.Direction
+import net.minecraft.core.SectionPos
+import net.minecraft.util.ARGB
+import org.joml.Matrix4f
+import org.joml.Vector3f
+import org.lwjgl.system.MemoryUtil
+import org.lwjgl.vulkan.VK10 as VK
+import java.util.EnumSet
+import kotlin.math.abs
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+internal fun checkGpuPoseParity(context: VulkanContext) {
+    val device = context.requireVkDevice()
+    val owned = ArrayDeque<AutoCloseable>()
+    fun visible(bytes: Long): DeviceBuffer =
+        DeviceBuffer.createHostVisible(device, bytes, VK.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceAddress = true)
+            .also(owned::addFirst)
+
+    try {
+        val stream = GpuPoseStream()
+        val cube = ModelPart.Cube(0, 0, 0f, 0f, 0f, 4f, 6f, 8f,
+            0f, 0f, 0f, true, 64f, 64f, EnumSet.allOf(Direction::class.java))
+        val origin = SectionPos.asLong(2, -1, 3)
+        val ownerX = SectionPos.sectionToBlockCoord(SectionPos.x(origin)) + 3
+        val ownerY = SectionPos.sectionToBlockCoord(SectionPos.y(origin)) + 2
+        val ownerZ = SectionPos.sectionToBlockCoord(SectionPos.z(origin)) + 1
+        val material = FeatureMaterial(4, cutout = true, flags = TerrainLayout.VERTEX_ALPHA_FLAG)
+        val color = 0x8FA0B0C0.toInt()
+        val emission = 0.125f
+        val transforms = listOf(
+            Matrix4f().translation(1f, 2f, 3f),
+            Matrix4f().translation(2f, 4f, 6f).rotateY(0.4f).scale(-2f, 0.75f, 1.4f),
+            Matrix4f().translation(-1f, 1f, 2f).scale(0f),
+        )
+        val geometry = FeatureGeometryGroups()
+        for (transform in transforms) {
+            assertTrue(stream.add(cube, transform, ownerX, ownerY, ownerZ, material, ARGB.toABGR(color), emission))
+            val pose = PoseStack().last()
+            pose.pose().set(transform)
+            val sink = DirectFeatureSink()
+            sink.beginOwner()
+            cube.compile(pose, sink.select(material, emissionLevel = emission), 0, 0, color)
+            geometry.addMesh(sink.endOwner(), ownerX, ownerY, ownerZ)
+        }
+        val expected = assertNotNull(geometry.pack(origin))
+        val vertexStride = TerrainLayout.VERTICES_PER_TRIANGLE * TerrainLayout.VERTEX_BYTES
+        val positions = visible(expected.vertexBytes + Float.SIZE_BYTES)
+        val records = visible(stream.triangleCount.toLong() * TriangleRecord.BYTES + TriangleRecord.BYTES)
+        val expander = GpuPoseExpander(context).also(owned::addFirst)
+        var triangle = 0
+        val destinations = stream.placements.map { placement ->
+            GpuPoseDestination(placement, Float.SIZE_BYTES + triangle * vertexStride,
+                TriangleRecord.BYTES + triangle.toLong() * TriangleRecord.BYTES).also {
+                triangle += placement.triangleCount
+            }
+        }
+        val dispatch = expander.stage(destinations, origin, positions.deviceAddress(device), records.deviceAddress(device)) { size, fill ->
+            val input = visible(size)
+            fill(MemoryUtil.memByteBuffer(input.mappedAddress(), Math.toIntExact(size)))
+            input.deviceAddress(device)
+        }
+        val command = context.allocateRecordingCommandBuffer()
+        expander.record(command, dispatch)
+        expander.afterDispatches(command)
+        GpuBarriers.memory(command, VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK.VK_PIPELINE_STAGE_HOST_BIT,
+            VK.VK_ACCESS_SHADER_WRITE_BIT, VK.VK_ACCESS_HOST_READ_BIT)
+        context.enqueueOnEngineEncoder(command)
+        context.waitForDeviceIdle()
+
+        val actualPositions = MemoryUtil.memFloatBuffer(positions.mappedAddress() + Float.SIZE_BYTES,
+            Math.toIntExact(expected.vertexBytes / Float.SIZE_BYTES))
+        val actualRecords = MemoryUtil.memIntBuffer(records.mappedAddress() + TriangleRecord.BYTES,
+            stream.triangleCount * TriangleRecord.UINTS)
+        val expectedPositions = FloatArray(actualPositions.capacity())
+        val expectedRecords = IntArray(Math.toIntExact(expected.recordBytes / Int.SIZE_BYTES))
+        expected.writeVertices(java.nio.FloatBuffer.wrap(expectedPositions))
+        expected.writeRecords(java.nio.IntBuffer.wrap(expectedRecords))
+        val quadCount = expected.geometries.single().quadCount
+        val matched = BooleanArray(stream.triangleCount)
+        val floatsPerTriangle = Math.toIntExact(vertexStride / Float.SIZE_BYTES)
+        for (actual in matched.indices) {
+            val base = actual * TriangleRecord.UINTS
+            val match = matched.indices.firstOrNull { candidate ->
+                val sharedSecond = candidate < quadCount * 2 && candidate % 2 == 1
+                val packetRecord = (if (candidate < quadCount * 2) candidate / 2 else candidate - quadCount) * TriangleRecord.UINTS
+                val flags = TriangleRecord.flags(expectedRecords, packetRecord) or
+                    if (sharedSecond) TriangleRecord.FLAG_QUAD_SECOND_TRI else 0
+                !matched[candidate] && actualRecords[base + TriangleRecord.FLAGS_WORD] == flags &&
+                    (0..<TerrainLayout.VERTICES_PER_TRIANGLE).all { corner ->
+                        actualRecords[base + corner] == TriangleRecord.packedUv(expectedRecords, packetRecord, corner, sharedSecond)
+                    } && (0..<floatsPerTriangle).all { word ->
+                        abs(actualPositions[actual * floatsPerTriangle + word] -
+                            expectedPositions[candidate * floatsPerTriangle + word]) <= 0.00001f
+                    }
+            }
+            assertNotNull(match, "GPU triangle $actual has no matching vanilla positions, UVs, and flags")
+            val record = (if (match < quadCount * 2) match / 2 else match - quadCount) * TriangleRecord.UINTS
+            val actualNormal = unpackNormal(actualRecords[base + TriangleRecord.NORMAL_WORD])
+            val expectedNormal = unpackNormal(expectedRecords[record + TriangleRecord.NORMAL_WORD])
+            val quantizationTolerance = 4f / Short.MAX_VALUE
+            assertTrue(actualNormal.distance(expectedNormal) <= quantizationTolerance,
+                "GPU triangle $actual normal $actualNormal differs from vanilla $expectedNormal")
+            for (word in TriangleRecord.TANGENT_WORD..<TriangleRecord.UINTS) {
+                assertEquals(expectedRecords[record + word], actualRecords[base + word], "GPU triangle $actual material word $word")
+            }
+            matched[match] = true
+        }
+    } finally {
+        context.waitForDeviceIdle()
+        owned.forEach(AutoCloseable::close)
+    }
+}
+
+private fun unpackNormal(word: Int): Vector3f {
+    val x = word.toShort() / Short.MAX_VALUE.toFloat()
+    val y = (word shr Short.SIZE_BITS).toShort() / Short.MAX_VALUE.toFloat()
+    val z = 1f - abs(x) - abs(y)
+    val fold = maxOf(-z, 0f)
+    return Vector3f(x + if (x < 0f) fold else -fold, y + if (y < 0f) fold else -fold, z).normalize()
+}

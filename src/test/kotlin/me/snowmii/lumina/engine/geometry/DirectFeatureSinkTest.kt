@@ -8,6 +8,7 @@ import com.mojang.math.Axis
 import com.mojang.math.Transformation
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -30,6 +31,7 @@ import net.minecraft.world.entity.Display
 import org.joml.Matrix3x2f
 import org.joml.Matrix4f
 import org.joml.Vector3f
+import java.util.EnumSet
 import kotlin.math.PI
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -41,6 +43,63 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class DirectFeatureSinkTest {
+    @Test
+    fun eligibleCubePlacementKeepsPoseAndMaterialAlongsideLegacyFallback() {
+        val sink = DirectFeatureSink()
+        val placements = GpuPoseStream()
+        val cube = ModelPart.Cube(0, 0, 0f, 0f, 0f, 4f, 6f, 8f,
+            0f, 0f, 0f, true, 64f, 64f, EnumSet.allOf(Direction::class.java))
+        val pose = PoseStack().last()
+        val material = FeatureMaterial(textureIndex = 2, cutout = true)
+        val tint = 0x80a0b0c0.toInt()
+        sink.beginOwner(x = 16, y = 32, z = 48, placements = placements)
+        sink.select(material, emissiveOnFullBright = true)
+        pose.pose().translation(1f, 2f, 3f)
+        assertTrue(sink.placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
+
+        pose.pose().translation(4f, 5f, 6f)
+        val fallback = sink.select(material, surfaceOffset = true)
+        assertFalse(sink.placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
+        cube.compile(pose, fallback, LightCoordsUtil.FULL_BRIGHT, 0, tint)
+        assertEquals(12, assertNotNull(sink.endOwner()).triangleCount)
+
+        val placement = placements.placements.single()
+        assertEquals(12, placements.triangleCount)
+        assertEquals(1f, placement.transform[3])
+        assertEquals(2f, placement.transform[7])
+        assertEquals(3f, placement.transform[11])
+        assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG, placement.material.flags)
+        assertEquals(ARGB.toABGR(tint), placement.tint)
+        assertEquals(1f, placement.emission)
+    }
+
+    @Test
+    fun clearParticlesLeaveNoGeometryWhileMixedAlphaQuadsSurvive() {
+        val sink = DirectFeatureSink()
+        val stream = DirectFeatureStream()
+        fun capture(firstAlpha: Int, secondAlpha: Int, topology: PrimitiveTopology) {
+            stream.clear()
+            sink.beginOwner(stream)
+            val vertices = sink.select(2, cutout = true, topology = topology,
+                flags = TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
+                emissiveOnFullBright = true)
+            vertices.addVertex(0f, 0f, 0f).setColor(255, 255, 255, firstAlpha).setLight(LightCoordsUtil.FULL_BRIGHT)
+            vertices.addVertex(1f, 0f, 0f).setColor(255, 255, 255, secondAlpha)
+            vertices.addVertex(1f, 1f, 0f).setColor(255, 255, 255, 0)
+            if (topology == PrimitiveTopology.QUADS) vertices.addVertex(0f, 1f, 0f).setColor(255, 255, 255, 0)
+            sink.endOwner()
+        }
+
+        capture(0, 0, PrimitiveTopology.QUADS)
+        assertEquals(0, stream.triangleCount)
+        capture(0, 0, PrimitiveTopology.TRIANGLES)
+        assertEquals(0, stream.triangleCount)
+        capture(128, 64, PrimitiveTopology.QUADS)
+        assertEquals(2, stream.triangleCount)
+        capture(128, 64, PrimitiveTopology.TRIANGLES)
+        assertEquals(1, stream.triangleCount)
+    }
+
     @Test
     fun transformedVerticesKeepTheSamePositionsAndRecords() {
         val sink = DirectFeatureSink()

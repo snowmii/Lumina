@@ -2,11 +2,11 @@ package me.snowmii.lumina.engine.accel
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.DirectFeatureMesh
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.FeatureCapture
+import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.capturesEntityGeometry
 import net.minecraft.client.entity.ClientAvatarEntity
 import net.minecraft.client.multiplayer.ClientLevel
@@ -21,9 +21,8 @@ import net.minecraft.world.level.chunk.EmptyLevelChunk
 import net.minecraft.world.level.saveddata.maps.MapId
 
 /**
- * Tracks every traced block entity and entity as either Live (captured every frame into one shared BLAS) or
- * Fixed (kept in a per-section BLAS until an event wakes it). An owner becomes Fixed once a capture in a later
- * game tick reproduces the same mesh; captures that depend on the camera or on another entity never settle.
+ * Caches world-feature captures after a later game tick reproduces the same mesh. Camera-dependent and
+ * externally driven captures remain live, while cached owners wake on changes that affect their geometry.
  */
 internal class FeatureScene {
     private abstract class Owner {
@@ -33,8 +32,6 @@ internal class FeatureScene {
         var z = 0
         var live = true
         var stableTick = UNSEEN
-        val section: Long get() = SectionPos.asLong(SectionPos.blockToSectionCoord(x),
-            SectionPos.blockToSectionCoord(y), SectionPos.blockToSectionCoord(z))
 
         fun moveTo(section: Long) {
             x = SectionPos.sectionToBlockCoord(SectionPos.x(section))
@@ -77,36 +74,30 @@ internal class FeatureScene {
             skin !== (entity as? ClientAvatarEntity)?.skin
     }
 
-    private class FixedGroup(var revision: Long) {
-        val owners = LinkedHashSet<Owner>()
-    }
-
     private val blockColumns = Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<BlockOwner>>()
     private val entities = Int2ObjectOpenHashMap<EntityOwner>()
-    private val fixed = Long2ObjectOpenHashMap<FixedGroup>()
-    private val liveOwners = ArrayList<Owner>()
-    private val liveMeshes = ArrayList<DirectFeatureMesh>()
-    private val previousLiveMeshes = ArrayList<DirectFeatureMesh>()
-    private val liveSections = LongArrayList()
-    private val previousLiveSections = LongArrayList()
+    private val worldOwners = LinkedHashSet<Owner>()
     private var stream = DirectFeatureStream()
     private var nextStream = DirectFeatureStream()
+    private var poses = GpuPoseStream()
+    private var nextPoses = GpuPoseStream()
     private var viewer: EntityOwner? = null
     private var viewerMesh: DirectFeatureMesh? = null
     private var level: ClientLevel? = null
     private var frame = 0L
     private var revisionCounter = 0L
 
-    var fixedRevision = 0L
-        private set
-    var liveRevision = 0L
+    var worldRevision = 0L
         private set
     var viewerRevision = 0L
         private set
-    val fixedOwnerCount: Int get() = fixed.values.sumOf { it.owners.size }
-    val liveOwnerCount: Int get() = liveOwners.size
-    val fixedSectionCount: Int get() = fixed.size
-    val isEmpty: Boolean get() = fixed.isEmpty() && liveOwners.isEmpty() && stream.triangleCount == 0 && viewerMesh == null
+    var textureRevision = 0L
+        private set
+    val fixedOwnerCount: Int get() = worldOwners.count { !it.live }
+    val liveOwnerCount: Int get() = worldOwners.size - fixedOwnerCount
+    val posedTriangles: Int get() = poses.triangleCount
+    val isEmpty: Boolean get() =
+        worldOwners.isEmpty() && stream.triangleCount == 0 && poses.triangleCount == 0 && viewerMesh == null
 
     fun onLevelChange(newLevel: ClientLevel?) {
         invalidateMeshes()
@@ -209,19 +200,21 @@ internal class FeatureScene {
         for (column in blockColumns.values) for (owner in column.values) forget(owner)
         for (owner in entities.values) forget(owner)
         dropViewer()
-        if (stream.triangleCount != 0) liveRevision = nextRevision()
+        if (stream.triangleCount != 0 || poses.triangleCount != 0) worldRevision = nextRevision()
         stream.clear()
         nextStream.clear()
-        publishLive()
+        poses.clear()
+        nextPoses.clear()
     }
 
     fun invalidateTextures(closedIndices: IntArray) {
         if (closedIndices.isEmpty()) return
+        textureRevision++
         for (column in blockColumns.values) for (owner in column.values) forgetIfUses(owner, closedIndices)
         for (owner in entities.values) forgetIfUses(owner, closedIndices)
         if (viewerMesh?.usesAnyTexture(closedIndices) == true) dropViewer()
-        if (stream.discardTextures(closedIndices)) liveRevision = nextRevision()
-        publishLive()
+        val removedStream = stream.discardTextures(closedIndices)
+        if (poses.discardTextures(closedIndices) || removedStream) worldRevision = nextRevision()
     }
 
     private fun forgetIfUses(owner: Owner, indices: IntArray) {
@@ -231,11 +224,12 @@ internal class FeatureScene {
     fun update(capture: FeatureCapture?, origin: Long) {
         val current = level ?: return
         capture ?: return
-        liveOwners.clear()
         frame++
         val gameTime = current.levelData.gameTime
         val captured = nextStream
         captured.begin(origin)
+        val capturedPoses = nextPoses
+        capturedPoses.clear()
         if (blockColumns.isNotEmpty()) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
             for (column in blockColumns.values) for (owner in column.values) {
                 updateBlock(owner, gameTime, capture.shouldRender(owner.entity), current, { capture.volatile }) {
@@ -244,20 +238,21 @@ internal class FeatureScene {
             }
         }
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
-            captureEntities(capture, current, gameTime)
+            captureEntities(capture, current, gameTime, capturedPoses)
             capture.captureNameTags(captured)
         }
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.PARTICLE_CAPTURE).use {
             capture.captureParticles(captured)
         }
-        if (!captured.hasSameGeometry(stream)) liveRevision = nextRevision()
+        if (!captured.hasSameGeometry(stream) || !capturedPoses.sameGeometry(poses)) worldRevision = nextRevision()
         nextStream = stream
         stream = captured
+        nextPoses = poses
+        poses = capturedPoses
         capture.retireClosedTextures()?.let(::invalidateTextures)
-        publishLive()
     }
 
-    private fun captureEntities(capture: FeatureCapture, level: ClientLevel, gameTime: Long) {
+    private fun captureEntities(capture: FeatureCapture, level: ClientLevel, gameTime: Long, capturedPoses: GpuPoseStream) {
         val viewerEntity = capture.viewerEntity
         var viewed: EntityOwner? = null
         for (state in capture.entities) {
@@ -273,7 +268,7 @@ internal class FeatureScene {
                 continue
             }
             updateEntity(owner, section, gameTime, { capture.volatile }) { previous ->
-                capture.capture(state, section, previous, recycleSnapshot = owner.live)
+                capture.capture(state, section, previous, recycleSnapshot = owner.live, placementStream = capturedPoses)
             }
         }
         if (viewed == null) dropViewer()
@@ -310,9 +305,7 @@ internal class FeatureScene {
         capture: (DirectFeatureMesh?) -> DirectFeatureMesh?,
     ) {
         val owner = register(entity)
-        liveOwners.remove(owner)
         updateBlock(owner, gameTime, visible, level, { volatile }, capture)
-        publishLive()
     }
 
     fun updateEntity(
@@ -320,9 +313,7 @@ internal class FeatureScene {
         capture: (DirectFeatureMesh?) -> DirectFeatureMesh?,
     ) {
         val owner = entityOwner(source)
-        liveOwners.remove(owner)
         updateEntity(owner, section, gameTime, { volatile }, capture)
-        publishLive()
     }
 
     private inline fun updateBlock(
@@ -368,12 +359,16 @@ internal class FeatureScene {
 
     private fun observe(owner: Owner, mesh: DirectFeatureMesh?, x: Int, y: Int, z: Int, gameTime: Long, volatile: Boolean) {
         val changed = mesh !== owner.mesh || x != owner.x || y != owner.y || z != owner.z
+        if (changed && (mesh != null || owner.mesh != null)) {
+            if (mesh == null) worldOwners.remove(owner) else worldOwners.add(owner)
+            worldRevision = nextRevision()
+        }
         owner.mesh = mesh
         owner.x = x
         owner.y = y
         owner.z = z
         if (changed || volatile || owner.stableTick == UNSEEN) owner.stableTick = gameTime
-        if (gameTime > owner.stableTick) fix(owner) else if (mesh != null) liveOwners.add(owner)
+        if (gameTime > owner.stableTick) owner.live = false
     }
 
     private fun entityOwner(source: Entity): EntityOwner {
@@ -383,86 +378,23 @@ internal class FeatureScene {
         return EntityOwner(source).also { entities.put(source.id, it) }
     }
 
-    private fun fix(owner: Owner) {
-        owner.live = false
-        if (owner.mesh == null) return
-        val section = owner.section
-        val group = fixed.getOrPut(section) { FixedGroup(0L) }
-        group.owners.add(owner)
-        touchFixed(section, group)
-    }
-
-    private fun unfix(owner: Owner) {
-        if (owner.live) return
-        owner.live = true
-        if (owner.mesh == null) return
-        val section = owner.section
-        val group = fixed[section] ?: return
-        if (!group.owners.remove(owner)) return
-        if (group.owners.isEmpty()) {
-            fixed.remove(section)
-            fixedRevision = nextRevision()
-        } else touchFixed(section, group)
-    }
-
-    private fun touchFixed(section: Long, group: FixedGroup) {
-        group.revision = nextRevision()
-        fixedRevision = group.revision
-        fixed[section] = group
-    }
-
     private fun wake(owner: Owner) {
-        unfix(owner)
+        owner.live = true
         owner.stableTick = UNSEEN
     }
 
     private fun forget(owner: Owner) {
         wake(owner)
+        if (worldOwners.remove(owner)) worldRevision = nextRevision()
         owner.mesh = null
-    }
-
-    private fun publishLive() {
-        liveMeshes.clear()
-        liveSections.clear()
-        for (owner in liveOwners) {
-            liveMeshes.add(owner.mesh ?: continue)
-            liveSections.add(BlockPos.asLong(owner.x, owner.y, owner.z))
-        }
-        if (!sameIdentity(liveMeshes, previousLiveMeshes) || liveSections != previousLiveSections) {
-            liveRevision = nextRevision()
-            previousLiveMeshes.clear()
-            previousLiveMeshes.addAll(liveMeshes)
-            previousLiveSections.clear()
-            previousLiveSections.addAll(liveSections)
-        }
-    }
-
-    private fun sameIdentity(a: List<Any>, b: List<Any>): Boolean {
-        if (a.size != b.size) return false
-        for (index in a.indices) if (a[index] !== b[index]) return false
-        return true
     }
 
     private fun nextRevision(): Long = ++revisionCounter
 
-    fun forEachFixedSection(visit: (section: Long, revision: Long) -> Unit) {
-        val entries = fixed.long2ObjectEntrySet().fastIterator()
-        while (entries.hasNext()) {
-            val entry = entries.next()
-            visit(entry.longKey, entry.value.revision)
-        }
-    }
-
-    fun hasFixedSection(section: Long): Boolean = fixed.containsKey(section)
-
-    fun appendFixed(section: Long, groups: FeatureGeometryGroups) {
-        val group = fixed[section] ?: return
-        for (owner in group.owners) groups.addMesh(owner.mesh, owner.x, owner.y, owner.z)
-    }
-
-    fun appendLive(groups: FeatureGeometryGroups) {
-        for (owner in liveOwners) groups.addMesh(owner.mesh, owner.x, owner.y, owner.z)
+    fun appendWorld(groups: FeatureGeometryGroups) {
+        for (owner in worldOwners) groups.addMesh(owner.mesh, owner.x, owner.y, owner.z)
         groups.addStream(stream)
+        groups.includePoses(poses)
     }
 
     fun appendViewer(groups: FeatureGeometryGroups) {

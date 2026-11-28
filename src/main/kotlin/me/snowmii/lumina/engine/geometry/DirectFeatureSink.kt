@@ -7,6 +7,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import it.unimi.dsi.fastutil.HashCommon
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.particle.SingleQuadParticle
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -330,9 +331,22 @@ internal class DirectFeatureSink : VertexConsumer {
     private var maxX = Float.NEGATIVE_INFINITY
     private var maxY = Float.NEGATIVE_INFINITY
     private var maxZ = Float.NEGATIVE_INFINITY
+    private var placementStream: GpuPoseStream? = null
+    private var placementX = 0
+    private var placementY = 0
+    private var placementZ = 0
 
-    fun beginOwner(stream: DirectFeatureStream? = null, x: Int = 0, y: Int = 0, z: Int = 0) {
+    fun beginOwner(
+        stream: DirectFeatureStream? = null, x: Int = 0, y: Int = 0, z: Int = 0,
+        placements: GpuPoseStream? = null,
+    ) {
         discardOwner()
+        if (placements != null) {
+            placementStream = placements
+            placementX = x
+            placementY = y
+            placementZ = z
+        }
         this.stream = stream
         if (stream == null) {
             targetStream = localStream
@@ -352,6 +366,7 @@ internal class DirectFeatureSink : VertexConsumer {
     }
 
     fun discardOwner() {
+        placementStream = null
         localStream.clear()
         stream = null
         targetStream = null
@@ -394,6 +409,18 @@ internal class DirectFeatureSink : VertexConsumer {
 
     fun beginSubmit() {
         finishPrimitive()
+    }
+
+    fun placeCube(cube: ModelPart.Cube, transform: Matrix4fc, light: Int, color: Int): Boolean {
+        val placements = placementStream ?: return false
+        val current = material ?: return false
+        if (cube.javaClass != ModelPart.Cube::class.java || topology != PrimitiveTopology.QUADS ||
+            surfaceOffset || wrapV || current.grayscale || current.layers != null ||
+            current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0 ||
+            offsetX != 0f || offsetY != 0f || offsetZ != 0f) return false
+        finishPrimitive()
+        return placements.add(cube, transform, placementX, placementY, placementZ,
+            activeMaterial(color), ARGB.toABGR(color), vertexLight(light))
     }
 
     fun select(
@@ -502,6 +529,7 @@ internal class DirectFeatureSink : VertexConsumer {
     private fun emitQuad() {
         val key = activeMaterial(colors[0] and colors[1] and colors[2] and colors[3])
         val particle = key.flags and TerrainLayout.PARTICLE_FLAG != 0
+        if (particle && ARGB.alpha(colors[0] or colors[1] or colors[2] or colors[3]) == 0) return
         val packedMaterial = packTriangleMaterial(key)
         writeTriangle(key.triangleLayer, 0, 1, 2, packedMaterial, particle)
         val fourthUv = TriangleRecord.packUv(uvs[3 * UV_COMPONENTS], uvs[3 * UV_COMPONENTS + 1])
@@ -537,6 +565,7 @@ internal class DirectFeatureSink : VertexConsumer {
     private fun emitTriangle(a: Int, b: Int, c: Int) {
         val key = activeMaterial(colors[a] and colors[b] and colors[c])
         val particle = key.flags and TerrainLayout.PARTICLE_FLAG != 0
+        if (particle && ARGB.alpha(colors[a] or colors[b] or colors[c]) == 0) return
         writeTriangle(key.triangleLayer, a, b, c, packTriangleMaterial(key), particle)
         currentBucket(key).appendTriangle(positions, a, b, c, quadRecords,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())

@@ -16,11 +16,13 @@ import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
 import me.snowmii.lumina.mixin.accessor.TextureBindingAccessor
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
+import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.renderer.SubmitNodeStorage
 import net.minecraft.client.renderer.blockentity.BeaconRenderer
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState
 import net.minecraft.client.renderer.culling.Frustum
+import net.minecraft.client.renderer.entity.state.AvatarRenderState
 import net.minecraft.client.renderer.entity.state.DisplayEntityRenderState
 import net.minecraft.client.renderer.entity.state.EntityRenderState
 import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState
@@ -172,6 +174,7 @@ internal class FeatureCapture {
     private val leash = CaptureFeature(LeashFeatureRenderer(), LeashFeatureRenderer.Submit::class.java)
     private val flame = CaptureFeature(FlameFeatureRenderer(), FlameFeatureRenderer.Submit::class.java)
     private val sink = DirectFeatureSink()
+    private var capturingModelGroup = false
     private val patterns = FeaturePatternCapture { captureMaterial(it).material?.textureIndex }
     private val submitOutput = FeatureCaptureOutput(::captureGroup)
     private val collectPhase = Consumer<FeatureRenderPhase<*>> { phase ->
@@ -253,6 +256,7 @@ internal class FeatureCapture {
 
     fun capture(
         renderState: EntityRenderState, section: Long, previous: DirectFeatureMesh?, recycleSnapshot: Boolean = false,
+        placementStream: GpuPoseStream? = null,
     ): DirectFeatureMesh? {
         beginOwnerCapture()
         if (!capturesEntityGeometry(renderState, floatingTextMode)) return null
@@ -267,6 +271,7 @@ internal class FeatureCapture {
             displayEmission = displayBrightnessEmission(renderState),
             recycleSnapshot = recycleSnapshot,
             facesCamera = facesCamera(renderState),
+            placementStream = placementStream?.takeIf { renderState is AvatarRenderState },
         ) {
             mc.levelRenderer.entityRenderDispatcher().submit(
                 renderState, game.gameRenderState().levelRenderState.cameraRenderState,
@@ -331,10 +336,11 @@ internal class FeatureCapture {
         previous: DirectFeatureMesh?, stream: DirectFeatureStream?, x: Int, y: Int, z: Int,
         collector: SubmitNodeStorage = storage, floatingText: Boolean = false,
         displayEmission: Float = 0f, recycleSnapshot: Boolean = false, facesCamera: Boolean = false,
+        placementStream: GpuPoseStream? = null,
         submit: () -> Unit,
     ): DirectFeatureMesh? {
         groupVolatile = facesCamera
-        sink.beginOwner(stream, x, y, z)
+        sink.beginOwner(stream, x, y, z, placementStream)
         clearLastConsumer()
         floatingGlyphs = floatingText
         this.displayEmission = displayEmission
@@ -482,7 +488,12 @@ internal class FeatureCapture {
         }
         if (model.isEmpty()) return
         beginCaptureSubmit()
-        model.prepare(context, ordered)
+        capturingModelGroup = true
+        try {
+            model.prepare(context, ordered)
+        } finally {
+            capturingModelGroup = false
+        }
     }
 
     private class CaptureFeature<S : SubmitNode>(
@@ -591,6 +602,17 @@ internal class FeatureCapture {
 
         @JvmStatic
         fun vertexBuilder(type: RenderType): VertexConsumer? = active.get()?.selectRenderType(type)
+
+        @JvmStatic
+        fun placePlayerModelCube(
+            cube: ModelPart.Cube, pose: PoseStack.Pose, sink: DirectFeatureSink, light: Int, color: Int,
+        ): Boolean {
+            val capture = active.get() ?: return false
+            if (!capture.capturingModelGroup || sink !== capture.sink) return false
+            if (!sink.placeCube(cube, pose.pose(), light, color)) return false
+            capture.groupVolatile = true
+            return true
+        }
 
         @JvmStatic
         fun isCapturingVertices(): Boolean = active.get() != null

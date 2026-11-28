@@ -14,7 +14,6 @@ import org.lwjgl.vulkan.VkDeviceOrHostAddressConstKHR
 internal const val TERRAIN_BLAS_BUILD_FLAGS = KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR or
     KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR
 internal const val DYNAMIC_BLAS_BUILD_FLAGS = KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
-internal const val STATIC_FEATURE_BLAS_BUILD_FLAGS = KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
 
 internal fun fillTriangleGeom(
     stack: MemoryStack,

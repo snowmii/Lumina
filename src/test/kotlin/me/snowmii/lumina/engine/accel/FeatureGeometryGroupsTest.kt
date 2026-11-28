@@ -6,20 +6,114 @@ import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.DirectMaterialBucket
 import me.snowmii.lumina.engine.geometry.FeatureMaterial
+import me.snowmii.lumina.engine.geometry.FeatureTextureLayer
+import me.snowmii.lumina.engine.geometry.FeatureTextureLayers
+import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.particle.SingleQuadParticle
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
+import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
+import org.joml.Matrix4f
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.EnumSet
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class FeatureGeometryGroupsTest {
+    @Test
+    fun posedTrianglesReserveTailRecordsBeforeLayerStacks() {
+        val cube = ModelPart.Cube(0, 0, 0f, 0f, 0f, 4f, 6f, 8f,
+            0f, 0f, 0f, false, 64f, 64f, EnumSet.of(Direction.SOUTH))
+        val poses = GpuPoseStream()
+        val origin = SectionPos.asLong(1, 0, 0)
+        val originX = SectionPos.SECTION_SIZE
+        assertTrue(poses.add(cube, Matrix4f().translation(8f, 0f, 0f), originX, 0, 0,
+            FeatureMaterial(2, cutout = false), -1, 0f))
+        assertTrue(poses.add(cube, Matrix4f().translation(16f, 0f, 0f), originX, 0, 0,
+            FeatureMaterial(3, cutout = true), -1, 0f))
+        val groups = FeatureGeometryGroups().apply { includePoses(poses) }
+        val posed = assertNotNull(groups.pack(origin))
+        assertEquals(origin, posed.origin)
+        assertEquals(listOf(2, 2), posed.geometries.map { it.triangleCount })
+        assertEquals(listOf(true, false), posed.geometries.map { it.opaque })
+        assertEquals(poses.placements.last().bounds.maxX, posed.bounds.geometryBounds.maxX)
+        val posedRecords = staging(posed.recordBytes).asIntBuffer()
+        posed.writeRecords(posedRecords)
+        assertEquals(posedRecords.capacity(), posedRecords.position())
+        posed.writeCpuUploads(
+            vertices = { _, _, _ -> error("Pose-only packet uploaded CPU vertices") },
+            records = { _, _, _ -> error("Pose-only packet uploaded CPU records") },
+        )
+
+        val layer = FeatureTextureLayer(5, 0f, 0f, 1f, 1f, -1)
+        val layered = FeatureMaterial(4, cutout = true, layers = FeatureTextureLayers(null, listOf(layer)))
+        val sink = DirectFeatureSink()
+        sink.beginOwner()
+        quad(sink.select(layered), 1f)
+        groups.addMesh(assertNotNull(sink.endOwner()), origin)
+        val mixed = assertNotNull(groups.pack(origin))
+        assertEquals(listOf(2, 4), mixed.geometries.map { it.triangleCount })
+        assertEquals(listOf(0, 1), mixed.geometries.map { it.quadCount })
+        val vertexBytesPerTriangle = TerrainLayout.VERTICES_PER_TRIANGLE * TerrainLayout.VERTEX_BYTES
+        val recordBytes = TriangleRecord.BYTES.toLong()
+        assertEquals(listOf(
+            GpuPoseDestination(poses.placements.first(), 0L, 0L),
+            GpuPoseDestination(poses.placements.last(), 4 * vertexBytesPerTriangle, 3 * recordBytes),
+        ), mixed.poseDestinations)
+        assertContentEquals(intArrayOf(2, 3, 4, 5), mixed.textureIndices.sortedArray())
+        assertEquals(3 * TriangleRecord.BYTES, mixed.geometries.last().layerOffset)
+
+        val vertices = staging(mixed.vertexBytes).asFloatBuffer()
+        val records = staging(mixed.recordBytes).asIntBuffer()
+        for (word in 0 until vertices.capacity()) vertices.put(word, -9f)
+        for (word in 0 until records.capacity()) records.put(word, -9)
+        mixed.writeVertices(vertices)
+        mixed.writeRecords(records)
+        assertEquals(vertices.capacity(), vertices.position())
+        assertEquals(records.capacity(), records.position())
+        val wordsPerTriangle = DirectMaterialBucket.FLOATS_PER_TRIANGLE
+        assertEquals(-9f, vertices.get(0))
+        assertEquals(1f, vertices.get(2 * wordsPerTriangle))
+        assertEquals(-9f, vertices.get(4 * wordsPerTriangle))
+        assertEquals(-9, records.get(0))
+        assertEquals(Int.MIN_VALUE, records.get(2 * TriangleRecord.UINTS + TriangleRecord.TANGENT_WORD))
+        assertEquals(-9, records.get(3 * TriangleRecord.UINTS))
+        assertEquals(1, records.get(5 * TriangleRecord.UINTS))
+        val recordOffsets = ArrayList<Long>()
+        mixed.writeCpuUploads(
+            vertices = { offset, size, write ->
+                assertEquals(2 * vertexBytesPerTriangle, offset)
+                assertEquals(2 * vertexBytesPerTriangle, size)
+                val segment = staging(size).asFloatBuffer()
+                write(segment)
+                assertEquals(segment.capacity(), segment.position())
+                for (word in 0 until segment.capacity()) {
+                    assertEquals(vertices.get((offset / Float.SIZE_BYTES).toInt() + word), segment.get(word))
+                }
+            },
+            records = { offset, size, write ->
+                recordOffsets.add(offset)
+                val segment = staging(size).asIntBuffer()
+                write(segment)
+                assertEquals(segment.capacity(), segment.position())
+                for (word in 0 until segment.capacity()) {
+                    assertEquals(records.get((offset / Int.SIZE_BYTES).toInt() + word), segment.get(word))
+                }
+            },
+        )
+        assertEquals(listOf(2 * recordBytes, 5 * recordBytes), recordOffsets)
+        groups.clear()
+        assertNull(groups.pack(origin))
+    }
+
     @Test
     fun particlesAndTintedVerticesReachTheRayQueryAlphaPath() {
         val sink = DirectFeatureSink()

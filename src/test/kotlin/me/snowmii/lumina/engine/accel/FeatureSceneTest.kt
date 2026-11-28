@@ -43,48 +43,50 @@ class FeatureSceneTest {
 
         repeat(SharedConstants.TICKS_PER_SECOND) { render(0L) }
         assertEquals(0, scene.fixedOwnerCount)
-        assertEquals(triangleCount(closed), triangleCount(livePacket(scene)))
+        assertEquals(triangleCount(closed), triangleCount(worldPacket(scene)))
+        val cachedRevision = scene.worldRevision
 
         render(1L)
         assertEquals(1, scene.fixedOwnerCount)
-        assertNull(livePacket(scene))
-        assertEquals(triangleCount(closed), triangleCount(fixedPacket(scene, origin)))
+        assertEquals(cachedRevision, scene.worldRevision)
+        assertEquals(triangleCount(closed), triangleCount(worldPacket(scene)))
 
         val fixedCaptures = captures
-        val fixedRevision = scene.fixedRevision
         render(2L)
         assertEquals(fixedCaptures, captures)
-        assertEquals(fixedRevision, scene.fixedRevision)
+        assertEquals(cachedRevision, scene.worldRevision)
 
         mesh = openChest(scene, chest)
         assertNotEquals(closed, mesh)
         render(2L)
         assertEquals(fixedCaptures + 1, captures)
         assertEquals(0, scene.fixedOwnerCount)
-        assertTrue(scene.fixedRevision > fixedRevision)
-        assertNull(fixedPacket(scene, origin))
+        assertTrue(scene.worldRevision > cachedRevision)
         val expected = FeatureGeometryGroups().apply { addMesh(mesh, origin) }.pack(origin)
-        assertContentEquals(vertices(assertNotNull(expected)), vertices(assertNotNull(livePacket(scene))))
+        assertContentEquals(vertices(assertNotNull(expected)), vertices(assertNotNull(worldPacket(scene))))
     }
 
     @Test
-    fun fixedOwnersGroupBySectionAndAWakeOnlyTouchesItsOwnSection() {
+    fun worldPacketKeepsOwnersAcrossSectionsAndRemovesOnlyTheHiddenOwner() {
         val scene = FeatureScene()
         val near = listOf(chestAt(BlockPos.ZERO), chestAt(BlockPos(1, 0, 0)))
         val far = chestAt(BlockPos(SectionPos.SECTION_SIZE, 0, 0))
         val mesh = captureChestModel(chestTexture)
-        for (tick in 0L..1L) for (chest in near + listOf(far)) scene.updateBlockEntity(chest, tick, visible = true) { mesh }
+        val chests = near + listOf(far)
+        for (tick in 0L..1L) for (chest in chests) scene.updateBlockEntity(chest, tick, visible = true) { mesh }
         assertEquals(3, scene.fixedOwnerCount)
-        assertEquals(2, scene.fixedSectionCount)
-        assertEquals(2 * triangleCount(mesh), triangleCount(fixedPacket(scene, origin)))
+        val expected = FeatureGeometryGroups().apply {
+            for (chest in chests) addMesh(mesh, chest.blockPos.x, chest.blockPos.y, chest.blockPos.z)
+        }.pack(origin)
+        assertContentEquals(vertices(assertNotNull(expected)), vertices(assertNotNull(worldPacket(scene))))
 
-        val farSection = SectionPos.asLong(far.blockPos)
-        val before = fixedRevisions(scene)
+        val before = scene.worldRevision
         scene.markBlockEntityDirty(near[0])
-        val after = fixedRevisions(scene)
-        assertEquals(before[farSection], after[farSection])
-        assertNotEquals(before[origin], after[origin])
-        assertEquals(triangleCount(mesh), triangleCount(fixedPacket(scene, origin)))
+        scene.updateBlockEntity(near[0], 2L, visible = true) { mesh }
+        assertEquals(before, scene.worldRevision)
+        scene.updateBlockEntity(near[0], 3L, visible = false) { error("Hidden owner recaptured") }
+        assertTrue(scene.worldRevision > before)
+        assertEquals(2 * triangleCount(mesh), triangleCount(worldPacket(scene)))
     }
 
     @Test
@@ -96,7 +98,7 @@ class FeatureSceneTest {
             scene.updateBlockEntity(chest, tick, visible = true, volatile = true) { mesh }
         }
         assertEquals(0, scene.fixedOwnerCount)
-        assertEquals(triangleCount(mesh), triangleCount(livePacket(scene)))
+        assertEquals(triangleCount(mesh), triangleCount(worldPacket(scene)))
     }
 
     @Test
@@ -116,7 +118,7 @@ class FeatureSceneTest {
             changed
         }
         assertEquals(0, scene.fixedOwnerCount)
-        assertEquals(replacementTexture, livePacket(scene)?.textureIndices?.single())
+        assertEquals(replacementTexture, worldPacket(scene)?.textureIndices?.single())
     }
 
     @Test
@@ -157,11 +159,11 @@ class FeatureSceneTest {
         val stand = ArmorStand(EntityTypes.ARMOR_STAND, level).apply { setId(1) }
         for (tick in 0L..1L) scene.updateEntity(stand, origin, tick) { null }
         scene.updateEntity(stand, origin, 2L) { error("Fixed empty owner recaptured") }
-        assertEquals(0, scene.fixedSectionCount)
+        assertNull(worldPacket(scene))
         scene.markEntityDirty(stand.id)
         val mesh = captureChestModel(chestTexture)
         scene.updateEntity(stand, origin, 2L) { mesh }
-        assertEquals(mesh.triangleCount, livePacket(scene)?.triangleCount)
+        assertEquals(mesh.triangleCount, worldPacket(scene)?.triangleCount)
 
         val frame = object : ItemFrame(EntityTypes.ITEM_FRAME, level) {
             override fun getFramedMapId(stack: ItemStack): MapId = MapId(42)
@@ -190,23 +192,17 @@ class FeatureSceneTest {
 
         scene.invalidateTextures(intArrayOf(chestTexture))
         assertEquals(0, scene.fixedOwnerCount)
-        assertNull(livePacket(scene))
+        assertNull(worldPacket(scene))
         val replacement = captureChestModel(replacementTexture)
         scene.updateBlockEntity(chest, 1L, visible = true) { previous ->
             assertNull(previous)
             replacement
         }
-        assertEquals(replacementTexture, livePacket(scene)?.textureIndices?.single())
+        assertEquals(replacementTexture, worldPacket(scene)?.textureIndices?.single())
     }
 
-    private fun fixedRevisions(scene: FeatureScene): Map<Long, Long> =
-        HashMap<Long, Long>().also { revisions -> scene.forEachFixedSection { section, revision -> revisions[section] = revision } }
-
-    private fun livePacket(scene: FeatureScene): FeatureBuildPacket? =
-        FeatureGeometryGroups().also(scene::appendLive).pack(origin)
-
-    private fun fixedPacket(scene: FeatureScene, section: Long): FeatureBuildPacket? =
-        FeatureGeometryGroups().also { scene.appendFixed(section, it) }.pack(section)
+    private fun worldPacket(scene: FeatureScene): FeatureBuildPacket? =
+        FeatureGeometryGroups().also(scene::appendWorld).pack(origin)
 
     private fun triangleCount(mesh: DirectFeatureMesh): Int = mesh.buckets.values.sumOf { it.quadCount * 2 + it.tailCount }
 

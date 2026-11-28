@@ -1,0 +1,95 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#include "include/triangle_record.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Positions {
+    float words[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Records {
+    LuminaTriangleRecord records[];
+};
+
+struct Placement {
+    vec4 rowX;
+    vec4 rowY;
+    vec4 rowZ;
+    uvec4 offsetTint;
+    uvec4 faceMaterial;
+    Positions positions;
+    Records records;
+};
+
+struct Face {
+    uint positions[12];
+    uvec4 uvs;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Placements {
+    Placement placements[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Shapes {
+    Face faces[];
+};
+
+layout(push_constant) uniform PoseDispatch {
+    Placements inputPlacements;
+    Shapes inputShapes;
+    uint invocationCount;
+    uint firstInvocation;
+};
+
+const uint CUBE_FACES = 6u;
+const uint VERTICES_PER_FACE = 6u;
+const uint COORDINATES = 3u;
+const uint CORNER_INDICES[6] = uint[6](0u, 1u, 2u, 2u, 3u, 0u);
+
+float transformRow(vec4 row, vec3 point) {
+    precise float result = row.x * point.x + (row.y * point.y + (row.z * point.z + row.w));
+    return result;
+}
+
+uint encodeNormal(vec3 first, vec3 second, vec3 third) {
+    precise vec3 normal = cross(second - first, third - first);
+    float lengthSquared = dot(normal, normal);
+    if (lengthSquared <= 1e-16) normal = vec3(0.0, 1.0, 0.0);
+    vec2 oct = normal.xy / dot(abs(normal), vec3(1.0));
+    if (normal.z < 0.0) oct = (1.0 - abs(oct.yx)) * mix(vec2(1.0), vec2(-1.0), lessThan(oct, vec2(0.0)));
+    ivec2 quantized = ivec2(floor(oct * 32767.0 + 0.5));
+    return (uint(quantized.x) & 0xFFFFu) | (uint(quantized.y) << 16u);
+}
+
+void main() {
+    uint index = firstInvocation + gl_GlobalInvocationID.x;
+    if (index >= invocationCount) return;
+    Placement placement = inputPlacements.placements[index / CUBE_FACES];
+    uint faceIndex = index % CUBE_FACES;
+    uint faceCount = placement.faceMaterial.y & 0xFFFFu;
+    if (faceIndex >= faceCount) return;
+    Face face = inputShapes.faces[placement.faceMaterial.x + faceIndex];
+    vec3 offset = uintBitsToFloat(placement.offsetTint.xyz);
+    vec3 posed[4];
+    for (uint corner = 0u; corner < 4u; ++corner) {
+        uint local = corner * COORDINATES;
+        vec3 position = uintBitsToFloat(uvec3(face.positions[local], face.positions[local + 1u], face.positions[local + 2u]));
+        posed[corner] = vec3(transformRow(placement.rowX, position), transformRow(placement.rowY, position),
+            transformRow(placement.rowZ, position));
+    }
+    for (uint vertex = 0u; vertex < VERTICES_PER_FACE; ++vertex) {
+        vec3 position = posed[CORNER_INDICES[vertex]] + offset;
+        uint first = (faceIndex * VERTICES_PER_FACE + vertex) * COORDINATES;
+        placement.positions.words[first] = position.x;
+        placement.positions.words[first + 1u] = position.y;
+        placement.positions.words[first + 2u] = position.z;
+    }
+    uint layer = placement.faceMaterial.y >> 16u;
+    uint primitive = faceIndex * 2u;
+    uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), placement.faceMaterial.z,
+        placement.offsetTint.w, placement.faceMaterial.w);
+    placement.records.records[primitive] = LuminaTriangleRecord(uvec4(face.uvs.xyz, layer), frame);
+    frame.x = encodeNormal(posed[2], posed[3], posed[0]);
+    placement.records.records[primitive + 1u] = LuminaTriangleRecord(
+        uvec4(face.uvs.zwx, layer | LUMINA_TRI_FLAG_QUAD_SECOND_TRI), frame);
+}

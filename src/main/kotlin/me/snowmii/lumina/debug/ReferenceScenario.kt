@@ -40,7 +40,10 @@ internal object ReferenceScenario {
     private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
     private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
     private val GPU_NEE_AT = LuminaFrameProfiler.Zone.GPU_NEE_AT.text
+    var worldFeaturesVisible = true
+        private set
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
+        "features" to ({ worldFeaturesVisible } to { v -> worldFeaturesVisible = v.flag() }),
         "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
