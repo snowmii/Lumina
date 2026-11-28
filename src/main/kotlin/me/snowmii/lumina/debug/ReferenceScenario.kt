@@ -2,8 +2,10 @@ package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.SelfMode
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.minecraft.client.CameraType
 import net.minecraft.client.Minecraft
 import net.minecraft.server.MinecraftServer
 import net.minecraft.world.level.gamerules.GameRules
@@ -44,6 +46,7 @@ internal object ReferenceScenario {
         private set
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
         "features" to ({ worldFeaturesVisible } to { v -> worldFeaturesVisible = v.flag() }),
+        "self" to ({ LuminaConfig.selfMode.id } to { v -> LuminaConfig.selfMode = SelfMode.byId(v) }),
         "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
@@ -78,6 +81,7 @@ internal object ReferenceScenario {
             }
         }
 
+    private val capturesSelf = configs.any { "self" in it.second }
     private val motion = System.getProperty("lumina.reference.motion", "true").toBoolean()
     private const val MOTION_SETTLE = 150
     private val MOTION_FRAMES = Integer.getInteger("lumina.reference.strafeFrames", 60).coerceAtLeast(2)
@@ -171,12 +175,14 @@ internal object ReferenceScenario {
                 mc.options.enableVsync().set(false)
                 mc.options.framerateLimit().set(260)
                 mc.options.pauseOnLostFocus = false
+                if (capturesSelf) mc.options.cameraType = CameraType.FIRST_PERSON
                 server.execute {
                     if (dayTime != null && server.gameRules.get(GameRules.COMMAND_BLOCKS_WORK)) {
                         server.gameRules.set(GameRules.COMMAND_BLOCKS_WORK, false, server)
                         commandBlocksDisabledOn = server
                     }
-                    for (command in listOfNotNull("gamemode spectator @a", "gamerule advance_time false",
+                    val gameMode = if (capturesSelf) "creative" else "spectator"
+                    for (command in listOfNotNull("gamemode $gameMode @a", "gamerule advance_time false",
                         "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze".takeIf { freezeTicks })) {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                     }

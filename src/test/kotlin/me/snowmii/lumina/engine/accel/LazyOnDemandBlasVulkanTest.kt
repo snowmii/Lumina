@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
+import com.mojang.blaze3d.vertex.VertexConsumer
+import me.snowmii.lumina.SelfMode
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
@@ -145,13 +147,15 @@ class LazyOnDemandBlasVulkanTest {
                     sections.refresh(visible, onlyAir = false)
                     sections.refresh(occluded, onlyAir = false)
 
-                    fun frame(anchorX: Int = 0, visibleFeatures: Boolean = true, beforeBuild: () -> Unit = {}): StationaryWorldAnchor {
+                    fun frame(anchorX: Int = 0, visibleFeatures: Boolean = true,
+                        selfMode: SelfMode = SelfMode.LIGHTING_ONLY, beforeBuild: () -> Unit = {}): StationaryWorldAnchor {
                         val anchor = StationaryWorldAnchor.at(anchorX * SectionPos.SECTION_SIZE.toDouble(), 0.0, 0.0)
                         gpu.beginFrame(sections)
                         gpu.readRequests(sections)
                         sections.acceptResults()
                         beforeBuild()
-                        assertTrue(gpu.update(sections, anchor, Vec3.ZERO, features, worldFeaturesVisible = visibleFeatures))
+                        assertTrue(gpu.update(sections, anchor, Vec3.ZERO, features,
+                            worldFeaturesVisible = visibleFeatures, selfMode = selfMode))
                         return anchor
                     }
 
@@ -372,13 +376,15 @@ class LazyOnDemandBlasVulkanTest {
                     for (entity in listOf(chest, otherChest, changingChest)) {
                         features.updateBlockEntity(entity, gameTime++, visible = false) { null }
                     }
-                    fun card(x: Float, y: Float, z: Float) = DirectFeatureSink().run {
-                        beginOwner()
-                        val sink = select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false)
+                    fun emitCard(sink: VertexConsumer, x: Float, y: Float, z: Float) {
                         sink.addVertex(x - 1f, y - 1f, z).setUv(0f, 0f)
                         sink.addVertex(x + 1f, y - 1f, z).setUv(1f, 0f)
                         sink.addVertex(x + 1f, y + 1f, z).setUv(1f, 1f)
                         sink.addVertex(x - 1f, y + 1f, z).setUv(0f, 1f)
+                    }
+                    fun card(x: Float, y: Float, z: Float) = DirectFeatureSink().run {
+                        beginOwner()
+                        emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), x, y, z)
                         requireNotNull(endOwner())
                     }
                     val still = captureFixtureEntity(2.0, 4.0, 14.0)
@@ -388,24 +394,57 @@ class LazyOnDemandBlasVulkanTest {
                     trace(frame {
                         repeat(SharedConstants.TICKS_PER_SECOND + 1) { features.updateEntity(still, visible, gameTime++) { stillCard } }
                         features.updateEntity(moving, visible, gameTime++) { card(10f, 4f, 12f) }
-                        features.updateViewer(viewer, visible) { card(4f, 2f, 18f) }
+                        features.updateViewer(viewer, visible) {
+                            DirectFeatureSink().run {
+                                beginOwner()
+                                emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 4f, 2f, 18f)
+                                emitCard(select(TracerTextureArray.WHITE_TEXTURE_INDEX, cutout = true,
+                                    flags = TerrainLayout.VIEWER_HEAD_FLAG), 7f, 2f, 18f)
+                                requireNotNull(endOwner())
+                            }
+                        }
                     })
                     val entityHits = hits()
                     assertEquals(6f, entityHits[4], 0.001f, "Settled entity")
                     assertEquals(8f, entityHits[8], 0.001f, "Changing entity")
                     assertEquals(-1f, entityHits[0], "Viewer is invisible to the camera ray")
                     assertEquals(0f, entityHits[16], "Viewer blocks the shadow ray")
+                    assertEquals(0f, entityHits[17], "Viewer head blocks the shadow ray")
+                    assertEquals(-1f, entityHits[18], "Viewer head is hidden from the camera")
+                    assertEquals(2f, entityHits[19], 0.001f, "Viewer head is visible to bounced light")
                     assertEquals(0, sections.instanceCount)
-                    assertEquals(2, gpu.committed?.count)
+                    assertEquals(3, gpu.committed?.count)
+
+                    val viewerBlases = requireNotNull(gpu.committed).features.map { it.blas }
+                    val lightingRevision = gpu.visualRevision
+                    trace(frame(selfMode = SelfMode.FULL))
+                    val full = hits()
+                    assertEquals(2f, full[0], 0.001f, "Viewer body becomes camera-visible")
+                    assertEquals(0f, full[16])
+                    assertEquals(0f, full[17])
+                    assertEquals(-1f, full[18])
+                    assertEquals(2f, full[19], 0.001f)
+                    assertEquals(viewerBlases, requireNotNull(gpu.committed).features.map { it.blas })
+                    assertTrue(gpu.visualRevision > lightingRevision)
+
+                    trace(frame(selfMode = SelfMode.HIDDEN))
+                    val hiddenSelf = hits()
+                    assertEquals(-1f, hiddenSelf[0])
+                    assertEquals(-1f, hiddenSelf[16])
+                    assertEquals(-1f, hiddenSelf[17])
+                    assertEquals(-1f, hiddenSelf[18])
+                    assertEquals(-1f, hiddenSelf[19])
+                    assertEquals(1, gpu.committed?.count)
+
                     trace(frame(visibleFeatures = false))
                     val hidden = hits()
                     assertEquals(-1f, hidden[4])
                     assertEquals(-1f, hidden[8])
                     assertEquals(0f, hidden[16])
-                    assertEquals(1, gpu.committed?.count)
+                    assertEquals(2, gpu.committed?.count)
                     trace(frame())
                     assertEquals(6f, hits()[4], 0.001f)
-                    assertEquals(2, gpu.committed?.count)
+                    assertEquals(3, gpu.committed?.count)
 
                     val oldSlot = gpu.committed
                     val oldDepth = hits()[8]

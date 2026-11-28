@@ -256,7 +256,7 @@ internal class FeatureScene {
             val section = SectionPos.asLong(entity.blockPosition())
             if (entity === viewerEntity) {
                 viewed = owner
-                updateViewer(owner, section) { previous -> capture.capture(state, section, previous) }
+                updateViewer(owner, section) { previous -> capture.capture(state, section, previous, viewer = true) }
                 return@forEachEntity
             }
             updateEntity(owner, section, gameTime, { capture.volatile }) { previous ->
@@ -387,9 +387,9 @@ internal class FeatureScene {
         groups.includePoses(poses)
     }
 
-    fun appendViewer(groups: FeatureGeometryGroups) {
+    fun appendViewer(groups: FeatureGeometryGroups, head: Boolean) {
         val owner = viewer ?: return
-        groups.addMesh(viewerMesh, owner.x, owner.y, owner.z)
+        groups.addMesh(viewerMesh, owner.x, owner.y, owner.z, viewerHead = head)
     }
 
     private fun isLoaded(level: ClientLevel, entity: Entity): Boolean {

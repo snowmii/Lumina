@@ -155,7 +155,9 @@ class LuminaRenderer {
         val materialAtlas = PbrMaterialAtlases.textureView
         val materialLookup = PbrMaterialAtlases.lookupView
         if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
-            TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture)
+            val viewer = capture?.viewerEntity
+            val selfMode = if (viewer != null && viewer === mc.player) LuminaConfig.selfMode else SelfMode.LIGHTING_ONLY
+            TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode)
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {

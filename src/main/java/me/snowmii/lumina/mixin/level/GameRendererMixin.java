@@ -1,19 +1,27 @@
 package me.snowmii.lumina.mixin.level;
 
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
+import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.SelfMode;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.Gui;
+import net.minecraft.client.renderer.FirstPersonHandsAndItemsRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState;
+import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -23,6 +31,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(GameRenderer.class)
 public abstract class GameRendererMixin {
+    @WrapWithCondition(method = "renderItemInHand", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/renderer/FirstPersonHandsAndItemsRenderer;submitHandsWithItems(FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/level/FirstPersonHandsAndItemsRenderState;)V"))
+    private boolean lumina$drawFirstPersonHands(FirstPersonHandsAndItemsRenderer renderer, float partialTicks,
+            PoseStack pose, SubmitNodeCollector collector, PlayerRenderState player, FirstPersonHandsAndItemsRenderState hands) {
+        return !Lumina.skipsWorldRaster() || LuminaConfig.INSTANCE.getSelfMode() != SelfMode.FULL;
+    }
+
     @Inject(method = "useImprovedTransparency", at = @At("RETURN"), cancellable = true)
     private void lumina$useClassicTransparency(CallbackInfoReturnable<Boolean> cir) {
         if (Lumina.wantsHardwareRays()) cir.setReturnValue(false);

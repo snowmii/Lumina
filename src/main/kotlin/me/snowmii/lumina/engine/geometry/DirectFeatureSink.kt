@@ -115,8 +115,7 @@ internal class DirectFeatureStream {
         val entries = materials.object2ObjectEntrySet().fastIterator()
         while (entries.hasNext()) {
             val entry = entries.next()
-            val oldBucket = recycled?.get(entry.key)
-            snapshot[entry.key] = if (oldBucket == null) entry.value.snapshot() else entry.value.exchangeSnapshot(oldBucket)
+            snapshot[entry.key] = entry.value.snapshot(recycled?.get(entry.key))
         }
         return snapshot
     }
@@ -257,29 +256,27 @@ internal class DirectMaterialBucket {
         positions.copyInto(target, offset + FLOATS_PER_QUAD - POSITION_COMPONENTS, endIndex = POSITION_COMPONENTS)
     }
 
-    internal fun snapshot(): DirectMaterialBucket = DirectMaterialBucket().also { snapshot ->
+    internal fun snapshot(recycled: DirectMaterialBucket?): DirectMaterialBucket {
+        val snapshot = recycled ?: DirectMaterialBucket()
         snapshot.quadCount = quadCount
         snapshot.tailCount = tailCount
-        if (quadCount != 0) {
-            snapshot.quadVertices = quadVertices.copyOf(quadCount * FLOATS_PER_QUAD)
-            snapshot.quadRecords = quadRecords.copyOf(quadCount * TriangleRecord.UINTS)
+        if (recycled != null) {
+            quadVertices = recycled.quadVertices.also { recycled.quadVertices = quadVertices }
+            quadRecords = recycled.quadRecords.also { recycled.quadRecords = quadRecords }
+            tailVertices = recycled.tailVertices.also { recycled.tailVertices = tailVertices }
+            tailRecords = recycled.tailRecords.also { recycled.tailRecords = tailRecords }
+            clear()
+        } else {
+            if (quadCount != 0) {
+                snapshot.quadVertices = quadVertices.copyOf(quadCount * FLOATS_PER_QUAD)
+                snapshot.quadRecords = quadRecords.copyOf(quadCount * TriangleRecord.UINTS)
+            }
+            if (tailCount != 0) {
+                snapshot.tailVertices = tailVertices.copyOf(tailCount * FLOATS_PER_TRIANGLE)
+                snapshot.tailRecords = tailRecords.copyOf(tailCount * TriangleRecord.UINTS)
+            }
         }
-        if (tailCount != 0) {
-            snapshot.tailVertices = tailVertices.copyOf(tailCount * FLOATS_PER_TRIANGLE)
-            snapshot.tailRecords = tailRecords.copyOf(tailCount * TriangleRecord.UINTS)
-        }
-    }
-
-    internal fun exchangeSnapshot(recycled: DirectMaterialBucket): DirectMaterialBucket {
-        quadVertices = recycled.quadVertices.also { recycled.quadVertices = quadVertices }
-        quadRecords = recycled.quadRecords.also { recycled.quadRecords = quadRecords }
-        tailVertices = recycled.tailVertices.also { recycled.tailVertices = tailVertices }
-        tailRecords = recycled.tailRecords.also { recycled.tailRecords = tailRecords }
-        recycled.quadCount = quadCount
-        recycled.tailCount = tailCount
-        quadCount = 0
-        tailCount = 0
-        return recycled
+        return snapshot
     }
 
     companion object {
@@ -327,6 +324,9 @@ internal class DirectFeatureSink : VertexConsumer {
     private var maxX = Float.NEGATIVE_INFINITY
     private var maxY = Float.NEGATIVE_INFINITY
     private var maxZ = Float.NEGATIVE_INFINITY
+    private var viewerHead = false
+    private var headMaterialBase: FeatureMaterial? = null
+    private var headMaterial: FeatureMaterial? = null
     private var placementStream: GpuPoseStream? = null
     private var placementX = 0
     private var placementY = 0
@@ -358,6 +358,9 @@ internal class DirectFeatureSink : VertexConsumer {
     }
 
     fun discardOwner() {
+        viewerHead = false
+        headMaterialBase = null
+        headMaterial = null
         placementStream = null
         localStream.clear()
         targetStream = null
@@ -400,6 +403,12 @@ internal class DirectFeatureSink : VertexConsumer {
 
     fun beginSubmit() {
         finishPrimitive()
+    }
+
+    fun viewerHead(enabled: Boolean) {
+        if (viewerHead == enabled) return
+        finishPrimitive()
+        viewerHead = enabled
     }
 
     fun placeCube(cube: ModelPart.Cube, transform: Matrix4fc, light: Int, color: Int): Boolean {
@@ -491,8 +500,7 @@ internal class DirectFeatureSink : VertexConsumer {
             }
             PrimitiveTopology.TRIANGLE_STRIP -> if (corners == TRIANGLE_CORNERS) {
                 if (reverseStrip) emitTriangle(1, 0, 2) else emitTriangle(0, 1, 2)
-                copyVertex(1, 0)
-                copyVertex(2, 1)
+                advanceStrip()
                 corners = 2
                 reverseStrip = !reverseStrip
             }
@@ -500,13 +508,11 @@ internal class DirectFeatureSink : VertexConsumer {
         }
     }
 
-    private fun copyVertex(source: Int, destination: Int) {
-        val vertex = source * POSITION_COMPONENTS
-        positions.copyInto(positions, destination * POSITION_COMPONENTS, vertex, vertex + POSITION_COMPONENTS)
-        val uv = source * UV_COMPONENTS
-        uvs.copyInto(uvs, destination * UV_COMPONENTS, uv, uv + UV_COMPONENTS)
-        colors[destination] = colors[source]
-        vertexEmission[destination] = vertexEmission[source]
+    private fun advanceStrip() {
+        positions.copyInto(positions, 0, POSITION_COMPONENTS, TRIANGLE_CORNERS * POSITION_COMPONENTS)
+        uvs.copyInto(uvs, 0, UV_COMPONENTS, TRIANGLE_CORNERS * UV_COMPONENTS)
+        colors.copyInto(colors, 0, 1, TRIANGLE_CORNERS)
+        vertexEmission.copyInto(vertexEmission, 0, 1, TRIANGLE_CORNERS)
     }
 
     private fun offsetSurface(vertexCount: Int) {
@@ -564,9 +570,17 @@ internal class DirectFeatureSink : VertexConsumer {
 
     private fun activeMaterial(sharedColorBits: Int): FeatureMaterial {
         val current = checkNotNull(material)
-        if (current.flags and TerrainLayout.VERTEX_ALPHA_FLAG != 0 || ARGB.alpha(sharedColorBits) == CHANNEL_MAX) return current
-        return alphaMaterial ?: current.copy(flags = current.flags or TerrainLayout.VERTEX_ALPHA_FLAG)
-            .also { alphaMaterial = it }
+        val key = if (current.flags and TerrainLayout.VERTEX_ALPHA_FLAG != 0 || ARGB.alpha(sharedColorBits) == CHANNEL_MAX) {
+            current
+        } else {
+            alphaMaterial ?: current.copy(flags = current.flags or TerrainLayout.VERTEX_ALPHA_FLAG).also { alphaMaterial = it }
+        }
+        if (!viewerHead) return key
+        if (headMaterialBase !== key) {
+            headMaterialBase = key
+            headMaterial = key.copy(flags = key.flags or TerrainLayout.VIEWER_HEAD_FLAG)
+        }
+        return checkNotNull(headMaterial)
     }
 
     private fun currentBucket(key: FeatureMaterial): DirectMaterialBucket {
@@ -621,7 +635,8 @@ internal class DirectFeatureSink : VertexConsumer {
     }
 
     private fun packTriangleMaterial(key: FeatureMaterial): Int {
-        val triFlags = key.flags or (if (key.grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0)
+        val triFlags = (key.flags and TerrainLayout.VIEWER_HEAD_FLAG.inv()) or
+            (if (key.grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0)
         return (key.textureIndex and MATERIAL_INDEX_MASK) or (triFlags shl MATERIAL_FLAGS_SHIFT)
     }
 

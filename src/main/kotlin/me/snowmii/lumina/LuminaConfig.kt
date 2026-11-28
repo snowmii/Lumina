@@ -20,14 +20,31 @@ enum class FloatingTextMode(val id: String) {
     }
 }
 
+enum class SelfMode(val id: String) {
+    HIDDEN("hidden"),
+    LIGHTING_ONLY("lighting_only"),
+    FULL("full");
+
+    val translationKey: String get() = "options.lumina.self.$id"
+
+    companion object {
+        fun byId(id: String?): SelfMode = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LIGHTING_ONLY
+    }
+}
+
 private const val FLOATING_TEXT_MODE = "floatingTextMode"
+private const val SELF_MODE = "selfMode"
 
 internal var JsonObject.floatingTextMode: FloatingTextMode
-    get() {
-        val value = get(FLOATING_TEXT_MODE)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-        return FloatingTextMode.byId(value)
-    }
+    get() = FloatingTextMode.byId(stringProperty(FLOATING_TEXT_MODE))
     set(value) { addProperty(FLOATING_TEXT_MODE, value.id) }
+
+internal var JsonObject.selfMode: SelfMode
+    get() = SelfMode.byId(stringProperty(SELF_MODE))
+    set(value) { addProperty(SELF_MODE, value.id) }
+
+private fun JsonObject.stringProperty(name: String): String? =
+    get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
 
 object LuminaConfig {
     private val configFile get() = FabricLoader.getInstance().configDir.resolve("lumina.json")
@@ -81,6 +98,7 @@ object LuminaConfig {
 
     var enabled = true
     var floatingTextMode = FloatingTextMode.RASTERIZED
+    var selfMode = SelfMode.LIGHTING_ONLY
     var autoExposure = true
     var tonemapOperator: TonemapOperator = TonemapOperator.ACES
     var exposureCompensation = DEFAULT_EXPOSURE_COMPENSATION
@@ -155,6 +173,7 @@ object LuminaConfig {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
             floatingTextMode = json.floatingTextMode
+            selfMode = json.selfMode
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
             }
@@ -210,6 +229,7 @@ object LuminaConfig {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
             this.floatingTextMode = LuminaConfig.floatingTextMode
+            this.selfMode = LuminaConfig.selfMode
             addProperty("autoExposure", autoExposure)
             addProperty("tonemapOperator", tonemapOperator.id)
             addProperty("exposureCompensation", exposureCompensation)

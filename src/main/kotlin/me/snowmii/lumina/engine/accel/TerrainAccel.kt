@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.SelfMode
 import me.snowmii.lumina.debug.AccelCaptureStats
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
@@ -80,6 +81,7 @@ internal object TerrainLayout {
     const val VERTEX_ALPHA_FLAG = 1 shl 1
     const val GRAYSCALE_TEXTURE_FLAG = 1 shl 2
     const val PARTICLE_FLAG = 1 shl 4
+    const val VIEWER_HEAD_FLAG = 1 shl 5
     const val INSTANCE_CUSTOM_INDEX_COUNT = 1 shl 24
     const val VERTICES_PER_TRIANGLE = 3
     const val VERTEX_BYTES = 3L * Float.SIZE_BYTES
@@ -197,14 +199,14 @@ object TerrainAccel : AutoCloseable {
 
     internal fun frame(
         sections: TerrainSections, camera: Vec3, renderDistanceBlocks: Int, features: FeatureScene,
-        capture: FeatureCapture?,
+        capture: FeatureCapture?, selfMode: SelfMode,
     ) {
         val active = requireNotNull(gpu)
         val anchor = committedAnchor?.select(camera.x, camera.y, camera.z, renderDistanceBlocks)
             ?: StationaryWorldAnchor.at(camera.x, camera.y, camera.z)
         try {
             committedAnchor = if (active.update(sections, anchor, camera, features, capture,
-                    ReferenceScenario.worldFeaturesVisible)) anchor else null
+                    ReferenceScenario.worldFeaturesVisible, selfMode)) anchor else null
         } catch (failure: RuntimeException) {
             if (generateSequence<Throwable>(failure) { it.cause }.any { it is GpuMemoryExhaustedException }) {
                 active.reportPressure(failure)
@@ -297,6 +299,7 @@ object TerrainAccel : AutoCloseable {
         internal var count = 0
         internal var terrainCount = 0
         internal var worldFeaturesVisible = true
+        internal var selfMode = SelfMode.LIGHTING_ONLY
         internal var sceneRevision = 0L
         internal var metadataBytes = 0L
         internal var features: List<FeatureInstance> = emptyList()
@@ -385,8 +388,11 @@ internal class TerrainGpu(
     private var poseExpander: GpuPoseExpander? = null
     private var worldFeature: TerrainBlas? = null
     private var worldFeatureRevision = Long.MIN_VALUE
-    private var viewerFeature: TerrainBlas? = null
-    private var viewerFeatureRevision = Long.MIN_VALUE
+    private var viewerBody: TerrainBlas? = null
+    private var viewerBodyRevision = Long.MIN_VALUE
+    private var viewerHead: TerrainBlas? = null
+    private var viewerHeadRevision = Long.MIN_VALUE
+    private var requestedSelfMode = SelfMode.LIGHTING_ONLY
     private var featureOrigin = Long.MIN_VALUE
     private val retiredFeatures = ArrayList<TerrainBlas>()
     var committed: TerrainAccel.TlasSlot? = null
@@ -407,8 +413,10 @@ internal class TerrainGpu(
 
     /** Commits the active terrain around [anchor], including an empty TLAS when a loaded area has no geometry. */
     fun update(sections: TerrainSections, anchor: StationaryWorldAnchor, camera: Vec3,
-        features: FeatureScene? = null, capture: FeatureCapture? = null, worldFeaturesVisible: Boolean = true): Boolean {
+        features: FeatureScene? = null, capture: FeatureCapture? = null, worldFeaturesVisible: Boolean = true,
+        selfMode: SelfMode = SelfMode.LIGHTING_ONLY): Boolean {
         val previous = committed
+        requestedSelfMode = selfMode
         val retryingPublication = publicationPending
         val ready = if (lastBlasBatch?.let(context::isComplete) == false) emptyList()
             else sections.readySections(camera)
@@ -421,11 +429,12 @@ internal class TerrainGpu(
         val compactionReady = compactions.firstOrNull()?.token?.let(context::isComplete) == true
         val defragPending = recordsPool.canStepDefrag() || blasPool.canStepDefrag()
         val featureChanges = features != null && (features.worldRevision != worldFeatureRevision ||
-            features.viewerRevision != viewerFeatureRevision ||
+            features.viewerRevision != viewerBodyRevision || features.viewerRevision != viewerHeadRevision ||
             featureOrigin != origin)
         if (!publicationPending && featureTextureRevision == publishedFeatureTextureRevision &&
             ready.isEmpty() && !compactionReady && !defragPending && sections.changed.isEmpty &&
-            previous?.origin == origin && previous.worldFeaturesVisible == worldFeaturesVisible && !featureChanges) {
+            previous?.origin == origin && previous.worldFeaturesVisible == worldFeaturesVisible &&
+            previous.selfMode == selfMode && !featureChanges) {
             recordFrameAccelStats(sections, features, previous.features)
             return true
         }
@@ -451,7 +460,7 @@ internal class TerrainGpu(
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
                         compact(commandBuffer, sections)
                         built = buildBlases(commandBuffer, sections, packets, features.takeIf { featureChanges }, origin)
-                        if (features != null) tail = featureTail(worldFeaturesVisible)
+                        if (features != null) tail = featureTail(worldFeaturesVisible, selfMode)
                         defragment(commandBuffer, sections)
                     }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
@@ -491,6 +500,7 @@ internal class TerrainGpu(
             recorded.getOrThrow()
             slot.features = tail
             slot.worldFeaturesVisible = worldFeaturesVisible
+            slot.selfMode = selfMode
             commit(sections, slot, origin, submitted, retryingPublication)
             recordFrameAccelStats(sections, features, slot.features)
             return true
@@ -529,7 +539,8 @@ internal class TerrainGpu(
                 liveFeatureOwners = (features?.ownerCount ?: 0) - fixedOwners,
                 worldFeatureTris = worldFeature?.debugBounds?.triangleCount ?: 0,
                 posedFeatureTris = features?.posedTriangles ?: 0,
-                viewerFeatureTris = viewerFeature?.debugBounds?.triangleCount ?: 0,
+                viewerFeatureTris = (viewerBody?.debugBounds?.triangleCount ?: 0) +
+                    (viewerHead?.debugBounds?.triangleCount ?: 0),
                 textureUsed = HardwarePathTracer.textureUsed(),
                 textureCapacity = HardwarePathTracer.textureCapacity(),
             )
@@ -552,6 +563,7 @@ internal class TerrainGpu(
 
     fun bindings(anchor: StationaryWorldAnchor): TerrainAccel.Bindings? {
         val slot = committed ?: return null
+        if (slot.selfMode != requestedSelfMode) return null
         if (slot.features.isNotEmpty() && featureTextureRevision != publishedFeatureTextureRevision) return null
         return TerrainAccel.Bindings(context, slot.tlas.handle(), slot.geometryTable.handle(), 0L,
             slot.geometryTable.size(), anchor.version, slot, proxyRequests.acquire(slot.terrainCount, slot.sceneRevision))
@@ -595,20 +607,28 @@ internal class TerrainGpu(
             worldFeature = rebuild(worldFeature) { scene.appendWorld(featureGeometry) }
             worldFeatureRevision = builtRevision(scene.worldRevision)
         }
-        if (scene.viewerRevision != viewerFeatureRevision || featureOrigin != origin) {
-            viewerFeature = rebuild(viewerFeature) { scene.appendViewer(featureGeometry) }
-            viewerFeatureRevision = builtRevision(scene.viewerRevision)
+        if (scene.viewerRevision != viewerBodyRevision || featureOrigin != origin) {
+            viewerBody = rebuild(viewerBody) { scene.appendViewer(featureGeometry, head = false) }
+            viewerBodyRevision = builtRevision(scene.viewerRevision)
+        }
+        if (scene.viewerRevision != viewerHeadRevision || featureOrigin != origin) {
+            viewerHead = rebuild(viewerHead) { scene.appendViewer(featureGeometry, head = true) }
+            viewerHeadRevision = builtRevision(scene.viewerRevision)
         }
         featureOrigin = origin
         return exhausted
     }
 
-    private fun featureTail(worldFeaturesVisible: Boolean): List<FeatureInstance> {
+    private fun featureTail(worldFeaturesVisible: Boolean, selfMode: SelfMode): List<FeatureInstance> {
         val tail = ArrayList<FeatureInstance>(FEATURE_INSTANCES)
         if (worldFeaturesVisible) {
             worldFeature?.let { tail += FeatureInstance(it, featureOrigin, TerrainLayout.TERRAIN_MASK) }
         }
-        viewerFeature?.let { tail += FeatureInstance(it, featureOrigin, TerrainLayout.VIEWER_MASK) }
+        if (selfMode != SelfMode.HIDDEN) {
+            val bodyMask = if (selfMode == SelfMode.FULL) TerrainLayout.TERRAIN_MASK else TerrainLayout.VIEWER_MASK
+            viewerBody?.let { tail += FeatureInstance(it, featureOrigin, bodyMask) }
+            viewerHead?.let { tail += FeatureInstance(it, featureOrigin, TerrainLayout.VIEWER_MASK) }
+        }
         return tail
     }
 
@@ -1068,7 +1088,8 @@ internal class TerrainGpu(
         retryingPublication: Boolean) {
         val previous = committed
         if (retryingPublication || previous?.sceneRevision != sections.sceneRevision || frameFeatureBlases > 0 ||
-            previous.features.size != slot.features.size || previous.worldFeaturesVisible != slot.worldFeaturesVisible) {
+            previous.features.size != slot.features.size || previous.worldFeaturesVisible != slot.worldFeaturesVisible ||
+            previous.selfMode != slot.selfMode) {
             visualRevision++
         }
         sections.changed.clear()
@@ -1239,7 +1260,8 @@ internal class TerrainGpu(
         ring.forEach(TerrainAccel.TlasSlot::close)
         ring.clear()
         worldFeature = null
-        viewerFeature = null
+        viewerBody = null
+        viewerHead = null
         retiredFeatures.clear()
         blases.toList().forEach(TerrainBlas::close)
         val completed = context.completedToken()
@@ -1262,7 +1284,7 @@ internal class TerrainGpu(
         const val STRUCT_ALIGNMENT = Long.SIZE_BYTES
         const val AXES = 3
         const val TRANSFORM_COLUMNS = AXES + 1
-        const val FEATURE_INSTANCES = 2
+        const val FEATURE_INSTANCES = 3
 
         // The LWJGL stack overflow in docs/dynamic-objects.md §1 was measured with hundreds of builds in one call.
         const val BLAS_BUILD_BATCH_SIZE = 32

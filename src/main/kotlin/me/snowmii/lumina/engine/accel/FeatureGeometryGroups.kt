@@ -111,9 +111,9 @@ internal class FeatureGeometryGroups {
         mesh, blockCoord(SectionPos.x(section)), blockCoord(SectionPos.y(section)), blockCoord(SectionPos.z(section)),
     )
 
-    fun addMesh(mesh: DirectFeatureMesh?, x: Int, y: Int, z: Int) {
+    fun addMesh(mesh: DirectFeatureMesh?, x: Int, y: Int, z: Int, viewerHead: Boolean? = null) {
         mesh ?: return
-        addGeometry(mesh.buckets, mesh.bounds, x, y, z)
+        addGeometry(mesh.buckets, mesh.bounds, x, y, z, viewerHead)
     }
 
     fun addStream(stream: DirectFeatureStream) {
@@ -136,9 +136,12 @@ internal class FeatureGeometryGroups {
         if (material.triangleLayer == TriangleRecord.LAYER_SOLID &&
             material.flags and TerrainLayout.VERTEX_ALPHA_FLAG == 0) opaqueGroup else nonOpaqueGroup
 
-    private fun addGeometry(buckets: Map<FeatureMaterial, DirectMaterialBucket>, bounds: AABB, x: Int, y: Int, z: Int) {
+    private fun addGeometry(
+        buckets: Map<FeatureMaterial, DirectMaterialBucket>, bounds: AABB, x: Int, y: Int, z: Int, viewerHead: Boolean? = null,
+    ) {
         val previousPartCount = partCount
         for ((material, geometry) in buckets) {
+            if (viewerHead != null && viewerHead != (material.flags and TerrainLayout.VIEWER_HEAD_FLAG != 0)) continue
             if (geometry.quadCount == 0 && geometry.tailCount == 0) continue
             if (partCount == parts.size) parts.add(Part())
             val part = parts[partCount++]

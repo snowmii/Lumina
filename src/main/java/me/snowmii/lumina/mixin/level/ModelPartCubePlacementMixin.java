@@ -16,6 +16,6 @@ public class ModelPartCubePlacementMixin {
     private boolean lumina$emitLegacyCube(ModelPart.Cube cube, PoseStack.Pose pose, VertexConsumer consumer,
                                          int light, int overlay, int color) {
         return !(consumer instanceof DirectFeatureSink sink &&
-            FeatureCapture.placePlayerModelCube(cube, pose, sink, light, color));
+            FeatureCapture.captureModelCube((ModelPart) (Object) this, cube, pose, sink, light, overlay, color));
     }
 }

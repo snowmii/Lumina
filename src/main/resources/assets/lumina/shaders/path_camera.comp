@@ -93,7 +93,7 @@ void main() {
 
         int maxCameraDielectricHops = max(MAX_CAMERA_DIELECTRIC_HOPS, totalBounceLimit() + 1);
         for (int hop = 0; hop < maxCameraDielectricHops; ++hop) {
-            kind = luminaTraceNearest(origin, direction, maxDist, true, hop != 0, nearest);
+            kind = luminaTraceNearest(origin, direction, maxDist, true, hadTir, nearest);
             if (kind != LUMINA_NEAREST_TRIANGLE || !nearest.dielectric) break;
 
             vec3 position = origin + direction * nearest.t;

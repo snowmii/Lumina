@@ -44,6 +44,31 @@ import kotlin.test.assertTrue
 
 class DirectFeatureSinkTest {
     @Test
+    fun viewerHeadTagPartitionsThePendingQuadWithoutChangingItsTriangleRecord() {
+        val sink = DirectFeatureSink()
+        sink.beginOwner()
+        val vertices = sink.select(2, cutout = true)
+        fun quad() {
+            vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f)
+            vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f)
+            vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f)
+            vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f)
+        }
+        quad()
+        sink.viewerHead(true)
+        quad()
+        sink.viewerHead(false)
+
+        val buckets = assertNotNull(sink.endOwner()).buckets
+        val body = buckets.getValue(FeatureMaterial(textureIndex = 2, cutout = true))
+        val head = buckets.getValue(FeatureMaterial(textureIndex = 2, cutout = true,
+            flags = TerrainLayout.VIEWER_HEAD_FLAG))
+        assertEquals(1, body.quadCount)
+        assertEquals(1, head.quadCount)
+        assertContentEquals(body.quadRecords, head.quadRecords)
+    }
+
+    @Test
     fun eligibleCubePlacementKeepsPoseAndMaterialAlongsideLegacyFallback() {
         val sink = DirectFeatureSink()
         val placements = GpuPoseStream()

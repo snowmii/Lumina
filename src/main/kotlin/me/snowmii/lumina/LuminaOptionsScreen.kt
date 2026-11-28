@@ -38,6 +38,17 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             Lumina.luminaRenderer.invalidateFeatureMeshes()
         },
     )
+    private val selfMode = OptionInstance(
+        "options.lumina.self",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.self.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
+        OptionInstance.Enum(SelfMode.entries, Codec.STRING.xmap(SelfMode::byId, SelfMode::id)),
+        LuminaConfig.selfMode,
+        { mode ->
+            LuminaConfig.selfMode = mode
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val autoExposure = OptionInstance.createBoolean(
         "options.lumina.auto_exposure", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.auto_exposure.tooltip")
@@ -245,6 +256,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         checkNotNull(list).apply {
             addBig(enabled)
             addBig(floatingTextMode)
+            addBig(selfMode)
             addBig(referenceMode)
             addBig(referenceSamples)
             addBig(autoExposure)

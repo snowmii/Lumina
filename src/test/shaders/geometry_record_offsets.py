@@ -52,7 +52,9 @@ assert "uint64_t(info.fallbackRecords) + uint64_t(info.layerOffset) + uint64_t(o
 nearest = function(source, "uint luminaTraceNearest(")
 assert "luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)))" in nearest
 assert "nearest.instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(query, true))" in nearest
-assert "luminaTraceNearest(origin, direction, maxDist, true, hop != 0, nearest)" in (SHADERS / "path_camera.comp").read_text()
+camera = (SHADERS / "path_camera.comp").read_text()
+assert "luminaTraceNearest(origin, direction, maxDist, true, hadTir, nearest)" in camera
+assert "if (totalInternal) hadTir = true;" in camera
 assert "LUMINA_NEAREST_INSTANCE_MASK & ~LUMINA_VIEWER_INSTANCE_MASK" in source
 assert "0x1Fu | LUMINA_VIEWER_INSTANCE_MASK" in source
 assert "0x5fu | LUMINA_VIEWER_INSTANCE_MASK" in (SHADERS / "include/nee_at_visibility.glsl").read_text()
@@ -90,8 +92,8 @@ assert "const val GRAYSCALE_TEXTURE_FLAG = 1 shl 2" in terrain
 assert "LUMINA_SECTION_BLOCK_ENTITIES_FLAG" not in source
 assert "TerrainLayout.GEOMETRY_FLAGS_OFFSET, geometry.flags)" in terrain
 assert "terrainGeometryIndex(slot: Int): Int = slot * TERRAIN_GEOMETRIES_PER_SLOT" in terrain
-assert "val geometryIndex = TerrainLayout.terrainGeometryIndex(index)" in terrain
-assert "val firstFeatureGeometry = TerrainLayout.terrainGeometryIndex(slot.capacity)" in terrain
+assert "TerrainLayout.terrainGeometryIndex(index), mask" in terrain
+assert "TerrainLayout.terrainGeometryIndex(terrainCount + index), feature.mask" in terrain
 assert "instanceCustomIndex(geometryIndex)" in terrain
 assert "TerrainLayout.GEOMETRY_LAYER_OFFSET, geometry.layerOffset)" in terrain
 print("Compact geometry layout, layer stack lookup, shared texel fetch and proxy hit feedback passed")

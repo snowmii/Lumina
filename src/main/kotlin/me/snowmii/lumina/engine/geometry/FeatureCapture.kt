@@ -17,8 +17,10 @@ import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
 import me.snowmii.lumina.mixin.accessor.TextureBindingAccessor
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
+import net.minecraft.client.model.HumanoidModel
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.renderer.RenderPipelines
+import net.minecraft.client.renderer.SubmitNodeCollector
 import net.minecraft.client.renderer.SubmitNodeStorage
 import net.minecraft.client.renderer.blockentity.BeaconRenderer
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState
@@ -175,6 +177,9 @@ internal class FeatureCapture {
     private val leash = CaptureFeature(LeashFeatureRenderer(), LeashFeatureRenderer.Submit::class.java)
     private val flame = CaptureFeature(FlameFeatureRenderer(), FlameFeatureRenderer.Submit::class.java)
     private val sink = DirectFeatureSink()
+    private val headStorage = FeatureSubmitStorage()
+    private val viewerHeadParts = java.util.Collections.newSetFromMap(IdentityHashMap<ModelPart, Boolean>())
+    private var viewerAvatar = false
     private var capturingModelGroup = false
     private val patterns = FeaturePatternCapture { captureMaterial(it).material?.textureIndex }
     private val submitOutput = FeatureCaptureOutput(::captureGroup)
@@ -263,6 +268,7 @@ internal class FeatureCapture {
     fun capture(
         renderState: EntityRenderState, section: Long, previous: DirectFeatureMesh?, recycleSnapshot: Boolean = false,
         placementStream: GpuPoseStream? = null,
+        viewer: Boolean = false,
     ): DirectFeatureMesh? {
         beginOwnerCapture()
         if (!capturesEntityGeometry(renderState, floatingTextMode)) return null
@@ -278,6 +284,7 @@ internal class FeatureCapture {
             recycleSnapshot = recycleSnapshot,
             facesCamera = facesCamera(renderState),
             placementStream = placementStream?.takeIf { renderState is AvatarRenderState },
+            viewerAvatar = viewer && renderState is AvatarRenderState,
         ) {
             mc.levelRenderer.entityRenderDispatcher().submit(
                 renderState, game.gameRenderState().levelRenderState.cameraRenderState,
@@ -342,6 +349,7 @@ internal class FeatureCapture {
         collector: SubmitNodeStorage = storage, floatingText: Boolean = false,
         displayEmission: Float = 0f, recycleSnapshot: Boolean = false, facesCamera: Boolean = false,
         placementStream: GpuPoseStream? = null,
+        viewerAvatar: Boolean = false,
         submit: () -> Unit,
     ): DirectFeatureMesh? {
         groupVolatile = facesCamera
@@ -349,6 +357,7 @@ internal class FeatureCapture {
         clearLastConsumer()
         floatingGlyphs = floatingText
         this.displayEmission = displayEmission
+        this.viewerAvatar = viewerAvatar
         active.set(this)
         var drained = false
         try {
@@ -356,17 +365,26 @@ internal class FeatureCapture {
             collector.drainPhases(collectPhase)
             drained = true
             patterns.emit(sink)
+            if (viewerAvatar) {
+                this.viewerAvatar = false
+                patterns.clear()
+                sink.viewerHead(true)
+                headStorage.drainPhases(collectPhase)
+                patterns.emit(sink)
+            }
             return sink.endOwner(previous, recycleSnapshot)
         } finally {
             active.set(null)
             floatingGlyphs = false
             this.displayEmission = 0f
+            this.viewerAvatar = false
             clearLastConsumer()
             model.clear()
             patterns.clear()
             submitOutput.clear()
             sink.discardOwner()
             if (!drained) collector.drainPhases(discardPhase)
+            if (viewerAvatar) headStorage.drainPhases(discardPhase)
         }
     }
 
@@ -487,17 +505,23 @@ internal class FeatureCapture {
     }
 
     private fun captureModels(context: FeatureFrameContext, submits: Collection<SubmitNode>, ordered: Boolean) {
-        for (node in submits) {
-            val submit = node as ModelFeatureRenderer.Submit<*>
-            if (!patterns.collect(submit)) model.add(submit)
-        }
-        if (model.isEmpty()) return
-        beginCaptureSubmit()
-        capturingModelGroup = true
         try {
+            for (node in submits) {
+                val submit = node as ModelFeatureRenderer.Submit<*>
+                if (!patterns.collect(submit)) {
+                    model.add(submit)
+                    if (viewerAvatar) (submit.model() as? HumanoidModel<*>)?.let {
+                        viewerHeadParts.addAll(it.head.getAllParts())
+                    }
+                }
+            }
+            if (model.isEmpty()) return
+            beginCaptureSubmit()
+            capturingModelGroup = true
             model.prepare(context, ordered)
         } finally {
             capturingModelGroup = false
+            viewerHeadParts.clear()
         }
     }
 
@@ -606,11 +630,28 @@ internal class FeatureCapture {
         fun vertexBuilder(type: RenderType): VertexConsumer? = active.get()?.selectRenderType(type)
 
         @JvmStatic
-        fun placePlayerModelCube(
-            cube: ModelPart.Cube, pose: PoseStack.Pose, sink: DirectFeatureSink, light: Int, color: Int,
+        fun headAttachmentCollector(collector: SubmitNodeCollector): SubmitNodeCollector {
+            val capture = active.get() ?: return collector
+            return if (capture.viewerAvatar && collector === capture.storage) capture.headStorage else collector
+        }
+
+        @JvmStatic
+        fun captureModelCube(
+            part: ModelPart, cube: ModelPart.Cube, pose: PoseStack.Pose, sink: DirectFeatureSink,
+            light: Int, overlay: Int, color: Int,
         ): Boolean {
             val capture = active.get() ?: return false
-            if (!capture.capturingModelGroup || sink !== capture.sink) return false
+            if (sink !== capture.sink) return false
+            if (capture.viewerAvatar && part in capture.viewerHeadParts) {
+                sink.viewerHead(true)
+                try {
+                    cube.compile(pose, sink, light, overlay, color)
+                } finally {
+                    sink.viewerHead(false)
+                }
+                return true
+            }
+            if (!capture.capturingModelGroup) return false
             if (!sink.placeCube(cube, pose.pose(), light, color)) return false
             capture.groupVolatile = true
             return true
