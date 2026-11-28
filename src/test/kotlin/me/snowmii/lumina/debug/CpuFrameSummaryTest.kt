@@ -23,13 +23,13 @@ class CpuFrameSummaryTest {
         window.add(span(3, "frame", 200), 1_000_000_000)
         window.add(span(20, "update", 4), 1_000_000_001)
         window.add(span(20, "update", 6), 1_000_000_002)
-        assertEquals(10L, window.values().first().getLong("update"))
+        assertEquals(10L, window.valuesByFrame().values.first().getLong("update"))
         assertEquals(20L, window.latestFrameId())
         window.trim(3_000_000_001)
-        assertEquals(listOf(mapOf("frame" to 200L)), window.values())
+        assertEquals(listOf(mapOf("frame" to 200L)), window.valuesByFrame().values.toList())
         assertEquals(3L, window.latestFrameId())
         window.clear()
-        assertTrue(window.values().isEmpty())
+        assertTrue(window.valuesByFrame().isEmpty())
         assertEquals(null, window.latestFrameId())
     }
 
@@ -42,7 +42,7 @@ class CpuFrameSummaryTest {
         window.trim(4_000_000_000)
         assertEquals(listOf(3L, 21L), window.valuesByFrame().keys.toList())
         window.trim(6_000_000_000)
-        assertTrue(window.values().isEmpty())
+        assertTrue(window.valuesByFrame().isEmpty())
     }
 
     @Test
@@ -52,10 +52,10 @@ class CpuFrameSummaryTest {
         window.add(span(2, "frame", 200), 1_000_000_000)
         window.add(span(1, "update", 3), 1_000_000_001)
         window.add(span(1, "update", 105), 1_000_000_002)
-        assertEquals(2, window.values().size)
+        assertEquals(2, window.valuesByFrame().size)
         assertEquals(108L, window.valuesByFrame().getValue(1).getLong("update"))
         window.trim(3_000_000_001)
-        assertEquals(listOf(mapOf("frame" to 200L)), window.values())
+        assertEquals(listOf(mapOf("frame" to 200L)), window.valuesByFrame().values.toList())
     }
 
     @Test
@@ -63,12 +63,15 @@ class CpuFrameSummaryTest {
         val fast = listOf(span(1, "frame", 10), span(1, "update", 4))
         val slow = listOf(span(2, "frame", 100), span(2, "accel", 80), span(2, "accel-select", 60))
 
-        val result = summarizeCpuFrames(listOf(fast, slow))
+        val partial = listOf(span(3, "update", 1000))
+        val summary = summarizeCpuWork(window(fast, slow, partial).valuesByFrame())
+        val result = summary.zones
 
         assertEquals(CpuZoneSummary(55, 100), result["frame"])
         assertEquals(CpuZoneSummary(2, 4), result["update"])
         assertEquals(CpuZoneSummary(40, 80), result["accel"])
         assertEquals(CpuZoneSummary(30, 60), result["accel-select"])
+        assertEquals(2L, summary.peak?.frameId)
     }
 
     @Test
@@ -80,7 +83,7 @@ class CpuFrameSummaryTest {
             span(1, "accel-select", 10, id = 4, parent = 3),
         )
 
-        val result = summarizeCpuFrames(listOf(frame))
+        val result = summarizeCpuWork(window(frame).valuesByFrame()).zones
 
         assertEquals(CpuZoneSummary(100, 100), result["frame"])
         assertEquals(CpuZoneSummary(70, 70), result["lumina"])
@@ -95,7 +98,7 @@ class CpuFrameSummaryTest {
             span(1, "g-taker", 10, id = 2, parent = 1),
         )
 
-        val result = summarizeGpuFrames(listOf(gpu))
+        val (result, _) = summarizeGpuValues(window(gpu).valuesByFrame().values)
 
         assertEquals(CpuZoneSummary(40, 40), result["g-maintain"])
         assertEquals(CpuZoneSummary(10, 10), result["g-taker"])
@@ -112,7 +115,7 @@ class CpuFrameSummaryTest {
         window.add(span(3, "g-frame", 160), 2)
         window.add(span(3, "g-gi", 100), 2)
 
-        val (whole, gi) = summarizeGpuValues(window.values())
+        val (whole, gi) = summarizeGpuValues(window.valuesByFrame().values)
 
         assertEquals(CpuZoneSummary(150, 190), whole["g-frame"])
         assertEquals(CpuZoneSummary(10, 30), whole["g-world"])
@@ -143,7 +146,7 @@ class CpuFrameSummaryTest {
             span(1, "frame-limiter", 800_000, id = 16, parent = 1),
         )
 
-        val result = summarizeCpuFrames(listOf(frame1))
+        val result = summarizeCpuWork(window(frame1).valuesByFrame()).zones
 
         assertEquals(CpuZoneSummary(16_000_000, 16_000_000), result["frame"])
         assertEquals(CpuZoneSummary(500_000, 500_000), result["swapchain-acquire"])
@@ -161,6 +164,10 @@ class CpuFrameSummaryTest {
         assertEquals(CpuZoneSummary(800_000, 800_000), result["submit"])
         assertEquals(CpuZoneSummary(1_200_000, 1_200_000), result["present"])
         assertEquals(CpuZoneSummary(800_000, 800_000), result["frame-limiter"])
+    }
+
+    private fun window(vararg frames: List<ProfileSpan>) = ProfileFrameWindow().apply {
+        for (frame in frames) for (span in frame) add(span, 0)
     }
 
     private fun span(

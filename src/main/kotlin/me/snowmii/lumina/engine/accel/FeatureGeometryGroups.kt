@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel
 
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.geometry.DirectFeatureMesh
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.DirectMaterialBucket
@@ -20,7 +19,6 @@ import java.nio.IntBuffer
 internal class FeatureBuildPacket(
     val geometries: List<BlasGeometry>,
     val bounds: AccelDebugBlas,
-    val textureIndices: IntArray,
     val poseDestinations: List<GpuPoseDestination>,
     layerBytes: Int,
     private val source: FeatureGeometryGroups,
@@ -30,20 +28,10 @@ internal class FeatureBuildPacket(
     val vertexBytes = TerrainLayout.VERTEX_BYTES * TerrainLayout.VERTICES_PER_TRIANGLE * triangleCount
     val recordBytes = geometries.sumOf(BlasGeometry::recordBytes) + layerBytes
 
-    fun writeVertices(target: FloatBuffer) = source.writeVertices(target, origin)
-    fun writeRecords(target: IntBuffer) = source.writeRecords(target)
-
     fun writeCpuUploads(
         vertices: (offset: Long, size: Long, write: (FloatBuffer) -> Unit) -> Unit,
         records: (offset: Long, size: Long, write: (IntBuffer) -> Unit) -> Unit,
-    ) {
-        if (poseDestinations.isEmpty()) {
-            vertices(0L, vertexBytes, ::writeVertices)
-            records(0L, recordBytes, ::writeRecords)
-        } else {
-            source.writeCpuUploads(origin, vertices, records)
-        }
-    }
+    ) = source.writeCpuUploads(this, vertices, records)
 }
 
 internal class FeatureGeometryGroups {
@@ -92,7 +80,6 @@ internal class FeatureGeometryGroups {
     private val opaqueGroup = MaterialParts(opaque = true)
     private val nonOpaqueGroup = MaterialParts(opaque = false)
     private val activeGroups = listOf(opaqueGroup, nonOpaqueGroup)
-    private val usedTextures = IntOpenHashSet()
     private val layerStacks = LinkedHashMap<FeatureTextureLayers, Int>()
     private var layerBytes = 0
     private val parts = ArrayList<Part>()
@@ -108,7 +95,6 @@ internal class FeatureGeometryGroups {
         if (opaqueGroup.isEmpty && nonOpaqueGroup.isEmpty) return
         opaqueGroup.clear()
         nonOpaqueGroup.clear()
-        usedTextures.clear()
         layerStacks.clear()
         layerBytes = 0
         for (index in 0 until partCount) parts[index].bucket = null
@@ -142,7 +128,6 @@ internal class FeatureGeometryGroups {
             val group = groupFor(material)
             group.poses.add(placement)
             group.poseTriangleCount += placement.triangleCount
-            usedTextures.add(material.textureIndex)
             includeBounds(placement.bounds, 0, 0, 0)
         }
     }
@@ -161,13 +146,11 @@ internal class FeatureGeometryGroups {
             part.y = y
             part.z = z
             part.bucket = geometry
-            usedTextures.add(material.textureIndex)
             val group = groupFor(material)
             val layers = material.layers
             part.packedLayers = if (layers == null) 0 else {
                 group.hasLayers = true
                 LAYER_STACK_BIT or layerStacks.getOrPut(layers) {
-                    for (mask in layers.masks) usedTextures.add(mask.textureIndex)
                     val offset = layerBytes
                     val words = LAYER_HEADER_WORDS + layers.count * WORDS_PER_LAYER
                     layerBytes = Math.addExact(offset, words * Int.SIZE_BYTES)
@@ -218,14 +201,7 @@ internal class FeatureGeometryGroups {
         val z = blockCoord(SectionPos.z(origin))
         val bounds = AccelDebugBlas(x, y, z, x + SECTION_BLOCK_SIZE, y + SECTION_BLOCK_SIZE, z + SECTION_BLOCK_SIZE,
             triangles, geometryBounds = AABB(minX, minY, minZ, maxX, maxY, maxZ))
-        return FeatureBuildPacket(geometries, bounds, usedTextures.toIntArray(), destinations, layerBytes, this, origin)
-    }
-
-    fun writeVertices(target: FloatBuffer, origin: Long) {
-        for (group in activeGroups) {
-            writeGroupVertices(target, group, origin)
-            target.position(target.position() + group.poseTriangleCount * DirectMaterialBucket.FLOATS_PER_TRIANGLE)
-        }
+        return FeatureBuildPacket(geometries, bounds, destinations, layerBytes, this, origin)
     }
 
     private fun writeGroupVertices(target: FloatBuffer, group: MaterialParts, origin: Long) {
@@ -244,24 +220,26 @@ internal class FeatureGeometryGroups {
         }
     }
 
-    fun writeRecords(target: IntBuffer) {
-        for (group in activeGroups) {
-            writeGroupRecords(target, group)
-            target.position(target.position() + group.poseTriangleCount * TriangleRecord.UINTS)
-        }
-        writeLayerRecords(target)
-    }
-
     fun writeCpuUploads(
-        origin: Long,
+        packet: FeatureBuildPacket,
         vertices: (offset: Long, size: Long, write: (FloatBuffer) -> Unit) -> Unit,
         records: (offset: Long, size: Long, write: (IntBuffer) -> Unit) -> Unit,
     ) {
+        if (packet.poseDestinations.isEmpty()) {
+            vertices(0L, packet.vertexBytes) { target ->
+                for (group in activeGroups) writeGroupVertices(target, group, packet.origin)
+            }
+            records(0L, packet.recordBytes) { target ->
+                for (group in activeGroups) writeGroupRecords(target, group)
+                writeLayerRecords(target)
+            }
+            return
+        }
         var vertexBase = 0L
         var recordBase = 0L
         for (group in activeGroups) {
             if (group.cpuTriangles > 0) {
-                vertices(vertexBase, group.cpuTriangles * TRIANGLE_VERTEX_BYTES) { writeGroupVertices(it, group, origin) }
+                vertices(vertexBase, group.cpuTriangles * TRIANGLE_VERTEX_BYTES) { writeGroupVertices(it, group, packet.origin) }
                 records(recordBase, group.cpuRecordBytes) { writeGroupRecords(it, group) }
             }
             vertexBase += group.triangleCount * TRIANGLE_VERTEX_BYTES

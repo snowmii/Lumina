@@ -18,7 +18,6 @@ import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import java.nio.ByteBuffer
-import java.util.IdentityHashMap
 
 internal data class GpuPoseDestination(val placement: GpuPosePlacement, val vertexOffset: Long, val recordOffset: Long)
 
@@ -44,15 +43,14 @@ internal class GpuPoseExpander(context: VulkanContext) : AutoCloseable {
         upload: (Long, (ByteBuffer) -> Unit) -> Long,
     ): GpuPoseDispatch {
         require(destinations.isNotEmpty())
-        val indices = IdentityHashMap<GpuPoseShape, Int>()
-        val shapes = ArrayList<GpuPoseShape>()
+        val firstFaceByShape = LinkedHashMap<GpuPoseShape, Int>()
         var faceCount = 0
         for (destination in destinations) {
             val shape = destination.placement.shape
-            if (!indices.containsKey(shape)) {
-                indices[shape] = faceCount
-                shapes.add(shape)
+            firstFaceByShape.getOrPut(shape) {
+                val firstFace = faceCount
                 faceCount = Math.addExact(faceCount, shape.faceCount)
+                firstFace
             }
         }
         val placementsBytes = destinations.size.toLong() * PLACEMENT_BYTES
@@ -67,7 +65,7 @@ internal class GpuPoseExpander(context: VulkanContext) : AutoCloseable {
                 target.putFloat((placement.ownerY - originY).toFloat())
                 target.putFloat((placement.ownerZ - originZ).toFloat())
                 target.putInt(placement.tint)
-                target.putInt(indices.getValue(placement.shape))
+                target.putInt(firstFaceByShape.getValue(placement.shape))
                 target.putInt(placement.shape.faceCount or (placement.material.triangleLayer shl Short.SIZE_BITS))
                 val material = placement.material
                 val flags = material.flags or if (material.grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0
@@ -77,7 +75,7 @@ internal class GpuPoseExpander(context: VulkanContext) : AutoCloseable {
                 target.putLong(positionsAddress + vertexOffset)
                 target.putLong(recordsAddress + recordOffset)
             }
-            for (shape in shapes) for (word in shape.faces) target.putInt(word)
+            for (shape in firstFaceByShape.keys) for (word in shape.faces) target.putInt(word)
         }
         check(address % INPUT_ALIGNMENT == 0L)
         return GpuPoseDispatch(address, address + placementsBytes,

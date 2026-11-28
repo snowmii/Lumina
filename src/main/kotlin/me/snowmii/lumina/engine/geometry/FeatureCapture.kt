@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
+import it.unimi.dsi.fastutil.objects.Reference2ReferenceLinkedOpenHashMap
 import me.snowmii.lumina.FloatingTextMode
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.TracerTextureArray
@@ -199,7 +200,6 @@ internal class FeatureCapture {
     private val particleRotation = Quaternionf()
     private val particleCorner = Vector3f()
 
-    val entities: List<EntityRenderState> get() = extracted
     val viewerEntity: Entity? get() = mc.gameRenderer.mainCamera().takeUnless { it.isDetached }?.entity()
 
     fun frame(mc: Minecraft, camera: Vec3, textures: TracerTextureArray): FeatureCapture {
@@ -211,7 +211,13 @@ internal class FeatureCapture {
         return this
     }
 
-    fun source(state: EntityRenderState): Entity? = sources[state]
+    internal inline fun forEachEntity(visit: (EntityRenderState, Entity) -> Unit) {
+        val entries = sources.reference2ReferenceEntrySet().fastIterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            visit(entry.key, entry.value)
+        }
+    }
 
     fun retireClosedTextures(): IntArray? = textures?.retireClosedViews()
 
@@ -283,7 +289,8 @@ internal class FeatureCapture {
     fun captureNameTags(stream: DirectFeatureStream) {
         if (floatingTextMode != FloatingTextMode.RAYTRACED) return
         nameTagsSubmitted = false
-        for (state in extracted) submitNameTag(state, stream)
+        val viewer = viewerEntity
+        forEachEntity { state, entity -> if (entity !== viewer) submitNameTag(state, stream) }
         if (!nameTagsSubmitted) return
         nameTagsSubmitted = false
         drain(null, stream, stream.originX, stream.originY, stream.originZ, nameStorage, floatingText = true) {}
@@ -292,8 +299,6 @@ internal class FeatureCapture {
     private fun submitNameTag(state: EntityRenderState, stream: DirectFeatureStream) {
         if (state.nameTagAttachment == null || (state.nameTag == null && state.scoreText == null)) return
         val game = mc.gameRenderer
-        val liveCamera = game.mainCamera()
-        if (!liveCamera.isDetached && sources[state] === liveCamera.entity()) return
         val renderer = mc.levelRenderer.entityRenderDispatcher().getRenderer(state)
         val offset = renderer.getRenderOffset(state)
         pose.setIdentity()
@@ -568,8 +573,7 @@ internal class FeatureCapture {
             put(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE, MAT_EMISSIVE)
         }
         private val active = ThreadLocal<FeatureCapture>()
-        private val sources = IdentityHashMap<EntityRenderState, Entity>()
-        private val extracted = ArrayList<EntityRenderState>()
+        private val sources = Reference2ReferenceLinkedOpenHashMap<EntityRenderState, Entity>()
         private val discardPhase = Consumer<FeatureRenderPhase<*>> { it.sortInto { _, _ -> } }
 
         @JvmField
@@ -581,13 +585,11 @@ internal class FeatureCapture {
         @JvmStatic
         fun beginEntityExtraction() {
             sources.clear()
-            extracted.clear()
         }
 
         @JvmStatic
         fun rememberEntity(state: EntityRenderState, entity: Entity) {
             sources[state] = entity
-            extracted.add(state)
         }
 
         private var skinPending = false

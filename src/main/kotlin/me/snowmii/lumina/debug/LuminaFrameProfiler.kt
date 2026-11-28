@@ -68,69 +68,55 @@ object LuminaFrameProfiler {
     private var hudThisFrame = false
     private var observingThisFrame = false
     private var frameAllocStart = 0L
-    private var worldAllocStart = -1L
-    private var frameAllocExtractLevel = 0L
-    private var frameAllocBeCapture = 0L
-    private var frameAllocEntityCapture = 0L
-    private var frameAllocParticleCapture = 0L
-    private var frameAllocFeaturePack = 0L
-    private var frameAllocAccelBlas = 0L
-    private var frameAllocGui = 0L
-    private var frameAllocGi = 0L
-    private var frameAllocUpload = 0L
-    private var frameAllocWorld = 0L
     private var frameAccelStats: AccelCaptureStats? = null
     private class AllocSample(
         val timestampNanos: Long,
         val frameId: Long,
         val bytes: Long,
-        val extBytes: Long,
-        val guiBytes: Long,
-        val worldBytes: Long,
-        val beBytes: Long,
-        val entBytes: Long,
-        val partBytes: Long,
-        val packBytes: Long,
-        val blasBytes: Long,
-        val giBytes: Long,
-        val sectBytes: Long,
+        val zoneBytes: LongArray,
         val stats: AccelCaptureStats?,
     )
     private val noopScope = Profiler.Scope {}
 
-    private class AllocScope(private val slot: Int) : Profiler.Scope {
-        private var delegate: Profiler.Scope = noopScope
+    private class AllocScope(val label: String, vararg val zones: Zone) : Profiler.Scope {
+        private var delegate: Profiler.Scope? = null
         private var startAlloc = 0L
+        var bytes = 0L
+            private set
 
         fun enter(inner: Profiler.Scope): Profiler.Scope {
+            if (delegate != null) return inner
             delegate = inner
             startAlloc = allocatedBytes()
             return this
         }
 
         override fun close() {
-            val inner = delegate
-            delegate = noopScope
+            val inner = delegate ?: return
+            delegate = null
             try {
                 inner.close()
             } finally {
-                val delta = (allocatedBytes() - startAlloc).coerceAtLeast(0L)
-                when (slot) {
-                    0 -> frameAllocExtractLevel += delta
-                    1 -> frameAllocBeCapture += delta
-                    2 -> frameAllocEntityCapture += delta
-                    3 -> frameAllocParticleCapture += delta
-                    4 -> frameAllocFeaturePack += delta
-                    5 -> frameAllocAccelBlas += delta
-                    6 -> frameAllocGui += delta
-                    7 -> frameAllocGi += delta
-                    8 -> frameAllocUpload += delta
-                }
+                bytes += (allocatedBytes() - startAlloc).coerceAtLeast(0L)
             }
+        }
+
+        fun reset() {
+            delegate = null
+            bytes = 0L
         }
     }
 
-    private val allocScopes = Array(9) { AllocScope(it) }
+    private val allocScopes = arrayOf(
+        AllocScope("ext", Zone.EXTRACT_LEVEL), AllocScope("gui", Zone.EXTRACT_GUI, Zone.GUI),
+        AllocScope("world", Zone.WORLD), AllocScope("be", Zone.BLOCK_ENTITY_CAPTURE),
+        AllocScope("ent", Zone.ENTITY_CAPTURE), AllocScope("part", Zone.PARTICLE_CAPTURE),
+        AllocScope("pack", Zone.ACCEL_FEATURES), AllocScope("blas", Zone.ACCEL_BLAS),
+        AllocScope("gi", Zone.GI), AllocScope("sect", Zone.UPLOAD),
+    )
+    private val allocScopesByZone = arrayOfNulls<AllocScope>(Zone.entries.size).also { byZone ->
+        for (scope in allocScopes) for (zone in scope.zones) byZone[zone.ordinal] = scope
+    }
     private var lastFrameNanos = 0L
     private val streamingScenario = java.lang.Boolean.getBoolean("lumina.profile.streamingScenario")
     private val jfrFrames = java.lang.Boolean.getBoolean("lumina.profile.jfr")
@@ -175,7 +161,6 @@ object LuminaFrameProfiler {
         worldGpu = null
         hud = null
         frameAccelStats = null
-        worldAllocStart = -1L
         measuringThisFrame = false
         hudThisFrame = false
         observingThisFrame = false
@@ -208,17 +193,7 @@ object LuminaFrameProfiler {
         val frameId = frame++
         if (!measuringThisFrame) return
         if (observingThisFrame) {
-            frameAllocExtractLevel = 0L
-            frameAllocBeCapture = 0L
-            frameAllocEntityCapture = 0L
-            frameAllocParticleCapture = 0L
-            frameAllocFeaturePack = 0L
-            frameAllocAccelBlas = 0L
-            frameAllocGui = 0L
-            frameAllocGi = 0L
-            frameAllocUpload = 0L
-            frameAllocWorld = 0L
-            worldAllocStart = -1L
+            for (scope in allocScopes) scope.reset()
             frameAccelStats = null
             frameAllocStart = allocatedBytes()
         }
@@ -263,7 +238,17 @@ object LuminaFrameProfiler {
         if (observingThisFrame && frame > 0L) {
             val frameId = currentFrameId()
             val totalAlloc = (allocatedBytes() - frameAllocStart).coerceAtLeast(0L)
-            capture?.recordFrameAlloc(frameId, totalAlloc)
+            val stats = frameAccelStats?.copy(
+                rtAllocTotalBytes = totalAlloc,
+                rtAllocExtractLevelBytes = zoneAllocation(Zone.EXTRACT_LEVEL),
+                rtAllocBeCaptureBytes = zoneAllocation(Zone.BLOCK_ENTITY_CAPTURE),
+                rtAllocEntityCaptureBytes = zoneAllocation(Zone.ENTITY_CAPTURE),
+                rtAllocParticleCaptureBytes = zoneAllocation(Zone.PARTICLE_CAPTURE),
+                rtAllocFeaturePackBytes = zoneAllocation(Zone.ACCEL_FEATURES),
+                rtAllocAccelBlasBytes = zoneAllocation(Zone.ACCEL_BLAS),
+            )
+            if (stats == null) capture?.recordFrameAlloc(frameId, totalAlloc)
+            else capture?.recordAccel(frameId, stats)
             val activeHud = hud
             if (hudThisFrame && activeHud != null) {
                 activeHud.frameAllocation =
@@ -271,17 +256,8 @@ object LuminaFrameProfiler {
                         timestampNanos = lastFrameNanos,
                         frameId = frameId,
                         bytes = totalAlloc,
-                        extBytes = frameAllocExtractLevel,
-                        guiBytes = frameAllocGui,
-                        worldBytes = frameAllocWorld,
-                        beBytes = frameAllocBeCapture,
-                        entBytes = frameAllocEntityCapture,
-                        partBytes = frameAllocParticleCapture,
-                        packBytes = frameAllocFeaturePack,
-                        blasBytes = frameAllocAccelBlas,
-                        giBytes = frameAllocGi,
-                        sectBytes = frameAllocUpload,
-                        stats = frameAccelStats,
+                        zoneBytes = LongArray(allocScopes.size) { allocScopes[it].bytes },
+                        stats = stats,
                     )
             }
         }
@@ -340,8 +316,7 @@ object LuminaFrameProfiler {
         if (!measuringThisFrame) return
         val active = state ?: return
         if (frameGpu == null) beginGpuFrame()
-        if (observingThisFrame && threadAllocBean != null) worldAllocStart = allocatedBytes()
-        worldCpu = active.profiler.cpu(active.label(Zone.WORLD))
+        worldCpu = cpu(Zone.WORLD)
         val commandBuffer = active.context.allocateRecordingCommandBuffer()
         worldGpu = active.profiler.gpuBegin(commandBuffer, active.label(Zone.GPU_WORLD))
         active.context.enqueueOnEngineEncoder(commandBuffer)
@@ -349,10 +324,6 @@ object LuminaFrameProfiler {
 
     @JvmStatic
     fun endWorld() {
-        if (observingThisFrame && threadAllocBean != null && worldAllocStart >= 0L) {
-            frameAllocWorld += (allocatedBytes() - worldAllocStart).coerceAtLeast(0L)
-        }
-        worldAllocStart = -1L
         worldCpu?.close()
         worldCpu = null
         val active = state ?: return
@@ -368,20 +339,10 @@ object LuminaFrameProfiler {
         if (!measuringThisFrame) return noopScope
         val scope = state?.let { it.profiler.cpu(it.label(zone)) } ?: noopScope
         if (!observingThisFrame || threadAllocBean == null) return scope
-        val slot = when (zone) {
-            Zone.EXTRACT_LEVEL -> 0
-            Zone.BLOCK_ENTITY_CAPTURE -> 1
-            Zone.ENTITY_CAPTURE -> 2
-            Zone.PARTICLE_CAPTURE -> 3
-            Zone.ACCEL_FEATURES -> 4
-            Zone.ACCEL_BLAS -> 5
-            Zone.EXTRACT_GUI, Zone.GUI -> 6
-            Zone.GI -> 7
-            Zone.UPLOAD -> 8
-            else -> return scope
-        }
-        return allocScopes[slot].enter(scope)
+        return allocScopesByZone[zone.ordinal]?.enter(scope) ?: scope
     }
+
+    private fun zoneAllocation(zone: Zone): Long = requireNotNull(allocScopesByZone[zone.ordinal]).bytes
 
     internal fun allocatedBytes(): Long {
         val bean = threadAllocBean ?: return 0L
@@ -402,16 +363,7 @@ object LuminaFrameProfiler {
     internal fun recordTaker(sample: TakerSample) { capture?.recordTaker(sample) }
     internal fun recordSettings(settings: GpuCaptureSettings) { capture?.recordSettings(currentFrameId(), settings) }
     internal fun recordAccel(stats: AccelCaptureStats) {
-        val enriched = stats.copy(
-            rtAllocExtractLevelBytes = frameAllocExtractLevel,
-            rtAllocBeCaptureBytes = frameAllocBeCapture,
-            rtAllocEntityCaptureBytes = frameAllocEntityCapture,
-            rtAllocParticleCaptureBytes = frameAllocParticleCapture,
-            rtAllocFeaturePackBytes = frameAllocFeaturePack,
-            rtAllocAccelBlasBytes = frameAllocAccelBlas,
-        )
-        frameAccelStats = enriched
-        capture?.recordAccel(currentFrameId(), enriched)
+        frameAccelStats = stats
     }
     fun gpu(commandBuffer: VkCommandBuffer, zone: Zone): Profiler.Scope =
         gpuScope(commandBuffer, zone.text) { it.profiler.gpu(commandBuffer, it.label(zone)) }
@@ -551,11 +503,8 @@ object LuminaFrameProfiler {
     private fun refreshDebugLines(
         hud: Hud, frame: Long, realFps: Int, snapshot: Profiler.ProfileSnapshot, captureStatus: String?,
     ): List<String> {
-        val cpuByFrame = hud.cpuFrames.valuesByFrame()
-        val cpuValuesList = cpuByFrame.values.filter { Zone.FRAME.text in it }
-        val cpu = summarizeValues(cpuValuesList)
-        val work = summarizeCpuWork(cpuValuesList)
-        val peakCpu = findPeakCpuFrame(cpuByFrame)
+        val work = summarizeCpuWork(hud.cpuFrames.valuesByFrame())
+        val cpu = work.zones
 
         val latestGpuFrame = hud.gpuFrames.latestFrameId()
         val gpuLag = latestGpuFrame?.let { (frame - it).coerceAtLeast(0) }
@@ -596,7 +545,7 @@ object LuminaFrameProfiler {
                 cpuValue(gpuFrame), bottleneck,
             )
         )
-        appendCpuBlock(lines, cpu, work, peakCpu, displayFrameAvgMs, hud)
+        appendCpuBlock(lines, work, displayFrameAvgMs, hud)
         appendSyncBlock(lines, cpu, work)
         appendGpuBlock(lines, cpu, gpu, giGpu, gpuByFrame.size, gpuLag, gpuFrame, peakGpu, snapshot)
 
@@ -606,12 +555,11 @@ object LuminaFrameProfiler {
 
     private fun appendCpuBlock(
         lines: MutableList<String>,
-        cpu: Map<String, CpuZoneSummary>,
         work: CpuWorkSummary,
-        peakCpu: PeakCpuFrame?,
         displayFrameAvgMs: Double,
         hud: Hud,
     ) {
+        val cpu = work.zones
         val update = cpu[Zone.UPDATE.text]
         val extract = cpu[Zone.EXTRACT.text]
         val extractLevel = cpu[Zone.EXTRACT_LEVEL.text]
@@ -680,7 +628,7 @@ object LuminaFrameProfiler {
         }
         formatAllocLine(hud.recentAllocs, displayFrameAvgMs)?.let(lines::add)
         lines.add("      GI CPU    : bind ${ms(bindings?.meanNanos ?: 0L)}, cmd ${ms(giCmd?.meanNanos ?: 0L)}, rec ${ms(giRecord?.meanNanos ?: 0L)}, submit ${ms(giSubmit?.meanNanos ?: 0L)} ms")
-        peakCpu?.let { peak ->
+        work.peak?.let { peak ->
             val stats = hud.recentAllocs.firstOrNull { it.frameId == peak.frameId }?.stats
             lines.add(formatPeakCpuLine(peak, stats))
         }
@@ -690,39 +638,21 @@ object LuminaFrameProfiler {
         if (threadAllocBean == null || recentAllocs.isEmpty()) return null
         val count = recentAllocs.size
         var totalBytes = 0L
-        var extBytes = 0L
-        var guiBytes = 0L
-        var worldBytes = 0L
-        var beBytes = 0L
-        var entBytes = 0L
-        var partBytes = 0L
-        var packBytes = 0L
-        var blasBytes = 0L
-        var giBytes = 0L
-        var sectBytes = 0L
+        val zoneBytes = LongArray(allocScopes.size)
         for (sample in recentAllocs) {
             totalBytes += sample.bytes
-            extBytes += sample.extBytes
-            guiBytes += sample.guiBytes
-            worldBytes += sample.worldBytes
-            beBytes += sample.beBytes
-            entBytes += sample.entBytes
-            partBytes += sample.partBytes
-            packBytes += sample.packBytes
-            blasBytes += sample.blasBytes
-            giBytes += sample.giBytes
-            sectBytes += sample.sectBytes
+            for (index in zoneBytes.indices) zoneBytes[index] += sample.zoneBytes[index]
         }
         val meanFrameBytes = totalBytes / count
         val mbPerSec = if (displayFrameAvgMs > 0.0) (meanFrameBytes / (1024.0 * 1024.0)) * (1000.0 / displayFrameAvgMs) else 0.0
-        val trackedBytes = extBytes + guiBytes + worldBytes + beBytes + entBytes + partBytes + packBytes +
-            blasBytes + giBytes + sectBytes
         fun kibPerFrame(bytes: Long) = bytes / count / BYTES_PER_KIB
-        val detail = " (ext ${kibPerFrame(extBytes)}, gui ${kibPerFrame(guiBytes)}, " +
-            "world ${kibPerFrame(worldBytes)}, be ${kibPerFrame(beBytes)}, ent ${kibPerFrame(entBytes)}, " +
-            "part ${kibPerFrame(partBytes)}, " +
-            "pack ${kibPerFrame(packBytes)}, blas ${kibPerFrame(blasBytes)}, gi ${kibPerFrame(giBytes)}, " +
-            "sect ${kibPerFrame(sectBytes)}, other ${kibPerFrame((totalBytes - trackedBytes).coerceAtLeast(0L))} KB/f)"
+        val detail = buildString {
+            append(" (")
+            for (index in zoneBytes.indices) {
+                append(allocScopes[index].label).append(' ').append(kibPerFrame(zoneBytes[index])).append(", ")
+            }
+            append("other ").append(kibPerFrame((totalBytes - zoneBytes.sum()).coerceAtLeast(0L))).append(" KB/f)")
+        }
         return String.format(Locale.ROOT, "      Thread Alloc: %.1f MB/s (%d KB/f)%s", mbPerSec,
             meanFrameBytes / BYTES_PER_KIB, detail)
     }
@@ -844,6 +774,8 @@ internal data class CpuWorkSummary(
     val mcWork: CpuZoneSummary,
     val syncWait: CpuZoneSummary,
     val submitRec: CpuZoneSummary,
+    val zones: Map<String, CpuZoneSummary>,
+    val peak: PeakCpuFrame?,
 )
 
 internal fun computeCpuFrameWork(
@@ -873,26 +805,6 @@ internal data class PeakGpuFrame(
     val frameNanos: Long,
     val metrics: Map<String, Long>,
 )
-
-internal fun findPeakCpuFrame(frames: Map<Long, Map<String, Long>>): PeakCpuFrame? {
-    var best: PeakCpuFrame? = null
-    for ((frameId, frame) in frames) {
-        if (LuminaFrameProfiler.Zone.FRAME.text !in frame) continue
-        val work = computeCpuFrameWork(
-            frameNanos = frame[LuminaFrameProfiler.Zone.FRAME.text] ?: 0L,
-            luminaNanos = frame[LuminaFrameProfiler.Zone.LUMINA.text] ?: 0L,
-            submitNanos = frame[LuminaFrameProfiler.Zone.SUBMIT.text] ?: 0L,
-            submitWaitNanos = frame[LuminaFrameProfiler.Zone.SUBMIT_WAIT.text] ?: 0L,
-            presentNanos = frame[LuminaFrameProfiler.Zone.PRESENT.text] ?: 0L,
-            acquireNanos = frame[LuminaFrameProfiler.Zone.ACQUIRE.text] ?: 0L,
-            limiterNanos = frame[LuminaFrameProfiler.Zone.LIMITER.text] ?: 0L,
-        )
-        if (best == null || work.cpuWorkNanos > best.work.cpuWorkNanos) {
-            best = PeakCpuFrame(frameId, work, frame)
-        }
-    }
-    return best
-}
 
 internal fun findPeakGpuFrame(frames: Map<Long, Map<String, Long>>): PeakGpuFrame? {
     var best: PeakGpuFrame? = null
@@ -938,11 +850,9 @@ internal fun formatPeakGpuLine(peak: PeakGpuFrame): String {
         "dlss ${profilerMilliseconds(m["g-dlss-total"] ?: 0L)})"
 }
 
-internal fun summarizeCpuWork(frames: List<Map<String, Long>>): CpuWorkSummary {
-    if (frames.isEmpty()) {
-        val zero = CpuZoneSummary(0L, 0L)
-        return CpuWorkSummary(zero, zero, zero, zero)
-    }
+internal fun summarizeCpuWork(frames: Map<Long, Object2LongMap<String>>): CpuWorkSummary {
+    val totals = ZoneTotals()
+    var peak: PeakCpuFrame? = null
     var cpuWorkSum = 0L
     var cpuWorkMax = 0L
     var mcWorkSum = 0L
@@ -951,18 +861,25 @@ internal fun summarizeCpuWork(frames: List<Map<String, Long>>): CpuWorkSummary {
     var syncWaitMax = 0L
     var submitRecSum = 0L
     var submitRecMax = 0L
-    for (frame in frames) {
+    var count = 0
+    for ((frameId, frame) in frames) {
+        if (LuminaFrameProfiler.Zone.FRAME.text !in frame) continue
+        totals.add(frame)
+        count++
         val work = computeCpuFrameWork(
-            frameNanos = frame[LuminaFrameProfiler.Zone.FRAME.text] ?: 0L,
-            luminaNanos = frame[LuminaFrameProfiler.Zone.LUMINA.text] ?: 0L,
-            submitNanos = frame[LuminaFrameProfiler.Zone.SUBMIT.text] ?: 0L,
-            submitWaitNanos = frame[LuminaFrameProfiler.Zone.SUBMIT_WAIT.text] ?: 0L,
-            presentNanos = frame[LuminaFrameProfiler.Zone.PRESENT.text] ?: 0L,
-            acquireNanos = frame[LuminaFrameProfiler.Zone.ACQUIRE.text] ?: 0L,
-            limiterNanos = frame[LuminaFrameProfiler.Zone.LIMITER.text] ?: 0L,
+            frameNanos = frame.getLong(LuminaFrameProfiler.Zone.FRAME.text),
+            luminaNanos = frame.getLong(LuminaFrameProfiler.Zone.LUMINA.text),
+            submitNanos = frame.getLong(LuminaFrameProfiler.Zone.SUBMIT.text),
+            submitWaitNanos = frame.getLong(LuminaFrameProfiler.Zone.SUBMIT_WAIT.text),
+            presentNanos = frame.getLong(LuminaFrameProfiler.Zone.PRESENT.text),
+            acquireNanos = frame.getLong(LuminaFrameProfiler.Zone.ACQUIRE.text),
+            limiterNanos = frame.getLong(LuminaFrameProfiler.Zone.LIMITER.text),
         )
         cpuWorkSum += work.cpuWorkNanos
-        if (work.cpuWorkNanos > cpuWorkMax) cpuWorkMax = work.cpuWorkNanos
+        if (peak == null || work.cpuWorkNanos > cpuWorkMax) {
+            cpuWorkMax = work.cpuWorkNanos
+            peak = PeakCpuFrame(frameId, work, frame)
+        }
         mcWorkSum += work.mcWorkNanos
         if (work.mcWorkNanos > mcWorkMax) mcWorkMax = work.mcWorkNanos
         syncWaitSum += work.syncWaitNanos
@@ -970,12 +887,14 @@ internal fun summarizeCpuWork(frames: List<Map<String, Long>>): CpuWorkSummary {
         submitRecSum += work.submitRecNanos
         if (work.submitRecNanos > submitRecMax) submitRecMax = work.submitRecNanos
     }
-    val count = frames.size
+    val divisor = count.coerceAtLeast(1)
     return CpuWorkSummary(
-        cpuWork = CpuZoneSummary(cpuWorkSum / count, cpuWorkMax),
-        mcWork = CpuZoneSummary(mcWorkSum / count, mcWorkMax),
-        syncWait = CpuZoneSummary(syncWaitSum / count, syncWaitMax),
-        submitRec = CpuZoneSummary(submitRecSum / count, submitRecMax),
+        cpuWork = CpuZoneSummary(cpuWorkSum / divisor, cpuWorkMax),
+        mcWork = CpuZoneSummary(mcWorkSum / divisor, mcWorkMax),
+        syncWait = CpuZoneSummary(syncWaitSum / divisor, syncWaitMax),
+        submitRec = CpuZoneSummary(submitRecSum / divisor, submitRecMax),
+        zones = totals.summary(),
+        peak = peak,
     )
 }
 
@@ -985,22 +904,15 @@ internal fun profilerMilliseconds(nanos: Long): String {
 }
 
 internal class ProfileFrameWindow {
-    private class Entry(val timestampNanos: Long) {
-        val values = Object2LongOpenHashMap<String>()
-    }
+    private class Entry(val timestampNanos: Long) : Object2LongOpenHashMap<String>()
     private val frames = LinkedHashMap<Long, Entry>()
 
     fun add(span: ProfileSpan, now: Long) {
         val entry = frames.getOrPut(span.frame) { Entry(now) }
-        entry.values.addTo(span.label.name, span.durationNanos)
+        entry.addTo(span.label.name, span.durationNanos)
     }
 
-    fun values(): List<Object2LongMap<String>> = frames.values.map { it.values }
-    fun valuesByFrame(): Map<Long, Object2LongMap<String>> {
-        val map = LinkedHashMap<Long, Object2LongMap<String>>(frames.size)
-        for ((id, entry) in frames) map[id] = entry.values
-        return map
-    }
+    fun valuesByFrame(): Map<Long, Object2LongMap<String>> = frames
     fun latestFrameId(): Long? = frames.keys.maxOrNull()
     fun clear() = frames.clear()
     fun trim(now: Long) {
@@ -1013,15 +925,6 @@ internal class ProfileFrameWindow {
 }
 
 internal fun giGpuNanos(frame: Map<String, Long>): Long = frame[LuminaFrameProfiler.Zone.GPU_GI.text] ?: 0L
-
-private fun frameValues(frame: List<ProfileSpan>): Object2LongMap<String> {
-    val map = Object2LongOpenHashMap<String>(frame.size)
-    map.defaultReturnValue(0L)
-    for (span in frame) {
-        map.addTo(span.label.name, span.durationNanos)
-    }
-    return map
-}
 
 private class ZoneTotals {
     private val sums = Object2LongOpenHashMap<String>()
@@ -1061,12 +964,6 @@ private class ZoneTotals {
     }
 }
 
-private fun summarizeValues(values: List<Object2LongMap<String>>): Map<String, CpuZoneSummary> {
-    val totals = ZoneTotals()
-    for (frame in values) totals.add(frame)
-    return totals.summary()
-}
-
 internal fun summarizeGpuValues(
     values: Collection<Object2LongMap<String>>,
 ): Pair<Map<String, CpuZoneSummary>, Map<String, CpuZoneSummary>> {
@@ -1078,14 +975,3 @@ internal fun summarizeGpuValues(
     whole.add(gi)
     return whole.summary() to gi.summary()
 }
-
-private fun summarizeFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> =
-    summarizeValues(frames.map(::frameValues))
-
-internal fun summarizeCpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> {
-    val complete = frames.filter { frame -> frame.any { it.label.name == LuminaFrameProfiler.Zone.FRAME.text } }
-    return summarizeFrames(complete)
-}
-
-internal fun summarizeGpuFrames(frames: List<List<ProfileSpan>>): Map<String, CpuZoneSummary> =
-    summarizeFrames(frames.filter(List<*>::isNotEmpty))

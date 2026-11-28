@@ -85,8 +85,6 @@ internal class FeatureScene {
     private var viewerMesh: DirectFeatureMesh? = null
     private var level: ClientLevel? = null
     private var frame = 0L
-    private var revisionCounter = 0L
-
     var worldRevision = 0L
         private set
     var viewerRevision = 0L
@@ -94,7 +92,7 @@ internal class FeatureScene {
     var textureRevision = 0L
         private set
     val fixedOwnerCount: Int get() = worldOwners.count { !it.live }
-    val liveOwnerCount: Int get() = worldOwners.size - fixedOwnerCount
+    val ownerCount: Int get() = worldOwners.size
     val posedTriangles: Int get() = poses.triangleCount
     val isEmpty: Boolean get() =
         worldOwners.isEmpty() && stream.triangleCount == 0 && poses.triangleCount == 0 && viewerMesh == null
@@ -191,16 +189,11 @@ internal class FeatureScene {
         }
     }
 
-    fun wakeAll() {
-        for (column in blockColumns.values) for (owner in column.values) wake(owner)
-        for (owner in entities.values) wake(owner)
-    }
-
     fun invalidateMeshes() {
         for (column in blockColumns.values) for (owner in column.values) forget(owner)
         for (owner in entities.values) forget(owner)
         dropViewer()
-        if (stream.triangleCount != 0 || poses.triangleCount != 0) worldRevision = nextRevision()
+        if (stream.triangleCount != 0 || poses.triangleCount != 0) worldRevision++
         stream.clear()
         nextStream.clear()
         poses.clear()
@@ -214,7 +207,7 @@ internal class FeatureScene {
         for (owner in entities.values) forgetIfUses(owner, closedIndices)
         if (viewerMesh?.usesAnyTexture(closedIndices) == true) dropViewer()
         val removedStream = stream.discardTextures(closedIndices)
-        if (poses.discardTextures(closedIndices) || removedStream) worldRevision = nextRevision()
+        if (poses.discardTextures(closedIndices) || removedStream) worldRevision++
     }
 
     private fun forgetIfUses(owner: Owner, indices: IntArray) {
@@ -244,7 +237,7 @@ internal class FeatureScene {
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.PARTICLE_CAPTURE).use {
             capture.captureParticles(captured)
         }
-        if (!captured.hasSameGeometry(stream) || !capturedPoses.sameGeometry(poses)) worldRevision = nextRevision()
+        if (!captured.hasSameGeometry(stream) || !capturedPoses.sameGeometry(poses)) worldRevision++
         nextStream = stream
         stream = captured
         nextPoses = poses
@@ -255,17 +248,16 @@ internal class FeatureScene {
     private fun captureEntities(capture: FeatureCapture, level: ClientLevel, gameTime: Long, capturedPoses: GpuPoseStream) {
         val viewerEntity = capture.viewerEntity
         var viewed: EntityOwner? = null
-        for (state in capture.entities) {
-            if (!capturesEntityGeometry(state, capture.floatingTextMode)) continue
-            val entity = capture.source(state) ?: continue
-            if (entity.isRemoved || !isLoaded(level, entity)) continue
+        capture.forEachEntity { state, entity ->
+            if (!capturesEntityGeometry(state, capture.floatingTextMode)) return@forEachEntity
+            if (entity.isRemoved || !isLoaded(level, entity)) return@forEachEntity
             val owner = entityOwner(entity)
             owner.seenFrame = frame
             val section = SectionPos.asLong(entity.blockPosition())
             if (entity === viewerEntity) {
                 viewed = owner
                 updateViewer(owner, section) { previous -> capture.capture(state, section, previous) }
-                continue
+                return@forEachEntity
             }
             updateEntity(owner, section, gameTime, { capture.volatile }) { previous ->
                 capture.capture(state, section, previous, recycleSnapshot = owner.live, placementStream = capturedPoses)
@@ -288,14 +280,14 @@ internal class FeatureScene {
         if (!owner.live || owner.mesh != null) forget(owner)
         val previous = viewerMesh.takeIf { viewer === owner }
         val mesh = capture(previous)
-        if (viewer !== owner || mesh !== previous) viewerRevision = nextRevision()
+        if (viewer !== owner || mesh !== previous) viewerRevision++
         viewer = owner
         viewerMesh = mesh
         owner.moveTo(section)
     }
 
     private fun dropViewer() {
-        if (viewer != null || viewerMesh != null) viewerRevision = nextRevision()
+        if (viewer != null || viewerMesh != null) viewerRevision++
         viewer = null
         viewerMesh = null
     }
@@ -361,7 +353,7 @@ internal class FeatureScene {
         val changed = mesh !== owner.mesh || x != owner.x || y != owner.y || z != owner.z
         if (changed && (mesh != null || owner.mesh != null)) {
             if (mesh == null) worldOwners.remove(owner) else worldOwners.add(owner)
-            worldRevision = nextRevision()
+            worldRevision++
         }
         owner.mesh = mesh
         owner.x = x
@@ -385,11 +377,9 @@ internal class FeatureScene {
 
     private fun forget(owner: Owner) {
         wake(owner)
-        if (worldOwners.remove(owner)) worldRevision = nextRevision()
+        if (worldOwners.remove(owner)) worldRevision++
         owner.mesh = null
     }
-
-    private fun nextRevision(): Long = ++revisionCounter
 
     fun appendWorld(groups: FeatureGeometryGroups) {
         for (owner in worldOwners) groups.addMesh(owner.mesh, owner.x, owner.y, owner.z)

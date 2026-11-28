@@ -37,7 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
+import kotlin.test.assertNotSame
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -122,7 +122,7 @@ class DirectFeatureSinkTest {
     }
 
     @Test
-    fun sameMaterialOwnersKeepIndependentHashesAndTriangleRecords() {
+    fun ownersReuseSnapshotsOnlyForMatchingPackedGeometry() {
         val sink = DirectFeatureSink()
 
         fun capture(x: Float, alpha: Int, previous: DirectFeatureMesh? = null): DirectFeatureMesh {
@@ -136,15 +136,15 @@ class DirectFeatureSinkTest {
         }
 
         val first = capture(0f, 255)
-        val second = capture(2f, 255)
+        val second = capture(2f, 255, first)
         assertEquals(first.buckets.keys, second.buckets.keys)
-        assertNotEquals(first.hash, second.hash)
+        assertNotSame(first, second)
         assertSame(first, capture(0f, 255, first))
         assertSame(second, capture(2f, 255, second))
 
         val unchangedRecords = second.buckets.values.single().quadRecords.copyOf()
         val faded = capture(0f, 128, first)
-        assertNotEquals(first.hash, faded.hash)
+        assertNotSame(first, faded)
         assertContentEquals(unchangedRecords, second.buckets.values.single().quadRecords)
         assertSame(second, capture(2f, 255, second))
 
@@ -176,7 +176,7 @@ class DirectFeatureSinkTest {
         val firstStorage = bucket.quadVertices
         val second = capture(2f, first, recycle = true)
         val secondStorage = bucket.quadVertices
-        assertNotEquals(first.hash, second.hash)
+        assertNotSame(first, second)
         assertSame(bucket, second.buckets.values.single())
         assertSame(second, capture(2f, second, recycle = true))
 
@@ -284,7 +284,9 @@ class DirectFeatureSinkTest {
             return assertNotNull(sink.endOwner())
         }
 
-        assertEquals(capture(false, 1f, 0f), capture(true, 1f, 0f))
+        val plain = capture(false, 1f, 0f).buckets.values.single()
+        val inRange = capture(true, 1f, 0f).buckets.values.single()
+        assertContentEquals(plain.quadRecords, inRange.quadRecords)
 
         val wrapped = capture(true, -1.75f, 6.5f).buckets.values.single()
         assertEquals(1, wrapped.quadCount)
@@ -419,7 +421,7 @@ class DirectFeatureSinkTest {
                 capture { it.putBakedQuadWithGlint(pose, baked, instance, glintPose) },
                 capture { submitVertices(it, bulk = true) },
             )) {
-                assertEquals(reference, captured)
+                assertEquals(reference.buckets.keys, captured.buckets.keys)
                 assertEquals(reference.bounds, captured.bounds)
                 val expected = reference.buckets.values.single()
                 val actual = captured.buckets.values.single()

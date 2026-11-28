@@ -123,14 +123,10 @@ internal class GpuPoseStream {
     fun sameGeometry(other: GpuPoseStream): Boolean =
         captured.size == other.captured.size && captured.indices.all { captured[it].sameGeometry(other.captured[it]) }
 
-    fun discardTextures(indices: IntArray): Boolean {
-        val previous = triangleCount
-        captured.removeIf {
-            val remove = it.material.usesAnyTexture(indices)
-            if (remove) triangleCount -= it.triangleCount
-            remove
-        }
-        return previous != triangleCount
+    fun discardTextures(indices: IntArray): Boolean = captured.removeIf { placement ->
+        val removed = placement.material.usesAnyTexture(indices)
+        if (removed) triangleCount -= placement.triangleCount
+        removed
     }
 
     private companion object {

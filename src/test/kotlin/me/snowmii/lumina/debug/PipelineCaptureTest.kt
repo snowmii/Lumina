@@ -1,6 +1,7 @@
 package me.snowmii.lumina.debug
 
 import com.google.gson.JsonParser
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
 import me.snowmii.lumina.engine.gi.TAKER_PROFILE_RECORDS
 import me.snowmii.lumina.engine.gi.decodeTakerSample
 import me.snowmii.lumina.vk.Profiler.ProfileLabel
@@ -233,8 +234,8 @@ class PipelineCaptureTest {
         assertEquals(190_000L, gpuBound.submitRecNanos)
 
         val summary = summarizeCpuWork(
-            listOf(
-                mapOf(
+            mapOf(
+                1L to Object2LongOpenHashMap(mapOf(
                     LuminaFrameProfiler.Zone.FRAME.text to 7_200_000L,
                     LuminaFrameProfiler.Zone.LUMINA.text to 2_400_000L,
                     LuminaFrameProfiler.Zone.SUBMIT.text to 2_000_000L,
@@ -242,8 +243,8 @@ class PipelineCaptureTest {
                     LuminaFrameProfiler.Zone.PRESENT.text to 200_000L,
                     LuminaFrameProfiler.Zone.ACQUIRE.text to 100_000L,
                     LuminaFrameProfiler.Zone.LIMITER.text to 90_000L,
-                ),
-                mapOf(
+                )),
+                2L to Object2LongOpenHashMap(mapOf(
                     LuminaFrameProfiler.Zone.FRAME.text to 10_000_000L,
                     LuminaFrameProfiler.Zone.LUMINA.text to 3_000_000L,
                     LuminaFrameProfiler.Zone.SUBMIT.text to 2_500_000L,
@@ -251,7 +252,7 @@ class PipelineCaptureTest {
                     LuminaFrameProfiler.Zone.PRESENT.text to 500_000L,
                     LuminaFrameProfiler.Zone.ACQUIRE.text to 200_000L,
                     LuminaFrameProfiler.Zone.LIMITER.text to 800_000L,
-                ),
+                )),
             )
         )
         assertEquals(CpuZoneSummary(6_000_000L, 7_000_000L), summary.cpuWork)
@@ -273,7 +274,7 @@ class PipelineCaptureTest {
         assertEquals(0L, clamped.mcWorkNanos)
         assertEquals(0L, clamped.submitRecNanos)
 
-        val empty = summarizeCpuWork(emptyList())
+        val empty = summarizeCpuWork(emptyMap())
         assertEquals(CpuZoneSummary(0L, 0L), empty.cpuWork)
         assertEquals(CpuZoneSummary(0L, 0L), empty.mcWork)
         assertEquals(CpuZoneSummary(0L, 0L), empty.syncWait)
@@ -300,7 +301,7 @@ class PipelineCaptureTest {
                 LuminaFrameProfiler.Zone.ACCEL_BLAS.text to 1_400_000L,
             ),
         )
-        val peakCpu = requireNotNull(findPeakCpuFrame(cpuFrames))
+        val peakCpu = requireNotNull(summarizeCpuWork(cpuFrames.mapValues { Object2LongOpenHashMap(it.value) }).peak)
         assertEquals(11L, peakCpu.frameId)
         assertEquals(9_000_000L, peakCpu.work.cpuWorkNanos)
         assertEquals(3_500_000L, peakCpu.work.mcWorkNanos)

@@ -5,6 +5,7 @@ import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.accel.FeatureGeometryGroups
+import me.snowmii.lumina.engine.accel.writeRecords
 import net.minecraft.SharedConstants
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.font.GlyphRenderTypes
@@ -42,7 +43,7 @@ import java.lang.reflect.Proxy
 import java.nio.IntBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertContentEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -118,8 +119,8 @@ class BlockEntityCaptureTest {
         val (material, bucket) = closed.buckets.entries.single()
         assertEquals(chestTexture, material.textureIndex)
         assertEquals(3 * 6 * 2, bucket.quadCount * 2 + bucket.tailCount)
-        assertEquals(closed, captureChestModel(chestTexture))
-        assertNotEquals(closed, captureChestModel(chestTexture, 1f))
+        assertTrue(bucket.hasSameGeometry(captureChestModel(chestTexture).buckets.getValue(material)))
+        assertFalse(bucket.hasSameGeometry(captureChestModel(chestTexture, 1f).buckets.getValue(material)))
     }
 
     @Test
@@ -210,9 +211,6 @@ class BlockEntityCaptureTest {
         val packet = assertNotNull(FeatureGeometryGroups().apply { addMesh(mesh, 0L) }.pack(0L))
         val geometry = packet.geometries.single()
         assertTrue(geometry.opaque)
-        assertContentEquals(
-            intArrayOf(BANNER_CLOTH_TEXTURE, BANNER_PATTERN_TEXTURE), packet.textureIndices.sortedArray(),
-        )
         val records = IntBuffer.allocate(Math.toIntExact(packet.recordBytes) / Int.SIZE_BYTES)
         packet.writeRecords(records)
         assertEquals(records.capacity(), records.position())
@@ -250,7 +248,9 @@ class BlockEntityCaptureTest {
         val open = capture(1f, closed)
         assertNotEquals(closed, open)
         assertSame(open, capture(1f, open))
-        assertEquals(closed, capture(0f, open))
+        val reclosed = capture(0f, open)
+        val material = closed.buckets.keys.single()
+        assertTrue(closed.buckets.getValue(material).hasSameGeometry(reclosed.buckets.getValue(material)))
         sink.beginOwner()
         assertNull(sink.endOwner(open))
     }

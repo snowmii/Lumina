@@ -164,12 +164,11 @@ internal class PipelineCapture(
             val start = firstRtNanos ?: now.also { firstRtNanos = it }
             logProgress(now)
             if (now - start < delayNanos) continue
-            val recorded = RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, id in instrumented, elapsedNanos)
             if (seen < warmup) {
                 seen++
                 continue
             }
-            frames += recorded
+            frames += RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, id in instrumented, elapsedNanos)
             if (frames.size < frameCount) continue
             finish()
             return

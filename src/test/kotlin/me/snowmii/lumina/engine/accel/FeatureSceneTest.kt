@@ -1,6 +1,8 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.DirectFeatureMesh
+import me.snowmii.lumina.engine.geometry.DirectFeatureSink
+import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.geometry.captureChestModel
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
@@ -118,7 +120,7 @@ class FeatureSceneTest {
             changed
         }
         assertEquals(0, scene.fixedOwnerCount)
-        assertEquals(replacementTexture, worldPacket(scene)?.textureIndices?.single())
+        assertEquals(replacementTexture, stagedTexture(assertNotNull(worldPacket(scene))))
     }
 
     @Test
@@ -198,7 +200,7 @@ class FeatureSceneTest {
             assertNull(previous)
             replacement
         }
-        assertEquals(replacementTexture, worldPacket(scene)?.textureIndices?.single())
+        assertEquals(replacementTexture, stagedTexture(assertNotNull(worldPacket(scene))))
     }
 
     private fun worldPacket(scene: FeatureScene): FeatureBuildPacket? =
@@ -211,6 +213,12 @@ class FeatureSceneTest {
     private fun vertices(packet: FeatureBuildPacket): FloatArray =
         java.nio.FloatBuffer.allocate((packet.vertexBytes / Float.SIZE_BYTES).toInt())
             .also(packet::writeVertices).array()
+
+    private fun stagedTexture(packet: FeatureBuildPacket): Int {
+        val records = java.nio.IntBuffer.allocate(Math.toIntExact(packet.recordBytes / Int.SIZE_BYTES))
+        packet.writeRecords(records)
+        return records.get(TriangleRecord.TANGENT_WORD) and DirectFeatureSink.MATERIAL_INDEX_MASK
+    }
 
     private fun chestAt(pos: BlockPos): ChestBlockEntity {
         bootstrap()

@@ -18,6 +18,8 @@ import net.minecraft.core.SectionPos
 import org.joml.Matrix4f
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.util.EnumSet
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -45,9 +47,6 @@ class FeatureGeometryGroupsTest {
         assertEquals(listOf(2, 2), posed.geometries.map { it.triangleCount })
         assertEquals(listOf(true, false), posed.geometries.map { it.opaque })
         assertEquals(poses.placements.last().bounds.maxX, posed.bounds.geometryBounds.maxX)
-        val posedRecords = staging(posed.recordBytes).asIntBuffer()
-        posed.writeRecords(posedRecords)
-        assertEquals(posedRecords.capacity(), posedRecords.position())
         posed.writeCpuUploads(
             vertices = { _, _, _ -> error("Pose-only packet uploaded CPU vertices") },
             records = { _, _, _ -> error("Pose-only packet uploaded CPU records") },
@@ -68,17 +67,29 @@ class FeatureGeometryGroupsTest {
             GpuPoseDestination(poses.placements.first(), 0L, 0L),
             GpuPoseDestination(poses.placements.last(), 4 * vertexBytesPerTriangle, 3 * recordBytes),
         ), mixed.poseDestinations)
-        assertContentEquals(intArrayOf(2, 3, 4, 5), mixed.textureIndices.sortedArray())
         assertEquals(3 * TriangleRecord.BYTES, mixed.geometries.last().layerOffset)
 
         val vertices = staging(mixed.vertexBytes).asFloatBuffer()
         val records = staging(mixed.recordBytes).asIntBuffer()
         for (word in 0 until vertices.capacity()) vertices.put(word, -9f)
         for (word in 0 until records.capacity()) records.put(word, -9)
-        mixed.writeVertices(vertices)
-        mixed.writeRecords(records)
-        assertEquals(vertices.capacity(), vertices.position())
-        assertEquals(records.capacity(), records.position())
+        val recordOffsets = ArrayList<Long>()
+        mixed.writeCpuUploads(
+            vertices = { offset, size, write ->
+                assertEquals(2 * vertexBytesPerTriangle, offset)
+                assertEquals(2 * vertexBytesPerTriangle, size)
+                val segment = vertices.slice((offset / Float.SIZE_BYTES).toInt(), (size / Float.SIZE_BYTES).toInt())
+                write(segment)
+                assertEquals(segment.capacity(), segment.position())
+            },
+            records = { offset, size, write ->
+                recordOffsets.add(offset)
+                val segment = records.slice((offset / Int.SIZE_BYTES).toInt(), (size / Int.SIZE_BYTES).toInt())
+                write(segment)
+                assertEquals(segment.capacity(), segment.position())
+            },
+        )
+        assertEquals(listOf(2 * recordBytes, 5 * recordBytes), recordOffsets)
         val wordsPerTriangle = DirectMaterialBucket.FLOATS_PER_TRIANGLE
         assertEquals(-9f, vertices.get(0))
         assertEquals(1f, vertices.get(2 * wordsPerTriangle))
@@ -87,29 +98,7 @@ class FeatureGeometryGroupsTest {
         assertEquals(Int.MIN_VALUE, records.get(2 * TriangleRecord.UINTS + TriangleRecord.TANGENT_WORD))
         assertEquals(-9, records.get(3 * TriangleRecord.UINTS))
         assertEquals(1, records.get(5 * TriangleRecord.UINTS))
-        val recordOffsets = ArrayList<Long>()
-        mixed.writeCpuUploads(
-            vertices = { offset, size, write ->
-                assertEquals(2 * vertexBytesPerTriangle, offset)
-                assertEquals(2 * vertexBytesPerTriangle, size)
-                val segment = staging(size).asFloatBuffer()
-                write(segment)
-                assertEquals(segment.capacity(), segment.position())
-                for (word in 0 until segment.capacity()) {
-                    assertEquals(vertices.get((offset / Float.SIZE_BYTES).toInt() + word), segment.get(word))
-                }
-            },
-            records = { offset, size, write ->
-                recordOffsets.add(offset)
-                val segment = staging(size).asIntBuffer()
-                write(segment)
-                assertEquals(segment.capacity(), segment.position())
-                for (word in 0 until segment.capacity()) {
-                    assertEquals(records.get((offset / Int.SIZE_BYTES).toInt() + word), segment.get(word))
-                }
-            },
-        )
-        assertEquals(listOf(2 * recordBytes, 5 * recordBytes), recordOffsets)
+        assertEquals(5, records.get(5 * TriangleRecord.UINTS + 6))
         groups.clear()
         assertNull(groups.pack(origin))
     }
@@ -137,7 +126,6 @@ class FeatureGeometryGroupsTest {
         val nonOpaque = packet.geometries.single()
         assertEquals(TerrainLayout.INDEXED_TEXTURE_FLAG, nonOpaque.flags)
         assertFalse(nonOpaque.opaque)
-        assertContentEquals(intArrayOf(2, 3), packet.textureIndices.sortedArray())
         val records = staging(packet.recordBytes).asIntBuffer()
         packet.writeRecords(records)
         val words = IntArray(records.capacity()) { records.get(it) }
@@ -146,6 +134,7 @@ class FeatureGeometryGroupsTest {
         assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
             words[TriangleRecord.TANGENT_WORD] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
         val tintedRecord = TriangleRecord.UINTS
+        assertEquals(3, words[tintedRecord + TriangleRecord.TANGENT_WORD] and DirectFeatureSink.MATERIAL_INDEX_MASK)
         assertEquals(128f / 255f, TriangleRecord.unpackUnorm8(TriangleRecord.tint(words, tintedRecord), 3))
         assertEquals(3, words[tintedRecord + TriangleRecord.TANGENT_WORD] and DirectFeatureSink.MATERIAL_INDEX_MASK)
         assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG,
@@ -174,7 +163,6 @@ class FeatureGeometryGroupsTest {
         groups.addMesh(far, 2 * sectionSize, 0, 0)
         val packet = assertNotNull(groups.pack(origin))
         assertEquals(listOf(true, false), packet.geometries.map { it.opaque })
-        assertContentEquals(intArrayOf(common.textureIndex, accent.textureIndex), packet.textureIndices.sortedArray())
         assertEquals(listOf(2, 8), packet.geometries.map { it.triangleCount })
         assertEquals(listOf(1, 2), packet.geometries.map { it.quadCount })
 
@@ -257,4 +245,26 @@ class FeatureGeometryGroupsTest {
     }
 
     private fun staging(bytes: Long): ByteBuffer = ByteBuffer.allocateDirect(bytes.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+}
+
+internal fun FeatureBuildPacket.writeVertices(target: FloatBuffer) {
+    val start = target.position()
+    writeCpuUploads(
+        vertices = { offset, size, write ->
+            write(target.slice(start + Math.toIntExact(offset / Float.SIZE_BYTES), Math.toIntExact(size / Float.SIZE_BYTES)))
+        },
+        records = { _, _, _ -> },
+    )
+    target.position(start + Math.toIntExact(vertexBytes / Float.SIZE_BYTES))
+}
+
+internal fun FeatureBuildPacket.writeRecords(target: IntBuffer) {
+    val start = target.position()
+    writeCpuUploads(
+        vertices = { _, _, _ -> },
+        records = { offset, size, write ->
+            write(target.slice(start + Math.toIntExact(offset / Int.SIZE_BYTES), Math.toIntExact(size / Int.SIZE_BYTES)))
+        },
+    )
+    target.position(start + Math.toIntExact(recordBytes / Int.SIZE_BYTES))
 }
