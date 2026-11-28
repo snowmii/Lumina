@@ -54,7 +54,7 @@ class PipelineCaptureTest {
     @Test
     fun automaticallySavesAtTargetAndPreservesTakerSamples() = withCaptureDirectory { directory ->
         val capture = PipelineCapture(directory, 2, 0, delayNanos = 0)
-        val accel = AccelCaptureStats(tlasMetadataBytes = 1024L, entCaptured = 12, beCaptured = 4)
+        val accel = AccelCaptureStats(tlasMetadataBytes = 1024L, liveFeatureOwners = 12, fixedFeatureOwners = 4)
         val spanExportThread = AtomicReference<Thread>()
         val elapsed: (Long, Long) -> Long = { begin, end ->
             spanExportThread.set(Thread.currentThread())
@@ -65,8 +65,6 @@ class PipelineCaptureTest {
         capture.recordTaker(TakerSample(1, 32, 32, listOf(TakerStage("query", 100, 1))))
         capture.accept(giSnapshot(1), elapsed)
         assertEquals(null, spanExportThread.get())
-        capture.recordFeatureOwner("Ent:ArmorStand", captured = true, changed = true, settled = false,
-            unsettleable = true, captureNanos = 50_000L, allocBytes = 4096L)
         capture.accept(giSnapshot(2), elapsed)
         val writer = requireNotNull(capture.finish())
         writer.join(10_000)
@@ -76,12 +74,8 @@ class PipelineCaptureTest {
         val frame = report["frames"].asJsonArray[0].asJsonObject
         val frameAccel = frame["accel"].asJsonObject
         assertEquals(accel.tlasMetadataBytes, frameAccel["tlasMetadataBytes"].asLong)
-        assertEquals(12, frameAccel["entCaptured"].asInt)
+        assertEquals(12, frameAccel["liveFeatureOwners"].asInt)
         assertEquals(65_536L, frameAccel["rtAllocTotalBytes"].asLong)
-        val breakdown = report["featureBreakdown"].asJsonArray.single().asJsonObject
-        assertEquals("Ent:ArmorStand", breakdown["name"].asString)
-        assertEquals(1L, breakdown["unsettleable"].asLong)
-        assertEquals(4096L, breakdown["allocBytes"].asLong)
         assertEquals(1, report["taker"].asJsonArray.size())
         assertTrue(capture.status().startsWith("Saved:"))
     }
@@ -312,12 +306,12 @@ class PipelineCaptureTest {
         assertEquals(3_500_000L, peakCpu.work.mcWorkNanos)
         val cpuLine = formatPeakCpuLine(
             peakCpu,
-            AccelCaptureStats(staticFeatureRebuilt = true, terrainBlases = 3, grownBytes = 512L * 1024L),
+            AccelCaptureStats(fixedFeatureBlases = 2, terrainBlases = 3, grownBytes = 512L * 1024L),
         )
         assertTrue(cpuLine.contains("9.000 ms"))
         assertTrue(cpuLine.contains("mc 3.500 [ext 1.200]"))
         assertTrue(cpuLine.contains("rt 5.500 [accel 4.200: be 0.300/ent 1.800/part 0.500/blas 1.400]"))
-        assertTrue(cpuLine.contains("[static-blas, terrain:3, grow:512KB]"))
+        assertTrue(cpuLine.contains("[fixed-blas:2, terrain:3, grow:512KB]"))
 
         val gpuFrames = mapOf(
             10L to mapOf(LuminaFrameProfiler.Zone.GPU_FRAME.text to 8_000_000L),

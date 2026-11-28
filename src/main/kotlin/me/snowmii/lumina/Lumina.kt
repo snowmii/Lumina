@@ -75,10 +75,6 @@ object Lumina : ClientModInitializer {
                 Screens.getWidgets(screen) += Button.builder(Component.translatable("options.lumina.title")) {
                     client.gui.setScreen(LuminaOptionsScreen(screen))
                 }.bounds(width - 104, 4, 100, 20).build()
-                Screens.getWidgets(screen) += Button.builder(Component.translatable("options.lumina.dump_scene")) {
-                    luminaRenderer.requestSceneDump()
-                    client.gui.setScreen(null)
-                }.bounds(width - 208, 4, 100, 20).build()
             }
         }
     }
@@ -116,7 +112,7 @@ object Lumina : ClientModInitializer {
     fun renderWorldIfNeeded() {
         if (worldRendered || Minecraft.getInstance().level == null) return
         worldRendered = true
-        if (LuminaConfig.enabled) luminaRenderer.render() else luminaRenderer.flushPendingSceneDump()
+        if (LuminaConfig.enabled) luminaRenderer.render()
     }
 
     @JvmStatic

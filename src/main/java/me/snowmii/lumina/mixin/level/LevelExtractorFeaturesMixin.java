@@ -22,7 +22,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 
-import java.util.List;
 
 @Mixin(LevelExtractor.class)
 public abstract class LevelExtractorFeaturesMixin {
@@ -83,22 +82,11 @@ public abstract class LevelExtractorFeaturesMixin {
 
     @WrapOperation(method = "extractVisibleEntities", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractEntity(Lnet/minecraft/world/entity/Entity;F)Lnet/minecraft/client/renderer/entity/state/EntityRenderState;"))
-    private EntityRenderState lumina$extractOrSkipSettled(
-            LevelExtractor instance, Entity entity, float partialTicks, Operation<EntityRenderState> original,
-            @Local(argsOnly = true) Camera camera
+    private EntityRenderState lumina$rememberEntity(
+            LevelExtractor instance, Entity entity, float partialTicks, Operation<EntityRenderState> original
     ) {
-        boolean traced = Lumina.skipsWorldRaster();
-        if (traced && Lumina.luminaRenderer.tryKeepSettledEntity(entity, camera, partialTicks)) {
-            return FeatureCapture.extractedState(entity);
-        }
         EntityRenderState state = original.call(instance, entity, partialTicks);
-        if (traced) FeatureCapture.rememberEntity(state, entity, true);
+        if (Lumina.skipsWorldRaster()) FeatureCapture.rememberEntity(state, entity);
         return state;
-    }
-
-    @WrapWithCondition(method = "extractVisibleEntities", at = @At(value = "INVOKE",
-            target = "Ljava/util/List;add(Ljava/lang/Object;)Z"))
-    private boolean lumina$addExtractedEntity(List<EntityRenderState> list, Object state) {
-        return state != null;
     }
 }

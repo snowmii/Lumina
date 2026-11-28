@@ -35,7 +35,6 @@ internal class PipelineCapture(
     private val settings = LinkedHashMap<Long, GpuCaptureSettings>()
     private val accel = LinkedHashMap<Long, AccelCaptureStats>()
     private val frameAllocs = LinkedHashMap<Long, Long>()
-    private val featureOwners = LinkedHashMap<String, MutableFeatureTypeSummary>()
     private val timings = CaptureFrameTimings()
 
     private class RecordedFrame(
@@ -47,18 +46,6 @@ internal class PipelineCapture(
             captureFrame(id, gpu, period, elapsedNanos).copy(
                 takerInstrumented = takerInstrumented, settings = settings, cpu = cpu.export(), accel = accel,
             )
-    }
-
-    private class MutableFeatureTypeSummary(val name: String) {
-        var seen = 0L
-        var captured = 0L
-        var changed = 0L
-        var settled = 0L
-        var unsettleable = 0L
-        var captureNanos = 0L
-        var allocBytes = 0L
-
-        fun toSummary() = FeatureTypeSummary(name, seen, captured, changed, settled, unsettleable, captureNanos, allocBytes)
     }
 
     init {
@@ -101,16 +88,13 @@ internal class PipelineCapture(
         logger.info("GPU capture: {}", exportStatus)
         return Thread.ofPlatform().daemon(false).name("lumina-profile-export").start {
             runCatching {
-                val breakdown = featureOwners.values.map(MutableFeatureTypeSummary::toSummary)
-                    .sortedByDescending { it.captureNanos }
                 val takerSamples = if (taker.isEmpty()) emptyList() else {
                     val frameIds = frames.mapTo(HashSet()) { it.id }
                     taker.filter { it.frame in frameIds }
                 }
                 val report = GpuCaptureReport(capturedAt, timestampPeriodNs, droppedSpans, warmup,
                     frames.map { it.export(timestampPeriodNs) }, takerSamples,
-                    complete = complete, requestedFrames = frameCount, completionReason = completionReason,
-                    featureBreakdown = breakdown)
+                    complete = complete, requestedFrames = frameCount, completionReason = completionReason)
                 writeGpuCapture(directory, report)
             }
                 .onSuccess {
@@ -134,20 +118,6 @@ internal class PipelineCapture(
     }
     fun recordFrameAlloc(frame: Long, bytes: Long) {
         if (!finished) frameAllocs.putPending(frame, bytes)
-    }
-    fun recordFeatureOwner(
-        type: String, captured: Boolean, changed: Boolean, settled: Boolean, unsettleable: Boolean,
-        captureNanos: Long, allocBytes: Long,
-    ) {
-        if (!isRecording) return
-        val entry = featureOwners.getOrPut(type) { MutableFeatureTypeSummary(type) }
-        entry.seen++
-        if (captured) entry.captured++
-        if (changed) entry.changed++
-        if (settled) entry.settled++
-        if (unsettleable) entry.unsettleable++
-        entry.captureNanos += captureNanos
-        entry.allocBytes += allocBytes
     }
     private fun <T> LinkedHashMap<Long, T>.putPending(frame: Long, value: T) {
         this[frame] = value
@@ -220,16 +190,9 @@ internal data class AccelCaptureStats(
     val tlasMetadataBytes: Long = 0L,
     val terrainBlases: Int = 0, val featureBlases: Int = 0,
     val terrainInstances: Int = 0, val tlasInstances: Int = 0,
-    val beTracked: Int = 0, val beVisible: Int = 0, val beStatic: Int = 0,
-    val beCaptured: Int = 0, val beChanged: Int = 0, val beUnsettleable: Int = 0,
-    val entTracked: Int = 0, val entExtracted: Int = 0, val entStatic: Int = 0,
-    val entCaptured: Int = 0, val entChanged: Int = 0, val entUnsettleable: Int = 0,
-    val staticFeatureOwners: Int = 0, val changingFeatureOwners: Int = 0,
-    val staticFeatureTris: Int = 0, val changingFeatureTris: Int = 0,
-    val viewerFeatureTris: Int = 0, val particleTris: Int = 0,
-    val staticFeatureRebuilt: Boolean = false, val changingFeatureRebuilt: Boolean = false,
-    val viewerFeatureRebuilt: Boolean = false,
-    val featureGeometries: Int = 0, val dynamicRingSlots: Int = 0, val featureAllocatedBytes: Long = 0L,
+    val fixedFeatureBlases: Int = 0, val fixedFeatureOwners: Int = 0, val liveFeatureOwners: Int = 0,
+    val fixedFeatureSections: Int = 0, val fixedFeatureTris: Int = 0, val liveFeatureTris: Int = 0,
+    val viewerFeatureTris: Int = 0,
     val textureUsed: Int = 0, val textureCapacity: Int = 0,
     val rtAllocTotalBytes: Long = 0L,
     val rtAllocExtractLevelBytes: Long = 0L,
@@ -238,16 +201,6 @@ internal data class AccelCaptureStats(
     val rtAllocParticleCaptureBytes: Long = 0L,
     val rtAllocFeaturePackBytes: Long = 0L,
     val rtAllocAccelBlasBytes: Long = 0L,
-)
-internal data class FeatureTypeSummary(
-    val name: String,
-    val seen: Long,
-    val captured: Long,
-    val changed: Long,
-    val settled: Long,
-    val unsettleable: Long,
-    val captureNanos: Long,
-    val allocBytes: Long,
 )
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
 
@@ -298,7 +251,6 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
     val complete: Boolean = true,
     val requestedFrames: Int = frames.size,
     val completionReason: String? = null,
-    val featureBreakdown: List<FeatureTypeSummary> = emptyList(),
 )
 
 internal fun captureFrame(id: Long, spans: List<ProfileSpan>, period: Double,

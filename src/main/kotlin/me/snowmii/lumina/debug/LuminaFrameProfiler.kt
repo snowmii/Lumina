@@ -134,7 +134,6 @@ object LuminaFrameProfiler {
     private var lastFrameNanos = 0L
     private val streamingScenario = java.lang.Boolean.getBoolean("lumina.profile.streamingScenario")
     private val jfrFrames = java.lang.Boolean.getBoolean("lumina.profile.jfr")
-    private val featureOwnerProfiling = java.lang.Boolean.getBoolean("lumina.profile.featureOwners")
     private var frameEvent: CpuFrameEvent? = null
     @Volatile private var state: State? = null
     private var frame = 0L
@@ -393,7 +392,6 @@ object LuminaFrameProfiler {
     internal fun isCapturing(): Boolean = capture?.isActive == true
     internal fun isObserving(): Boolean = observingThisFrame
     internal fun isRecordingCapture(): Boolean = capture?.isRecording == true
-    internal fun isProfilingFeatureOwners(): Boolean = featureOwnerProfiling && isRecordingCapture()
 
     @JvmStatic
     fun captureCpu(zone: Zone): Profiler.Scope =
@@ -415,13 +413,6 @@ object LuminaFrameProfiler {
         frameAccelStats = enriched
         capture?.recordAccel(currentFrameId(), enriched)
     }
-    internal fun recordFeatureOwner(
-        type: String, captured: Boolean, changed: Boolean, settled: Boolean, unsettleable: Boolean,
-        captureNanos: Long, allocBytes: Long,
-    ) {
-        capture?.recordFeatureOwner(type, captured, changed, settled, unsettleable, captureNanos, allocBytes)
-    }
-
     fun gpu(commandBuffer: VkCommandBuffer, zone: Zone): Profiler.Scope =
         gpuScope(commandBuffer, zone.text) { it.profiler.gpu(commandBuffer, it.label(zone)) }
 
@@ -683,9 +674,8 @@ object LuminaFrameProfiler {
         lines.add(accelSubLine)
         hud.lastAccelStats?.let { s ->
             lines.add(
-                "      Features  : BE ${s.beCaptured}/${s.beVisible}/${s.beTracked} (${s.beStatic} st, ${s.beUnsettleable} uns), " +
-                    "Ent ${s.entCaptured}/${s.entExtracted} (${s.entStatic} st, ${s.entUnsettleable} uns) | " +
-                    "Tris S:${s.staticFeatureTris} C:${s.changingFeatureTris} P:${s.particleTris} | Tex ${s.textureUsed}/${s.textureCapacity}"
+                "      Features  : fixed ${s.fixedFeatureOwners} in ${s.fixedFeatureSections} sections, live ${s.liveFeatureOwners} | " +
+                    "Tris F:${s.fixedFeatureTris} L:${s.liveFeatureTris} V:${s.viewerFeatureTris} | Tex ${s.textureUsed}/${s.textureCapacity}"
             )
         }
         formatAllocLine(hud.recentAllocs, displayFrameAvgMs)?.let(lines::add)
@@ -919,7 +909,7 @@ internal fun formatPeakCpuLine(peak: PeakCpuFrame, stats: AccelCaptureStats?): S
     val m = peak.metrics
     val tags = buildList {
         if (stats != null) {
-            if (stats.staticFeatureRebuilt) add("static-blas")
+            if (stats.fixedFeatureBlases > 0) add("fixed-blas:${stats.fixedFeatureBlases}")
             if (stats.terrainBlases > 0) add("terrain:${stats.terrainBlases}")
             if (stats.grownBytes > 0L) add("grow:${stats.grownBytes / 1024L}KB")
         }

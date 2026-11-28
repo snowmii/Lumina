@@ -28,6 +28,7 @@
     "terrain.LevelExtractorSectionUpdatesMixin",
     "level.LevelChunkBlockEntityMixin",
     "level.LevelExtractorFeaturesMixin",
+    "level.PlayerSkinRenderCacheMixin",
     "level.QuadParticleRenderStateMixin",
     "level.MinecraftMixin",
     "material.ModelManagerMixin",

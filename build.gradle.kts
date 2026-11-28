@@ -163,7 +163,6 @@ tasks.withType<JavaExec>()
             systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").getOrElse("0"))
             systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").getOrElse("6000"))
             forwardProperty("profile.taker", "lumina.profile.taker")
-            forwardProperty("profile.featureOwners", "lumina.profile.featureOwners")
             forwardProperty("profile.jfr", "lumina.profile.jfr")
         }
 

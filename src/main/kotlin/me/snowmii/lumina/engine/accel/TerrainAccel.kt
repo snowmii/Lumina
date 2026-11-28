@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.accel
 import me.snowmii.lumina.debug.AccelCaptureStats
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.engine.geometry.FeatureCapture
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
@@ -63,7 +64,6 @@ import kotlin.collections.withIndex
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 
 private val logger = LoggerFactory.getLogger("lumina-hwrt")
-private val NO_CLOSED_TEXTURES = IntArray(0)
 
 /** Instance and geometry-table layout shared with `rt_query.glsl` (`LuminaGeometryInfo`, instance masks). */
 internal object TerrainLayout {
@@ -183,7 +183,6 @@ object TerrainAccel : AutoCloseable {
     fun memorySummary(): String = gpu?.memorySummary() ?: "terrain not created"
 
     internal fun visualRevision(): Long = gpu?.visualRevision ?: 0L
-    internal fun featureTailDebug(): FeatureTail? = gpu?.committed?.features
 
     fun beginFrame(sections: TerrainSections): Boolean {
         if (!HardwareRaySupport.available()) return false
@@ -198,7 +197,7 @@ object TerrainAccel : AutoCloseable {
 
     internal fun frame(
         sections: TerrainSections, camera: Vec3, renderDistanceBlocks: Int, features: FeatureScene,
-        capture: FeatureCapture.Frame?,
+        capture: FeatureCapture?,
     ) {
         val active = requireNotNull(gpu)
         val anchor = committedAnchor?.select(camera.x, camera.y, camera.z, renderDistanceBlocks)
@@ -218,10 +217,6 @@ object TerrainAccel : AutoCloseable {
     fun bindingsFor(candidate: VulkanContext): Bindings? {
         if (context !== candidate) return null
         return gpu?.bindings(committedAnchor ?: return null)
-    }
-
-    internal fun invalidateFeatureTextures(closedTextureIndices: IntArray) {
-        gpu?.invalidateFeatureTextures(closedTextureIndices)
     }
 
     /** Forgets the committed TLAS after [sections] renumbered its slots (resource reload or level change). */
@@ -254,10 +249,7 @@ object TerrainAccel : AutoCloseable {
                 computeSectionDebugBounds(SectionPos.x(section.key), SectionPos.y(section.key), SectionPos.z(section.key), 0)
                     .copy(proxy = true)
         }
-        val features = active.committed?.features
-        features?.static?.debugBounds?.let(blases::add)
-        features?.changing?.debugBounds?.let(blases::add)
-        features?.viewer?.debugBounds?.let(blases::add)
+        active.committed?.features?.forEach { blases += it.blas.debugBounds }
         return AccelDebugSnapshot(
             ready = anchor != null && active.committed != null,
             tlasInstanceCount = blases.size,
@@ -290,7 +282,6 @@ object TerrainAccel : AutoCloseable {
 
     class TlasSlot internal constructor(
         internal val capacity: Int,
-        internal val featureGeometryCapacity: Int,
         private val storage: DeviceBuffer,
         internal val tlas: AccelerationStructure,
         internal val instances: DeviceBuffer,
@@ -306,13 +297,12 @@ object TerrainAccel : AutoCloseable {
         internal var terrainCount = 0
         internal var sceneRevision = 0L
         internal var metadataBytes = 0L
-        internal var features = FeatureTail.EMPTY
+        internal var features: List<FeatureInstance> = emptyList()
         internal var lastUse: GpuCompletionToken? = null
             private set
 
         internal fun markUsed(token: GpuCompletionToken) {
             if (lastUse?.let { it < token } != false) lastUse = token
-            features.markUsed(token)
         }
 
         override fun close() {
@@ -338,15 +328,11 @@ private class BlasBuild(val handle: Long, val geometries: List<BlasGeometry>, va
 
 private class TerrainBuild(val blas: TerrainBlas, val packet: SectionBuildPacket, val input: BlasBuild)
 
-private class FeatureBuild(val blas: FeatureBlas, val packet: FeatureBuildPacket, val sizing: BlasSizing,
-    val recordBytes: Long, val flags: Int)
+internal class FeatureInstance(val blas: TerrainBlas, val key: Long, val mask: Int)
 
-private class FeaturePlan(val tail: FeatureTail, val builds: List<FeatureBuild>, val staticBuildFailed: Boolean)
+private class FixedFeature(val blas: TerrainBlas?, val revision: Long)
 
-internal class TerrainGpu(
-    private val context: VulkanContext,
-    private val createStaticFeature: (VkDevice) -> FeatureBlas = { FeatureBlas(it, reusable = true) },
-) : AutoCloseable {
+internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val scratchAlignment = VulkanMemory.scratchAlignment(context.requireVkPhysicalDevice()).also { BlasSizer.setContext(device) }
     private val transientUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
@@ -359,9 +345,7 @@ internal class TerrainGpu(
     private var frameBlases = 0
     private var frameTerrainBlases = 0
     private var frameFeatureBlases = 0
-    private var frameStaticRebuilt = false
-    private var frameChangingRebuilt = false
-    private var frameViewerRebuilt = false
+    private var frameFixedFeatureBlases = 0
     private var frameStagedBytes = 0L
     private var frameGrownBytes = 0L
     private var frameTlasMetadataBytes = 0L
@@ -392,11 +376,15 @@ internal class TerrainGpu(
     private var pressured = false
     var visualRevision = 0L
         private set
-    private val staticRing = ArrayList<FeatureBlas>()
-    private val dynamicRing = ArrayList<FeatureBlas>()
-    private val staticGeometry = FeatureGeometryGroups()
-    private val changingGeometry = FeatureGeometryGroups()
-    private val viewerGeometry = FeatureGeometryGroups()
+    private val featureGeometry = FeatureGeometryGroups()
+    private val fixedFeatures = Long2ObjectOpenHashMap<FixedFeature>()
+    private var fixedFeatureRevision = Long.MIN_VALUE
+    private var liveFeature: TerrainBlas? = null
+    private var liveFeatureRevision = Long.MIN_VALUE
+    private var viewerFeature: TerrainBlas? = null
+    private var viewerFeatureRevision = Long.MIN_VALUE
+    private var featureOrigin = Long.MIN_VALUE
+    private val retiredFeatures = ArrayList<TerrainBlas>()
     var committed: TerrainAccel.TlasSlot? = null
         private set
 
@@ -406,9 +394,6 @@ internal class TerrainGpu(
         staging.reclaim(completed)
         recordsPool.finishCompletedDefragPass(completed)
         blasPool.finishCompletedDefragPass(completed)
-        for (slot in ring) if (slot !== committed && slot.lastUse?.let { it <= completed } == true) {
-            slot.features = FeatureTail.EMPTY
-        }
         sections.refreshLandedFrontier()
     }
 
@@ -416,65 +401,46 @@ internal class TerrainGpu(
         proxyRequests.poll(sections::requestHit)
     }
 
-    fun invalidateFeatureTextures(closedTextureIndices: IntArray) {
-        committed?.features?.invalidateTextures(closedTextureIndices)
-    }
-
     /** Commits the active terrain around [anchor], including an empty TLAS when a loaded area has no geometry. */
     fun update(sections: TerrainSections, anchor: StationaryWorldAnchor, camera: Vec3,
-        features: FeatureScene? = null, capture: FeatureCapture.Frame? = null,
-        closedTextureIndices: IntArray = NO_CLOSED_TEXTURES): Boolean {
+        features: FeatureScene? = null, capture: FeatureCapture? = null): Boolean {
         val previous = committed
-        val previousFeatures = previous?.features ?: FeatureTail.EMPTY
-        val textureEpoch = features?.textureEpoch ?: 0L
-        if (previousFeatures.textureEpoch != textureEpoch) previousFeatures.invalidate()
-        invalidateFeatureTextures(closedTextureIndices)
         val ready = if (lastBlasBatch?.let(context::isComplete) == false) emptyList()
             else sections.readySections(camera)
         val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
-        features?.update(capture, origin, previousFeatures.staticOwners)
-        capture?.retireClosedTextures()?.let { indices ->
-            invalidateFeatureTextures(indices)
-            features?.invalidateTextures(indices)
-        }
+        features?.update(capture, origin)
         val compactionReady = compactions.firstOrNull()?.token?.let(context::isComplete) == true
         val defragPending = recordsPool.canStepDefrag() || blasPool.canStepDefrag()
-        val featureChanges = !previousFeatures.valid ||
-            previousFeatures.static?.origin?.let { it != origin } == true ||
-            previousFeatures.changing?.origin?.let { it != origin } == true ||
-            previousFeatures.viewer?.origin?.let { it != origin } == true ||
-            previousFeatures.staticRevision != (features?.staticRevision ?: Long.MIN_VALUE) ||
-            previousFeatures.changingRevision != (features?.changingRevision ?: Long.MIN_VALUE) ||
-            previousFeatures.viewerRevision != (features?.viewerRevision ?: Long.MIN_VALUE) ||
-            previousFeatures.textureEpoch != textureEpoch
+        val featureChanges = features != null && (features.fixedRevision != fixedFeatureRevision ||
+            features.liveRevision != liveFeatureRevision || features.viewerRevision != viewerFeatureRevision ||
+            featureOrigin != origin)
         if (ready.isEmpty() && !compactionReady && !defragPending && sections.changed.isEmpty &&
             previous?.origin == origin && !featureChanges) {
-            recordFrameAccelStats(sections, features, previousFeatures)
+            recordFrameAccelStats(sections, features, previous?.features ?: emptyList())
             return true
         }
-        val plan = if (featureChanges) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
-            planFeatures(features, previousFeatures, origin)
-        }
-            else FeaturePlan(previousFeatures, emptyList(), false)
         var token: GpuCompletionToken? = null
         try {
+            val featureCapacity = if (features == null) 0 else features.fixedSectionCount + LIVE_FEATURE_INSTANCES
             if (!sections.hasLoadedColumns && sections.instanceCount == 0 && ready.isEmpty() &&
-                previous == null && plan.tail.count == 0) {
+                previous == null && (features == null || features.isEmpty)) {
                 dropCommitted(sections)
                 return false
             }
             val packets = ready.map { section -> section to requireNotNull(section.ready) }
-            val capacity = sections.instanceCount + packets.count { (section, packet) -> section.slot < 0 && !packet.empty } + plan.tail.count
-            val slot = acquireSlot(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)),
-                Mth.smallestEncompassingPowerOfTwo(plan.tail.geometryCount), origin)
+            val capacity = sections.instanceCount + packets.count { (section, packet) -> section.slot < 0 && !packet.empty } +
+                featureCapacity
+            val slot = acquireSlot(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)), origin)
             val commandBuffer = context.allocateRecordingCommandBuffer()
             var built = false
+            var tail = previous?.features ?: emptyList()
             val recorded = runCatching {
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
                     val proxy = proxyBlas ?: ProxyAabbBlas.record(context, commandBuffer).also { proxyBlas = it }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
                         compact(commandBuffer, sections)
-                        built = buildBlases(commandBuffer, sections, packets, plan)
+                        built = buildBlases(commandBuffer, sections, packets, features.takeIf { featureChanges }, origin)
+                        if (features != null) tail = featureTail()
                         defragment(commandBuffer, sections)
                     }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
@@ -482,12 +448,8 @@ internal class TerrainGpu(
                             sections.changed.isEmpty && previous != null && previous !== slot && !slot.needsFullInit &&
                             previous.origin == origin && slot.origin == origin &&
                             previous.terrainCount == sections.instanceCount && slot.terrainCount == sections.instanceCount &&
-                            previous.count == sections.instanceCount + plan.tail.count &&
-                            previous.features.count == plan.tail.count &&
-                            (previous.features.static != null) == (plan.tail.static != null) &&
-                            (previous.features.changing != null) == (plan.tail.changing != null) &&
-                            (previous.features.viewer != null) == (plan.tail.viewer != null)
-                        writeTlas(commandBuffer, sections, anchor, proxy.address, slot, plan.tail,
+                            previous.features.size == tail.size
+                        writeTlas(commandBuffer, sections, anchor, proxy.address, slot, tail,
                             if (canUpdateTlas) previous.tlas.handle() else VK10.VK_NULL_HANDLE)
                     }
                 }
@@ -498,7 +460,7 @@ internal class TerrainGpu(
             staging.seal(submitted)
             recordsPool.markDefragSubmitted(submitted)
             blasPool.markDefragSubmitted(submitted)
-            slot.features = plan.tail
+            slot.features = tail
             slot.markUsed(submitted)
             if (built) lastBlasBatch = submitted
             recordedCompaction?.let {
@@ -513,7 +475,7 @@ internal class TerrainGpu(
             return true
         } finally {
             resetFrameCounters()
-            clearFeatureGeometry()
+            featureGeometry.clear()
         }
     }
 
@@ -521,22 +483,17 @@ internal class TerrainGpu(
         frameBlases = 0
         frameTerrainBlases = 0
         frameFeatureBlases = 0
-        frameStaticRebuilt = false
-        frameChangingRebuilt = false
-        frameViewerRebuilt = false
+        frameFixedFeatureBlases = 0
         frameStagedBytes = 0L
         frameGrownBytes = 0L
         frameTlasMetadataBytes = 0L
     }
 
-    private fun recordFrameAccelStats(sections: TerrainSections, features: FeatureScene?, tail: FeatureTail) {
+    private fun recordFrameAccelStats(sections: TerrainSections, features: FeatureScene?, tail: List<FeatureInstance>) {
         if (!LuminaFrameProfiler.isObserving()) {
             resetFrameCounters()
             return
         }
-        val fs = features?.stats
-        val committedSlot = committed
-        val featureBytes = staticRing.sumOf { it.allocatedBytes } + dynamicRing.sumOf { it.allocatedBytes }
         LuminaFrameProfiler.recordAccel(
             AccelCaptureStats(
                 blases = frameBlases,
@@ -545,32 +502,15 @@ internal class TerrainGpu(
                 tlasMetadataBytes = frameTlasMetadataBytes,
                 terrainBlases = frameTerrainBlases,
                 featureBlases = frameFeatureBlases,
+                fixedFeatureBlases = frameFixedFeatureBlases,
                 terrainInstances = sections.instanceCount,
-                tlasInstances = committedSlot?.count ?: (sections.instanceCount + tail.count),
-                beTracked = fs?.beTracked ?: 0,
-                beVisible = fs?.beVisible ?: 0,
-                beStatic = fs?.beStatic ?: 0,
-                beCaptured = fs?.beCaptured ?: 0,
-                beChanged = fs?.beChanged ?: 0,
-                beUnsettleable = fs?.beUnsettleable ?: 0,
-                entTracked = fs?.entTracked ?: 0,
-                entExtracted = fs?.entExtracted ?: 0,
-                entStatic = fs?.entStatic ?: 0,
-                entCaptured = fs?.entCaptured ?: 0,
-                entChanged = fs?.entChanged ?: 0,
-                entUnsettleable = fs?.entUnsettleable ?: 0,
-                staticFeatureOwners = fs?.staticOwners ?: 0,
-                changingFeatureOwners = fs?.changingOwners ?: 0,
-                staticFeatureTris = tail.static?.debugBounds?.triangleCount ?: 0,
-                changingFeatureTris = tail.changing?.debugBounds?.triangleCount ?: 0,
-                viewerFeatureTris = tail.viewer?.debugBounds?.triangleCount ?: 0,
-                particleTris = fs?.particleTris ?: 0,
-                staticFeatureRebuilt = frameStaticRebuilt,
-                changingFeatureRebuilt = frameChangingRebuilt,
-                viewerFeatureRebuilt = frameViewerRebuilt,
-                featureGeometries = tail.geometryCount,
-                dynamicRingSlots = dynamicRing.size,
-                featureAllocatedBytes = featureBytes,
+                tlasInstances = committed?.count ?: (sections.instanceCount + tail.size),
+                fixedFeatureOwners = features?.fixedOwnerCount ?: 0,
+                liveFeatureOwners = features?.liveOwnerCount ?: 0,
+                fixedFeatureSections = fixedFeatures.size,
+                fixedFeatureTris = fixedFeatures.values.sumOf { it.blas?.debugBounds?.triangleCount ?: 0 },
+                liveFeatureTris = liveFeature?.debugBounds?.triangleCount ?: 0,
+                viewerFeatureTris = viewerFeature?.debugBounds?.triangleCount ?: 0,
                 textureUsed = HardwarePathTracer.textureUsed(),
                 textureCapacity = HardwarePathTracer.textureCapacity(),
             )
@@ -590,12 +530,10 @@ internal class TerrainGpu(
             "blas ${blasPool.memorySummary()}, defrag freed ${blasPool.defragBlocksFreed} blocks / moved ${blasPool.defragBytesMoved shr 20} MiB, " +
             "uncompacted ${uncompactedPool.memorySummary()}, " +
             "blases ${blases.size}, first builds $firstBuilds, rebuilds $rebuilds, compaction saved ${compactedBytesSaved shr 20} MiB, " +
-            "features static ${staticRing.sumOf { it.allocatedBytes }} B (${staticRing.size} slots), " +
-                "dynamic ${dynamicRing.sumOf { it.allocatedBytes }} B (${dynamicRing.size} slots)"
+            "features ${fixedFeatures.size} fixed sections"
 
     fun bindings(anchor: StationaryWorldAnchor): TerrainAccel.Bindings? {
         val slot = committed ?: return null
-        if (!slot.features.valid) return null
         return TerrainAccel.Bindings(context, slot.tlas.handle(), slot.geometryTable.handle(), 0L,
             slot.geometryTable.size(), anchor.version, slot, proxyRequests.acquire(slot.terrainCount, slot.sceneRevision))
     }
@@ -615,117 +553,108 @@ internal class TerrainGpu(
         pressured = false
     }
 
-    private fun planFeatures(scene: FeatureScene?, previous: FeatureTail, origin: Long): FeaturePlan {
-        if (scene == null) return FeaturePlan(FeatureTail.EMPTY, emptyList(), false)
-        val builds = ArrayList<FeatureBuild>()
-        val completed = context.completedToken()
-        var static = previous.static?.takeIf { it.valid }
-        var owners = if (static == null) emptySet() else previous.staticOwners
-        var staticRevision = previous.staticRevision
-        var staticBuildFailed = false
-        try {
-            if (previous.static?.valid == false || staticRevision != scene.staticRevision ||
-                static?.origin?.let { it != origin } == true) {
-                val desiredOwners = scene.staticGeometry(staticGeometry)
-                try {
-                    val build = reserveFeature(staticGeometry, origin, STATIC_FEATURE_BLAS_BUILD_FLAGS) { storageBytes, recordBytes ->
-                        staticSlot(storageBytes, recordBytes, completed, previous)
-                    }
-                    if (build != null) {
-                        builds.add(build)
-                        frameStaticRebuilt = true
-                    }
-                    static = build?.blas
-                    owners = if (static == null) emptySet() else desiredOwners
-                    staticRevision = scene.staticRevision
-                } catch (failure: GpuMemoryExhaustedException) {
-                    reportPressure(failure)
-                    staticBuildFailed = true
+    private fun buildFeatures(commandBuffer: VkCommandBuffer, scene: FeatureScene, origin: Long,
+        builds: MutableList<BlasBuild>): Boolean {
+        var exhausted = false
+        fun rebuild(previous: TerrainBlas?, packetOrigin: Long, flags: Int, append: () -> Unit): TerrainBlas? {
+            previous?.let(retiredFeatures::add)
+            if (exhausted) return null
+            append()
+            try {
+                val packet = featureGeometry.pack(packetOrigin) ?: return null
+                return buildFeature(commandBuffer, packet, flags, builds)
+            } catch (failure: GpuMemoryExhaustedException) {
+                reportPressure(failure)
+                exhausted = true
+                return null
+            } finally {
+                featureGeometry.clear()
+            }
+        }
+        if (scene.fixedRevision != fixedFeatureRevision) {
+            val stale = fixedFeatures.long2ObjectEntrySet().fastIterator()
+            while (stale.hasNext()) {
+                val entry = stale.next()
+                if (scene.hasFixedSection(entry.longKey)) continue
+                entry.value.blas?.let(retiredFeatures::add)
+                stale.remove()
+            }
+            scene.forEachFixedSection { section, revision ->
+                val current = fixedFeatures[section]
+                if (current?.revision == revision) return@forEachFixedSection
+                val blas = rebuild(current?.blas, section, STATIC_FEATURE_BLAS_BUILD_FLAGS) {
+                    scene.appendFixed(section, featureGeometry)
                 }
+                if (blas != null) frameFixedFeatureBlases++
+                fixedFeatures[section] = FixedFeature(blas, revision)
             }
-
-            val sameOwners = owners === previous.staticOwners || owners == previous.staticOwners
-            val reuseChanging = sameOwners && previous.changingRevision == scene.changingRevision &&
-                previous.changing.isReusableAt(origin)
-            val changing = if (reuseChanging) previous.changing else {
-                scene.changingGeometry(changingGeometry, owners, includeUnpublishedStatic = staticBuildFailed)
-                reserveFeature(changingGeometry, origin, DYNAMIC_BLAS_BUILD_FLAGS) { storageBytes, recordBytes ->
-                    dynamicSlot(storageBytes, recordBytes, completed, previous)
-                }?.also {
-                    builds.add(it)
-                    frameChangingRebuilt = true
-                }?.blas
-            }
-            val reuseViewer = sameOwners && previous.viewerRevision == scene.viewerRevision && previous.viewer.isReusableAt(origin)
-            val viewer = if (reuseViewer) previous.viewer else {
-                scene.viewerGeometry(viewerGeometry, owners)
-                reserveFeature(viewerGeometry, origin, DYNAMIC_BLAS_BUILD_FLAGS) { storageBytes, recordBytes ->
-                    dynamicSlot(storageBytes, recordBytes, completed, previous, changing)
-                }?.also {
-                    builds.add(it)
-                    frameViewerRebuilt = true
-                }?.blas
-            }
-            return FeaturePlan(FeatureTail(static, owners, staticRevision, changing, scene.changingRevision, viewer,
-                scene.viewerRevision, scene.textureEpoch), builds, staticBuildFailed)
-        } catch (failure: Throwable) {
-            clearFeatureGeometry()
-            throw failure
+            fixedFeatureRevision = scene.fixedRevision
         }
-    }
-
-    private fun clearFeatureGeometry() {
-        staticGeometry.clear()
-        changingGeometry.clear()
-        viewerGeometry.clear()
-    }
-
-    private fun FeatureBlas?.isReusableAt(origin: Long): Boolean = this == null || valid && this.origin == origin
-
-    private fun staticSlot(storageBytes: Long, recordBytes: Long, completed: GpuCompletionToken,
-        previous: FeatureTail): FeatureBlas {
-        var available: FeatureBlas? = null
-        for (slot in staticRing) {
-            if (slot === previous.static || slot.lastUse?.let { it > completed } == true) continue
-            if (slot.fits(storageBytes, recordBytes)) return slot
-            if (available == null) available = slot
+        if (scene.liveRevision != liveFeatureRevision || featureOrigin != origin) {
+            liveFeature = rebuild(liveFeature, origin, DYNAMIC_BLAS_BUILD_FLAGS) { scene.appendLive(featureGeometry) }
+            liveFeatureRevision = scene.liveRevision
         }
-        return available ?: createStaticFeature(device).also(staticRing::add)
-    }
-
-    private fun dynamicSlot(storageBytes: Long, recordBytes: Long, completed: GpuCompletionToken,
-        previous: FeatureTail, changing: FeatureBlas? = null): FeatureBlas {
-        var available: FeatureBlas? = null
-        for (slot in dynamicRing) {
-            if (slot === previous.changing || slot === previous.viewer || slot === changing ||
-                slot.lastUse?.let { it > completed } == true) continue
-            if (slot.fits(storageBytes, recordBytes)) return slot
-            if (available == null) available = slot
+        if (scene.viewerRevision != viewerFeatureRevision || featureOrigin != origin) {
+            viewerFeature = rebuild(viewerFeature, origin, DYNAMIC_BLAS_BUILD_FLAGS) { scene.appendViewer(featureGeometry) }
+            viewerFeatureRevision = scene.viewerRevision
         }
-        return available ?: FeatureBlas(device, reusable = true).also(dynamicRing::add)
+        featureOrigin = origin
+        return exhausted
     }
 
-    private inline fun reserveFeature(groups: FeatureGeometryGroups, origin: Long, flags: Int,
-        acquire: (storageBytes: Long, recordBytes: Long) -> FeatureBlas): FeatureBuild? {
-        val packet = groups.pack(origin) ?: return null
+    private fun featureTail(): List<FeatureInstance> {
+        val tail = ArrayList<FeatureInstance>(fixedFeatures.size + LIVE_FEATURE_INSTANCES)
+        val fixed = fixedFeatures.long2ObjectEntrySet().fastIterator()
+        while (fixed.hasNext()) {
+            val entry = fixed.next()
+            tail += FeatureInstance(entry.value.blas ?: continue, entry.longKey, TerrainLayout.TERRAIN_MASK)
+        }
+        liveFeature?.let { tail += FeatureInstance(it, featureOrigin, TerrainLayout.TERRAIN_MASK) }
+        viewerFeature?.let { tail += FeatureInstance(it, featureOrigin, TerrainLayout.VIEWER_MASK) }
+        return tail
+    }
+
+    private fun buildFeature(commandBuffer: VkCommandBuffer, packet: FeatureBuildPacket, flags: Int,
+        builds: MutableList<BlasBuild>): TerrainBlas {
         val geometries = packet.geometries
         val stackBytes = BUILD_STACK_BYTES + VkAccelerationStructureBuildSizesInfoKHR.SIZEOF + STRUCT_ALIGNMENT +
             geometries.size * (GEOMETRY_STACK_BYTES + Int.SIZE_BYTES)
         if (buildStack.size < stackBytes) buildStack = MemoryStack.create(stackBytes)
         val sizing = BlasSizer.querySizing(geometries, flags = flags, stackOverride = buildStack)
-        val records = packet.recordBytes
-        val blas = acquire(sizing.storageBytes, records)
-        blas.reserve(sizing.storageBytes, records, geometries, origin, packet.bounds, packet.textureIndices)
-        return FeatureBuild(blas, packet, sizing, records, flags)
+        val owned = ArrayList<AutoCloseable>()
+        try {
+            val records = recordsPool.allocate(maxOf(packet.recordBytes, TriangleRecord.BYTES.toLong()),
+                TriangleRecord.DEVICE_ALIGNMENT).also(owned::add)
+            val storage = blasPool.allocate(sizing.storageBytes, AS_STORAGE_ALIGNMENT).also(owned::add)
+            val acceleration = AccelerationStructure.create(device, storage.buffer,
+                AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR).also(owned::add)
+            val scratch = transient.allocate(sizing.scratchBytes, scratchAlignment).address
+            val positions = transient.allocate(packet.vertexBytes, Float.SIZE_BYTES.toLong())
+            val recordUpload = stageUpload(packet.recordBytes) { packet.writeRecords(it.asIntBuffer()) }
+            val positionUpload = stageUpload(positions.size) { packet.writeVertices(it.asFloatBuffer()) }
+            copyUpload(commandBuffer, recordUpload, records.handle, 0L)
+            copyUpload(commandBuffer, positionUpload, positions.buffer.handle(), positions.offset)
+            val blas = TerrainBlas(null, acceleration, storage, records, null, geometries, false, packet.bounds,
+                ::onBlasClosed)
+            blases += blas
+            builds += BlasBuild(blas.handle, geometries, positions.address, scratch, flags)
+            frameFeatureBlases++
+            return blas
+        } catch (failure: Throwable) {
+            owned.asReversed().forEach(AutoCloseable::close)
+            throw failure
+        }
     }
 
     private fun buildBlases(commandBuffer: VkCommandBuffer, sections: TerrainSections,
-        ready: List<Pair<TerrainSections.Section, SectionBuildPacket>>, plan: FeaturePlan): Boolean {
-        val builds = ArrayList<BlasBuild>(ready.size + plan.builds.size)
+        ready: List<Pair<TerrainSections.Section, SectionBuildPacket>>, features: FeatureScene?, origin: Long): Boolean {
+        val builds = ArrayList<BlasBuild>(ready.size)
         val terrainBuilds = ArrayList<TerrainBuild>(ready.size)
-        var exhausted = plan.staticBuildFailed
+        var exhausted = false
         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_UPLOAD).use {
-            for (build in plan.builds) builds.add(uploadFeature(commandBuffer, build))
+            if (features != null) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
+                exhausted = buildFeatures(commandBuffer, features, origin, builds)
+            }
             for ((section, packet) in ready) {
                 if (packet.empty) {
                     sections.land(section, null, packet)
@@ -747,7 +676,6 @@ internal class TerrainGpu(
         if (builds.isEmpty()) return false
         frameBlases += builds.size
         frameTerrainBlases += terrainBuilds.size
-        frameFeatureBlases += plan.builds.size
         GpuBarriers.afterTransfer(commandBuffer)
         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS).use {
             if (terrainBuilds.isNotEmpty()) {
@@ -801,17 +729,6 @@ internal class TerrainGpu(
             owned.asReversed().forEach(AutoCloseable::close)
             throw failure
         }
-    }
-
-    private fun uploadFeature(commandBuffer: VkCommandBuffer, build: FeatureBuild): BlasBuild {
-        val packet = build.packet
-        val scratch = transient.allocate(build.sizing.scratchBytes, scratchAlignment).address
-        val positions = transient.allocate(packet.vertexBytes, Float.SIZE_BYTES.toLong())
-        val recordUpload = stageUpload(build.recordBytes) { packet.writeRecords(it.asIntBuffer()) }
-        val positionUpload = stageUpload(positions.size) { packet.writeVertices(it.asFloatBuffer()) }
-        copyUpload(commandBuffer, recordUpload, build.blas.recordsHandle, build.blas.recordsOffset)
-        copyUpload(commandBuffer, positionUpload, positions.buffer.handle(), positions.offset)
-        return BlasBuild(build.blas.handle, packet.geometries, positions.address, scratch, build.flags)
     }
 
     private fun recordBuilds(commandBuffer: VkCommandBuffer, builds: List<BlasBuild>) {
@@ -988,10 +905,10 @@ internal class TerrainGpu(
     }
 
     private fun writeTlas(commandBuffer: VkCommandBuffer, sections: TerrainSections, anchor: StationaryWorldAnchor,
-        proxyAddress: Long, slot: TerrainAccel.TlasSlot, features: FeatureTail,
+        proxyAddress: Long, slot: TerrainAccel.TlasSlot, features: List<FeatureInstance>,
         updateSourceTlas: Long = VK10.VK_NULL_HANDLE) {
         val terrainCount = sections.instanceCount
-        val count = terrainCount + features.count
+        val count = terrainCount + features.size
         val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
         val rewriteTerrain = slot.needsFullInit || slot.origin != origin
         if (!sections.changed.isEmpty) for (target in ring) {
@@ -1000,7 +917,7 @@ internal class TerrainGpu(
         slot.metadataBytes = 0L
         val firstDirty = slot.dirtySlots.nextSetBit(0)
         val writesTerrain = terrainCount > 0 && (rewriteTerrain || firstDirty in 0 until terrainCount)
-        if (writesTerrain || features.count != 0) {
+        if (writesTerrain || features.isNotEmpty()) {
             LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_METADATA).use {
                 slot.metadataBytes = writeTlasMetadata(commandBuffer, sections, anchor, proxyAddress, slot, rewriteTerrain, features)
             }
@@ -1042,7 +959,7 @@ internal class TerrainGpu(
     }
 
     private fun writeTlasMetadata(commandBuffer: VkCommandBuffer, sections: TerrainSections, anchor: StationaryWorldAnchor,
-        proxyAddress: Long, slot: TerrainAccel.TlasSlot, rewriteTerrain: Boolean, features: FeatureTail): Long {
+        proxyAddress: Long, slot: TerrainAccel.TlasSlot, rewriteTerrain: Boolean, features: List<FeatureInstance>): Long {
         val terrainCount = sections.instanceCount
         var terrainWrites = 0
         var copyCount = 0
@@ -1050,11 +967,10 @@ internal class TerrainGpu(
             terrainWrites += end - first
             copyCount++
         }
-        if (features.count > 0) copyCount++
-        val instanceCount = terrainWrites + features.count
-        val tableCount = TerrainLayout.terrainGeometryIndex(terrainWrites) + features.geometryCount
+        if (features.isNotEmpty()) copyCount++
+        val instanceCount = terrainWrites + features.size
         val instances = staging.allocate(instanceCount * TerrainLayout.INSTANCE_BYTES, Long.SIZE_BYTES.toLong())
-        val table = staging.allocate(tableCount * TerrainLayout.GEOMETRY_RECORD_BYTES, Long.SIZE_BYTES.toLong())
+        val table = staging.allocate(instanceCount * TerrainLayout.TERRAIN_GEOMETRY_BYTES, Long.SIZE_BYTES.toLong())
         val stackBytes = 2 * (copyCount * VkBufferCopy.SIZEOF + VkBufferCopy.ALIGNOF) +
             VkAccelerationStructureInstanceKHR.SIZEOF + VkAccelerationStructureInstanceKHR.ALIGNOF
         if (buildStack.size < stackBytes) buildStack = MemoryStack.create(stackBytes)
@@ -1078,17 +994,19 @@ internal class TerrainGpu(
                 }
                 copy++
             }
-            if (features.count > 0) {
-                val featureInstanceOffset = terrainWrites * TerrainLayout.INSTANCE_BYTES
-                val featureTableOffset = terrainWrites * TerrainLayout.TERRAIN_GEOMETRY_BYTES
-                val firstFeatureGeometry = TerrainLayout.terrainGeometryIndex(slot.capacity)
-                instanceCopies[copy].srcOffset(instances.offset + featureInstanceOffset)
-                    .dstOffset(terrainCount * TerrainLayout.INSTANCE_BYTES).size(features.count * TerrainLayout.INSTANCE_BYTES)
-                tableCopies[copy].srcOffset(table.offset + featureTableOffset)
-                    .dstOffset(firstFeatureGeometry * TerrainLayout.GEOMETRY_RECORD_BYTES)
-                    .size(features.geometryCount * TerrainLayout.GEOMETRY_RECORD_BYTES)
-                writeFeatureMetadata(features, writer, firstFeatureGeometry,
-                    instances.address + featureInstanceOffset, table.address + featureTableOffset)
+            if (features.isNotEmpty()) {
+                instanceCopies[copy].srcOffset(instances.offset + staged * TerrainLayout.INSTANCE_BYTES)
+                    .dstOffset(terrainCount * TerrainLayout.INSTANCE_BYTES).size(features.size * TerrainLayout.INSTANCE_BYTES)
+                tableCopies[copy].srcOffset(table.offset + staged * TerrainLayout.TERRAIN_GEOMETRY_BYTES)
+                    .dstOffset(terrainCount * TerrainLayout.TERRAIN_GEOMETRY_BYTES)
+                    .size(features.size * TerrainLayout.TERRAIN_GEOMETRY_BYTES)
+                for ((index, feature) in features.withIndex()) {
+                    writeInstanceMetadata(writer, feature.key, feature.blas, feature.blas.address,
+                        TerrainLayout.terrainGeometryIndex(terrainCount + index), feature.mask,
+                        instances.address + staged * TerrainLayout.INSTANCE_BYTES,
+                        table.address + staged * TerrainLayout.TERRAIN_GEOMETRY_BYTES)
+                    staged++
+                }
             }
             VK10.vkCmdCopyBuffer(commandBuffer, instances.buffer.handle(), slot.instances.handle(), instanceCopies)
             VK10.vkCmdCopyBuffer(commandBuffer, table.buffer.handle(), slot.geometryTable.handle(), tableCopies)
@@ -1106,8 +1024,13 @@ internal class TerrainGpu(
             blas.glass -> TerrainLayout.TERRAIN_MASK or TerrainLayout.GLASS_MASK
             else -> TerrainLayout.TERRAIN_MASK
         }
-        val geometryIndex = TerrainLayout.terrainGeometryIndex(index)
-        writer.write(instanceAddress, section.key, blas?.address ?: proxyAddress, geometryIndex, mask)
+        writeInstanceMetadata(writer, section.key, blas, blas?.address ?: proxyAddress,
+            TerrainLayout.terrainGeometryIndex(index), mask, instanceAddress, tableAddress)
+    }
+
+    private fun writeInstanceMetadata(writer: TlasInstanceWriter, key: Long, blas: TerrainBlas?, blasAddress: Long,
+        geometryIndex: Int, mask: Int, instanceAddress: Long, tableAddress: Long) {
+        writer.write(instanceAddress, key, blasAddress, geometryIndex, mask)
         val geometries = blas?.geometries?.size ?: 0
         check(geometries <= TerrainLayout.TERRAIN_GEOMETRIES_PER_SLOT)
         if (blas != null) writeGeometryRecords(tableAddress, blas.recordsAddress, blas.geometries)
@@ -1117,28 +1040,10 @@ internal class TerrainGpu(
         }
     }
 
-    private fun writeFeatureMetadata(features: FeatureTail, writer: TlasInstanceWriter, firstGeometry: Int,
-        instances: Long, table: Long) {
-        var instanceIndex = 0
-        var geometryIndex = firstGeometry
-        fun writeTail(blas: FeatureBlas?, mask: Int) {
-            if (blas == null) return
-            writer.write(instances + instanceIndex++ * TerrainLayout.INSTANCE_BYTES,
-                blas.origin, blas.address, geometryIndex, mask)
-            writeGeometryRecords(table + (geometryIndex - firstGeometry) *
-                TerrainLayout.GEOMETRY_RECORD_BYTES, blas.recordsAddress, blas.geometries)
-            geometryIndex += blas.geometries.size
-        }
-        writeTail(features.static, TerrainLayout.TERRAIN_MASK)
-        writeTail(features.changing, TerrainLayout.TERRAIN_MASK)
-        writeTail(features.viewer, TerrainLayout.VIEWER_MASK)
-    }
-
     private fun commit(sections: TerrainSections, slot: TerrainAccel.TlasSlot, origin: Long, token: GpuCompletionToken) {
         val previous = committed
-        val oldFeatures = previous?.features
-        if (previous?.sceneRevision != sections.sceneRevision || oldFeatures?.static !== slot.features.static ||
-            oldFeatures?.changing !== slot.features.changing || oldFeatures?.viewer !== slot.features.viewer) {
+        if (previous?.sceneRevision != sections.sceneRevision || frameFeatureBlases > 0 ||
+            previous.features.size != slot.features.size) {
             visualRevision++
         }
         sections.changed.clear()
@@ -1166,29 +1071,30 @@ internal class TerrainGpu(
     private fun retire(sections: TerrainSections, token: GpuCompletionToken) {
         for (blas in sections.retired) context.retire(token) { blas.close() }
         sections.retired.clear()
+        for (blas in retiredFeatures) context.retire(token) { blas.close() }
+        retiredFeatures.clear()
     }
 
-    private fun acquireSlot(capacity: Int, featureGeometryCapacity: Int, origin: Long): TerrainAccel.TlasSlot {
+    private fun acquireSlot(capacity: Int, origin: Long): TerrainAccel.TlasSlot {
         val completed = context.completedToken()
         var index = -1
         var reusable: TerrainAccel.TlasSlot? = null
         for ((candidateIndex, candidate) in ring.withIndex()) {
             if (candidate === committed || candidate.lastUse?.let { it > completed } == true) continue
-            if (candidate.capacity >= capacity && candidate.featureGeometryCapacity >= featureGeometryCapacity) {
+            if (candidate.capacity >= capacity) {
                 if (!candidate.needsFullInit && candidate.origin == origin) return candidate
                 if (reusable == null) reusable = candidate
             } else if (index < 0) index = candidateIndex
         }
         if (reusable != null) return reusable
         val previous = if (index >= 0) ring[index] else null
-        val slot = createSlot(maxOf(capacity, previous?.capacity ?: 0),
-            maxOf(featureGeometryCapacity, previous?.featureGeometryCapacity ?: 0))
+        val slot = createSlot(maxOf(capacity, previous?.capacity ?: 0))
         if (index >= 0) ring.set(index, slot).close() else ring += slot
         return slot
     }
 
-    private fun createSlot(capacity: Int, featureGeometryCapacity: Int): TerrainAccel.TlasSlot {
-        val geometryCapacity = capacity.toLong() * TerrainLayout.TERRAIN_GEOMETRIES_PER_SLOT + featureGeometryCapacity
+    private fun createSlot(capacity: Int): TerrainAccel.TlasSlot {
+        val geometryCapacity = capacity.toLong() * TerrainLayout.TERRAIN_GEOMETRIES_PER_SLOT
         check(geometryCapacity <= TerrainLayout.INSTANCE_CUSTOM_INDEX_COUNT) {
             "Terrain geometry table exceeds the Vulkan instance custom index range"
         }
@@ -1212,7 +1118,7 @@ internal class TerrainGpu(
             val scratch = DeviceBuffer.createDeviceLocal(device, sizing.scratchBytes + scratchAlignment,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true).also(owned::add)
             return TerrainAccel.TlasSlot(
-                capacity, featureGeometryCapacity, storage, tlas, instances, instances.deviceAddress(device), table, scratch,
+                capacity, storage, tlas, instances, instances.deviceAddress(device), table, scratch,
                 VulkanMemory.alignUp(scratch.deviceAddress(device), scratchAlignment),
             )
         } catch (failure: Throwable) {
@@ -1301,10 +1207,10 @@ internal class TerrainGpu(
         committed = null
         ring.forEach(TerrainAccel.TlasSlot::close)
         ring.clear()
-        staticRing.forEach(FeatureBlas::close)
-        staticRing.clear()
-        dynamicRing.forEach(FeatureBlas::close)
-        dynamicRing.clear()
+        fixedFeatures.clear()
+        liveFeature = null
+        viewerFeature = null
+        retiredFeatures.clear()
         blases.toList().forEach(TerrainBlas::close)
         val completed = context.completedToken()
         transient.reclaim(completed)
@@ -1326,6 +1232,7 @@ internal class TerrainGpu(
         const val STRUCT_ALIGNMENT = Long.SIZE_BYTES
         const val AXES = 3
         const val TRANSFORM_COLUMNS = AXES + 1
+        const val LIVE_FEATURE_INSTANCES = 2
 
         // The LWJGL stack overflow in docs/dynamic-objects.md §1 was measured with hundreds of builds in one call.
         const val BLAS_BUILD_BATCH_SIZE = 32

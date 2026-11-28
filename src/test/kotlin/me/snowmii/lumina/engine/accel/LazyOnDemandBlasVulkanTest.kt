@@ -8,7 +8,6 @@ import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.geometry.captureChestModel
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.SharedConstants
@@ -93,7 +92,6 @@ import kotlin.collections.ArrayDeque
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
-import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -127,11 +125,7 @@ class LazyOnDemandBlasVulkanTest {
             cleanup.addFirst { distance.close() }
             HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
                 storageBindings, emptySet(), omittedBindings, textureArray = textures).use { pipeline ->
-                var failStaticAllocation = false
-                TerrainGpu(context) { vkDevice ->
-                    if (failStaticAllocation) throw GpuMemoryExhaustedException("static feature allocation for test")
-                    FeatureBlas(vkDevice, reusable = false)
-                }.use { gpu ->
+                TerrainGpu(context).use { gpu ->
                     val sections = TerrainSections()
                     val features = FeatureScene()
                     sections.refresh(visible, onlyAir = false)
@@ -283,11 +277,12 @@ class LazyOnDemandBlasVulkanTest {
                     val whiteChestMesh = captureChestModel(TracerTextureArray.WHITE_TEXTURE_INDEX)
                     var gameTime = 0L
                     fun observeChests() {
-                        features.updateBlockEntity(chest, gameTime, visible = true, canSettle = true) { chestMesh }
-                        features.updateBlockEntity(otherChest, gameTime, visible = true, canSettle = true) { whiteChestMesh }
+                        features.updateBlockEntity(chest, gameTime, visible = true) { chestMesh }
+                        features.updateBlockEntity(otherChest, gameTime, visible = true) { whiteChestMesh }
                         gameTime++
                     }
-                    fun featureTriangles(blas: FeatureBlas?) = blas?.geometries?.sumOf { it.triangleCount } ?: 0
+                    fun tail() = requireNotNull(gpu.committed).features
+                    fun triangles(instance: FeatureInstance) = instance.blas.geometries.sumOf { it.triangleCount }
                     val chestBucket = chestMesh.buckets.values.single()
                     val chestTriangles = chestBucket.quadCount * 2 + chestBucket.tailCount
                     fun checkChestHit(instanceId: Int) {
@@ -302,71 +297,57 @@ class LazyOnDemandBlasVulkanTest {
                     sections.post(MeshResult(visible, section.request, packSectionBuild(visible, packed)))
                     observeChests()
                     trace(frame())
-                    assertNull(gpu.committed?.features?.static)
+                    assertEquals(2 * chestTriangles, triangles(tail().single()))
                     assertEquals(2, requireNotNull(section.blas).geometries.size)
                     checkChestHit(sections.instanceCount)
 
-                    repeat(SharedConstants.TICKS_PER_SECOND) { observeChests() }
-                    failStaticAllocation = true
+                    observeChests()
                     trace(frame(anchorX = 1), anchorX = 1)
-                    assertNull(gpu.committed?.features?.static)
-                    assertEquals(2 * chestTriangles, featureTriangles(gpu.committed?.features?.changing))
-                    checkChestHit(sections.instanceCount)
-
-                    failStaticAllocation = false
-                    trace(frame(anchorX = 1), anchorX = 1)
-                    val static = requireNotNull(gpu.committed?.features?.static)
-                    assertNull(gpu.committed?.features?.changing)
-                    assertEquals(2 * chestTriangles, featureTriangles(static))
-                    assertTrue(static.geometries.all { it.flags == TerrainLayout.INDEXED_TEXTURE_FLAG })
+                    val fixed = tail().single()
+                    assertEquals(visible, fixed.key)
+                    assertEquals(2 * chestTriangles, triangles(fixed))
+                    assertTrue(fixed.blas.geometries.all { it.flags == TerrainLayout.INDEXED_TEXTURE_FLAG })
                     assertEquals(sections.instanceCount + 1, gpu.committed?.count)
                     checkChestHit(sections.instanceCount)
                     frame(anchorX = 1)
                     val terrainBlas = requireNotNull(section.blas)
                     val terrainRevision = sections.sceneRevision
                     val emissiveRevision = sections.emissiveRevision
-                    val settledVisualRevision = gpu.visualRevision
+                    val fixedVisualRevision = gpu.visualRevision
 
                     features.markBlockEntityDirty(chest)
                     chestMesh = captureChestModel(descriptorGrowth.index, 0.5f)
                     observeChests()
-                    features.updateBlockEntity(changingChest, gameTime, visible = true, canSettle = false) { whiteChestMesh }
-                    failStaticAllocation = true
+                    features.updateBlockEntity(changingChest, gameTime, visible = true, volatile = true) { whiteChestMesh }
                     val changingAnchor = frame(anchorX = 1)
-                    val changingBlas = requireNotNull(gpu.committed?.features?.changing)
-                    assertEquals(chestTriangles, featureTriangles(changingBlas))
-                    assertSame(static, gpu.committed?.features?.static)
+                    val (otherFixed, live) = tail()
+                    assertNotSame(fixed.blas, otherFixed.blas)
+                    assertEquals(chestTriangles, triangles(otherFixed))
+                    assertEquals(2 * chestTriangles, triangles(live))
                     val buildToken = context.lastSubmittedToken()
                     assertTrue(context.isComplete(buildToken))
-                    assertTrue(gpu.visualRevision > settledVisualRevision)
+                    assertTrue(gpu.visualRevision > fixedVisualRevision)
 
                     holdCompletions(true)
                     try {
                         trace(changingAnchor, anchorX = 1)
                         val traceToken = context.lastSubmittedToken()
-                        assertEquals(traceToken, changingBlas.lastUse)
                         assertTrue(!context.isComplete(traceToken))
-                        val closed = descriptorGrowth.closeAndGrow()
-                        gpu.invalidateFeatureTextures(closed)
-                        features.invalidateTextures(closed)
-                        assertNull(gpu.bindings(changingAnchor))
+                        features.invalidateTextures(descriptorGrowth.closeAndGrow())
                         for (openness in listOf(1f, 0f)) {
                             chestMesh = captureChestModel(TracerTextureArray.WHITE_TEXTURE_INDEX, openness)
                             observeChests()
                             frame(anchorX = 1)
-                            assertNotSame(changingBlas, requireNotNull(gpu.committed?.features?.changing))
-                            assertNull(gpu.committed?.features?.static)
-                            assertEquals(3 * chestTriangles, featureTriangles(gpu.committed?.features?.changing))
+                            val (keptFixed, rebuiltLive) = tail()
+                            assertSame(otherFixed.blas, keptFixed.blas)
+                            assertNotSame(live.blas, rebuiltLive.blas)
+                            assertEquals(2 * chestTriangles, triangles(rebuiltLive))
                         }
                     } finally {
                         holdCompletions(false)
                     }
                     descriptorGrowth.assertReused()
-                    checkChestHit(sections.instanceCount)
-                    failStaticAllocation = false
                     trace(frame(anchorX = 1), anchorX = 1)
-                    assertEquals(chestTriangles, featureTriangles(gpu.committed?.features?.static))
-                    assertEquals(2 * chestTriangles, featureTriangles(gpu.committed?.features?.changing))
                     checkChestHit(sections.instanceCount + 1)
                     assertEquals(SectionState.BUILT, section.state)
                     assertEquals(terrainBlas, section.blas)
@@ -375,7 +356,7 @@ class LazyOnDemandBlasVulkanTest {
 
                     sections.refresh(visible, onlyAir = true)
                     for (entity in listOf(chest, otherChest, changingChest)) {
-                        features.updateBlockEntity(entity, gameTime++, visible = false, canSettle = true) { null }
+                        features.updateBlockEntity(entity, gameTime++, visible = false) { null }
                     }
                     fun card(x: Float, y: Float, z: Float) = DirectFeatureSink().run {
                         beginOwner()
@@ -393,7 +374,7 @@ class LazyOnDemandBlasVulkanTest {
                     trace(frame {
                         repeat(SharedConstants.TICKS_PER_SECOND + 1) { features.updateEntity(still, visible, gameTime++) { stillCard } }
                         features.updateEntity(moving, visible, gameTime++) { card(10f, 4f, 12f) }
-                        features.updateEntity(viewer, visible, gameTime++, viewer = true) { card(4f, 2f, 18f) }
+                        features.updateViewer(viewer, visible) { card(4f, 2f, 18f) }
                     })
                     val entityHits = hits()
                     assertEquals(6f, entityHits[4], 0.001f, "Settled entity")

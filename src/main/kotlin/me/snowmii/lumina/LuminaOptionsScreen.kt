@@ -244,12 +244,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
-            addBig(
-                net.minecraft.client.gui.components.Button.builder(Component.translatable("options.lumina.dump_scene")) {
-                    Lumina.luminaRenderer.requestSceneDump()
-                    Minecraft.getInstance().gui.setScreen(null)
-                }.tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("options.lumina.dump_scene.tooltip"))).build(),
-            )
             addBig(floatingTextMode)
             addBig(referenceMode)
             addBig(referenceSamples)

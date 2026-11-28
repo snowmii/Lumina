@@ -25,14 +25,12 @@ import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.SharedConstants
-import net.minecraft.client.Camera
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
-import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.material.FogType
 import net.minecraft.world.level.saveddata.maps.MapId
@@ -68,7 +66,6 @@ class LuminaRenderer {
     private var overlayDepthJitterY = 0f
 
     private val pendingHistoryReset = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val pendingSceneDump = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val scratchViewToWorld = Matrix4f()
     private val scratchBaseProjection = Matrix4f()
@@ -136,11 +133,7 @@ class LuminaRenderer {
         }
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val textures = if (terrainReady) HardwarePathTracer.prepareTextureArray(blockAtlas, mc.atlasManager) else null
-        val closedTextureIndices = textures?.retireClosedViews()
-        if (closedTextureIndices != null && closedTextureIndices.isNotEmpty()) {
-            TerrainAccel.invalidateFeatureTextures(closedTextureIndices)
-            features.invalidateTextures(closedTextureIndices)
-        }
+        textures?.retireClosedViews()?.let(features::invalidateTextures)
         val capture = textures?.let { featureCapture.frame(mc, cameraPosition, it) }
         if (terrainReady) {
             TerrainAccel.readRequests(terrain)
@@ -163,9 +156,6 @@ class LuminaRenderer {
         val materialLookup = PbrMaterialAtlases.lookupView
         if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture)
-        }
-        if (pendingSceneDump.getAndSet(false)) {
-            me.snowmii.lumina.debug.FeatureSceneDump.write(mc, features, terrain, capture, textures)
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
@@ -256,16 +246,6 @@ class LuminaRenderer {
         pendingHistoryReset.set(true)
     }
 
-    fun requestSceneDump() {
-        pendingSceneDump.set(true)
-    }
-
-    fun flushPendingSceneDump() {
-        if (pendingSceneDump.getAndSet(false)) {
-            me.snowmii.lumina.debug.FeatureSceneDump.write(mc, features, terrain, null, null)
-        }
-    }
-
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
     fun markBlockChanged(level: ClientLevel, pos: BlockPos) {
@@ -278,9 +258,6 @@ class LuminaRenderer {
     fun markBlockEntityDirty(entity: BlockEntity) = features.markBlockEntityDirty(entity)
 
     fun markEntityDirty(entityId: Int) = features.markEntityDirty(entityId)
-
-    fun tryKeepSettledEntity(entity: Entity, camera: Camera, partialTicks: Float): Boolean =
-        features.tryKeepSettledEntity(entity, camera, partialTicks, mc.levelRenderer.entityRenderDispatcher())
 
     fun markMapFramesDirty(mapId: MapId) = features.markMapFramesDirty(mapId)
 
