@@ -71,6 +71,9 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
     private var texture: GpuTexture? = null
     var textureView: GpuTextureView? = null
         private set
+    private var lookupTexture: GpuTexture? = null
+    var lookupView: GpuTextureView? = null
+        private set
     private val animations = ArrayList<AnimatedSprite>()
 
     fun location(): Identifier = id
@@ -91,14 +94,23 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             val backend = (device as FrontendGpuDeviceAccessor).`lumina$getBackend`() as VulkanDevice
             val destination = backend.createTexture(id.toString(),
                 GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC or GpuTexture.USAGE_TEXTURE_BINDING,
-                GpuFormat.RGBA8_UNORM, width, height, if (packing == null) 2 else 3, mipLevels)
+                GpuFormat.RGBA8_UNORM, width, height, 2, mipLevels)
             texture = destination
             val upload = Upload(device.createCommandEncoder(), width)
-            packing?.lookup()?.use(upload::lookup)
+            val lookup = (packing?.lookup() ?: NativeImage(1, 1, true)).use { pixels ->
+                val lookupDestination = device.createTexture(
+                    "$id lookup", GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_TEXTURE_BINDING,
+                    GpuFormat.RGBA8_UNORM, pixels.width, pixels.height, 1, 1,
+                )
+                lookupTexture = lookupDestination
+                upload.lookup(lookupDestination, pixels)
+                lookupDestination
+            }
             upload.build()
             MemoryLog.mark("atlas.material.upload_recorded")
             Lumina.luminaRenderer.waitForRenderPearl()
             MemoryLog.mark("atlas.material.wait_returned")
+            lookupView = device.createTextureView(lookup)
             textureView = device.createTextureView(destination)
             uploaded = true
         } finally {
@@ -112,10 +124,10 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
     ) {
         private var stagedBytes = 0L
 
-        fun lookup(pixels: NativeImage) {
+        fun lookup(destination: GpuTexture, pixels: NativeImage) {
             val bytes = pixels.width * pixels.height * 4L
             stage(bytes)
-            encoder.writeToTexture(checkNotNull(texture), pixels, 0, 2, 0, 0)
+            encoder.writeToTexture(destination, pixels, 0, 0, 0, 0)
         }
 
         private fun stage(bytes: Long) {
@@ -197,6 +209,10 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         textureView = null
         texture?.close() // RenderPearl defers Vulkan destruction until the submitted work completes.
         texture = null
+        lookupView?.close()
+        lookupView = null
+        lookupTexture?.close()
+        lookupTexture = null
     }
 
     private class AnimatedSprite(

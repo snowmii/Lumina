@@ -1,6 +1,12 @@
 {
   "options.lumina.title": "Lumina Options",
+  "options.lumina.dump_scene": "Dump Scene",
+  "options.lumina.dump_scene.tooltip": "Save a one-shot dump of live entities, block entities, feature meshes, and texture indices to run/logs/.",
   "options.lumina.enabled": "Enable Lumina lighting",
+  "options.lumina.floating_text": "Floating Text",
+  "options.lumina.floating_text.tooltip": "Choose how Lumina renders name tags, scores, and text displays. Raytraced text follows scene lighting and occlusion.",
+  "options.lumina.floating_text.rasterized": "Rasterized",
+  "options.lumina.floating_text.raytraced": "Raytraced",
   "options.lumina.dynamic_geometry": "Dynamic object tracing",
   "options.lumina.dynamic_geometry.tooltip": "Capture and trace dynamic geometry (entities, items, block models) in ray tracing and GI. Disable to measure baseline performance.",
   "options.lumina.auto_exposure": "Auto exposure",

@@ -8,6 +8,7 @@ import org.joml.Vector3f
 
 data class PathTraceFrame(
     val materialAtlas: GpuTextureView,
+    val materialLookup: GpuTextureView,
     val blockAtlas: GpuTextureView,
     val output: GpuTextureView,
     val width: Int,
@@ -34,4 +35,5 @@ data class PathTraceFrame(
     val cameraInWater: Boolean = false,
     val mipBias: Float = 0f,
     val rainWetness: Float = 0f,
+    val visualRevision: Long = 0L,
 )

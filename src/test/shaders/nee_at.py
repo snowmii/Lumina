@@ -49,7 +49,7 @@ def preparation_scaling_checks():
     source = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/NeeAtLights.kt").read_text(encoding="utf-8")
     assert "left.data !== right.data" in source
     assert source.index("val requestedRevision = scene.sceneRevision") < source.index("scene.forEachSectionNeeAtTriangles")
-    assert "srcOffset(9L * 4).dstOffset(9L * 4).size(15L * 4)" in source
+    assert "srcOffset(upload.offset + 9L * 4).dstOffset(9L * 4).size(15L * 4)" in source
     for footprint, expected in ((0.01, 1), (1.0, 1), (16.0, 16), (128.0, 64), (1e6, 64)):
         side = max(1, min(8, ceil(sqrt(footprint))))
         assert side * side == expected
@@ -85,7 +85,7 @@ def stability_checks():
     assert "historyReady = preserveHistory" in kotlin
     assert "oldOffsets[4 + parity]" in kotlin and "oldOffsets[7]" in kotlin
     assert "VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT" in kotlin
-    assert "context.retire(token)" in kotlin
+    assert "context.retire(token, old::close)" in kotlin
     assert "changed && historyReady && it.size <= capacity" in kotlin
     assert "dx * dx + dy * dy + dz * dz" in kotlin
     gi = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/gi/HardwarePathTracer.kt").read_text(encoding="utf-8")
@@ -93,10 +93,10 @@ def stability_checks():
     visibility = (SHADERS / "include/nee_at_visibility.glsl").read_text(encoding="utf-8")
     shadow = function(visibility, "vec3 atTransmittance(")
     assert "0x5fu" in shadow and "AABB" not in shadow
-    assert shadow.index("luminaFlagProxySlot(committedTable >> 1u)") > shadow.index("gl_RayQueryCommittedIntersectionNoneEXT")
+    assert "luminaFlagProxySlot" not in shadow
     query = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
-    resolve = function(query, "LuminaBounceHit luminaResolveHit(")
-    assert "luminaFlagProxySlot(attr.x >> 1u)" in resolve
+    nearest = function(query, "uint luminaTraceNearest(")
+    assert "luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)))" in nearest
     assert gi.index("clearProxyRequests(commandBuffer)") < gi.index('"g-primary-depth"')
     assert gi.index('"g-taker-path"') < gi.index("recordProxyReadback(commandBuffer)")
     assert "if (skyChanged) LuminaFrameProfiler" in gi
@@ -205,7 +205,7 @@ vec3 luminaGlassTransmittance(vec4 texel, vec3 tint, float dist) { return vec3(1
 struct LuminaTriangleRecordBuffer { LuminaTriangleRecord records[2]; };
 struct LuminaGeometryInfo { LuminaTriangleRecordBuffer fallbackRecords; uint quadCount; uint flags; };
 LuminaGeometryInfo geometry[1];
-vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv) { return vec4(0.0); }
+vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) { return vec4(0.0); }
 struct LuminaNearest {
     uint kind;
     uvec2 attr;
@@ -482,6 +482,8 @@ uniform vec4 cameraOffset;
 uniform mat4 feedbackReprojection;
 layout(r32f, binding = 0) uniform readonly image2D outputDepth;
 uniform sampler2D blockAtlas;
+struct LuminaGeometryInfo { uint flags; uint textureIndex; uint layerOffset; };
+vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) { return textureLod(blockAtlas, uv, lod); }
 uniform sampler2DArray luminaMaterialAtlas;
 struct LuminaBounceHit {
     bool blockMaterial; vec3 position; vec3 geometricNormal;

@@ -1,12 +1,15 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.blaze3d.buffers.Std140Builder
+import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.HardwareRayOutput
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
+import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.frame.copyTracedDepth
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.exposure.ExposureMeter
@@ -17,6 +20,7 @@ import me.snowmii.lumina.frame.toDlss
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
+import net.minecraft.client.resources.model.sprite.AtlasManager
 import org.joml.Matrix4f
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
@@ -34,6 +38,7 @@ private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_NEE_MODE = 1024
 internal const val SHARC_MODE = 2048
 private const val MULTI_SAMPLE_MODE = 4096
+private const val OVERLAY_DEPTH_MODE = 1 shl 13
 
 object HardwarePathTracer : AutoCloseable {
     private val dispatchDisabled = System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1"
@@ -49,6 +54,7 @@ object HardwarePathTracer : AutoCloseable {
     private var sharcResolvePipeline: HardwareRayPipeline? = null
     private var primaryDepthPipeline: HardwareRayPipeline? = null
     private var specularMotionPipeline: HardwareRayPipeline? = null
+    @Volatile private var textureArray: TracerTextureArray? = null
     private var takerPipeline: HardwareRayPipeline? = null
     private var takerProfilePipeline: HardwareRayPipeline? = null
     private var pathWave: PathWave? = null
@@ -62,11 +68,11 @@ object HardwarePathTracer : AutoCloseable {
     private var guideOutputs: Map<Int, HardwareRayOutput> = emptyMap()
     var lastDirectGuides: Any? = null
         private set
+    private var renderedDepth: ImageBinding? = null
+    private var overlayDepthImage: ImageBinding? = null
     private val dimensionEpoch = AtomicInteger()
     private var settingsScratch: ByteBuffer? = null
-    private val extraTexturesList = ArrayList<ImageBinding>(2).apply {
-        repeat(2) { add(ImageBinding(0, 0, 0)) }
-    }
+    private var materialTextures = emptyList<ImageBinding>()
     private val extraStorageMap = HashMap<Int, StorageBufferBinding>(8)
     private val storageGuidesMap = HashMap<Int, ImageBinding>(8)
     private val neeAtReprojection = NeeAtReprojection()
@@ -79,6 +85,8 @@ object HardwarePathTracer : AutoCloseable {
                 closeResources()
                 dimensionEpoch.incrementAndGet()
                 context = registered
+                textureArray = TracerTextureArray(registered,
+                    PathTraceLayout.DESCRIPTOR_COUNT - PathTraceLayout.OMITTED_BINDINGS.size)
                 val baseSpecs = intArrayOf(
                     0, 1,
                     RR_GUIDES_MODE, RR_GUIDES_MODE or 1,
@@ -150,6 +158,24 @@ object HardwarePathTracer : AutoCloseable {
         wave.precompile(lights.flatMap { listOf(fixed or it, fixed or it or RR_GUIDES_MODE) })
     }
 
+    @JvmStatic
+    fun clearTexturesAfterAtlasDrain() {
+        textureArray?.clearAfterCompletion()
+        materialTextures = emptyList()
+    }
+
+    internal fun prepareTextureArray(blockAtlas: GpuTextureView, atlases: AtlasManager): TracerTextureArray? =
+        textureArray?.also { it.setBlockAtlas(requireBinding(blockAtlas), atlases) }
+
+    internal fun textureCapacity(): Int = textureArray?.capacity ?: 0
+    internal fun textureUsed(): Int = textureArray?.usedCount ?: 0
+    internal fun textureIndexOf(view: GpuTextureView): Int = textureArray?.indexOf(view) ?: -1
+
+    @JvmStatic
+    fun textureViewClosed() {
+        textureArray?.noteViewClosed()
+    }
+
     fun resetReference() { state?.reference?.invalidate() }
     fun referenceSamples(): Int = state?.reference?.progress?.samples ?: 0
 
@@ -176,6 +202,8 @@ object HardwarePathTracer : AutoCloseable {
         dimensionEpoch.incrementAndGet()
         neeAtReprojection.invalidate()
         lastDirectGuides = null
+        renderedDepth = null
+        overlayDepthImage = null
         radianceReadback?.close()
         radianceReadback = null
         takerOutput?.close()
@@ -210,7 +238,15 @@ object HardwarePathTracer : AutoCloseable {
         return name
     }
 
-    fun render(frame: PathTraceFrame): Boolean {
+    @JvmStatic
+    fun copyOverlayDepth(targetDepth: GpuTextureView, jitterUvX: Float = 0f, jitterUvY: Float = 0f): Boolean {
+        val activeContext = context ?: return false
+        val source = overlayDepthImage ?: return false
+        return copyTracedDepth(activeContext, source, targetDepth, jitterUvX, jitterUvY)
+    }
+
+    fun render(frame: PathTraceFrame, overlayDepth: Boolean = false): Boolean {
+        overlayDepthImage = null
         if (dispatchDisabled) return false
         if (!HardwareRaySupport.available() || frame.width <= 0 || frame.height <= 0) return false
         val activeContext = context ?: return false
@@ -250,12 +286,14 @@ object HardwarePathTracer : AutoCloseable {
                 output.transitionLayoutIfNeeded(commandBuffer)
                 storageGuidesMap.clear()
                 for ((bindingId, guide) in guideOutputs) {
-                    val binding = if (rrGuides || (lights != null && bindingId == PathTraceLayout.DEPTH_OUTPUT_BINDING)) guide.ensure(frame.width, frame.height)
+                    val binding = if (rrGuides || bindingId == PathTraceLayout.DEPTH_OUTPUT_BINDING && (lights != null || overlayDepth)) guide.ensure(frame.width, frame.height)
                         else guide.bindingOrCreateDummy()
                     guide.transitionLayoutIfNeeded(commandBuffer)
                     storageGuidesMap[bindingId] = binding
                 }
                 val storageGuides = storageGuidesMap
+                val depthImage = storageGuides.getValue(PathTraceLayout.DEPTH_OUTPUT_BINDING)
+                val refreshReferenceDepth = overlayDepth && referenceComplete && renderedDepth != depthImage
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_INPUT).use {
                     recordRenderInputBarrier(commandBuffer)
                 }
@@ -290,10 +328,11 @@ object HardwarePathTracer : AutoCloseable {
                     extraStorageMap[PathTraceLayout.PROXY_REQUEST_BINDING] = StorageBufferBinding(
                         accelerationBindings.proxyRequestBufferHandle, 0L, accelerationBindings.proxyRequestSizeBytes,
                     )
-                    val settings = buildSettings(frame, lights != null, activeState.reference.progress, referenceTarget)
+                    val settings = buildSettings(frame, lights != null, activeState.reference.progress, referenceTarget,
+                        accelerationBindings.terrainInstanceCount)
                     extraStorageMap[PathTraceLayout.SKY_CACHE_BINDING] = StorageBufferBinding(activeState.skyCache.handle())
                     val wave = pathWave.takeUnless { megakernel }
-                    val primaryHitsBuffer = if (lights != null || wave != null) activeState.primaryHits(frame.width, frame.height)
+                    val primaryHitsBuffer = if (lights != null || wave != null || refreshReferenceDepth) activeState.primaryHits(frame.width, frame.height)
                         else activeState.unusedStorage.handle()
                     extraStorageMap[PathTraceLayout.PRIMARY_HIT_BINDING] = StorageBufferBinding(primaryHitsBuffer)
                     extraStorageMap[PathTraceLayout.SHARC_STORAGE_BINDING] =
@@ -324,11 +363,13 @@ object HardwarePathTracer : AutoCloseable {
                     } else 1
                     val bounceLimit = if (frame.takerMaxBounces <= 0) 0 else frame.takerMaxBounces.coerceAtMost(LuminaConfig.MAX_TAKER_MAX_BOUNCES)
                     val waveFrame = PathWaveFrame(frame.width, frame.height, pathSpec)
+                    val overlayMode = if (overlayDepth && !rrGuides && lights == null) OVERLAY_DEPTH_MODE else 0
                     wave?.useSettingsOf(taker)
 
                     if (wave != null && !referenceComplete) {
-                        wave.traceCamera(commandBuffer, waveFrame, sample = 0)
-                    } else if (lights != null) {
+                        val cameraFrame = if (overlayMode == 0) waveFrame else waveFrame.copy(spec = pathSpec or overlayMode)
+                        wave.traceCamera(commandBuffer, cameraFrame, sample = 0)
+                    } else if (lights != null || refreshReferenceDepth) {
                         primaryDepth.useSettingsOf(taker)
                         LuminaFrameProfiler.gpu(commandBuffer, "g-primary-depth").use {
                             primaryDepth.dispatch(commandBuffer, frame.width, frame.height)
@@ -405,7 +446,7 @@ object HardwarePathTracer : AutoCloseable {
                             activeTaker.useSettingsOf(taker)
                             updateBindings(activeTaker, storageOutput, accelerationBindings, storageGuides, profileBuffer)
                         }
-                        activeTaker.specialization = pathSpec
+                        activeTaker.specialization = if (referenceComplete) pathSpec else pathSpec or overlayMode
                         LuminaFrameProfiler.gpu(commandBuffer, "g-taker-path").use {
                             activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = 0)
                         }
@@ -469,6 +510,9 @@ object HardwarePathTracer : AutoCloseable {
                 val token = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_SUBMIT).use {
                     activeContext.enqueueOnEngineEncoder(commandBuffer)
                 }
+                if (!referenceComplete) renderedDepth = depthImage.takeIf { rrGuides || lights != null || overlayDepth }
+                if (refreshReferenceDepth) renderedDepth = depthImage
+                if (overlayDepth) overlayDepthImage = renderedDepth
                 me.snowmii.lumina.debug.ReferenceScenario.rendered(frame.width, frame.height)
                 accelerationBindings.markSubmitted(token)
                 lights?.submitted(token)
@@ -482,6 +526,8 @@ object HardwarePathTracer : AutoCloseable {
             }.onFailure { error ->
                 neeAtReprojection.invalidate()
                 state?.invalidate()
+                renderedDepth = null
+                overlayDepthImage = null
                 logger.warn("Primary-surface path tracing failed", error)
             }.getOrDefault(false)
         } finally {
@@ -493,8 +539,8 @@ object HardwarePathTracer : AutoCloseable {
         frame: PathTraceFrame, activeState: PathTraceState, commandBuffer: VkCommandBuffer,
         lights: NeeAtLights?, skyChanged: Boolean,
     ) {
-        extraTexturesList[0] = requireBinding(frame.blockAtlas)
-        extraTexturesList[1] = requireBinding(frame.materialAtlas)
+        checkNotNull(textureArray).setBlockAtlas(requireBinding(frame.blockAtlas))
+        materialTextures = listOf(requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup))
         extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
             lights?.prepare(commandBuffer, frame, requireNotNull(frame.neeAtScene), skyChanged)
                 ?: activeState.unusedStorage.handle()
@@ -524,7 +570,7 @@ object HardwarePathTracer : AutoCloseable {
                 geometryTable = accelerationBindings.geometryTableHandle,
                 geometryTableOffset = accelerationBindings.geometryTableOffset,
                 geometryTableSize = accelerationBindings.geometryTableSize,
-                extraTextures = extraTexturesList,
+                extraTextures = materialTextures,
                 extraStorageBuffers = extraStorageMap,
                 extraStorageImages = storageGuides,
             )
@@ -536,6 +582,7 @@ object HardwarePathTracer : AutoCloseable {
         neeAt: Boolean,
         referenceProgress: ReferenceProgress,
         referenceTarget: Int?,
+        terrainInstanceCount: Int,
     ): ByteBuffer {
         val buffer = settingsScratch?.clear()
             ?: MemoryUtil.memAlloc(HardwareRayPipeline.SETTINGS_SIZE).also { settingsScratch = it }
@@ -570,7 +617,7 @@ object HardwarePathTracer : AutoCloseable {
                         (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
                     priorSamples,
                 )
-                .putVec4(LuminaConfig.waterTyndallDensity.toFloat(), 0f, 0f, 0f)
+                .putIVec4(LuminaConfig.waterTyndallDensity.toFloat().toRawBits(), terrainInstanceCount, 0, 0)
                 .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, frame.mipBias)
                 .putVec4(
                     frame.skylight.sunDirection.x,
@@ -660,6 +707,7 @@ object HardwarePathTracer : AutoCloseable {
             extraStorageBufferBindings = PathTraceLayout.STORAGE_BINDINGS,
             omittedBindings = PathTraceLayout.OMITTED_BINDINGS,
             bindingSource = bindingSource,
+            textureArray = checkNotNull(textureArray),
         )
 
     private fun closeResources() {
@@ -686,6 +734,9 @@ object HardwarePathTracer : AutoCloseable {
         takerProfilePipeline = null
         pathWave?.close()
         pathWave = null
+        textureArray?.close()
+        textureArray = null
+        materialTextures = emptyList()
         takerProfiler?.close()
         takerProfiler = null
         exposureMeter?.close()

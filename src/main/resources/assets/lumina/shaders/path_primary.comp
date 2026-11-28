@@ -7,11 +7,16 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"
 
+AtFeedback readPrimaryFeedback(ivec2 pixel, ivec2 size, float primaryDepth) {
+    if (!atEnabled()) return atEmptyFeedback();
+    uint feedbackSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xF3D0u);
+    at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(primaryDepth);
+    return atReadReprojectedFeedback(pixel, primaryDepth, feedbackSeed);
+}
+
 void writePrimaryFeedback(ivec2 pixel, ivec2 size, float primaryDepth) {
     if (atEnabled()) {
-        uint feedbackSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xF3D0u);
-        at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(primaryDepth);
-        atWriteFeedback(at[11], atPixel(pixel), 3u, atReadReprojectedFeedback(pixel, primaryDepth, feedbackSeed));
+        atWriteFeedback(at[11], atPixel(pixel), 3u, readPrimaryFeedback(pixel, size, primaryDepth));
     }
 }
 
@@ -32,16 +37,16 @@ void writeMissGuides(ivec2 pixel, ivec2 size, vec3 throughput, bool hadTir, bool
                 throughput, vec3(aux), 0.0);
             writeSpecularGuideStart(pixel, totalBounceLimit() > 0, imageLoad(specularHitDistance, pixel).z);
         } else {
-            writePrimaryRrGuides(pixel, missVertex(), 0.0);
+            writePrimaryRrGuides(pixel, missVertex(), 0.0, true);
             writeSpecularGuideStart(pixel, false, 0.0);
         }
     }
     writePrimaryFeedback(pixel, size, 0.0);
 }
 
-void writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 throughput,
+AtFeedback writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 throughput,
     bool hadTir, bool crossedDielectric, float aux) {
-    if (stepSample() != 0u) return;
+    if (stepSample() != 0u) return atEmptyFeedback();
     float primaryDepth = !(rrGuides || atEnabled()) ? 0.0
         : crossedDielectric && !hadTir ? imageLoad(outputDepth, pixel).r
         : primaryFeedbackDepth(vertex);
@@ -55,15 +60,17 @@ void writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 through
             vec3 specular = vec3(aux) + throughput * (dot(vertex.shadingNormal, vertex.outgoing) > 0.0
                 ? directionalSpecularGuide(vertex.material, vertex.shadingNormal, vertex.outgoing)
                 : vec3(0.0));
-            storeRrGuides(pixel, primaryDepth, vertex.shadingNormal, 0.0,
+            bool dielectricGuide = aux > 0.0;
+            storeRrSurfaceGuides(pixel, vertex.shadingNormal, dielectricGuide ? 0.0 : rrMaterialRoughness(vertex),
                 diffuse, specular, dot(vertex.emission, vertex.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0);
-            writeSpecularGuideStart(pixel, totalBounceLimit() > 0, imageLoad(specularHitDistance, pixel).z);
+            writeSpecularGuideStart(pixel, totalBounceLimit() > 0 && (dielectricGuide || specularGuideSurface(vertex)),
+                dielectricGuide ? imageLoad(specularHitDistance, pixel).z : 0.0);
         } else {
-            writePrimaryRrGuides(pixel, vertex, primaryDepth);
+            writePrimaryRrGuides(pixel, vertex, primaryDepth, false);
             writeSpecularGuideStart(pixel, totalBounceLimit() > 0 && specularGuideSurface(vertex), 0.0);
         }
     }
-    writePrimaryFeedback(pixel, size, primaryDepth);
+    return readPrimaryFeedback(pixel, size, primaryDepth);
 }
 
 void main() {
@@ -128,7 +135,7 @@ void main() {
             writeMissGuides(pixel, size, throughput, hadTir, crossedDielectric, aux);
             pathStoreVec3(PATH_RADIANCE, throughput * evaluateSky(direction));
         } else {
-            writeSurfaceGuides(pixel, size, vertex, throughput, hadTir, crossedDielectric, aux);
+            AtFeedback primaryFeedback = writeSurfaceGuides(pixel, size, vertex, throughput, hadTir, crossedDielectric, aux);
 
             uint seed = storedCamera
                 ? pathLoad(PATH_SEED)
@@ -159,6 +166,9 @@ void main() {
                         : vec3(0.0);
                     vec3 walkThroughput = throughput * vertex.material.diffuseAlbedo * (vec3(1.0) - entrySpecular)
                         * (totalDiff / max(pDiffuse, 1.0e-8));
+                    if (stepSample() == 0u && atEnabled()) {
+                        atWriteFeedback(at[11], atPixel(pixel), 3u, primaryFeedback);
+                    }
                     pathStoreVec3(PATH_RADIANCE, radiance);
                     pathStoreVec3(PATH_POSITION, vertex.position);
                     pathStore(PATH_AUX, pathPackDirection(vertex.geometricNormal));
@@ -175,10 +185,21 @@ void main() {
             if (!walkPending) {
                 bool currentNee = atEnabled() && !luminaExactDelta(vertex.material);
                 bool localAvailable = false;
+                uint feedbackLight = AT_NONE;
+                float feedbackScore = 0.0;
                 if (currentNee && neeScale > 0.0) {
-                    vec3 direct = pathEvaluateInlineNee(pixel, size, vertex, max(traceParams.x, 0.001),
-                        hasContinuation, diffuseContinues, 0x5AD0u, localAvailable, seed);
+                    vec3 direct = pathEvaluateInlineNeeScored(pixel, size, vertex, max(traceParams.x, 0.001),
+                        hasContinuation, diffuseContinues, localAvailable, seed, feedbackLight, feedbackScore);
                     if (luminaFinite(direct)) radiance += throughput * neeScale * direct;
+                }
+                if (stepSample() == 0u && atEnabled()) {
+                    if (feedbackScore > 0.0) {
+                        uint feedbackSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0x5AD0u);
+                        atFeedbackAdd(primaryFeedback, feedbackLight, feedbackScore, feedbackSeed);
+                    }
+                    atWriteFeedback(at[11], atPixel(pixel), 3u, primaryFeedback);
+                } else if (feedbackScore > 0.0) {
+                    pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, 0x5AD0u);
                 }
                 pathStoreVec3(PATH_RADIANCE, radiance);
 

@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.BufferSlice
 import me.snowmii.lumina.vk.ImageBinding
@@ -39,7 +40,7 @@ internal val PIPELINE_STATS = java.lang.Boolean.getBoolean("lumina.profile.pipel
 
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
 
-class HardwareRayPipeline(
+internal class HardwareRayPipeline(
     private val context: VulkanContext,
     val shaderResource: String,
     private val descriptorCount: Int,
@@ -49,6 +50,7 @@ class HardwareRayPipeline(
     private val extraStorageImageBindings: Set<Int> = PathTraceLayout.STORAGE_IMAGE_BINDINGS,
     private val omittedBindings: Set<Int> = emptySet(),
     private val bindingSource: HardwareRayPipeline? = null,
+    private val textureArray: TracerTextureArray? = null,
 ) : AutoCloseable {
     private val device: VkDevice = context.requireVkDevice()
     private var shaderModule: Long
@@ -58,21 +60,27 @@ class HardwareRayPipeline(
     private var pipeline = 0L
     private val sampler: Long
     private var settings: BufferSlice? = null
+    private val reusableBindings = FrameBindings()
     private var frameBindings: FrameBindings? = null
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
     }
     private val presentBindings = (0..<descriptorCount).filter { it !in omittedBindings }
+    private val textureSamplerBinding = if (textureArray != null) PathTraceLayout.TEXTURE_SAMPLER_BINDING else -1
     private val bindingTypes = presentBindings.map { binding ->
         when (binding) {
             0 -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
             4 -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+            textureSamplerBinding -> VK10.VK_DESCRIPTOR_TYPE_SAMPLER
             tlasBinding -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
             in storageBufferBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
             in extraStorageImageBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
             else -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
         }
+    }
+    private val textureSlotCount = presentBindings.indices.count {
+        presentBindings[it] >= 5 && bindingTypes[it] == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
     }
 
     init {
@@ -125,30 +133,57 @@ class HardwareRayPipeline(
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
     ) {
         check(bindingSource == null) { "$shaderResource binds the descriptors of ${bindingSource?.shaderResource}" }
-        val textureSlots = (5..<descriptorCount).count {
-            it !in storageBufferBindings && it !in extraStorageImageBindings && it != tlasBinding && it !in omittedBindings
-        }
-        check(extraTextures.size == textureSlots) { "expected $textureSlots textures, got ${extraTextures.size}" }
+        check(extraTextures.size == textureSlotCount) { "expected $textureSlotCount textures, got ${extraTextures.size}" }
         check(extraStorageBuffers.keys == extraStorageBufferBindings) {
             "expected storage buffers $extraStorageBufferBindings, got ${extraStorageBuffers.keys}"
         }
         check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
-        frameBindings = FrameBindings(albedo, normal, output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
-            extraTextures.toList(), extraStorageBuffers.toMap(), extraStorageImages.toMap())
+        reusableBindings.update(
+            albedo, normal, output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
+            extraTextures, extraStorageBuffers, extraStorageImages,
+        )
+        frameBindings = reusableBindings
     }
 
-    private data class FrameBindings(
-        val albedo: ImageBinding?,
-        val normal: ImageBinding?,
-        val output: ImageBinding,
-        val tlas: Long,
-        val geometryTable: Long,
-        val geometryTableOffset: Long,
-        val geometryTableSize: Long,
-        val extraTextures: List<ImageBinding>,
-        val extraStorageBuffers: Map<Int, StorageBufferBinding>,
-        val extraStorageImages: Map<Int, ImageBinding>,
-    )
+    private class FrameBindings {
+        var albedo: ImageBinding? = null
+        var normal: ImageBinding? = null
+        lateinit var output: ImageBinding
+        var tlas: Long = 0L
+        var geometryTable: Long = 0L
+        var geometryTableOffset: Long = 0L
+        var geometryTableSize: Long = 0L
+        val extraTextures = ArrayList<ImageBinding>()
+        val extraStorageBuffers = Int2ObjectOpenHashMap<StorageBufferBinding>()
+        val extraStorageImages = Int2ObjectOpenHashMap<ImageBinding>()
+
+        fun update(
+            albedo: ImageBinding?,
+            normal: ImageBinding?,
+            output: ImageBinding,
+            tlas: Long,
+            geometryTable: Long,
+            geometryTableOffset: Long,
+            geometryTableSize: Long,
+            textures: List<ImageBinding>,
+            storageBuffers: Map<Int, StorageBufferBinding>,
+            storageImages: Map<Int, ImageBinding>,
+        ) {
+            this.albedo = albedo
+            this.normal = normal
+            this.output = output
+            this.tlas = tlas
+            this.geometryTable = geometryTable
+            this.geometryTableOffset = geometryTableOffset
+            this.geometryTableSize = geometryTableSize
+            extraTextures.clear()
+            extraTextures.addAll(textures)
+            extraStorageBuffers.clear()
+            extraStorageBuffers.putAll(storageBuffers)
+            extraStorageImages.clear()
+            extraStorageImages.putAll(storageImages)
+        }
+    }
 
     private fun writeStorageBuffer(
         stack: MemoryStack,
@@ -214,6 +249,7 @@ class HardwareRayPipeline(
             for (binding in 5..<descriptorCount) {
                 when (binding) {
                     in omittedBindings -> Unit
+                    textureSamplerBinding -> writeSampler(stack, writes.get(), binding, owner.sampler)
                     tlasBinding -> writeAccelerationStructure(stack, writes.get(), binding, bindings.tlas)
                     geometryTableBinding -> writeStorageBuffer(stack, writes.get(), binding,
                         bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize)
@@ -228,6 +264,10 @@ class HardwareRayPipeline(
             KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
                 commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, writes.flip(),
             )
+            textureArray?.let {
+                VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
+                    pipelineLayout, 1, stack.longs(it.set), null)
+            }
             VK10.vkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, stack.ints(phase))
         }
     }
@@ -253,6 +293,12 @@ class HardwareRayPipeline(
         write.descriptorCount(1)
         write.descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
         write.pImageInfo(info)
+    }
+
+    private fun writeSampler(stack: MemoryStack, write: VkWriteDescriptorSet, binding: Int, sampler: Long) {
+        val info = VkDescriptorImageInfo.calloc(1, stack).sampler(sampler)
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET).dstBinding(binding).descriptorCount(1)
+            .descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo(info)
     }
 
     private fun writeStorageImage(
@@ -308,25 +354,17 @@ class HardwareRayPipeline(
         }
     }
 
-    private fun createPipelineLayout(setLayout: Long): Long {
-        val createInfo = VkPipelineLayoutCreateInfo.calloc()
-        val handle = MemoryUtil.memAllocLong(1)
-        val setLayouts = MemoryUtil.memAllocLong(1).put(0, setLayout)
-        return try {
-            createInfo.sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-            createInfo.pSetLayouts(setLayouts)
-            MemoryStack.stackPush().use { stack ->
-                val range = org.lwjgl.vulkan.VkPushConstantRange.calloc(1, stack)
-                range[0].stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(4)
-                createInfo.pPushConstantRanges(range)
-                VulkanMemory.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
-            }
-            handle.get(0)
-        } finally {
-            createInfo.free()
-            MemoryUtil.memFree(setLayouts)
-            MemoryUtil.memFree(handle)
-        }
+    private fun createPipelineLayout(setLayout: Long): Long = MemoryStack.stackPush().use { stack ->
+        val setLayouts = textureArray?.let { stack.longs(setLayout, it.layout) } ?: stack.longs(setLayout)
+        val range = org.lwjgl.vulkan.VkPushConstantRange.calloc(1, stack)
+        range[0].stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(4)
+        val createInfo = VkPipelineLayoutCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
+            .pSetLayouts(setLayouts)
+            .pPushConstantRanges(range)
+        val handle = stack.mallocLong(1)
+        VulkanMemory.checkVk(VK10.vkCreatePipelineLayout(device, createInfo, null, handle), "vkCreatePipelineLayout")
+        handle[0]
     }
 
     var specialization: Int = 0

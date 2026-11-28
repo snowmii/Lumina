@@ -2,15 +2,23 @@ package me.snowmii.lumina.mixin.vulkan;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
+import me.snowmii.lumina.engine.gi.HardwarePathTracer;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(VulkanGpuTextureView.class)
 public abstract class VulkanGpuTextureViewMixin {
+    @Inject(method = "close", at = @At("RETURN"))
+    private void lumina$textureViewClosed(CallbackInfo ci) {
+        HardwarePathTracer.textureViewClosed();
+    }
+
     @Shadow
     public abstract VulkanGpuTexture texture();
 

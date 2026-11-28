@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import com.mojang.blaze3d.vertex.VertexSorting
+import me.snowmii.lumina.engine.geometry.CaptureScratch
 import me.snowmii.lumina.engine.geometry.captureSectionMeshes
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.SectionBufferBuilderPack
@@ -11,6 +12,7 @@ import net.minecraft.core.SectionPos
 import net.minecraft.util.Util
 import net.minecraft.world.phys.Vec3
 import org.slf4j.LoggerFactory
+import java.util.WeakHashMap
 
 /**
  * Compiler for ray-requested sections. Only the vertex meshes are read, so `SectionCompilerMixin` skips
@@ -32,9 +34,18 @@ internal fun sectionDistanceSqr(key: Long, eye: Vec3): Double {
     return dx * dx + dy * dy + dz * dz
 }
 
+internal interface SectionMeshingPool {
+    fun `lumina$packCapacity`(): Int
+}
+
 /** Runs one compile and ray-mesh capture per acquired vanilla buffer pack. */
 internal object RequestedSectionMesher {
     private val logger = LoggerFactory.getLogger("lumina-mesher")
+    private val scratchByPack = WeakHashMap<SectionBufferBuilderPack, CaptureScratch>()
+
+    fun retainedScratchBytes(): Long = synchronized(scratchByPack) {
+        scratchByPack.values.sumOf { it.retainedBytes }
+    }
 
     fun compiler(): SectionCompiler = RayOnlySectionCompiler(Minecraft.getInstance())
 
@@ -66,7 +77,8 @@ internal object RequestedSectionMesher {
         val results = compiler.compile(origin, region, VertexSorting.DISTANCE_TO_ORIGIN, pack)
         try {
             var packet: SectionBuildPacket? = null
-            captureSectionMeshes(region, origin.origin(), results) { packet = packSectionBuild(key, it) }
+            val scratch = synchronized(scratchByPack) { scratchByPack.getOrPut(pack, ::CaptureScratch) }
+            captureSectionMeshes(region, origin.origin(), results, scratch) { packet = packSectionBuild(key, it) }
             packet
         } finally {
             results.release()

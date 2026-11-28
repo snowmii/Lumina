@@ -12,10 +12,8 @@ vec3 luminaAtlasSrgbToLinear(vec3 color) {
     return mix(high, low, cutoff);
 }
 
-vec3 luminaDirectBrightness(vec4 texel, float emissionLevel, float intensityScale) {
-    if (!luminaHasBrightness(emissionLevel)) return vec3(0.0);
-    return luminaAtlasSrgbToLinear(texel.rgb) * texel.a * emissionLevel * intensityScale;
-}
+// Minecraft's ARGB.color(0.5f, ...) truncates to 127/255 (~0.498) for discrete name-tag glyphs.
+const float LUMINA_FEATURE_OPAQUE_ALPHA = 127.0 / 255.0;
 
 bool luminaCutoutCovered(float alpha) { return alpha >= 0.5; }
 

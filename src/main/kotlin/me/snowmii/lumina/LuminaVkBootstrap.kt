@@ -73,15 +73,20 @@ object LuminaVkBootstrap {
                     "micromap"
                 ),
                 VulkanFeature(
-                    VulkanPNextStruct(VkPhysicalDeviceVulkan12Features::class.java),
-                    "bufferDeviceAddress"
-                ),
-                VulkanFeature(
                     VulkanPNextStruct(VkPhysicalDeviceShaderAtomicFloatFeaturesEXT::class.java),
                     "shaderBufferFloat32AtomicAdd"
                 ),
             ),
         )
+        val vulkan12 = VulkanPNextStruct(VkPhysicalDeviceVulkan12Features::class.java)
+        for (feature in listOf(
+            "bufferDeviceAddress",
+            "runtimeDescriptorArray",
+            "shaderSampledImageArrayNonUniformIndexing",
+            "descriptorBindingPartiallyBound",
+            "descriptorBindingSampledImageUpdateAfterBind",
+            "descriptorBindingVariableDescriptorCount",
+        )) features.add(VulkanFeature(vulkan12, feature))
         VulkanContext.onRegistered {
             HardwareRaySupport.contextReady = true
             HardwareRaySupport.refreshEnabled()

@@ -29,6 +29,19 @@ class ReferenceAccumulationTest {
     }
 
     @Test
+    fun featureRevisionResetsAccumulationWithoutATerrainChange() {
+        val progress = ReferenceProgress()
+        progress.updateScene(terrainRevision = 1L, visualRevision = 1L)
+        while (progress.priorSamples < 0) progress.submitted(2)
+        progress.submitted(2)
+        progress.updateScene(terrainRevision = 1L, visualRevision = 1L)
+        assertEquals(1, progress.samples)
+        progress.updateScene(terrainRevision = 1L, visualRevision = 2L)
+        assertEquals(0, progress.samples)
+        assertEquals(-1, progress.priorSamples)
+    }
+
+    @Test
     fun feedbackTracksPreviousJitterWithoutChangingDlssMotion() {
         val baseProjection = Matrix4f().perspective(1.1f, 1.5f, 1000f, .1f, true)
         val previous = cameraFrame().copy(
@@ -71,7 +84,7 @@ class ReferenceAccumulationTest {
             override fun getHeight(level: Int) = 64
             override fun close() = Unit
         }
-        return PathTraceFrame(unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
+        return PathTraceFrame(unused, unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
             Vector3f(15.75f, 0f, 0f), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1,
             rrHistoryReset = true)
     }

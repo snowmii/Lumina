@@ -2,7 +2,10 @@ package me.snowmii.lumina.debug
 
 import com.mojang.blaze3d.systems.RenderSystem
 import com.sun.management.OperatingSystemMXBean
+import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.engine.accel.RequestedSectionMesher
 import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -62,16 +65,22 @@ internal object MemoryLog {
                 VulkanContext.getCurrent()?.requireVkDevice()?.let(GpuMemoryLedger::sampleHeaps)
             } else null
             val terrain = if (heaps != null) TerrainAccel.memorySummary() else null
+            val textureCapacity = if (heaps != null) HardwarePathTracer.textureCapacity() else 0
+            val scratch = if (renderThread) RequestedSectionMesher.retainedScratchBytes() else 0L
+            val packets = if (renderThread) Lumina.luminaRenderer.terrainQueuedPacketBytes() else 0L
             worker.execute {
                 try {
                     val sampleTime = Instant.now()
                     val gpu = when {
-                        heaps != null -> "${GpuMemoryLedger.describe(heaps)}; $terrain"
+                        heaps != null -> "${GpuMemoryLedger.describe(heaps)}; $terrain; tracer-texture-capacity=$textureCapacity"
                         renderThread -> "no-device"
                         else -> "not-render-thread"
                     }
+                    val description = if (renderThread) {
+                        "${sample()} terrain-capture-scratch=$scratch B terrain-queued-packets=$packets B"
+                    } else sample()
                     logger.info("phase={} utc={} {} vulkan heaps (usage/budget MiB)={} sample-utc={}",
-                        phase, timestamp, sample(), gpu, sampleTime)
+                        phase, timestamp, description, gpu, sampleTime)
                 } catch (failure: Exception) {
                     logger.warn("Unable to sample memory at {}", phase, failure)
                 } finally {

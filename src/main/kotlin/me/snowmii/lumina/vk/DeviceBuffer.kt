@@ -126,6 +126,22 @@ class DeviceBuffer private constructor(
         fun createStaging(device: VkDevice, size: Long): DeviceBuffer =
             createHostVisible(device, size, VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
 
+        internal fun createDevicePreferredStaging(device: VkDevice, size: Long): DeviceBuffer = try {
+            create(
+                device, size, VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, deviceAddress = false,
+                Placement(
+                    usage = Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                    flags = Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT or
+                        Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT or
+                        Vma.VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+                    required = VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                    preferred = VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                ),
+            )
+        } catch (_: GpuMemoryExhaustedException) {
+            createStaging(device, size)
+        }
+
         @JvmStatic
         fun createHostVisible(
             device: VkDevice,

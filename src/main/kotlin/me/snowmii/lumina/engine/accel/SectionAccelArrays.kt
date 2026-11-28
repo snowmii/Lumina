@@ -48,18 +48,27 @@ data class SectionAccelArrays(
     companion object { val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0) }
 }
 
-data class PreparedBlas(val vertices: FloatArray, val opaqueTriCount: Int, val geometryCounts: IntArray) {
-    val triangleCount: Int get() = geometryCounts.sum()
-    companion object { val EMPTY = PreparedBlas(FloatArray(0), 0, IntArray(0)) }
+internal data class BlasGeometry(
+    val triangleCount: Int,
+    val opaque: Boolean,
+    val quadCount: Int = 0,
+    val textureIndex: Int = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+    val flags: Int = 0,
+    val layerOffset: Int = 0,
+) {
+    val recordBytes: Long get() = (triangleCount - quadCount) * TriangleRecord.BYTES.toLong()
+}
+
+internal class PreparedBlas(val vertices: FloatArray, val geometries: List<BlasGeometry>) {
+    val triangleCount: Int get() = geometries.sumOf { it.triangleCount }
 }
 
 internal fun prepareBlas(accel: SectionAccelArrays): PreparedBlas {
-    val counts = when {
-        accel.opaqueTriCount > 0 && accel.nonOpaqueTriCount > 0 -> intArrayOf(accel.opaqueTriCount, accel.nonOpaqueTriCount)
-        accel.opaqueTriCount > 0 -> intArrayOf(accel.opaqueTriCount)
-        else -> intArrayOf(accel.nonOpaqueTriCount)
+    val geometries = buildList {
+        if (accel.opaqueTriCount > 0) add(BlasGeometry(accel.opaqueTriCount, true, accel.opaqueQuadCount))
+        if (accel.nonOpaqueTriCount > 0) add(BlasGeometry(accel.nonOpaqueTriCount, false, accel.nonOpaqueQuadCount))
     }
-    return PreparedBlas(accel.vertices, accel.opaqueTriCount, counts)
+    return PreparedBlas(accel.vertices, geometries)
 }
 
 internal fun packSectionBuild(key: Long, packed: PackedTriangles): SectionBuildPacket {
@@ -67,8 +76,9 @@ internal fun packSectionBuild(key: Long, packed: PackedTriangles): SectionBuildP
     val prepared = prepareBlas(accel)
     val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
         else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
-    val sizing = BlasSizer.querySizing(prepared.geometryCounts, prepared.opaqueTriCount, opacity)
-    return SectionBuildPacket(key, accel, prepared, sizing, opacity, sectionNeeAtTriangles(accel))
+    val sizing = BlasSizer.querySizing(prepared.geometries, opacity)
+    return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, sectionNeeAtTriangles(accel),
+        glass = accel.triangleCount != 0 && accel.mayContainGlass())
 }
 
 internal fun emitterCell(v: FloatArray, b: Int): Int {

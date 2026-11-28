@@ -28,7 +28,8 @@ internal class PbrAtlasPacking private constructor(
     fun lookup(): NativeImage {
         val columns = baseWidth shr mip
         val cells = columns * (baseHeight shr mip)
-        val image = NativeImage(width, Mth.positiveCeilDiv(cells + 1, width), true)
+        val lookupWidth = minOf(width, cells + 1)
+        val image = NativeImage(lookupWidth, Mth.positiveCeilDiv(cells + 1, lookupWidth), true)
         try {
             image.setPixel(0, 0, (0xa7 shl 24) or (Integer.numberOfTrailingZeros(baseWidth) shl 16) or
                 (Integer.numberOfTrailingZeros(baseHeight) shl 8) or mip)
@@ -43,7 +44,7 @@ internal class PbrAtlasPacking private constructor(
                 val yEnd = Mth.positiveCeilDiv(sprite.y + sprite.height + 2 * sprite.padding, 1 shl mip)
                 for (y in y0..<yEnd) for (x in x0..<xEnd) {
                     val index = 1 + y * columns + x
-                    image.setPixel(index % width, index / width, packed)
+                    image.setPixel(index % lookupWidth, index / lookupWidth, packed)
                 }
             }
             return image

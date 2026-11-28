@@ -177,9 +177,21 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
     return chosen.light != AT_NONE && chosenWeight > 0.0;
 }
 
-float atShadowDistance(AtLightSample chosen, float remaining) {
-    if (chosen.light < AT_DISTANT) return remaining;
-    return min(remaining, max(chosen.distance * 0.9985, chosen.distance - 0.005));
+float atShadowDistance(float distance, float remaining) {
+    return min(remaining, max(distance * 0.9995, distance - LUMINA_RAY_ORIGIN_MAX));
+}
+
+vec3 atShadowTransmittance(vec3 position, vec3 geometricNormal, AtLightSample chosen, float remaining) {
+    vec3 origin = luminaOffsetRayOrigin(position, geometricNormal, chosen.direction);
+    if (chosen.light < AT_DISTANT) {
+        return atTransmittance(origin, chosen.direction, remaining);
+    }
+    vec3 toTarget = (position + chosen.direction * chosen.distance) - origin;
+    float dist = length(toTarget);
+    if (dist <= LUMINA_RAY_ORIGIN_EPSILON || dot(toTarget, chosen.direction) <= 0.0) {
+        return vec3(1.0);
+    }
+    return atTransmittance(origin, toTarget / dist, atShadowDistance(dist, remaining));
 }
 
 vec3 atChosenEmitted(AtLightSample chosen, float sunTarget, float exposure) {

@@ -65,7 +65,7 @@ bool sharcWarm(uint entry) {
     uint meta = sharc[b + 2u];
     if ((meta & SHARC_TRUSTED) == 0u) return false;
     if ((meta & SHARC_IDLE_MASK) >= (SHARC_TOUCH_IDLE << 16u)) {
-        uint frameCount = atomicLoad(sharc[b + 6u], gl_ScopeDevice, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+        uint frameCount = sharc[b + 6u];
         if ((frameCount & SHARC_TOUCHED) == 0u) atomicOr(sharc[b + 6u], SHARC_TOUCHED);
     }
     return true;

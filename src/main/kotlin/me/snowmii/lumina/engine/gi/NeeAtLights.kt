@@ -41,6 +41,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var pendingRemap: IntArray? = null
     private var historyReady = false
     private var parity = 0
+    private val header = IntArray(HEADER_WORDS)
     private val copySources = ArrayList<DeviceBuffer>()
     private var environmentReady = false
     var environmentUpdateRequired = true
@@ -60,11 +61,15 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         if (existing != null && existing.size() >= requiredBytes) {
             return@synchronized existing
         }
-        existing?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
-        val replacement = DeviceBuffer.createStaging(device, maxOf(requiredBytes, (existing?.size() ?: 0L) * 2))
+        val targetBytes = maxOf(nextPowerOfTwo(requiredBytes), (existing?.size() ?: 0L) * 2L)
+        val replacement = DeviceBuffer.createDevicePreferredStaging(device, targetBytes)
         catalogStaging[slot] = replacement
+        existing?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
         replacement
     }
+
+    private fun nextPowerOfTwo(bytes: Long): Long =
+        if (bytes <= 1L) bytes else java.lang.Long.highestOneBit(bytes - 1L) shl 1
 
     fun invalidate() {
         historyReady = false
@@ -174,7 +179,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             val minimumBytes = layout(frame.width, frame.height, catalog.lightCount).last().toLong() * 4
             require(minimumBytes <= maxStorageRange) { "NEE-AT needs $minimumBytes bytes, maxStorageBufferRange is $maxStorageRange" }
             var lower = catalog.lightCount
-            var upper = minOf(maxOf(capacity, catalog.lightCount * 2, 16_384),
+            val grownCapacity = nextPowerOfTwo(maxOf(catalog.lightCount.toLong(), capacity.toLong())).toInt()
+            var upper = minOf(maxOf(capacity, grownCapacity, INITIAL_LIGHT_CAPACITY),
                 NeeAtCatalog.MAX_TRIANGLES + NeeAtCatalog.DISTANT_LIGHTS)
             while (lower < upper) {
                 val middle = lower + (upper - lower + 1) / 2
@@ -222,7 +228,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val remap = pendingRemap?.takeIf { changed && historyReady && it.size <= capacity }
         if (changed && pendingRemap != null && remap == null) historyReady = false
         pendingRemap = null
-        val header = IntArray(HEADER_WORDS)
+        header.fill(0)
         header[0] = catalog.lightCount
         header[1] = offsets[0]
         header[2] = offsets[0] + catalog.triangleCount * NeeAtCatalog.TRIANGLE_WORDS
@@ -354,6 +360,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     companion object {
         const val HEADER_WORDS = 32
+        private const val INITIAL_LIGHT_CAPACITY = 16_384
         private val WORKER = java.util.concurrent.Executors.newSingleThreadExecutor {
             Thread(it, "lumina-nee-at-catalog").apply { isDaemon = true }
         }

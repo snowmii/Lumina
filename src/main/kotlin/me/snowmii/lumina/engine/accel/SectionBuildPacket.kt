@@ -68,11 +68,12 @@ internal data class BlasSizing(val scratchBytes: Long, val storageBytes: Long, v
 
 internal class SectionBuildPacket(
     val key: Long,
-    val accel: SectionAccelArrays,
+    val attrs: IntArray,
     val prepared: PreparedBlas,
     val sizing: BlasSizing,
     val opacity: OpacityMicromapData,
     val lights: IntArray,
+    val glass: Boolean = false,
 ) {
     val sectionX: Int get() = SectionPos.x(key)
     val sectionY: Int get() = SectionPos.y(key)

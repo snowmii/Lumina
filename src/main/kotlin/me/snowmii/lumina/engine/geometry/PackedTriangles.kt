@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.geometry
 
+import java.util.Arrays
 import java.util.BitSet
 
 class PackedTriangles(
@@ -12,6 +13,22 @@ class PackedTriangles(
     fun isEmpty(): Boolean = count == 0
     fun rainReach(index: Int): Int = if (index < rainCorners.size) rainCorners[index].toInt() and 0xFFFF else 0
     internal fun startsPair(index: Int): Boolean = pairedStarts[index]
+
+    internal fun contentHash(): Int {
+        var hash = posUvLight.contentHashCode()
+        hash = 31 * hash + meta.contentHashCode()
+        hash = 31 * hash + rainCorners.contentHashCode()
+        return 31 * hash + pairedStarts.hashCode()
+    }
+
+    internal fun contentEquals(other: PackedTriangles): Boolean =
+        count == other.count && posUvLight.contentEquals(other.posUvLight) && meta.contentEquals(other.meta) &&
+            rainCorners.contentEquals(other.rainCorners) && pairedStarts == other.pairedStarts
+
+    internal fun contentEquals(count: Int, positions: FloatArray, metadata: IntArray, rain: ShortArray, pairs: BitSet): Boolean =
+        this.count == count && Arrays.equals(posUvLight, 0, posUvLight.size, positions, 0, count * FLOATS_PER_TRI) &&
+            Arrays.equals(meta, 0, meta.size, metadata, 0, count) &&
+            Arrays.equals(rainCorners, 0, rainCorners.size, rain, 0, count) && pairedStarts == pairs
 
     companion object {
         const val FLOATS_PER_TRI = 19
@@ -172,6 +189,9 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
 
     internal fun borrowHw(): PackedTriangles =
         if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners, pairedStarts)
+
+    internal fun contentEquals(triangles: PackedTriangles): Boolean =
+        triangles.contentEquals(count, posUvLight, meta, rainCorners, pairedStarts)
 
     internal fun matches(triangles: PackedTriangles, positionTolerance: Float): Boolean {
         if (count != triangles.count) return false

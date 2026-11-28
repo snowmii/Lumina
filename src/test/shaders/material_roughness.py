@@ -53,6 +53,8 @@ atlas.build_mipmaps(0, 1)
 atlas.filter = (moderngl.NEAREST_MIPMAP_NEAREST, moderngl.NEAREST)
 atlas.use(0)
 program["materialAtlas"].value = 0
+lookup = ctx.texture((1, 1), 4, bytes(4))
+lookup.use(program["luminaMaterialLookup"].value)
 output = ctx.buffer(reserve=256 * 3 * 16)
 output.bind_to_storage_buffer(0)
 program.run(group_x=4)
@@ -79,3 +81,27 @@ for index, values in enumerate(struct.iter_unpack("12f", output.read())):
     assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(props, expected_props)), (index, props)
 
 print("Material roughness: all 256 codes, mip interpolation, exact mirror and GGX evaluation/PDF limits passed.")
+
+remap = ctx.compute_shader("#version 430\n" + (INCLUDES / "material_atlas_uv.glsl").read_text(encoding="utf-8") + """
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform sampler2DArray atlas;
+layout(std430, binding = 0) writeonly buffer Results { vec4 results[2]; };
+
+void main() {
+    LuminaMaterialUv mapped = luminaRemapMaterialUv(atlas, vec2(0.75));
+    LuminaMaterialUv missing = luminaRemapMaterialUv(atlas, vec2(0.25));
+    results[0] = vec4(mapped.uv, mapped.scale * float(mapped.mapped));
+    results[1] = vec4(missing.uv, missing.scale * float(missing.mapped));
+}
+""")
+remap.run()
+ctx.memory_barrier()
+assert output.read(size=32) == struct.pack("8f", 0.75, 0.75, 1, 1, 0.25, 0.25, 1, 1)
+
+packed_lookup = ctx.texture((3, 2), 4, bytes((2, 2, 1, 0xA7)) + bytes(12)
+                            + bytes((0x7F, 0xFE, 0x7F, 0xFD)) + bytes(4))
+packed_lookup.use(remap["luminaMaterialLookup"].value)
+remap.run()
+ctx.memory_barrier()
+assert output.read(size=32) == struct.pack("8f", 0.5, 0, 2, 2, 0.25, 0.25, 0, 0)
+print("Material UV remap: separate lookup stride, empty cells and unpacked identity passed.")

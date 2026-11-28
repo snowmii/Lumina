@@ -1,5 +1,7 @@
 package me.snowmii.lumina.frame
 
+import com.mojang.blaze3d.pipeline.RenderTarget
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
@@ -9,6 +11,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.ImageBinding
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 
 internal object DLSSIntegration {
     fun install() {
@@ -72,6 +75,13 @@ internal object DLSSIntegration {
 
     fun rrHistoryReset(): Boolean =
         ClientRuntime.active().activeWorldPhase()?.activeMotion?.reset != false
+
+    @JvmStatic
+    fun worldOverlayProjection(): GpuBufferSlice? = ClientRuntime.active().activeWorldPhase()?.unjitteredProjection
+
+    @JvmStatic
+    fun renderNativeSeeThrough(target: RenderTarget, frame: FeatureRenderDispatcher.PreparedFrame): Boolean =
+        ClientRuntime.renderLoop().uiPhase()?.renderSeeThrough(target, null, frame::executeSeeThrough) == true
 
     private fun guidesOf(frame: GuideFrame): RayReconstructionGuides? =
         frame.directGuides as? RayReconstructionGuides

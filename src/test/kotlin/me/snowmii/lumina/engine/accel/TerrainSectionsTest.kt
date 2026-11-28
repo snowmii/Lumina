@@ -1,10 +1,16 @@
 package me.snowmii.lumina.engine.accel
 
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.geometry.PackedTriangles
+import me.snowmii.lumina.engine.geometry.TriangleRecord
+import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
+import net.minecraft.world.entity.EntityTypes
+import net.minecraft.world.entity.Marker
 import net.minecraft.world.phys.Vec3
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -28,6 +34,46 @@ class TerrainSectionsTest {
     }
 
     private fun emptyMesh() = packSectionBuild(key, PackedTriangles.EMPTY)
+
+    @Test
+    fun admissionReservesPacketSpaceIndependentlyOfFreePacks() {
+        assertEquals(5, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 3, ready = 0))
+        assertEquals(3, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 3, ready = 2))
+        assertEquals(1, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 5, ready = 2))
+        assertEquals(3, sectionRequestCapacity(freePacks = 3, poolCapacity = 8, meshing = 1, ready = 0))
+        assertEquals(0, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 5, ready = 3))
+    }
+
+    @Test
+    fun requestSelectionRetainsOnlyTheNearestEligibleSections() {
+        val center = SectionPos.asLong(0, 0, 0)
+        val unloaded = SectionPos.asLong(1, 0, 0)
+        val near = SectionPos.asLong(-2, 0, 0)
+        val next = SectionPos.asLong(3, 0, 0)
+        val far = SectionPos.asLong(12, 0, 0)
+        val queue = LongArrayList(longArrayOf(far, next, unloaded, near, center))
+        val selected = nearestSectionRequests(queue.iterator(), Vec3.ZERO, 2) { it != unloaded }
+
+        assertContentEquals(longArrayOf(center, near), selected)
+    }
+
+    @Test
+    fun packetBytesMoveFromInboxToReadyWithoutBeingCountedTwice() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        val attrs = IntArray(TriangleRecord.UINTS)
+        val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
+        val packet = SectionBuildPacket(key, attrs, PreparedBlas(vertices, listOf(BlasGeometry(1, true))),
+            BlasSizing.EMPTY, OpacityMicromapData.EMPTY, IntArray(0))
+        val bytes = attrs.size * Int.SIZE_BYTES.toLong() + vertices.size * Float.SIZE_BYTES.toLong()
+
+        sections.post(MeshResult(key, section.request, packet))
+        assertEquals(bytes, sections.queuedPacketBytes())
+        sections.acceptResults()
+        assertEquals(bytes, sections.queuedPacketBytes())
+        sections.refresh(key, onlyAir = true)
+        assertEquals(0L, sections.queuedPacketBytes())
+    }
 
     @Test
     fun hitRequestsAProxyAndItsMeshLands() {
@@ -138,5 +184,18 @@ class TerrainSectionsTest {
     private fun enclosedSection() = TerrainSections().apply {
         refresh(key, onlyAir = false)
         for (direction in Direction.entries) refresh(SectionPos.offset(key, direction), onlyAir = false)
+    }
+}
+
+private val fixtureEntityIds = java.util.concurrent.atomic.AtomicInteger()
+
+internal fun captureFixtureEntity(x: Double, y: Double, z: Double): Marker {
+    val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+    unsafeField.isAccessible = true
+    val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+    val level = unsafe.allocateInstance(ClientLevel::class.java) as ClientLevel
+    return Marker(EntityTypes.MARKER, level).apply {
+        setId(fixtureEntityIds.incrementAndGet())
+        setPosRaw(x, y, z)
     }
 }

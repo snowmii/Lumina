@@ -14,7 +14,6 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
     private val projection = Matrix4f()
     private val viewToWorld = Matrix4f()
     private val camera = Vector3d(Double.NaN)
-    private var sceneRevision = Long.MIN_VALUE
     private var settings = 0
     private var valid = false
     val progress = ReferenceProgress()
@@ -49,12 +48,14 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(frame.viewEyeOffset.hashCode())
         add(LuminaConfig.subsurface.hashCode()); add(LuminaConfig.subsurfaceMeanFreePath.hashCode())
         add(frame.mipBias.toRawBits()); add(frame.rainWetness.toRawBits())
+        progress.updateScene(revision, frame.visualRevision)
         if (!valid || projection != frame.projection || viewToWorld != frame.viewToWorld ||
-            camera.x != x || camera.y != y || camera.z != z || sceneRevision != revision || settings != key) {
+            camera.x != x || camera.y != y || camera.z != z || settings != key) {
             progress.reset()
         }
         projection.set(frame.projection); viewToWorld.set(frame.viewToWorld); camera.set(x, y, z)
-        sceneRevision = revision; settings = key; valid = true
+        settings = key
+        valid = true
         return checkNotNull(buffer).handle()
     }
 
@@ -68,10 +69,18 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
 }
 
 internal class ReferenceProgress {
+    private var terrainRevision = Long.MIN_VALUE
+    private var visualRevision = Long.MIN_VALUE
     var samples = 0
         private set
     private var warmup = 32
     val priorSamples: Int get() = if (warmup > 0) -1 else samples
+    fun updateScene(terrainRevision: Long, visualRevision: Long) {
+        if (this.terrainRevision == terrainRevision && this.visualRevision == visualRevision) return
+        this.terrainRevision = terrainRevision
+        this.visualRevision = visualRevision
+        reset()
+    }
     fun reset() { samples = 0; warmup = 32 }
     fun samplesThisFrame(target: Int): Int = if (warmup > 0 || samples < target) 1 else 0
     fun submitted(target: Int) {

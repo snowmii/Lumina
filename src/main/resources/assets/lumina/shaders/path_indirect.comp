@@ -5,6 +5,7 @@
 layout(local_size_x = 64) in;
 #define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
 #define LUMINA_MAX_NEE_CANDIDATES 2
+#define LUMINA_SINGLE_MIP_FILTER
 #include "include/path_wave.glsl"
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"
@@ -65,9 +66,8 @@ void main() {
     uvec2 linkRad2 = uvec2(0u);
     vec3 segWeight = vec3(1.0);
     vec3 segRad = vec3(0.0);
-    uint displayEntry = SHARC_NONE;
-    uvec2 displayThroughput = uvec2(0u);
-    vec3 displayPrefix = vec3(0.0);
+    bool hasDisplay = false;
+    uvec2 displayRadiance = uvec2(0u);
 
     bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
     bool lightListMis = (flags & PATH_LIGHT_LIST_MIS) != 0u;
@@ -88,7 +88,7 @@ void main() {
         bool terminated = false;
         for (int sub = 0; ; ++sub) {
             luminaInMedium = inMedium;
-            kind = luminaTraceNearest(origin, dir, remaining, nearest);
+            kind = luminaTraceNearest(origin, dir, remaining, false, nearest);
             if (kind != LUMINA_NEAREST_TRIANGLE || !nearest.dielectric) break;
             if (!pathAdvanceSecondaryInterface(sub, nearest.t, remaining)) {
                 terminated = true;
@@ -124,10 +124,11 @@ void main() {
         bool hasNext = bounce < totalLimit;
         bool nextNee = atEnabled() && bounceNee && bounce <= neeMaxBounce;
         float footprint = coneWidth + nearest.t * coneSpread;
-        float sharcCamDist = sharcMode ? distance(cameraOffset.xyz, origin + dir * nearest.t) : 0.0;
-        bool sharcCanQuery = sharcMode && sharcFootprintEligible(sharcCamDist, footprint);
+        bool sharcSurface = sharcMode && nearest.instanceId < terrainInstanceCount;
+        float sharcCamDist = sharcSurface ? distance(cameraOffset.xyz, origin + dir * nearest.t) : 0.0;
+        bool sharcCanQuery = sharcSurface && sharcFootprintEligible(sharcCamDist, footprint);
         bool pathEnds = bounce >= totalLimit || diffuseEvents >= diffuseLimit;
-        bool sharcCanTrain = sharcMode && sharcTrainCold && !pathEnds;
+        bool sharcCanTrain = sharcSurface && sharcTrainCold && !pathEnds;
         bool sharcNeeded = sharcCanQuery || sharcCanTrain;
         bool shaded = hasNext || nextNee || sharcNeeded;
         PathVertex vertex;
@@ -183,10 +184,9 @@ void main() {
                         if (trainEntry0 != SHARC_NONE) segRad += segWeight * cached;
                         break;
                     }
-                    if (displayEntry == SHARC_NONE) {
-                        displayEntry = entry;
-                        displayThroughput = sharcPackHalf3(throughput);
-                        displayPrefix = radiance;
+                    if (!hasDisplay) {
+                        hasDisplay = true;
+                        displayRadiance = sharcPackHalf3(radiance + throughput * cached);
                     }
                     if (trainEntry0 != SHARC_NONE) {
                         flushSharcChain(trainEntry0, trainEntry1, trainEntry2,
@@ -270,8 +270,8 @@ void main() {
             flushSharcChain(trainEntry0, trainEntry1, trainEntry2,
                 linkWeight1, linkRad1, linkWeight2, linkRad2, segRad);
         }
-        if (displayEntry != SHARC_NONE) {
-            radiance = displayPrefix + sharcUnpackHalf3(displayThroughput) * sharcRadiance(displayEntry);
+        if (hasDisplay) {
+            radiance = sharcUnpackHalf3(displayRadiance);
         }
     }
     if (radiance != vec3(0.0) && luminaFinite(radiance)) {

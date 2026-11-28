@@ -52,6 +52,9 @@ class EmitterCells {
     private val touched = IntArray(4096)
     private var touchedCount = 0
 
+    internal val retainedBytes: Long get() = (level.size + lightLevel.size + emissiveArea.size) * Float.SIZE_BYTES.toLong() +
+        partial.size + touched.size * Int.SIZE_BYTES.toLong()
+
     fun add(cell: Int, vanillaLevel: Float, quadArea: Float, coverage: Float, onBoundary: Boolean) {
         if (level[cell] == 0f) touched[touchedCount++] = cell
         level[cell] = maxOf(level[cell], if (vanillaLevel > 0f) vanillaLevel else 1f)

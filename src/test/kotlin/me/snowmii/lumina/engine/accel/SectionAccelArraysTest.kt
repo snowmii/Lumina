@@ -16,15 +16,14 @@ class SectionAccelArraysTest {
             SectionAccelArrays(vertices, IntArray(TriangleRecord.UINTS * 2), 1, 1))
 
         assertContentEquals(vertices, prepared.vertices)
-        assertContentEquals(intArrayOf(1, 1), prepared.geometryCounts)
+        assertEquals(listOf(1, 1), prepared.geometries.map { it.triangleCount })
         assertEquals(2, prepared.triangleCount)
     }
 
     @Test
     fun sectionGeometryUsesFixedOpaqueAndFallbackGeometries() {
         val prepared = prepareBlas(SectionAccelArrays(FloatArray(18), IntArray(TriangleRecord.UINTS * 2), 1, 1))
-        assertEquals(2, prepared.geometryCounts.size)
-        assertEquals(TerrainLayout.GEOMETRIES_PER_SLOT, prepared.geometryCounts.size)
+        assertEquals(2, prepared.geometries.size)
     }
 
     @Test

@@ -55,7 +55,7 @@ void main() {
         bool terminated = false;
         for (int sub = 0; ; ++sub) {
             luminaInMedium = inMedium;
-            kind = luminaTraceNearest(origin, dir, remaining, nearest);
+            kind = luminaTraceNearest(origin, dir, remaining, false, nearest);
             if (kind != LUMINA_NEAREST_TRIANGLE || !nearest.dielectric) break;
             if (!pathAdvanceSecondaryInterface(sub, nearest.t, remaining)) {
                 terminated = true;
@@ -90,7 +90,8 @@ void main() {
             && ((hop == 1 && (dielectricRefl || mirrorGuides)) || (bounceNee && hop <= neeMaxBounce));
         float footprint = coneWidth + nearest.t * coneSpread;
         float sharcCamDist = hop >= 2 && sharcMode ? distance(cameraOffset.xyz, origin + dir * nearest.t) : 0.0;
-        bool sharcNeeded = hop >= 2 && sharcMode && sharcFootprintEligible(sharcCamDist, footprint);
+        bool sharcNeeded = hop >= 2 && sharcMode && nearest.instanceId < terrainInstanceCount
+            && sharcFootprintEligible(sharcCamDist, footprint);
         bool guideNeedsVertex = recordGuide && mirrorGuides;
         bool shaded = hasNext || canNee || sharcNeeded || guideNeedsVertex;
 

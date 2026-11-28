@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
 
 private const val SECTION_SIZE = 16
 
-private class CaptureScratch {
+internal class CaptureScratch {
     val quadVertices = FloatArray(12)
     val quadUvs = FloatArray(8)
     val quadColors = FloatArray(12)
@@ -37,9 +37,23 @@ private class CaptureScratch {
     val emitters = EmitterCells()
     val pos = BlockPos.MutableBlockPos()
     val cells = QuadCells()
+    private val rain = CachedRainProbe()
+
+    @Volatile
+    var retainedBytes = primitiveBytes()
+        private set
+
+    fun prepareRain(level: Level, origin: BlockPos): RainProbe = rain.apply { reset(level, origin) }
+
+    fun finishCapture() {
+        rain.releaseLevel()
+        retainedBytes = primitiveBytes()
+    }
+
+    private fun primitiveBytes(): Long = (quadVertices.size + quadUvs.size + quadColors.size) * Float.SIZE_BYTES.toLong() +
+        builder.retainedBytes + emitters.retainedBytes + rain.retainedBytes
 }
 
-private val captureScratch = ThreadLocal.withInitial { CaptureScratch() }
 private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
 interface RainProbe {
@@ -53,7 +67,7 @@ interface RainProbe {
             override fun lowestOpenY(x: Int, z: Int) = Int.MAX_VALUE
         }
 
-        fun of(level: Level, origin: BlockPos): RainProbe = CachedRainProbe(level, origin)
+        fun of(level: Level, origin: BlockPos): RainProbe = CachedRainProbe().apply { reset(level, origin) }
     }
 }
 
@@ -66,12 +80,28 @@ private const val RAIN_UNKNOWN: Byte = 0
 private const val RAIN_DRY: Byte = 1
 private const val RAIN_WET: Byte = 2
 
-private class CachedRainProbe(private val level: Level, origin: BlockPos) : RainProbe {
-    private val minX = origin.x - HEIGHT_CACHE_RADIUS
-    private val minY = origin.y - HEIGHT_CACHE_RADIUS
-    private val minZ = origin.z - HEIGHT_CACHE_RADIUS
-    private val heights = IntArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN) { Int.MIN_VALUE }
+private class CachedRainProbe : RainProbe {
+    private var level: Level? = null
+    private var minX = 0
+    private var minY = 0
+    private var minZ = 0
+    private val heights = IntArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN)
     private val rains = ByteArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN)
+
+    val retainedBytes: Long get() = heights.size * Int.SIZE_BYTES.toLong() + rains.size
+
+    fun reset(level: Level, origin: BlockPos) {
+        this.level = level
+        minX = origin.x - HEIGHT_CACHE_RADIUS
+        minY = origin.y - HEIGHT_CACHE_RADIUS
+        minZ = origin.z - HEIGHT_CACHE_RADIUS
+        heights.fill(Int.MIN_VALUE)
+        rains.fill(RAIN_UNKNOWN)
+    }
+
+    fun releaseLevel() {
+        level = null
+    }
 
     override fun rainsInBiome(pos: BlockPos): Boolean {
         val cx = pos.x - minX
@@ -85,17 +115,21 @@ private class CachedRainProbe(private val level: Level, origin: BlockPos) : Rain
         return rains[index] == RAIN_WET
     }
 
-    private fun queryRain(pos: BlockPos) =
-        level.getBiome(pos).value().getPrecipitationAt(pos, level.seaLevel) == Biome.Precipitation.RAIN
+    private fun queryRain(pos: BlockPos): Boolean {
+        val current = checkNotNull(level)
+        return current.getBiome(pos).value().getPrecipitationAt(pos, current.seaLevel) == Biome.Precipitation.RAIN
+    }
 
     override fun lowestOpenY(x: Int, z: Int): Int {
         val cx = x - minX
         val cz = z - minZ
         if (cx !in 0..<HEIGHT_CACHE_SPAN || cz !in 0..<HEIGHT_CACHE_SPAN) {
-            return level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+            return checkNotNull(level).getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
         }
         val index = cz * HEIGHT_CACHE_SPAN + cx
-        if (heights[index] == Int.MIN_VALUE) heights[index] = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+        if (heights[index] == Int.MIN_VALUE) {
+            heights[index] = checkNotNull(level).getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+        }
         return heights[index]
     }
 }
@@ -110,8 +144,16 @@ fun captureSectionQuads(
     publish: (PackedTriangles) -> Unit,
     rain: RainProbe = RainProbe.NEVER,
     walkQuads: (SectionQuadConsumer) -> Unit,
+) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, walkQuads)
+
+private fun captureSectionQuads(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    scratch: CaptureScratch,
+    publish: (PackedTriangles) -> Unit,
+    rain: RainProbe,
+    walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
-    val scratch = captureScratch.get()
     val builder = scratch.builder
     val emitters = scratch.emitters
     builder.clear()
@@ -362,23 +404,29 @@ private fun glassFlags(
     return TriangleRecord.FLAG_REFLECTIVE or thickness or mediaDiffer or seam
 }
 
-fun captureSectionMeshes(
+internal fun captureSectionMeshes(
     region: RenderSectionRegion,
     origin: BlockPos,
     results: SectionCompiler.Results,
+    scratch: CaptureScratch,
     publish: (PackedTriangles) -> Unit,
 ) {
     if (results.renderedLayers.isEmpty()) return publish(PackedTriangles.EMPTY)
-    val rain = RainProbe.of((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
-    captureSectionQuads(region, origin, publish, rain) { consumer ->
-        walkMeshQuads(results) { layer, _, _, vertices, uvs, colors, emission ->
-            consumer.accept(layer, vertices, uvs, colors, emission)
+    val rain = scratch.prepareRain((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
+    try {
+        captureSectionQuads(region, origin, scratch, publish, rain) { consumer ->
+            walkMeshQuads(results, scratch) { layer, _, _, vertices, uvs, colors, emission ->
+                consumer.accept(layer, vertices, uvs, colors, emission)
+            }
         }
+    } finally {
+        scratch.finishCapture()
     }
 }
 
 internal fun walkMeshQuads(
     results: SectionCompiler.Results,
+    scratch: CaptureScratch = CaptureScratch(),
     block: (
         layer: ChunkSectionLayer,
         opaque: Boolean,
@@ -389,7 +437,6 @@ internal fun walkMeshQuads(
         emission: Int,
     ) -> Unit,
 ) {
-    val scratch = captureScratch.get()
     for (layer in TARGET_LAYERS) {
         val mesh = results.renderedLayers[layer] ?: continue
         val draw = mesh.drawState()

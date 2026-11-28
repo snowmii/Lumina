@@ -135,11 +135,14 @@ class VulkanContext private constructor(
 
     private fun complete(value: Long) {
         completedToken.accumulateAndGet(value, ::maxOf)
-        val ready = ArrayList<Runnable>()
-        synchronized(retirements) {
-            val completed = retirements.headMap(completedToken.get(), true)
-            for (batch in completed.values) ready.addAll(batch)
-            completed.clear()
+        val ready = synchronized(retirements) {
+            val token = completedToken.get()
+            if (retirements.isEmpty() || retirements.firstKey() > token) return
+            val completed = retirements.headMap(token, true)
+            ArrayList<Runnable>().also { actions ->
+                for (batch in completed.values) actions.addAll(batch)
+                completed.clear()
+            }
         }
         var failure: Throwable? = null
         for (retirement in ready) {

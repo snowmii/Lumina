@@ -64,11 +64,11 @@ internal class OpacityMicromapData(
             val cache = HashMap<UvTriangle, Int>()
             val probe = UvTriangle()
             val shared = cacheFor(mask)
-            val usage = IntArray(prepared.geometryCounts.size)
+            val usage = IntArray(prepared.geometries.size)
             val enabled = BooleanArray(usage.size)
             var primitive = 0
-            for (g in prepared.geometryCounts.indices) {
-                repeat(prepared.geometryCounts[g]) {
+            for ((g, geometry) in prepared.geometries.withIndex()) {
+                repeat(geometry.triangleCount) {
                     val offset = fallback.recordOffset(primitive)
                     val flags = TriangleRecord.flags(fallback.attrs, offset)
                     val layerAndTiling = flags and (TriangleRecord.LAYER_MASK or TriangleRecord.FLAG_TILED)

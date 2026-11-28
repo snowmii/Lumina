@@ -27,6 +27,17 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         if (Lumina.mcDlssLoaded) DLSSIntegration.updateReferenceMode()
         HardwareRaySupport.refreshEnabled()
     }
+    private val floatingTextMode = OptionInstance(
+        "options.lumina.floating_text",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.floating_text.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
+        OptionInstance.Enum(FloatingTextMode.entries, Codec.STRING.xmap(FloatingTextMode::byId, FloatingTextMode::id)),
+        LuminaConfig.floatingTextMode,
+        { mode ->
+            LuminaConfig.floatingTextMode = mode
+            Lumina.luminaRenderer.invalidateFeatureMeshes()
+        },
+    )
     private val autoExposure = OptionInstance.createBoolean(
         "options.lumina.auto_exposure", OptionInstance.cachedConstantTooltip(
             Component.translatable("options.lumina.auto_exposure.tooltip")
@@ -233,6 +244,13 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     override fun addOptions() {
         checkNotNull(list).apply {
             addBig(enabled)
+            addBig(
+                net.minecraft.client.gui.components.Button.builder(Component.translatable("options.lumina.dump_scene")) {
+                    Lumina.luminaRenderer.requestSceneDump()
+                    Minecraft.getInstance().gui.setScreen(null)
+                }.tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("options.lumina.dump_scene.tooltip"))).build(),
+            )
+            addBig(floatingTextMode)
             addBig(referenceMode)
             addBig(referenceSamples)
             addBig(autoExposure)

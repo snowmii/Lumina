@@ -1,0 +1,328 @@
+package me.snowmii.lumina.engine
+
+import com.mojang.renderpearl.api.textures.GpuTextureView
+import it.unimi.dsi.fastutil.ints.IntArrayList
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.vk.GpuCompletionToken
+import me.snowmii.lumina.vk.GpuMemoryLedger
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.VulkanMemory.checkVk
+import net.minecraft.client.resources.model.sprite.AtlasManager
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.util.vma.Vma
+import org.lwjgl.util.vma.VmaAllocationCreateInfo
+import org.lwjgl.util.vma.VmaAllocationInfo
+import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VK11
+import org.lwjgl.vulkan.VK12
+import org.lwjgl.vulkan.VkClearColorValue
+import org.lwjgl.vulkan.VkCopyDescriptorSet
+import org.lwjgl.vulkan.VkDescriptorImageInfo
+import org.lwjgl.vulkan.VkDescriptorPoolCreateInfo
+import org.lwjgl.vulkan.VkDescriptorPoolSize
+import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo
+import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
+import org.lwjgl.vulkan.VkDescriptorSetLayoutBindingFlagsCreateInfo
+import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
+import org.lwjgl.vulkan.VkDescriptorSetVariableDescriptorCountAllocateInfo
+import org.lwjgl.vulkan.VkImageCreateInfo
+import org.lwjgl.vulkan.VkImageMemoryBarrier
+import org.lwjgl.vulkan.VkImageSubresourceRange
+import org.lwjgl.vulkan.VkImageViewCreateInfo
+import org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties
+import org.lwjgl.vulkan.VkPhysicalDeviceMaintenance3Properties
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
+import org.lwjgl.vulkan.VkWriteDescriptorSet
+import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal class TracerTextureArray(
+    private val context: VulkanContext,
+    pushedDescriptors: Int,
+) : AutoCloseable {
+    private data class DescriptorAllocation(val pool: Long, val set: Long, val capacity: Int)
+    private class RetiredIndices(val token: GpuCompletionToken, val indices: IntArray)
+    private data class WhiteTexture(val image: Long, val view: Long, val allocation: Long)
+
+    private val device = context.requireVkDevice()
+    private val deviceMaxCapacity = descriptorCapacity(pushedDescriptors)
+    val layout: Long = createLayout()
+    private var descriptors: DescriptorAllocation? = null
+    val set: Long get() = checkNotNull(descriptors).set
+    val capacity: Int get() = descriptors?.capacity ?: 0
+    val usedCount: Int get() = (nextIndex - freeIndices.size).coerceAtLeast(0)
+    private var whiteTexture: WhiteTexture? = null
+    private var blockAtlasView = VK10.VK_NULL_HANDLE
+    private val indices = IdentityHashMap<GpuTextureView, Int>()
+    private val viewClosed = AtomicBoolean()
+    private val retiredIndices = ArrayDeque<RetiredIndices>()
+    private val freeIndices = IntArrayList()
+    private var nextIndex = RESERVED_TEXTURE_COUNT
+
+    private fun allocateDescriptors(capacity: Int): DescriptorAllocation = MemoryStack.stackPush().use { stack ->
+        val size = VkDescriptorPoolSize.calloc(1, stack)
+            .type(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).descriptorCount(capacity)
+        val create = VkDescriptorPoolCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
+            .flags(VK12.VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT)
+            .maxSets(1).pPoolSizes(size)
+        val handle = stack.mallocLong(1)
+        checkVk(VK10.vkCreateDescriptorPool(device, create, null, handle), "vkCreateDescriptorPool")
+        val pool = handle[0]
+        try {
+            val count = VkDescriptorSetVariableDescriptorCountAllocateInfo.calloc(stack)
+                .sType(VK12.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO)
+                .pDescriptorCounts(stack.ints(capacity))
+            val allocate = VkDescriptorSetAllocateInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                .pNext(count.address()).descriptorPool(pool).pSetLayouts(stack.longs(layout))
+            checkVk(VK10.vkAllocateDescriptorSets(device, allocate, handle), "vkAllocateDescriptorSets")
+            DescriptorAllocation(pool, handle[0], capacity)
+        } catch (failure: Throwable) {
+            VK10.vkDestroyDescriptorPool(device, pool, null)
+            throw failure
+        }
+    }
+
+    fun setBlockAtlas(atlas: ImageBinding, atlases: AtlasManager? = null) {
+        if (blockAtlasView == atlas.view) return
+        check(blockAtlasView == VK10.VK_NULL_HANDLE || context.isComplete(context.lastSubmittedToken())) {
+            "Cannot replace the block atlas while tracer work is in flight"
+        }
+        ensureDescriptors(atlases)
+        writeImage(set, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, atlas.view)
+        blockAtlasView = atlas.view
+    }
+
+    fun register(view: GpuTextureView): Int = registerView(view) { requireBinding(view) }
+
+    fun register(view: GpuTextureView, image: ImageBinding): Int = registerView(view) { image }
+
+    fun indexOf(view: GpuTextureView): Int = indices[view] ?: -1
+
+    private inline fun registerView(view: GpuTextureView, imageBinding: () -> ImageBinding): Int {
+        check(!view.isClosed) { "Cannot register a closed tracer texture view" }
+        indices[view]?.let { return it }
+        val image = imageBinding()
+        if (image.view == blockAtlasView) return TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
+        ensureDescriptors()
+        reclaimIndices()
+        val index = if (freeIndices.size == 0) {
+            if (nextIndex == capacity) growDescriptors()
+            nextIndex++
+        } else freeIndices.removeInt(freeIndices.size - 1)
+        writeImage(set, index, image.view)
+        indices[view] = index
+        return index
+    }
+
+    fun noteViewClosed() {
+        viewClosed.set(true)
+    }
+
+    fun retireClosedViews(retireToken: GpuCompletionToken? = null): IntArray {
+        if (!viewClosed.get()) return NO_CLOSED_INDICES
+        viewClosed.getAndSet(false)
+        val iterator = indices.entries.iterator()
+        val retired = IntArrayList()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (!entry.key.isClosed) continue
+            retired.add(entry.value)
+            iterator.remove()
+        }
+        if (retired.size == 0) return NO_CLOSED_INDICES
+        val closedIndices = retired.toIntArray()
+        val lastSubmission = context.lastSubmittedToken()
+        val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
+        retiredIndices.addLast(RetiredIndices(lastUse, closedIndices))
+        return closedIndices
+    }
+
+    private fun reclaimIndices() {
+        if (retiredIndices.isEmpty()) return
+        val completed = context.completedToken()
+        while (retiredIndices.firstOrNull()?.let { it.token <= completed } == true) {
+            for (index in retiredIndices.removeFirst().indices) freeIndices.add(index)
+        }
+    }
+
+    fun clearAfterCompletion() {
+        check(context.isComplete(context.lastSubmittedToken())) { "Tracer work is in flight during atlas reload" }
+        indices.clear()
+        retiredIndices.clear()
+        freeIndices.clear()
+        nextIndex = RESERVED_TEXTURE_COUNT
+        blockAtlasView = VK10.VK_NULL_HANDLE
+    }
+
+    private fun ensureDescriptors(atlases: AtlasManager? = null) {
+        if (descriptors != null) return
+        var atlasCount = 0
+        atlases?.forEach { _, _ -> atlasCount++ }
+        val required = maxOf(MIN_INITIAL_CAPACITY, atlasCount + RESERVED_TEXTURE_COUNT)
+        val initialCapacity = Integer.highestOneBit(required - 1) * 2L
+        val initial = allocateDescriptors(minOf(initialCapacity, deviceMaxCapacity.toLong()).toInt())
+        var white: WhiteTexture? = null
+        try {
+            white = createWhiteTexture()
+            writeImage(initial.set, WHITE_TEXTURE_INDEX, white.view)
+            whiteTexture = white
+            descriptors = initial
+        } catch (failure: Throwable) {
+            VK10.vkDestroyDescriptorPool(device, initial.pool, null)
+            white?.let { texture -> context.retire(context.lastSubmittedToken()) { destroyWhiteTexture(texture) } }
+            throw failure
+        }
+    }
+
+    private fun growDescriptors() {
+        val previous = checkNotNull(descriptors)
+        check(previous.capacity < deviceMaxCapacity) { "Tracer texture array is full ($deviceMaxCapacity descriptors)" }
+        val next = allocateDescriptors(minOf(previous.capacity * 2L, deviceMaxCapacity.toLong()).toInt())
+        try {
+            MemoryStack.stackPush().use { stack ->
+                // vkUpdateDescriptorSets permits copies of destroyed and uninitialized entries in unused slots.
+                val copies = VkCopyDescriptorSet.calloc(1, stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET).srcSet(previous.set).dstSet(next.set)
+                    .descriptorCount(nextIndex)
+                VK10.vkUpdateDescriptorSets(device, null, copies)
+            }
+        } catch (failure: Throwable) {
+            VK10.vkDestroyDescriptorPool(device, next.pool, null)
+            throw failure
+        }
+        descriptors = next
+        context.retire(context.lastSubmittedToken()) { VK10.vkDestroyDescriptorPool(device, previous.pool, null) }
+    }
+
+    private fun writeImage(set: Long, index: Int, view: Long) = MemoryStack.stackPush().use { stack ->
+        val info = VkDescriptorImageInfo.calloc(1, stack)
+            .imageView(view).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+        val write = VkWriteDescriptorSet.calloc(1, stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+            .dstSet(set).dstBinding(0).dstArrayElement(index).descriptorCount(1)
+            .descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).pImageInfo(info)
+        VK10.vkUpdateDescriptorSets(device, write, null)
+    }
+
+    private fun createWhiteTexture(): WhiteTexture = MemoryStack.stackPush().use { stack ->
+        val vma = VulkanMemory.allocatorOf(device)
+        val format = VK10.VK_FORMAT_R8G8B8A8_UNORM
+        val create = VkImageCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+            .imageType(VK10.VK_IMAGE_TYPE_2D).format(format).mipLevels(1).arrayLayers(1)
+            .samples(VK10.VK_SAMPLE_COUNT_1_BIT).tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+            .usage(VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+            .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+        create.extent().set(1, 1, 1)
+        val placement = VmaAllocationCreateInfo.calloc(stack).usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
+        val handle = stack.mallocLong(1)
+        val allocation = stack.mallocPointer(1)
+        val info = VmaAllocationInfo.calloc(stack)
+        checkVk(Vma.vmaCreateImage(vma, create, placement, handle, allocation, info), "vmaCreateImage (tracer white)")
+        val image = handle[0]
+        val memory = allocation[0]
+        var view = VK10.VK_NULL_HANDLE
+        try {
+            GpuMemoryLedger.record(vma, memory, info.size(), info.memoryType())
+            val range = VkImageSubresourceRange.calloc(1, stack)
+                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+            val viewInfo = VkImageViewCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(image).viewType(VK10.VK_IMAGE_VIEW_TYPE_2D).format(format).subresourceRange(range[0])
+            checkVk(VK10.vkCreateImageView(device, viewInfo, null, handle), "vkCreateImageView (tracer white)")
+            view = handle[0]
+
+            val command = context.allocateRecordingCommandBuffer()
+            val barriers = VkImageMemoryBarrier.calloc(1, stack)
+            val barrier = barriers[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image)
+                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .subresourceRange(range[0])
+                .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            VK10.vkCmdPipelineBarrier(
+                command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, null, null, barriers,
+            )
+            val color = VkClearColorValue.calloc(stack)
+            val channels = color.float32()
+            while (channels.hasRemaining()) channels.put(1f)
+            VK10.vkCmdClearColorImage(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL, color, range)
+            barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+            VK10.vkCmdPipelineBarrier(
+                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, null, null, barriers,
+            )
+            context.enqueueOnEngineEncoder(command)
+            WhiteTexture(image, view, memory)
+        } catch (failure: Throwable) {
+            destroyWhiteTexture(WhiteTexture(image, view, memory))
+            throw failure
+        }
+    }
+
+    private fun destroyWhiteTexture(texture: WhiteTexture) {
+        VK10.vkDestroyImageView(device, texture.view, null)
+        GpuMemoryLedger.release(texture.allocation)
+        Vma.vmaDestroyImage(VulkanMemory.allocatorOf(device), texture.image, texture.allocation)
+    }
+
+    private fun createLayout(): Long = MemoryStack.stackPush().use { stack ->
+        val binding = VkDescriptorSetLayoutBinding.calloc(1, stack)
+            .binding(0).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+            .descriptorCount(deviceMaxCapacity).stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
+        val flags = VkDescriptorSetLayoutBindingFlagsCreateInfo.calloc(stack)
+            .sType(VK12.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
+            .pBindingFlags(stack.ints(VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT or
+                VK12.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT or
+                VK12.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT))
+        val create = VkDescriptorSetLayoutCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
+            .flags(VK12.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT)
+            .pNext(flags.address()).pBindings(binding)
+        val handle = stack.mallocLong(1)
+        checkVk(VK10.vkCreateDescriptorSetLayout(device, create, null, handle), "vkCreateDescriptorSetLayout")
+        handle[0]
+    }
+
+    private fun descriptorCapacity(pushedDescriptors: Int): Int = MemoryStack.stackPush().use { stack ->
+        val maintenance = VkPhysicalDeviceMaintenance3Properties.calloc(stack)
+            .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)
+        val indexing = VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack)
+            .sType(VK12.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES)
+            .pNext(maintenance.address())
+        val properties = VkPhysicalDeviceProperties2.calloc(stack)
+            .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(indexing.address())
+        VK11.vkGetPhysicalDeviceProperties2(context.requireVkPhysicalDevice(), properties)
+        minOf(
+            indexing.maxDescriptorSetUpdateAfterBindSampledImages().toUInt().toLong() - pushedDescriptors,
+            indexing.maxPerStageDescriptorUpdateAfterBindSampledImages().toUInt().toLong() - pushedDescriptors,
+            indexing.maxPerStageUpdateAfterBindResources().toUInt().toLong() - pushedDescriptors,
+            // The geometric series of pending pools must fit maxUpdateAfterBindDescriptorsInAllPools.
+            java.lang.Long.highestOneBit(indexing.maxUpdateAfterBindDescriptorsInAllPools().toUInt().toLong() / 2),
+            maintenance.maxPerSetDescriptors().toUInt().toLong(),
+            Int.MAX_VALUE.toLong(),
+        ).also {
+            check(it >= RESERVED_TEXTURE_COUNT) { "Device cannot bind the tracer's reserved sampled-image descriptors" }
+        }.toInt()
+    }
+
+    override fun close() {
+        val allocation = descriptors
+        val white = whiteTexture
+        context.retire(context.lastSubmittedToken()) {
+            if (allocation != null) VK10.vkDestroyDescriptorPool(device, allocation.pool, null)
+            VK10.vkDestroyDescriptorSetLayout(device, layout, null)
+            if (white != null) destroyWhiteTexture(white)
+        }
+    }
+
+    companion object {
+        const val WHITE_TEXTURE_INDEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX + 1
+        private const val RESERVED_TEXTURE_COUNT = WHITE_TEXTURE_INDEX + 1
+        private const val MIN_INITIAL_CAPACITY = 64
+        private val NO_CLOSED_INDICES = IntArray(0)
+    }
+}

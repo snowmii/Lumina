@@ -2,6 +2,7 @@ package me.snowmii.lumina.mixin.material;
 
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.debug.MemoryLog;
+import me.snowmii.lumina.engine.gi.HardwarePathTracer;
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
@@ -36,6 +37,8 @@ public abstract class AtlasManagerMixin {
         MemoryLog.mark("atlas.apply.begin");
         PbrMaterialAtlases.close();
         Lumina.luminaRenderer.waitForRenderPearl();
+        Lumina.luminaRenderer.invalidateFeatureMeshes();
+        HardwarePathTracer.clearTexturesAfterAtlasDrain();
         MemoryLog.mark("atlas.old_materials.wait_returned");
     }
 
@@ -55,6 +58,7 @@ public abstract class AtlasManagerMixin {
     private void lumina$closePbrAtlases(CallbackInfo ci) {
         PbrMaterialAtlases.close();
         Lumina.luminaRenderer.waitForRenderPearl();
+        HardwarePathTracer.clearTexturesAfterAtlasDrain();
         lumina$resourceManager = null;
     }
 }

@@ -29,7 +29,7 @@ PathVertex primaryVertexFromRay(vec3 eye, vec3 direction, float maxDistance, flo
     PathVertex v;
     v.valid = false;
     LuminaBounceHit hit;
-    if (!luminaRayQueryNearestMaterial(eye, direction, maxDistance, 1.0e-5, coneSpread, hit)) {
+    if (!luminaRayQueryNearestMaterial(eye, direction, maxDistance, 1.0e-5, coneSpread, true, hit)) {
         return v;
     }
     return vertexFromHit(hit, direction, blockLightIntensity);
@@ -61,9 +61,8 @@ vec3 traceVertexNee(PathVertex vertex, float maxDistance, bool hasContinuation, 
         vertex.material, tile, maxDistance, count, localCount, chosen, ratio, seed)) {
         return vec3(0.0);
     }
-    vec3 origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, chosen.direction);
     LUMINA_PROFILE_SCOPE_BEGIN(shadow, TAKER_SCOPE_SHADOW);
-    vec3 transmittance = atTransmittance(origin, chosen.direction, atShadowDistance(chosen, maxDistance));
+    vec3 transmittance = atShadowTransmittance(vertex.position, vertex.geometricNormal, chosen, maxDistance);
     LUMINA_PROFILE_SCOPE_END(12, shadow, TAKER_SCOPE_SHADOW);
     if (transmittance == vec3(0.0)) return vec3(0.0);
     return transmittance * atShadeChosen(chosen, ratio, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing, vertex.material,
@@ -95,9 +94,10 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
     uint trainedEntry = SHARC_NONE;
     uint lane = gl_LocalInvocationIndex;
     int viewVertex = 0;
+    uint currentInstanceId = 0xFFFFFFFFu;
 
     for (int bounce = 0;; ++bounce) {
-        if (sharcMode && bounce > viewVertex) {
+        if (sharcMode && bounce > viewVertex && currentInstanceId < terrainInstanceCount) {
             bool pathEnds = bounce >= pathTotalBounceLimit() || diffuseEvents >= pathDiffuseBounceLimit();
             float sharcCamDist = distance(cameraOffset.xyz, current.position);
             bool sharcCanQuery = sharcFootprintEligible(sharcCamDist, coneWidth);
@@ -212,7 +212,7 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
             ? luminaCameraRayDirection((vec2(guidePixel) + 0.5) / vec2(imageSize(outputColor))) : vec3(0.0);
         vec3 origin = luminaOffsetRayOrigin(previousPos, current.geometricNormal, sampleEvent.direction);
         LuminaBounceHit hit;
-        bool surfaceHit = luminaRayQueryNearestMaterial(origin, sampleEvent.direction, remaining, coneWidth, coneSpread, hit);
+        bool surfaceHit = luminaRayQueryNearestMaterial(origin, sampleEvent.direction, remaining, coneWidth, coneSpread, false, hit);
         if (!surfaceHit) {
 #ifdef LUMINA_PROXY_REQUEST_BINDING
             if (luminaHitProxy) trainedEntry = SHARC_NONE;
@@ -239,6 +239,7 @@ vec3 traceBouncePath(PathVertex primary, float maxDistance, float pixelConeSprea
         }
 
         int nextVertex = bounce + 1;
+        currentInstanceId = hit.instanceId;
         if (sampleEvent.exactDelta && bounce == viewVertex) viewVertex = nextVertex;
         bool nextNee = atEnabled() && (nextVertex == viewVertex
             || (bounceNee && nextVertex - viewVertex <= pathNeeMaxBounce()));
@@ -310,12 +311,15 @@ void main() {
         : primaryVertexFromRay(eye, viewDirection, traceParams.x, pixelConeSpread, blockLightIntensity);
     LUMINA_PROFILE_END(0, primaryDecode);
 
-    float primaryDepth = (rrGuides || atEnabled()) ? primaryFeedbackDepth(primary) : 0.0;
+    const bool overlayDepth = (atMode & LUMINA_OVERLAY_DEPTH_MODE) != 0u;
+    float primaryDepth = (rrGuides || atEnabled() || overlayDepth) ? primaryFeedbackDepth(primary) : 0.0;
     bool specularGuide = rrGuides && pathTotalBounceLimit() > 0 && specularGuideSurface(primary);
     bool mirrorGuides = specularGuide && specularGuideMirror(primary);
     if (rrGuides) {
         writePrimaryRrGuides(pixel, primary, primaryDepth);
         writeSpecularGuideStart(pixel, specularGuide, 0.0);
+    } else if (overlayDepth) {
+        imageStore(outputDepth, pixel, vec4(primaryDepth));
     }
     if (atEnabled()) {
         at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(primaryDepth);

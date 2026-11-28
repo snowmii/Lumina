@@ -263,6 +263,7 @@ object PbrMaterialAtlases {
     }
 
     val textureView: GpuTextureView? get() = materials.textureView
+    internal val lookupView: GpuTextureView? get() = materials.lookupView
 
     @JvmStatic
     fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {

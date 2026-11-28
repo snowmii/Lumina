@@ -1,7 +1,9 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
@@ -12,6 +14,7 @@ import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVI
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
 import org.lwjgl.vulkan.KHRRayQuery
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_SAMPLER
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
@@ -40,6 +43,7 @@ import org.lwjgl.vulkan.VK10.vkDestroyPipeline
 import org.lwjgl.vulkan.VK10.vkDestroyPipelineLayout
 import org.lwjgl.vulkan.VK10.vkDestroyShaderModule
 import org.lwjgl.vulkan.VK10.vkEnumeratePhysicalDevices
+import org.lwjgl.vulkan.VK10.vkGetDeviceQueue
 import org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceQueueFamilyProperties
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
@@ -208,6 +212,9 @@ class NeeAtCatalogTest {
                     .pipelineExecutableInfo(true)
                 val features12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
                     .sType(VK12.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES).bufferDeviceAddress(true)
+                    .runtimeDescriptorArray(true).shaderSampledImageArrayNonUniformIndexing(true)
+                    .descriptorBindingPartiallyBound(true).descriptorBindingSampledImageUpdateAfterBind(true)
+                    .descriptorBindingVariableDescriptorCount(true)
                     .pNext(execProps.address())
                 val features13 = VkPhysicalDeviceVulkan13Features.calloc(stack)
                     .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
@@ -240,28 +247,26 @@ class NeeAtCatalogTest {
                 VulkanMemory.createAllocator(device)
                 cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
 
-                val descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT
+                vkGetDeviceQueue(device, family, 0, pointer)
+                val context = VulkanContext.fromCapturedDevice(
+                    physical, device, pointer[0], family, { error("Pipeline creation records no commands") }, {}, {},
+                )
+                val bindings = (0..<PathTraceLayout.DESCRIPTOR_COUNT).filterNot { it in PathTraceLayout.OMITTED_BINDINGS }
+                val textureArray = TracerTextureArray(context, bindings.size)
+                cleanup.addFirst { textureArray.close() }
                 val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 7
-                val storageImageBindings = PathTraceLayout.STORAGE_IMAGE_BINDINGS
-                val layoutBindings = VkDescriptorSetLayoutBinding.calloc(descriptorCount, stack)
-                layoutBindings[0].binding(0).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                    .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
-                for (b in 1..2) {
-                    layoutBindings[b].binding(b).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                        .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
-                }
-                for (b in 3..4) {
-                    layoutBindings[b].binding(b).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                        .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
-                }
-                for (b in 5..<descriptorCount) {
-                    val type = when (b) {
+                val storageImageBindings = PathTraceLayout.STORAGE_IMAGE_BINDINGS + 4
+                val layoutBindings = VkDescriptorSetLayoutBinding.calloc(bindings.size, stack)
+                for ((index, binding) in bindings.withIndex()) {
+                    val type = when (binding) {
+                        0 -> VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                         5 -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+                        PathTraceLayout.TEXTURE_SAMPLER_BINDING -> VK_DESCRIPTOR_TYPE_SAMPLER
                         in storageBufferBindings -> VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
                         in storageImageBindings -> VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                         else -> VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                     }
-                    layoutBindings[b].binding(b).descriptorType(type)
+                    layoutBindings[index].binding(binding).descriptorType(type)
                         .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
                 }
                 val handle = stack.mallocLong(1)
@@ -275,7 +280,7 @@ class NeeAtCatalogTest {
                 pushRange[0].stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(4)
                 val pipeLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-                    .pSetLayouts(stack.longs(setLayout)).pPushConstantRanges(pushRange)
+                    .pSetLayouts(stack.longs(setLayout, textureArray.layout)).pPushConstantRanges(pushRange)
                 assertEquals(VK_SUCCESS, vkCreatePipelineLayout(device, pipeLayoutInfo, null, handle))
                 val pipelineLayout = handle[0]
                 cleanup.addFirst { vkDestroyPipelineLayout(device, pipelineLayout, null) }

@@ -19,6 +19,8 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
     private val sampleValues = FloatArray(SAMPLE_COUNT)
     private val scratchValues = FloatArray(SAMPLE_COUNT)
     private val scratchOrder = LongArray(SAMPLE_COUNT)
+    private val sampleBindings = HashMap<Int, StorageBufferBinding>(1)
+    private var boundSampleHandle = 0L
     private var generation = 0L
 
     fun poll() {
@@ -38,8 +40,12 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
     ) {
         if (!samples.beginRecord(SAMPLE_BYTES.toLong())) return
         generation = LuminaExposure.generation
-        pipeline.updateFrameBindings(null, null, radiance,
-            extraStorageBuffers = mapOf(SAMPLE_BINDING to StorageBufferBinding(samples.handle)))
+        val handle = samples.handle
+        if (handle != boundSampleHandle) {
+            sampleBindings[SAMPLE_BINDING] = StorageBufferBinding(handle)
+            boundSampleHandle = handle
+        }
+        pipeline.updateFrameBindings(null, null, radiance, extraStorageBuffers = sampleBindings)
         pipeline.dispatch(command, METER_WIDTH, METER_HEIGHT)
         samples.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT)
     }

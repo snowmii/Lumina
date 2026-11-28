@@ -2,13 +2,19 @@ package me.snowmii.lumina.mixin.level;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.extract.LevelExtractor;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -79,28 +85,34 @@ public abstract class GameRendererMixin {
         Lumina.resetWorldRender();
     }
 
-    @Inject(
+    @WrapOperation(
         method = "renderLevel",
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"
         )
     )
-    private void lumina$beginWorldProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.beginWorld();
-    }
-
-    @Inject(
-        method = "renderLevel",
-        at = @At(
-            value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V",
-            shift = At.Shift.AFTER
-        )
-    )
-    private void lumina$reconstructSurfaceFallback(CallbackInfo ci) {
-        LuminaFrameProfiler.endWorld();
-        Lumina.renderWorldIfNeeded();
+    private void lumina$renderWorldAndOverlays(LevelRenderer renderer, GraphicsResourceAllocator allocator,
+        boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky,
+        boolean keepGizmoDepth, Operation<Void> original
+    ) {
+        var overlays = Lumina.skipsWorldRaster() ? (WorldOverlayRenderer) renderer : null;
+        if (overlays != null) overlays.lumina$beginWorldOverlays();
+        try {
+            LuminaFrameProfiler.beginWorld();
+            try {
+                original.call(renderer, allocator, outline, camera, fog, fogColor, sky, keepGizmoDepth);
+            } finally {
+                LuminaFrameProfiler.endWorld();
+            }
+            Lumina.renderWorldIfNeeded();
+            if (overlays != null) {
+                var target = ((GameRenderer) (Object) this).mainRenderTarget();
+                overlays.lumina$drawWorldOverlays(target, camera, fog);
+            }
+        } finally {
+            if (overlays != null) overlays.lumina$endWorldOverlays();
+        }
     }
 
 }

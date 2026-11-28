@@ -133,13 +133,18 @@ uint sharcVertexEntry(PathVertex vertex, float cameraDistance, bool insert) {
     return sharcVertexEntry(vertex.position, vertex.geometricNormal, vertex.material.linearRoughness, cameraDistance, insert);
 }
 
-void storeRrGuides(ivec2 pixel, float depth, vec3 guideNormal, float guideRoughness,
+void storeRrSurfaceGuides(ivec2 pixel, vec3 guideNormal, float guideRoughness,
     vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha) {
-    imageStore(outputDepth, pixel, vec4(depth));
     // DLSS-RR's roughness guide is perceptual roughness (GGX alpha = r^2), as RTXPT's u_RRNormalsAndRoughness writes it.
     imageStore(outputNormal, pixel, vec4(guideNormal, sqrt(clamp(guideRoughness, 0.0, 1.0))));
     imageStore(outputDiffuse, pixel, vec4(clamp(guideDiffuse, 0.0, 1.0), diffuseAlpha));
     imageStore(outputSpecular, pixel, vec4(clamp(guideSpecular, 0.0, 1.0), 0.0));
+}
+
+void storeRrGuides(ivec2 pixel, float depth, vec3 guideNormal, float guideRoughness,
+    vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha) {
+    imageStore(outputDepth, pixel, vec4(depth));
+    storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
 }
 
 bool specularGuideMirror(PathVertex vertex) {
@@ -150,7 +155,7 @@ float rrMaterialRoughness(PathVertex vertex) {
     return specularGuideMirror(vertex) ? 0.0 : luminaClampRoughness(vertex.material.linearRoughness);
 }
 
-void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth) {
+void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth, bool writeDepth) {
     vec3 guideNormal = primary.valid ? primary.shadingNormal : normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0));
     float guideRoughness = primary.valid ? rrMaterialRoughness(primary) : 1.0;
     vec3 guideDiffuse = primary.valid ? primary.material.diffuseAlbedo * (primary.material.diffuseWeight + primary.subsurface) : vec3(1.0);
@@ -160,7 +165,15 @@ void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth) {
     float diffuseAlpha = primary.valid
         ? (dot(primary.emission, primary.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0)
         : 0.0;
-    storeRrGuides(pixel, depth, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+    if (writeDepth) {
+        storeRrGuides(pixel, depth, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+    } else {
+        storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+    }
+}
+
+void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth) {
+    writePrimaryRrGuides(pixel, primary, depth, true);
 }
 
 

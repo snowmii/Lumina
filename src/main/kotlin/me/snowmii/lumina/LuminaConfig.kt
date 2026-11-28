@@ -9,6 +9,26 @@ import me.snowmii.lumina.frame.TonemapOperator
 import net.fabricmc.loader.api.FabricLoader
 import java.nio.file.Files
 
+enum class FloatingTextMode(val id: String) {
+    RASTERIZED("rasterized"),
+    RAYTRACED("raytraced");
+
+    val translationKey: String get() = "options.lumina.floating_text.$id"
+
+    companion object {
+        fun byId(id: String?): FloatingTextMode = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: RASTERIZED
+    }
+}
+
+private const val FLOATING_TEXT_MODE = "floatingTextMode"
+
+internal var JsonObject.floatingTextMode: FloatingTextMode
+    get() {
+        val value = get(FLOATING_TEXT_MODE)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        return FloatingTextMode.byId(value)
+    }
+    set(value) { addProperty(FLOATING_TEXT_MODE, value.id) }
+
 object LuminaConfig {
     private val configFile get() = FabricLoader.getInstance().configDir.resolve("lumina.json")
 
@@ -60,6 +80,7 @@ object LuminaConfig {
     const val DEFAULT_ADAPTATION_SPEED_DARK = 1.5
 
     var enabled = true
+    var floatingTextMode = FloatingTextMode.RASTERIZED
     var autoExposure = true
     var tonemapOperator: TonemapOperator = TonemapOperator.ACES
     var exposureCompensation = DEFAULT_EXPOSURE_COMPENSATION
@@ -133,6 +154,7 @@ object LuminaConfig {
         runCatching {
             val json = JsonParser.parseString(Files.readString(path)).asJsonObject
             json.get("enabled")?.asBoolean?.let { enabled = it }
+            floatingTextMode = json.floatingTextMode
             json.get("sunAzimuthOffsetDegrees")?.asDouble?.let {
                 sunAzimuthOffsetDegrees = it.coerceIn(MIN_SUN_AZIMUTH_DEGREES, MAX_SUN_AZIMUTH_DEGREES)
             }
@@ -187,6 +209,7 @@ object LuminaConfig {
     fun saveConfig() {
         val json = JsonObject().apply {
             addProperty("enabled", enabled)
+            this.floatingTextMode = LuminaConfig.floatingTextMode
             addProperty("autoExposure", autoExposure)
             addProperty("tonemapOperator", tonemapOperator.id)
             addProperty("exposureCompensation", exposureCompensation)

@@ -35,20 +35,25 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     stepAtten = vec3(1.0);
     vec3 position = origin + direction * nearest.t;
     LuminaGeometryInfo geom = geometry[nearest.attr.x];
-#ifdef LUMINA_PROXY_REQUEST_BINDING
-    luminaFlagProxySlot(nearest.attr.x >> 1u);
-#endif
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
     LuminaTriangle tri = luminaDecodeTriangleRecord(record);
+    vec3 geometric = tri.normal;
+    vec2 uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
+    coneWidth += nearest.t * coneSpread;
+    if ((geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u) {
+        vec3 tint = luminaFeatureTranslucentTint(geom, record, uv);
+        throughput *= tint;
+        stepAtten *= tint;
+        if (!luminaFinite(throughput) || max(max(throughput.r, throughput.g), throughput.b) <= 0.0) return false;
+        origin = luminaOffsetRayOrigin(position, geometric, direction);
+        return true;
+    }
     uint triFlags = record.uvFlags.w;
     bool water = (triFlags & LUMINA_TRI_FLAG_WATER) != 0u;
     bool pane = !water && ((triFlags >> LUMINA_TRI_THICKNESS_SHIFT) & LUMINA_TRI_THICKNESS_MASK) == LUMINA_TRI_THICKNESS_PANE;
     bool seam = !water && (triFlags & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u;
     bool back = nearest.backFace;
-    vec3 geometric = tri.normal;
     vec3 facing = dot(direction, geometric) < 0.0 ? geometric : -geometric;
-    vec2 uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
-    coneWidth += nearest.t * coneSpread;
     if ((water && back) || (!back && tri.submerged)) {
         vec3 waterAtten = luminaWaterBeerLambert(nearest.t);
         throughput *= waterAtten;
@@ -70,7 +75,7 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     bool totalInternal = event.totalInternal;
     float reflectance = event.reflectance;
     vec3 tint = !water && !back && !totalInternal
-        ? luminaGlassTransmittance(luminaTextureTexel(geom, uv), tri.tint,
+        ? luminaGlassTransmittance(luminaTextureTexel(geom, uv, 0.0), tri.tint,
             luminaGlassRunBlocks(triFlags) / max(abs(dot(event.refracted, normal)), 0.5))
         : vec3(1.0);
 

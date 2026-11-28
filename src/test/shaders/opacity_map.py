@@ -1,9 +1,10 @@
 """Execute production candidate alpha and layer acceptance on GL for every alpha byte and layer class.
 
 Layer classes: solid, translucent (clear dielectric, whatever its subsurface bits), cutout.
-The block-atlas lookup is the production luminaCandidateAlpha; the buffer-reference path is only compiled.
+The lookup runs the production geometry texture selection with OpenGL sampler bindings.
 """
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -27,15 +28,20 @@ def function(source, signature):
     return source[start:end + 1]
 
 
-lookup = function((SHADERS / "rt_query.glsl").read_text(encoding="utf-8"), "float luminaCandidateAlpha(")
+query = (SHADERS / "rt_query.glsl").read_text(encoding="utf-8")
+texture_flags = "\n".join(re.findall(r"^const uint LUMINA_(?:INDEXED|GRAYSCALE)_TEXTURE_FLAG = \d+u;$",
+                                    query, re.MULTILINE))
+lookup = texture_flags + "\n" + function(query, "vec4 luminaTextureTexel(").replace(
+    "nonuniformEXT(sampler2D(textures[nonuniformEXT(index)], tracerTextureSampler))", "textures[index]"
+) + function(query, "float luminaCandidateAlpha(")
 atlas_hit = (SHADERS / "lumina_atlas_hit.glsl").read_text(encoding="utf-8")
 accept = function(atlas_hit, "bool luminaCutoutCovered(") + function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 header = """#version 430
 layout(local_size_x=64) in;
-layout(binding=0) uniform sampler2D blockAtlas;
+layout(binding=0) uniform sampler2D textures[1];
+#define blockAtlas textures[0]
 layout(std430,binding=0) buffer Output { vec4 results[]; };
-struct LuminaPixelBuffer { uint words[4]; };
-struct LuminaGeometryInfo { uint flags; LuminaPixelBuffer texturePixels; };
+struct LuminaGeometryInfo { uint flags; uint textureIndex; };
 """
 body = """
 void main() {
@@ -44,6 +50,7 @@ void main() {
     uint cls = i / 256u;
     LuminaGeometryInfo info;
     info.flags = 0u;
+    info.textureIndex = 0u;
     float alpha = luminaCandidateAlpha(info, (vec2(texel) + 0.5) / vec2(256.0, 1.0));
     float layerType = cls == 0u ? 0.0 : (cls == 2u ? 2.0 : 1.0);
     bool opaque, transmits;

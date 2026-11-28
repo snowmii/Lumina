@@ -7,27 +7,26 @@ struct LuminaMaterialUv {
     bool mapped;
 };
 
-uvec4 luminaMaterialLookupBytes(sampler2DArray atlas, ivec2 xy) {
-    return uvec4(round(texelFetch(atlas, ivec3(xy, 2), 0) * 255.0));
-}
+layout(binding = 11) uniform sampler2D luminaMaterialLookup;
 
-uvec4 luminaMaterialLookupHeader(sampler2DArray atlas, ivec3 size) {
-    return size.z == 3 ? luminaMaterialLookupBytes(atlas, ivec2(0)) : uvec4(0u);
+uvec4 luminaMaterialLookupBytes(ivec2 xy) {
+    return uvec4(round(texelFetch(luminaMaterialLookup, xy, 0) * 255.0));
 }
 
 LuminaMaterialUv luminaRemapMaterialUv(sampler2DArray atlas, vec2 uv) {
-    ivec3 size = textureSize(atlas, 0);
-    uvec4 header = luminaMaterialLookupHeader(atlas, size);
+    uvec4 header = luminaMaterialLookupBytes(ivec2(0));
     if (header.w != 167u || any(greaterThan(header.xy, uvec2(14u))) || header.z > min(header.x, header.y))
         return LuminaMaterialUv(uv, vec2(1.0), true);
     uvec2 originalSize = uvec2(1u) << header.xy;
     vec2 pixel = uv * vec2(originalSize);
     uvec2 cell = uvec2(clamp(floor(pixel), vec2(0), vec2(originalSize - 1u))) >> header.z;
     uint index = 1u + cell.y * (originalSize.x >> header.z) + cell.x;
-    uvec4 offset = luminaMaterialLookupBytes(atlas, ivec2(index % uint(size.x), index / uint(size.x)));
+    uint lookupWidth = uint(textureSize(luminaMaterialLookup, 0).x);
+    uvec4 offset = luminaMaterialLookupBytes(ivec2(index % lookupWidth, index / lookupWidth));
     if (all(equal(offset, uvec4(0u)))) return LuminaMaterialUv(uv, vec2(1.0), false);
     ivec2 delta = ivec2((offset.xz << 8u) | offset.yw) - ivec2(32768);
-    return LuminaMaterialUv((pixel + vec2(delta)) / vec2(size.xy), vec2(originalSize) / vec2(size.xy), true);
+    vec2 atlasSize = vec2(textureSize(atlas, 0).xy);
+    return LuminaMaterialUv((pixel + vec2(delta)) / atlasSize, vec2(originalSize) / atlasSize, true);
 }
 
 vec4 luminaDefaultMaterialLayer(int layer) {
@@ -77,6 +76,11 @@ void luminaSampleMaterialLayersLod(
     }
     float maxLod = max(float(textureQueryLevels(atlas) - 1), 0.0);
     float clamped = clamp(lod, 0.0, maxLod);
+#ifdef LUMINA_SINGLE_MIP_FILTER
+    float singleLod = min(floor(clamped + 0.5), maxLod);
+    normalAo = textureLod(atlas, vec3(mapped.uv, 0.0), singleLod);
+    materialProps = luminaDecodeMaterialProperties(textureLod(atlas, vec3(mapped.uv, 1.0), singleLod));
+#else
     float lodLo = floor(clamped);
     float lodHi = min(lodLo + 1.0, maxLod);
     float frac = fract(clamped);
@@ -88,6 +92,7 @@ void luminaSampleMaterialLayersLod(
         normalAo = mix(normalAo, normalAoHi, frac);
         materialProps.rg = mix(materialProps.rg, luminaDecodeMaterialProperties(materialPropsHi).rg, frac);
     }
+#endif
 }
 
 #endif

@@ -109,14 +109,11 @@ tasks.withType<JavaExec>()
     .configureEach {
         workingDir = layout.projectDirectory.dir("run").asFile
         dependsOn(mcDlssBuild.task(":streamline:provisionStreamlineSdk"))
-
-        val diagnosticRun = name == "runReference" || name == "runProfilePipeline"
-        val heap = providers.gradleProperty("lumina.clientHeap").orNull ?: if (diagnosticRun) "3G" else "6G"
         jvmArgs(
             "--enable-native-access=ALL-UNNAMED",
             "-XX:+UseZGC",
-            "-Xmx$heap",
-            if (diagnosticRun) "-Xms512M" else "-Xms2G",
+            "-Xmx4G",
+            "-Xms512M"
         )
         if (providers.gradleProperty("lumina.nmt").orNull == "true") {
             jvmArgs("-XX:NativeMemoryTracking=summary")

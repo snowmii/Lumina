@@ -91,6 +91,9 @@ layout(binding = 3) uniform sampler2DArray luminaMaterialAtlas;
 """ + (SHADERS / "include/material_atlas_uv.glsl").read_text(encoding="utf-8") + """
 uniform uvec4 recordUvFlags;
 uniform uvec4 recordFrame;
+struct LuminaGeometryInfo { uint flags; };
+const uint LUMINA_INDEXED_TEXTURE_FLAG = 1u;
+vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) { return textureLod(blockAtlas, uv, lod); }
 """
 
 body = """
@@ -114,8 +117,9 @@ reference_setup = """
 """
 production_setup = """
     LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUvFlags, recordFrame));
-    LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, tri, bary, footprint);
-    luminaFilterHit(tri, direction, footprint, hit);
+    LuminaGeometryInfo geom = LuminaGeometryInfo(0u);
+    LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, tri, geom, bary, footprint);
+    luminaFilterHit(tri, geom, direction, footprint, hit);
     hit.emissionLevel = luminaResolveEmissionLevel(hit.emissionLevel, hit.uv, hit.lod);
 """
 
@@ -175,6 +179,8 @@ materials = ctx.texture_array((32, 32, 2), 4, struct.pack("8192f",
 materials.build_mipmaps()
 materials.filter = (moderngl.NEAREST_MIPMAP_NEAREST, moderngl.NEAREST)
 materials.use(3)
+lookup = ctx.texture((1, 1), 4, bytes(4))
+lookup.use(production_program["luminaMaterialLookup"].value)
 
 output = ctx.buffer(reserve=64 * 6 * 16)
 output.bind_to_storage_buffer(0)

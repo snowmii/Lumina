@@ -3,6 +3,9 @@ package me.snowmii.lumina.engine.accel
 import com.mojang.blaze3d.systems.RenderSystem
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
+import it.unimi.dsi.fastutil.longs.LongComparator
+import it.unimi.dsi.fastutil.longs.LongHeaps
+import it.unimi.dsi.fastutil.longs.LongIterator
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
@@ -18,6 +21,43 @@ import java.util.concurrent.ConcurrentLinkedQueue
 internal enum class SectionState { DORMANT, PROXY, REQUESTED, BUILT, EMPTY }
 
 internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?)
+
+internal fun sectionRequestCapacity(freePacks: Int, poolCapacity: Int, meshing: Int, ready: Int): Int =
+    minOf(freePacks, poolCapacity - meshing - ready).coerceAtLeast(0)
+
+internal inline fun nearestSectionRequests(
+    pending: LongIterator, camera: Vec3, limit: Int, eligible: (Long) -> Boolean,
+): LongArray {
+    if (limit <= 0) return LongArray(0)
+    val selected = LongArray(limit)
+    val farthestFirst = LongComparator { a, b -> sectionDistanceSqr(b, camera).compareTo(sectionDistanceSqr(a, camera)) }
+    var count = 0
+    var farthest = Double.POSITIVE_INFINITY
+    while (pending.hasNext()) {
+        val key = pending.nextLong()
+        if (count == limit && sectionDistanceSqr(key, camera) >= farthest) continue
+        if (!eligible(key)) continue
+        if (count < limit) {
+            selected[count++] = key
+            LongHeaps.upHeap(selected, count, count - 1, farthestFirst)
+        } else {
+            selected[0] = key
+            LongHeaps.downHeap(selected, count, 0, farthestFirst)
+        }
+        farthest = sectionDistanceSqr(selected[0], camera)
+    }
+    for (index in count - 1 downTo 1) {
+        val key = selected[0]
+        selected[0] = selected[index]
+        selected[index] = key
+        LongHeaps.downHeap(selected, index, 0, farthestFirst)
+    }
+    return if (count == limit) selected else selected.copyOf(count)
+}
+
+private val SectionBuildPacket.payloadBytes: Long get() = prepared.vertices.size * Float.SIZE_BYTES.toLong() +
+    (attrs.size.toLong() + lights.size + opacity.indices.size + opacity.geometryUsage.size) * Int.SIZE_BYTES +
+    opacity.geometryEnabled.size + opacity.triangles.sumOf { it.size.toLong() }
 
 /**
  * Render-thread table of non-air terrain sections and their active TLAS instances.
@@ -144,11 +184,11 @@ class TerrainSections {
         if (chunk is EmptyLevelChunk) return false
         val index = chunk.getSectionIndex(pos.y)
         if (index !in chunk.sections.indices || chunk.sections[index].hasOnlyAir()) return true
-        val state = sectionState(SectionPos.asLong(pos))
-        return state == SectionState.BUILT || state == SectionState.EMPTY
+        val section = sections[SectionPos.asLong(pos)] ?: return false
+        return section.meshed
     }
 
-    fun update(camera: Vec3) {
+    internal fun update(camera: Vec3) {
         checkRenderThread()
         val key = SectionPos.asLong(BlockPos.containing(camera))
         moveCamera(key)
@@ -179,8 +219,7 @@ class TerrainSections {
     }
 
     /** Swaps [section] to its built BLAS, or to no instance when [blas] is null (an empty mesh). */
-    internal fun land(section: Section, blas: TerrainBlas?) {
-        val packet = requireNotNull(section.ready)
+    internal fun land(section: Section, blas: TerrainBlas?, packet: SectionBuildPacket = requireNotNull(section.ready)) {
         section.blas?.let(retired::add)
         section.blas = blas
         section.meshed = true
@@ -192,7 +231,7 @@ class TerrainSections {
             addInstance(section)
         } else {
             changed.set(section.slot)
-            sceneRevision++
+            section.slotRevision = ++sceneRevision
         }
         for (direction in Direction.entries) frontierChanges.add(SectionPos.offset(section.key, direction))
     }
@@ -263,6 +302,13 @@ class TerrainSections {
         }
     }
 
+    internal fun queuedPacketBytes(): Long {
+        var bytes = inbox.sumOf { it.packet?.payloadBytes ?: 0L }
+        val iterator = ready.iterator()
+        while (iterator.hasNext()) bytes += sections[iterator.nextLong()]?.ready?.payloadBytes ?: 0L
+        return bytes
+    }
+
     private fun accept(result: MeshResult) {
         val section = sections[result.key] ?: return
         if (section.request == 0L || section.request != result.request) return
@@ -287,12 +333,18 @@ class TerrainSections {
         val current = level ?: return
         if (toSubmit.isEmpty()) return
         val pool = RequestedSectionMesher.pool()
-        val capacity = pool.freeBufferCount - meshing.size - ready.size
+        val capacity = sectionRequestCapacity(
+            pool.freeBufferCount, (pool as SectionMeshingPool).`lumina$packCapacity`(), meshing.size, ready.size,
+        )
         if (capacity <= 0) return
+        val queued = nearestSectionRequests(toSubmit.iterator(), camera, minOf(capacity, toSubmit.size)) { key ->
+            sections.containsKey(key) && neighborColumnsLoaded(key)
+        }
+        if (queued.isEmpty()) return
         val compiler = RequestedSectionMesher.compiler()
         val regions = RenderRegionCache()
-        val queued = toSubmit.mapNotNull { sections[it] }.filter { neighborColumnsLoaded(it.key) }.sortedWith(nearestFirst(camera))
-        for (section in queued.take(capacity)) {
+        for (key in queued) {
+            val section = requireNotNull(sections[key])
             val pack = pool.acquire() ?: break
             val request = section.request
             try {
@@ -325,13 +377,12 @@ class TerrainSections {
         for (direction in Direction.entries) updateProxy(SectionPos.offset(key, direction))
     }
 
-    private fun updateOccupancy(key: Long, onlyAir: Boolean): Boolean =
-        if (onlyAir) remove(key)
-        else if (sections.containsKey(key)) false
-        else {
-            sections[key] = Section(key)
-            true
-        }
+    private fun updateOccupancy(key: Long, onlyAir: Boolean): Boolean {
+        if (onlyAir) return remove(key)
+        if (sections.containsKey(key)) return false
+        sections[key] = Section(key)
+        return true
+    }
 
     private fun updateProxy(key: Long) {
         val section = sections[key] ?: return
@@ -400,8 +451,12 @@ class TerrainSections {
     }
 
     private fun setEmitters(key: Long, lights: IntArray) {
-        val changedEmitters = if (lights.isEmpty()) emissive.remove(key) != null else { emissive[key] = lights; true }
-        if (changedEmitters) emissiveRevision++
+        if (lights.isEmpty()) {
+            if (emissive.remove(key) != null) emissiveRevision++
+        } else if (emissive[key]?.contentEquals(lights) != true) {
+            emissive[key] = lights
+            emissiveRevision++
+        }
     }
 
     private fun clearSections() {

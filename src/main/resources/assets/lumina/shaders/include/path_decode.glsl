@@ -8,16 +8,13 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     hit.distance = nearest.t;
     hit.position = origin + direction * nearest.t;
     LuminaGeometryInfo geom = geometry[nearest.attr.x];
-#ifdef LUMINA_PROXY_REQUEST_BINDING
-    luminaFlagProxySlot(nearest.attr.x >> 1u);
-#endif
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
     LuminaTriangle tri = luminaDecodeTriangleRecord(record);
     hit.blockMaterial = (geom.flags & 1u) == 0u;
-    hit.particle = (geom.flags & 16u) != 0u;
+    uint matFlags = luminaRecordMaterialFlags(geom, record.frame.y);
+    hit.particle = (matFlags & 16u) != 0u;
     hit.thin = tri.thin;
     hit.submerged = tri.submerged;
-    hit.cutoutLayer = tri.layer == 2u;
     hit.tangentHandedness = tri.handedness < 0.0 ? -1.0 : 1.0;
     hit.tangent = tri.tangent;
     hit.tint = tri.tint;
@@ -25,16 +22,14 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     hit.uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
     hit.geometricNormal = tri.normal;
     hit.emissionLevel = tri.emissionLevel;
-    if (!hit.blockMaterial) {
-        hit.texel = luminaTextureTexel(geom, hit.uv);
-        if (hit.particle) {
-            hit.texel.a *= unpackUnorm4x8(record.frame.z).a;
-            hit.geometricNormal = vec3(0.0, 1.0, 0.0);
-        }
-    } else if (footprint > 0.0) {
-        luminaFilterHit(tri, direction, footprint, hit);
+    if (hit.blockMaterial && footprint > 0.0) {
+        luminaFilterHit(tri, geom, direction, footprint, hit);
     } else {
-        hit.texel = textureLod(blockAtlas, hit.uv, 0.0);
+        hit.texel = luminaRecordTexel(geom, record.frame.y, hit.uv, 0.0);
+    }
+    if (!hit.blockMaterial && hit.particle) {
+        hit.texel.a *= unpackUnorm4x8(record.frame.z).a;
+        hit.geometricNormal = vec3(0.0, 1.0, 0.0);
     }
 }
 
@@ -48,8 +43,11 @@ void pathRecordFeedback(ivec2 pixel, ivec2 size, uint light, float score, uint s
     at[slot + 1u] = floatBitsToUint(min(total, 1e12));
 }
 
-vec3 pathEvaluateInlineNee(ivec2 pixel, ivec2 size, PathVertex vertex, float remaining,
-    bool hasContinuation, bool diffuseContinues, uint feedbackSalt, out bool localAvailable, inout uint seed) {
+vec3 pathEvaluateInlineNeeScored(ivec2 pixel, ivec2 size, PathVertex vertex, float remaining,
+    bool hasContinuation, bool diffuseContinues, out bool localAvailable, inout uint seed,
+    out uint feedbackLight, out float feedbackScore) {
+    feedbackLight = AT_NONE;
+    feedbackScore = 0.0;
     int count = atCandidateCount();
     int localCount = atLocalCount(count);
     localAvailable = localCount > 0;
@@ -64,12 +62,24 @@ vec3 pathEvaluateInlineNee(ivec2 pixel, ivec2 size, PathVertex vertex, float rem
     vec3 direct = atShadeChosenScored(chosen, ratio, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing, vertex.material,
         hasContinuation, diffuseContinues, tile, count, localCount, 1.0 / float(samplesPerPixel()), score);
     if (direct == vec3(0.0) || !luminaFinite(direct)) return vec3(0.0);
-    vec3 shadowOrigin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, chosen.direction);
-    vec3 transmittance = atTransmittance(shadowOrigin, chosen.direction, atShadowDistance(chosen, remaining));
+    vec3 transmittance = atShadowTransmittance(vertex.position, vertex.geometricNormal, chosen, remaining);
     if (transmittance == vec3(0.0)) return vec3(0.0);
     vec3 contribution = direct * transmittance;
     if (!luminaFinite(contribution)) return vec3(0.0);
-    if (score > 0.0) pathRecordFeedback(pixel, size, chosen.light | AT_COHERENT, score, feedbackSalt);
+    if (score > 0.0) {
+        feedbackLight = chosen.light | AT_COHERENT;
+        feedbackScore = score;
+    }
+    return contribution;
+}
+
+vec3 pathEvaluateInlineNee(ivec2 pixel, ivec2 size, PathVertex vertex, float remaining,
+    bool hasContinuation, bool diffuseContinues, uint feedbackSalt, out bool localAvailable, inout uint seed) {
+    uint feedbackLight;
+    float feedbackScore;
+    vec3 contribution = pathEvaluateInlineNeeScored(pixel, size, vertex, remaining, hasContinuation,
+        diffuseContinues, localAvailable, seed, feedbackLight, feedbackScore);
+    if (feedbackScore > 0.0) pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, feedbackSalt);
     return contribution;
 }
 

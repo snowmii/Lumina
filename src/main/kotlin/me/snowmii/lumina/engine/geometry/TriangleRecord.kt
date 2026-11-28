@@ -51,6 +51,27 @@ object TriangleRecord {
 
     private fun fourthUv(words: IntArray, base: Int): Int = words[base] xor words[base + 1] xor words[base + 2]
 
+    internal fun canShareFourthUv(words: IntArray, base: Int, uv: Int): Boolean =
+        fourthUv(words, base) == uv
+
+    internal fun shareOrWriteQuadSecond(
+        words: IntArray, uv: Int, nx: Float, ny: Float, nz: Float, tint: Int, emission: Float,
+    ): Boolean {
+        val normal = packDirection(nx, ny, nz)
+        val packedEmission = emission.toRawBits()
+        if (canShareFourthUv(words, 0, uv) && words[NORMAL_WORD] == normal &&
+            words[TINT_WORD] == tint && words[EMISSION_WORD] == packedEmission) return true
+        words[UINTS] = words[2]
+        words[UINTS + 1] = uv
+        words[UINTS + 2] = words[0]
+        words[UINTS + FLAGS_WORD] = words[FLAGS_WORD] or FLAG_QUAD_SECOND_TRI
+        words[UINTS + NORMAL_WORD] = normal
+        words[UINTS + TANGENT_WORD] = words[TANGENT_WORD]
+        words[UINTS + TINT_WORD] = tint
+        words[UINTS + EMISSION_WORD] = packedEmission
+        return false
+    }
+
     internal fun canShareQuad(words: IntArray, first: Int, second: Int): Boolean =
         words[second] == words[first + 2] && words[second + 1] == fourthUv(words, first) &&
             words[second + 2] == words[first] &&
@@ -79,35 +100,50 @@ object TriangleRecord {
         thin: Boolean = false,
         faceFlags: Int = 0,
         rainReach: Int = 0,
+        tintA: Float = 1f,
     ) {
         var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or
             (rainReach shl Short.SIZE_BITS)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
+        writePackedTint(out, base, flags, u0, v0, u1, v1, u2, v2, nx, ny, nz,
+            packUnorm4x8(tintR, tintG, tintB, tintA), emissionLevel)
+    }
+
+    internal fun writePackedTint(
+        out: IntArray, base: Int, flags: Int,
+        u0: Float, v0: Float, u1: Float, v1: Float, u2: Float, v2: Float,
+        nx: Float, ny: Float, nz: Float, tint: Int, emissionLevel: Float,
+    ) {
         out[base] = packUv(u0, v0)
         out[base + 1] = packUv(u1, v1)
         out[base + 2] = packUv(u2, v2)
         out[base + FLAGS_WORD] = flags
         out[base + NORMAL_WORD] = packDirection(nx, ny, nz)
         out[base + TANGENT_WORD] = 0
-        out[base + TINT_WORD] = packUnorm4x8(tintR, tintG, tintB, 1f)
+        out[base + TINT_WORD] = tint
         out[base + EMISSION_WORD] = emissionLevel.toRawBits()
     }
 
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
-        val du1 = positionsAndUvs[p + 11] - positionsAndUvs[p + 9]
-        val dv1 = positionsAndUvs[p + 12] - positionsAndUvs[p + 10]
-        val du2 = positionsAndUvs[p + 13] - positionsAndUvs[p + 9]
-        val dv2 = positionsAndUvs[p + 14] - positionsAndUvs[p + 10]
+        writeTangent(out, base, positionsAndUvs, p, p + 3, p + 6, positionsAndUvs, p + 9, p + 11, p + 13)
+    }
+
+    internal fun writeTangent(
+        out: IntArray, base: Int,
+        positions: FloatArray, a: Int, b: Int, c: Int,
+        uvs: FloatArray, uvA: Int, uvB: Int, uvC: Int,
+    ) {
+        val du1 = uvs[uvB] - uvs[uvA]
+        val dv1 = uvs[uvB + 1] - uvs[uvA + 1]
+        val du2 = uvs[uvC] - uvs[uvA]
+        val dv2 = uvs[uvC + 1] - uvs[uvA + 1]
         val determinant = du1 * dv2 - dv1 * du2
         if (determinant == 0f || !determinant.isFinite()) return
         val sign = if (determinant < 0f) -1f else 1f
-        val tx = ((positionsAndUvs[p + 3] - positionsAndUvs[p]) * dv2 -
-            (positionsAndUvs[p + 6] - positionsAndUvs[p]) * dv1) * sign
-        val ty = ((positionsAndUvs[p + 4] - positionsAndUvs[p + 1]) * dv2 -
-            (positionsAndUvs[p + 7] - positionsAndUvs[p + 1]) * dv1) * sign
-        val tz = ((positionsAndUvs[p + 5] - positionsAndUvs[p + 2]) * dv2 -
-            (positionsAndUvs[p + 8] - positionsAndUvs[p + 2]) * dv1) * sign
+        val tx = ((positions[b] - positions[a]) * dv2 - (positions[c] - positions[a]) * dv1) * sign
+        val ty = ((positions[b + 1] - positions[a + 1]) * dv2 - (positions[c + 1] - positions[a + 1]) * dv1) * sign
+        val tz = ((positions[b + 2] - positions[a + 2]) * dv2 - (positions[c + 2] - positions[a + 2]) * dv1) * sign
         val length = abs(tx) + abs(ty) + abs(tz)
         if (length <= 0f || !length.isFinite()) return
         out[base + FLAGS_WORD] = out[base + FLAGS_WORD] or FLAG_TANGENT or (if (sign < 0f) FLAG_LEFT_HANDED else 0)
@@ -144,7 +180,7 @@ object TriangleRecord {
 
     fun thicknessCode(flags: Int): Int = (flags and THICKNESS_MASK) ushr THICKNESS_SHIFT
 
-    private fun packUv(u: Float, v: Float): Int {
+    internal fun packUv(u: Float, v: Float): Int {
         require(u in 0f..MAX_UV && v in 0f..MAX_UV) {
             "Terrain UV ($u, $v) is outside unsigned Q1.15 range"
         }

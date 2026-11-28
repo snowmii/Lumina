@@ -21,6 +21,9 @@ class PbrAtlasTest {
         assertEquals(0, position.y % 4)
         assertTrue(3 * packing.width * packing.height < 2 * 64 * 64)
         packing.lookup().use { lookup ->
+            val texelCount = 1 + 16 * 16
+            assertTrue(lookup.width * (lookup.height - 1) < texelCount)
+            assertTrue(lookup.width * lookup.height >= texelCount)
             fun texel(index: Int) = lookup.getPixel(index % lookup.width, index / lookup.width)
             assertEquals(0xA7060602.toInt(), texel(0))
             for (y in 0..<16) for (x in 0..<16) {
