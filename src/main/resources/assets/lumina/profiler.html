@@ -186,14 +186,14 @@ function timeline(){
   const avg=fn=>accels.reduce((n,a)=>n+fn(a),0)/accels.length;
   const max=fn=>Math.max(...accels.map(fn));
   const kb=b=>(b/1024).toFixed(0);
-  $('streamingSummary').textContent=`${accels.length} frames · Features fixed ${avg(a=>a.fixedFeatureOwners||0).toFixed(0)}, live ${avg(a=>a.liveFeatureOwners||0).toFixed(1)} · Tris world ${avg(a=>a.worldFeatureTris??((a.fixedFeatureTris||0)+(a.liveFeatureTris||0))).toFixed(0)} V:${avg(a=>a.viewerFeatureTris||0).toFixed(0)} · RT alloc avg ${kb(avg(a=>a.rtAllocTotalBytes||0))} KB/f (peak ${kb(max(a=>a.rtAllocTotalBytes||0))} KB/f; ext ${kb(avg(a=>a.rtAllocExtractLevelBytes||0))}, be ${kb(avg(a=>a.rtAllocBeCaptureBytes||0))}, ent ${kb(avg(a=>a.rtAllocEntityCaptureBytes||0))}, part ${kb(avg(a=>a.rtAllocParticleCaptureBytes||0))}, pack ${kb(avg(a=>a.rtAllocFeaturePackBytes||0))} KB/f).`;
+  $('streamingSummary').textContent=`${accels.length} frames · Features tris world ${avg(a=>a.worldFeatureTris||0).toFixed(0)} V:${avg(a=>a.viewerFeatureTris||0).toFixed(0)} · RT alloc avg ${kb(avg(a=>a.rtAllocTotalBytes||0))} KB/f (peak ${kb(max(a=>a.rtAllocTotalBytes||0))} KB/f; ext ${kb(avg(a=>a.rtAllocExtractLevelBytes||0))}, be ${kb(avg(a=>a.rtAllocBeCaptureBytes||0))}, ent ${kb(avg(a=>a.rtAllocEntityCaptureBytes||0))}, part ${kb(avg(a=>a.rtAllocParticleCaptureBytes||0))}, pack ${kb(avg(a=>a.rtAllocFeaturePackBytes||0))} KB/f).`;
  }else{
   const stream=data.frames.filter(f=>f.streaming).map(f=>f.streaming);
   if(stream.length){const first=stream[0],last=stream.at(-1);$('streamingSummary').textContent=`Completed ${last.completed-first.completed} section updates while ${last.offered-first.offered} arrived during this capture. Pending ${first.pending} → ${last.pending}; peak ${Math.max(...stream.map(s=>s.pending))}. Pending includes held and currently culled sections.`}else $('streamingSummary').textContent='This capture has no acceleration counters.';
  }
  const a=f.accel;
  if(a){
-  $('streamingFrame').textContent=`Frame ${f.id}: TLAS ${a.tlasInstances||0} inst (terrain ${a.terrainInstances||0}), BLAS builds ${a.blases||0} (T:${a.terrainBlases||0} F:${a.featureBlases||0}), staged ${((a.stagedBytes||0)/1024).toFixed(1)} KB, meta ${((a.tlasMetadataBytes||0)/1024).toFixed(1)} KB, live ${a.liveFeatureOwners||0}, Tex ${a.textureUsed||0}/${a.textureCapacity||0}, RT alloc ${((a.rtAllocTotalBytes||0)/1024).toFixed(0)} KB.`;
+  $('streamingFrame').textContent=`Frame ${f.id}: TLAS ${a.tlasInstances||0} inst (terrain ${a.terrainInstances||0}), BLAS builds ${a.blases||0} (T:${a.terrainBlases||0} F:${a.featureBlases||0}), staged ${((a.stagedBytes||0)/1024).toFixed(1)} KB, meta ${((a.tlasMetadataBytes||0)/1024).toFixed(1)} KB, Tex ${a.textureUsed||0}/${a.textureCapacity||0}, RT alloc ${((a.rtAllocTotalBytes||0)/1024).toFixed(0)} KB.`;
  }else{
   const s=f.streaming;$('streamingFrame').textContent=s?`${s.phase?s.phase+' · ':''}${s.pending} pending, ${s.ready} indexed candidates; ${s.candidateChecks} admission checks; allowance ${s.triangleAllowance} triangles; longest committed queue delay ${ms(s.maxQueueLatencyNs)} ms.`:'';
  }

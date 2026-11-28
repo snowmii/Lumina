@@ -622,8 +622,8 @@ object LuminaFrameProfiler {
         lines.add(accelSubLine)
         hud.lastAccelStats?.let { s ->
             lines.add(
-                "      Features  : fixed ${s.fixedFeatureOwners}, live ${s.liveFeatureOwners} | " +
-                    "Tris world:${s.worldFeatureTris} viewer:${s.viewerFeatureTris} | Tex ${s.textureUsed}/${s.textureCapacity}"
+                "      Features  : Tris world:${s.worldFeatureTris} posed:${s.posedFeatureTris} viewer:${s.viewerFeatureTris} | " +
+                    "Tex ${s.textureUsed}/${s.textureCapacity}"
             )
         }
         formatAllocLine(hud.recentAllocs, displayFrameAvgMs)?.let(lines::add)

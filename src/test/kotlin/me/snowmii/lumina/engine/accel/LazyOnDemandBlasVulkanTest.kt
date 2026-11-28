@@ -7,7 +7,7 @@ import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.captureChestModel
+import me.snowmii.lumina.engine.geometry.appendChestModel
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuMemoryExhaustedException
@@ -17,8 +17,6 @@ import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.server.Bootstrap
-import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.phys.Vec3
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
@@ -258,18 +256,17 @@ class LazyOnDemandBlasVulkanTest {
 
                     sections.refresh(visible, onlyAir = false)
                     val section = requireNotNull(sections.section(visible))
-                    val chest = ChestBlockEntity(BlockPos(4, 2, 12), Blocks.CHEST.defaultBlockState())
-                    val otherChest = ChestBlockEntity(BlockPos(12, 2, 12), Blocks.CHEST.defaultBlockState())
-                    val changingChest = ChestBlockEntity(BlockPos(14, 2, 12), Blocks.CHEST.defaultBlockState())
+                    val chest = BlockPos(4, 2, 12)
+                    val otherChest = BlockPos(12, 2, 12)
+                    val changingChest = BlockPos(14, 2, 12)
                     val descriptorGrowth = TracerTextureArrayGrowth(context, textures, inputs.diffuse, inputs.depth)
                     cleanup.addFirst { descriptorGrowth.close() }
-                    var chestMesh = captureChestModel(descriptorGrowth.index)
-                    val whiteChestMesh = captureChestModel(TracerTextureArray.WHITE_TEXTURE_INDEX)
-                    var gameTime = 0L
-                    fun observeChests() {
-                        features.updateBlockEntity(chest, gameTime, visible = true) { chestMesh }
-                        features.updateBlockEntity(otherChest, gameTime, visible = true) { whiteChestMesh }
-                        gameTime++
+                    var chestTexture = descriptorGrowth.index
+                    var chestOpenness = 0f
+                    fun observeChests(changing: Boolean = false) = features.record(visible) { stream, _ ->
+                        appendChestModel(stream, chest, chestTexture, chestOpenness)
+                        appendChestModel(stream, otherChest, TracerTextureArray.WHITE_TEXTURE_INDEX)
+                        if (changing) appendChestModel(stream, changingChest, TracerTextureArray.WHITE_TEXTURE_INDEX)
                     }
                     fun checkChestHit(instanceId: Int) {
                         val hit = hits().slice(12..15)
@@ -293,10 +290,8 @@ class LazyOnDemandBlasVulkanTest {
                     val emissiveRevision = sections.emissiveRevision
                     val settledVisualRevision = gpu.visualRevision
 
-                    features.markBlockEntityDirty(chest)
-                    chestMesh = captureChestModel(descriptorGrowth.index, 0.5f)
-                    observeChests()
-                    features.updateBlockEntity(changingChest, gameTime, visible = true, volatile = true) { whiteChestMesh }
+                    chestOpenness = 0.5f
+                    observeChests(changing = true)
                     val changingAnchor = frame(anchorX = 1)
                     val buildToken = context.lastSubmittedToken()
                     assertTrue(context.isComplete(buildToken))
@@ -308,8 +303,9 @@ class LazyOnDemandBlasVulkanTest {
                         val traceToken = context.lastSubmittedToken()
                         assertTrue(!context.isComplete(traceToken))
                         features.invalidateTextures(descriptorGrowth.closeAndGrow())
+                        chestTexture = TracerTextureArray.WHITE_TEXTURE_INDEX
                         for (openness in listOf(1f, 0f)) {
-                            chestMesh = captureChestModel(TracerTextureArray.WHITE_TEXTURE_INDEX, openness)
+                            chestOpenness = openness
                             observeChests()
                             frame(anchorX = 1)
                         }
@@ -324,36 +320,29 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(emissiveRevision, sections.emissiveRevision)
 
                     sections.refresh(visible, onlyAir = true)
-                    for (entity in listOf(chest, otherChest, changingChest)) {
-                        features.updateBlockEntity(entity, gameTime++, visible = false) { null }
-                    }
                     fun emitCard(sink: VertexConsumer, x: Float, y: Float, z: Float) {
                         sink.addVertex(x - 1f, y - 1f, z).setUv(0f, 0f)
                         sink.addVertex(x + 1f, y - 1f, z).setUv(1f, 0f)
                         sink.addVertex(x + 1f, y + 1f, z).setUv(1f, 1f)
                         sink.addVertex(x - 1f, y + 1f, z).setUv(0f, 1f)
                     }
-                    fun card(x: Float, y: Float, z: Float) = DirectFeatureSink().run {
-                        beginOwner()
-                        emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), x, y, z)
-                        requireNotNull(endOwner())
-                    }
-                    val still = captureFixtureEntity(2.0, 4.0, 14.0)
-                    val stillCard = card(2f, 4f, 14f)
-                    val moving = captureFixtureEntity(10.0, 4.0, 12.0)
-                    val viewer = captureFixtureEntity(4.0, 2.0, 18.0)
-                    trace(frame {
-                        repeat(SharedConstants.TICKS_PER_SECOND + 1) { features.updateEntity(still, visible, gameTime++) { stillCard } }
-                        features.updateEntity(moving, visible, gameTime++) { card(10f, 4f, 12f) }
-                        features.updateViewer(viewer, visible) {
-                            DirectFeatureSink().run {
-                                beginOwner()
-                                emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 4f, 2f, 18f)
-                                emitCard(select(TracerTextureArray.WHITE_TEXTURE_INDEX, cutout = true,
-                                    flags = TerrainLayout.VIEWER_HEAD_FLAG), 7f, 2f, 18f)
-                                requireNotNull(endOwner())
-                            }
+                    fun observeCards(movingZ: Float) = features.record(visible) { stream, _ ->
+                        DirectFeatureSink().run {
+                            beginOwner(stream)
+                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 2f, 4f, 14f)
+                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 10f, 4f, movingZ)
+                            endOwner()
                         }
+                    }
+                    trace(frame {
+                        observeCards(movingZ = 12f)
+                        features.updateViewer(visible, DirectFeatureSink().run {
+                            beginOwner()
+                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 4f, 2f, 18f)
+                            emitCard(select(TracerTextureArray.WHITE_TEXTURE_INDEX, cutout = true,
+                                flags = TerrainLayout.VIEWER_HEAD_FLAG), 7f, 2f, 18f)
+                            endOwner()
+                        })
                     })
                     val entityHits = hits()
                     assertEquals(6f, entityHits[4], 0.001f, "Settled entity")
@@ -395,7 +384,7 @@ class LazyOnDemandBlasVulkanTest {
                     val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
                     failNextTlas = true
                     assertFailsWith<GpuMemoryExhaustedException> {
-                        frame { features.updateEntity(moving, visible, gameTime++) { card(10f, 4f, 9f) } }
+                        frame { observeCards(movingZ = 9f) }
                     }
                     trace(anchor)
                     assertEquals(oldDepth, hits()[8], 0.001f)

@@ -3,11 +3,8 @@ package me.snowmii.lumina.engine.accel
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
-import net.minecraft.world.entity.EntityTypes
-import net.minecraft.world.entity.Marker
 import net.minecraft.world.phys.Vec3
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -184,18 +181,5 @@ class TerrainSectionsTest {
     private fun enclosedSection() = TerrainSections().apply {
         refresh(key, onlyAir = false)
         for (direction in Direction.entries) refresh(SectionPos.offset(key, direction), onlyAir = false)
-    }
-}
-
-private val fixtureEntityIds = java.util.concurrent.atomic.AtomicInteger()
-
-internal fun captureFixtureEntity(x: Double, y: Double, z: Double): Marker {
-    val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-    unsafeField.isAccessible = true
-    val unsafe = unsafeField.get(null) as sun.misc.Unsafe
-    val level = unsafe.allocateInstance(ClientLevel::class.java) as ClientLevel
-    return Marker(EntityTypes.MARKER, level).apply {
-        setId(fixtureEntityIds.incrementAndGet())
-        setPosRaw(x, y, z)
     }
 }

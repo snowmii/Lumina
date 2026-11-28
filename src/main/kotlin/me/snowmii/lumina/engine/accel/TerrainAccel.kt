@@ -524,7 +524,6 @@ internal class TerrainGpu(
             resetFrameCounters()
             return
         }
-        val fixedOwners = features?.fixedOwnerCount ?: 0
         LuminaFrameProfiler.recordAccel(
             AccelCaptureStats(
                 blases = frameBlases,
@@ -535,8 +534,6 @@ internal class TerrainGpu(
                 featureBlases = frameFeatureBlases,
                 terrainInstances = sections.instanceCount,
                 tlasInstances = committed?.count ?: (sections.instanceCount + tail.size),
-                fixedFeatureOwners = fixedOwners,
-                liveFeatureOwners = (features?.ownerCount ?: 0) - fixedOwners,
                 worldFeatureTris = worldFeature?.debugBounds?.triangleCount ?: 0,
                 posedFeatureTris = features?.posedTriangles ?: 0,
                 viewerFeatureTris = (viewerBody?.debugBounds?.triangleCount ?: 0) +

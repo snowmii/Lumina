@@ -33,7 +33,6 @@ import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.material.FogType
-import net.minecraft.world.level.saveddata.maps.MapId
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
@@ -251,17 +250,8 @@ class LuminaRenderer {
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
     fun markBlockChanged(level: ClientLevel, pos: BlockPos) {
-        if (LuminaConfig.enabled) {
-            terrain.markBlockChanged(level, pos)
-            features.markBlockChanged(level, pos)
-        }
+        if (LuminaConfig.enabled) terrain.markBlockChanged(level, pos)
     }
-
-    fun markBlockEntityDirty(entity: BlockEntity) = features.markBlockEntityDirty(entity)
-
-    fun markEntityDirty(entityId: Int) = features.markEntityDirty(entityId)
-
-    fun markMapFramesDirty(mapId: MapId) = features.markMapFramesDirty(mapId)
 
     fun registerBlockEntity(entity: BlockEntity) = features.registerBlockEntity(entity)
 

@@ -6,11 +6,9 @@ import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.accel.FeatureGeometryGroups
 import me.snowmii.lumina.engine.accel.writeRecords
-import net.minecraft.SharedConstants
 import net.minecraft.client.gui.font.GlyphRenderTypes
 import net.minecraft.client.gui.font.glyphs.BakedSheetGlyph
 import net.minecraft.client.model.Model
-import net.minecraft.client.model.`object`.armorstand.ArmorStandModel
 import net.minecraft.client.model.`object`.banner.BannerFlagModel
 import net.minecraft.client.model.`object`.chest.ChestModel
 import net.minecraft.client.particle.SingleQuadParticle
@@ -19,7 +17,6 @@ import net.minecraft.client.renderer.Sheets
 import net.minecraft.client.renderer.SubmitNodeCollection
 import net.minecraft.client.renderer.SubmitNodeStorage
 import net.minecraft.client.renderer.blockentity.BannerRenderer
-import net.minecraft.client.renderer.entity.state.ArmorStandRenderState
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer
 import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
@@ -28,11 +25,10 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.metadata.animation.FrameSize
 import net.minecraft.client.resources.model.sprite.SpriteGetter
+import net.minecraft.core.BlockPos
 import net.minecraft.core.Holder
-import net.minecraft.core.Rotations
 import net.minecraft.network.chat.Style
 import net.minecraft.resources.Identifier
-import net.minecraft.server.Bootstrap
 import net.minecraft.world.item.DyeColor
 import net.minecraft.world.level.block.entity.BannerPattern
 import net.minecraft.world.level.block.entity.BannerPatternLayers
@@ -44,49 +40,29 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 internal fun captureChestModel(textureIndex: Int, openness: Float = 0f): DirectFeatureMesh {
-    val model = ChestModel(ChestModel.createSingleBodyLayer().bakeRoot())
     val sink = DirectFeatureSink()
     sink.beginOwner()
-    model.setupAnim(openness)
-    model.renderToBuffer(PoseStack(), sink.select(textureIndex, cutout = true), 0, 0, -1)
+    renderChest(sink, textureIndex, openness)
     return checkNotNull(sink.endOwner())
 }
 
+internal fun appendChestModel(stream: DirectFeatureStream, pos: BlockPos, textureIndex: Int, openness: Float = 0f) {
+    val sink = DirectFeatureSink()
+    sink.beginOwner(stream, pos.x, pos.y, pos.z)
+    renderChest(sink, textureIndex, openness)
+    sink.endOwner()
+}
+
+private fun renderChest(sink: DirectFeatureSink, textureIndex: Int, openness: Float) {
+    val model = ChestModel(ChestModel.createSingleBodyLayer().bakeRoot())
+    model.setupAnim(openness)
+    model.renderToBuffer(PoseStack(), sink.select(textureIndex, cutout = true), 0, 0, -1)
+}
+
 class BlockEntityCaptureTest {
-    @Test
-    fun unchangedEntityStateReusesItsCapture() {
-        SharedConstants.tryDetectVersion()
-        Bootstrap.bootStrap()
-        val model = ArmorStandModel(ArmorStandModel.createBodyLayer().bakeRoot())
-        val state = ArmorStandRenderState()
-        val rest = Rotations(0f, 0f, 0f)
-        state.headPose = rest
-        state.bodyPose = rest
-        state.leftArmPose = rest
-        state.rightArmPose = rest
-        state.leftLegPose = rest
-        state.rightLegPose = rest
-        val sink = DirectFeatureSink()
-        val pose = PoseStack()
-
-        fun capture(previous: DirectFeatureMesh? = null): DirectFeatureMesh {
-            sink.beginOwner()
-            model.setupAnim(state)
-            model.renderToBuffer(pose, sink.select(1, cutout = true), 0, 0, -1)
-            return assertNotNull(sink.endOwner(previous))
-        }
-
-        val first = capture()
-        assertSame(first, capture(first))
-        state.headPose = Rotations(45f, 0f, 0f)
-        assertNotEquals(first, capture(first))
-    }
-
     @Test
     fun particlesCaptureTwoCutoutTrianglesPerCard() {
         val particles = QuadParticleRenderState()
@@ -104,10 +80,6 @@ class BlockEntityCaptureTest {
         assertEquals(3, bucket.quadCount)
         assertEquals(0, bucket.tailCount)
         assertEquals(12f, bucket.quadVertices[2])
-        sink.beginOwner()
-        sink.translate(0f, 0f, 10f)
-        sink.particleLayer(particles, layer, 1)
-        assertSame(first, sink.endOwner(first))
     }
 
     @Test
@@ -155,8 +127,6 @@ class BlockEntityCaptureTest {
                 )
                 assertEquals(listOf(0.25f, 0.5f, 0.75f), masks.map { it.u0 })
             }
-            assertSame(mesh, captureBanners(sprites, capture, patterns, mesh))
-            assertNotEquals(mesh, captureBanners(sprites, capture, patterns.reversed(), mesh))
             assertTrue(mesh.usesAnyTexture(intArrayOf(BANNER_PATTERN_TEXTURE)))
             assertStagedLayers(mesh)
         }
@@ -164,7 +134,6 @@ class BlockEntityCaptureTest {
 
     private fun captureBanners(
         sprites: SpriteGetter, capture: FeaturePatternCapture, layers: List<BannerPatternLayers.Layer>,
-        previous: DirectFeatureMesh? = null,
     ): DirectFeatureMesh {
         val model = BannerFlagModel(BannerFlagModel.createFlagLayer(true).bakeRoot())
         val storage = SubmitNodeStorage()
@@ -200,7 +169,7 @@ class BlockEntityCaptureTest {
         }
         capture.emit(sink)
         capture.clear()
-        return assertNotNull(sink.endOwner(previous))
+        return assertNotNull(sink.endOwner())
     }
 
     private fun assertStagedLayers(mesh: DirectFeatureMesh) {
@@ -209,31 +178,6 @@ class BlockEntityCaptureTest {
         val records = IntBuffer.allocate(Math.toIntExact(packet.recordBytes) / Int.SIZE_BYTES)
         packet.writeRecords(records)
         assertEquals(records.capacity(), records.position())
-    }
-
-    @Test
-    fun scratchCaptureReturnsThePreviousMeshUntilGeometryChanges() {
-        val model = ChestModel(ChestModel.createSingleBodyLayer().bakeRoot())
-        val sink = DirectFeatureSink()
-        val pose = PoseStack()
-
-        fun capture(openness: Float, previous: DirectFeatureMesh? = null): DirectFeatureMesh {
-            sink.beginOwner()
-            model.setupAnim(openness)
-            model.renderToBuffer(pose, sink.select(1, cutout = true), 0, 0, -1)
-            return checkNotNull(sink.endOwner(previous))
-        }
-
-        val closed = capture(0f)
-        assertSame(closed, capture(0f, closed))
-        val open = capture(1f, closed)
-        assertNotEquals(closed, open)
-        assertSame(open, capture(1f, open))
-        val reclosed = capture(0f, open)
-        val material = closed.buckets.keys.single()
-        assertTrue(closed.buckets.getValue(material).hasSameGeometry(reclosed.buckets.getValue(material)))
-        sink.beginOwner()
-        assertNull(sink.endOwner(open))
     }
 
     @Test

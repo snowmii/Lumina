@@ -36,9 +36,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotSame
 import kotlin.test.assertNotNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class DirectFeatureSinkTest {
@@ -143,60 +141,27 @@ class DirectFeatureSinkTest {
     }
 
     @Test
-    fun ownersReuseSnapshotsOnlyForMatchingPackedGeometry() {
+    fun fadedOwnerKeepsItsVerticesAndRecordsTheFadedAlpha() {
         val sink = DirectFeatureSink()
 
-        fun capture(x: Float, alpha: Int, previous: DirectFeatureMesh? = null): DirectFeatureMesh {
+        fun capture(alpha: Int): DirectMaterialBucket {
             sink.beginOwner()
             val vertices = sink.select(2, cutout = true)
-            vertices.addVertex(x, 0f, 0f).setUv(0f, 0f).setColor(255, 255, 255, alpha)
-            vertices.addVertex(x + 1f, 0f, 0f).setUv(1f, 0f).setColor(255, 255, 255, alpha)
-            vertices.addVertex(x + 1f, 1f, 0f).setUv(1f, 1f).setColor(255, 255, 255, alpha)
-            vertices.addVertex(x, 1f, 0f).setUv(0f, 1f).setColor(255, 255, 255, alpha)
-            return assertNotNull(sink.endOwner(previous))
+            vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f).setColor(255, 255, 255, alpha)
+            vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f).setColor(255, 255, 255, alpha)
+            vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f).setColor(255, 255, 255, alpha)
+            vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f).setColor(255, 255, 255, alpha)
+            return assertNotNull(sink.endOwner()).buckets.values.single()
         }
 
-        val first = capture(0f, 255)
-        val second = capture(2f, 255, first)
-        assertEquals(first.buckets.keys, second.buckets.keys)
-        assertNotSame(first, second)
-        assertSame(first, capture(0f, 255, first))
-        assertSame(second, capture(2f, 255, second))
-
-        val unchangedRecords = second.buckets.values.single().quadRecords.copyOf()
-        val faded = capture(0f, 128, first)
-        assertNotSame(first, faded)
-        assertContentEquals(unchangedRecords, second.buckets.values.single().quadRecords)
-        assertSame(second, capture(2f, 255, second))
-
-        val before = first.buckets.values.single()
-        val after = faded.buckets.values.single()
+        val before = capture(255)
+        val after = capture(128)
         assertEquals(1, before.quadCount)
         assertEquals(1, after.quadCount)
         assertEquals(0, after.tailCount)
         assertContentEquals(before.quadVertices, after.quadVertices)
         assertEquals(255, ARGB.alpha(TriangleRecord.tint(before.quadRecords, 0)))
         assertEquals(128, ARGB.alpha(TriangleRecord.tint(after.quadRecords, 0)))
-    }
-
-    @Test
-    fun recycledSnapshotKeepsItsGeometryAfterLaterOwners() {
-        val sink = DirectFeatureSink()
-        fun capture(x: Float, previous: DirectFeatureMesh? = null, recycle: Boolean = false): DirectFeatureMesh {
-            sink.beginOwner()
-            val vertices = sink.select(2, cutout = true)
-            vertices.addVertex(x, 0f, 0f).setUv(0f, 0f)
-            vertices.addVertex(x + 1f, 0f, 0f).setUv(1f, 0f)
-            vertices.addVertex(x + 1f, 1f, 0f).setUv(1f, 1f)
-            vertices.addVertex(x, 1f, 0f).setUv(0f, 1f)
-            return assertNotNull(sink.endOwner(previous, recycle))
-        }
-        val first = capture(0f)
-        val second = capture(2f, first, recycle = true)
-        assertEquals(2f, second.buckets.values.single().quadVertices[0])
-        val third = capture(4f, second, recycle = true)
-        capture(7f)
-        assertEquals(4f, third.buckets.values.single().quadVertices[0])
     }
 
     @Test

@@ -50,7 +50,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
-import net.minecraft.world.entity.Display
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.block.entity.BeaconBeamOwner
 import net.minecraft.world.level.block.entity.BlockEntity
@@ -60,7 +59,6 @@ import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import java.util.IdentityHashMap
-import java.util.concurrent.CompletableFuture
 import java.util.function.Consumer
 import kotlin.math.PI
 
@@ -200,8 +198,6 @@ internal class FeatureCapture {
     private var displayEmission = 0f
     private var flameGroup = false
     private var nameTagsSubmitted = false
-    private var groupVolatile = false
-    val volatile: Boolean get() = groupVolatile || skinPending
     private val particleRotation = Quaternionf()
     private val particleCorner = Vector3f()
 
@@ -239,11 +235,6 @@ internal class FeatureCapture {
         clearLastConsumer()
     }
 
-    private fun beginOwnerCapture() {
-        groupVolatile = false
-        skinPending = false
-    }
-
     fun shouldRender(entity: BlockEntity): Boolean {
         val renderer = mc.blockEntityRenderDispatcher.getRenderer<BlockEntity, BlockEntityRenderState>(entity)
         return renderer != null && !entity.isRemoved && entity.hasLevel() && entity.type.isValid(entity.blockState) &&
@@ -251,26 +242,29 @@ internal class FeatureCapture {
             renderer.shouldRender(entity, camera)
     }
 
-    fun capture(entity: BlockEntity, previous: DirectFeatureMesh?): DirectFeatureMesh? {
-        beginOwnerCapture()
+    fun capture(entity: BlockEntity, stream: DirectFeatureStream, poses: GpuPoseStream) {
         val dispatcher = mc.blockEntityRenderDispatcher
         val level = mc.gameRenderer.gameRenderState().levelRenderState
         val renderState = dispatcher.tryExtractRenderState<BlockEntity, BlockEntityRenderState>(
             entity, level.worldPartialTicks, null, entity is BeaconBeamOwner,
-        ) ?: return null
+        ) ?: return
         pose.setIdentity()
         val pos = entity.blockPos
-        return drain(previous, null, pos.x, pos.y, pos.z) {
+        drain(stream, pos.x, pos.y, pos.z, placementStream = poses) {
             dispatcher.submit(renderState, pose, storage, level.cameraRenderState)
         }
     }
 
-    fun capture(
-        renderState: EntityRenderState, section: Long, previous: DirectFeatureMesh?, recycleSnapshot: Boolean = false,
-        placementStream: GpuPoseStream? = null,
-        viewer: Boolean = false,
+    fun capture(renderState: EntityRenderState, section: Long, stream: DirectFeatureStream, poses: GpuPoseStream) {
+        captureEntity(renderState, section, stream, poses)
+    }
+
+    fun captureViewer(renderState: EntityRenderState, section: Long): DirectFeatureMesh? =
+        captureEntity(renderState, section, null, null)
+
+    private fun captureEntity(
+        renderState: EntityRenderState, section: Long, stream: DirectFeatureStream?, poses: GpuPoseStream?,
     ): DirectFeatureMesh? {
-        beginOwnerCapture()
         if (!capturesEntityGeometry(renderState, floatingTextMode)) return null
         val game = mc.gameRenderer
         pose.setIdentity()
@@ -278,13 +272,11 @@ internal class FeatureCapture {
         val y = SectionPos.sectionToBlockCoord(SectionPos.y(section))
         val z = SectionPos.sectionToBlockCoord(SectionPos.z(section))
         return drain(
-            previous, null, x, y, z,
+            stream, x, y, z,
             floatingText = renderState is TextDisplayEntityRenderState,
             displayEmission = displayBrightnessEmission(renderState),
-            recycleSnapshot = recycleSnapshot,
-            facesCamera = facesCamera(renderState),
-            placementStream = placementStream?.takeIf { renderState is AvatarRenderState },
-            viewerAvatar = viewer && renderState is AvatarRenderState,
+            placementStream = poses,
+            viewerAvatar = stream == null && renderState is AvatarRenderState,
         ) {
             mc.levelRenderer.entityRenderDispatcher().submit(
                 renderState, game.gameRenderState().levelRenderState.cameraRenderState,
@@ -300,7 +292,7 @@ internal class FeatureCapture {
         forEachEntity { state, entity -> if (entity !== viewer) submitNameTag(state, stream) }
         if (!nameTagsSubmitted) return
         nameTagsSubmitted = false
-        drain(null, stream, stream.originX, stream.originY, stream.originZ, nameStorage, floatingText = true) {}
+        drain(stream, stream.originX, stream.originY, stream.originZ, nameStorage, floatingText = true) {}
     }
 
     private fun submitNameTag(state: EntityRenderState, stream: DirectFeatureStream) {
@@ -323,7 +315,7 @@ internal class FeatureCapture {
         val x = stream.originX
         val y = stream.originY
         val z = stream.originZ
-        drain(null, stream, x, y, z) {
+        drain(stream, x, y, z) {
             sink.translate((camera.x - x).toFloat(), (camera.y - y).toFloat(), (camera.z - z).toFloat())
             level.particlesRenderState.submit(storage, level.cameraRenderState)
         }
@@ -345,14 +337,13 @@ internal class FeatureCapture {
     }
 
     private inline fun drain(
-        previous: DirectFeatureMesh?, stream: DirectFeatureStream?, x: Int, y: Int, z: Int,
+        stream: DirectFeatureStream?, x: Int, y: Int, z: Int,
         collector: SubmitNodeStorage = storage, floatingText: Boolean = false,
-        displayEmission: Float = 0f, recycleSnapshot: Boolean = false, facesCamera: Boolean = false,
+        displayEmission: Float = 0f,
         placementStream: GpuPoseStream? = null,
         viewerAvatar: Boolean = false,
         submit: () -> Unit,
     ): DirectFeatureMesh? {
-        groupVolatile = facesCamera
         sink.beginOwner(stream, x, y, z, placementStream)
         clearLastConsumer()
         floatingGlyphs = floatingText
@@ -372,7 +363,7 @@ internal class FeatureCapture {
                 headStorage.drainPhases(collectPhase)
                 patterns.emit(sink)
             }
-            return sink.endOwner(previous, recycleSnapshot)
+            return sink.endOwner()
         } finally {
             active.set(null)
             floatingGlyphs = false
@@ -387,9 +378,6 @@ internal class FeatureCapture {
             if (viewerAvatar) headStorage.drainPhases(discardPhase)
         }
     }
-
-    private fun facesCamera(state: EntityRenderState): Boolean = state is DisplayEntityRenderState &&
-        state.renderState?.billboardConstraints().let { it != null && it !== Display.BillboardConstraints.FIXED }
 
     private fun textureLocation(type: RenderType): Identifier? {
         val setup: Any = (type as RenderTypeAccessor).`lumina$getState`()
@@ -495,7 +483,6 @@ internal class FeatureCapture {
         }
         for (submit in submits) renderer.add(submit)
         flameGroup = type === FlameFeatureRenderer.TYPE
-        if (flameGroup || type === LeashFeatureRenderer.TYPE) groupVolatile = true
         try {
             renderer.prepare(context, ordered)
         } finally {
@@ -616,13 +603,6 @@ internal class FeatureCapture {
             sources[state] = entity
         }
 
-        private var skinPending = false
-
-        @JvmStatic
-        fun observeSkinLookup(lookup: Any?) {
-            if (lookup is CompletableFuture<*> && !lookup.isDone) skinPending = true
-        }
-
         @JvmStatic
         fun sourceEntity(state: EntityRenderState): Entity? = sources[state]
 
@@ -651,10 +631,7 @@ internal class FeatureCapture {
                 }
                 return true
             }
-            if (!capture.capturingModelGroup) return false
-            if (!sink.placeCube(cube, pose.pose(), light, color)) return false
-            capture.groupVolatile = true
-            return true
+            return capture.capturingModelGroup && sink.placeCube(cube, pose.pose(), light, color)
         }
 
         @JvmStatic

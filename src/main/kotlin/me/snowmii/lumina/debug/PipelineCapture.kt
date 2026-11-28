@@ -187,7 +187,6 @@ internal data class AccelCaptureStats(
     val tlasMetadataBytes: Long = 0L,
     val terrainBlases: Int = 0, val featureBlases: Int = 0,
     val terrainInstances: Int = 0, val tlasInstances: Int = 0,
-    val fixedFeatureOwners: Int = 0, val liveFeatureOwners: Int = 0,
     val worldFeatureTris: Int = 0, val posedFeatureTris: Int = 0, val viewerFeatureTris: Int = 0,
     val textureUsed: Int = 0, val textureCapacity: Int = 0,
     val rtAllocTotalBytes: Long = 0L,

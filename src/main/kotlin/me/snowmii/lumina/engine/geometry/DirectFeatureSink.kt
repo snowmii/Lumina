@@ -108,14 +108,12 @@ internal class DirectFeatureStream {
         maxZ = maxOf(maxZ, z + localMaxZ.toDouble())
     }
 
-    fun snapshotBuckets(
-        recycled: Map<FeatureMaterial, DirectMaterialBucket>?,
-    ): Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket> {
+    fun snapshotBuckets(): Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket> {
         val snapshot = Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>(materials.size)
         val entries = materials.object2ObjectEntrySet().fastIterator()
         while (entries.hasNext()) {
             val entry = entries.next()
-            snapshot[entry.key] = entry.value.snapshot(recycled?.get(entry.key))
+            snapshot[entry.key] = entry.value.snapshot()
         }
         return snapshot
     }
@@ -131,7 +129,7 @@ internal class DirectFeatureStream {
         return hasSameGeometry(other.materials)
     }
 
-    fun hasSameGeometry(other: Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>): Boolean {
+    private fun hasSameGeometry(other: Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>): Boolean {
         if (materials.size != other.size) return false
         val entries = materials.object2ObjectEntrySet().fastIterator()
         val otherEntries = other.object2ObjectEntrySet().fastIterator()
@@ -256,25 +254,17 @@ internal class DirectMaterialBucket {
         positions.copyInto(target, offset + FLOATS_PER_QUAD - POSITION_COMPONENTS, endIndex = POSITION_COMPONENTS)
     }
 
-    internal fun snapshot(recycled: DirectMaterialBucket?): DirectMaterialBucket {
-        val snapshot = recycled ?: DirectMaterialBucket()
+    internal fun snapshot(): DirectMaterialBucket {
+        val snapshot = DirectMaterialBucket()
         snapshot.quadCount = quadCount
         snapshot.tailCount = tailCount
-        if (recycled != null) {
-            quadVertices = recycled.quadVertices.also { recycled.quadVertices = quadVertices }
-            quadRecords = recycled.quadRecords.also { recycled.quadRecords = quadRecords }
-            tailVertices = recycled.tailVertices.also { recycled.tailVertices = tailVertices }
-            tailRecords = recycled.tailRecords.also { recycled.tailRecords = tailRecords }
-            clear()
-        } else {
-            if (quadCount != 0) {
-                snapshot.quadVertices = quadVertices.copyOf(quadCount * FLOATS_PER_QUAD)
-                snapshot.quadRecords = quadRecords.copyOf(quadCount * TriangleRecord.UINTS)
-            }
-            if (tailCount != 0) {
-                snapshot.tailVertices = tailVertices.copyOf(tailCount * FLOATS_PER_TRIANGLE)
-                snapshot.tailRecords = tailRecords.copyOf(tailCount * TriangleRecord.UINTS)
-            }
+        if (quadCount != 0) {
+            snapshot.quadVertices = quadVertices.copyOf(quadCount * FLOATS_PER_QUAD)
+            snapshot.quadRecords = quadRecords.copyOf(quadCount * TriangleRecord.UINTS)
+        }
+        if (tailCount != 0) {
+            snapshot.tailVertices = tailVertices.copyOf(tailCount * FLOATS_PER_TRIANGLE)
+            snapshot.tailRecords = tailRecords.copyOf(tailCount * TriangleRecord.UINTS)
         }
         return snapshot
     }
@@ -378,16 +368,12 @@ internal class DirectFeatureSink : VertexConsumer {
         translate(0f, 0f, 0f)
     }
 
-    fun endOwner(previous: DirectFeatureMesh? = null, recycleSnapshot: Boolean = false): DirectFeatureMesh? {
+    fun endOwner(): DirectFeatureMesh? {
         finishPrimitive()
         val target = targetStream ?: return null
         target.finishOwner(ownerTriangles, streamX, streamY, streamZ, minX, minY, minZ, maxX, maxY, maxZ)
         if (target !== localStream || ownerTriangles == 0) return null
-        if (previous != null && previous.triangleCount == ownerTriangles && target.hasSameGeometry(previous.buckets)) {
-            return previous
-        }
-        val recycled = if (recycleSnapshot) previous?.buckets else null
-        return DirectFeatureMesh(localStream.snapshotBuckets(recycled), localStream.bounds())
+        return DirectFeatureMesh(localStream.snapshotBuckets(), localStream.bounds())
     }
 
     fun translate(x: Float, y: Float, z: Float) {
