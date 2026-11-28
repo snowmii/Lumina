@@ -44,7 +44,7 @@ assert max(abs(v + 16.0) for v in values) < 0.0001, (min(values), max(values))
 pixels = [c for y in range(72) for x in range(128)
           for c in ([0.02, 0.02, 0.02, 1.0] if x < 64 else [2.0, 2.0, 2.0, 1.0])]
 values = meter(128, 72, pixels)
-assert sum(v < -1 for v in values) == 1152
-assert sum(v > 0 for v in values) == 1152
+assert sum(v < -1 for v in values) == len(values) // 2
+assert sum(v > 0 for v in values) == len(values) // 2
 print("Exposure meter GPU checks passed: HDR range, dimensions, RGB weights, invalid samples, spatial coverage")
 assert abs(meter(1, 1, [2.0, 2.0, 2.0, 1.0], reflection_value=2.0)[0] - 1.0) < 0.0001

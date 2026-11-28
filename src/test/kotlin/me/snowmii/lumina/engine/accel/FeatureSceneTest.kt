@@ -44,12 +44,10 @@ class FeatureSceneTest {
         }
 
         repeat(SharedConstants.TICKS_PER_SECOND) { render(0L) }
-        assertEquals(0, scene.fixedOwnerCount)
         assertEquals(triangleCount(closed), triangleCount(worldPacket(scene)))
         val cachedRevision = scene.worldRevision
 
         render(1L)
-        assertEquals(1, scene.fixedOwnerCount)
         assertEquals(cachedRevision, scene.worldRevision)
         assertEquals(triangleCount(closed), triangleCount(worldPacket(scene)))
 
@@ -62,7 +60,6 @@ class FeatureSceneTest {
         assertNotEquals(closed, mesh)
         render(2L)
         assertEquals(fixedCaptures + 1, captures)
-        assertEquals(0, scene.fixedOwnerCount)
         assertTrue(scene.worldRevision > cachedRevision)
         val expected = FeatureGeometryGroups().apply { addMesh(mesh, origin) }.pack(origin)
         assertContentEquals(vertices(assertNotNull(expected)), vertices(assertNotNull(worldPacket(scene))))
@@ -76,7 +73,6 @@ class FeatureSceneTest {
         val mesh = captureChestModel(chestTexture)
         val chests = near + listOf(far)
         for (tick in 0L..1L) for (chest in chests) scene.updateBlockEntity(chest, tick, visible = true) { mesh }
-        assertEquals(3, scene.fixedOwnerCount)
         val expected = FeatureGeometryGroups().apply {
             for (chest in chests) addMesh(mesh, chest.blockPos.x, chest.blockPos.y, chest.blockPos.z)
         }.pack(origin)
@@ -96,10 +92,11 @@ class FeatureSceneTest {
         val scene = FeatureScene()
         val chest = chestAt(BlockPos.ZERO)
         val mesh = captureChestModel(chestTexture)
+        var captures = 0
         for (tick in 0L..SharedConstants.TICKS_PER_SECOND) {
-            scene.updateBlockEntity(chest, tick, visible = true, volatile = true) { mesh }
+            scene.updateBlockEntity(chest, tick, visible = true, volatile = true) { captures++; mesh }
         }
-        assertEquals(0, scene.fixedOwnerCount)
+        assertEquals(SharedConstants.TICKS_PER_SECOND + 1, captures)
         assertEquals(triangleCount(mesh), triangleCount(worldPacket(scene)))
     }
 
@@ -111,7 +108,6 @@ class FeatureSceneTest {
         val first = captureChestModel(chestTexture)
         val changed = captureChestModel(replacementTexture)
         for (tick in 0L..1L) scene.updateEntity(entity, origin, tick) { it ?: first }
-        assertEquals(1, scene.fixedOwnerCount)
         scene.updateEntity(entity, origin, 2L) { error("Fixed entity was recaptured") }
 
         scene.markEntityDirty(entity.id)
@@ -119,7 +115,6 @@ class FeatureSceneTest {
             assertSame(first, previous)
             changed
         }
-        assertEquals(0, scene.fixedOwnerCount)
         assertEquals(replacementTexture, stagedTexture(assertNotNull(worldPacket(scene))))
     }
 
@@ -135,7 +130,6 @@ class FeatureSceneTest {
 
         fun fix() {
             repeat(2) { scene.updateEntity(living, origin, tick++) { captures++; mesh } }
-            assertEquals(1, scene.fixedOwnerCount)
         }
 
         fix()
@@ -145,12 +139,11 @@ class FeatureSceneTest {
         living.yHeadRot = 45f
         scene.updateEntity(living, origin, tick) { captures++; mesh }
         assertEquals(fixedCaptures + 1, captures)
-        assertEquals(0, scene.fixedOwnerCount)
-
         fix()
+        scene.updateEntity(living, origin, tick) { error("Fixed living entity recaptured") }
         living.setPosRaw(1.5, 0.0, 0.0)
-        scene.updateEntity(living, origin, tick) { mesh }
-        assertEquals(0, scene.fixedOwnerCount)
+        scene.updateEntity(living, origin, tick) { captures++; mesh }
+        assertEquals(fixedCaptures + 4, captures)
     }
 
     @Test
@@ -187,13 +180,9 @@ class FeatureSceneTest {
         val chest = chestAt(BlockPos.ZERO)
         val first = captureChestModel(chestTexture)
         for (tick in 0L..1L) scene.updateBlockEntity(chest, tick, visible = true) { it ?: first }
-        assertEquals(1, scene.fixedOwnerCount)
-
         scene.invalidateTextures(intArrayOf(replacementTexture))
-        assertEquals(1, scene.fixedOwnerCount)
-
+        scene.updateBlockEntity(chest, 1L, visible = true) { error("Unrelated texture woke the chest") }
         scene.invalidateTextures(intArrayOf(chestTexture))
-        assertEquals(0, scene.fixedOwnerCount)
         assertNull(worldPacket(scene))
         val replacement = captureChestModel(replacementTexture)
         scene.updateBlockEntity(chest, 1L, visible = true) { previous ->

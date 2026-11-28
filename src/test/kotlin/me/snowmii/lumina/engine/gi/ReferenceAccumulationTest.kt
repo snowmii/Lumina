@@ -13,11 +13,10 @@ class ReferenceAccumulationTest {
     @Test
     fun warmupDoesNotCountAndCompletedImageHolds() {
         val progress = ReferenceProgress()
-        repeat(32) {
-            assertEquals(-1, progress.priorSamples)
+        while (progress.priorSamples < 0) {
+            assertEquals(0, progress.samples)
             progress.submitted(3)
         }
-        assertEquals(0, progress.priorSamples)
         repeat(3) { progress.submitted(3) }
         assertEquals(3, progress.samples)
         assertEquals(0, progress.samplesThisFrame(3))

@@ -34,7 +34,7 @@ void main() {
 
 build_source = (SHADERS / "sky_cache_build.comp").read_text(encoding="utf-8")
 build_main = build_source[build_source.index("void main()"):]
-builder = ctx.compute_shader("#version 430\n#define LUMINA_SKY_CACHE_WRITE\n" + skylight + cache + """
+builder = ctx.compute_shader("#version 430\n#define LUMINA_SKY_CACHE_WRITE\n" + atmosphere + cache + """
 layout(local_size_x = 16, local_size_y = 8) in;
 uniform vec4 sunDirection;
 uniform vec4 celestialParams;
@@ -42,7 +42,7 @@ uniform vec4 celestialParams;
 TABLE_BYTES = 16 + (256 * 129 + 2) * 16
 
 
-transmittance = ctx.compute_shader("#version 430\n" + skylight + """
+transmittance = ctx.compute_shader("#version 430\n" + atmosphere + """
 layout(local_size_x = 1) in;
 layout(std430, binding = 0) buffer Result { vec4 result[2]; };
 uniform vec3 sun;
@@ -114,7 +114,7 @@ if "--benchmark" in sys.argv:
     import statistics
 
     count = 1024 * 1024
-    source = "#version 430\n" + skylight + cache + """
+    source = "#version 430\n" + atmosphere + cache + """
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Results { vec4 results[]; };
 void main() {

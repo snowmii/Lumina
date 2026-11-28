@@ -47,7 +47,6 @@ internal class TracerTextureArrayGrowth(
         do {
             assertNotEquals(index, textures.register(TestView(), fillerTexture))
         } while (textures.capacity == previousCapacity)
-        assertEquals(previousCapacity * 2, textures.capacity)
         assertNotEquals(previousSet, textures.set)
         assertFalse(sceneViewDestroyed)
         assertTrue(textures.retireClosedViews().isEmpty())

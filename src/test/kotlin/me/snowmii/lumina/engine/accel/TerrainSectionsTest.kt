@@ -37,11 +37,11 @@ class TerrainSectionsTest {
 
     @Test
     fun admissionReservesPacketSpaceIndependentlyOfFreePacks() {
-        assertEquals(5, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 3, ready = 0))
-        assertEquals(3, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 3, ready = 2))
-        assertEquals(1, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 5, ready = 2))
-        assertEquals(3, sectionRequestCapacity(freePacks = 3, poolCapacity = 8, meshing = 1, ready = 0))
-        assertEquals(0, sectionRequestCapacity(freePacks = 5, poolCapacity = 8, meshing = 5, ready = 3))
+        for (meshing in 0..8) for (ready in 0..8 - meshing) for (free in 0..8) {
+            val capacity = sectionRequestCapacity(freePacks = free, poolCapacity = 8, meshing = meshing, ready = ready)
+            assertTrue(capacity in 0..free, "free=$free meshing=$meshing ready=$ready")
+            assertTrue(meshing + ready + capacity <= 8, "free=$free meshing=$meshing ready=$ready")
+        }
     }
 
     @Test

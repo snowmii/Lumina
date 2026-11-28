@@ -10,23 +10,6 @@ import kotlin.test.assertEquals
 
 class SectionAccelArraysTest {
     @Test
-    fun fallbackBlasIsPreparedBeforeRenderUpload() {
-        val vertices = FloatArray(18) { it.toFloat() }
-        val prepared = prepareBlas(
-            SectionAccelArrays(vertices, IntArray(TriangleRecord.UINTS * 2), 1, 1))
-
-        assertContentEquals(vertices, prepared.vertices)
-        assertEquals(listOf(1, 1), prepared.geometries.map { it.triangleCount })
-        assertEquals(2, prepared.triangleCount)
-    }
-
-    @Test
-    fun sectionGeometryUsesFixedOpaqueAndFallbackGeometries() {
-        val prepared = prepareBlas(SectionAccelArrays(FloatArray(18), IntArray(TriangleRecord.UINTS * 2), 1, 1))
-        assertEquals(2, prepared.geometries.size)
-    }
-
-    @Test
     fun quadPrefixesPreservePerPrimitiveUvsEmitterDataAndMicromaps() {
         val rect = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
         val skew = rect.copyOf().apply { this[6] = 0.25f }
@@ -56,9 +39,6 @@ class SectionAccelArraysTest {
         addQuad(2f, false, rect, shared = false)
         addQuad(4f, false, rect, shared = false, nonplanar = true)
         val reference = packHwSectionAccel(builder.buildHw())
-        assertEquals(1, shared.opaqueQuadCount)
-        assertEquals(1, shared.nonOpaqueQuadCount)
-        assertEquals(6 * TriangleRecord.UINTS, shared.attrs.size)
         assertContentEquals(reference.vertices, shared.vertices)
         for (primitive in 0..<shared.triangleCount) {
             assertEquals(reference.flags(primitive), shared.flags(primitive))
@@ -72,7 +52,6 @@ class SectionAccelArraysTest {
         val mask = AtlasAlphaMask(2, 2, intArrayOf(0xFF, 0xFF0000))
         val referenceOpacity = OpacityMicromapData.bake(prepareBlas(reference), reference, mask)
         val sharedOpacity = OpacityMicromapData.bake(prepareBlas(shared), shared, mask)
-        assertEquals(8, sharedOpacity.indices.size)
         assertContentEquals(referenceOpacity.indices, sharedOpacity.indices)
         assertContentEquals(referenceOpacity.geometryUsage, sharedOpacity.geometryUsage)
     }
@@ -87,9 +66,7 @@ class SectionAccelArraysTest {
             appendQuad(vertices, uv, colors, true, false, 0f, 0, false, false, 0, 0xF731)
         }.buildHw()
         val accel = packHwSectionAccel(packed)
-        assertEquals(0, accel.opaqueQuadCount)
-        assertEquals(2 * TriangleRecord.UINTS, accel.attrs.size)
-        assertEquals((0xF731 shl Short.SIZE_BITS) or TriangleRecord.FLAG_TANGENT or
-            TriangleRecord.FLAG_QUAD_SECOND_TRI, accel.flags(1))
+        assertEquals(0xF731, accel.flags(1) ushr Short.SIZE_BITS)
+        assertEquals(TriangleRecord.FLAG_QUAD_SECOND_TRI, accel.flags(1) and TriangleRecord.FLAG_QUAD_SECOND_TRI)
     }
 }

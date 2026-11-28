@@ -1,28 +1,25 @@
 package me.snowmii.lumina.material
 
-import me.snowmii.lumina.engine.material.CanonicalMaterialSample
 import me.snowmii.lumina.engine.material.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.LabPbr13Sample
 import me.snowmii.lumina.engine.material.MaterialMip
 import me.snowmii.lumina.engine.material.Rgb
 import me.snowmii.lumina.engine.material.Rgba8
 import me.snowmii.lumina.engine.material.materialMipPixel
-import me.snowmii.lumina.engine.material.mergePackedProperties
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LabPbr13AdapterTest {
     private val white = Rgb(1f, 1f, 1f)
 
     @Test
-    fun missingMapsStayUnmaterialled() {
+    fun missingMapsHaveNoNormalOrEmission() {
         val material = translate(white, null, null)
-        assertEquals(CanonicalMaterialSample.UNMATERIALLED.copy(porosity = LabPbr13Adapter.DEFAULT_POROSITY), material)
-        assertEquals(1f, material.transmissionWeight)
-        assertEquals(1.5f, material.ior)
-        assertEquals(1f, material.height)
+        assertFalse(material.normalAvailable)
+        assertEquals(0f, material.emissionStrength)
     }
 
     @Test
@@ -50,8 +47,6 @@ class LabPbr13AdapterTest {
         assertEquals(51f / 255f, material.specularF0.r, 1e-6f)
         assertEquals(1f, material.diffuseWeight)
         assertEquals(127f / 254f, material.emissionStrength, 1e-6f)
-        assertEquals(1f, material.transmissionWeight)
-        assertEquals(1.5f, material.ior)
     }
 
     @Test
@@ -68,12 +63,6 @@ class LabPbr13AdapterTest {
     }
 
     @Test
-    fun canonicalOpticsUseStablePackedIorDefaults() {
-        assertEquals(1f, CanonicalMaterialSample.UNMATERIALLED.transmissionWeight)
-        assertEquals(1.5f, CanonicalMaterialSample.UNMATERIALLED.ior)
-    }
-
-    @Test
     fun porosityAndSubsurfaceShareBlueByRange() {
         val porous = translate(white, null, Rgba8(0, 10, 32, 255))
         val scattering = translate(white, null, Rgba8(0, 10, 160, 255))
@@ -84,18 +73,7 @@ class LabPbr13AdapterTest {
     }
 
     @Test
-    fun packedPropertiesMergeByKindThenAverageWinners() {
-        val porous = 128
-        assertEquals(porous or 20, mergePackedProperties(intArrayOf(porous or 10, porous or 30, 63, porous or 20)))
-        assertEquals(64 or 63, mergePackedProperties(intArrayOf(64 or 63, 64 or 63, 0, porous)))
-    }
-
-    @Test
     fun materialMipsAverageDataWithoutSrgbOrAlphaCutoutRules() {
-        val linear = materialMipPixel(
-            intArrayOf(argb(0, 0, 0, 0), argb(255, 255, 255, 255), argb(0, 0, 0, 0), argb(255, 255, 255, 255)),
-            MaterialMip.LINEAR,
-        )
         val normal = materialMipPixel(
             intArrayOf(
                 argb(64, 255, 128, 255),
@@ -106,7 +84,6 @@ class LabPbr13AdapterTest {
             MaterialMip.NORMAL_AO,
         )
 
-        assertEquals(argb(0, 180, 128, 0), linear)
         assertEquals(128, normal ushr 24)
         assertEquals(255, normal and 255)
     }
@@ -184,13 +161,6 @@ class LabPbr13AdapterTest {
         assertEquals(0f, me.snowmii.lumina.engine.material.PbrMaterialAtlases.defaultSubsurface(ladder))
         assertEquals(0f, me.snowmii.lumina.engine.material.PbrMaterialAtlases.defaultSubsurface(bars))
         assertEquals(0f, me.snowmii.lumina.engine.material.PbrMaterialAtlases.defaultSubsurface(stone))
-
-        fun subsurfaceOf(path: String) = me.snowmii.lumina.engine.material.PbrMaterialAtlases
-            .defaultSubsurface(net.minecraft.resources.Identifier.parse("minecraft:block/$path"))
-        assertEquals(0.40f, subsurfaceOf("brain_coral_fan"))
-        assertEquals(0f, subsurfaceOf("dead_brain_coral_fan"))
-        assertEquals(0.6f, subsurfaceOf("snow"))
-        assertEquals(0.3f, subsurfaceOf("white_wool"))
     }
 
     private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b

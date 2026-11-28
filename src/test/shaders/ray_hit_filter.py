@@ -4,7 +4,7 @@ Executes production helpers against an unpacked-attribute reference, with
 synthetic attributes and real mipmapped color, emission and property textures.
 The production side decodes a packed 48-byte triangle record built here with the
 same encoding as TriangleRecord.kt, so record packing is covered end to end.
-Uses the same build/sky-test-python ModernGL installation as sun_cache.py.
+Uses the build/sky-test-python ModernGL installation.
 """
 from pathlib import Path
 import itertools

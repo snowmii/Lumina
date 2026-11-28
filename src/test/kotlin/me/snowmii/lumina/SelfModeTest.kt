@@ -8,19 +8,17 @@ import kotlin.test.assertEquals
 class SelfModeTest {
     @Test
     fun selfModesRoundTripAsStableConfigStrings() {
-        val values = mapOf(SelfMode.HIDDEN to "hidden", SelfMode.LIGHTING_ONLY to "lighting_only", SelfMode.FULL to "full")
-        for ((mode, id) in values) {
+        for (mode in SelfMode.entries) {
             val config = JsonObject().apply { selfMode = mode }
-            val loaded = JsonParser.parseString(config.toString()).asJsonObject
-            assertEquals(id, loaded.get("selfMode").asString)
-            assertEquals(mode, loaded.selfMode)
+            assertEquals(mode, JsonParser.parseString(config.toString()).asJsonObject.selfMode)
         }
     }
 
     @Test
-    fun missingInvalidAndUnknownValuesKeepLightingOnly() {
-        for (json in listOf("{}", """{"selfMode":null}""", """{"selfMode":false}""", """{"selfMode":"unknown"}""")) {
-            assertEquals(SelfMode.LIGHTING_ONLY, JsonParser.parseString(json).asJsonObject.selfMode)
+    fun invalidAndUnknownValuesLoadLikeAMissingSetting() {
+        val missing = JsonParser.parseString("{}").asJsonObject.selfMode
+        for (json in listOf("""{"selfMode":null}""", """{"selfMode":false}""", """{"selfMode":"unknown"}""")) {
+            assertEquals(missing, JsonParser.parseString(json).asJsonObject.selfMode)
         }
     }
 }

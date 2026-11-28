@@ -4,6 +4,7 @@ import net.minecraft.core.SectionPos.SECTION_SIZE
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -13,17 +14,16 @@ class StationaryWorldAnchorTest {
     @Test fun `ordinary section crossings preserve the exact published anchor`() {
         val anchor = StationaryWorldAnchor.at(1.5, 64.0, 3.0)
         for (x in -128..128) assertSame(anchor, anchor.select(x.toDouble(), 72.0, 15.0, renderDistance))
-        assertEquals(1L, anchor.version)
     }
 
     @Test fun `threshold is strict on all three axes including fractional travel`() {
         val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
         val distance = renderDistance.toDouble()
         assertSame(anchor, anchor.select(distance, -distance, distance, renderDistance))
-        assertEquals(2L, anchor.select(distance + 0.001, 0.0, 0.0, renderDistance).version)
-        assertEquals(2L, anchor.select(0.0, -distance - 0.001, 0.0, renderDistance).version)
-        assertEquals(2L, anchor.select(0.0, 0.0, distance + 0.001, renderDistance).version)
-        assertEquals(2L, anchor.select(distance, 0.0, 0.0, renderDistance / 2).version)
+        assertNotSame(anchor, anchor.select(distance + 0.001, 0.0, 0.0, renderDistance))
+        assertNotSame(anchor, anchor.select(0.0, -distance - 0.001, 0.0, renderDistance))
+        assertNotSame(anchor, anchor.select(0.0, 0.0, distance + 0.001, renderDistance))
+        assertNotSame(anchor, anchor.select(distance, 0.0, 0.0, renderDistance / 2))
     }
 
     @Test fun `negative positions snap down to the section grid`() {
@@ -37,11 +37,11 @@ class StationaryWorldAnchorTest {
         val live = StationaryWorldAnchor.at(0.0, 64.0, 0.0)
         val candidate = live.select(8192.5, 64.0, 0.0, renderDistance)
         assertEquals(0L, live.blockX)
-        assertEquals(1L, live.version)
+        assertTrue(candidate.version > live.version)
         assertEquals(8192L, candidate.blockX)
-        assertEquals(2L, candidate.version)
         assertSame(candidate, candidate.select(8208.0, 64.0, 0.0, renderDistance))
-        assertEquals(3L, candidate.select(-8192.0, 64.0, 0.0, renderDistance).version)
+        val next = candidate.select(-8192.0, 64.0, 0.0, renderDistance)
+        assertTrue(next.version > candidate.version)
     }
 
     @Test fun `large world coordinates retain submillimeter precision after reanchor`() {
@@ -50,7 +50,6 @@ class StationaryWorldAnchorTest {
         val localY = (-30_000_000.125 - anchor.blockY).toFloat()
         assertEquals(15.875f, localX)
         assertEquals(15.875f, localY)
-        assertTrue(Math.ulp(renderDistance.toFloat()) < 0.001f)
     }
 
     @Test fun `invalid camera coordinates cannot poison the origin`() {

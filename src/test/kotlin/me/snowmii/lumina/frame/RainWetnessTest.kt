@@ -14,12 +14,10 @@ class RainWetnessTest {
     }
 
     @Test
-    fun wetsInFiveMinutesAndDriesInTenMinutes() {
+    fun reachesFullWetnessWithinWetTimeAndDriesWithinDryTime() {
         val wetness = RainWetness()
-        assertEquals(0.5f, wetness.runFor(1f, 150, 0), 1e-4f)
-        assertEquals(1f, wetness.runFor(1f, 150, 150), 1e-4f)
-        assertEquals(0.5f, wetness.runFor(0f, 300, 300), 1e-4f)
-        assertEquals(0f, wetness.runFor(0f, 300, 600), 1e-4f)
+        assertEquals(1f, wetness.runFor(1f, 300, 0), 1e-4f)
+        assertEquals(0f, wetness.runFor(0f, 600, 300), 1e-4f)
     }
 
     @Test

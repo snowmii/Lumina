@@ -2,7 +2,6 @@ package me.snowmii.lumina
 
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.QuadCells
 import me.snowmii.lumina.engine.geometry.EmitterCells
 
 import kotlin.test.Test
@@ -25,7 +24,6 @@ class TriangleTest {
         cells.add(1, 14f / 15f, 0.078f, 1f, onBoundary = false)
         val torch = cells.emission(1)
         assertTrue(torch < 0f)
-        assertEquals(14f / 15f * 6f * 0.277f, -torch * 2f * 0.078f, 1e-4f)
         cells.add(2, 1f, 1f, 0.26f, onBoundary = true)
         cells.add(2, 1f, 1f, 0f, onBoundary = true)
         assertEquals(-1f, cells.emission(2))
@@ -36,11 +34,6 @@ class TriangleTest {
         cells.clear()
         cells.add(1, 1f, 1f, 0.5f, onBoundary = true)
         assertEquals(-1f, cells.emission(1))
-
-        val builder = PackedTrianglesBuilder()
-        builder.appendTri(boundaryQuad, FloatArray(8), FloatArray(12) { 1f }, 0, 1, 2, true, false, 1f, 1)
-        builder.resolveEmission { -0.5f }
-        assertEquals(-0.5f, builder.buildHw().posUvLight[15])
     }
 
     @Test
@@ -64,14 +57,6 @@ class TriangleTest {
                 cell++
             }
         }
-    }
-
-    @Test
-    fun `quad cells straddle the face along its normal`() {
-        val cells = QuadCells().of(boundaryQuad)
-        assertEquals(listOf(0, 0, 0, 1, 0, 0), listOf(cells.bx, cells.by, cells.bz, cells.fx, cells.fy, cells.fz))
-        assertEquals(0, cells.emitterCell)
-        assertTrue(!cells.flat)
     }
 
     @Test

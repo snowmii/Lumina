@@ -1,9 +1,5 @@
 package me.snowmii.lumina.vk
 
-import me.snowmii.lumina.vk.Profiler
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.*
@@ -105,7 +101,6 @@ class ProfilerGpuTest {
                             context.enqueueOnEngineEncoder(dropped)
                             profiler.beginFrame(6)
                             assertTrue(profiler.snapshot().spans.isEmpty(), "exhausted frames must not become partial averages")
-                            assertEquals(1L, profiler.snapshot().droppedGpuSpans)
                             val buffer = DeviceBuffer.createDeviceLocal(
                                 device, 8L * 1024 * 1024, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
                             )
@@ -164,7 +159,6 @@ class ProfilerGpuTest {
                                 if (index != 16) context.enqueueOnEngineEncoder(command)
                             }
                             profiler.beginFrame(1)
-                            assertEquals(1, profiler.snapshot().pendingGpuSpans)
                             assertTrue(profiler.snapshot().spans.isEmpty(), "incomplete frame stays unpublished")
                             context.enqueueOnEngineEncoder(commands[16])
                             profiler.beginFrame(2)

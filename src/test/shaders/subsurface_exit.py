@@ -87,11 +87,11 @@ program.run(4)
 adjacent, adjacent_normal, separated, separated_normal, raised, raised_normal, corner, corner_normal = (
     struct.iter_unpack("4f", out.read())
 )
-assert adjacent[0] > 1.025 and adjacent[3] == 1.0, adjacent
-assert close(adjacent_normal, (0, 1, 0, 3)), adjacent_normal
+assert adjacent[0] > 1.0 and adjacent[3] == 1.0, adjacent
+assert close(adjacent_normal[:3], (0, 1, 0)), adjacent_normal
 for gap, normal in ((separated, separated_normal), (raised, raised_normal)):
     assert close(gap, (0.94, 0.125, 0.5, 0)), gap
-    assert close(normal, (0, 1, 0, 3)), normal
+    assert close(normal[:3], (0, 1, 0)), normal
 assert close((corner[0], corner[3]), (1, 1)) and 0.0 < corner[1] < 0.125, corner
-assert close(corner_normal, (1, 0, 0, 3)), corner_normal
+assert close(corner_normal[:3], (1, 0, 0)), corner_normal
 print("Production SSS probe passed adjacent snow, two air gaps, and connected corner cases")

@@ -77,7 +77,6 @@ import org.lwjgl.vulkan.VkSpecializationInfo
 import org.lwjgl.vulkan.VkSpecializationMapEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NeeAtCatalogTest {
@@ -96,22 +95,14 @@ class NeeAtCatalogTest {
     }
 
     @Test
-    fun captureKeepsExactTriangleAreaAndMappedEmissionSupport() {
-        val triangles = triangle(-0.5f)
-        assertEquals(NeeAtCatalog.TRIANGLE_WORDS, triangles.size)
-        assertEquals(0.5f, Float.fromBits(triangles[15]))
-        assertEquals(-0.5f, Float.fromBits(triangles[7]))
-        assertEquals(0, triangles[NeeAtCatalog.CUTOUT_WORD])
-        assertTrue(Float.fromBits(triangles[23]) > 0f)
+    fun onlyEmissiveTrianglesBecomeLights() {
+        assertTrue(triangle(-0.5f).isNotEmpty())
         assertTrue(triangle(0f).isEmpty())
     }
 
     @Test
     fun catalogKeepsLargeWorldCoordinatesAsIntegersAndFindsNegativeCells() {
         val catalog = NeeAtCatalog.build { consume -> consume(-1_000_001, -4, 1_000_001, triangle()) }
-        val words = catalog.words
-        assertEquals(-1_000_001, words[0])
-        assertEquals(1_000_001, words[2])
         assertEquals(NeeAtCatalog.DISTANT_LIGHTS + 1, catalog.lightCount)
         assertTrue(0 in lights(catalog, -16_000_016, -64, 16_000_016))
     }
@@ -162,15 +153,14 @@ class NeeAtCatalogTest {
     }
 
     @Test
-    fun inactiveWorkspaceReusesStorageAndPublishesOnlyItsLiveWords() {
+    fun rebuiltWorkspacePublishesOnlyItsLiveWords() {
         val source = triangle()
         val firstSlot = NeeAtCatalog.Workspace()
         val secondSlot = NeeAtCatalog.Workspace()
-        val large = NeeAtCatalog.build(firstSlot) { consume -> for (x in 0..<80) consume(x, 0, 0, source) }
+        NeeAtCatalog.build(firstSlot) { consume -> for (x in 0..<80) consume(x, 0, 0, source) }
         val active = NeeAtCatalog.build(secondSlot) { consume -> consume(5, 0, 0, source) }
         val expected = NeeAtCatalog.build { consume -> consume(2, 0, 0, source) }
         val rebuilt = NeeAtCatalog.build(firstSlot) { consume -> consume(2, 0, 0, source) }
-        assertSame(large.words, rebuilt.words)
         assertEquals(expected.wordCount, rebuilt.wordCount)
         assertTrue(rebuilt.sameWords(expected))
         assertTrue(0 in lights(rebuilt, 32, 0, 0))

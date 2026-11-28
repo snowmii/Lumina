@@ -21,7 +21,6 @@ internal class SparseAtlasTexels(val width: Int, val height: Int, private val em
         page[((y and PAGE_MASK) shl PAGE_SHIFT) or (x and PAGE_MASK)] = value.toShort()
     }
 
-    val pageCount: Int get() = pages.count { it != null }
 
     private companion object {
         const val PAGE_SHIFT = 6
@@ -43,7 +42,6 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
 
     fun opacity(x: Int, y: Int): Int = texels[x, y]
 
-    internal val pageCount: Int get() = texels.pageCount
 
     companion object {
         const val DYNAMIC_ALPHA = 256

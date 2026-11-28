@@ -11,7 +11,6 @@ import org.joml.Vector3f
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class TerrainLayerRuleTest {
@@ -66,12 +65,12 @@ class TerrainLayerRuleTest {
         assertEquals(ChunkSectionLayer.CUTOUT, seen[0].materialInfo().layer())
         assertEquals(translucent.position0(), seen[0].position0())
         assertEquals(translucent.packedUV2(), seen[0].packedUV2())
-        assertSame(solid, seen[1])
+        assertEquals(ChunkSectionLayer.SOLID, seen[1].materialInfo().layer())
 
         seen.clear()
         val glass = TerrainLayerOutput(sink, Blocks.STAINED_GLASS.red().defaultBlockState())
         glass.put(0f, 0f, 0f, translucent, QuadInstance())
-        assertSame(translucent, seen[0])
+        assertEquals(ChunkSectionLayer.TRANSLUCENT, seen[0].materialInfo().layer())
     }
 
     private inline fun <reified T : Any> unread(): T =

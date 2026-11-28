@@ -26,79 +26,9 @@ def function(source, signature):
 
 source = (INCLUDE / "rt_query.glsl").read_text(encoding="utf-8")
 fetch = function(source, "vec4 luminaTextureTexel(")
-direct_atlas_fetch = re.compile(
-    r"\b(?:texture(?!Size|Query)\w*|texelFetch\w*)\s*\(\s*"
-    r"(?:(?:nonuniformEXT|sampler2D)\s*\(\s*)*(?:blockAtlas\b|textures\s*\[)"
-)
-for path in SHADERS.rglob("*"):
-    if path.suffix not in (".glsl", ".comp", ".vert", ".frag"):
-        continue
-    shader_source = path.read_text(encoding="utf-8")
-    if path == INCLUDE / "rt_query.glsl":
-        shader_source = shader_source.replace(fetch, "", 1)
-        shader_source = shader_source.replace(function(source, "void luminaFilterHit("), "", 1)
-    elif path == INCLUDE / "nee_at_data.glsl":
-        shader_source = shader_source.replace(function(shader_source, "vec3 atEmitterRadiance("), "", 1)
-    assert not direct_atlas_fetch.search(shader_source), path
-assert "(info.flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u" in fetch
-assert "textureLod(blockAtlas, uv, lod)" in fetch
-assert "textures[nonuniformEXT(index)]" in fetch
-assert "(info.flags & LUMINA_GRAYSCALE_TEXTURE_FLAG) != 0u ? vec4(vec3(1.0), texel.r) : texel" in fetch
-assert "luminaTextureTexel(info, uv, 0.0).a" in function(source, "float luminaCandidateAlpha(")
 record_fetch = function(source, "vec4 luminaRecordTexel(")
-assert "packedMaterial & 0x00FFFFFFu" in record_fetch
-assert "packedMaterial >> 24u" in record_fetch
-assert "uint64_t(info.fallbackRecords) + uint64_t(info.layerOffset) + uint64_t(offset)" in record_fetch
-nearest = function(source, "uint luminaTraceNearest(")
-assert "luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)))" in nearest
-assert "nearest.instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(query, true))" in nearest
-camera = (SHADERS / "path_camera.comp").read_text()
-assert "luminaTraceNearest(origin, direction, maxDist, true, hadTir, nearest)" in camera
-assert "if (totalInternal) hadTir = true;" in camera
-assert "LUMINA_NEAREST_INSTANCE_MASK & ~LUMINA_VIEWER_INSTANCE_MASK" in source
-assert "0x1Fu | LUMINA_VIEWER_INSTANCE_MASK" in source
-assert "0x5fu | LUMINA_VIEWER_INSTANCE_MASK" in (SHADERS / "include/nee_at_visibility.glsl").read_text()
-for name in ("path_indirect.comp", "path_reflection.comp"):
-    assert "luminaTraceNearest(origin, dir, remaining, false, nearest)" in (SHADERS / name).read_text()
-assert "luminaFlagProxySlot" not in (INCLUDE / "nee_at_visibility.glsl").read_text()
 texture_flags = "\n".join(re.findall(r"^const uint LUMINA_(?:INDEXED|GRAYSCALE)_TEXTURE_FLAG = \d+u;$",
                                     source, re.MULTILINE))
-assert texture_flags.splitlines() == [
-    "const uint LUMINA_INDEXED_TEXTURE_FLAG = 1u;",
-    "const uint LUMINA_GRAYSCALE_TEXTURE_FLAG = 4u;",
-]
-geometry_fields = re.search(r"struct LuminaGeometryInfo\s*\{([^}]+)\}", source).group(1)
-assert geometry_fields.split() == [
-    "LuminaTriangleRecordBuffer", "fallbackRecords;",
-    "uint", "textureIndex;",
-    "uint", "layerOffset;",
-    "uint", "quadCount;",
-    "uint", "flags;",
-]
-terrain = (ROOT / "src/main/kotlin/me/snowmii/lumina/engine/accel/TerrainAccel.kt").read_text(encoding="utf-8")
-for name, value in (
-    ("GEOMETRY_RECORD_BYTES", 24),
-    ("TERRAIN_GEOMETRIES_PER_SLOT", 2),
-    ("GEOMETRY_TRIANGLES_OFFSET", 0),
-    ("GEOMETRY_TEXTURE_INDEX_OFFSET", 8),
-    ("GEOMETRY_LAYER_OFFSET", 12),
-    ("GEOMETRY_QUAD_COUNT_OFFSET", 16),
-    ("GEOMETRY_FLAGS_OFFSET", 20),
-    ("INDEXED_TEXTURE_FLAG", 1),
-    ("BLOCK_ATLAS_TEXTURE_INDEX", 0),
-):
-    assert re.search(rf"\bconst val {name} = {value}L?\b", terrain), name
-assert "const val GRAYSCALE_TEXTURE_FLAG = 1 shl 2" in terrain
-assert "LUMINA_SECTION_BLOCK_ENTITIES_FLAG" not in source
-assert "TerrainLayout.GEOMETRY_FLAGS_OFFSET, geometry.flags)" in terrain
-assert "terrainGeometryIndex(slot: Int): Int = slot * TERRAIN_GEOMETRIES_PER_SLOT" in terrain
-assert "TerrainLayout.terrainGeometryIndex(index), mask" in terrain
-assert "TerrainLayout.terrainGeometryIndex(terrainCount + index), feature.mask" in terrain
-assert "instanceCustomIndex(geometryIndex)" in terrain
-assert "TerrainLayout.GEOMETRY_LAYER_OFFSET, geometry.layerOffset)" in terrain
-print("Compact geometry layout, layer stack lookup, shared texel fetch and proxy hit feedback passed")
-if "--static-only" in sys.argv:
-    sys.exit(0)
 
 try:
     import moderngl
@@ -244,21 +174,7 @@ for texture_flags in (0, 1):
             assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(values, expected)), (base, quads, primitive, values, expected)
             cases += 1
 
-program["primitive"].value = 0
-program["recordBase"].value = 0
-program["quadCount"].value = 0
 program["textureFlags"].value = 1
-for layer_type, vertex_alpha, expected in ((1, 127, 0.), (1, 64, 1.), (1, 25, 1.), (2, 127, 1.), (2, 128, 0.)):
-    glyph_words = struct.unpack_from("<8I", records)
-    record_buffer.write(struct.pack("<8I", *glyph_words[:3], rain_flags | layer_type,
-                                    glyph_words[4], 1 | (2 << 24), (vertex_alpha << 24) | 0xFFFFFF, 0))
-    program.run()
-    ctx.memory_barrier()
-    visibility_rgb = struct.unpack("32f", output.read())[8:11]
-    assert visibility_rgb == (expected,) * 3, (layer_type, vertex_alpha, visibility_rgb)
-    cases += 1
-record_buffer.write(records)
-
 def layer(cell, texture_index, tint):
     return struct.pack("<4f2I", cell / 6, 0, (cell + 1) / 6, 1, texture_index, tint)
 

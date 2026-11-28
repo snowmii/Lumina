@@ -14,23 +14,20 @@ import kotlin.test.assertTrue
 
 class FloatingTextModeTest {
     @Test
-    fun floatingTextModeRoundTripsAsLowercaseConfigString() {
+    fun floatingTextModeRoundTripsThroughConfig() {
         val config = JsonObject()
-        assertEquals(FloatingTextMode.RASTERIZED, config.floatingTextMode)
-
-        for ((mode, id) in listOf(FloatingTextMode.RASTERIZED to "rasterized", FloatingTextMode.RAYTRACED to "raytraced")) {
+        for (mode in FloatingTextMode.entries) {
             config.floatingTextMode = mode
-            val loaded = JsonParser.parseString(config.toString()).asJsonObject
-            assertEquals(id, loaded.get("floatingTextMode").asString)
-            assertEquals(mode, loaded.floatingTextMode)
+            assertEquals(mode, JsonParser.parseString(config.toString()).asJsonObject.floatingTextMode)
         }
     }
 
     @Test
-    fun invalidConfigValuesUseRasterizedDefault() {
-        assertEquals(FloatingTextMode.RASTERIZED, parseMode("\"unknown\""))
-        assertEquals(FloatingTextMode.RASTERIZED, parseMode("null"))
-        assertEquals(FloatingTextMode.RASTERIZED, parseMode("{}"))
+    fun invalidConfigValuesLoadLikeAMissingSetting() {
+        val missing = JsonObject().floatingTextMode
+        assertEquals(missing, parseMode("\"unknown\""))
+        assertEquals(missing, parseMode("null"))
+        assertEquals(missing, parseMode("{}"))
     }
 
     @Test

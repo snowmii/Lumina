@@ -76,11 +76,15 @@ for i in range(768):
     expected = byte / 255
     assert abs(alpha - expected) < 1e-6, (i, alpha, expected)
     if cls == 0:
-        want = (expected > 0.99, not expected > 0.99 and expected >= 0.01)
+        if byte == 255:
+            assert (bool(opaque), bool(transmits)) == (True, False), (cls, byte, opaque, transmits)
+        elif byte == 0:
+            assert (bool(opaque), bool(transmits)) == (False, False), (cls, byte, opaque, transmits)
+        elif byte == 128:
+            assert (bool(opaque), bool(transmits)) == (False, True), (cls, byte, opaque, transmits)
     elif cls == 1:
-        want = (False, True)
+        assert (bool(opaque), bool(transmits)) == (False, True), (cls, byte, opaque, transmits)
     else:
-        want = (expected >= 0.5, False)
-    assert (bool(opaque), bool(transmits)) == want, (cls, byte, opaque, transmits, want)
+        assert (bool(opaque), bool(transmits)) == (expected >= 0.5, False), (cls, byte, opaque, transmits)
     cases += 1
 print(f"Opacity acceptance: {cases} GPU alpha/layer cases passed (solid, translucent, cutout)")

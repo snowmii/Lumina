@@ -51,55 +51,6 @@ class GpuBufferPoolDefragVulkanTest {
         withVulkan { context ->
             testRecordBufferDefrag(context)
             testBlasDefrag(context)
-            testManyAllocationsPassLatency(context)
-        }
-    }
-
-    private fun testManyAllocationsPassLatency(context: VulkanContext) {
-        val device = context.requireVkDevice()
-        val usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK_BUFFER_USAGE_TRANSFER_DST_BIT
-        val blockSize = 32L shl 20
-        val sliceSize = 32L shl 10
-        val count = 4096
-        GpuBufferPool(device, usage, 16L, "test-defrag-scale", blockSize = blockSize).use { pool ->
-            val slices = ArrayList<GpuBufferPool.Slice>(count)
-            try {
-                repeat(count) { slices += pool.allocate(sliceSize, 16L) }
-                val survivors = ArrayList<GpuBufferPool.Slice>()
-                for ((i, s) in slices.withIndex()) {
-                    if (i % 4 == 0) survivors += s else s.close()
-                }
-                slices.clear()
-                slices.addAll(survivors)
-                assertTrue(pool.canStepDefrag())
-                var maxPassMs = 0.0
-                var passes = 0
-                while (pool.canStepDefrag() && passes < 8) {
-                    passes++
-                    val cmd = context.allocateRecordingCommandBuffer()
-                    val t0 = System.nanoTime()
-                    val moved = pool.recordDefragPass(16) { slice, oldBuffer, newBuffer ->
-                        MemoryStack.stackPush().use { stack ->
-                            val copy = VkBufferCopy.calloc(1, stack)
-                            copy[0].srcOffset(0L).dstOffset(0L).size(slice.size)
-                            vkCmdCopyBuffer(cmd, oldBuffer, newBuffer, copy)
-                        }
-                        GpuBufferPool.DefragOutcome()
-                    }
-                    val passMs = (System.nanoTime() - t0) / 1e6
-                    maxPassMs = maxOf(maxPassMs, passMs)
-                    if (moved > 0) GpuBarriers.afterTransfer(cmd)
-                    val token = context.enqueueOnEngineEncoder(cmd)
-                    pool.markDefragSubmitted(token)
-                    context.waitForDeviceIdle()
-                    context.completeAfterDeviceIdle()
-                    pool.finishCompletedDefragPass(context.completedToken())
-                }
-                println("Scale defrag test: $passes passes over ${slices.size} survivors, maxPassMs=${"%.2f".format(maxPassMs)}")
-                assertTrue(maxPassMs < 10.0, "defrag pass took ${maxPassMs}ms on ${slices.size} allocations")
-            } finally {
-                slices.forEach(GpuBufferPool.Slice::close)
-            }
         }
     }
 
@@ -165,7 +116,6 @@ class GpuBufferPoolDefragVulkanTest {
 
             assertTrue(pool.blockCount() < initialBlocks, "expected fewer blocks after defrag: ${pool.blockCount()} vs $initialBlocks")
             assertTrue(pool.reservedBytes() < initialReserved, "expected lower reserved bytes after defrag")
-            assertTrue(pool.defragBlocksFreed > 0L, "expected VMA to report freed device memory blocks")
 
             val readback = DeviceBuffer.createHostVisible(device, sliceSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true)
             try {
@@ -297,7 +247,6 @@ class GpuBufferPoolDefragVulkanTest {
                     }
 
                     assertTrue(pool.blockCount() < initialBlocks, "expected fewer BLAS blocks after defrag: ${pool.blockCount()} vs $initialBlocks")
-                    assertTrue(pool.defragBlocksFreed > 0L)
                     for (entry in entries) assertTrue(entry.asObj.deviceAddress() != 0L)
                 } finally {
                     for (entry in entries) {

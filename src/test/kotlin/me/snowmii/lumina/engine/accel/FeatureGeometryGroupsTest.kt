@@ -59,46 +59,27 @@ class FeatureGeometryGroupsTest {
         quad(sink.select(layered), 1f)
         groups.addMesh(assertNotNull(sink.endOwner()), origin)
         val mixed = assertNotNull(groups.pack(origin))
-        assertEquals(listOf(2, 4), mixed.geometries.map { it.triangleCount })
-        assertEquals(listOf(0, 1), mixed.geometries.map { it.quadCount })
         val vertexBytesPerTriangle = TerrainLayout.VERTICES_PER_TRIANGLE * TerrainLayout.VERTEX_BYTES
-        val recordBytes = TriangleRecord.BYTES.toLong()
-        assertEquals(listOf(
-            GpuPoseDestination(poses.placements.first(), 0L, 0L),
-            GpuPoseDestination(poses.placements.last(), 4 * vertexBytesPerTriangle, 3 * recordBytes),
-        ), mixed.poseDestinations)
-        assertEquals(3 * TriangleRecord.BYTES, mixed.geometries.last().layerOffset)
-
-        val vertices = staging(mixed.vertexBytes).asFloatBuffer()
-        val records = staging(mixed.recordBytes).asIntBuffer()
-        for (word in 0 until vertices.capacity()) vertices.put(word, -9f)
-        for (word in 0 until records.capacity()) records.put(word, -9)
-        val recordOffsets = ArrayList<Long>()
+        val poseVertices = mixed.poseDestinations.map {
+            it.vertexOffset until it.vertexOffset + it.placement.triangleCount * vertexBytesPerTriangle
+        }
+        val poseRecords = mixed.poseDestinations.map {
+            it.recordOffset until it.recordOffset + it.placement.triangleCount * TriangleRecord.BYTES.toLong()
+        }
+        val cpuVertices = ArrayList<LongRange>()
+        val cpuRecords = ArrayList<LongRange>()
         mixed.writeCpuUploads(
             vertices = { offset, size, write ->
-                assertEquals(2 * vertexBytesPerTriangle, offset)
-                assertEquals(2 * vertexBytesPerTriangle, size)
-                val segment = vertices.slice((offset / Float.SIZE_BYTES).toInt(), (size / Float.SIZE_BYTES).toInt())
-                write(segment)
-                assertEquals(segment.capacity(), segment.position())
+                cpuVertices += offset until offset + size
+                write(staging(size).asFloatBuffer())
             },
             records = { offset, size, write ->
-                recordOffsets.add(offset)
-                val segment = records.slice((offset / Int.SIZE_BYTES).toInt(), (size / Int.SIZE_BYTES).toInt())
-                write(segment)
-                assertEquals(segment.capacity(), segment.position())
+                cpuRecords += offset until offset + size
+                write(staging(size).asIntBuffer())
             },
         )
-        assertEquals(listOf(2 * recordBytes, 5 * recordBytes), recordOffsets)
-        val wordsPerTriangle = DirectMaterialBucket.FLOATS_PER_TRIANGLE
-        assertEquals(-9f, vertices.get(0))
-        assertEquals(1f, vertices.get(2 * wordsPerTriangle))
-        assertEquals(-9f, vertices.get(4 * wordsPerTriangle))
-        assertEquals(-9, records.get(0))
-        assertEquals(Int.MIN_VALUE, records.get(2 * TriangleRecord.UINTS + TriangleRecord.TANGENT_WORD))
-        assertEquals(-9, records.get(3 * TriangleRecord.UINTS))
-        assertEquals(1, records.get(5 * TriangleRecord.UINTS))
-        assertEquals(5, records.get(5 * TriangleRecord.UINTS + 6))
+        assertWritesTileBuffer(mixed.vertexBytes, cpuVertices + poseVertices)
+        assertWritesTileBuffer(mixed.recordBytes, cpuRecords + poseRecords)
         groups.clear()
         assertNull(groups.pack(origin))
     }
@@ -136,7 +117,6 @@ class FeatureGeometryGroupsTest {
         val tintedRecord = TriangleRecord.UINTS
         assertEquals(3, words[tintedRecord + TriangleRecord.TANGENT_WORD] and DirectFeatureSink.MATERIAL_INDEX_MASK)
         assertEquals(128f / 255f, TriangleRecord.unpackUnorm8(TriangleRecord.tint(words, tintedRecord), 3))
-        assertEquals(3, words[tintedRecord + TriangleRecord.TANGENT_WORD] and DirectFeatureSink.MATERIAL_INDEX_MASK)
         assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG,
             words[tintedRecord + TriangleRecord.TANGENT_WORD] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
     }
@@ -244,6 +224,15 @@ class FeatureGeometryGroupsTest {
         consumer.addVertex(x, 1f, 0f).setUv(0f, finalV).setColor(color)
     }
 
+    private fun assertWritesTileBuffer(bytes: Long, ranges: List<LongRange>) {
+        val sorted = ranges.filterNot { it.isEmpty() }.sortedBy { it.first }
+        var next = 0L
+        for (range in sorted) {
+            assertEquals(next, range.first, "writes overlap or leave a gap: $sorted")
+            next = range.last + 1
+        }
+        assertEquals(bytes, next)
+    }
     private fun staging(bytes: Long): ByteBuffer = ByteBuffer.allocateDirect(bytes.toInt()).order(ByteOrder.LITTLE_ENDIAN)
 }
 

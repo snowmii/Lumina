@@ -2,13 +2,15 @@ package me.snowmii.lumina
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class RasterMipBiasTest {
     @Test
-    fun qualityAndPerformanceUseActualRasterWidth() {
-        assertEquals(-1.5846807f, rasterMipBias(true, true, 1707, 2560), 1e-6f)
-        assertEquals(-2f, rasterMipBias(true, true, 1280, 2560))
-        assertEquals(-1f, rasterMipBias(true, true, 2560, 2560))
+    fun lowerRenderWidthSharpensMore() {
+        val performance = rasterMipBias(true, true, 1280, 2560)
+        val quality = rasterMipBias(true, true, 1707, 2560)
+        val native = rasterMipBias(true, true, 2560, 2560)
+        assertTrue(performance < quality && quality < native && native < 0f)
     }
 
     @Test

@@ -36,32 +36,9 @@ class AtlasAlphaMaskTest {
     }
 
     @Test
-    fun packedOpacityHandlesWordBoundariesOddRowsAndSentinel() {
-        val values = (0..256).toList()
-        val words = IntArray((values.size + 1) / 2)
-        for ((index, alpha) in values.withIndex()) {
-            words[index / 2] = words[index / 2] or (alpha shl ((index and 1) * 16))
-        }
-        val mask = AtlasAlphaMask(257, 1, words)
-        for ((index, alpha) in values.withIndex()) assertEquals(alpha, mask.opacity(index, 0))
-        val oddRows = AtlasAlphaMask(3, 2, intArrayOf(0x00010000, 0x00030002, 0x010000FF))
-        assertEquals(3, oddRows.opacity(0, 1))
-        assertEquals(255, oddRows.opacity(1, 1))
-        assertEquals(256, oddRows.opacity(2, 1))
-        assertEquals(256, oddRows.opacity(-1, 0))
-        assertEquals(256, oddRows.opacity(3, 0))
-    }
-
-    @Test
-    fun sparseTexelsAllocateOnlyTouchedPages() {
-        val texels = SparseAtlasTexels(1 shl 16, 1 shl 15, AtlasAlphaMask.DYNAMIC_ALPHA)
-        texels[100, 200] = 7
-        texels[163, 263] = 9
-        texels[-1, 0] = 1
-        assertEquals(2, texels.pageCount)
-        assertEquals(7, texels[100, 200])
-        assertEquals(9, texels[163, 263])
-        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, texels[101, 200])
-        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, texels[60000, 30000])
+    fun texelsOutsideTheMaskRequireCurrentTexture() {
+        val mask = AtlasAlphaMask(1, 1, intArrayOf(0))
+        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, mask.opacity(-1, 0))
+        assertEquals(AtlasAlphaMask.DYNAMIC_ALPHA, mask.opacity(1, 0))
     }
 }

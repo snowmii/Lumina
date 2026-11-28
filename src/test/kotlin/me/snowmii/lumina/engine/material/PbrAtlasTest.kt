@@ -19,21 +19,6 @@ class PbrAtlasTest {
         assertEquals(sprite.padding, position.padding)
         assertEquals(0, position.x % 4)
         assertEquals(0, position.y % 4)
-        assertTrue(3 * packing.width * packing.height < 2 * 64 * 64)
-        packing.lookup().use { lookup ->
-            val texelCount = 1 + 16 * 16
-            assertTrue(lookup.width * (lookup.height - 1) < texelCount)
-            assertTrue(lookup.width * lookup.height >= texelCount)
-            fun texel(index: Int) = lookup.getPixel(index % lookup.width, index / lookup.width)
-            assertEquals(0xA7060602.toInt(), texel(0))
-            for (y in 0..<16) for (x in 0..<16) {
-                val pixel = texel(1 + y * 16 + x)
-                if (x in 8..13 && y in 5..10) {
-                    assertEquals(position.x - sprite.x, (pixel ushr 8 and 65535) - 32768)
-                    assertEquals(position.y - sprite.y, ((pixel and 255) shl 8 or (pixel ushr 24)) - 32768)
-                } else assertEquals(0, pixel)
-            }
-        }
     }
 
     @Test

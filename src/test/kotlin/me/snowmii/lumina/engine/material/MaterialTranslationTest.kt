@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.material
 
-import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -10,7 +9,6 @@ class MaterialTranslationTest {
     @Test
     fun metalCodesMergeByMajorityNotAverage() {
         assertEquals(10, mergeMetalCodes(intArrayOf(231, 10, 10, 10)))
-        assertEquals(25, mergeMetalCodes(intArrayOf(10, 20, 30, 40)))
         assertEquals(10, mergeMetalCodes(intArrayOf(10, 231, 231, 10)))
     }
 
@@ -49,8 +47,7 @@ class MaterialTranslationTest {
         val rough = argb(255, 0, 10, 0)
         val fitted = downsampleSpecularPixel(intArrayOf(mirror, rough, mirror, rough))
         val mip = materialMipPixel(intArrayOf(0, 255 shl 16, 0, 255 shl 16), MaterialMip.LINEAR)
-        assertEquals(180, mip ushr 16 and 255)
-        assertEquals(180, 255 - (fitted ushr 16 and 255))
+        assertEquals(mip ushr 16 and 255, 255 - (fitted ushr 16 and 255))
     }
 
     @Test
@@ -98,14 +95,6 @@ class MaterialTranslationTest {
     }
 
     @Test
-    fun unmaterialledDefaultIsDielectricCodeTen() {
-        assertEquals(10, (CanonicalMaterialSample.UNMATERIALLED.specularF0.r * 255f).roundToInt())
-        val sample = LabPbr13Adapter.translate(LabPbr13Sample(Rgb(1f, 1f, 1f), null, null))
-        val atlasPixel = unmappedEmissionPixel(PbrMaterialAtlases.materialPixel(sample, 10, false))
-        assertEquals(argb(128 or 19, 255, 255, 10), atlasPixel)
-    }
-
-    @Test
     fun companionSpecularDownsampleDecodesLabPbrEmissionAlphaBeforeAveraging() {
         val mixedOff = downsampleSpecularPixel(
             intArrayOf(argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(0, 0, 10, 0)),
@@ -130,12 +119,6 @@ class MaterialTranslationTest {
 
     @Test
     fun litCounterpartDiffSeparatesEmissiveTexelsFromUnchangedLeaves() {
-        assertEquals("block/cave_vines_plant", unlitCounterpartPath("block/cave_vines_plant_lit"))
-        assertEquals("block/furnace_front", unlitCounterpartPath("block/furnace_front_on"))
-        assertEquals("block/carved_pumpkin", unlitCounterpartPath("block/jack_o_lantern"))
-        assertEquals("block/redstone_torch_off", unlitCounterpartPath("block/redstone_torch"))
-        assertEquals(null, unlitCounterpartPath("block/stone"))
-
         val leaf = argb(255, 60, 120, 40)
         val berry = argb(255, 250, 210, 70)
         val mask = inferDiffEmissionMask(

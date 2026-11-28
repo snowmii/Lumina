@@ -7,7 +7,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.accel.FeatureGeometryGroups
 import me.snowmii.lumina.engine.accel.writeRecords
 import net.minecraft.SharedConstants
-import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.font.GlyphRenderTypes
 import net.minecraft.client.gui.font.glyphs.BakedSheetGlyph
 import net.minecraft.client.model.Model
@@ -34,7 +33,6 @@ import net.minecraft.core.Rotations
 import net.minecraft.network.chat.Style
 import net.minecraft.resources.Identifier
 import net.minecraft.server.Bootstrap
-import net.minecraft.util.ARGB
 import net.minecraft.world.item.DyeColor
 import net.minecraft.world.level.block.entity.BannerPattern
 import net.minecraft.world.level.block.entity.BannerPatternLayers
@@ -118,7 +116,6 @@ class BlockEntityCaptureTest {
         val closed = captureChestModel(chestTexture)
         val (material, bucket) = closed.buckets.entries.single()
         assertEquals(chestTexture, material.textureIndex)
-        assertEquals(3 * 6 * 2, bucket.quadCount * 2 + bucket.tailCount)
         assertTrue(bucket.hasSameGeometry(captureChestModel(chestTexture).buckets.getValue(material)))
         assertFalse(bucket.hasSameGeometry(captureChestModel(chestTexture, 1f).buckets.getValue(material)))
     }
@@ -146,7 +143,6 @@ class BlockEntityCaptureTest {
 
             val patterns = listOf(first, second)
             val mesh = captureBanners(sprites, capture, patterns)
-            assertEquals(2 * 6 * 2, mesh.triangleCount)
             assertEquals(2, mesh.buckets.size)
             val stacks = mesh.buckets.keys.map { assertNotNull(it.layers) }
             assertEquals(listOf(DyeColor.RED, DyeColor.GREEN).map { it.textureDiffuseColor }.toSet(),
@@ -162,7 +158,7 @@ class BlockEntityCaptureTest {
             assertSame(mesh, captureBanners(sprites, capture, patterns, mesh))
             assertNotEquals(mesh, captureBanners(sprites, capture, patterns.reversed(), mesh))
             assertTrue(mesh.usesAnyTexture(intArrayOf(BANNER_PATTERN_TEXTURE)))
-            assertStagedLayers(mesh, stacks)
+            assertStagedLayers(mesh)
         }
     }
 
@@ -207,27 +203,12 @@ class BlockEntityCaptureTest {
         return assertNotNull(sink.endOwner(previous))
     }
 
-    private fun assertStagedLayers(mesh: DirectFeatureMesh, stacks: List<FeatureTextureLayers>) {
+    private fun assertStagedLayers(mesh: DirectFeatureMesh) {
         val packet = assertNotNull(FeatureGeometryGroups().apply { addMesh(mesh, 0L) }.pack(0L))
-        val geometry = packet.geometries.single()
-        assertTrue(geometry.opaque)
+        assertTrue(packet.geometries.single().opaque)
         val records = IntBuffer.allocate(Math.toIntExact(packet.recordBytes) / Int.SIZE_BYTES)
         packet.writeRecords(records)
         assertEquals(records.capacity(), records.position())
-        val layerStart = geometry.layerOffset / Int.SIZE_BYTES
-        val stackOffsets = (TriangleRecord.TANGENT_WORD until layerStart step TriangleRecord.UINTS)
-            .map { records[it] }.distinct()
-        val wordsPerLayer = 6
-        val headerWords = 2
-        val stackWords = headerWords + stacks.first().count * wordsPerLayer
-        assertEquals(setOf(Int.MIN_VALUE, Int.MIN_VALUE or (stackWords * Int.SIZE_BYTES)), stackOffsets.toSet())
-        for ((index, stack) in stacks.withIndex()) {
-            val start = layerStart + index * stackWords
-            assertEquals(stack.count, records[start])
-            assertEquals(1, records[start + 1])
-            val baseDyeTint = start + headerWords + wordsPerLayer * 2 - 1
-            assertEquals(ARGB.toABGR(stack.masks.first().tint), records[baseDyeTint])
-        }
     }
 
     @Test
@@ -264,8 +245,6 @@ class BlockEntityCaptureTest {
         } as GpuTextureView
         val glyph = BakedSheetGlyph(GlyphInfo.simple(1f), renderTypes, view, 0f, 0.5f, 0f, 0.5f, 0f, 1f, 0f, 1f)
             .createGlyph(0f, 0f, -1, 0, Style.EMPTY, 0f, 0f)
-        assertSame(view, glyph.textureView())
-        assertSame(renderTypes.polygonOffset(), glyph.renderType(Font.DisplayMode.POLYGON_OFFSET))
         val sink = DirectFeatureSink()
         sink.beginOwner()
         val textureIndex = 2

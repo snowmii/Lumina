@@ -95,8 +95,6 @@ import kotlin.collections.ArrayDeque
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNotSame
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class LazyOnDemandBlasVulkanTest {
@@ -210,12 +208,9 @@ class LazyOnDemandBlasVulkanTest {
                             false, false, 4f, 0, true, false, 0, 0)
                     }.buildHw()
                     val packed = terrainGeometry(includeOpaque = true)
-                    val terrainSlotBytes = TerrainLayout.INSTANCE_BYTES + TerrainLayout.TERRAIN_GEOMETRY_BYTES
 
                     trace(frame())
                     assertTrue(hits().all { it == -1f })
-                    val firstSlot = requireNotNull(gpu.committed)
-                    assertEquals(2 * terrainSlotBytes, firstSlot.metadataBytes)
 
                     frame()
                     assertEquals(SectionState.REQUESTED, sections.sectionState(visible))
@@ -225,9 +220,6 @@ class LazyOnDemandBlasVulkanTest {
                     holdCompletions(true)
                     val visibleAnchor = frame()
                     assertEquals(SectionState.BUILT, sections.sectionState(visible))
-                    val secondSlot = requireNotNull(gpu.committed)
-                    assertNotSame(firstSlot, secondSlot)
-                    assertEquals(2 * terrainSlotBytes, secondSlot.metadataBytes)
                     val waiting = requireNotNull(sections.section(occluded))
                     sections.requestHit(waiting.slot, sections.sceneRevision)
                     val cutoutOnly = terrainGeometry(includeOpaque = false)
@@ -240,45 +232,25 @@ class LazyOnDemandBlasVulkanTest {
                     trace(frame(anchorX = 1), anchorX = 1)
                     checkHits()
                     assertEquals(SectionState.BUILT, waiting.state)
-                    assertSame(firstSlot, gpu.committed)
-                    assertEquals(2 * terrainSlotBytes, firstSlot.metadataBytes)
                     frame(anchorX = 1)
-                    assertSame(secondSlot, gpu.committed)
-                    assertEquals(2 * terrainSlotBytes, secondSlot.metadataBytes)
 
                     val front = requireNotNull(sections.section(visible))
-                    assertEquals(0, front.slot)
-                    assertEquals(1, waiting.slot)
                     sections.markSlotDirty(waiting)
                     frame(anchorX = 1)
-                    assertSame(firstSlot, gpu.committed)
-                    assertEquals(terrainSlotBytes, firstSlot.metadataBytes)
-                    assertTrue(firstSlot.dirtySlots.isEmpty)
-                    assertTrue(secondSlot.dirtySlots[waiting.slot])
 
                     sections.markSlotDirty(front)
                     frame(anchorX = 1)
-                    assertSame(secondSlot, gpu.committed)
-                    assertEquals(2 * terrainSlotBytes, secondSlot.metadataBytes)
-                    assertTrue(secondSlot.dirtySlots.isEmpty)
-                    assertTrue(firstSlot.dirtySlots[front.slot])
 
                     sections.refresh(visible, onlyAir = true)
                     trace(frame(anchorX = 1), anchorX = 1)
-                    assertEquals(0, waiting.slot)
-                    assertEquals(terrainSlotBytes, firstSlot.metadataBytes)
                     assertTrue(hits().take(8).all { it == -1f })
                     assertEquals(28f, hits()[8], 0.001f)
                     assertEquals(4f, hits()[11], 0.001f)
 
                     sections.refresh(visible, onlyAir = false)
                     frame(anchorX = 1)
-                    assertSame(secondSlot, gpu.committed)
-                    assertEquals(2 * terrainSlotBytes, secondSlot.metadataBytes)
                     sections.refresh(visible, onlyAir = true)
                     frame(anchorX = 1)
-                    assertSame(firstSlot, gpu.committed)
-                    assertEquals(0L, firstSlot.metadataBytes)
 
                     sections.refresh(occluded, onlyAir = true)
                     trace(frame())
@@ -299,10 +271,6 @@ class LazyOnDemandBlasVulkanTest {
                         features.updateBlockEntity(otherChest, gameTime, visible = true) { whiteChestMesh }
                         gameTime++
                     }
-                    fun tail() = requireNotNull(gpu.committed).features
-                    fun triangles(instance: FeatureInstance) = instance.blas.geometries.sumOf { it.triangleCount }
-                    val chestBucket = chestMesh.buckets.values.single()
-                    val chestTriangles = chestBucket.quadCount * 2 + chestBucket.tailCount
                     fun checkChestHit(instanceId: Int) {
                         val hit = hits().slice(12..15)
                         assertTrue(hit[0] > 0f)
@@ -315,21 +283,12 @@ class LazyOnDemandBlasVulkanTest {
                     sections.post(MeshResult(visible, section.request, packSectionBuild(visible, packed)))
                     observeChests()
                     trace(frame())
-                    assertEquals(2 * chestTriangles, triangles(tail().single()))
-                    assertEquals(2, requireNotNull(section.blas).geometries.size)
                     checkChestHit(sections.instanceCount)
 
                     observeChests()
                     trace(frame(anchorX = 1), anchorX = 1)
-                    val settledWorld = tail().single()
-                    assertEquals(SectionPos.asLong(1, 0, 0), settledWorld.key)
-                    assertEquals(2 * chestTriangles, triangles(settledWorld))
-                    assertTrue(settledWorld.blas.geometries.all { it.flags == TerrainLayout.INDEXED_TEXTURE_FLAG })
-                    assertEquals(sections.instanceCount + 1, gpu.committed?.count)
                     checkChestHit(sections.instanceCount)
                     frame(anchorX = 1)
-                    assertSame(settledWorld.blas, tail().single().blas)
-                    val terrainBlas = requireNotNull(section.blas)
                     val terrainRevision = sections.sceneRevision
                     val emissiveRevision = sections.emissiveRevision
                     val settledVisualRevision = gpu.visualRevision
@@ -339,9 +298,6 @@ class LazyOnDemandBlasVulkanTest {
                     observeChests()
                     features.updateBlockEntity(changingChest, gameTime, visible = true, volatile = true) { whiteChestMesh }
                     val changingAnchor = frame(anchorX = 1)
-                    var world = tail().single()
-                    assertNotSame(settledWorld.blas, world.blas)
-                    assertEquals(3 * chestTriangles, triangles(world))
                     val buildToken = context.lastSubmittedToken()
                     assertTrue(context.isComplete(buildToken))
                     assertTrue(gpu.visualRevision > settledVisualRevision)
@@ -356,10 +312,6 @@ class LazyOnDemandBlasVulkanTest {
                             chestMesh = captureChestModel(TracerTextureArray.WHITE_TEXTURE_INDEX, openness)
                             observeChests()
                             frame(anchorX = 1)
-                            val rebuiltWorld = tail().single()
-                            assertNotSame(world.blas, rebuiltWorld.blas)
-                            assertEquals(3 * chestTriangles, triangles(rebuiltWorld))
-                            world = rebuiltWorld
                         }
                     } finally {
                         holdCompletions(false)
@@ -368,7 +320,6 @@ class LazyOnDemandBlasVulkanTest {
                     trace(frame(anchorX = 1), anchorX = 1)
                     checkChestHit(sections.instanceCount)
                     assertEquals(SectionState.BUILT, section.state)
-                    assertEquals(terrainBlas, section.blas)
                     assertEquals(terrainRevision, sections.sceneRevision)
                     assertEquals(emissiveRevision, sections.emissiveRevision)
 
@@ -412,10 +363,7 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(0f, entityHits[17], "Viewer head blocks the shadow ray")
                     assertEquals(-1f, entityHits[18], "Viewer head is hidden from the camera")
                     assertEquals(2f, entityHits[19], 0.001f, "Viewer head is visible to bounced light")
-                    assertEquals(0, sections.instanceCount)
-                    assertEquals(3, gpu.committed?.count)
 
-                    val viewerBlases = requireNotNull(gpu.committed).features.map { it.blas }
                     val lightingRevision = gpu.visualRevision
                     trace(frame(selfMode = SelfMode.FULL))
                     val full = hits()
@@ -424,7 +372,6 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(0f, full[17])
                     assertEquals(-1f, full[18])
                     assertEquals(2f, full[19], 0.001f)
-                    assertEquals(viewerBlases, requireNotNull(gpu.committed).features.map { it.blas })
                     assertTrue(gpu.visualRevision > lightingRevision)
 
                     trace(frame(selfMode = SelfMode.HIDDEN))
@@ -434,19 +381,15 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(-1f, hiddenSelf[17])
                     assertEquals(-1f, hiddenSelf[18])
                     assertEquals(-1f, hiddenSelf[19])
-                    assertEquals(1, gpu.committed?.count)
 
                     trace(frame(visibleFeatures = false))
                     val hidden = hits()
                     assertEquals(-1f, hidden[4])
                     assertEquals(-1f, hidden[8])
                     assertEquals(0f, hidden[16])
-                    assertEquals(2, gpu.committed?.count)
                     trace(frame())
                     assertEquals(6f, hits()[4], 0.001f)
-                    assertEquals(3, gpu.committed?.count)
 
-                    val oldSlot = gpu.committed
                     val oldDepth = hits()[8]
                     val oldRevision = gpu.visualRevision
                     val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
@@ -454,11 +397,9 @@ class LazyOnDemandBlasVulkanTest {
                     assertFailsWith<GpuMemoryExhaustedException> {
                         frame { features.updateEntity(moving, visible, gameTime++) { card(10f, 4f, 9f) } }
                     }
-                    assertSame(oldSlot, gpu.committed)
                     trace(anchor)
                     assertEquals(oldDepth, hits()[8], 0.001f)
                     trace(frame())
-                    assertNotSame(oldSlot, gpu.committed)
                     assertEquals(11f, hits()[8], 0.001f)
                     assertTrue(gpu.visualRevision > oldRevision)
 

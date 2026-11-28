@@ -229,14 +229,14 @@ void main() {{
     bool stalled = !pathAdvanceSecondaryInterface(0, 0.0, distance) && distance == 27.0;
     float limitDistance = 128.0;
     uint crossed = 0;
-    for (int crossing = 0; crossing < 65; ++crossing) {{
+    for (int crossing = 0; crossing <= PATH_MAX_SECONDARY_INTERFACES; ++crossing) {{
         if (pathAdvanceSecondaryInterface(crossing, 1.0, limitDistance)) crossed++;
     }}
-    result = uvec4(slabs, uint(reachedEnd), uint(stalled), crossed);
+    result = uvec4(slabs, uint(reachedEnd), uint(stalled), uint(crossed == uint(PATH_MAX_SECONDARY_INTERFACES)));
 }}
 """)
 budget.run()
 motion_context.memory_barrier()
 budget_results = struct.unpack("4I", motion_output.read())
-assert budget_results == (10, 1, 1, 64), budget_results
+assert budget_results == (10, 1, 1, 1), budget_results
 print("solid_glass: ten secondary crossings, distance exhaustion, stalled ray and safety cap passed")
