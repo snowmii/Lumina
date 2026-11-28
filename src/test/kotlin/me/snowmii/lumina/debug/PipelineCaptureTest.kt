@@ -9,6 +9,7 @@ import me.snowmii.lumina.vk.Profiler.ProfileSpan
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -52,13 +53,35 @@ class PipelineCaptureTest {
 
     @Test
     fun automaticallySavesAtTargetAndPreservesTakerSamples() = withCaptureDirectory { directory ->
-        val capture = PipelineCapture(directory, 1, 0, delayNanos = 0)
+        val capture = PipelineCapture(directory, 2, 0, delayNanos = 0)
+        val accel = AccelCaptureStats(tlasMetadataBytes = 1024L, entCaptured = 12, beCaptured = 4)
+        val spanExportThread = AtomicReference<Thread>()
+        val elapsed: (Long, Long) -> Long = { begin, end ->
+            spanExportThread.set(Thread.currentThread())
+            end - begin
+        }
+        capture.recordAccel(1, accel)
+        capture.recordFrameAlloc(1, 65_536L)
         capture.recordTaker(TakerSample(1, 32, 32, listOf(TakerStage("query", 100, 1))))
-        capture.accept(giSnapshot(1)) { begin, end -> end - begin }
-        requireNotNull(capture.finish()).join(10_000)
+        capture.accept(giSnapshot(1), elapsed)
+        assertEquals(null, spanExportThread.get())
+        capture.recordFeatureOwner("Ent:ArmorStand", captured = true, changed = true, settled = false,
+            unsettleable = true, captureNanos = 50_000L, allocBytes = 4096L)
+        capture.accept(giSnapshot(2), elapsed)
+        val writer = requireNotNull(capture.finish())
+        writer.join(10_000)
+        assertEquals(writer, spanExportThread.get())
         val report = readCapture(directory)
         assertEquals(true, report["complete"].asBoolean)
-        assertEquals(1, report["frames"].asJsonArray.size())
+        val frame = report["frames"].asJsonArray[0].asJsonObject
+        val frameAccel = frame["accel"].asJsonObject
+        assertEquals(accel.tlasMetadataBytes, frameAccel["tlasMetadataBytes"].asLong)
+        assertEquals(12, frameAccel["entCaptured"].asInt)
+        assertEquals(65_536L, frameAccel["rtAllocTotalBytes"].asLong)
+        val breakdown = report["featureBreakdown"].asJsonArray.single().asJsonObject
+        assertEquals("Ent:ArmorStand", breakdown["name"].asString)
+        assertEquals(1L, breakdown["unsettleable"].asLong)
+        assertEquals(4096L, breakdown["allocBytes"].asLong)
         assertEquals(1, report["taker"].asJsonArray.size())
         assertTrue(capture.status().startsWith("Saved:"))
     }
@@ -130,7 +153,7 @@ class PipelineCaptureTest {
             ProfileSpan(3, 10, ProfileLabel(1, "frame"), ProfileSpan.Domain.CPU, 1, 0, 200, 2_000_000),
             ProfileSpan(4, 9, ProfileLabel(3, "g-frame"), ProfileSpan.Domain.GPU, 1, 0, 900, 6_000_000),
         ))
-        val older = timings.take(9)
+        val older = timings.take(9).export()
         assertEquals(21_000_000L, older.frameIntervalNs)
         assertEquals(2, older.spans.size)
         assertEquals(50L, older.spans[1].offsetNs)
@@ -197,5 +220,125 @@ class PipelineCaptureTest {
             Files.list(directory).use { files -> files.forEach { Files.delete(it) } }
             Files.delete(directory)
         }
+    }
+
+    @Test
+    fun excludesVulkanSyncWaitFromCpuWorkAndMinecraft() {
+        val gpuBound = computeCpuFrameWork(
+            frameNanos = 7_200_000L,
+            luminaNanos = 2_400_000L,
+            submitNanos = 2_000_000L,
+            submitWaitNanos = 1_810_000L,
+            presentNanos = 200_000L,
+            acquireNanos = 100_000L,
+            limiterNanos = 90_000L,
+        )
+        assertEquals(2_200_000L, gpuBound.syncWaitNanos)
+        assertEquals(5_000_000L, gpuBound.cpuWorkNanos)
+        assertEquals(2_600_000L, gpuBound.mcWorkNanos)
+        assertEquals(190_000L, gpuBound.submitRecNanos)
+
+        val summary = summarizeCpuWork(
+            listOf(
+                mapOf(
+                    LuminaFrameProfiler.Zone.FRAME.text to 7_200_000L,
+                    LuminaFrameProfiler.Zone.LUMINA.text to 2_400_000L,
+                    LuminaFrameProfiler.Zone.SUBMIT.text to 2_000_000L,
+                    LuminaFrameProfiler.Zone.SUBMIT_WAIT.text to 1_810_000L,
+                    LuminaFrameProfiler.Zone.PRESENT.text to 200_000L,
+                    LuminaFrameProfiler.Zone.ACQUIRE.text to 100_000L,
+                    LuminaFrameProfiler.Zone.LIMITER.text to 90_000L,
+                ),
+                mapOf(
+                    LuminaFrameProfiler.Zone.FRAME.text to 10_000_000L,
+                    LuminaFrameProfiler.Zone.LUMINA.text to 3_000_000L,
+                    LuminaFrameProfiler.Zone.SUBMIT.text to 2_500_000L,
+                    LuminaFrameProfiler.Zone.SUBMIT_WAIT.text to 1_500_000L,
+                    LuminaFrameProfiler.Zone.PRESENT.text to 500_000L,
+                    LuminaFrameProfiler.Zone.ACQUIRE.text to 200_000L,
+                    LuminaFrameProfiler.Zone.LIMITER.text to 800_000L,
+                ),
+            )
+        )
+        assertEquals(CpuZoneSummary(6_000_000L, 7_000_000L), summary.cpuWork)
+        assertEquals(CpuZoneSummary(3_300_000L, 4_000_000L), summary.mcWork)
+        assertEquals(CpuZoneSummary(2_600_000L, 3_000_000L), summary.syncWait)
+        assertEquals(CpuZoneSummary(595_000L, 1_000_000L), summary.submitRec)
+
+        val clamped = computeCpuFrameWork(
+            frameNanos = 1_000_000L,
+            luminaNanos = 2_000_000L,
+            submitNanos = 500_000L,
+            submitWaitNanos = 1_200_000L,
+            presentNanos = 100_000L,
+            acquireNanos = 0L,
+            limiterNanos = 0L,
+        )
+        assertEquals(1_300_000L, clamped.syncWaitNanos)
+        assertEquals(0L, clamped.cpuWorkNanos)
+        assertEquals(0L, clamped.mcWorkNanos)
+        assertEquals(0L, clamped.submitRecNanos)
+
+        val empty = summarizeCpuWork(emptyList())
+        assertEquals(CpuZoneSummary(0L, 0L), empty.cpuWork)
+        assertEquals(CpuZoneSummary(0L, 0L), empty.mcWork)
+        assertEquals(CpuZoneSummary(0L, 0L), empty.syncWait)
+        assertEquals(CpuZoneSummary(0L, 0L), empty.submitRec)
+    }
+
+    @Test
+    fun selectsAndFormatsCorrelatedPeakCpuAndGpuFrames() {
+        val cpuFrames = mapOf(
+            10L to mapOf(
+                LuminaFrameProfiler.Zone.FRAME.text to 6_000_000L,
+                LuminaFrameProfiler.Zone.SUBMIT_WAIT.text to 2_000_000L,
+                LuminaFrameProfiler.Zone.LUMINA.text to 2_000_000L,
+            ),
+            11L to mapOf(
+                LuminaFrameProfiler.Zone.FRAME.text to 10_000_000L,
+                LuminaFrameProfiler.Zone.SUBMIT_WAIT.text to 1_000_000L,
+                LuminaFrameProfiler.Zone.LUMINA.text to 5_500_000L,
+                LuminaFrameProfiler.Zone.EXTRACT.text to 1_200_000L,
+                LuminaFrameProfiler.Zone.ACCEL.text to 4_200_000L,
+                LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE.text to 300_000L,
+                LuminaFrameProfiler.Zone.ENTITY_CAPTURE.text to 1_800_000L,
+                LuminaFrameProfiler.Zone.PARTICLE_CAPTURE.text to 500_000L,
+                LuminaFrameProfiler.Zone.ACCEL_BLAS.text to 1_400_000L,
+            ),
+        )
+        val peakCpu = requireNotNull(findPeakCpuFrame(cpuFrames))
+        assertEquals(11L, peakCpu.frameId)
+        assertEquals(9_000_000L, peakCpu.work.cpuWorkNanos)
+        assertEquals(3_500_000L, peakCpu.work.mcWorkNanos)
+        val cpuLine = formatPeakCpuLine(
+            peakCpu,
+            AccelCaptureStats(staticFeatureRebuilt = true, terrainBlases = 3, grownBytes = 512L * 1024L),
+        )
+        assertTrue(cpuLine.contains("9.000 ms"))
+        assertTrue(cpuLine.contains("mc 3.500 [ext 1.200]"))
+        assertTrue(cpuLine.contains("rt 5.500 [accel 4.200: be 0.300/ent 1.800/part 0.500/blas 1.400]"))
+        assertTrue(cpuLine.contains("[static-blas, terrain:3, grow:512KB]"))
+
+        val gpuFrames = mapOf(
+            10L to mapOf(LuminaFrameProfiler.Zone.GPU_FRAME.text to 8_000_000L),
+            11L to mapOf(
+                LuminaFrameProfiler.Zone.GPU_FRAME.text to 13_276_000L,
+                LuminaFrameProfiler.Zone.GPU_GI.text to 10_048_000L,
+                LuminaFrameProfiler.Zone.GPU_GI_PREP.text to 1_100_000L,
+                LuminaFrameProfiler.Zone.GPU_NEE_AT.text to 1_569_000L,
+                "g-wave-camera" to 420_000L,
+                "g-wave-primary" to 1_250_000L,
+                "g-wave-indirect" to 3_400_000L,
+                LuminaFrameProfiler.Zone.GPU_ACCEL.text to 2_202_000L,
+                "g-dlss-total" to 1_026_000L,
+            ),
+        )
+        val peakGpu = requireNotNull(findPeakGpuFrame(gpuFrames))
+        assertEquals(11L, peakGpu.frameId)
+        assertEquals(13_276_000L, peakGpu.frameNanos)
+        val gpuLine = formatPeakGpuLine(peakGpu)
+        assertTrue(gpuLine.contains("13.276 ms"))
+        assertTrue(gpuLine.contains("gi 10.048 [prep 1.100, nee 1.569, cam 0.420, pri 1.250, ind 3.400]"))
+        assertTrue(gpuLine.contains("as 2.202, dlss 1.026"))
     }
 }

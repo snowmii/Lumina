@@ -40,7 +40,6 @@ import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.BitSet
-import java.util.concurrent.TimeUnit
 import kotlin.collections.ArrayDeque
 import kotlin.collections.ArrayList
 import kotlin.collections.HashMap
@@ -391,7 +390,12 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
             compactions.addLast(it)
         }
         recordedCompaction = null
-        LuminaFrameProfiler.recordAccel(AccelCaptureStats(frameBlases, frameStagedBytes, frameGrownBytes))
+        if (LuminaFrameProfiler.isObserving()) {
+            LuminaFrameProfiler.recordAccel(
+                AccelCaptureStats(frameBlases, frameStagedBytes, frameGrownBytes, terrainBlases = frameBlases,
+                    terrainInstances = sections.instanceCount, tlasInstances = sections.instanceCount)
+            )
+        }
         frameBlases = 0
         frameStagedBytes = 0L
         frameGrownBytes = 0L
@@ -401,21 +405,16 @@ internal class TerrainGpu(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun timedGrowth(arena: String, create: (Long) -> DeviceBuffer): (Long) -> DeviceBuffer = { bytes ->
-        val start = System.nanoTime()
         val buffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_GROW).use { create(bytes) }
         frameGrownBytes += bytes
-        logger.info("Terrain {} arena grew by {} bytes in {} us at frame {}", arena, bytes,
-            TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - start), LuminaFrameProfiler.currentFrameId())
         MemoryLog.mark("terrain.$arena.grew")
         buffer
     }
 
     fun memorySummary(): String =
-        "terrain records ${recordsPool.liveBytes() shr 20}/${recordsPool.reservedBytes() shr 20} MiB " +
-            "(${recordsPool.blockCount()} blocks, defrag freed ${recordsPool.defragBlocksFreed} blocks / moved ${recordsPool.defragBytesMoved shr 20} MiB), " +
-            "blas ${blasPool.liveBytes() shr 20}/${blasPool.reservedBytes() shr 20} MiB " +
-            "(${blasPool.blockCount()} blocks, defrag freed ${blasPool.defragBlocksFreed} blocks / moved ${blasPool.defragBytesMoved shr 20} MiB), " +
-            "uncompacted ${uncompactedPool.liveBytes() shr 20}/${uncompactedPool.reservedBytes() shr 20} MiB (${uncompactedPool.blockCount()} blocks), " +
+        "terrain records ${recordsPool.memorySummary()}, defrag freed ${recordsPool.defragBlocksFreed} blocks / moved ${recordsPool.defragBytesMoved shr 20} MiB, " +
+            "blas ${blasPool.memorySummary()}, defrag freed ${blasPool.defragBlocksFreed} blocks / moved ${blasPool.defragBytesMoved shr 20} MiB, " +
+            "uncompacted ${uncompactedPool.memorySummary()}, " +
             "blases ${blases.size}, first builds $firstBuilds, rebuilds $rebuilds, compaction saved ${compactedBytesSaved shr 20} MiB"
 
     fun bindings(anchor: StationaryWorldAnchor): TerrainAccel.Bindings? {

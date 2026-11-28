@@ -2,6 +2,7 @@ package me.snowmii.lumina.mixin.level;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -19,6 +20,23 @@ public abstract class MinecraftMixin {
     @Inject(method = "updateLevelInEngines(Lnet/minecraft/client/multiplayer/ClientLevel;Z)V", at = @At("HEAD"))
     private void lumina$onUpdateLevelInEngines(ClientLevel level, boolean stopSound, CallbackInfo ci) {
         Lumina.onLevelChange(level);
+    }
+
+    @WrapMethod(method = "tick")
+    private void lumina$probeClientTick(Operation<Void> original) {
+        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.CLIENT_TICK)) {
+            original.call();
+        }
+    }
+
+    @WrapOperation(
+        method = "tick",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;pick(F)V")
+    )
+    private void lumina$probeTickPick(Minecraft minecraft, float partialTick, Operation<Void> original) {
+        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.TICK_PICK)) {
+            original.call(minecraft, partialTick);
+        }
     }
 
     @Inject(method = "renderFrame", at = @At("HEAD"))

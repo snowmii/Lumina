@@ -15,9 +15,10 @@
 <h2>CPU work and frame pacing</h2>
 <p>CPU scopes and start-to-start frame intervals are matched to GPU frame IDs. Parent CPU scopes include children and waits. CPU and GPU clocks have separate origins; do not add their durations. Older captures may lack CPU data.</p>
 <table><thead><tr><th>Stage</th><th>Mean ms</th><th>p95 ms</th><th>Max ms</th><th>Active frames</th><th>Relative mean</th></tr></thead><tbody id="cpuCosts"></tbody></table>
-<h2>Terrain streaming</h2>
-<p id="streamingSummary">This capture has no streaming counters.</p>
+<h2>Acceleration, features &amp; allocation</h2>
+<p id="streamingSummary">This capture has no acceleration counters.</p>
 <p id="streamingFrame"></p>
+<table id="featureBreakdownWrap" style="display:none"><thead><tr><th>Owner type</th><th>Seen / f</th><th>Captured / f</th><th>Changed / f</th><th>Settled / f</th><th>Unsettleable / f</th><th>Capture ms / f</th><th>Alloc KB / f</th></tr></thead><tbody id="featureBreakdown"></tbody></table>
 <h2>Frame history</h2>
 <div class="controls"><label>Stage <select id="stage"></select></label><span class="muted">Hover for frame cost. Click a bar to inspect.</span></div>
 <svg id="history" viewBox="0 0 1200 190" role="img" aria-label="Per-frame GPU duration"></svg>
@@ -41,12 +42,21 @@ const titles = {
   'g-accel-upload':'BLAS geometry uploads & micromap builds',
   'world-prepare':'Feature preparation & dynamic capture',
   'dynamic-pack':'Dynamic ray geometry packing',
-  'accel-reclaim':'Ray-hit readback & frame arena reclaim',
+  'accel-reclaim':'Retired acceleration resource cleanup',
+  'accel-features':'Feature BLAS pack & reserve (CPU)',
+  'accel-grow':'Acceleration arena growth (CPU)',
+  'blockentity-capture':'Block-entity capture (CPU)',
+  'entity-capture':'Entity capture (CPU)',
+  'particle-capture':'Particle capture (CPU)',
+  'submit-wait':'Vulkan queue submit wait (CPU)',
   'extract-level':'Level extraction','extract-gui':'GUI extraction',
   'profile-hud':'Profiler HUD statistics refresh',
   'g-frame':'Whole frame (GPU)','g-world':'World raster / G-buffer','g-lumina':'Lumina total (GPU)','g-scene-copy':'Scene color copy',
   'g-accel':'Acceleration total (GPU)','g-accel-blas':'BLAS builds','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
-  'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
+  'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-primary-depth':'Primary depth prepass (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
+  'g-specular-motion':'Specular motion vectors (GPU)','g-sharc-resolve':'SHARC cache resolve (GPU)',
+  'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-walk':'Wave: subsurface walk',
+  'g-wave-reflection':'Wave: specular reflections','g-wave-indirect':'Wave: indirect bounces','g-wave-resolve':'Wave: resolve',
   'g-taker':'Taker total','g-taker-path':'Taker path trace','g-taker-guides':'Ray Reconstruction guides',
   'g-taker-nee-evaluate':'NEE requests and first shadow query','g-taker-nee-glass':'Glass and water shadow walks',
   'g-taker-nee-splats':'Light-line splat resolve','g-nee-at':'NEE-AT prepare total (GPU)',
@@ -172,9 +182,40 @@ function history(){
 function timeline(){
  if(!data.frames.length)return;
  const f=data.frames[+$('frame').value];$('frameLabel').textContent=`${+$('frame').value+1}/${data.frames.length} (ID ${f.id})${f.takerInstrumented?' · SHADER PROBES':''}`;$('timeline').replaceChildren();
- const stream=data.frames.filter(f=>f.streaming).map(f=>f.streaming);
- if(stream.length){const first=stream[0],last=stream.at(-1);$('streamingSummary').textContent=`Completed ${last.completed-first.completed} section updates while ${last.offered-first.offered} arrived during this capture. Pending ${first.pending} → ${last.pending}; peak ${Math.max(...stream.map(s=>s.pending))}. Pending includes held and currently culled sections.`}else $('streamingSummary').textContent='This capture has no streaming counters.';
- const s=f.streaming;$('streamingFrame').textContent=s?`${s.phase?s.phase+' · ':''}${s.pending} pending, ${s.ready} indexed candidates; ${s.candidateChecks} admission checks; allowance ${s.triangleAllowance} triangles; longest committed queue delay ${ms(s.maxQueueLatencyNs)} ms.`:'';
+ const accels=data.frames.filter(f=>f.accel).map(f=>f.accel);
+ if(accels.length){
+  const avg=fn=>accels.reduce((n,a)=>n+fn(a),0)/accels.length;
+  const max=fn=>Math.max(...accels.map(fn));
+  const kb=b=>(b/1024).toFixed(0);
+  $('streamingSummary').textContent=`${accels.length} frames · BE captured ${avg(a=>a.beCaptured||0).toFixed(1)}/${avg(a=>a.beTracked||0).toFixed(0)} (${avg(a=>a.beStatic||0).toFixed(0)} static, ${avg(a=>a.beUnsettleable||0).toFixed(0)} uns) · Ent captured ${avg(a=>a.entCaptured||0).toFixed(1)}/${avg(a=>a.entExtracted||0).toFixed(0)} (${avg(a=>a.entStatic||0).toFixed(0)} static, ${avg(a=>a.entUnsettleable||0).toFixed(0)} uns) · Tris S:${avg(a=>a.staticFeatureTris||0).toFixed(0)} C:${avg(a=>a.changingFeatureTris||0).toFixed(0)} P:${avg(a=>a.particleTris||0).toFixed(0)} · RT alloc avg ${kb(avg(a=>a.rtAllocTotalBytes||0))} KB/f (peak ${kb(max(a=>a.rtAllocTotalBytes||0))} KB/f; ext ${kb(avg(a=>a.rtAllocExtractLevelBytes||0))}, be ${kb(avg(a=>a.rtAllocBeCaptureBytes||0))}, ent ${kb(avg(a=>a.rtAllocEntityCaptureBytes||0))}, part ${kb(avg(a=>a.rtAllocParticleCaptureBytes||0))}, pack ${kb(avg(a=>a.rtAllocFeaturePackBytes||0))} KB/f).`;
+ }else{
+  const stream=data.frames.filter(f=>f.streaming).map(f=>f.streaming);
+  if(stream.length){const first=stream[0],last=stream.at(-1);$('streamingSummary').textContent=`Completed ${last.completed-first.completed} section updates while ${last.offered-first.offered} arrived during this capture. Pending ${first.pending} → ${last.pending}; peak ${Math.max(...stream.map(s=>s.pending))}. Pending includes held and currently culled sections.`}else $('streamingSummary').textContent='This capture has no acceleration counters.';
+ }
+ const a=f.accel;
+ if(a){
+  $('streamingFrame').textContent=`Frame ${f.id}: TLAS ${a.tlasInstances||0} inst (terrain ${a.terrainInstances||0}), BLAS builds ${a.blases||0} (T:${a.terrainBlases||0} F:${a.featureBlases||0}), staged ${((a.stagedBytes||0)/1024).toFixed(1)} KB, meta ${((a.tlasMetadataBytes||0)/1024).toFixed(1)} KB, BE cap ${a.beCaptured||0} (chg ${a.beChanged||0}), Ent cap ${a.entCaptured||0} (chg ${a.entChanged||0}), Tex ${a.textureUsed||0}/${a.textureCapacity||0}, RT alloc ${((a.rtAllocTotalBytes||0)/1024).toFixed(0)} KB.`;
+ }else{
+  const s=f.streaming;$('streamingFrame').textContent=s?`${s.phase?s.phase+' · ':''}${s.pending} pending, ${s.ready} indexed candidates; ${s.candidateChecks} admission checks; allowance ${s.triangleAllowance} triangles; longest committed queue delay ${ms(s.maxQueueLatencyNs)} ms.`:'';
+ }
+ const fb=data.featureBreakdown||[];
+ if(fb.length&&$('featureBreakdownWrap')){
+  $('featureBreakdownWrap').style.display='';
+  $('featureBreakdown').replaceChildren();
+  const frames=Math.max(1,data.frames.length);
+  for(const row of fb.slice(0,25)){
+   const tr=document.createElement('tr');
+   cell(tr,row.name);
+   cell(tr,(row.seen/frames).toFixed(1));
+   cell(tr,(row.captured/frames).toFixed(1));
+   cell(tr,(row.changed/frames).toFixed(1));
+   cell(tr,(row.settled/frames).toFixed(1));
+   cell(tr,(row.unsettleable/frames).toFixed(1));
+   cell(tr,(row.captureNanos/frames/1e6).toFixed(3));
+   cell(tr,(row.allocBytes/frames/1024).toFixed(1));
+   $('featureBreakdown').append(tr);
+  }
+ }else if($('featureBreakdownWrap')){$('featureBreakdownWrap').style.display='none'}
  drawIntervals(f.spans,'timeline');drawIntervals(f.cpu?.spans||[],'cpuTimeline');
 }
 function drawIntervals(spans,target){

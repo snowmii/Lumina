@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
@@ -201,7 +202,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                         .size(((width + 1L) / 2) * ((height + 1L) / 2) * 2L * 4L)
                     copies[2].srcOffset(oldOffsets[11] * 4L).dstOffset(nextOffsets[11] * 4L)
                         .size((NeeAtCatalog.ENVIRONMENT_NODES * 9L + 64L * 64) * 4L)
-                    VK10.vkCmdCopyBuffer(command, previous.handle(), replacement.handle(), copies)
+                    LuminaFrameProfiler.captureGpu(command, "g-nee-history-copy") {
+                        VK10.vkCmdCopyBuffer(command, previous.handle(), replacement.handle(), copies)
+                    }
                 }
             }
             previous?.let(copySources::add)
@@ -274,7 +277,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 if (remap != null) {
                     catCopies[1].srcOffset(catalog.wordCount.toLong() * 4).dstOffset(offsets[15].toLong() * 4).size(remap.size.toLong() * 4)
                 }
-                VK10.vkCmdCopyBuffer(command, catStaging.handle(), target.handle(), catCopies)
+                LuminaFrameProfiler.captureGpu(command, "g-nee-light-upload") {
+                    VK10.vkCmdCopyBuffer(command, catStaging.handle(), target.handle(), catCopies)
+                }
             }
         }
         barrier(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.minecraft.world.phys.AABB
 import org.slf4j.LoggerFactory
 
@@ -37,9 +38,10 @@ object HardwareRaySupport {
 
     fun debugLine(): String {
         if (!Lumina.wantsHardwareRays()) return "Lumina RT: disabled"
-        if (!contextReady) return "Lumina RT: giver/taker waiting for Vulkan"
-        if (disabledAfterFailure) return "Lumina RT: giver/taker disabled (${failureReason ?: "error"})"
-        return "Lumina RT: giver/taker=${if (lastGiverTakerHardware) "HW" else "unavailable"}"
+        if (!contextReady) return "Lumina RT: waiting for Vulkan"
+        if (disabledAfterFailure) return "Lumina RT: disabled (${failureReason ?: "error"})"
+        val tracer = if (HardwarePathTracer.megakernel) "mega" else "wave"
+        return "Lumina RT: ${if (lastGiverTakerHardware) "HW ($tracer)" else "unavailable"}"
     }
 }
 

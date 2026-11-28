@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
@@ -47,9 +48,11 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
 
     fun prepare(command: VkCommandBuffer): Int {
         if (needsClear) {
-            beforeTransfer(command)
-            VK10.vkCmdFillBuffer(command, buffer.handle(), 0L, BYTE_SIZE, 0)
-            afterTransfer(command)
+            LuminaFrameProfiler.captureGpu(command, "g-sharc-clear") {
+                beforeTransfer(command)
+                VK10.vkCmdFillBuffer(command, buffer.handle(), 0L, BYTE_SIZE, 0)
+                afterTransfer(command)
+            }
             needsClear = false
             changedEverywhere = false
             changed.clear()
@@ -71,9 +74,11 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
         for ((i, section) in sections.withIndex()) {
             header.put(i * 3, SectionPos.x(section)).put(i * 3 + 1, SectionPos.y(section)).put(i * 3 + 2, SectionPos.z(section))
         }
-        beforeTransfer(command)
-        VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, sections.size * 12L, MemoryUtil.memAddress(header))
-        afterTransfer(command)
+        LuminaFrameProfiler.captureGpu(command, "g-sharc-upload") {
+            beforeTransfer(command)
+            VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, sections.size * 12L, MemoryUtil.memAddress(header))
+            afterTransfer(command)
+        }
         return sections.size
     }
 

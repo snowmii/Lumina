@@ -128,6 +128,8 @@ tasks.register("profileNsight") {
             }
         }
         rawArgs.removeIf { it.contains("lumina.profile.directory") }
+        rawArgs.removeIf { it.startsWith("-Dlumina.debug.gpuMarkers=") }
+        rawArgs.add("-Dlumina.debug.gpuMarkers=true")
         rawArgs.add(runTask.mainClass.get())
         rawArgs.addAll(runTask.args)
         if ("--renderDebugLabels" !in runTask.args) rawArgs.add("--renderDebugLabels")

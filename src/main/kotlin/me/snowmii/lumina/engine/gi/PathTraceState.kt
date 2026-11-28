@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
@@ -45,6 +46,13 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal fun clearPrimaryHitsIfNeeded(commandBuffer: VkCommandBuffer) {
         if (primaryHitsZeroed) return
         val buffer = primaryHits ?: return
+        LuminaFrameProfiler.captureGpu(commandBuffer, "g-primary-hit-clear") {
+            recordPrimaryHitClear(commandBuffer, buffer)
+        }
+        primaryHitsZeroed = true
+    }
+
+    private fun recordPrimaryHitClear(commandBuffer: VkCommandBuffer, buffer: DeviceBuffer) {
         GpuBarriers.memory(
             commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -71,7 +79,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
             commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         )
-        primaryHitsZeroed = true
     }
 
     internal fun pathListHeaders(width: Int, height: Int): Long =

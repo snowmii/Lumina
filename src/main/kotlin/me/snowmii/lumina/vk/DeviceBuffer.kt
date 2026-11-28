@@ -260,6 +260,10 @@ class GpuBufferPool(
     fun blockCount(): Int = statistics { it.blockCount() }
     fun allocationCount(): Int = statistics { it.allocationCount() }
 
+    internal fun memorySummary(): String = statistics {
+        "${it.allocationBytes() shr 20}/${it.blockBytes() shr 20} MiB (${it.blockCount()} blocks)"
+    }
+
     /** True when the pool has an active defragmentation cycle or at least one whole block of newly freed reclaimable space. */
     fun canStepDefrag(): Boolean {
         if (pendingPass != null) return false

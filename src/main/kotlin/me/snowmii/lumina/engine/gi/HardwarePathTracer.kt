@@ -287,7 +287,6 @@ object HardwarePathTracer : AutoCloseable {
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_DISPATCH_RECORD).use {
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI).use {
                     extraStorageMap[PathTraceLayout.ACCUMULATION_BINDING] = StorageBufferBinding(accumulation)
-                    if (!referenceComplete) accelerationBindings.clearProxyRequests(commandBuffer)
                     extraStorageMap[PathTraceLayout.PROXY_REQUEST_BINDING] = StorageBufferBinding(
                         accelerationBindings.proxyRequestBufferHandle, 0L, accelerationBindings.proxyRequestSizeBytes,
                     )
@@ -296,15 +295,20 @@ object HardwarePathTracer : AutoCloseable {
                     val wave = pathWave.takeUnless { megakernel }
                     val primaryHitsBuffer = if (lights != null || wave != null) activeState.primaryHits(frame.width, frame.height)
                         else activeState.unusedStorage.handle()
-                    if (wave != null) activeState.clearPrimaryHitsIfNeeded(commandBuffer)
                     extraStorageMap[PathTraceLayout.PRIMARY_HIT_BINDING] = StorageBufferBinding(primaryHitsBuffer)
                     extraStorageMap[PathTraceLayout.SHARC_STORAGE_BINDING] =
                         StorageBufferBinding(sharc?.handle() ?: activeState.unusedStorage.handle())
                     sharc?.observeLighting(frame.skylight.sunDirection, LuminaConfig.sunIntensityMultiplier,
                         LuminaConfig.blockLightIntensityMultiplier)
-                    val sharcChangedCount = sharc?.prepare(commandBuffer) ?: 0
-
-                    prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
+                    val sharcChangedCount = LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI_PREP).use {
+                        if (!referenceComplete) LuminaFrameProfiler.captureGpu(commandBuffer, "g-proxy-clear") {
+                            accelerationBindings.clearProxyRequests(commandBuffer)
+                        }
+                        if (wave != null) activeState.clearPrimaryHitsIfNeeded(commandBuffer)
+                        val changed = sharc?.prepare(commandBuffer) ?: 0
+                        prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
+                        changed
+                    }
                     taker.writeSettings(settings)
                     updateBindings(taker, storageOutput, accelerationBindings, storageGuides)
                     val multiSample = frame.takerSamplesPerPixel > 1 || referenceTarget != null

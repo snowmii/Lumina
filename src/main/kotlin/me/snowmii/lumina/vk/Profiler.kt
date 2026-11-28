@@ -137,6 +137,17 @@ class Profiler private constructor(private val context: VulkanContext, config: C
     fun beginFrame(frame: Long) {
         checkOpen()
         this.frame = frame
+        collect()
+    }
+
+    internal fun advanceFrame(frame: Long) {
+        checkOpen()
+        this.frame = frame
+    }
+
+    @Synchronized
+    internal fun collect(): ProfileSnapshot {
+        checkOpen()
         val completed = ArrayList<ProfileSpan>()
         while (true) completed.add(completedCpu.poll() ?: break)
         pollGpu()
@@ -148,7 +159,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
             frames.remove()
         }
         val pending = queryState.count { it != QUERY_FREE }
-        snapshot = ProfileSnapshot(++sequence, timestampPeriod, completed, pending, droppedGpuSpans)
+        return ProfileSnapshot(++sequence, timestampPeriod, completed, pending, droppedGpuSpans).also { snapshot = it }
     }
 
     fun cpu(label: ProfileLabel): Scope {

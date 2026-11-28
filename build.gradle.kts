@@ -124,10 +124,12 @@ tasks.withType<JavaExec>()
 
         args("--graphicsBackend", "vulkan")
         systemProperty("oshi.os.windows.hkeyperfdata", "false")
-        systemProperty("MC_DEBUG_ENABLED", "true")
-        systemProperty("MC_DEBUG_HOTKEYS", "true")
-        systemProperty("lumina.debug.deviceFault", providers.gradleProperty("lumina.debug.deviceFault").getOrElse("true"))
-        systemProperty("lumina.memoryLog", providers.gradleProperty("lumina.memoryLog").getOrElse("30"))
+        forwardProperty("MC_DEBUG_ENABLED")
+        forwardProperty("MC_DEBUG_HOTKEYS")
+        systemProperty("lumina.debug.deviceFault", providers.gradleProperty("lumina.debug.deviceFault").getOrElse("false"))
+        systemProperty("lumina.debug.gpuMarkers",
+            providers.gradleProperty("lumina.debug.gpuMarkers").getOrElse((name == "runClientRenderDoc").toString()))
+        forwardProperty("lumina.memoryLog")
         systemProperty("mc.dlss.sdk-path", dlssDataDir.absolutePath)
         systemProperty("mc.dlss.data-path", dlssDataDir.absolutePath)
 
@@ -151,11 +153,21 @@ tasks.withType<JavaExec>()
         }
 
         if (name == "runProfilePipeline") {
-            systemProperty("lumina.profile.directory", layout.buildDirectory.dir("reports/gpu").get().asFile.absolutePath)
+            providers.gradleProperty("profile.server").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
+                args("--quickPlayMultiplayer", it)
+            }
+            providers.gradleProperty("profile.world").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
+                args("--quickPlaySingleplayer", it)
+            }
+            val reportDirectory = providers.gradleProperty("profile.directory").orNull?.let { file(it) }
+                ?: layout.buildDirectory.dir("reports/gpu").get().asFile
+            systemProperty("lumina.profile.directory", reportDirectory.absolutePath)
             systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").getOrElse("0"))
             systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").getOrElse("0"))
             systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").getOrElse("6000"))
             forwardProperty("profile.taker", "lumina.profile.taker")
+            forwardProperty("profile.featureOwners", "lumina.profile.featureOwners")
+            forwardProperty("profile.jfr", "lumina.profile.jfr")
         }
 
         if (name == "runReference") {

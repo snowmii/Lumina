@@ -14,12 +14,14 @@ internal object DLSSIntegration {
     fun install() {
         updateReferenceMode()
         me.snowmii.dlss.api.GpuProfiling.begin = { buffer, label ->
-            val cpu = if (label == "g-dlss-total") LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS) else null
-            val gpu = LuminaFrameProfiler.gpu(buffer, label)
-            AutoCloseable {
-                cpu.use {
-                    gpu.close()
+            if (label == "g-dlss-total") {
+                val cpu = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS)
+                val gpu = LuminaFrameProfiler.gpu(buffer, label)
+                AutoCloseable {
+                    cpu.use { gpu.close() }
                 }
+            } else {
+                LuminaFrameProfiler.gpu(buffer, label)
             }
         }
         BeforeDlssEvaluation.EVENT.register {

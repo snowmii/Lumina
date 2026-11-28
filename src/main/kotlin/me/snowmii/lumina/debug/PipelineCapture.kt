@@ -23,7 +23,7 @@ internal class PipelineCapture(
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val logger = LoggerFactory.getLogger("lumina-profiler")
-    private val frames = ArrayList<GpuCaptureFrame>()
+    private val frames = ArrayList<RecordedFrame>(frameCount)
     private var seen = 0
     private var finished = false
     private var firstRtNanos: Long? = null
@@ -34,7 +34,32 @@ internal class PipelineCapture(
     private var lastProgressNanos: Long? = null
     private val settings = LinkedHashMap<Long, GpuCaptureSettings>()
     private val accel = LinkedHashMap<Long, AccelCaptureStats>()
+    private val frameAllocs = LinkedHashMap<Long, Long>()
+    private val featureOwners = LinkedHashMap<String, MutableFeatureTypeSummary>()
     private val timings = CaptureFrameTimings()
+
+    private class RecordedFrame(
+        val id: Long, val gpu: List<ProfileSpan>, val cpu: RecordedCpuFrame,
+        val settings: GpuCaptureSettings?, val accel: AccelCaptureStats?,
+        val takerInstrumented: Boolean, val elapsedNanos: (Long, Long) -> Long,
+    ) {
+        fun export(period: Double): GpuCaptureFrame =
+            captureFrame(id, gpu, period, elapsedNanos).copy(
+                takerInstrumented = takerInstrumented, settings = settings, cpu = cpu.export(), accel = accel,
+            )
+    }
+
+    private class MutableFeatureTypeSummary(val name: String) {
+        var seen = 0L
+        var captured = 0L
+        var changed = 0L
+        var settled = 0L
+        var unsettleable = 0L
+        var captureNanos = 0L
+        var allocBytes = 0L
+
+        fun toSummary() = FeatureTypeSummary(name, seen, captured, changed, settled, unsettleable, captureNanos, allocBytes)
+    }
 
     init {
         logger.info("GPU capture armed: {} frames after {}s delay and {} warmup frames; output: {}",
@@ -71,13 +96,23 @@ internal class PipelineCapture(
         val completionReason = reason?.let { "$it. ${status()}" }
         finished = true
         val complete = frames.size >= frameCount
-        val report = GpuCaptureReport(Instant.now().toString(), timestampPeriodNs,
-            droppedSpans, warmup, frames.toList(), taker.filter { sample -> frames.any { it.id == sample.frame } },
-            complete = complete, requestedFrames = frameCount, completionReason = completionReason)
+        val capturedAt = Instant.now().toString()
         exportStatus = "Saving ${frames.size} / $frameCount frames${if (complete) "" else " (incomplete)"}"
         logger.info("GPU capture: {}", exportStatus)
         return Thread.ofPlatform().daemon(false).name("lumina-profile-export").start {
-            runCatching { writeGpuCapture(directory, report) }
+            runCatching {
+                val breakdown = featureOwners.values.map(MutableFeatureTypeSummary::toSummary)
+                    .sortedByDescending { it.captureNanos }
+                val takerSamples = if (taker.isEmpty()) emptyList() else {
+                    val frameIds = frames.mapTo(HashSet()) { it.id }
+                    taker.filter { it.frame in frameIds }
+                }
+                val report = GpuCaptureReport(capturedAt, timestampPeriodNs, droppedSpans, warmup,
+                    frames.map { it.export(timestampPeriodNs) }, takerSamples,
+                    complete = complete, requestedFrames = frameCount, completionReason = completionReason,
+                    featureBreakdown = breakdown)
+                writeGpuCapture(directory, report)
+            }
                 .onSuccess {
                     exportStatus = "${if (complete) "Saved" else "Saved incomplete capture"}: ${it.toAbsolutePath()}"
                     logger.info("GPU profile saved: {}", it.toAbsolutePath())
@@ -97,11 +132,34 @@ internal class PipelineCapture(
     fun recordAccel(frame: Long, value: AccelCaptureStats) {
         if (!finished) accel.putPending(frame, value)
     }
+    fun recordFrameAlloc(frame: Long, bytes: Long) {
+        if (!finished) frameAllocs.putPending(frame, bytes)
+    }
+    fun recordFeatureOwner(
+        type: String, captured: Boolean, changed: Boolean, settled: Boolean, unsettleable: Boolean,
+        captureNanos: Long, allocBytes: Long,
+    ) {
+        if (!isRecording) return
+        val entry = featureOwners.getOrPut(type) { MutableFeatureTypeSummary(type) }
+        entry.seen++
+        if (captured) entry.captured++
+        if (changed) entry.changed++
+        if (settled) entry.settled++
+        if (unsettleable) entry.unsettleable++
+        entry.captureNanos += captureNanos
+        entry.allocBytes += allocBytes
+    }
     private fun <T> LinkedHashMap<Long, T>.putPending(frame: Long, value: T) {
         this[frame] = value
         while (size > 256) remove(keys.first())
     }
     val isActive: Boolean get() = !finished
+    val isRecording: Boolean
+        get() {
+            if (finished) return false
+            val start = firstRtNanos ?: return false
+            return seen >= warmup && nanoTime() - start >= delayNanos
+        }
     val instrumented = HashSet<Long>()
     private val taker = ArrayList<TakerSample>()
     fun recordTaker(sample: TakerSample) {
@@ -123,19 +181,25 @@ internal class PipelineCapture(
         for ((id, spans) in gpuByFrame) {
             if (spans.none { it.label.name in CAPTURE_FRAME_STAGES }) continue
             val frameSettings = settings.remove(id)
-            val frameAccel = accel.remove(id)
+            val frameAlloc = frameAllocs.remove(id)
+            val rawAccel = accel.remove(id)
+            val frameAccel = when {
+                rawAccel != null && frameAlloc != null -> rawAccel.copy(rtAllocTotalBytes = frameAlloc)
+                rawAccel != null -> rawAccel
+                frameAlloc != null -> AccelCaptureStats(rtAllocTotalBytes = frameAlloc)
+                else -> null
+            }
             val frameTiming = timings.take(id)
             val now = nanoTime()
             val start = firstRtNanos ?: now.also { firstRtNanos = it }
             logProgress(now)
             if (now - start < delayNanos) continue
+            val recorded = RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, id in instrumented, elapsedNanos)
             if (seen < warmup) {
                 seen++
                 continue
             }
-            frames += captureFrame(id, spans, snapshot.gpuNanosPerTick, elapsedNanos)
-                .copy(takerInstrumented = id in instrumented, settings = frameSettings, cpu = frameTiming,
-                    accel = frameAccel)
+            frames += recorded
             if (frames.size < frameCount) continue
             finish()
             return
@@ -151,8 +215,52 @@ internal data class GpuCaptureSettings(val width: Int, val height: Int, val boun
     val referenceMode: Boolean = false, val fixedSeed: Int? = null)
 internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
     val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val accel: AccelCaptureStats? = null)
-internal data class AccelCaptureStats(val blases: Int = 0, val stagedBytes: Long = 0L, val grownBytes: Long = 0L)
+internal data class AccelCaptureStats(
+    val blases: Int = 0, val stagedBytes: Long = 0L, val grownBytes: Long = 0L,
+    val tlasMetadataBytes: Long = 0L,
+    val terrainBlases: Int = 0, val featureBlases: Int = 0,
+    val terrainInstances: Int = 0, val tlasInstances: Int = 0,
+    val beTracked: Int = 0, val beVisible: Int = 0, val beStatic: Int = 0,
+    val beCaptured: Int = 0, val beChanged: Int = 0, val beUnsettleable: Int = 0,
+    val entTracked: Int = 0, val entExtracted: Int = 0, val entStatic: Int = 0,
+    val entCaptured: Int = 0, val entChanged: Int = 0, val entUnsettleable: Int = 0,
+    val staticFeatureOwners: Int = 0, val changingFeatureOwners: Int = 0,
+    val staticFeatureTris: Int = 0, val changingFeatureTris: Int = 0,
+    val viewerFeatureTris: Int = 0, val particleTris: Int = 0,
+    val staticFeatureRebuilt: Boolean = false, val changingFeatureRebuilt: Boolean = false,
+    val viewerFeatureRebuilt: Boolean = false,
+    val featureGeometries: Int = 0, val dynamicRingSlots: Int = 0, val featureAllocatedBytes: Long = 0L,
+    val textureUsed: Int = 0, val textureCapacity: Int = 0,
+    val rtAllocTotalBytes: Long = 0L,
+    val rtAllocExtractLevelBytes: Long = 0L,
+    val rtAllocBeCaptureBytes: Long = 0L,
+    val rtAllocEntityCaptureBytes: Long = 0L,
+    val rtAllocParticleCaptureBytes: Long = 0L,
+    val rtAllocFeaturePackBytes: Long = 0L,
+    val rtAllocAccelBlasBytes: Long = 0L,
+)
+internal data class FeatureTypeSummary(
+    val name: String,
+    val seen: Long,
+    val captured: Long,
+    val changed: Long,
+    val settled: Long,
+    val unsettleable: Long,
+    val captureNanos: Long,
+    val allocBytes: Long,
+)
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
+
+internal class RecordedCpuFrame(val spans: List<ProfileSpan>, val frameIntervalNs: Long?) {
+    fun export(): CaptureCpuFrame {
+        val origin = spans.firstOrNull { it.label.name == "frame" }?.startTick
+            ?: spans.minOfOrNull { it.startTick } ?: 0L
+        return CaptureCpuFrame(spans.map {
+            GpuCaptureSpan(it.id, it.parent, it.label.name, it.startTick.toString(),
+                it.startTick - origin, it.durationNanos)
+        }, frameIntervalNs)
+    }
+}
 
 internal class CaptureFrameTimings {
     private val cpu = LinkedHashMap<Long, MutableList<ProfileSpan>>()
@@ -178,15 +286,7 @@ internal class CaptureFrameTimings {
         while (cpu.size > 256) cpu.remove(cpu.keys.first())
     }
 
-    fun take(frame: Long): CaptureCpuFrame {
-        val spans = cpu.remove(frame).orEmpty()
-        val origin = spans.firstOrNull { it.label.name == "frame" }?.startTick
-            ?: spans.minOfOrNull { it.startTick } ?: 0L
-        return CaptureCpuFrame(spans.map {
-            GpuCaptureSpan(it.id, it.parent, it.label.name, it.startTick.toString(),
-                it.startTick - origin, it.durationNanos)
-        }, intervals.remove(frame))
-    }
+    fun take(frame: Long): RecordedCpuFrame = RecordedCpuFrame(cpu.remove(frame).orEmpty(), intervals.remove(frame))
 }
 internal data class TakerStage(val name: String, val ticks: Long, val calls: Long)
 internal data class TakerSample(val frame: Long, val width: Int, val height: Int, val stages: List<TakerStage>)
@@ -198,6 +298,7 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
     val complete: Boolean = true,
     val requestedFrames: Int = frames.size,
     val completionReason: String? = null,
+    val featureBreakdown: List<FeatureTypeSummary> = emptyList(),
 )
 
 internal fun captureFrame(id: Long, spans: List<ProfileSpan>, period: Double,

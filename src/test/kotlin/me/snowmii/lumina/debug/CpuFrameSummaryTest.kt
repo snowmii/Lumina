@@ -40,9 +40,9 @@ class CpuFrameSummaryTest {
         window.add(span(3, "frame", 20), 1_000_000_000)
         window.add(span(21, "frame", 30), 2_000_000_000)
         window.trim(4_000_000_000)
-        assertEquals(listOf(3L, 21L), window.spans().map { it.first().frame })
+        assertEquals(listOf(3L, 21L), window.valuesByFrame().keys.toList())
         window.trim(6_000_000_000)
-        assertTrue(window.spans().isEmpty())
+        assertTrue(window.values().isEmpty())
     }
 
     @Test
@@ -52,10 +52,10 @@ class CpuFrameSummaryTest {
         window.add(span(2, "frame", 200), 1_000_000_000)
         window.add(span(1, "update", 3), 1_000_000_001)
         window.add(span(1, "update", 105), 1_000_000_002)
-        assertEquals(2, window.spans().size)
-        assertEquals(CpuZoneSummary(54, 108), summarizeCpuFrames(window.spans())["update"])
+        assertEquals(2, window.values().size)
+        assertEquals(108L, window.valuesByFrame().getValue(1).getLong("update"))
         window.trim(3_000_000_001)
-        assertEquals(CpuZoneSummary(200, 200), summarizeCpuFrames(window.spans())["frame"])
+        assertEquals(listOf(mapOf("frame" to 200L)), window.values())
     }
 
     @Test
@@ -99,6 +99,27 @@ class CpuFrameSummaryTest {
 
         assertEquals(CpuZoneSummary(40, 40), result["g-maintain"])
         assertEquals(CpuZoneSummary(10, 10), result["g-taker"])
+    }
+
+    @Test
+    fun hudGpuSummaryUsesSeparateCountsForWholeFramesAndGiFrames() {
+        val window = ProfileFrameWindow()
+        window.add(span(1, "g-frame", 100), 0)
+        window.add(span(1, "g-world", 30), 0)
+        window.add(span(2, "g-frame", 190), 1)
+        window.add(span(2, "g-gi", 150), 1)
+        window.add(span(2, "g-gi-prep", 60), 1)
+        window.add(span(3, "g-frame", 160), 2)
+        window.add(span(3, "g-gi", 100), 2)
+
+        val (whole, gi) = summarizeGpuValues(window.values())
+
+        assertEquals(CpuZoneSummary(150, 190), whole["g-frame"])
+        assertEquals(CpuZoneSummary(10, 30), whole["g-world"])
+        assertEquals(CpuZoneSummary(20, 60), whole["g-gi-prep"])
+        assertEquals(CpuZoneSummary(125, 150), gi["g-gi"])
+        assertEquals(CpuZoneSummary(30, 60), gi["g-gi-prep"])
+        assertEquals(null, gi["g-world"])
     }
 
     @Test

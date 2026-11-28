@@ -9,6 +9,9 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import org.slf4j.LoggerFactory
 import java.lang.management.BufferPoolMXBean
 import java.lang.management.ManagementFactory
+import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.management.ObjectName
 
 internal object MemoryLog {
@@ -16,6 +19,10 @@ internal object MemoryLog {
     private val nmtCategory = Regex("""-\s+([A-Za-z ]+?) \(reserved=\d+KB, committed=(\d+)KB""")
     private val nmtTotal = Regex("""Total: reserved=\d+KB, committed=(\d+)KB""")
     private val capture = java.lang.Boolean.getBoolean("lumina.memoryCapture")
+    private val worker = Executors.newSingleThreadExecutor { work ->
+        Thread.ofPlatform().daemon().name("Lumina memory capture").unstarted(work)
+    }
+    private val tickPending = AtomicBoolean()
     private var nextGpuSample = 0L
 
     fun install() {
@@ -24,9 +31,11 @@ internal object MemoryLog {
             mark("client.init")
             ClientTickEvents.END_CLIENT_TICK.register {
                 val now = System.nanoTime()
-                if (now - nextGpuSample >= 0L) {
+                if (now - nextGpuSample >= 0L && tickPending.compareAndSet(false, true)) {
                     nextGpuSample = now + 1_000_000_000L
-                    mark("tick")
+                    LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.MEMORY_SNAPSHOT).use {
+                        enqueue("tick", tickPending)
+                    }
                 }
             }
         }
@@ -41,22 +50,38 @@ internal object MemoryLog {
     }
 
     @JvmStatic
-    fun mark(phase: String) = mark(phase) { "" }
-
-    fun mark(phase: String, details: () -> String) {
-        if (!capture) return
-        runCatching {
-            val timestamp = java.time.Instant.now()
-            val gpu = if (RenderSystem.isOnRenderThread()) vulkanUsage() else "not-render-thread"
-            val detail = details()
-            val description = if (detail.isEmpty()) sample() else sample() + " " + detail
-            logger.info("phase={} utc={} {} vulkan heaps (usage/budget MiB)={}", phase, timestamp, description, gpu)
-        }.onFailure { logger.warn("Unable to sample memory at {}", phase, it) }
+    fun mark(phase: String) {
+        if (capture) enqueue(phase)
     }
 
-    private fun vulkanUsage(): String {
-        val device = VulkanContext.getCurrent()?.requireVkDevice() ?: return "no-device"
-        return "${GpuMemoryLedger.describe(device)}; ${TerrainAccel.memorySummary()}"
+    private fun enqueue(phase: String, pending: AtomicBoolean? = null) {
+        runCatching {
+            val timestamp = Instant.now()
+            val renderThread = RenderSystem.isOnRenderThread()
+            val heaps = if (renderThread) {
+                VulkanContext.getCurrent()?.requireVkDevice()?.let(GpuMemoryLedger::sampleHeaps)
+            } else null
+            val terrain = if (heaps != null) TerrainAccel.memorySummary() else null
+            worker.execute {
+                try {
+                    val sampleTime = Instant.now()
+                    val gpu = when {
+                        heaps != null -> "${GpuMemoryLedger.describe(heaps)}; $terrain"
+                        renderThread -> "no-device"
+                        else -> "not-render-thread"
+                    }
+                    logger.info("phase={} utc={} {} vulkan heaps (usage/budget MiB)={} sample-utc={}",
+                        phase, timestamp, sample(), gpu, sampleTime)
+                } catch (failure: Exception) {
+                    logger.warn("Unable to sample memory at {}", phase, failure)
+                } finally {
+                    pending?.set(false)
+                }
+            }
+        }.onFailure {
+            pending?.set(false)
+            logger.warn("Unable to sample memory at {}", phase, it)
+        }
     }
 
     private fun mib(bytes: Long) = bytes shr 20
