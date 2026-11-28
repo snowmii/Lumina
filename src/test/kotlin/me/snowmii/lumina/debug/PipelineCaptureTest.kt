@@ -142,12 +142,12 @@ class PipelineCaptureTest {
         val timings = CaptureFrameTimings()
         timings.recordInterval(9, 21_000_000)
         timings.recordInterval(10, 5_000_000)
-        timings.recordCpu(listOf(
+        listOf(
             ProfileSpan(1, 9, ProfileLabel(1, "frame"), ProfileSpan.Domain.CPU, 1, 0, 100, 18_000_000),
             ProfileSpan(2, 9, ProfileLabel(2, "accel-sync"), ProfileSpan.Domain.CPU, 1, 1, 150, 10_000_000),
             ProfileSpan(3, 10, ProfileLabel(1, "frame"), ProfileSpan.Domain.CPU, 1, 0, 200, 2_000_000),
-            ProfileSpan(4, 9, ProfileLabel(3, "g-frame"), ProfileSpan.Domain.GPU, 1, 0, 900, 6_000_000),
-        ))
+        ).forEach(timings::recordCpuSpan)
+        timings.trim()
         val older = timings.take(9).export()
         assertEquals(21_000_000L, older.frameIntervalNs)
         assertEquals(2, older.spans.size)
@@ -166,7 +166,7 @@ class PipelineCaptureTest {
             ProfileSpan(1, 9, ProfileLabel(1, "g-frame"), ProfileSpan.Domain.GPU, 1, 0, 100, 1000),
             ProfileSpan(2, 9, ProfileLabel(2, "g-taker"), ProfileSpan.Domain.GPU, 1, 1, 120, 400),
         )
-        val frame = captureFrame(9, spans, 2.5).copy(
+        val frame = GpuCaptureFrame(9, captureGpuSpans(spans) { start, end -> ((end - start) * 2.5).toLong() },
             settings = GpuCaptureSettings(1707, 960, 4, 1, 128f, rrGuides = false,
                 diffuseBounces = 2, neeAt = true, neeCandidates = 4),
             cpu = CaptureCpuFrame(listOf(GpuCaptureSpan(3, 0, "frame", "100", 0, 18_000_000)), 21_000_000),

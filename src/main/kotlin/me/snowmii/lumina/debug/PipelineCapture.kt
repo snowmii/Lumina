@@ -42,10 +42,8 @@ internal class PipelineCapture(
         val settings: GpuCaptureSettings?, val accel: AccelCaptureStats?,
         val takerInstrumented: Boolean, val elapsedNanos: (Long, Long) -> Long,
     ) {
-        fun export(period: Double): GpuCaptureFrame =
-            captureFrame(id, gpu, period, elapsedNanos).copy(
-                takerInstrumented = takerInstrumented, settings = settings, cpu = cpu.export(), accel = accel,
-            )
+        fun export(): GpuCaptureFrame =
+            GpuCaptureFrame(id, captureGpuSpans(gpu, elapsedNanos), takerInstrumented, settings, cpu.export(), accel)
     }
 
     init {
@@ -93,7 +91,7 @@ internal class PipelineCapture(
                     taker.filter { it.frame in frameIds }
                 }
                 val report = GpuCaptureReport(capturedAt, timestampPeriodNs, droppedSpans, warmup,
-                    frames.map { it.export(timestampPeriodNs) }, takerSamples,
+                    frames.map { it.export() }, takerSamples,
                     complete = complete, requestedFrames = frameCount, completionReason = completionReason)
                 writeGpuCapture(directory, report)
             }
@@ -222,13 +220,6 @@ internal class CaptureFrameTimings {
         while (intervals.size > 256) intervals.remove(intervals.keys.first())
     }
 
-    fun recordCpu(spans: List<ProfileSpan>) {
-        for (span in spans) if (span.domain == ProfileSpan.Domain.CPU) {
-            recordCpuSpan(span)
-        }
-        trim()
-    }
-
     fun recordCpuSpan(span: ProfileSpan) {
         cpu.getOrPut(span.frame) { ArrayList() }.add(span)
     }
@@ -251,13 +242,12 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
     val completionReason: String? = null,
 )
 
-internal fun captureFrame(id: Long, spans: List<ProfileSpan>, period: Double,
-    elapsedNanos: (Long, Long) -> Long = { begin, end -> ((end - begin) * period).toLong() }): GpuCaptureFrame {
+internal fun captureGpuSpans(spans: List<ProfileSpan>, elapsedNanos: (Long, Long) -> Long): List<GpuCaptureSpan> {
     val origin = spans.firstOrNull { it.label.name == "g-frame" }?.startTick ?: spans.minOf { it.startTick }
-    return GpuCaptureFrame(id, spans.map {
+    return spans.map {
         GpuCaptureSpan(it.id, it.parent, it.label.name, java.lang.Long.toUnsignedString(it.startTick),
             elapsedNanos(origin, it.startTick), it.durationNanos)
-    })
+    }
 }
 
 private const val MAX_RETAINED_CAPTURES = 5
@@ -289,22 +279,8 @@ internal fun writeGpuCapture(directory: Path, report: GpuCaptureReport): Path {
     val json = com.google.gson.Gson().toJson(report)
     val basename = "pipeline-${System.currentTimeMillis()}"
     Files.writeString(directory.resolve("$basename.json"), json)
-    val csv = buildString {
-        appendLine("frame,span,parent,stage,offset_ns,duration_ns")
-        for (frame in report.frames) for (span in frame.spans) {
-            appendLine("${frame.id},${span.id},${span.parent},${span.name},${span.offsetNs},${span.durationNs}")
-        }
-    }
-    Files.writeString(directory.resolve("$basename.csv"), csv)
-    Files.writeString(directory.resolve("$basename-cpu.csv"), buildString {
-        appendLine("frame,span,parent,stage,offset_ns,duration_ns")
-        for (frame in report.frames) {
-            frame.cpu?.frameIntervalNs?.let { appendLine("${frame.id},0,0,frame-interval,0,$it") }
-            for (span in frame.cpu?.spans.orEmpty()) {
-                appendLine("${frame.id},${span.id},${span.parent},${span.name},${span.offsetNs},${span.durationNs}")
-            }
-        }
-    })
+    Files.writeString(directory.resolve("$basename.csv"), captureSpanCsv(report.frames, cpu = false))
+    Files.writeString(directory.resolve("$basename-cpu.csv"), captureSpanCsv(report.frames, cpu = true))
     if (report.taker.isNotEmpty()) Files.writeString(directory.resolve("$basename-taker.csv"), buildString {
         appendLine("frame,stage,shader_clock_ticks,sampled_calls")
         for (sample in report.taker) for (stage in sample.stages) {
@@ -314,4 +290,19 @@ internal fun writeGpuCapture(directory: Path, report: GpuCaptureReport): Path {
     val template = requireNotNull(PipelineCapture::class.java.getResourceAsStream("/assets/lumina/profiler.html"))
         .bufferedReader().use { it.readText() }
     return Files.writeString(directory.resolve("$basename.html"), template.replace("/*CAPTURE_DATA*/null", json))
+}
+
+private fun captureSpanCsv(frames: List<GpuCaptureFrame>, cpu: Boolean): String = buildString {
+    appendLine("frame,span,parent,stage,offset_ns,duration_ns")
+    for (frame in frames) {
+        val spans = if (cpu) {
+            frame.cpu?.frameIntervalNs?.let { appendLine("${frame.id},0,0,frame-interval,0,$it") }
+            frame.cpu?.spans.orEmpty()
+        } else {
+            frame.spans
+        }
+        for (span in spans) {
+            appendLine("${frame.id},${span.id},${span.parent},${span.name},${span.offsetNs},${span.durationNs}")
+        }
+    }
 }
