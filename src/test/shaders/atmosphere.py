@@ -17,7 +17,10 @@ layout(std430, binding = 0) buffer Result { vec4 result; };
 uniform vec3 ray, sun;
 uniform float solar, lunar, radius;
 void main() {
-    result = vec4(luminaEvaluateAtmosphere(ray, sun, solar, -sun, lunar, radius), 1);
+    vec3 rd = normalize(ray);
+    vec3 sky = luminaAtmosphereScattering(rd, sun, solar, -sun, lunar)
+        + luminaAtmosphereDisks(rd, sun, solar, -sun, lunar, radius);
+    result = vec4(luminaAtmosphereGroundTint(rd.y, sky), 1);
 }
 """)
 buffer = ctx.buffer(reserve=16)

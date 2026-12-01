@@ -50,8 +50,9 @@ internal fun checkGpuPoseParity(context: VulkanContext) {
         val dx = (ownerX - SectionPos.sectionToBlockCoord(SectionPos.x(origin))).toFloat()
         val dy = (ownerY - SectionPos.sectionToBlockCoord(SectionPos.y(origin))).toFloat()
         val dz = (ownerZ - SectionPos.sectionToBlockCoord(SectionPos.z(origin))).toFloat()
+        val shape = assertNotNull(GpuPoseStream.shapeForCube(cube, null))
         for (transform in transforms) {
-            assertTrue(stream.add(cube, transform, material, ARGB.toABGR(color), emission,
+            assertTrue(stream.addShape(shape, transform, material, ARGB.toABGR(color), emission,
                 offsetX = dx, offsetY = dy, offsetZ = dz))
             val pose = PoseStack().last()
             pose.pose().set(transform)
@@ -126,9 +127,16 @@ internal fun checkGpuPoseParity(context: VulkanContext) {
             val actualNormal = unpackNormal(actualRecords[base + TriangleRecord.NORMAL_WORD])
             val expectedNormal = unpackNormal(expectedRecords[record + TriangleRecord.NORMAL_WORD])
             val quantizationTolerance = 4f / Short.MAX_VALUE
+            val uvStep = 1f / (1 shl (Short.SIZE_BITS - 1))
+            val smallestCubeUvSpan = 4f / 64f
+            val uvQuantizationTolerance = quantizationTolerance + 2f * uvStep / smallestCubeUvSpan
             assertTrue(actualNormal.distance(expectedNormal) <= quantizationTolerance,
                 "GPU triangle $actual normal $actualNormal differs from vanilla $expectedNormal")
-            for (word in TriangleRecord.TANGENT_WORD..<TriangleRecord.UINTS) {
+            val actualTangent = unpackNormal(actualRecords[base + TriangleRecord.TANGENT_WORD])
+            val expectedTangent = unpackNormal(expectedRecords[record + TriangleRecord.TANGENT_WORD])
+            assertTrue(actualTangent.distance(expectedTangent) <= uvQuantizationTolerance,
+                "GPU triangle $actual tangent $actualTangent differs from vanilla $expectedTangent")
+            for (word in TriangleRecord.TANGENT_WORD + 1..<TriangleRecord.UINTS) {
                 assertEquals(expectedRecords[record + word], actualRecords[base + word], "GPU triangle $actual material word $word")
             }
             matched[match] = true

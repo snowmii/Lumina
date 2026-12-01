@@ -1,7 +1,20 @@
 package me.snowmii.lumina.engine.material
 
+import com.mojang.blaze3d.platform.NativeImage
+import com.mojang.renderpearl.api.textures.GpuTextureView
+import net.minecraft.client.renderer.texture.AbstractTexture
+import net.minecraft.resources.Identifier
+import net.minecraft.server.packs.PackResources
+import net.minecraft.server.packs.resources.Resource
+import net.minecraft.server.packs.resources.ResourceManager
+import java.lang.reflect.Proxy
+import java.nio.file.Files
+import java.util.Optional
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MaterialTranslationTest {
     private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
@@ -118,6 +131,64 @@ class MaterialTranslationTest {
     }
 
     @Test
+    fun entityTextureTakesItsPackNormalMapAndPlainTexturesGetNone() {
+        val zombie = Identifier.withDefaultNamespace("textures/entity/zombie/zombie.png")
+        val plain = Identifier.withDefaultNamespace("textures/entity/pig/pig.png")
+        val tiltedTowardPlusU = argb(255, 255, 128, 255)
+        val resources = packOf(
+            zombie to png(argb(255, 90, 140, 60)),
+            Identifier.withDefaultNamespace("textures/entity/zombie/zombie_n.png") to png(tiltedTowardPlusU),
+            plain to png(argb(255, 240, 160, 160)),
+        )
+        val images = assertNotNull(PbrMaterialAtlases.featureMaterialImages(resources, zombie, pixelTexture()))
+        val flat = 128
+        assertTrue((images.normalAo[0] shr 16 and 255) > flat)
+        assertNull(PbrMaterialAtlases.featureMaterialImages(resources, plain, pixelTexture()))
+    }
+
+    private fun png(vararg pixels: Int): ByteArray {
+        val file = Files.createTempFile("lumina-texture", ".png")
+        try {
+            NativeImage(pixels.size, 1, false).use { img ->
+                pixels.forEachIndexed { x, pixel -> img.setPixel(x, 0, pixel) }
+                img.writeToFile(file)
+            }
+            return Files.readAllBytes(file)
+        } finally {
+            Files.delete(file)
+        }
+    }
+
+    private fun packOf(vararg files: Pair<Identifier, ByteArray>): ResourceManager {
+        val pack = proxy<PackResources> { name, _ -> if (name == "packId") "pack" else error("Unexpected call $name") }
+        val resources = files.associate { (id, bytes) -> id to Resource(pack) { bytes.inputStream() } }
+        return proxy<ResourceManager> { name, args ->
+            when (name) {
+                "getResource" -> Optional.ofNullable(resources[args[0]])
+                "getResourceStack" -> listOfNotNull(resources[args[0]])
+                else -> error("Unexpected call $name")
+            }
+        }
+    }
+
+    private fun pixelTexture(width: Int = 1, height: Int = 1): AbstractTexture = object : AbstractTexture() {
+        init {
+            textureView = proxy<GpuTextureView> { name, _ ->
+                when (name) {
+                    "getWidth" -> width
+                    "getHeight" -> height
+                    else -> error("Unexpected call $name")
+                }
+            }
+        }
+    }
+
+    private inline fun <reified T> proxy(crossinline answer: (String, Array<Any?>) -> Any?): T =
+        Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
+            answer(method.name, args ?: emptyArray())
+        } as T
+
+    @Test
     fun litCounterpartDiffSeparatesEmissiveTexelsFromUnchangedLeaves() {
         val leaf = argb(255, 60, 120, 40)
         val berry = argb(255, 250, 210, 70)
@@ -128,5 +199,20 @@ class MaterialTranslationTest {
         assertEquals(0f, mask[0])
         assertEquals(1f, mask[1])
         assertEquals(0f, mask[2])
+    }
+
+    @Test
+    fun authoredEntitySpecularMasksOnlyGlowingTexelsAndMipNeverBecomesUnmapped() {
+        val mob = Identifier.withDefaultNamespace("textures/entity/mob.png")
+        val mobSpec = Identifier.withDefaultNamespace("textures/entity/mob_s.png")
+        val resources = packOf(
+            mob to png(argb(255, 80, 80, 80), argb(255, 255, 180, 40)),
+            mobSpec to png(argb(255, 0, 10, 0), argb(254, 0, 10, 0)),
+        )
+        val images = assertNotNull(PbrMaterialAtlases.featureMaterialImages(resources, mob, pixelTexture(2, 1)))
+        assertEquals(0, images.material[0] shr 8 and 255)
+        assertEquals(EMISSION_AUTHORED_MAX, images.material[1] shr 8 and 255)
+        val mip = materialMipPixel(intArrayOf(images.material[1], images.material[1], images.material[1], images.material[1]), MaterialMip.LINEAR)
+        assertEquals(EMISSION_AUTHORED_MAX, mip shr 8 and 255)
     }
 }

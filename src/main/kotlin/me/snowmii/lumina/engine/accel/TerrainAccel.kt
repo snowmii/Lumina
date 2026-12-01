@@ -78,7 +78,9 @@ internal object TerrainLayout {
     const val INDEXED_TEXTURE_FLAG = 1
     const val VERTEX_ALPHA_FLAG = 1 shl 1
     const val GRAYSCALE_TEXTURE_FLAG = 1 shl 2
+    const val MATERIAL_TEXTURES_FLAG = 1 shl 3
     const val PARTICLE_FLAG = 1 shl 4
+    const val DIRECT_RADIANCE_FLAG = 1 shl 5
     const val INSTANCE_CUSTOM_INDEX_COUNT = 1 shl 24
     const val VERTICES_PER_TRIANGLE = 3
     const val VERTEX_BYTES = 3L * Float.SIZE_BYTES

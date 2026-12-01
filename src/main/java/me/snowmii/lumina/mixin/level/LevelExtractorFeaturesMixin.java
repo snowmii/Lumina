@@ -5,6 +5,7 @@ import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.SelfMode;
 import me.snowmii.lumina.engine.geometry.EntityCaptureRole;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
+import me.snowmii.lumina.engine.geometry.SelfEmissionProbe;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -82,9 +83,14 @@ public abstract class LevelExtractorFeaturesMixin {
         levelRenderer.entityRenderDispatcher().prepare(camera, minecraft.crosshairPickEntity);
         drainTransientBlockQueue();
         lumina$extractTracedEntities(camera, frustum, deltaTracker);
-        minecraft.particleEngine.extract(
-            levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
-        );
+        SelfEmissionProbe.probingZeroAmbient = true;
+        try {
+            minecraft.particleEngine.extract(
+                levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
+            );
+        } finally {
+            SelfEmissionProbe.probingZeroAmbient = false;
+        }
         debugRenderer.emitGizmos(frustum, pos.x, pos.y, pos.z, deltaTracker.getGameTimeDeltaPartialTick(false));
         gameTestBlockHighlightRenderer.emitGizmos();
         levelRenderState.render3dCrosshair =
@@ -125,7 +131,8 @@ public abstract class LevelExtractorFeaturesMixin {
             EntityRenderState state = (entity == viewer && entity == minecraft.player && entity.tickCount != 0)
                 ? levelRenderState.playerRenderState.avatarRenderState : null;
             if (state == null) state = dispatcher.extractEntity(entity, partialTicks);
-            FeatureCapture.rememberEntity(state, entity, role);
+            float selfEmission = SelfEmissionProbe.entitySelfEmission(dispatcher, entity, partialTicks);
+            FeatureCapture.rememberEntity(state, entity, role, selfEmission);
             levelRenderState.entityRenderStates.add(state);
         }
         levelRenderState.lastEntityRenderStateCount = levelRenderState.entityRenderStates.size();

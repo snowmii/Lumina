@@ -61,7 +61,8 @@ class DirectFeatureSinkTest {
         assertEquals(12, placements.triangleCount)
         assertEquals(0, placements.opaque.count)
         assertEquals(1, placements.nonOpaque.count)
-        assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG, placements.nonOpaque.packedMaterials[0] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+        assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG,
+            TriangleRecord.featureMaterialFlags(placements.nonOpaque.packedMaterials[0]))
         assertEquals(ARGB.toABGR(tint), placements.nonOpaque.tints[0])
         assertEquals(1f, placements.nonOpaque.emissions[0])
     }
@@ -223,8 +224,8 @@ class DirectFeatureSinkTest {
         val captured = capture(LightCoordsUtil.FULL_BRIGHT)
         assertTrue(captured.opaque.isEmpty)
         val bucket = captured.nonOpaque
-        val materialWord = bucket.quadRecords[TriangleRecord.TANGENT_WORD]
-        assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG, materialWord ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+        assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
+            TriangleRecord.featureMaterialFlags(TriangleRecord.flags(bucket.quadRecords, 0)))
         assertEquals(128, ARGB.alpha(TriangleRecord.tint(bucket.quadRecords, 0)))
         assertEquals(1f, TriangleRecord.emission(bucket.quadRecords, 0))
         assertEquals(0f, TriangleRecord.emission(capture(LightCoordsUtil.FULL_SKY).nonOpaque.quadRecords, 0))
@@ -268,7 +269,7 @@ class DirectFeatureSinkTest {
         assertTrue(mesh.nonOpaque.isEmpty)
         val records = mesh.opaque.tailRecords
         val recordedTint = TriangleRecord.tint(records, 0)
-        assertEquals(ARGB.red(tint).toFloat() / 255f, TriangleRecord.unpackUnorm8(recordedTint, 0))
+        assertEquals(ARGB.red(tint), recordedTint and 0xFF)
         assertTrue(mesh.bounds().minZ > 0.0)
         assertEquals(1f, TriangleRecord.emission(records, 0))
     }

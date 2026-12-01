@@ -42,13 +42,13 @@ public class AltModelBlockRendererMixin {
             quad.chunkLayer(ChunkSectionLayer.CUTOUT);
         }
 
-        int rawEmission = Math.max(blockState.getLightEmission(), quad.emissive() ? 15 : 0);
-        int emission = 0;
-        if (rawEmission > 0) {
+        int emission = quad.emissive() ? 15 : 0;
+        int blockEmission = blockState.getLightEmission();
+        if (blockEmission > emission) {
             float u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f;
             float v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f;
             if (EmissiveSprites.isEmissive(blockState, u, v)) {
-                emission = rawEmission;
+                emission = blockEmission;
             }
         }
         for (int i = 0; i < 4; i++) {

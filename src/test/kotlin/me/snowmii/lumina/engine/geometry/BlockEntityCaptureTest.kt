@@ -67,14 +67,13 @@ class BlockEntityCaptureTest {
     @Test
     fun particlesCaptureTwoCutoutTrianglesPerCard() {
         val poses = GpuPoseStream()
-        val particleFlags = (TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG) shl
-            DirectFeatureSink.MATERIAL_FLAGS_SHIFT
-        val packedMaterial = (1 and DirectFeatureSink.MATERIAL_INDEX_MASK) or particleFlags
+        val packedMaterial = TriangleRecord.featureMaterialBits(1,
+            TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG)
         DirectFeatureSink().ownerStream(placements = poses) {
             repeat(3) { i ->
-                addParticle(i.toFloat(), 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, -1, 0)
+                addParticle(i.toFloat(), 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, -1, 0f)
             }
-            addParticle(5f, 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, 0x00FFFFFF, 0)
+            addParticle(5f, 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, 0x00FFFFFF, 0f)
         }
         assertEquals(3, poses.particles.count)
         assertEquals(6, poses.particles.triangleCount)
@@ -199,9 +198,9 @@ class BlockEntityCaptureTest {
         }
         assertTrue(stream.opaque.isEmpty)
         val geometry = stream.nonOpaque
-        val materialWord = geometry.quadRecords[TriangleRecord.TANGENT_WORD]
-        assertEquals(textureIndex, materialWord and DirectFeatureSink.MATERIAL_INDEX_MASK)
-        assertTrue(((materialWord ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT) and TerrainLayout.GRAYSCALE_TEXTURE_FLAG) != 0)
+        val flags = TriangleRecord.flags(geometry.quadRecords, 0)
+        assertEquals(textureIndex, TriangleRecord.featureTextureIndex(flags))
+        assertTrue((TriangleRecord.featureMaterialFlags(flags) and TerrainLayout.GRAYSCALE_TEXTURE_FLAG) != 0)
         assertEquals(2, geometry.quadCount)
         val floatsPerQuad = geometry.quadVertices.size / geometry.quadCount
         assertNotEquals(geometry.quadVertices[2], geometry.quadVertices[floatsPerQuad + 2])

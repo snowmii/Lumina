@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.CrossCollisionBlock
 import net.minecraft.world.level.block.IceBlock
 import net.minecraft.world.level.block.StainedGlassPaneBlock
 import net.minecraft.world.level.block.TransparentBlock
+import net.minecraft.world.level.block.WaterloggedTransparentBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.lighting.LightEngine
@@ -165,20 +166,21 @@ private fun captureSectionQuads(
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
         val cells = scratch.cells.of(vertices)
         val cell = cells.emitterCell
-        val mapped = PbrMaterialAtlases.emissionMapped(uvs)
-        val coverage = if (meshEmission > 0 || mapped) PbrMaterialAtlases.emissiveCoverage(uvs) else 0f
-        val emission = if (meshEmission > 0 || (mapped && coverage > 0f)) 1f else 0f
-        if (emission != 0f) emitters.add(cell, meshEmission / 15f, quadArea(vertices),
-            coverage, quadOnCellBoundary(vertices))
+        val coverage = PbrMaterialAtlases.quadEmissiveCoverage(uvs, meshEmission)
+        val emits = coverage >= 0f
+        val emission = if (emits) 1f else 0f
         val water = translucent &&
             (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))
         if (translucent && !water && isOccupiedGlassFace(region, origin, vertices, cells, scratch.pos)) return@SectionQuadConsumer
         if (water) colors.fill(1f)
         val cutout = layer == ChunkSectionLayer.CUTOUT
+        if (cutout && isWallBackedInsetQuad(region, origin, vertices, cells, scratch.pos)) return@SectionQuadConsumer
         val thin = isThinSheet(region, origin, cells, scratch.pos)
         val faceFlags = faceFlags(region, origin, vertices, cells, translucent, water, scratch.pos)
         val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos, cells)
         builder.appendQuad(vertices, uvs, colors, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
+        if (emits) emitters.add(cell, meshEmission / 15f, quadArea(vertices),
+            coverage, quadOnCellBoundary(vertices))
     })
     builder.offsetCoplanarOverlays()
     builder.resolveEmission(emitters::emission)
@@ -199,6 +201,47 @@ private fun isThinSheet(
 }
 
 private const val MAX_GLASS_RUN = 14
+private const val INSET_SHEET_MAX_DEPTH = 1f / 16f
+
+private fun quadDominantDirection(vertices: FloatArray, axisAlignedOnly: Boolean = false): Direction? {
+    val e1x = vertices[3] - vertices[0]; val e1y = vertices[4] - vertices[1]; val e1z = vertices[5] - vertices[2]
+    val e2x = vertices[6] - vertices[0]; val e2y = vertices[7] - vertices[1]; val e2z = vertices[8] - vertices[2]
+    val nx = e1y * e2z - e1z * e2y
+    val ny = e1z * e2x - e1x * e2z
+    val nz = e1x * e2y - e1y * e2x
+    val ax = abs(nx); val ay = abs(ny); val az = abs(nz)
+    val maxAxis = maxOf(ax, ay, az)
+    if (maxAxis <= 1e-6f || (axisAlignedOnly && ax + ay + az > maxAxis * 1.01f)) return null
+    return when {
+        ax >= ay && ax >= az -> if (nx > 0f) Direction.EAST else Direction.WEST
+        ay >= az -> if (ny > 0f) Direction.UP else Direction.DOWN
+        else -> if (nz > 0f) Direction.SOUTH else Direction.NORTH
+    }
+}
+
+private fun isWallBackedInsetQuad(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    vertices: FloatArray,
+    cells: QuadCells,
+    pos: BlockPos.MutableBlockPos,
+): Boolean {
+    if (!cells.flat) return false
+    val dir = quadDominantDirection(vertices, axisAlignedOnly = true) ?: return false
+    val center = when (dir.axis) {
+        Direction.Axis.X -> (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
+        Direction.Axis.Y -> (vertices[1] + vertices[4] + vertices[7] + vertices[10]) * 0.25f - cells.by
+        Direction.Axis.Z -> (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+    }
+    val depth = if (dir.axisDirection == Direction.AxisDirection.POSITIVE) 1f - center else center
+    if (depth !in 1e-6f..INSET_SHEET_MAX_DEPTH) return false
+    val nxCell = cells.bx + dir.stepX
+    val nyCell = cells.by + dir.stepY
+    val nzCell = cells.bz + dir.stepZ
+    if (!inCaptureRegion(nxCell, nyCell, nzCell)) return false
+    val neighbor = region.getBlockState(pos.set(origin.x + nxCell, origin.y + nyCell, origin.z + nzCell))
+    return neighbor.canOcclude() && Block.isFaceFull(neighbor.getFaceOcclusionShape(dir.opposite), dir.opposite)
+}
 
 private fun inCaptureRegion(x: Int, y: Int, z: Int) =
     x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
@@ -207,8 +250,16 @@ private fun isWaterCell(state: BlockState) = state.fluidState.type.isSame(Fluids
 
 private fun isGlassPane(state: BlockState) = state.block == Blocks.GLASS_PANE || state.block is StainedGlassPaneBlock
 
-private fun isReflectiveSlab(state: BlockState) =
-    state.block is TransparentBlock || state.block is IceBlock || isGlassPane(state)
+private fun isGlassCube(state: BlockState) =
+    (state.block is TransparentBlock && state.block !is WaterloggedTransparentBlock) || state.block is IceBlock
+
+private fun isTranslucentGlassCube(state: BlockState): Boolean {
+    if (!isGlassCube(state)) return false
+    if (state.block == Blocks.GLASS) return PbrMaterialAtlases.clearGlassTranslucent ?: true
+    return true
+}
+
+private fun isReflectiveSlab(state: BlockState) = isGlassCube(state) || isGlassPane(state)
 
 private fun directionFromStep(dx: Int, dy: Int, dz: Int): Direction? = when {
     dx == 1 && dy == 0 && dz == 0 -> Direction.EAST
@@ -233,7 +284,7 @@ private fun isOccupiedGlassFace(
     if (!inCaptureRegion(bx, by, bz) || !inCaptureRegion(fx, fy, fz)) return false
     val dir = directionFromStep(fx - bx, fy - by, fz - bz) ?: return false
     val own = region.getBlockState(pos.set(origin.x + bx, origin.y + by, origin.z + bz))
-    val ownGlass = own.block is TransparentBlock
+    val ownGlass = isGlassCube(own)
     val ownPane = isGlassPane(own)
     if (!ownGlass && !ownPane) return false
     val front = region.getBlockState(pos.set(origin.x + fx, origin.y + fy, origin.z + fz))
@@ -241,8 +292,8 @@ private fun isOccupiedGlassFace(
     if (ownGlass) {
         return front.block == own.block
     }
-    if (front.block is TransparentBlock) return true
-    if (!isGlassPane(front)) return false
+    if (isTranslucentGlassCube(front)) return true
+    if (!isGlassPane(front) || front.block != own.block) return false
     if (dir.axis.isHorizontal) {
         val ownProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir] ?: return false
         val frontProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir.opposite] ?: return false
@@ -269,10 +320,14 @@ private fun faceFlags(
     pos: BlockPos.MutableBlockPos,
 ): Int {
     var flags = if (water) TriangleRecord.FLAG_WATER else 0
-    val fx = cells.fx
+    var fx = cells.fx
     var fy = cells.fy
-    val fz = cells.fz
-    if (water && (quadOrientation(vertices, cells.flat) and ORIENTATION_UPWARD_INSIDE) != 0) fy++
+    var fz = cells.fz
+    if (water && cells.flat) {
+        quadDominantDirection(vertices)?.let { dir ->
+            fx += dir.stepX; fy += dir.stepY; fz += dir.stepZ
+        }
+    }
     if (!inCaptureRegion(fx, fy, fz)) return flags
     pos.set(origin.x + fx, origin.y + fy, origin.z + fz)
     val front = region.getBlockState(pos)
@@ -396,7 +451,7 @@ private fun glassFlags(
     val own = region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z))
     if (!isReflectiveSlab(own)) return 0
     if (isGlassPane(own)) return TriangleRecord.FLAG_REFLECTIVE or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
-    val seam = if (isReflectiveSlab(front) && !isGlassPane(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
+    val seam = if (isTranslucentGlassCube(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
     val step = directionFromStep(cells.bx - cells.fx, cells.by - cells.fy, cells.bz - cells.fz) ?: return TriangleRecord.FLAG_REFLECTIVE or seam
     var run = 0
     var beyond: BlockState? = own

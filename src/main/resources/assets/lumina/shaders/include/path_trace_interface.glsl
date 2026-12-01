@@ -29,7 +29,6 @@ layout(set = 0, binding = 21, rg16f) uniform writeonly image2D outputSpecularMot
 layout(set = 0, binding = 29, rgba16f) uniform image2D specularHitDistance;
 layout(set = 0, binding = 30, r8) uniform writeonly image2D outputBiasCurrentColor;
 
-#define LUMINA_TYNDALL_MEDIUM
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
 #define LUMINA_PROXY_REQUEST_BINDING 27
 #include "bsdf.glsl"
@@ -42,13 +41,9 @@ vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
     return luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0))) * texel.a * level;
 }
 vec3 evaluateHitEmission(LuminaBounceHit hit, vec3 rayDirection, float blockLightIntensity) {
-    // Negative emissionLevel on feature hits encodes direct diffuse radiance (not scaled by blockLightIntensity);
-    // negative emissionLevel on block hits is resolved to LabPBR atlas-masked block light before this call.
-    if (!hit.blockMaterial && hit.emissionLevel < -0.001) {
-        return luminaBlockEmission(hit.texel, hit.tint, -hit.emissionLevel);
-    }
     if (!luminaHasBrightness(hit.emissionLevel)) return vec3(0.0);
-    return luminaBlockEmission(hit.texel, hit.tint, hit.emissionLevel) * blockLightIntensity;
+    vec3 emitted = luminaBlockEmission(hit.texel, hit.tint, hit.emissionLevel);
+    return hit.directRadiance ? emitted : emitted * blockLightIntensity;
 }
 
 float luminaPixelConeSpread(mat4 proj, vec2 size) {

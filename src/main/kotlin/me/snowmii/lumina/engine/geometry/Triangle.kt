@@ -36,7 +36,9 @@ internal class QuadCells {
     }
 
     private companion object {
-        const val CELL_PROBE = 0.01f
+        // Smaller than Minecraft's thinnest inset face (template_fire_side at 0.01/16 = 0.000625;
+        // glow_lichen/sculk_vein at 0.1/16 = 0.00625) so inset quads stay inside their own cell.
+        const val CELL_PROBE = 0.0005f
     }
 }
 
@@ -67,7 +69,7 @@ class EmitterCells {
         val emitting = emissiveArea[cell]
         val boost = if (!partial[cell] || !(emitting > 0f) || lightLevel[cell] == 0f) 1f
             else (FULL_BLOCK_AREA * REFERENCE_COVERAGE / emitting).coerceIn(1f, MAX_CELL_BOOST)
-        return -level[cell] * boost
+        return level[cell] * boost
     }
 
     fun clear() {

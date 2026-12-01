@@ -13,6 +13,10 @@ bool pathAdvanceSecondaryInterface(int interfaceIndex, float distance, inout flo
     return true;
 }
 
+vec3 pathDielectricStepOrigin(vec3 position, vec3 geometric, vec3 direction, bool exitedToAir) {
+    return luminaOffsetRayOrigin(position, geometric, exitedToAir ? -direction : direction);
+}
+
 vec3 pathInterfaceNormal(LuminaTriangle tri, vec2 uv, float lod, bool water, vec3 geometric, vec3 facing, vec3 direction) {
     if (!water) return facing;
     vec3 t = tri.tangent - geometric * dot(geometric, tri.tangent);
@@ -36,7 +40,7 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     vec3 position = origin + direction * nearest.t;
     LuminaGeometryInfo geom = geometry[nearest.attr.x];
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
-    LuminaTriangle tri = luminaDecodeTriangleRecord(record);
+    LuminaTriangle tri = luminaDecodeTriangleRecord(record, (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u);
     vec3 geometric = tri.normal;
     vec2 uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
     coneWidth += nearest.t * coneSpread;
@@ -94,16 +98,8 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     } else if (!pane) {
         direction = event.refracted;
     }
-    origin = luminaOffsetRayOrigin(position, geometric, direction);
+    origin = pathDielectricStepOrigin(position, geometric, direction, back && !reflects && !inMedium);
     return true;
-}
-
-bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout vec3 direction, inout vec3 previousPos,
-    inout vec3 throughput, inout float coneWidth, float coneSpread, inout bool inMedium,
-    inout bool lightListMis, inout uint seed) {
-    vec3 unusedAtten;
-    return pathStepIndirectDielectric(nearest, origin, direction, previousPos, throughput, coneWidth, coneSpread,
-        inMedium, lightListMis, seed, unusedAtten);
 }
 
 #endif

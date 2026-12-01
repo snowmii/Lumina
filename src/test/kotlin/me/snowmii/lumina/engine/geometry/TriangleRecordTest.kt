@@ -25,7 +25,8 @@ class TriangleRecordTest {
         assertTrue(flags and TriangleRecord.FLAG_LEFT_HANDED != 0)
         assertEquals(-2.5f, TriangleRecord.emission(out, 0))
         for ((channel, expected) in listOf(0.2f, 0.4f, 0.6f).withIndex()) {
-            assertEquals(expected, TriangleRecord.unpackUnorm8(TriangleRecord.tint(out, 0), channel), 1f / 255f)
+            val actual = ((TriangleRecord.tint(out, 0) ushr (channel * 8)) and 0xFF) / 255f
+            assertEquals(expected, actual, 1f / 255f)
         }
         assertEquals(0, flags and TriangleRecord.FLAG_TANGENT)
     }
@@ -45,7 +46,7 @@ class TriangleRecordTest {
         val flags = TriangleRecord.flags(out, 0)
         assertTrue(flags and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0)
         assertEquals(rainReach, flags ushr Short.SIZE_BITS)
-        assertEquals(1f, TriangleRecord.unpackUnorm8(TriangleRecord.tint(out, 0), 3))
+        assertEquals(255, (TriangleRecord.tint(out, 0) ushr 24) and 0xFF)
     }
 
     @Test

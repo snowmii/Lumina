@@ -206,12 +206,18 @@ vec3 atEmitterRadiance(uint light, vec2 barycentric) {
     uint texIndex = texInfo & 0x00ffffffu;
     bool feature = (texInfo & 0x80000000u) != 0u;
     vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), uv, 0.0);
-    if ((texInfo & 0x01000000u) != 0u) texel.rgb = vec3(texel.a);
+    if ((texInfo & 0x01000000u) != 0u) texel = vec4(vec3(1.0), texel.r);
     vec4 tint = unpackUnorm4x8(at[b + 11u]);
     if ((texInfo & 0x02000000u) != 0u) texel.a *= tint.a;
     if (!luminaCutoutCovered(texel.a) && at[b + 22u] != 0u) return vec3(0.0);
     float rawLevel = uintBitsToFloat(at[b + 7u]);
-    float level = feature ? abs(rawLevel) : luminaResolveEmissionLevel(rawLevel, uv);
+    float atlasEmission = 1.0;
+    if (!feature || (texInfo & 0x08000000u) != 0u) {
+        atlasEmission = luminaSampleHitAtlasEmission(LUMINA_BLOCK_ATLAS_TEXTURE_INDEX, uv, 0.0);
+    } else if ((texInfo & 0x04000000u) != 0u) {
+        atlasEmission = luminaSampleHitAtlasEmission(texIndex + 1u, uv, 0.0);
+    }
+    float level = luminaCombineEmission(rawLevel, atlasEmission);
     return luminaBlockEmission(texel, tint.rgb, level);
 }
 float atTrianglePdf(uint b, vec3 normal, vec3 direction, float distance2) {

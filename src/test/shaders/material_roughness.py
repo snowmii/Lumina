@@ -19,11 +19,10 @@ void main() {
     vec3 normal = vec3(0, 0, 1);
     vec3 halfway = normalize(vec3(effective, 0, 1));
     LuminaSurface metal = luminaSurfaceFromPrimary(vec3(1), vec3(0.7), alpha, 0.0);
-    float pdf;
-    luminaEvaluateBsdfAndPdf(metal, normal, normal, normal, pdf);
+    float pdf = luminaBsdfPdf(metal, normal, normal, normal);
     LuminaBsdfVertex prepared = luminaPrepareBsdfVertex(metal, normal, normal);
     uint seed = index + 1u;
-    LuminaBsdfSample sampled = luminaSampleBsdf(metal, normal, normal, seed);
+    LuminaBsdfSample sampled = luminaSampleBsdf(metal, normal, normal, normal, 1, 1, seed);
     results[index * 3u] = vec4(alpha, sqrt(effective), luminaExactDelta(metal), sampled.exactDelta);
     results[index * 3u + 1u] = vec4(luminaGgxD(normal, normal, effective),
         luminaGgxD(normal, halfway, effective), pdf, luminaBsdfPdfPrepared(prepared, normal, normal, normal));

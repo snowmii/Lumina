@@ -46,7 +46,8 @@ void main() {{
     LuminaBsdfVertex v = luminaPrepareBsdfVertex(mat, normal, outgoing);
     float pdfPrep = luminaBsdfPdfPrepared(v, normal, outgoing, incoming);
 
-    vec3 f = luminaEvaluateBsdf(mat, normal, outgoing, incoming);
+    LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(mat, normal, outgoing, incoming);
+    vec3 f = lobes.diffuse + lobes.specular;
 
     results[id] = vec4(pdf, pdfPrep, f.r, incoming.z);
 }}
@@ -116,7 +117,7 @@ void main() {{
     float back = 0.0;
     float worstPdf = 0.0;
     for (int i = 0; i < {SAMPLES_PER_THREAD}; ++i) {{
-        LuminaBsdfSample s = luminaSampleBsdf(mat, normal, outgoing, seed);
+        LuminaBsdfSample s = luminaSampleBsdf(mat, normal, normal, outgoing, 1, 1, seed);
         if (!(s.pdf > 0.0)) continue;
         float weight = s.f.r * abs(s.direction.z) / s.pdf;
         sampled += weight;
@@ -132,7 +133,8 @@ void main() {{
         float r = sqrt(max(1.0 - z * z, 0.0));
         float phi = float(j) * 2.39996323;
         vec3 incoming = vec3(r * cos(phi), r * sin(phi), z);
-        evaluated += luminaEvaluateBsdf(mat, normal, outgoing, incoming).r * abs(z);
+        LuminaBsdfLobes evalLobes = luminaEvaluateBsdfLobes(mat, normal, outgoing, incoming);
+        evaluated += (evalLobes.diffuse + evalLobes.specular).r * abs(z);
         pdfMass += luminaBsdfPdf(mat, normal, outgoing, incoming);
     }}
     float solidAngle = 4.0 * 3.14159265359 / {QUADRATURE}.0;

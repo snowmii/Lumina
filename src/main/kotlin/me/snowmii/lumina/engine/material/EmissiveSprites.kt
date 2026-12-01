@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.core.Direction
 import net.minecraft.util.RandomSource
 import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.material.FluidState
@@ -38,6 +39,8 @@ object EmissiveSprites {
 
     @Volatile
     private var table: Array<Entry?>? = null
+    @Volatile
+    private var exclusiveEmission: IdentityHashMap<TextureAtlasSprite, Int>? = null
 
     val isInitialized: Boolean get() = table != null
 
@@ -47,19 +50,41 @@ object EmissiveSprites {
         val modelCache = IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>()
         val allSprites = ArrayList<Set<TextureAtlasSprite>>(count)
         val emitting = BooleanArray(count)
+        val lightLevels = IntArray(count)
         for (id in 0 until count) {
             val state: BlockState? = Block.BLOCK_STATE_REGISTRY.byId(id)
-            allSprites += if (state == null) emptySet() else stateSprites(state, blocks, fluids, modelCache)
-            emitting[id] = state != null && state.lightEmission > 0
+            val emptyMultiface = state != null && state.block is MultifaceBlock &&
+                Direction.entries.none { MultifaceBlock.hasFace(state, it) }
+            allSprites += if (state == null || emptyMultiface) emptySet() else stateSprites(state, blocks, fluids, modelCache)
+            val level = state?.lightEmission ?: 0
+            lightLevels[id] = level
+            emitting[id] = level > 0
         }
         val glowing = EmissiveSpriteRule.emissiveSprites(List(count) { StateSprites(emitting[it], allSprites[it]) })
+        val nonEmittingSprites = HashSet<TextureAtlasSprite>()
+        for (id in 0 until count) if (!emitting[id]) nonEmittingSprites += allSprites[id]
+        val spriteEmission = IdentityHashMap<TextureAtlasSprite, Int>()
         val built = arrayOfNulls<Entry>(count)
         for (id in 0 until count) {
             if (glowing[id].isEmpty()) continue
             val sprites = allSprites[id].toTypedArray()
             built[id] = Entry(sprites, BooleanArray(sprites.size) { sprites[it] in glowing[id] })
+            val level = lightLevels[id]
+            for (sprite in glowing[id]) {
+                if (sprite !in nonEmittingSprites) {
+                    val prev = spriteEmission[sprite] ?: 0
+                    if (level > prev) spriteEmission[sprite] = level
+                }
+            }
         }
         table = built
+        exclusiveEmission = spriteEmission
+    }
+
+    @JvmStatic
+    fun exclusiveSpriteEmission(sprite: TextureAtlasSprite?): Int {
+        if (sprite == null) return 0
+        return exclusiveEmission?.get(sprite) ?: 0
     }
 
     @JvmStatic

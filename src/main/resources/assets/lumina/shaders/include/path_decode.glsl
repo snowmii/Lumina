@@ -9,10 +9,12 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     hit.position = origin + direction * nearest.t;
     LuminaGeometryInfo geom = geometry[nearest.attr.x];
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
-    LuminaTriangle tri = luminaDecodeTriangleRecord(record);
-    hit.blockMaterial = (geom.flags & 1u) == 0u;
-    uint matFlags = luminaRecordMaterialFlags(geom, record.frame.y);
-    hit.particle = (matFlags & 16u) != 0u;
+    LuminaTriangle tri = luminaDecodeTriangleRecord(record, (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u);
+    hit.blockMaterial = (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u;
+    hit.materialTexture = luminaRecordMaterialTexture(geom, record.uvFlags.w);
+    uint matFlags = luminaRecordMaterialFlags(geom, record.uvFlags.w);
+    hit.particle = (matFlags & LUMINA_PARTICLE_FLAG) != 0u;
+    hit.directRadiance = (matFlags & LUMINA_DIRECT_RADIANCE_FLAG) != 0u;
     hit.thin = tri.thin;
     hit.submerged = tri.submerged;
     hit.tangentHandedness = tri.handedness < 0.0 ? -1.0 : 1.0;
@@ -22,12 +24,12 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     hit.uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
     hit.geometricNormal = tri.normal;
     hit.emissionLevel = tri.emissionLevel;
-    if (hit.blockMaterial && footprint > 0.0) {
+    if (hit.materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX && footprint > 0.0) {
         luminaFilterHit(tri, geom, direction, footprint, hit);
     } else {
-        hit.texel = luminaRecordTexel(geom, record.frame.y, hit.uv, 0.0);
+        hit.texel = luminaRecordTexel(geom, record.uvFlags.w, hit.uv, 0.0);
     }
-    if (!hit.blockMaterial && hit.particle) {
+    if (hit.particle) {
         hit.texel.a *= unpackUnorm4x8(record.frame.z).a;
         hit.geometricNormal = vec3(0.0, 1.0, 0.0);
     }

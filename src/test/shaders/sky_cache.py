@@ -22,9 +22,11 @@ uniform float radius;
 void main() {
     uint index = gl_GlobalInvocationID.x;
     if (index >= directions.length()) return;
-    vec3 direction = directions[index].xyz;
-    results[index * 2] = vec4(luminaEvaluateAtmosphere(direction, sun, 1, -sun, 0.03, radius), 1);
+    vec3 direction = normalize(directions[index].xyz);
     vec3 disks = luminaAtmosphereDisks(direction, sun, 1, -sun, 0.03, radius);
+    vec3 direct = luminaAtmosphereGroundTint(direction.y,
+        luminaAtmosphereScattering(direction, sun, 1, -sun, 0.03) + disks);
+    results[index * 2] = vec4(direct, 1);
     results[index * 2 + 1] = vec4(luminaCachedSkyRadiance(direction, sun) + disks, 1);
 }
 """)
@@ -128,7 +130,7 @@ void main() {
     output.bind_to_storage_buffer(0)
     table = build_table(direction(45, 0))
     for name, expression in (
-        ("direct atmosphere", "luminaEvaluateAtmosphere(ray, sun, 1, -sun, 0.03, 0)"),
+        ("direct atmosphere", "luminaAtmosphereGroundTint(ray.y, luminaAtmosphereScattering(ray, sun, 1, -sun, 0.03))"),
         ("sky table lookup", "luminaCachedSkyRadiance(ray, sun)"),
     ):
         benchmark = ctx.compute_shader(source.replace("EVALUATE", expression))

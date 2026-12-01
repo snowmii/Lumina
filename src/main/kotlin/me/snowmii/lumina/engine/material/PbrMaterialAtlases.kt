@@ -3,11 +3,14 @@ package me.snowmii.lumina.engine.material
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.mixin.accessor.DynamicTextureAtlasAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.accessor.TextureAtlasSpriteInvoker
 import me.snowmii.lumina.vk.VulkanContext
+import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader
+import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.atlas.SpriteSource
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -30,39 +33,100 @@ private fun srgb(channel: Int): Float {
     return if (value <= 0.04045f) value / 12.92f else ((value + 0.055f) / 1.055f).pow(2.4f)
 }
 
-internal fun unmappedEmissionPixel(material: Int): Int = (material and 0xFFFF00FF.toInt()) or (255 shl 8)
+internal const val EMISSION_AUTHORED_MAX = 254
+internal const val EMISSION_UNMAPPED = 255
+private const val ATLAS_EMISSION_MASKED = 128
+private const val ATLAS_EMISSION_AUTHORED = 64
+private const val ATLAS_EMISSION_VALUE_MASK = 63
 
-internal fun unlitCounterpartPath(path: String): String? = when {
-    path.endsWith("_lit") -> path.removeSuffix("_lit")
-    path.endsWith("_on") -> path.removeSuffix("_on")
-    path.endsWith("/jack_o_lantern") -> path.removeSuffix("/jack_o_lantern") + "/carved_pumpkin"
-    path.endsWith("/redstone_torch") -> path + "_off"
-    else -> null
+internal fun unmappedEmissionPixel(material: Int): Int =
+    (material and 0xFFFF00FF.toInt()) or (EMISSION_UNMAPPED shl 8)
+
+internal data class EmissionCounterpart(val path: String, val unlit: Boolean)
+
+internal fun emissionCounterparts(path: String): List<EmissionCounterpart> = buildList(3) {
+    when {
+        path.endsWith("_lit") -> add(EmissionCounterpart(path.removeSuffix("_lit"), unlit = true))
+        path.endsWith("_on") -> {
+            val stem = path.removeSuffix("_on")
+            add(EmissionCounterpart(stem, unlit = true))
+            add(EmissionCounterpart("${stem}_off", unlit = true))
+        }
+        path.endsWith("_active") -> add(EmissionCounterpart(path.removeSuffix("_active") + "_inactive", unlit = true))
+        path.endsWith("_awake") -> {
+            val stem = path.removeSuffix("_awake")
+            add(EmissionCounterpart("${stem}_dormant", unlit = true))
+            add(EmissionCounterpart(stem, unlit = true))
+        }
+        else -> add(EmissionCounterpart("${path}_off", unlit = true))
+    }
+    val slash = path.lastIndexOf('/')
+    val dir = if (slash >= 0) path.substring(0, slash + 1) else ""
+    val name = if (slash >= 0) path.substring(slash + 1) else path
+    val soulVariant = if (name.startsWith("soul_")) dir + name.removePrefix("soul_") else "${dir}soul_$name"
+    add(EmissionCounterpart(soulVariant, unlit = false))
 }
 
 internal fun inferDiffEmissionMask(
     litArgb: IntArray,
-    unlitArgb: IntArray,
+    counterpartArgb: IntArray,
     pixelCount: Int = litArgb.size,
+    unlit: Boolean = true,
 ): FloatArray? {
     val mask = FloatArray(pixelCount)
     var visible = 0
     var emissive = 0
+    var counterpartTransparentOnLit = 0
+    var emissiveLum = 0.0
+    var unchangedLum = 0.0
+    var maxEmissiveLum = 0.0
     for (index in 0..<pixelCount) {
         val lit = litArgb[index]
         if (lit ushr 24 == 0) continue
         visible++
-        val unlit = unlitArgb[index]
-        val differs = unlit ushr 24 == 0 ||
-            abs((lit shr 16 and 255) - (unlit shr 16 and 255)) +
-            abs((lit shr 8 and 255) - (unlit shr 8 and 255)) +
-            abs((lit and 255) - (unlit and 255)) > 24
-        if (differs) {
+        val other = counterpartArgb[index]
+        val otherTransparent = other ushr 24 == 0
+        if (otherTransparent) counterpartTransparentOnLit++
+        val lr = lit shr 16 and 255
+        val lg = lit shr 8 and 255
+        val lb = lit and 255
+        val or = other shr 16 and 255
+        val og = other shr 8 and 255
+        val ob = other and 255
+        val delta = if (unlit) {
+            maxOf(0, lr - or) + maxOf(0, lg - og) + maxOf(0, lb - ob)
+        } else {
+            abs(lr - or) + abs(lg - og) + abs(lb - ob)
+        }
+        val lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+        if (otherTransparent || delta > 24) {
             mask[index] = 1f
             emissive++
+            emissiveLum += lum
+            if (lum > maxEmissiveLum) maxEmissiveLum = lum
+        } else {
+            unchangedLum += lum
         }
     }
-    return if (emissive > 0 && emissive < visible) mask else null
+    if (visible == 0 || emissive == 0 || emissive == visible) return null
+    if (visible == pixelCount && counterpartTransparentOnLit > 0) return null
+    if (!unlit) {
+        for (index in 0..<pixelCount) {
+            if (mask[index] != 0f) continue
+            val lit = litArgb[index]
+            if (lit ushr 24 == 0) continue
+            val lum = 0.2126 * (lit shr 16 and 255) + 0.7152 * (lit shr 8 and 255) + 0.0722 * (lit and 255)
+            if (lum >= maxEmissiveLum - 1.0) {
+                mask[index] = 1f
+                emissive++
+                emissiveLum += lum
+                unchangedLum -= lum
+            }
+        }
+        if (emissive == visible) return null
+        if (emissiveLum / emissive <= unchangedLum / (visible - emissive)) return null
+    }
+    return mask
 }
 
 internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
@@ -74,10 +138,16 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMip): Int {
             val roughness = it ushr 16 and 255
             (roughness * roughness).toLong()
         }
+        val emission = if (pixels.all { (it ushr 8 and 255) == EMISSION_UNMAPPED }) {
+            EMISSION_UNMAPPED
+        } else {
+            pixels.sumOf { minOf(it ushr 8 and 255, EMISSION_AUTHORED_MAX) }
+                .div(pixels.size.toFloat()).roundToInt().coerceIn(0, EMISSION_AUTHORED_MAX)
+        }
         return argb(
             mergePackedProperties(IntArray(pixels.size) { pixels[it] ushr 24 }),
             meanRoughnessByte(roughnessSquared, pixels.size),
-            average(8),
+            emission,
             mergeMetalCodes(IntArray(pixels.size) { pixels[it] and 255 }),
         )
     }
@@ -248,7 +318,10 @@ internal fun centerWaterNormalFrames(image: NativeImage, frameWidth: Int, frameH
 object PbrMaterialAtlases {
     private val logger = LoggerFactory.getLogger("lumina-pbr")
     private val materials = PbrAtlas(Lumina.id("textures/atlas/materials"))
+    private val clearGlassId = Identifier.withDefaultNamespace("block/glass")
     @Volatile private var emissionAtlas = EmissionAtlas.EMPTY
+    @Volatile var clearGlassTranslucent: Boolean? = null
+        private set
     @JvmStatic var alphaMask: AtlasAlphaMask
         get() = AtlasAlphaMask.current
         private set(value) { AtlasAlphaMask.current = value }
@@ -295,7 +368,7 @@ object PbrMaterialAtlases {
                     copyDefaultEmission(baseSprite, image, emissionPixels)
                     continue
                 }
-                val translated = runCatching { translateSprite(resources, id, baseSprite, scratch) }
+                val translated = runCatching { translateSprite(resources, id, baseSprite.contents(), scratch) }
                     .onFailure { logger.warn("Unable to translate PBR sprite {}; using unmaterialled defaults", id, it) }
                     .getOrElse { defaultSprite(id, baseSprite.contents().width(), baseSprite.contents().height()) }
                 translated.normalAo.use { normal ->
@@ -320,6 +393,7 @@ object PbrMaterialAtlases {
             }
         }
         emissionAtlas = EmissionAtlas(emissionPixels)
+        clearGlassTranslucent = hasTranslucentAlpha(blocks.regions()[clearGlassId])
         alphaMask = AtlasAlphaMask.build(blocks)
         if (packing != null) {
             logger.info("Packed {} authored PBR sprites into {}x{} (vanilla blocks {}x{})",
@@ -344,29 +418,43 @@ object PbrMaterialAtlases {
     fun close() {
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
+        clearGlassTranslucent = null
         alphaMask = AtlasAlphaMask.EMPTY
         waterBounds.clear()
     }
 
-    fun emissionMapped(uvs: FloatArray): Boolean =
-        emissionAtlas.sample((uvs[0] + uvs[4]) * 0.5f, (uvs[1] + uvs[5]) * 0.5f) >= 128
+    private fun hasTranslucentAlpha(sprite: TextureAtlasSprite?): Boolean {
+        val image = (sprite?.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`() ?: return false
+        for (y in 0..<sprite.contents().height()) for (x in 0..<sprite.contents().width()) {
+            if ((image.getPixel(x, y) ushr 24) in 1..254) return true
+        }
+        return false
+    }
 
-    fun emissiveCoverage(uvs: FloatArray): Float {
+    /** Returns the quad's emissive coverage in `0..1`, or a negative value when it does not emit. */
+    fun quadEmissiveCoverage(uvs: FloatArray, meshEmission: Int): Float {
         val atlas = emissionAtlas
-        if (atlas.width == 0) return 0f
+        if (atlas.width == 0) return if (meshEmission > 0) 0f else -1f
         fun texels(a: Int, b: Int) = maxOf(abs(uvs[b * 2] - uvs[a * 2]) * atlas.width,
             abs(uvs[b * 2 + 1] - uvs[a * 2 + 1]) * atlas.height)
         val ns = ceil(texels(0, 1)).toInt().coerceIn(1, 16)
         val nt = ceil(texels(0, 3)).toInt().coerceIn(1, 16)
         var sum = 0
+        var masked = false
+        var authored = false
         for (j in 0..<nt) for (i in 0..<ns) {
             val s = (i + 0.5f) / ns
             val t = (j + 0.5f) / nt
             val u = (uvs[0] + (uvs[2] - uvs[0]) * s) * (1f - t) + (uvs[6] + (uvs[4] - uvs[6]) * s) * t
             val v = (uvs[1] + (uvs[3] - uvs[1]) * s) * (1f - t) + (uvs[7] + (uvs[5] - uvs[7]) * s) * t
-            sum += atlas.sample(u, v) and 127
+            val sample = atlas.sample(u, v)
+            val value = sample and ATLAS_EMISSION_VALUE_MASK
+            sum += value
+            if ((sample and ATLAS_EMISSION_MASKED) != 0) masked = true
+            if ((sample and ATLAS_EMISSION_AUTHORED) != 0 && value > 0) authored = true
         }
-        return sum / (127f * ns * nt)
+        val emits = if (meshEmission > 0) !masked || sum > 0 else authored
+        return if (emits) sum / (ATLAS_EMISSION_VALUE_MASK.toFloat() * ns * nt) else -1f
     }
 
     private fun areAllFramesIdentical(
@@ -392,12 +480,63 @@ object PbrMaterialAtlases {
     private fun translateSprite(
         resources: ResourceManager,
         id: Identifier,
-        baseSprite: TextureAtlasSprite,
+        base: SpriteContents,
         scratch: TranslationScratch,
     ): TranslatedSprite {
-        val frameWidth = baseSprite.contents().width()
-        val frameHeight = baseSprite.contents().height()
-        val original = (baseSprite.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
+        val translated = translateImages(resources, id, base, scratch)
+        val frameWidth = base.width()
+        val frameHeight = base.height()
+        val frameCount = if (frameHeight > 0) translated.normalAo.height / frameHeight else 1
+        val outputs = Array(2) { i ->
+            val img = if (i == 0) translated.normalAo else translated.material
+            val isStatic = areAllFramesIdentical(img, frameWidth, frameHeight, frameCount)
+            if (isStatic && frameCount > 1) {
+                val staticImage = NativeImage(frameWidth, frameHeight, true)
+                for (y in 0 until frameHeight) {
+                    for (x in 0 until frameWidth) {
+                        staticImage.setPixel(x, y, img.getPixel(x, y))
+                    }
+                }
+                img.close()
+                SpriteContents(id, FrameSize(frameWidth, frameHeight), staticImage)
+            } else if (frameCount > 1 && translated.animation != null) {
+                SpriteContents(
+                    id,
+                    FrameSize(frameWidth, frameHeight),
+                    img,
+                    Optional.of(translated.animation),
+                    emptyList(),
+                    Optional.empty(),
+                )
+            } else {
+                SpriteContents(id, FrameSize(frameWidth, frameHeight), img)
+            }
+        }
+        return TranslatedSprite(outputs[0], outputs[1], translated.emission, translated.animation)
+    }
+
+    private class TranslatedImages(
+        val normalAo: NativeImage,
+        val material: NativeImage,
+        val emission: ByteArray,
+        val animation: AnimationMetadataSection?,
+    ) : AutoCloseable {
+        override fun close() {
+            normalAo.close()
+            material.close()
+        }
+    }
+
+    private fun translateImages(
+        resources: ResourceManager,
+        id: Identifier,
+        base: SpriteContents,
+        scratch: TranslationScratch,
+        allowInferredDiff: Boolean = true,
+    ): TranslatedImages {
+        val frameWidth = base.width()
+        val frameHeight = base.height()
+        val original = (base as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
 
         val width: Int
         val height: Int
@@ -421,7 +560,6 @@ object PbrMaterialAtlases {
         val baseImage = original ?: normalImage
         for (index in 0..<pixelCount) basePixels[index] = baseImage.getPixel(index % width, index / width)
 
-        val frameCount = if (frameHeight > 0) height / frameHeight else 1
         val materialImage = NativeImage(width, height, true)
         val images = arrayOf(normalImage, materialImage)
 
@@ -484,17 +622,23 @@ object PbrMaterialAtlases {
                 images[0].setPixel(index % width, index / width, normalPixels[index])
                 images[1].setPixel(index % width, index / width, materialPixels[index])
             }
-            if (maxEmission == 0) {
-                val inferred = inferUnlitDiffEmission(resources, id, basePixels, width, height, frameWidth, frameHeight)
+            val authoredPbr = maxEmission > 0
+            var masked = authoredPbr
+            if (!authoredPbr) {
+                val inferred = if (allowInferredDiff) {
+                    inferUnlitDiffEmission(resources, id, basePixels, width, height, frameWidth, frameHeight)
+                } else {
+                    null
+                }
                 if (inferred != null) {
-                    maxEmission = 255
+                    masked = true
                     for (index in 0..<pixelCount) {
                         val weight = inferred[index]
                         pbrWeights[index] = weight
                         val x = index % width
                         val y = index / width
                         val pixel = images[1].getPixel(x, y) and 0xFFFF00FF.toInt()
-                        images[1].setPixel(x, y, pixel or (byte(weight) shl 8))
+                        images[1].setPixel(x, y, pixel or (emissionByte(weight) shl 8))
                     }
                 } else {
                     for (index in 0..<pixelCount) {
@@ -504,46 +648,17 @@ object PbrMaterialAtlases {
                     }
                 }
             }
+            val flags = (if (masked) ATLAS_EMISSION_MASKED else 0) or (if (authoredPbr) ATLAS_EMISSION_AUTHORED else 0)
+            val emission = ByteArray(frameWidth * frameHeight) { index ->
+                val source = index % frameWidth + index / frameWidth * width
+                val weight = if (masked) pbrWeights[source] else 1f
+                ((weight * (basePixels[source] ushr 24) / 255f * ATLAS_EMISSION_VALUE_MASK).roundToInt() or flags).toByte()
+            }
+            return TranslatedImages(normalImage, materialImage, emission, nonInterpolatedAnim)
         } finally {
             normalSource?.close()
             specularSource?.close()
         }
-
-        val mapped = maxEmission > 0
-        val emission = ByteArray(frameWidth * frameHeight) { index ->
-            val source = index % frameWidth + index / frameWidth * width
-            val weight = if (mapped) pbrWeights[source] else 1f
-            ((weight * (basePixels[source] ushr 24) / 255f * 127f).roundToInt() or
-                if (mapped) 128 else 0).toByte()
-        }
-
-        val outputs = Array(2) { i ->
-            val img = images[i]
-            val isStatic = areAllFramesIdentical(img, frameWidth, frameHeight, frameCount)
-            if (isStatic && frameCount > 1) {
-                val staticImage = NativeImage(frameWidth, frameHeight, true)
-                for (y in 0 until frameHeight) {
-                    for (x in 0 until frameWidth) {
-                        staticImage.setPixel(x, y, img.getPixel(x, y))
-                    }
-                }
-                img.close()
-                SpriteContents(id, FrameSize(frameWidth, frameHeight), staticImage)
-            } else if (frameCount > 1 && nonInterpolatedAnim != null) {
-                SpriteContents(
-                    id,
-                    FrameSize(frameWidth, frameHeight),
-                    img,
-                    Optional.of(nonInterpolatedAnim),
-                    emptyList(),
-                    Optional.empty(),
-                )
-            } else {
-                SpriteContents(id, FrameSize(frameWidth, frameHeight), img)
-            }
-        }
-
-        return TranslatedSprite(outputs[0], outputs[1], emission, nonInterpolatedAnim)
     }
 
     private fun loadCompanion(
@@ -671,13 +786,80 @@ object PbrMaterialAtlases {
         fun image(pixel: Int) = NativeImage(width, height, true).also { output ->
             for (y in 0..<height) for (x in 0..<width) output.setPixel(x, y, pixel)
         }
-        val sample = CanonicalMaterialSample.UNMATERIALLED.copy(porosity = LabPbr13Adapter.DEFAULT_POROSITY)
-        val properties = unmappedEmissionPixel(materialPixel(sample, byte(sample.specularF0.r), false))
         return TranslatedSprite(
-            SpriteContents(id, FrameSize(width, height), image(argb(255, 128, 128, 255))),
-            SpriteContents(id, FrameSize(width, height), image(properties)),
+            SpriteContents(id, FrameSize(width, height), image(DEFAULT_NORMAL_AO)),
+            SpriteContents(id, FrameSize(width, height), image(defaultMaterialPixel)),
             ByteArray(0),
         )
+    }
+
+    private val DEFAULT_NORMAL_AO = argb(255, 128, 128, 255)
+    private val defaultMaterialPixel: Int by lazy {
+        val sample = CanonicalMaterialSample.UNMATERIALLED.copy(porosity = LabPbr13Adapter.DEFAULT_POROSITY)
+        unmappedEmissionPixel(materialPixel(sample, byte(sample.specularF0.r), false))
+    }
+
+    class FeatureMaterialImages(
+        val width: Int,
+        val height: Int,
+        val normalAo: IntArray,
+        val material: IntArray,
+    )
+
+    private class FeatureSprite(val contents: SpriteContents, val x: Int, val y: Int)
+
+    /**
+     * LabPBR normal/AO and material images laid out like [texture], translated from the pack's
+     * `_n`/`_s` companions of the texture itself or of each atlas sprite; null when the pack has none.
+     */
+    fun featureMaterialImages(
+        resources: ResourceManager, location: Identifier, texture: AbstractTexture,
+    ): FeatureMaterialImages? {
+        val width = texture.textureView.getWidth(0)
+        val height = texture.textureView.getHeight(0)
+        val owned = texture !is TextureAtlas
+        val sprites = if (texture is TextureAtlas) {
+            (texture as DynamicTextureAtlasAccessor).`lumina$getSprites`()
+                .filter { hasCompanion(resources, it.contents().name()) }
+                .map { FeatureSprite(it.contents(), (it.u0 * width).roundToInt(), (it.v0 * height).roundToInt()) }
+        } else {
+            val converter = SpriteSource.TEXTURE_ID_CONVERTER
+            if (!converter.matches(location)) return null
+            val id = converter.fileToId(location)
+            if (!hasCompanion(resources, id)) return null
+            val image = runCatching { resources.getResource(location).orElse(null)?.open()?.use(NativeImage::read) }
+                .getOrNull() ?: return null
+            listOf(FeatureSprite(SpriteContents(id, FrameSize(image.width, image.height), image), 0, 0))
+        }
+        if (sprites.isEmpty()) return null
+        val normalAo = IntArray(width * height) { DEFAULT_NORMAL_AO }
+        val material = IntArray(width * height) { defaultMaterialPixel }
+        val scratch = TranslationScratch()
+        try {
+            for (sprite in sprites) {
+                val id = sprite.contents.name()
+                val translated = runCatching {
+                    translateImages(resources, id, sprite.contents, scratch, allowInferredDiff = false)
+                }
+                    .onFailure { logger.warn("Unable to translate PBR texture {}; using defaults", id, it) }
+                    .getOrNull() ?: continue
+                translated.use {
+                    copyFirstFrame(it.normalAo, sprite, normalAo, width, height)
+                    copyFirstFrame(it.material, sprite, material, width, height)
+                }
+            }
+        } finally {
+            if (owned) sprites.forEach { it.contents.close() }
+        }
+        return FeatureMaterialImages(width, height, normalAo, material)
+    }
+
+    private fun copyFirstFrame(image: NativeImage, sprite: FeatureSprite, target: IntArray, width: Int, height: Int) {
+        for (y in 0..<sprite.contents.height()) for (x in 0..<sprite.contents.width()) {
+            val tx = sprite.x + x
+            val ty = sprite.y + y
+            if (tx in 0..<width && ty in 0..<height) target[ty * width + tx] = image.getPixel(x, y)
+        }
     }
 
     private fun isWaterSprite(id: Identifier): Boolean =
@@ -693,29 +875,50 @@ object PbrMaterialAtlases {
         frameWidth: Int,
         frameHeight: Int,
     ): FloatArray? {
-        val counterpartPath = unlitCounterpartPath(id.path) ?: return null
-        val counterpartId = Identifier.fromNamespaceAndPath(id.namespace, counterpartPath)
         val converter = SpriteSource.TEXTURE_ID_CONVERTER
-        val resource = companionResource(resources, converter.idToFile(id), converter.idToFile(counterpartId)) ?: return null
-        val raw = runCatching { resource.open().use(NativeImage::read) }.getOrNull() ?: return null
-        val fitted = fitCompanion(raw, width, height, frameWidth, frameHeight, CompanionKind.COLOR) ?: return null
-        try {
-            val pixelCount = width * height
-            val unlitPixels = IntArray(pixelCount) { fitted.getPixel(it % width, it / width) }
-            return inferDiffEmissionMask(basePixels, unlitPixels, pixelCount)
-        } finally {
-            fitted.close()
+        val baseFile = converter.idToFile(id)
+        for (counterpart in emissionCounterparts(id.path)) {
+            val counterpartId = Identifier.fromNamespaceAndPath(id.namespace, counterpart.path)
+            val resource = companionResource(resources, baseFile, converter.idToFile(counterpartId)) ?: continue
+            val raw = runCatching { resource.open().use(NativeImage::read) }.getOrNull() ?: continue
+            val fitted = fitCompanion(raw, width, height, frameWidth, frameHeight, CompanionKind.COLOR) ?: continue
+            val mask = try {
+                val pixelCount = width * height
+                val otherPixels = IntArray(pixelCount) { fitted.getPixel(it % width, it / width) }
+                inferDiffEmissionMask(basePixels, otherPixels, pixelCount, unlit = counterpart.unlit)
+            } finally {
+                fitted.close()
+            }
+            if (mask != null) return mask
         }
+        return null
     }
 
     private fun usesDefaultMaterial(resources: ResourceManager, id: Identifier, base: TextureAtlasSprite): Boolean {
         if ((base.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`() == null) return false
-        if (defaultSubsurface(id) > 0f || isWaterSprite(id) || unlitCounterpartPath(id.path) != null) return false
+        if (defaultSubsurface(id) > 0f || isWaterSprite(id)) return false
+        return !hasCompanion(resources, id) && !hasEmissionCounterpart(resources, id)
+    }
+
+    private fun hasEmissionCounterpart(resources: ResourceManager, id: Identifier): Boolean {
+        val converter = SpriteSource.TEXTURE_ID_CONVERTER
+        val baseFile = converter.idToFile(id)
+        return try {
+            emissionCounterparts(id.path).any { counterpart ->
+                val counterpartId = Identifier.fromNamespaceAndPath(id.namespace, counterpart.path)
+                companionResource(resources, baseFile, converter.idToFile(counterpartId)) != null
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasCompanion(resources: ResourceManager, id: Identifier): Boolean {
         val converter = SpriteSource.TEXTURE_ID_CONVERTER
         val file = converter.idToFile(id)
         return try {
-            companionResource(resources, file, converter.idToFile(id.withSuffix("_n"))) == null &&
-                companionResource(resources, file, converter.idToFile(id.withSuffix("_s"))) == null
+            companionResource(resources, file, converter.idToFile(id.withSuffix("_n"))) != null ||
+                companionResource(resources, file, converter.idToFile(id.withSuffix("_s"))) != null
         } catch (_: Exception) {
             false
         }
@@ -725,7 +928,7 @@ object PbrMaterialAtlases {
         val x0 = (base.u0 * destination.width).roundToInt()
         val y0 = (base.v0 * destination.height).roundToInt()
         for (y in 0..<base.contents().height()) for (x in 0..<base.contents().width()) {
-            destination[x0 + x, y0 + y] = ((image.getPixel(x, y) ushr 24) * 127 / 255f).roundToInt()
+            destination[x0 + x, y0 + y] = ((image.getPixel(x, y) ushr 24) * ATLAS_EMISSION_VALUE_MASK / 255f).roundToInt()
         }
     }
 
@@ -790,10 +993,12 @@ object PbrMaterialAtlases {
         return argb(
             packedExtra,
             byte(sqrt(sample.linearRoughness.coerceIn(0f, 1f))),
-            byte(sample.emissionStrength),
+            emissionByte(sample.emissionStrength),
             metalCode.coerceIn(0, 255),
         )
     }
+
+    private fun emissionByte(value: Float) = (value.coerceIn(0f, 1f) * EMISSION_AUTHORED_MAX).roundToInt()
 
     private val fleshyThinKeywords = arrayOf(
         "mushroom", "fungus", "nether_wart", "coral", "cobweb", "chorus", "sea_pickle", "frogspawn",

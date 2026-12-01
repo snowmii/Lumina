@@ -76,11 +76,6 @@ float luminaLuminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec3 luminaTranslucentTransmittance(vec3 linearColor, float alpha) {
-    float tintWeight = sqrt(clamp(alpha, 0.0, 1.0));
-    return mix(vec3(1.0), clamp(linearColor, vec3(0.0), vec3(1.0)), tintWeight);
-}
-
 const float LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0;
 const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
 
@@ -304,17 +299,6 @@ float luminaBsdfMixturePdf(LuminaSurface material, float nDotV, LuminaBsdfLobes 
     return pDiffuse * lobes.diffusePdf + (1.0 - pDiffuse) * lobes.specularPdf;
 }
 
-vec3 luminaEvaluateBsdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
-    LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(material, normal, outgoing, incoming);
-    return lobes.diffuse + lobes.specular;
-}
-
-vec3 luminaEvaluateBsdfAndPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming, out float pdf) {
-    LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(material, normal, outgoing, incoming);
-    pdf = luminaBsdfMixturePdf(material, dot(normal, outgoing), lobes);
-    return lobes.diffuse + lobes.specular;
-}
-
 float luminaBsdfPdf(LuminaSurface material, vec3 normal, vec3 outgoing, vec3 incoming) {
     LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(material, normal, outgoing, incoming);
     return luminaBsdfMixturePdf(material, dot(normal, outgoing), lobes);
@@ -438,10 +422,6 @@ LuminaBsdfSample luminaSampleBsdf(LuminaSurface material, vec3 normal, vec3 geom
         diffuseRemaining < bouncesRemaining, true, seed);
 }
 
-LuminaBsdfSample luminaSampleBsdf(LuminaSurface material, vec3 normal, vec3 outgoing, inout uint seed) {
-    return luminaSampleBsdf(material, normal, normal, outgoing, 1, 1, seed);
-}
-
 LuminaSurface luminaSurfaceFromPrimary(
     vec3 diffuseAlbedo,
     vec3 specularF0,
@@ -556,23 +536,19 @@ void luminaApplyWetness(inout LuminaHitSurface hit, vec3 n, LuminaWetness wet, f
     hit.shadingNormal = normalize(mix(hit.shadingNormal, n, film));
 }
 
-LuminaHitSurface luminaSurfaceFromHit(
+LuminaHitSurface luminaSurfaceFromMaterial(
     vec4 baseTexel,
     vec3 tint,
-    vec2 uv,
+    vec4 normalAo,
+    vec4 materialProps,
     vec3 geometricNormal,
     vec3 tangent,
     float tangentHandedness,
     vec3 outgoingDirection,
-    float lod,
     LuminaWetness wet,
     vec3 worldPosition,
     bool applyBreakup
 ) {
-    vec4 normalAo;
-    vec4 materialProps;
-    luminaSampleMaterialLayersLod(luminaMaterialAtlas, uv, lod, normalAo, materialProps);
-
     vec3 n = normalize(geometricNormal);
     vec3 t = tangent - n * dot(n, tangent);
     float tLength2 = dot(t, t);
@@ -623,20 +599,23 @@ LuminaHitSurface luminaSurfaceFromHit(
 }
 
 LuminaHitSurface luminaSurfaceFromHit(
-    vec4 baseTexel, vec3 tint, vec2 uv, vec3 geometricNormal,
-    vec3 tangent, float tangentHandedness, vec3 outgoingDirection, float lod
+    vec4 baseTexel,
+    vec3 tint,
+    vec2 uv,
+    vec3 geometricNormal,
+    vec3 tangent,
+    float tangentHandedness,
+    vec3 outgoingDirection,
+    float lod,
+    LuminaWetness wet,
+    vec3 worldPosition,
+    bool applyBreakup
 ) {
-    return luminaSurfaceFromHit(baseTexel, tint, uv, geometricNormal,
-        tangent, tangentHandedness, outgoingDirection, lod, luminaDry(), vec3(0.0), false);
-}
-
-
-LuminaHitSurface luminaSurfaceFromHit(
-    vec4 baseTexel, vec3 tint, vec2 uv, vec3 geometricNormal,
-    vec3 tangent, float tangentHandedness, vec3 outgoingDirection
-) {
-    return luminaSurfaceFromHit(baseTexel, tint, uv, geometricNormal,
-        tangent, tangentHandedness, outgoingDirection, 0.0);
+    vec4 normalAo;
+    vec4 materialProps;
+    luminaSampleMaterialLayersLod(luminaMaterialAtlas, uv, lod, normalAo, materialProps);
+    return luminaSurfaceFromMaterial(baseTexel, tint, normalAo, materialProps, geometricNormal,
+        tangent, tangentHandedness, outgoingDirection, wet, worldPosition, applyBreakup);
 }
 
 #endif

@@ -9,7 +9,7 @@ void luminaFetchTriangleShading(
         dot(w, vec3(luminaAttrValue(attr, 2u), luminaAttrValue(attr, 4u), luminaAttrValue(attr, 6u))),
         dot(w, vec3(luminaAttrValue(attr, 3u), luminaAttrValue(attr, 5u), luminaAttrValue(attr, 7u)))
     );
-    emissionLevel = luminaResolveEmissionLevel(luminaShadingValue(attr, 0u), uv);
+    emissionLevel = luminaCombineEmission(luminaShadingValue(attr, 0u), textureLod(luminaPropertiesAtlas, uv, 0.0).g);
     texel = textureLod(blockAtlas, uv, 0.0);
     geometricNormal = vec3(
         luminaAttrValue(attr, 8u),
@@ -121,9 +121,10 @@ void luminaFilterHit(rayQueryEXT query, uvec2 attr, vec3 direction, float footpr
     hit.uv = clamp(hit.uv, uvMin + lowInset, uvMax - lowInset);
     hit.texel = mix(textureLod(blockAtlas, hit.uv, lower), textureLod(blockAtlas, highUv, upper), blend);
     float encodedEmission = luminaShadingValue(attr, 0u);
-    hit.emissionLevel = encodedEmission >= 0.0 ? encodedEmission
-        : -encodedEmission * mix(textureLod(luminaPropertiesAtlas, hit.uv, lower).g,
-            textureLod(luminaPropertiesAtlas, hit.uv, upper).g, blend);
+    float loG = textureLod(luminaPropertiesAtlas, hit.uv, lower).g;
+    float hiG = textureLod(luminaPropertiesAtlas, hit.uv, upper).g;
+    float atlasEmission = (loG > 254.5 / 255.0 || hiG > 254.5 / 255.0) ? 1.0 : mix(loG, hiG, blend);
+    hit.emissionLevel = luminaCombineEmission(encodedEmission, atlasEmission);
 }
 
 bool luminaTraceSunVisibility(
@@ -182,10 +183,9 @@ bool luminaTraceSunVisibility(
                 uint packedProps = uint(round(props.a * 255.0));
                 float ior = mix(1.0, 3.0, float(packedProps & 127u) / 127.0);
                 bool isWater = ior < 1.38;
-                vec3 boundaryColor = isWater ? vec3(1.0) : luminaTranslucentTransmittance(
-                    luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0))),
-                    texel.a
-                );
+                vec3 linearTint = luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0)));
+                vec3 boundaryColor = isWater ? vec3(1.0)
+                    : mix(vec3(1.0), clamp(linearTint, vec3(0.0), vec3(1.0)), sqrt(clamp(texel.a, 0.0, 1.0)));
                 accumulatedTransmission *= boundaryColor;
                 if (dot(accumulatedTransmission, accumulatedTransmission) <= 1.0e-6) {
                     rayQueryConfirmIntersectionEXT(query);

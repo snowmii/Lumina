@@ -28,7 +28,7 @@ def reference_functions(source):
 
 def production_functions(source):
     return "\n".join((
-        function(source, "float luminaResolveEmissionLevel("),
+        function(source, "float luminaCombineEmission("),
         struct_text(source, "LuminaBounceHit"),
         function(source, "LuminaBounceHit luminaEmptyBounceHit("),
         function(source, "vec2 luminaTriangleHitUv("),
@@ -61,8 +61,10 @@ const float attributes[15] = float[15](0, 0, {", ".join(str(v) for v in UV)}, {"
     {", ".join(str(v) for v in TANGENT)}, {HANDEDNESS});
 float luminaAttrValue(uvec2 attr, uint component) {{ return component == 0u ? layer : attributes[component]; }}
 float luminaShadingValue(uvec2 attr, uint component) {{ return component == 0u ? encodedEmission : 0.2 * float(component); }}
-float luminaResolveEmissionLevel(float encoded, vec2 uv) {{
-    return encoded >= 0.0 ? encoded : -encoded * textureLod(luminaPropertiesAtlas, uv, 0.0).g;
+float luminaCombineEmission(float emitterLevel, float atlasEmission) {{
+    if (atlasEmission > 254.5 / 255.0) return max(emitterLevel, 0.0);
+    float scale = emitterLevel > 0.0 ? emitterLevel : 1.0;
+    return scale * atlasEmission * (255.0 / 254.0);
 }}
 """
 
@@ -76,6 +78,8 @@ uniform uvec4 recordUvFlags;
 uniform uvec4 recordFrame;
 struct LuminaGeometryInfo { uint flags; };
 const uint LUMINA_INDEXED_TEXTURE_FLAG = 1u;
+const uint LUMINA_BLOCK_ATLAS_TEXTURE_INDEX = 0u;
+const uint LUMINA_NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
 vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) { return textureLod(blockAtlas, uv, lod); }
 """
 
@@ -99,11 +103,12 @@ reference_setup = """
     luminaFilterHit(0, uvec2(0), direction, footprint, hit);
 """
 production_setup = """
-    LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUvFlags, recordFrame));
+    LuminaTriangle tri = luminaDecodeTriangleRecord(LuminaTriangleRecord(recordUvFlags, recordFrame), false);
     LuminaGeometryInfo geom = LuminaGeometryInfo(0u);
     LuminaBounceHit hit = luminaMakeBounceHit(vec3(0), direction, 2.0, tri, geom, bary, footprint);
     luminaFilterHit(tri, geom, direction, footprint, hit);
-    hit.emissionLevel = luminaResolveEmissionLevel(hit.emissionLevel, hit.uv, hit.lod);
+    hit.emissionLevel = luminaCombineEmission(hit.emissionLevel,
+        luminaSampleMaterialLod(luminaMaterialAtlas, hit.uv, 1, hit.lod).g);
 """
 
 ctx = moderngl.create_standalone_context(require=430)
@@ -149,7 +154,7 @@ for unit in range(3):
             elif unit == 1:
                 values.extend((0.5, 0.5, 0.25 + ((x+y) % 4) * 0.25, 1))
             else:
-                values.extend((0, ((x*3+y) % 9) / 8, 0.8, 0.25))
+                values.extend((0, (((x*3+y) % 9) * 28) / 255.0, 0.8, 0.25))
     texture = ctx.texture((32, 32), 4, struct.pack(f"{len(values)}f", *values), dtype="f4")
     texture.build_mipmaps()
     texture.filter = (moderngl.NEAREST_MIPMAP_NEAREST, moderngl.NEAREST)
@@ -168,7 +173,7 @@ lookup.use(production_program["luminaMaterialLookup"].value)
 output = ctx.buffer(reserve=64 * 6 * 16)
 output.bind_to_storage_buffer(0)
 cases = 0
-for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (-1, -0.5, 0, 3), (0, 1, 2)):
+for footprint, emission, layer in itertools.product((0, 0.0001, 0.015, 0.08, 0.25, 2), (0, 0.5, 1, 3), (0, 1, 2)):
     results = []
     reference_program["footprint"].value = footprint
     reference_program["viewEyeOffset"].value = (0, 0, 0, 0)

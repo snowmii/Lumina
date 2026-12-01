@@ -36,10 +36,11 @@ void main() {
         luminaTraceSubsurfaceWalk(entryPos, entryNormal, max(celestialParams.w, 0.001), seed, exitPos, exitNormal);
 
         int diffuseLimit = clamp(int(traceParams.z + 0.5), 0, totalBounceLimit());
+        bool exitInMedium = (flags & PATH_IN_MEDIUM) != 0u && dot(exitNormal, entryNormal) > 0.99;
 
         bool localAvailable = false;
         if (atEnabled()) {
-            luminaInMedium = (flags & PATH_IN_MEDIUM) != 0u;
+            luminaInMedium = exitInMedium;
             PathVertex vertex = subsurfaceExitVertex(exitPos, exitNormal);
             vec3 direct = pathEvaluateInlineNee(pixel, size, vertex, max(traceParams.x, 0.001),
                 diffuseLimit > 0, diffuseLimit > 0, 0x5AE0u, localAvailable, seed);
@@ -54,7 +55,7 @@ void main() {
             float strength = max(max(throughput.r, throughput.g), throughput.b);
             if (nDotL > 1.0e-8 && strength > 0.0) {
                 float misPdf = nDotL * LUMINA_INV_PI;
-                indFlags = (flags & PATH_IN_MEDIUM)
+                indFlags = (exitInMedium ? PATH_IN_MEDIUM : 0u)
                     | (atEnabled() ? PATH_LIGHT_LIST_MIS : 0u)
                     | (localAvailable ? PATH_NEE_LOCAL : 0u)
                     | (1u << PATH_DIFFUSE_EVENTS_SHIFT);

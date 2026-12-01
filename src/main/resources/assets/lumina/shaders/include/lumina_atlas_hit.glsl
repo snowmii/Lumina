@@ -30,8 +30,4 @@ void luminaHitOpacity(vec4 texel, float layerType, out bool opaque, out bool tra
     }
 }
 
-void luminaHitOpacity(vec4 texel, bool translucentLayer, out bool opaque, out bool transmits) {
-    luminaHitOpacity(texel, translucentLayer ? 1.0 : 0.0, opaque, transmits);
-}
-
 #endif

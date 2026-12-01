@@ -51,8 +51,9 @@ void main() {
     vec3 normal = vec3(0.0, 0.0, 1.0);
     LuminaSurface material = LuminaSurface(vec3(0.8), vec3(0.04), 0.1, 1.0, 0.0, 1.5);
     uint seed = i;
-    LuminaBsdfSample sampled = luminaSampleBsdf(material, normal, outgoing, seed);
-    float evaluated = luminaEvaluateBsdf(material, normal, outgoing, normal).r;
+    LuminaBsdfSample sampled = luminaSampleBsdf(material, normal, normal, outgoing, 1, 1, seed);
+    LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(material, normal, outgoing, normal);
+    float evaluated = (lobes.diffuse + lobes.specular).r;
     float pdf = luminaBsdfPdf(material, normal, outgoing, normal);
     LuminaBsdfVertex prepared = luminaPrepareBsdfVertex(material, normal, outgoing);
     float preparedPdf = luminaBsdfPdfPrepared(prepared, normal, outgoing, normal);
@@ -85,8 +86,10 @@ void main() {
     LuminaSurface material = LuminaSurface(vec3(0.8), vec3(0.0), 0.4, 1.0, 0.0, 1.5);
     vec3 light = vec3(0.0, 0.0, 1.0);
     vec3 view = normalize(vec3(1.0, 0.0, 0.05));
-    float first = luminaEvaluateBsdf(material, normal, view, light).r * dot(normal, light);
-    float second = luminaEvaluateBsdf(material, normal, vec3(-view.x, view.y, view.z), light).r * dot(normal, light);
+    LuminaBsdfLobes l1 = luminaEvaluateBsdfLobes(material, normal, view, light);
+    LuminaBsdfLobes l2 = luminaEvaluateBsdfLobes(material, normal, vec3(-view.x, view.y, view.z), light);
+    float first = (l1.diffuse + l1.specular).r * dot(normal, light);
+    float second = (l2.diffuse + l2.specular).r * dot(normal, light);
     result[i] = vec4(first, second, normal.z * 0.8 / LUMINA_BSDF_PI, 0.0);
 }
 ''')

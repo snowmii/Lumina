@@ -33,6 +33,9 @@ const uint LUMINA_TRI_THICKNESS_PANE = 1u;
 const uint LUMINA_TRI_UV_BITS = 16u;
 const uint LUMINA_TRI_RAIN_SHIFT = 16u;
 const uint LUMINA_TRI_RAIN_CORNER_BITS = 4u;
+const uint LUMINA_TRI_FEATURE_MATERIAL_SHIFT = 4u;
+const uint LUMINA_TRI_FEATURE_MATERIAL_MASK = 255u;
+const uint LUMINA_TRI_FEATURE_TEXTURE_SHIFT = 16u;
 
 struct LuminaTriangle {
     vec2 uv0;
@@ -76,7 +79,7 @@ vec2 luminaRecordBarycentricUv(uvec4 uvFlags, vec2 barycentric) {
     return uv0 * (1.0 - barycentric.x - barycentric.y) + uv1 * barycentric.x + uv2 * barycentric.y;
 }
 
-LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
+LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record, bool feature) {
     LuminaTriangle tri;
     tri.uv0 = luminaDecodeRecordUv(record.uvFlags.x);
     tri.uv1 = luminaDecodeRecordUv(record.uvFlags.y);
@@ -85,12 +88,12 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record) {
     tri.layer = luminaRecordLayer(record.uvFlags);
     tri.tiled = false;
     tri.handedness = (flags & LUMINA_TRI_FLAG_LEFT_HANDED) != 0u ? -1.0 : 1.0;
-    tri.thin = (flags & LUMINA_TRI_FLAG_THIN) != 0u;
-    tri.submerged = (flags & LUMINA_TRI_FLAG_SUBMERGED) != 0u;
+    tri.thin = !feature && (flags & LUMINA_TRI_FLAG_THIN) != 0u;
+    tri.submerged = !feature && (flags & LUMINA_TRI_FLAG_SUBMERGED) != 0u;
     tri.secondTri = (flags & LUMINA_TRI_FLAG_QUAD_SECOND_TRI) != 0u;
     const uint rainMask = (1u << LUMINA_TRI_RAIN_CORNER_BITS) - 1u;
     const uvec4 rainShifts = LUMINA_TRI_RAIN_SHIFT + uvec4(0u, 1u, 2u, 3u) * LUMINA_TRI_RAIN_CORNER_BITS;
-    tri.rainReach = vec4((uvec4(flags) >> rainShifts) & rainMask) / float(rainMask);
+    tri.rainReach = feature ? vec4(0.0) : vec4((uvec4(flags) >> rainShifts) & rainMask) / float(rainMask);
     tri.normal = luminaDecodeDirection(record.frame.x);
     tri.tangent = (flags & LUMINA_TRI_FLAG_TANGENT) != 0u
         ? luminaDecodeDirection(record.frame.y) : vec3(0.0);

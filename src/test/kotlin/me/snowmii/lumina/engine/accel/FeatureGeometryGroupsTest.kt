@@ -34,9 +34,10 @@ class FeatureGeometryGroupsTest {
         val poses = GpuPoseStream()
         val origin = SectionPos.asLong(1, 0, 0)
         val originX = SectionPos.SECTION_SIZE
-        assertTrue(poses.add(cube, Matrix4f().translation(8f, 0f, 0f),
+        val shape = assertNotNull(GpuPoseStream.shapeForCube(cube, null))
+        assertTrue(poses.addShape(shape, Matrix4f().translation(8f, 0f, 0f),
             FeatureMaterial(2, cutout = false), -1, 0f))
-        assertTrue(poses.add(cube, Matrix4f().translation(16f, 0f, 0f),
+        assertTrue(poses.addShape(shape, Matrix4f().translation(16f, 0f, 0f),
             FeatureMaterial(3, cutout = true), -1, 0f))
         val groups = FeatureGeometryGroups().apply { includePoses(poses, computeBounds = true) }
         val posed = assertNotNull(groups.pack(origin))
@@ -84,11 +85,10 @@ class FeatureGeometryGroupsTest {
         val sink = DirectFeatureSink()
         val poses = GpuPoseStream()
         val halfAlpha = 0x80FFFFFF.toInt()
-        val particleFlags = (TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG) shl
-            DirectFeatureSink.MATERIAL_FLAGS_SHIFT
-        val packedParticleMat = (2 and DirectFeatureSink.MATERIAL_INDEX_MASK) or particleFlags
+        val packedParticleMat = TriangleRecord.featureMaterialBits(2,
+            TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG)
         sink.ownerStream(placements = poses) {
-            addParticle(0f, 1f, 2f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedParticleMat, halfAlpha, 0)
+            addParticle(0f, 1f, 2f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedParticleMat, halfAlpha, 0f)
         }
         val tintedMesh = sink.ownerStream { quad(select(FeatureMaterial(3, false)), 1f, color = halfAlpha) }
 
@@ -103,10 +103,10 @@ class FeatureGeometryGroupsTest {
         assertEquals(4, nonOpaque.triangleCount)
         val particlePlan = assertNotNull(packet.particlePlan)
         assertEquals(1, particlePlan.bucket.count)
-        assertEquals(128f / 255f, TriangleRecord.unpackUnorm8(particlePlan.bucket.tints[0], 3))
-        assertEquals(2, particlePlan.bucket.packedMaterials[0] and DirectFeatureSink.MATERIAL_INDEX_MASK)
+        assertEquals(128, (particlePlan.bucket.tints[0] ushr 24) and 0xFF)
+        assertEquals(2, TriangleRecord.featureTextureIndex(particlePlan.bucket.packedMaterials[0]))
         assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
-            particlePlan.bucket.packedMaterials[0] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+            TriangleRecord.featureMaterialFlags(particlePlan.bucket.packedMaterials[0]))
         val cpuRecordBytes = TriangleRecord.BYTES.toLong()
         assertEquals(cpuRecordBytes, particlePlan.baseRecordOffset)
         val records = staging(cpuRecordBytes).asIntBuffer()
@@ -115,10 +115,10 @@ class FeatureGeometryGroupsTest {
             records = { _, _, write -> write(records) },
         )
         val words = IntArray(records.capacity()) { records.get(it) }
-        assertEquals(3, words[TriangleRecord.TANGENT_WORD] and DirectFeatureSink.MATERIAL_INDEX_MASK)
-        assertEquals(128f / 255f, TriangleRecord.unpackUnorm8(TriangleRecord.tint(words, 0), 3))
+        assertEquals(3, TriangleRecord.featureTextureIndex(TriangleRecord.flags(words, 0)))
+        assertEquals(128, (TriangleRecord.tint(words, 0) ushr 24) and 0xFF)
         assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG,
-            words[TriangleRecord.TANGENT_WORD] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+            TriangleRecord.featureMaterialFlags(TriangleRecord.flags(words, 0)))
     }
 
     @Test

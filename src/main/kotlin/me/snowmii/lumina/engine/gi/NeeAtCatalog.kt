@@ -5,7 +5,6 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.emitterCell
-import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.DirectMaterialBucket
 import me.snowmii.lumina.engine.geometry.GpuParticleBucket
@@ -165,6 +164,8 @@ internal class NeeAtCatalog(
         const val FEATURE_TEX_FLAG = Int.MIN_VALUE
         const val GRAYSCALE_TEX_FLAG = 1 shl 24
         const val VERTEX_ALPHA_TEX_FLAG = 1 shl 25
+        const val MATERIAL_TEXTURES_TEX_FLAG = 1 shl 26
+        const val BLOCK_ATLAS_MATERIAL_TEX_FLAG = 1 shl 27
         const val CELL_PUSH = 0.01f
 
         fun cellRange(words: IntArray, b: Int, low: IntArray, high: IntArray) {
@@ -290,12 +291,22 @@ class DynamicNeeAtCatalog {
         }
     }
 
+    private fun isDirectRadiance(packedMaterial: Int): Boolean =
+        TriangleRecord.featureMaterialFlags(packedMaterial) and TerrainLayout.DIRECT_RADIANCE_FLAG != 0
+
     private fun featureTexInfo(packedMaterial: Int): Int {
-        val texIndex = packedMaterial and DirectFeatureSink.MATERIAL_INDEX_MASK
-        val matFlags = packedMaterial ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT
+        val texIndex = TriangleRecord.featureTextureIndex(packedMaterial)
+        val matFlags = TriangleRecord.featureMaterialFlags(packedMaterial)
         var info = NeeAtCatalog.FEATURE_TEX_FLAG or texIndex
         if (matFlags and TerrainLayout.GRAYSCALE_TEXTURE_FLAG != 0) info = info or NeeAtCatalog.GRAYSCALE_TEX_FLAG
         if (matFlags and TerrainLayout.VERTEX_ALPHA_FLAG != 0) info = info or NeeAtCatalog.VERTEX_ALPHA_TEX_FLAG
+        if (matFlags and TerrainLayout.MATERIAL_TEXTURES_FLAG != 0) {
+            info = info or NeeAtCatalog.MATERIAL_TEXTURES_TEX_FLAG
+        } else if (texIndex == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX &&
+            matFlags and (TerrainLayout.PARTICLE_FLAG or TerrainLayout.GRAYSCALE_TEXTURE_FLAG) == 0
+        ) {
+            info = info or NeeAtCatalog.BLOCK_ATLAS_MATERIAL_TEX_FLAG
+        }
         return info
     }
 
@@ -358,8 +369,8 @@ class DynamicNeeAtCatalog {
             val rb = q * TriangleRecord.UINTS
             val emission = TriangleRecord.emission(qRecs, rb)
             if (emission <= 0f || !emission.isFinite()) continue
-            val packedMat = qRecs[rb + TriangleRecord.TANGENT_WORD]
-            if (packedMat < 0) continue
+            val packedMat = qRecs[rb + TriangleRecord.FLAGS_WORD]
+            if (isDirectRadiance(packedMat)) continue
             val texInfo = featureTexInfo(packedMat)
             val tint = TriangleRecord.tint(qRecs, rb)
             val cutout = if (TriangleRecord.flags(qRecs, rb) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT) 1 else 0
@@ -397,8 +408,8 @@ class DynamicNeeAtCatalog {
             val rb = t * TriangleRecord.UINTS
             val emission = TriangleRecord.emission(tRecs, rb)
             if (emission <= 0f || !emission.isFinite()) continue
-            val packedMat = tRecs[rb + TriangleRecord.TANGENT_WORD]
-            if (packedMat < 0) continue
+            val packedMat = tRecs[rb + TriangleRecord.FLAGS_WORD]
+            if (isDirectRadiance(packedMat)) continue
             val texInfo = featureTexInfo(packedMat)
             val tint = TriangleRecord.tint(tRecs, rb)
             val cutout = if (TriangleRecord.flags(tRecs, rb) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT) 1 else 0
@@ -432,7 +443,7 @@ class DynamicNeeAtCatalog {
             val emission = bucket.emissions[i]
             if (emission <= 0f || !emission.isFinite()) continue
             val packedMat = bucket.packedMaterials[i]
-            if (packedMat < 0) continue
+            if (isDirectRadiance(packedMat)) continue
             val shape = bucket.shapes[i] ?: continue
             val texInfo = featureTexInfo(packedMat)
             val tint = bucket.tints[i]
@@ -481,7 +492,6 @@ class DynamicNeeAtCatalog {
             val emission = bucket.emissions[i]
             if (emission <= 0f || !emission.isFinite()) continue
             val packedMat = bucket.packedMaterials[i]
-            if (packedMat < 0) continue
             val texInfo = featureTexInfo(packedMat)
             val tint = bucket.tints[i]
             val f = i * GpuParticleBucket.PARTICLE_FLOATS

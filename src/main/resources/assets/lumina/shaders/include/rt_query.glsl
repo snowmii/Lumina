@@ -32,6 +32,10 @@ struct LuminaGeometryInfo {
 };
 const uint LUMINA_INDEXED_TEXTURE_FLAG = 1u;
 const uint LUMINA_GRAYSCALE_TEXTURE_FLAG = 4u;
+const uint LUMINA_MATERIAL_TEXTURES_FLAG = 8u;
+const uint LUMINA_PARTICLE_FLAG = 16u;
+const uint LUMINA_DIRECT_RADIANCE_FLAG = 32u;
+const uint LUMINA_BLOCK_ATLAS_TEXTURE_INDEX = 0u;
 
 layout(std430, set = 0, binding = LUMINA_GEOMETRY_TABLE_BINDING) readonly buffer LuminaGeometryTable {
     LuminaGeometryInfo geometry[];
@@ -89,20 +93,14 @@ LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo info, uint prim) {
     if (uint64_t(info.fallbackRecords) == 0ul) {
         return LuminaTriangle(vec2(0.0), vec2(0.0), vec2(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 1.0, 0u, false, 0.0, vec3(1.0), false, false, false, vec4(0.0));
     }
-    return luminaDecodeTriangleRecord(luminaLoadTriangleRecord(info, prim));
+    return luminaDecodeTriangleRecord(luminaLoadTriangleRecord(info, prim),
+        (info.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u);
 }
 
-float luminaResolveEmissionLevel(float encodedLevel, vec2 uv, float lod) {
-    if (encodedLevel >= 0.0) return encodedLevel;
-#ifdef LUMINA_PBR_EMISSION_ATLAS
-    return -encodedLevel * luminaSampleMaterialLod(LUMINA_PBR_EMISSION_ATLAS, uv, 1, lod).g;
-#else
-    return 0.0;
-#endif
-}
-
-float luminaResolveEmissionLevel(float encodedLevel, vec2 uv) {
-    return luminaResolveEmissionLevel(encodedLevel, uv, 0.0);
+float luminaCombineEmission(float emitterLevel, float atlasEmission) {
+    if (atlasEmission > 254.5 / 255.0) return max(emitterLevel, 0.0);
+    float scale = emitterLevel > 0.0 ? emitterLevel : 1.0;
+    return scale * atlasEmission * (255.0 / 254.0);
 }
 
 const float LUMINA_RAY_ORIGIN_EPSILON = 0.0001;
@@ -125,26 +123,48 @@ vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) {
     return (info.flags & LUMINA_GRAYSCALE_TEXTURE_FLAG) != 0u ? vec4(vec3(1.0), texel.r) : texel;
 }
 
-float luminaCandidateAlpha(LuminaGeometryInfo info, vec2 uv) {
-    return luminaTextureTexel(info, uv, 0.0).a;
+uint luminaRecordMaterialFlags(LuminaGeometryInfo info, uint recordFlags) {
+    return (info.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u
+        ? (info.flags | ((recordFlags >> LUMINA_TRI_FEATURE_MATERIAL_SHIFT) & LUMINA_TRI_FEATURE_MATERIAL_MASK))
+        : info.flags;
 }
 
-uint luminaRecordMaterialFlags(LuminaGeometryInfo info, uint packedMaterial) {
-    return (info.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u ? (info.flags | (packedMaterial >> 24u)) : info.flags;
-}
-
-vec4 luminaRecordTexel(LuminaGeometryInfo info, uint packedMaterial, vec2 uv, float lod) {
+vec4 luminaRecordTexel(LuminaGeometryInfo info, uint recordFlags, vec2 uv, float lod) {
     if ((info.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u) {
-        info.textureIndex = packedMaterial & 0x00FFFFFFu;
-        info.flags |= packedMaterial >> 24u;
+        info.textureIndex = recordFlags >> LUMINA_TRI_FEATURE_TEXTURE_SHIFT;
+        info.flags = luminaRecordMaterialFlags(info, recordFlags);
     }
     return luminaTextureTexel(info, uv, lod);
 }
 
+const uint LUMINA_NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
+
+uint luminaRecordMaterialTexture(LuminaGeometryInfo info, uint recordFlags) {
+    if ((info.flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u) return LUMINA_BLOCK_ATLAS_TEXTURE_INDEX;
+    uint textureIndex = recordFlags >> LUMINA_TRI_FEATURE_TEXTURE_SHIFT;
+    uint flags = luminaRecordMaterialFlags(info, recordFlags);
+    if ((flags & LUMINA_MATERIAL_TEXTURES_FLAG) != 0u) return textureIndex + 1u;
+    bool blockAtlasSurface = textureIndex == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX
+        && (flags & (LUMINA_PARTICLE_FLAG | LUMINA_GRAYSCALE_TEXTURE_FLAG)) == 0u;
+    return blockAtlasSurface ? LUMINA_BLOCK_ATLAS_TEXTURE_INDEX : LUMINA_NO_MATERIAL_TEXTURE;
+}
+
+float luminaSampleHitAtlasEmission(uint materialTexture, vec2 uv, float lod) {
+#ifdef LUMINA_PBR_EMISSION_ATLAS
+    if (materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX) {
+        return luminaSampleMaterialLod(LUMINA_PBR_EMISSION_ATLAS, uv, 1, lod).g;
+    }
+#endif
+    if (materialTexture != LUMINA_NO_MATERIAL_TEXTURE && materialTexture != LUMINA_BLOCK_ATLAS_TEXTURE_INDEX) {
+        return textureLod(nonuniformEXT(sampler2D(
+            textures[nonuniformEXT(materialTexture + 1u)], tracerTextureSampler)), uv, 0.0).g;
+    }
+    return 1.0;
+}
+
 vec3 luminaFeatureTranslucentTint(LuminaGeometryInfo geom, LuminaTriangleRecord record, vec2 uv) {
-    uint packedMaterial = record.frame.y;
-    uint matFlags = luminaRecordMaterialFlags(geom, packedMaterial);
-    vec4 texel = luminaRecordTexel(geom, packedMaterial, uv, 0.0);
+    uint matFlags = luminaRecordMaterialFlags(geom, record.uvFlags.w);
+    vec4 texel = luminaRecordTexel(geom, record.uvFlags.w, uv, 0.0);
     vec4 tint = unpackUnorm4x8(record.frame.z);
     float alpha = texel.a * ((matFlags & 2u) != 0u ? tint.a : 1.0);
     vec3 linearColor = luminaAtlasSrgbToLinear(clamp(texel.rgb * tint.rgb, vec3(0.0), vec3(1.0)));
@@ -166,7 +186,9 @@ struct LuminaBounceHit {
     float emissionLevel;
     float lod;
     bool blockMaterial;
+    uint materialTexture;
     bool particle;
+    bool directRadiance;
     bool thin;
     bool submerged;
     float rain;
@@ -188,7 +210,9 @@ LuminaBounceHit luminaEmptyBounceHit() {
     hit.emissionLevel = 0.0;
     hit.lod = 0.0;
     hit.blockMaterial = true;
+    hit.materialTexture = LUMINA_BLOCK_ATLAS_TEXTURE_INDEX;
     hit.particle = false;
+    hit.directRadiance = false;
     hit.thin = false;
     hit.submerged = false;
     hit.rain = 0.0;
@@ -218,6 +242,7 @@ LuminaBounceHit luminaMakeBounceHit(
     hit.tangentHandedness = tri.handedness;
     hit.tint = tri.tint;
     hit.blockMaterial = (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u;
+    hit.materialTexture = hit.blockMaterial ? LUMINA_BLOCK_ATLAS_TEXTURE_INDEX : LUMINA_NO_MATERIAL_TEXTURE;
     hit.thin = tri.thin;
     hit.submerged = tri.submerged;
     hit.rain = luminaQuadRainReach(tri, barycentric);
@@ -238,18 +263,26 @@ LuminaWetness luminaSurfaceWetness(LuminaBounceHit hit, vec3 normal, float rainW
 LuminaHitSurface luminaSurfaceFromRayHit(
     LuminaBounceHit hit, vec3 normal, float handedness, vec3 outgoing, float rainWetness, vec3 worldPosition
 ) {
-    if (hit.blockMaterial) {
+    if (hit.materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX) {
         LuminaWetness wet = luminaSurfaceWetness(hit, normal, rainWetness);
         return luminaSurfaceFromHit(hit.texel, hit.tint, hit.uv, normal,
-            hit.tangent, handedness, outgoing, hit.lod, wet, worldPosition, true);
+            hit.tangent, handedness, outgoing, hit.lod, wet, worldPosition, hit.blockMaterial);
+    }
+    if (hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE) {
+        vec4 normalAo = textureLod(nonuniformEXT(sampler2D(
+            textures[nonuniformEXT(hit.materialTexture)], tracerTextureSampler)), hit.uv, 0.0);
+        vec4 materialProps = textureLod(nonuniformEXT(sampler2D(
+            textures[nonuniformEXT(hit.materialTexture + 1u)], tracerTextureSampler)), hit.uv, 0.0);
+        return luminaSurfaceFromMaterial(hit.texel, hit.tint, normalAo, luminaDecodeMaterialProperties(materialProps),
+            normal, hit.tangent, handedness, outgoing, luminaDry(), worldPosition, false);
     }
     LuminaHitSurface surface;
     surface.shadingNormal = normalize(normal);
     surface.material = luminaSurfaceFromPrimary(
         luminaSrgbToLinear(clamp(hit.texel.rgb * hit.tint, vec3(0.0), vec3(1.0))), vec3(0.04), 1.0, 1.0);
-    surface.material.transmissionWeight = (hit.particle && abs(hit.emissionLevel) <= 0.001) ? 1.0 : 0.0;
+    surface.material.transmissionWeight = (hit.particle && hit.emissionLevel <= 0.001) ? 1.0 : 0.0;
     surface.material.ior = 1.5;
-    surface.atlasEmission = 0.0;
+    surface.atlasEmission = 1.0;
     return surface;
 }
 
@@ -298,24 +331,28 @@ LuminaBounceHit luminaResolveHit(vec3 worldOrigin, vec3 direction, float hitT, u
     float footprint, LuminaGeometryInfo committedGeom, LuminaTriangle tri) {
     LuminaBounceHit result = luminaMakeBounceHit(worldOrigin, direction, hitT, tri, committedGeom, bary, footprint);
     result.triangleId = attr;
-    if (result.blockMaterial) {
-        luminaFilterHit(tri, committedGeom, direction, footprint, result);
-    } else {
-        uint packedMaterial = 0u;
+    uint recordFlags = 0u;
+    float vertexAlpha = 1.0;
+    if (!result.blockMaterial) {
         uint matFlags = committedGeom.flags;
-        float vertexAlpha = 1.0;
         if (uint64_t(committedGeom.fallbackRecords) != 0ul) {
             LuminaTriangleRecord rec = luminaLoadTriangleRecord(committedGeom, attr.y);
-            packedMaterial = rec.frame.y;
-            matFlags = luminaRecordMaterialFlags(committedGeom, packedMaterial);
+            recordFlags = rec.uvFlags.w;
+            matFlags = luminaRecordMaterialFlags(committedGeom, recordFlags);
             vertexAlpha = unpackUnorm4x8(rec.frame.z).a;
+            result.materialTexture = luminaRecordMaterialTexture(committedGeom, recordFlags);
         }
-        result.particle = (matFlags & 16u) != 0u;
-        result.texel = luminaRecordTexel(committedGeom, packedMaterial, result.uv, 0.0);
-        if (result.particle) {
-            result.texel.a *= vertexAlpha;
-            result.geometricNormal = vec3(0.0, 1.0, 0.0);
-        }
+        result.particle = (matFlags & LUMINA_PARTICLE_FLAG) != 0u;
+        result.directRadiance = (matFlags & LUMINA_DIRECT_RADIANCE_FLAG) != 0u;
+    }
+    if (result.materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX && footprint > 0.0) {
+        luminaFilterHit(tri, committedGeom, direction, footprint, result);
+    } else if (!result.blockMaterial) {
+        result.texel = luminaRecordTexel(committedGeom, recordFlags, result.uv, 0.0);
+    }
+    if (result.particle) {
+        result.texel.a *= vertexAlpha;
+        result.geometricNormal = vec3(0.0, 1.0, 0.0);
     }
     return result;
 }
@@ -395,9 +432,15 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
             continue;
         }
         float hitT = rayQueryGetIntersectionTEXT(query, false);
+#ifdef LUMINA_SOLID_DIELECTRICS
+        if (hitT > nearestT || (hitT == nearestT && dielectricT != nearestT)) {
+            continue;
+        }
+#else
         if (hitT >= nearestT) {
             continue;
         }
+#endif
         uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
         uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
         uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
@@ -421,6 +464,7 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
         if (glass && water && (uvFlags.w & LUMINA_TRI_FLAG_SUBMERGED) != 0u) continue;
         if (glass && !frontFace && (uvFlags.w & LUMINA_TRI_FLAG_GLASS_SEAM) != 0u) continue;
         if (glass && (!frontFace || water)) {
+            if (hitT == nearestT) continue;
             nearestT = hitT;
             dielectricT = hitT;
             rayQueryConfirmIntersectionEXT(query);
@@ -432,10 +476,9 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
             continue;
         }
 #endif
-        uint packedMaterial = rec.frame.y;
-        uint matFlags = luminaRecordMaterialFlags(g, packedMaterial);
+        uint matFlags = luminaRecordMaterialFlags(g, rec.uvFlags.w);
         vec2 uv = luminaRecordBarycentricUv(uvFlags, bary);
-        float alpha = luminaRecordTexel(g, packedMaterial, uv, 0.0).a;
+        float alpha = luminaRecordTexel(g, rec.uvFlags.w, uv, 0.0).a;
         if ((matFlags & 2u) != 0u) {
             alpha *= unpackUnorm4x8(rec.frame.z).a;
         }
@@ -453,6 +496,7 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
 #ifdef LUMINA_SOLID_DIELECTRICS
         bool glassInterface = (glass && !opaque) || (featureTranslucent && transmits);
         if (!glassInterface && !opaque && !transmits) continue;
+        if (glassInterface && hitT == nearestT) continue;
         dielectricT = glassInterface ? hitT : -1.0;
 #else
         if ((glass || featureTranslucent) && !opaque) continue;
@@ -546,14 +590,22 @@ bool luminaSssSolidQuery(
     LuminaGeometryInfo committedGeom = geometry[geometrySlot + geom];
     if (uint64_t(committedGeom.fallbackRecords) == 0ul) return false;
     LuminaTriangleRecord record = luminaLoadTriangleRecord(committedGeom, prim);
-    uint matFlags = luminaRecordMaterialFlags(committedGeom, record.frame.y);
-    if ((matFlags & 24u) != 0u || luminaRecordLayer(record.uvFlags) != 0u) return false;
+    uint matFlags = luminaRecordMaterialFlags(committedGeom, record.uvFlags.w);
+    if ((matFlags & LUMINA_PARTICLE_FLAG) != 0u || luminaRecordLayer(record.uvFlags) != 0u) return false;
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
     hitNormal = luminaDecodeDirection(record.frame.x);
     vec2 uv = luminaRecordBarycentricUv(record.uvFlags, bary);
-    vec4 materialProps = luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0);
-    uint packedProps = uint(round(materialProps.a * 255.0));
-    hitHasSss = (packedProps & 192u) == 0u && (packedProps & 63u) > 0u;
+    uint materialTexture = luminaRecordMaterialTexture(committedGeom, record.uvFlags.w);
+    if (materialTexture == LUMINA_NO_MATERIAL_TEXTURE) {
+        hitHasSss = false;
+    } else {
+        vec4 materialProps = materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX
+            ? luminaSampleMaterialLod(luminaMaterialAtlas, uv, 1, 0.0)
+            : textureLod(nonuniformEXT(sampler2D(
+                textures[nonuniformEXT(materialTexture + 1u)], tracerTextureSampler)), uv, 0.0);
+        uint packedProps = uint(round(materialProps.a * 255.0));
+        hitHasSss = (packedProps & 192u) == 0u && (packedProps & 63u) > 0u;
+    }
     return true;
 }
 

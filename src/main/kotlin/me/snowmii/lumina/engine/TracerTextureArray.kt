@@ -3,6 +3,8 @@ package me.snowmii.lumina.engine
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases.FeatureMaterialImages
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.GpuMemoryLedger
 import me.snowmii.lumina.vk.ImageBinding
@@ -49,6 +51,7 @@ internal class TracerTextureArray(
     private class RetiredIndices(val token: GpuCompletionToken, val indices: IntArray)
     private data class OwnedTexture(val image: Long, val view: Long, val allocation: Long)
     private class CachedComposite(val index: Int, val texture: OwnedTexture, var lastCapture: Long)
+    private class MaterialTextures(val normalAo: OwnedTexture, val material: OwnedTexture)
 
     private val device = context.requireVkDevice()
     private val deviceMaxCapacity = descriptorCapacity(pushedDescriptors)
@@ -61,6 +64,7 @@ internal class TracerTextureArray(
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
     private val composites = HashMap<Any, CachedComposite>()
+    private val materialTextures = HashMap<Int, MaterialTextures>()
     private var capture = 0L
     private val viewClosed = AtomicBoolean()
     private val retiredIndices = ArrayDeque<RetiredIndices>()
@@ -104,10 +108,16 @@ internal class TracerTextureArray(
         blockAtlasView = atlas.view
     }
 
-    fun register(view: GpuTextureView): Int = registerView(view) { requireBinding(view) }
+    /**
+     * Registers [view]; when [materials] gives LabPBR images, they occupy the two indices after the
+     * returned one (normal/AO, then material) and [hasMaterialTextures] reports it.
+     */
+    fun register(view: GpuTextureView, materials: () -> FeatureMaterialImages? = { null }): Int =
+        registerView(view, materials) { requireBinding(view) }
 
-    fun register(view: GpuTextureView, image: ImageBinding): Int = registerView(view) { image }
+    fun register(view: GpuTextureView, image: ImageBinding): Int = registerView(view, { null }) { image }
 
+    fun hasMaterialTextures(index: Int): Boolean = index in materialTextures
 
     fun registerComposite(key: Any, build: () -> Pair<Pair<Int, Int>, ByteArray>?): Int? {
         composites[key]?.let { cached ->
@@ -127,22 +137,60 @@ internal class TracerTextureArray(
         return index
     }
 
-    private fun allocateIndex(): Int = if (freeIndices.size == 0) {
-        if (nextIndex == capacity) growDescriptors()
-        nextIndex++
-    } else freeIndices.removeInt(freeIndices.size - 1)
+    private fun allocateIndex(): Int =
+        if (freeIndices.isEmpty) allocateRun(1) else freeIndices.removeInt(freeIndices.size - 1)
 
-    private inline fun registerView(view: GpuTextureView, imageBinding: () -> ImageBinding): Int {
+    private fun allocateRun(count: Int): Int {
+        while (nextIndex + count > capacity) growDescriptors()
+        return nextIndex.also { nextIndex += count }
+    }
+
+    private inline fun registerView(
+        view: GpuTextureView, materials: () -> FeatureMaterialImages?, imageBinding: () -> ImageBinding,
+    ): Int {
         check(!view.isClosed) { "Cannot register a closed tracer texture view" }
         indices[view]?.let { return it }
         val image = imageBinding()
         if (image.view == blockAtlasView) return TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         ensureDescriptors()
         reclaimIndices()
-        val index = allocateIndex()
+        val images = materials()
+        val ownedMaterials = if (images != null) createMaterialTextures(images) else null
+        val index = try {
+            if (ownedMaterials == null) allocateIndex() else allocateRun(MATERIAL_TEXTURE_RUN)
+        } catch (failure: Throwable) {
+            ownedMaterials?.let(::destroy)
+            throw failure
+        }
         writeImage(set, index, image.view)
+        if (ownedMaterials != null) {
+            writeImage(set, index + 1, ownedMaterials.normalAo.view)
+            writeImage(set, index + 2, ownedMaterials.material.view)
+            materialTextures[index] = ownedMaterials
+        }
         indices[view] = index
         return index
+    }
+
+    private fun createMaterialTextures(images: FeatureMaterialImages): MaterialTextures {
+        val normalAo = createCompositeTexture(images.width, images.height, rgba(images.normalAo))
+        val material = try {
+            createCompositeTexture(images.width, images.height, rgba(images.material))
+        } catch (failure: Throwable) {
+            destroyOwnedTexture(normalAo)
+            throw failure
+        }
+        return MaterialTextures(normalAo, material)
+    }
+
+    private fun rgba(argb: IntArray): ByteArray = ByteBuffer.allocate(argb.size * Int.SIZE_BYTES).also { bytes ->
+        val words = bytes.asIntBuffer()
+        for (pixel in argb) words.put(Integer.rotateLeft(pixel, Byte.SIZE_BITS))
+    }.array()
+
+    private fun destroy(textures: MaterialTextures) {
+        destroyOwnedTexture(textures.normalAo)
+        destroyOwnedTexture(textures.material)
     }
 
     fun noteViewClosed() {
@@ -152,19 +200,26 @@ internal class TracerTextureArray(
     fun retireClosedViews(retireToken: GpuCompletionToken? = null): IntArray {
         if (!viewClosed.get()) return NO_CLOSED_INDICES
         viewClosed.getAndSet(false)
+        val lastSubmission = context.lastSubmittedToken()
+        val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
         val iterator = indices.entries.iterator()
         val retired = IntArrayList()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (!entry.key.isClosed) continue
-            retired.add(entry.value)
+            val index = entry.value
+            retired.add(index)
+            val textures = materialTextures.remove(index)
+            if (textures != null) {
+                retired.add(index + 1)
+                retired.add(index + 2)
+                context.retire(lastUse) { destroy(textures) }
+            }
             iterator.remove()
         }
         if (retired.size == 0) return NO_CLOSED_INDICES
         val closedIndices = retired.toIntArray()
         invalidationEpoch++
-        val lastSubmission = context.lastSubmittedToken()
-        val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
         retiredIndices.addLast(RetiredIndices(lastUse, closedIndices))
         return closedIndices
     }
@@ -201,6 +256,8 @@ internal class TracerTextureArray(
         indices.clear()
         for (entry in composites.values) destroyOwnedTexture(entry.texture)
         composites.clear()
+        materialTextures.values.forEach(::destroy)
+        materialTextures.clear()
         retiredIndices.clear()
         freeIndices.clear()
         nextIndex = RESERVED_TEXTURE_COUNT
@@ -389,7 +446,7 @@ internal class TracerTextureArray(
             // The geometric series of pending pools must fit maxUpdateAfterBindDescriptorsInAllPools.
             java.lang.Long.highestOneBit(indexing.maxUpdateAfterBindDescriptorsInAllPools().toUInt().toLong() / 2),
             maintenance.maxPerSetDescriptors().toUInt().toLong(),
-            Int.MAX_VALUE.toLong(),
+            TriangleRecord.FEATURE_TEXTURE_CAPACITY.toLong(),
         ).also {
             check(it >= RESERVED_TEXTURE_COUNT) { "Device cannot bind the tracer's reserved sampled-image descriptors" }
         }.toInt()
@@ -400,11 +457,14 @@ internal class TracerTextureArray(
         val white = whiteTexture
         val ownedComposites = composites.values.map { it.texture }
         composites.clear()
+        val ownedMaterials = materialTextures.values.toList()
+        materialTextures.clear()
         context.retire(context.lastSubmittedToken()) {
             if (allocation != null) VK10.vkDestroyDescriptorPool(device, allocation.pool, null)
             VK10.vkDestroyDescriptorSetLayout(device, layout, null)
             if (white != null) destroyOwnedTexture(white)
             for (texture in ownedComposites) destroyOwnedTexture(texture)
+            ownedMaterials.forEach(::destroy)
         }
     }
 
@@ -412,6 +472,7 @@ internal class TracerTextureArray(
         const val WHITE_TEXTURE_INDEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX + 1
         private const val RESERVED_TEXTURE_COUNT = WHITE_TEXTURE_INDEX + 1
         private const val MIN_INITIAL_CAPACITY = 64
+        private const val MATERIAL_TEXTURE_RUN = 3
         private val NO_CLOSED_INDICES = IntArray(0)
     }
 }

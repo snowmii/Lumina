@@ -50,7 +50,10 @@ vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, floa
     if (frac <= 1.0e-3 || lodHi <= lodLo) return lo;
     vec4 hi = textureLod(atlas, vec3(uv, float(layer)), lodHi);
     if (layer == 1) {
-        return vec4(mix(lo.rg, luminaDecodeMaterialProperties(hi).rg, frac), lo.ba);
+        vec4 hiProps = luminaDecodeMaterialProperties(hi);
+        float emission = (lo.g > 254.5 / 255.0 || hiProps.g > 254.5 / 255.0)
+            ? 1.0 : mix(lo.g, hiProps.g, frac);
+        return vec4(mix(lo.r, hiProps.r, frac), emission, lo.ba);
     }
     return mix(lo, hi, frac);
 }
@@ -90,7 +93,10 @@ void luminaSampleMaterialLayersLod(
         vec4 normalAoHi = textureLod(atlas, vec3(mapped.uv, 0.0), lodHi);
         vec4 materialPropsHi = textureLod(atlas, vec3(mapped.uv, 1.0), lodHi);
         normalAo = mix(normalAo, normalAoHi, frac);
-        materialProps.rg = mix(materialProps.rg, luminaDecodeMaterialProperties(materialPropsHi).rg, frac);
+        vec4 decodedHi = luminaDecodeMaterialProperties(materialPropsHi);
+        materialProps.r = mix(materialProps.r, decodedHi.r, frac);
+        materialProps.g = (materialProps.g > 254.5 / 255.0 || decodedHi.g > 254.5 / 255.0)
+            ? 1.0 : mix(materialProps.g, decodedHi.g, frac);
     }
 #endif
 }

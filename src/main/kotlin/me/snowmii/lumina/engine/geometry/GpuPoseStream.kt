@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine.geometry
 
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.material.EmissiveSprites
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
@@ -91,6 +92,7 @@ internal class CachedItemGroup(
     val renderTypeGlint: RenderType,
     val renderTypeSpecial: RenderType,
     val tintIndex: Int,
+    val lightEmission: Int,
     val shape: GpuPoseShape,
 ) {
     fun renderType(foilType: ItemStackRenderState.FoilType): RenderType = when (foilType) {
@@ -100,7 +102,7 @@ internal class CachedItemGroup(
     }
 }
 
-internal class CachedBlockPartGroup(val tintIndex: Int, val shape: GpuPoseShape)
+internal class CachedBlockPartGroup(val tintIndex: Int, val lightEmission: Int, val shape: GpuPoseShape)
 
 internal class GpuPoseBucket {
     var count = 0
@@ -280,15 +282,6 @@ internal class GpuPoseStream {
     val triangleCount: Int get() = opaque.triangleCount + nonOpaque.triangleCount + particles.triangleCount
     val isEmpty: Boolean get() = opaque.count == 0 && nonOpaque.count == 0 && particles.count == 0
 
-    fun add(
-        cube: ModelPart.Cube, transform: Matrix4fc,
-        material: FeatureMaterial, tint: Int, emission: Float, mapping: UvMapping? = null,
-        offsetX: Float = 0f, offsetY: Float = 0f, offsetZ: Float = 0f,
-    ): Boolean {
-        val shape = shapeForCube(cube, mapping) ?: return false
-        return addShape(shape, transform, material, tint, emission, offsetX, offsetY, offsetZ)
-    }
-
     fun addShape(
         shape: GpuPoseShape, transform: Matrix4fc,
         material: FeatureMaterial, tint: Int, emission: Float,
@@ -330,7 +323,7 @@ internal class GpuPoseStream {
             blockPartShapes.clear()
         }
 
-        private fun shapeForCube(cube: ModelPart.Cube, mapping: UvMapping?): GpuPoseShape? {
+        internal fun shapeForCube(cube: ModelPart.Cube, mapping: UvMapping?): GpuPoseShape? {
             if (mapping == null) {
                 val cached = cubeShapes[cube]
                 if (cached != null || cubeShapes.containsKey(cube)) return cached
@@ -361,8 +354,15 @@ internal class GpuPoseStream {
 
         private data class ItemKey(
             val none: RenderType, val glint: RenderType, val special: RenderType,
-            val tintIndex: Int,
+            val tintIndex: Int, val lightEmission: Int,
         )
+
+        private data class BlockPartKey(val tintIndex: Int, val lightEmission: Int)
+
+        private fun quadEmission(quad: BakedQuad): Int {
+            val info = quad.materialInfo()
+            return maxOf(info.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(info.sprite()))
+        }
 
         private fun buildItemGroups(itemQuads: ItemQuads): List<CachedItemGroup>? {
             val all = itemQuads.all()
@@ -374,32 +374,34 @@ internal class GpuPoseStream {
                 val key = ItemKey(
                     info.itemRenderType(), info.itemGlintRenderType(), info.itemGlintSpecialRenderType(),
                     if (info.isTinted) info.tintIndex() else -1,
+                    quadEmission(quad),
                 )
                 byKey.getOrPut(key) { ArrayList() }.add(quad)
             }
             val result = ArrayList<CachedItemGroup>(byKey.size)
             for ((key, quads) in byKey) {
                 val shape = GpuPoseShape.captureBakedQuads(quads) ?: return null
-                result.add(CachedItemGroup(key.none, key.glint, key.special, key.tintIndex, shape))
+                result.add(CachedItemGroup(key.none, key.glint, key.special, key.tintIndex, key.lightEmission, shape))
             }
             return result
         }
 
-                private fun buildBlockPartGroups(part: BlockStateModelPart): List<CachedBlockPartGroup>? {
-            val byTint = LinkedHashMap<Int, ArrayList<BakedQuad>>(2)
+        private fun buildBlockPartGroups(part: BlockStateModelPart): List<CachedBlockPartGroup>? {
+            val byKey = LinkedHashMap<BlockPartKey, ArrayList<BakedQuad>>(2)
             fun collect(quads: List<BakedQuad>) {
                 for (i in 0 until quads.size) {
                     val quad = quads[i]
-                    byTint.getOrPut(quad.materialInfo().tintIndex()) { ArrayList() }.add(quad)
+                    val key = BlockPartKey(quad.materialInfo().tintIndex(), quadEmission(quad))
+                    byKey.getOrPut(key) { ArrayList() }.add(quad)
                 }
             }
             for (dir in DIRECTIONS) collect(part.getQuads(dir))
             collect(part.getQuads(null))
-            if (byTint.isEmpty()) return emptyList()
-            val result = ArrayList<CachedBlockPartGroup>(byTint.size)
-            for ((tintIndex, quads) in byTint) {
+            if (byKey.isEmpty()) return emptyList()
+            val result = ArrayList<CachedBlockPartGroup>(byKey.size)
+            for ((key, quads) in byKey) {
                 val shape = GpuPoseShape.captureBakedQuads(quads) ?: return null
-                result.add(CachedBlockPartGroup(tintIndex, shape))
+                result.add(CachedBlockPartGroup(key.tintIndex, key.lightEmission, shape))
             }
             return result
         }

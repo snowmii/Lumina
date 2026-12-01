@@ -11,6 +11,8 @@ import me.snowmii.lumina.FloatingTextMode
 import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.material.EmissiveSprites
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import me.snowmii.lumina.mixin.accessor.RenderSetupAccessor
 import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
 import me.snowmii.lumina.mixin.accessor.TextureBindingAccessor
@@ -61,6 +63,7 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.item.ItemDisplayContext
 import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import net.minecraft.world.phys.shapes.VoxelShape
@@ -131,6 +134,7 @@ internal class FeatureCapture {
     private val resolvedItemGroups = ArrayList<ResolvedCaptureMaterial>(4)
     private var movingBlockForceOpaque = false
     private var movingBlockForceTranslucent = false
+    private var movingBlockState: BlockState? = null
     private val movingBlockOutput = BlockQuadOutput { x, y, z, quad, instance ->
         modelPose.pushPose()
         try {
@@ -145,7 +149,15 @@ internal class FeatureCapture {
                 ChunkSectionLayer.CUTOUT -> RenderTypes.cutoutMovingBlock()
                 ChunkSectionLayer.TRANSLUCENT -> RenderTypes.translucentMovingBlock()
             }
-            selectRenderType(renderType).putBakedQuad(modelPose.last(), quad, instance)
+            val state = movingBlockState
+            val blockEmission = if (state != null && state.lightEmission > 0 &&
+                EmissiveSprites.isEmissive(state, quad.materialInfo().sprite())
+            ) {
+                state.lightEmission / MAX_LIGHT_LEVEL
+            } else {
+                0f
+            }
+            selectRenderType(renderType, extraEmission = blockEmission).putBakedQuad(modelPose.last(), quad, instance)
         } finally {
             modelPose.popPose()
         }
@@ -158,6 +170,7 @@ internal class FeatureCapture {
         private set
     private var floatingGlyphs = false
     private var displayEmission = 0f
+    private var entityEmission = 0f
     private var activeParticleMaterial = 0
     private var particleOffsetX = 0f
     private var particleOffsetY = 0f
@@ -166,7 +179,8 @@ internal class FeatureCapture {
         x, y, z, qx, qy, qz, qw, scale, u0, u1, v0, v1, color, light ->
         sink.addParticle(
             x + particleOffsetX, y + particleOffsetY, z + particleOffsetZ,
-            scale, qx, qy, qz, qw, u0, u1, v0, v1, activeParticleMaterial, color, light,
+            scale, qx, qy, qz, qw, u0, u1, v0, v1, activeParticleMaterial, color,
+            SelfEmissionProbe.particleEmissionFromZeroAmbientLight(light),
         )
     }
     private val glyphPose = Matrix4f()
@@ -206,6 +220,7 @@ internal class FeatureCapture {
         textures = null
         clearLastConsumer()
         worldEntities.clear()
+        entitySelfEmissions.clear()
         extractedViewer = null
         extractedViewerState = null
     }
@@ -215,6 +230,7 @@ internal class FeatureCapture {
         clearLastConsumer()
         floatingGlyphs = false
         displayEmission = 0f
+        entityEmission = 0f
         capturingViewer = false
         active.set(this)
     }
@@ -257,9 +273,11 @@ internal class FeatureCapture {
         val level = mc.gameRenderer.gameRenderState().levelRenderState
         val isText = renderState is TextDisplayEntityRenderState
         val emission = displayBrightnessEmission(renderState)
-        if (isText != floatingGlyphs || emission != displayEmission) {
+        val selfEmission = entitySelfEmissions[renderState] ?: 0f
+        if (isText != floatingGlyphs || emission != displayEmission || selfEmission != entityEmission) {
             floatingGlyphs = isText
             displayEmission = emission
+            entityEmission = selfEmission
             clearLastConsumer()
         }
         pose.setIdentity()
@@ -269,9 +287,10 @@ internal class FeatureCapture {
                 renderState.x - originX, renderState.y - originY, renderState.z - originZ, pose, directCollector,
             )
         } finally {
-            if (floatingGlyphs || displayEmission != 0f) {
+            if (floatingGlyphs || displayEmission != 0f || entityEmission != 0f) {
                 floatingGlyphs = false
                 displayEmission = 0f
+                entityEmission = 0f
                 clearLastConsumer()
             }
         }
@@ -286,6 +305,7 @@ internal class FeatureCapture {
         clearLastConsumer()
         floatingGlyphs = renderState is TextDisplayEntityRenderState
         displayEmission = displayBrightnessEmission(renderState)
+        entityEmission = entitySelfEmissions[renderState] ?: 0f
         capturingViewer = true
         active.set(this)
         pose.setIdentity()
@@ -327,6 +347,7 @@ internal class FeatureCapture {
         active.set(null)
         floatingGlyphs = false
         displayEmission = 0f
+        entityEmission = 0f
         capturingViewer = false
         clearLastConsumer()
         patterns.clear()
@@ -338,11 +359,6 @@ internal class FeatureCapture {
         val binding: Any = (setup as RenderSetupAccessor).`lumina$getTextures`()[COLOR_TEXTURE]
             ?: return null
         return (binding as TextureBindingAccessor).`lumina$getLocation`()
-    }
-
-    private fun textureIndex(location: Identifier): Int {
-        val view = mc.textureManager.getTexture(location).textureView
-        return if (view.isClosed) NO_TEXTURE else checkNotNull(textures).register(view)
     }
 
     private fun captureMaterial(type: RenderType): ResolvedCaptureMaterial {
@@ -360,11 +376,15 @@ internal class FeatureCapture {
         }
         val portal = matFlags and MAT_PORTAL != 0
         val texture = if (portal) null else textureLocation(type)
-        val view = texture?.let { mc.textureManager.getTexture(it).textureView }
+        val textureObject = texture?.let(mc.textureManager::getTexture)
+        val view = textureObject?.textureView
+        val textures = checkNotNull(textures)
         val index = when {
             view == null -> TracerTextureArray.WHITE_TEXTURE_INDEX
             view.isClosed -> NO_TEXTURE
-            else -> checkNotNull(textures).register(view)
+            else -> textures.register(view) {
+                PbrMaterialAtlases.featureMaterialImages(mc.resourceManager, texture, textureObject)
+            }
         }
         val guardianBeam = texture == guardianBeamTexture
         val blended = type.hasBlending()
@@ -374,39 +394,54 @@ internal class FeatureCapture {
             pipeline.shaderDefines.values().containsKey(ALPHA_CUTOUT))
         val grayscale = matFlags and MAT_GRAYSCALE != 0
         val base = if (index == NO_TEXTURE) null else
-            FeatureMaterial(index, cutout = cutout, grayscale = grayscale, translucent = translucent)
+            FeatureMaterial(index, cutout = cutout, grayscale = grayscale, translucent = translucent,
+                materialTextures = textures.hasMaterialTextures(index))
         val alpha = base?.copy(flags = TerrainLayout.VERTEX_ALPHA_FLAG)
         return ResolvedCaptureMaterial(view, base, alpha, topology, matFlags, guardianBeam)
     }
 
-    private fun selectRenderType(type: RenderType, forceEmissive: Boolean = false): VertexConsumer {
-        if (!forceEmissive && type === lastRenderType) return lastConsumer
-        return selectResolved(type, captureMaterial(type), forceEmissive)
+    private fun FeatureMaterial?.withDirectRadiance(direct: Boolean): FeatureMaterial? =
+        if (direct) this?.copy(directRadiance = true) else this
+
+    private fun selectRenderType(
+        type: RenderType, forceEmissive: Boolean = false, extraEmission: Float = 0f,
+    ): VertexConsumer {
+        if (!forceEmissive && extraEmission == 0f && type === lastRenderType) return lastConsumer
+        return selectResolved(type, captureMaterial(type), forceEmissive, extraEmission)
     }
 
     private fun selectResolved(
-        type: RenderType, resolved: ResolvedCaptureMaterial, forceEmissive: Boolean = false,
+        type: RenderType,
+        resolved: ResolvedCaptureMaterial,
+        forceEmissive: Boolean = false,
+        extraEmission: Float = 0f,
     ): VertexConsumer {
         val matFlags = resolved.flags
+        val direct = usesDirectRadiance(resolved, forceEmissive, extraEmission)
         val consumer = sink.select(
-            material = resolved.material,
-            alphaMaterial = resolved.alphaMaterial,
+            material = resolved.material.withDirectRadiance(direct),
+            alphaMaterial = resolved.alphaMaterial.withDirectRadiance(direct),
             surfaceOffset = matFlags and MAT_SURFACE_OFFSET != 0,
-            emissionLevel = resolvedEmission(resolved, forceEmissive),
+            emissionLevel = resolvedEmission(resolved, forceEmissive, extraEmission),
             topology = resolved.topology,
             wrapV = matFlags and MAT_WRAP_V != 0 || resolved.guardianBeam,
             emissiveOnFullBright = !floatingGlyphs && matFlags and MAT_TEXT_PIPELINE != 0,
             defaultTint = if (matFlags and MAT_PORTAL != 0) portalTint else -1,
         )
         lastRenderType = type.takeIf {
-            !forceEmissive && resolved.topology == PrimitiveTopology.QUADS && resolved.view?.isClosed != true
+            !forceEmissive && extraEmission == 0f && resolved.topology == PrimitiveTopology.QUADS &&
+                resolved.view?.isClosed != true
         }
         lastConsumer = consumer
         return consumer
     }
 
-    private fun tintedMaterial(resolved: ResolvedCaptureMaterial, base: FeatureMaterial, color: Int): FeatureMaterial =
-        if (ARGB.alpha(color) == 255) base else resolved.alphaMaterial ?: base
+    private fun tintedMaterial(
+        resolved: ResolvedCaptureMaterial, color: Int, directRadiance: Boolean,
+    ): FeatureMaterial? {
+        val chosen = if (ARGB.alpha(color) == 255) resolved.material else resolved.alphaMaterial ?: resolved.material
+        return chosen.withDirectRadiance(directRadiance)
+    }
 
     private fun clearLastConsumer() {
         lastRenderType = null
@@ -440,11 +475,13 @@ internal class FeatureCapture {
                     for (i in 0 until groups.size) {
                         val group = groups[i]
                         val resolved = resolvedItemGroups[i]
-                        val base = resolved.material ?: continue
+                        val groupEmission = group.lightEmission / MAX_LIGHT_LEVEL
+                        val direct = usesDirectRadiance(resolved, extraEmission = groupEmission)
                         val color = tintLayers.getOrElse(group.tintIndex) { -1 }
-                        val material = tintedMaterial(resolved, base, color)
+                        val material = tintedMaterial(resolved, color, direct) ?: continue
                         sink.placeShape(
-                            group.shape, matrix, material, color, resolvedEmission(resolved),
+                            group.shape, matrix, material, color,
+                            resolvedEmission(resolved, extraEmission = groupEmission),
                             validateTransform = false,
                         )
                     }
@@ -476,10 +513,9 @@ internal class FeatureCapture {
         tintLayers: IntArray, light: Int, overlay: Int,
     ) {
         val resolved = captureMaterial(renderType)
-        val base = resolved.material ?: return
+        if (resolved.material == null) return
         val matrix = pose.pose()
         val canPose = canGpuPoseMatrix(matrix) && canGpuPoseResolved(resolved)
-        val emission = if (canPose) resolvedEmission(resolved) else 0f
         var consumer: VertexConsumer? = null
         for (partIndex in 0 until parts.size) {
             val part = parts[partIndex]
@@ -487,9 +523,15 @@ internal class FeatureCapture {
             if (groups != null) {
                 for (i in 0 until groups.size) {
                     val group = groups[i]
+                    val groupEmission = group.lightEmission / MAX_LIGHT_LEVEL
+                    val direct = usesDirectRadiance(resolved, extraEmission = groupEmission)
                     val color = tintLayers.getOrElse(group.tintIndex) { -1 }
-                    val material = tintedMaterial(resolved, base, color)
-                    sink.placeShape(group.shape, matrix, material, color, emission, validateTransform = false)
+                    val material = tintedMaterial(resolved, color, direct) ?: continue
+                    sink.placeShape(
+                        group.shape, matrix, material, color,
+                        resolvedEmission(resolved, extraEmission = groupEmission),
+                        validateTransform = false,
+                    )
                 }
                 continue
             }
@@ -593,12 +635,17 @@ internal class FeatureCapture {
         val model = mc.modelManager.blockStateModelSet.get(blockState)
         movingBlockForceOpaque = ModelBlockRenderer.forceOpaque(options.cutoutLeaves, blockState)
         movingBlockForceTranslucent = model.hasMaterialFlag(BakedQuad.FLAG_TRANSLUCENT)
+        movingBlockState = blockState
         modelPose.setIdentity()
         modelPose.mulPose(pose.last().pose())
-        renderer.tesselateBlock(
-            movingBlockOutput, 0f, 0f, 0f, state, state.blockPos, blockState, model,
-            blockState.getSeed(state.randomSeedPos),
-        )
+        try {
+            renderer.tesselateBlock(
+                movingBlockOutput, 0f, 0f, 0f, state, state.blockPos, blockState, model,
+                blockState.getSeed(state.randomSeedPos),
+            )
+        } finally {
+            movingBlockState = null
+        }
     }
 
     private fun canGpuPoseMatrix(matrix: Matrix4fc): Boolean =
@@ -609,13 +656,23 @@ internal class FeatureCapture {
             resolved.flags and (MAT_SURFACE_OFFSET or MAT_WRAP_V or MAT_GRAYSCALE or MAT_TEXT_PIPELINE) == 0 &&
             !resolved.guardianBeam
 
-    private fun resolvedEmission(resolved: ResolvedCaptureMaterial, forceEmissive: Boolean = false): Float {
-        val emissive = !floatingGlyphs && (forceEmissive || resolved.flags and MAT_EMISSIVE != 0 || resolved.guardianBeam)
-        return when {
-            emissive -> 1f
-            displayEmission > 0f -> -displayEmission
-            else -> 0f
-        }
+    private fun blockLightEmission(
+        resolved: ResolvedCaptureMaterial, forceEmissive: Boolean = false, extraEmission: Float = 0f,
+    ): Float {
+        if (floatingGlyphs) return 0f
+        val pipelineEmissive = forceEmissive || resolved.flags and MAT_EMISSIVE != 0 || resolved.guardianBeam
+        return maxOf(if (pipelineEmissive) 1f else 0f, entityEmission, extraEmission)
+    }
+
+    private fun usesDirectRadiance(
+        resolved: ResolvedCaptureMaterial, forceEmissive: Boolean = false, extraEmission: Float = 0f,
+    ): Boolean = displayEmission > 0f && blockLightEmission(resolved, forceEmissive, extraEmission) <= 0f
+
+    private fun resolvedEmission(
+        resolved: ResolvedCaptureMaterial, forceEmissive: Boolean = false, extraEmission: Float = 0f,
+    ): Float {
+        val blockLight = blockLightEmission(resolved, forceEmissive, extraEmission)
+        return if (blockLight > 0f) blockLight else displayEmission
     }
 
     private fun emitBakedQuads(
@@ -664,9 +721,11 @@ internal class FeatureCapture {
             if (capturingViewer || floatingTextMode != FloatingTextMode.RAYTRACED || attachment == null) return
             val prevFloating = floatingGlyphs
             val prevEmission = displayEmission
-            if (!prevFloating || prevEmission != 0f) {
+            val prevEntityEmission = entityEmission
+            if (!prevFloating || prevEmission != 0f || prevEntityEmission != 0f) {
                 floatingGlyphs = true
                 displayEmission = 0f
+                entityEmission = 0f
                 clearLastConsumer()
             }
             pose.pushPose()
@@ -686,9 +745,10 @@ internal class FeatureCapture {
                 )
             } finally {
                 pose.popPose()
-                if (!prevFloating || prevEmission != 0f) {
+                if (!prevFloating || prevEmission != 0f || prevEntityEmission != 0f) {
                     floatingGlyphs = prevFloating
                     displayEmission = prevEmission
+                    entityEmission = prevEntityEmission
                     clearLastConsumer()
                 }
             }
@@ -758,12 +818,13 @@ internal class FeatureCapture {
         override fun submitQuadParticleGroup(particles: QuadParticleRenderState) {
             clearLastConsumer()
             val reader = particles as ParticleLayerReader
-            val particleFlags = (TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG) shl
-                DirectFeatureSink.MATERIAL_FLAGS_SHIFT
+            val textures = checkNotNull(textures)
             for (layer in particles.layers()) {
-                val texIndex = textureIndex(layer.textureAtlasLocation())
-                if (texIndex == NO_TEXTURE) continue
-                activeParticleMaterial = (texIndex and DirectFeatureSink.MATERIAL_INDEX_MASK) or particleFlags
+                val view = mc.textureManager.getTexture(layer.textureAtlasLocation()).textureView
+                if (view.isClosed) continue
+                val texIndex = textures.register(view)
+                activeParticleMaterial = TriangleRecord.featureMaterialBits(texIndex,
+                    TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG)
                 reader.`lumina$forEachParticle`(layer, particleCollector)
             }
             clearLastConsumer()
@@ -856,6 +917,7 @@ internal class FeatureCapture {
         }
         private val active = ThreadLocal<FeatureCapture>()
         private val worldEntities = ArrayList<EntityRenderState>()
+        private val entitySelfEmissions = IdentityHashMap<EntityRenderState, Float>()
         private var extractedViewer: Entity? = null
         private var extractedViewerState: EntityRenderState? = null
 
@@ -899,12 +961,20 @@ internal class FeatureCapture {
         @JvmStatic
         fun beginEntityExtraction(viewer: Entity?) {
             worldEntities.clear()
+            entitySelfEmissions.clear()
             extractedViewer = viewer
             extractedViewerState = null
         }
 
         @JvmStatic
-        fun rememberEntity(state: EntityRenderState, entity: Entity, role: EntityCaptureRole) {
+        @JvmOverloads
+        fun rememberEntity(
+            state: EntityRenderState,
+            entity: Entity,
+            role: EntityCaptureRole,
+            selfEmission: Float = 0f,
+        ) {
+            if (selfEmission > 0f) entitySelfEmissions[state] = selfEmission
             if (entity === extractedViewer) {
                 if (role == EntityCaptureRole.RAYTRACE) extractedViewerState = state
             } else if (role == EntityCaptureRole.RAYTRACE) {

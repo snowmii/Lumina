@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.material.EmissiveSprites
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -26,11 +27,15 @@ internal data class FeatureMaterial(
     val grayscale: Boolean = false,
     val flags: Int = 0,
     val translucent: Boolean = false,
+    val materialTextures: Boolean = false,
+    val directRadiance: Boolean = false,
 ) {
     val triangleLayer = TriangleRecord.layerOf(translucent = translucent, cutout = cutout)
     val opaque = triangleLayer == TriangleRecord.LAYER_SOLID && flags and TerrainLayout.VERTEX_ALPHA_FLAG == 0
-    val packed = (textureIndex and DirectFeatureSink.MATERIAL_INDEX_MASK) or
-        ((flags or if (grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0) shl DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+    val packed = TriangleRecord.featureMaterialBits(textureIndex,
+        flags or (if (grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0) or
+            (if (materialTextures) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0) or
+            if (directRadiance) TerrainLayout.DIRECT_RADIANCE_FLAG else 0)
 }
 
 internal class DirectFeatureStream {
@@ -273,11 +278,10 @@ internal class DirectFeatureSink : VertexConsumer {
         x: Float, y: Float, z: Float, scale: Float,
         qx: Float, qy: Float, qz: Float, qw: Float,
         u0: Float, u1: Float, v0: Float, v1: Float,
-        packedMaterial: Int, argb: Int, light: Int,
+        packedMaterial: Int, argb: Int, emission: Float,
     ) {
         if (ARGB.alpha(argb) == 0) return
         val placements = placementStream ?: return
-        val emission = if (light == LightCoordsUtil.FULL_BRIGHT || light == GLOW_MAP_LIGHT) 1f else 0f
         placements.particles.add(
             x + streamX.toFloat(),
             y + streamY.toFloat(),
@@ -300,10 +304,10 @@ internal class DirectFeatureSink : VertexConsumer {
             surfaceOffset || wrapV || current.grayscale ||
             current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0) return false
         finishPrimitive()
+        val shape = GpuPoseStream.shapeForCube(cube, mapping) ?: return false
         val activeMat = activeMaterial(color)
         val abgr = ARGB.toABGR(color)
-        val emission = vertexLight(light)
-        return placements.add(cube, transform, activeMat, abgr, emission, mapping,
+        return placements.addShape(shape, transform, activeMat, abgr, vertexLight(light),
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
     }
 
@@ -479,12 +483,15 @@ internal class DirectFeatureSink : VertexConsumer {
         val uvC = c * UV_COMPONENTS
         if (!skipNormal) geometricNormal(a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS)
         TriangleRecord.writePackedTint(
-            quadRecords, 0, layer,
+            quadRecords, 0, layer or packedMaterial,
             uvs[uvA], uvs[uvA + 1], uvs[uvB], uvs[uvB + 1], uvs[uvC], uvs[uvC + 1],
             if (skipNormal) 0f else normal[0], if (skipNormal) 1f else normal[1], if (skipNormal) 0f else normal[2],
             triangleTint(a, b, c), triangleEmission(a, b, c),
         )
-        quadRecords[TriangleRecord.TANGENT_WORD] = packedMaterial
+        if (!skipNormal) {
+            TriangleRecord.writeTangent(quadRecords, 0,
+                positions, a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS, uvs, uvA, uvB, uvC)
+        }
     }
 
     private fun shareOrWriteQuadSecond(uv: Int, skipNormal: Boolean): Boolean {
@@ -514,12 +521,15 @@ internal class DirectFeatureSink : VertexConsumer {
         val completeQuad = topology == PrimitiveTopology.QUADS
         if (completeQuad) finishPrimitive()
         val matrix = pose.pose()
-        val lightEmission = if (emissiveOnFullBright) quad.materialInfo().lightEmission() else 0
+        val info = quad.materialInfo()
+        val quadEmission = maxOf(info.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(info.sprite())) / MAX_LIGHT_LEVEL
+        val lightEmission = if (emissiveOnFullBright) info.lightEmission() else 0
         for (corner in 0..<BakedQuad.VERTEX_COUNT) {
             matrix.transformPosition(quad.position(corner), transformedPosition)
             val uv = quad.packedUV(corner)
-            val emitted = if (emissiveOnFullBright) vertexLight(instance.getLightCoordsWithEmission(corner, lightEmission))
+            val baseEmitted = if (emissiveOnFullBright) vertexLight(instance.getLightCoordsWithEmission(corner, lightEmission))
                 else emissionLevel
+            val emitted = maxOf(baseEmitted, quadEmission)
             if (!completeQuad) finishVertex()
             val destination = if (completeQuad) corner else corners
             storeVertex(destination, transformedPosition.x, transformedPosition.y, transformedPosition.z,
@@ -618,11 +628,10 @@ internal class DirectFeatureSink : VertexConsumer {
 
     companion object {
         private const val WHITE_TINT = -1
+        private const val MAX_LIGHT_LEVEL = 15f
         private const val CHANNEL_MAX = (1 shl Byte.SIZE_BITS) - 1
         private const val TRIANGLE_CHANNEL_MAX = TRIANGLE_CORNERS * CHANNEL_MAX.toFloat()
         private const val GLOW_MAP_LIGHT = LightCoordsUtil.FULL_BRIGHT - ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT
-        const val MATERIAL_INDEX_MASK = 0x00FFFFFF
-        const val MATERIAL_FLAGS_SHIFT = 24
         // Clears LUMINA_RAY_ORIGIN_MAX (0.001) in rt_query.glsl so wall-mounted polygon-offset surfaces
         // stay cleanly in front of coplanar block faces behind them.
         private const val SURFACE_DEPTH_OFFSET = 0.002f

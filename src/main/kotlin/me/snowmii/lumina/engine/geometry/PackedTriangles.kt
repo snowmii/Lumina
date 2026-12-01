@@ -162,17 +162,6 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         solidPositions.clear()
     }
 
-    fun buildHw(): PackedTriangles {
-        if (count == 0) return PackedTriangles.EMPTY
-        return PackedTriangles(
-            count,
-            posUvLight.copyOf(count * PackedTriangles.FLOATS_PER_TRI),
-            meta.copyOf(count),
-            rainCorners.copyOf(count),
-            pairedStarts.clone() as BitSet,
-        )
-    }
-
     internal fun borrowHw(): PackedTriangles =
         if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners, pairedStarts)
 

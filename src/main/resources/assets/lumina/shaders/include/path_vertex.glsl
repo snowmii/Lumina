@@ -66,14 +66,16 @@ PathVertex vertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIn
     }
     v.material = hitSurface.material;
     v.subsurface = 0.0;
-    if (hit.blockMaterial && (!hit.thin || !subsurfaceEnabled())) {
-        if (!hit.thin && subsurfaceEnabled()) {
+    if (hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE && (!hit.thin || !subsurfaceEnabled())) {
+        if (hit.blockMaterial && !hit.thin && subsurfaceEnabled()) {
             v.subsurface = clamp(v.material.diffuseWeight, 0.0, 1.0) * clamp(v.material.transmissionWeight, 0.0, 1.0);
             v.material.diffuseWeight = clamp(v.material.diffuseWeight, 0.0, 1.0) - v.subsurface;
         }
         v.material.transmissionWeight = 0.0;
     }
-    if (hit.blockMaterial && hit.emissionLevel < 0.0) hit.emissionLevel = -hit.emissionLevel * hitSurface.atlasEmission;
+    if (!hit.directRadiance && (hit.emissionLevel > 0.0 || !hit.blockMaterial)) {
+        hit.emissionLevel = luminaCombineEmission(hit.emissionLevel, hitSurface.atlasEmission);
+    }
     v.emission = evaluateHitEmission(hit, direction, blockLightIntensity);
     v.distance = hit.distance;
     v.valid = luminaFinite(v.position) && luminaFinite(v.shadingNormal) && luminaFinite(v.geometricNormal);
@@ -97,7 +99,10 @@ PathVertex subsurfaceExitVertex(vec3 exitPos, vec3 exitNormal) {
 PathVertex terminalVertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIntensity) {
     PathVertex v;
     v.position = hit.position;
-    if (hit.blockMaterial) hit.emissionLevel = luminaResolveEmissionLevel(hit.emissionLevel, hit.uv, hit.lod);
+    if (!hit.directRadiance && (hit.emissionLevel > 0.0 || (!hit.blockMaterial && hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE))) {
+        hit.emissionLevel = luminaCombineEmission(
+            hit.emissionLevel, luminaSampleHitAtlasEmission(hit.materialTexture, hit.uv, hit.lod));
+    }
     v.emission = evaluateHitEmission(hit, direction, blockLightIntensity);
     v.distance = hit.distance;
     v.valid = luminaFinite(v.position) && luminaFinite(normalize(hit.geometricNormal));
@@ -124,13 +129,9 @@ bool sharcFootprintEligible(float cameraDistance, float footprint) {
     return footprint >= SHARC_QUERY_FOOTPRINT_SCALE * float(1u << sharcLevel(cameraDistance));
 }
 
-uint sharcVertexEntry(vec3 position, vec3 geometricNormal, float linearRoughness, float cameraDistance, bool insert) {
-    if (linearRoughness < LUMINA_GLOSSY_ROUGHNESS) return SHARC_NONE;
-    return sharcFind(sharcKey(position, geometricNormal, sceneData.xyz, cameraDistance), insert);
-}
-
 uint sharcVertexEntry(PathVertex vertex, float cameraDistance, bool insert) {
-    return sharcVertexEntry(vertex.position, vertex.geometricNormal, vertex.material.linearRoughness, cameraDistance, insert);
+    if (vertex.material.linearRoughness < LUMINA_GLOSSY_ROUGHNESS) return SHARC_NONE;
+    return sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, cameraDistance), insert);
 }
 
 void storeRrSurfaceGuides(ivec2 pixel, vec3 guideNormal, float guideRoughness,
@@ -171,11 +172,6 @@ void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth, bool wri
         storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
     }
 }
-
-void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth) {
-    writePrimaryRrGuides(pixel, primary, depth, true);
-}
-
 
 bool specularGuideSurface(PathVertex vertex) {
     return vertex.valid && luminaGlossy(vertex.material);

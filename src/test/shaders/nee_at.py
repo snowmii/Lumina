@@ -344,8 +344,18 @@ uint luminaPixelSeed(uvec2 p, uint width, uint frame, uint passIndex) {
 float luminaNextFloat(inout uint seed) { return float(luminaPcg32(seed) >> 8u) * (1.0 / 16777216.0); }
 float luminaLuminance(vec3 c) { return dot(c, vec3(.2126, .7152, .0722)); }
 vec3 luminaSrgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(vec3(.04045), c)); }
-float luminaResolveEmissionLevel(float level, vec2 uv) {
-    return level >= 0.0 ? level : -level * textureLod(luminaMaterialAtlas, vec3(uv, 1.0), 0.0).g;
+const uint LUMINA_BLOCK_ATLAS_TEXTURE_INDEX = 0u;
+const uint LUMINA_NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
+float luminaCombineEmission(float emitterLevel, float atlasEmission) {
+    if (atlasEmission > 254.5 / 255.0) return max(emitterLevel, 0.0);
+    float scale = emitterLevel > 0.0 ? emitterLevel : 1.0;
+    return scale * atlasEmission * (255.0 / 254.0);
+}
+float luminaSampleHitAtlasEmission(uint materialTexture, vec2 uv, float lod) {
+    if (materialTexture == LUMINA_BLOCK_ATLAS_TEXTURE_INDEX) {
+        return textureLod(luminaMaterialAtlas, vec3(uv, 1.0), lod).g;
+    }
+    return 1.0;
 }
 vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
     return luminaSrgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * level;
@@ -416,7 +426,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         depth.bind_to_image(0, read=True, write=False)
         atlas = ctx.texture((1, 1), 4, struct.pack("4f", .8, .4, .2, 1), dtype="f4")
         atlas.use(1)
-        materials = ctx.texture_array((1, 1, 3), 4, struct.pack("12f", *([0.0] * 12)), dtype="f4")
+        materials = ctx.texture_array((1, 1, 3), 4, struct.pack("12f", *([1.0] * 12)), dtype="f4")
         materials.use(2)
         program["textures"].value = 1
         program["luminaMaterialAtlas"].value = 2
@@ -653,13 +663,13 @@ void main() {
     uint seed = luminaPcgHash(i + 1u);
     LuminaSurface m = luminaSurfaceFromPrimary(vec3(.5), vec3(0), 1.0, 1.0);
     vec3 n = vec3(0, 0, 1);
-    LuminaBsdfSample s = luminaSampleBsdf(m, n, n, seed);
+    LuminaBsdfSample s = luminaSampleBsdf(m, n, n, n, 1, 1, seed);
     results[i * 3u] = vec4(s.f * max(dot(n, s.direction), 0.0) / s.pdf, 0.0);
     m.diffuseWeight = 0.0;
-    s = luminaSampleBsdf(m, n, n, seed);
+    s = luminaSampleBsdf(m, n, n, n, 1, 1, seed);
     results[i * 3u + 1u] = vec4(s.pdf, luminaBsdfPdf(m, n, n, n), 0, 0);
     m.specularF0 = vec3(.9); m.linearRoughness = .25;
-    s = luminaSampleBsdf(m, n, n, seed);
+    s = luminaSampleBsdf(m, n, n, n, 1, 1, seed);
     vec3 thp = s.pdf > 0.0 ? s.f * max(dot(n, s.direction), 0.0) / s.pdf : vec3(0);
     results[i * 3u + 2u] = vec4(thp, s.pdf > 0.0 ? abs(s.pdf - luminaBsdfPdf(m, n, n, s.direction)) : 0.0);
 }

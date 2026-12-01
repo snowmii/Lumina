@@ -100,7 +100,7 @@ void main() {
             vec3 position = origin + direction * nearest.t;
             LuminaGeometryInfo geom = geometry[nearest.attr.x];
             LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
-            LuminaTriangle tri = luminaDecodeTriangleRecord(record);
+            LuminaTriangle tri = luminaDecodeTriangleRecord(record, (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u);
             vec3 geometric = tri.normal;
             vec2 uv = luminaTriangleHitUv(tri, nearest.bary, vec3(0.0));
             float footprint = coneWidth + nearest.t * coneSpread;
@@ -211,7 +211,7 @@ void main() {
             }
             bool bent = reflects || !pane;
             if (bent) direction = reflects ? reflected : event.refracted;
-            origin = luminaOffsetRayOrigin(position, geometric, direction);
+            origin = pathDielectricStepOrigin(position, geometric, direction, back && !reflects && !luminaInMedium);
             if (maxDist <= 0.0001) {
                 kind = LUMINA_NEAREST_MISS;
                 break;

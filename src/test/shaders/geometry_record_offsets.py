@@ -81,7 +81,7 @@ void main() {
     results[4]=hit.rainReach;
     results[5]=vec4(hit.uv1,hit.uv2);
     results[6]=vec4(float(hit.secondTri),luminaQuadRainReach(hit,vec2(0)),0.0,0.0);
-    results[7]=luminaRecordTexel(geometry[0], luminaLoadTriangleRecord(geometry[0],primitive).frame.y, uv, 0.0);
+    results[7]=luminaRecordTexel(geometry[0], luminaLoadTriangleRecord(geometry[0],primitive).uvFlags.w, uv, 0.0);
 }
 """
 
@@ -102,19 +102,26 @@ uv_scale = 1 << 15
 uv_codes = [round((i + .5) / 6 * uv_scale) for i in range(6)]
 rain = (3, 7, 11, 15)
 rain_flags = sum(value << (16 + 4 * corner) for corner, value in enumerate(rain))
-records = bytearray()
+own_texture_index_flags = 1 << 16
 du = uv_scale // 64
-for i, u in enumerate(uv_codes):
-    v0 = (uv_scale // 2) << 16
-    v1 = (uv_scale * 3 // 4) << 16
-    uv0, uv1, uv2 = u | v0, (u + du) | v0, (u + du) | v1
-    emission = struct.unpack("<I", struct.pack("<f", -i - .5))[0]
-    records.extend(struct.pack("<8I", uv0, uv1, uv2, rain_flags | i % 3, oct_normals[i], 1, 0xFFFFFFFF, emission))
-record_buffer = ctx.buffer(records)
-record_buffer.bind_to_storage_buffer(1)
+
+
+def record_buffer(upper_flags):
+    records = bytearray()
+    for i, u in enumerate(uv_codes):
+        v0 = (uv_scale // 2) << 16
+        v1 = (uv_scale * 3 // 4) << 16
+        uv0, uv1, uv2 = u | v0, (u + du) | v0, (u + du) | v1
+        emission = struct.unpack("<I", struct.pack("<f", i + .5))[0]
+        records.extend(struct.pack("<8I", uv0, uv1, uv2, upper_flags | i % 3, oct_normals[i], 0, 0xFFFFFFFF, emission))
+    return ctx.buffer(records)
+
+
 cases = 0
 for texture_flags in (0, 1):
     program["textureFlags"].value = texture_flags
+    record_buffer(own_texture_index_flags if texture_flags else rain_flags).bind_to_storage_buffer(1)
+    expected_rain = (0, 0, 0, 0) if texture_flags else rain
     for base, quads in ((0, 0), (1, 0), (3, 0), (0, 2), (1, 1), (3, 3)):
         for primitive in range(6 - base + quads):
             program["recordBase"].value = base
@@ -129,11 +136,11 @@ for texture_flags in (0, 1):
             u = uv_codes[index] / uv_scale
             right = u + du / uv_scale
             coords = (right, .75, u, .75, u, .5) if second else (u, .5, right, .5, right, .75)
-            expected = (*coords[:2], index % 3, -index - .5,
+            expected = (*coords[:2], index % 3, index + .5,
                         *coords[:2], index % 3, 1,
                         *([float(texture_flags == 0 and index % 3 == 2)] * 3), 0,
-                        *normals[index], 0, *(value / 15 for value in rain),
-                        *coords[2:], float(second), rain[2 if second else 0] / 15, 0, 0)
+                        *normals[index], 0, *(value / 15 for value in expected_rain),
+                        *coords[2:], float(second), expected_rain[2 if second else 0] / 15, 0, 0)
             assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(values, expected)), (base, quads, primitive, values, expected)
             cases += 1
 

@@ -25,16 +25,13 @@ public abstract class IronBarsBlockMixin extends CrossCollisionBlock {
     ) {
         if (!LuminaRenderState.buildingForRays()) return;
         boolean isPane = state.is(Blocks.GLASS_PANE) || state.getBlock() instanceof StainedGlassPaneBlock;
-        boolean isNeighborPane = neighborState.is(Blocks.GLASS_PANE) || neighborState.getBlock() instanceof StainedGlassPaneBlock;
-        if (isPane && isNeighborPane) {
-            if (!direction.getAxis().isHorizontal()) {
-                cir.setReturnValue(true);
-                return;
-            }
-            if (state.getValue(PROPERTY_BY_DIRECTION.get(direction)) &&
-                neighborState.getValue(PROPERTY_BY_DIRECTION.get(direction.getOpposite()))) {
-                cir.setReturnValue(true);
-            }
+        if (!isPane || !neighborState.is(state.getBlock())) return;
+        if (!direction.getAxis().isHorizontal()) {
+            boolean coversAllArms = (!state.getValue(NORTH) || neighborState.getValue(NORTH))
+                && (!state.getValue(SOUTH) || neighborState.getValue(SOUTH))
+                && (!state.getValue(EAST) || neighborState.getValue(EAST))
+                && (!state.getValue(WEST) || neighborState.getValue(WEST));
+            cir.setReturnValue(coversAllArms);
         }
     }
 }

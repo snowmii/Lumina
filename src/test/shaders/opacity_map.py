@@ -11,7 +11,7 @@ from glsl import function, load, moderngl
 query = load("include/rt_query.glsl")
 texture_flags = "\n".join(re.findall(r"^const uint LUMINA_(?:INDEXED|GRAYSCALE)_TEXTURE_FLAG = \d+u;$",
                                     query, re.MULTILINE))
-lookup = texture_flags + "\n" + function(query, "vec4 luminaTextureTexel(") + function(query, "float luminaCandidateAlpha(")
+lookup = texture_flags + "\n" + function(query, "vec4 luminaTextureTexel(")
 atlas_hit = load("include/lumina_atlas_hit.glsl")
 accept = function(atlas_hit, "bool luminaCutoutCovered(") + function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 header = """#version 430
@@ -29,7 +29,7 @@ void main() {
     LuminaGeometryInfo info;
     info.flags = 0u;
     info.textureIndex = 0u;
-    float alpha = luminaCandidateAlpha(info, (vec2(texel) + 0.5) / vec2(256.0, 1.0));
+    float alpha = luminaTextureTexel(info, (vec2(texel) + 0.5) / vec2(256.0, 1.0), 0.0).a;
     float layerType = cls == 0u ? 0.0 : (cls == 2u ? 2.0 : 1.0);
     bool opaque, transmits;
     luminaHitOpacity(vec4(0.0, 0.0, 0.0, alpha), layerType, opaque, transmits);

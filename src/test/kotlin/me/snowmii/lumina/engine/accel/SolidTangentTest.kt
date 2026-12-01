@@ -20,7 +20,7 @@ class SolidTangentTest {
             val builder = PackedTrianglesBuilder()
             builder.appendTri(vertices, uv, FloatArray(9) { 1f }, 0, 1, 2,
                 opaque = true, translucent = false, emissionLevel = 0f, cellIndex = 0)
-            val accel = packHwSectionAccel(builder.buildHw())
+            val accel = packHwSectionAccel(builder.borrowHw())
             val words = accel.attrs
             assertEquals(1, accel.opaqueTriCount)
             val flags = TriangleRecord.flags(words, 0)
@@ -42,7 +42,7 @@ class SolidTangentTest {
             opaque = false, translucent = false, emissionLevel = 0f, cellIndex = 0, cutout = true, deduplicate = false)
         builder.appendTri(vertices, mirroredUv, FloatArray(9) { 1f }, 0, 1, 2,
             opaque = false, translucent = true, emissionLevel = 0f, cellIndex = 0, deduplicate = false)
-        val accel = packHwSectionAccel(builder.buildHw())
+        val accel = packHwSectionAccel(builder.borrowHw())
         val solidTangent = accel.attrs[TriangleRecord.TANGENT_WORD]
         for (tri in 0..<3) {
             val base = tri * TriangleRecord.UINTS

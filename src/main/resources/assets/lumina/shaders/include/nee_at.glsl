@@ -189,15 +189,11 @@ vec3 atShadowTransmittance(vec3 position, vec3 geometricNormal, AtLightSample ch
     return atTransmittance(origin, toTarget / dist, atShadowDistance(dist, remaining));
 }
 
-vec3 atChosenEmitted(AtLightSample chosen, float sunTarget, float exposure) {
-    if (chosen.light >= AT_DISTANT) return atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * exposure;
-    if (chosen.light > 0u) return atSky(chosen.direction);
-    return luminaSunDiskRadiance(chosen.direction, sunDirection.xyz, sunTarget, celestialParams.z)
-        * luminaCachedCelestialTransmittance(false);
-}
-
 vec3 atChosenEmitted(AtLightSample chosen) {
-    return atChosenEmitted(chosen, atSunTarget(), max(cameraOffset.w, 0.0));
+    if (chosen.light >= AT_DISTANT) return atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * max(cameraOffset.w, 0.0);
+    if (chosen.light > 0u) return atSky(chosen.direction);
+    return luminaSunDiskRadiance(chosen.direction, sunDirection.xyz, atSunTarget(), celestialParams.z)
+        * luminaCachedCelestialTransmittance(false);
 }
 
 void atChosenPdfs(AtLightSample chosen, uint tile, int localCount, out float globalPdf, out float selectionSum) {

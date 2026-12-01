@@ -38,8 +38,10 @@ class FaceFlagsCaptureTest {
         skyAt: (BlockPos) -> Int = { 0 },
     ): Int {
         var flags = 0
+        lastTriangleCount = 0
         captureSectionQuads(region(states, skyAt), BlockPos.ZERO, publish = { borrowed ->
             lastTriangleCount = borrowed.count
+            if (borrowed.count == 0) return@captureSectionQuads
             val accel = packHwSectionAccel(borrowed)
             flags = accel.flags(0)
             assertEquals(
@@ -169,7 +171,8 @@ class FaceFlagsCaptureTest {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, states)
         assertEquals(TriangleRecord.FLAG_REFLECTIVE or TriangleRecord.FLAG_MEDIA_DIFFER, flags and TriangleRecord.THICKNESS_MASK.inv())
         val single = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to glass))
-        assertTrue(TriangleRecord.thicknessCode(flags) > TriangleRecord.thicknessCode(single))
+        fun thickness(f: Int) = (f and TriangleRecord.THICKNESS_MASK) ushr TriangleRecord.THICKNESS_SHIFT
+        assertTrue(thickness(flags) > thickness(single))
     }
 
     @Test
@@ -182,7 +185,117 @@ class FaceFlagsCaptureTest {
     @Test
     fun glassPaneIsThicknessCodeOne() {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to Blocks.GLASS_PANE.defaultBlockState()))
-        assertEquals(TriangleRecord.THICKNESS_PANE, TriangleRecord.thicknessCode(flags))
+        assertEquals(TriangleRecord.THICKNESS_PANE, (flags and TriangleRecord.THICKNESS_MASK) ushr TriangleRecord.THICKNESS_SHIFT)
         assertEquals(2, lastTriangleCount)
     }
+
+    @Test
+    fun copperGrateIsNotAGlassSeamAndDoesNotCullGlassPane() {
+        val grate = Blocks.COPPER_GRATE.weathering().unaffected().defaultBlockState()
+        val redGlass = Blocks.STAINED_GLASS.red().defaultBlockState()
+        val seamFlags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to redGlass, BlockPos(4, 4, 5) to grate))
+        assertEquals(0, seamFlags and TriangleRecord.FLAG_GLASS_SEAM)
+
+        capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to Blocks.GLASS_PANE.defaultBlockState(), BlockPos(4, 4, 5) to grate))
+        assertEquals(2, lastTriangleCount)
+    }
+
+    @Test
+    fun differentlyColoredGlassPanesKeepTheirSeamAndSameIceBlocksCullIt() {
+        val redPane = Blocks.STAINED_GLASS_PANE.red().defaultBlockState()
+        val bluePane = Blocks.STAINED_GLASS_PANE.blue().defaultBlockState()
+        capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to redPane, BlockPos(4, 4, 5) to bluePane))
+        assertEquals(2, lastTriangleCount)
+
+        val ice = Blocks.ICE.defaultBlockState()
+        capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to ice, BlockPos(4, 4, 5) to ice))
+        assertEquals(0, lastTriangleCount)
+    }
+
+    @Test
+    fun wallAndGroundGlowLichenCollapseToRoomFacingQuadWithMatchingEmission() {
+        val lichen = Blocks.GLOW_LICHEN.defaultBlockState()
+        val stone = Blocks.STONE.defaultBlockState()
+        val inset = 0.1f / 16f
+        val frontUvs = floatArrayOf(0.2f, 0.2f, 0.2f, 0.4f, 0.4f, 0.4f, 0.4f, 0.2f)
+        val rotatedBackUvs = floatArrayOf(0.4f, 0.4f, 0.4f, 0.2f, 0.2f, 0.2f, 0.2f, 0.4f)
+
+        val wallNorthIntoStone = floatArrayOf(
+            4f, 5f, 5f + inset,
+            4f, 4f, 5f + inset,
+            3f, 4f, 5f + inset,
+            3f, 5f, 5f + inset,
+        )
+        val wallSouthIntoRoom = floatArrayOf(
+            3f, 5f, 5f + inset,
+            3f, 4f, 5f + inset,
+            4f, 4f, 5f + inset,
+            4f, 5f, 5f + inset,
+        )
+        val groundDownIntoFloor = floatArrayOf(
+            3f, 4f + inset, 6f,
+            3f, 4f + inset, 5f,
+            4f, 4f + inset, 5f,
+            4f, 4f + inset, 6f,
+        )
+        val groundUpIntoRoom = floatArrayOf(
+            3f, 4f + inset, 5f,
+            3f, 4f + inset, 6f,
+            4f, 4f + inset, 6f,
+            4f, 4f + inset, 5f,
+        )
+
+        lateinit var wallPacked: PackedTriangles
+        captureSectionQuads(
+            region(mapOf(BlockPos(3, 4, 5) to lichen, BlockPos(3, 4, 4) to stone)),
+            BlockPos.ZERO,
+            publish = { wallPacked = it.copyForTest() },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.CUTOUT, wallNorthIntoStone.copyOf(), rotatedBackUvs.copyOf(), FloatArray(12) { 1f }, 7)
+            consumer.accept(ChunkSectionLayer.CUTOUT, wallSouthIntoRoom.copyOf(), frontUvs.copyOf(), FloatArray(12) { 1f }, 7)
+        }
+
+        lateinit var groundPacked: PackedTriangles
+        captureSectionQuads(
+            region(mapOf(BlockPos(3, 4, 5) to lichen, BlockPos(3, 3, 5) to stone)),
+            BlockPos.ZERO,
+            publish = { groundPacked = it.copyForTest() },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.CUTOUT, groundDownIntoFloor.copyOf(), rotatedBackUvs.copyOf(), FloatArray(12) { 1f }, 7)
+            consumer.accept(ChunkSectionLayer.CUTOUT, groundUpIntoRoom.copyOf(), frontUvs.copyOf(), FloatArray(12) { 1f }, 7)
+        }
+
+        assertEquals(2, wallPacked.count)
+        assertEquals(2, groundPacked.count)
+        assertTrue(PackedTriangles.thin(wallPacked.meta[0]))
+        assertTrue(PackedTriangles.thin(groundPacked.meta[0]))
+        assertEquals(PackedTriangles.cellIndex(wallPacked.meta[0]), PackedTriangles.cellIndex(groundPacked.meta[0]))
+        assertEquals(wallPacked.posUvLight[15], groundPacked.posUvLight[15])
+        assertEquals(frontUvs[0], groundPacked.posUvLight[9])
+        assertEquals(frontUvs[1], groundPacked.posUvLight[10])
+
+        val wallNormal = FloatArray(3)
+        val groundNormal = FloatArray(3)
+        TriangleRecord.geometricNormal(
+            wallPacked.posUvLight[0], wallPacked.posUvLight[1], wallPacked.posUvLight[2],
+            wallPacked.posUvLight[3], wallPacked.posUvLight[4], wallPacked.posUvLight[5],
+            wallPacked.posUvLight[6], wallPacked.posUvLight[7], wallPacked.posUvLight[8],
+            wallNormal,
+        )
+        TriangleRecord.geometricNormal(
+            groundPacked.posUvLight[0], groundPacked.posUvLight[1], groundPacked.posUvLight[2],
+            groundPacked.posUvLight[3], groundPacked.posUvLight[4], groundPacked.posUvLight[5],
+            groundPacked.posUvLight[6], groundPacked.posUvLight[7], groundPacked.posUvLight[8],
+            groundNormal,
+        )
+        assertTrue(wallNormal[2] > 0f, "wall glow lichen normal should face into the room (+Z)")
+        assertTrue(groundNormal[1] > 0f, "ground glow lichen normal should face upward (+Y)")
+    }
+
+    private fun PackedTriangles.copyForTest() = PackedTriangles(
+        count,
+        posUvLight.copyOf(count * PackedTriangles.FLOATS_PER_TRI),
+        meta.copyOf(count),
+        rainCorners.copyOf(count),
+    )
 }

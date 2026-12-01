@@ -17,7 +17,7 @@ class PackedTriangleDeduplicationTest {
                 builder.appendTri(vertices, uv, colors, 0, 1, 2, !overlay, false, 0f, 0, cutout = overlay)
                 builder.appendTri(vertices, uv, colors, 2, 1, 0, !overlay, false, 0f, 0, cutout = overlay)
             }
-            val packed = builder.buildHw()
+            val packed = builder.borrowHw()
             assertEquals(2, packed.count)
             for ((index, overlay) in order.withIndex()) {
                 assertEquals(!overlay, PackedTriangles.opaque(packed.meta[index]))
@@ -41,7 +41,7 @@ class PackedTriangleDeduplicationTest {
                 builder.appendTri(vertices, uv, colors, 2, 1, 0, true, false, 0f, 0)
                 builder.appendTri(vertices, uv, colors, 1, 2, 0, true, false, 0f, 0)
             }
-            val packed = builder.buildHw()
+            val packed = builder.borrowHw()
             assertEquals(4096, packed.count)
             assertContentEquals(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f),
                 packed.posUvLight.copyOfRange(0, 9))
@@ -66,7 +66,7 @@ class PackedTriangleDeduplicationTest {
             }
             builder.appendTri(standalone, overlayUv, colors, 0, 1, 2, false, false, 0f, 0, cutout = true)
             builder.offsetCoplanarOverlays()
-            val packed = builder.buildHw()
+            val packed = builder.borrowHw()
             val overlayIndex = if (overlayFirst) 0 else 1
             val solidIndex = if (overlayFirst) 1 else 0
             assertEquals(0f, packed.posUvLight[solidIndex * PackedTriangles.FLOATS_PER_TRI + 2])

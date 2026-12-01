@@ -267,18 +267,4 @@ vec3 luminaAtmosphereScattering(
         luminaToAtmosphereDir(nMoon), moonIntensity, dot(nRd, nSun), dot(nRd, nMoon));
 }
 
-vec3 luminaEvaluateAtmosphere(
-    vec3 viewDir,
-    vec3 sunDir,
-    float sunIntensity,
-    vec3 moonDir,
-    float moonIntensity,
-    float diskRadius
-) {
-    vec3 rd = normalize(viewDir);
-    vec3 skyRadiance = luminaAtmosphereScattering(rd, sunDir, sunIntensity, moonDir, moonIntensity);
-    skyRadiance += luminaAtmosphereDisks(rd, sunDir, sunIntensity, moonDir, moonIntensity, diskRadius);
-    return luminaAtmosphereGroundTint(rd.y, skyRadiance);
-}
- 
 #endif

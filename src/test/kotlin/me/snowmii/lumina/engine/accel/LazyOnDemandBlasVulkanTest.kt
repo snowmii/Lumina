@@ -206,7 +206,7 @@ class LazyOnDemandBlasVulkanTest {
                         }
                         appendQuad(floatArrayOf(8f, 0f, 8f, 14f, 0f, 8f, 14f, 6f, 8f, 8f, 6f, 8f), uv, colors,
                             false, false, 4f, 0, true, false, 0, 0)
-                    }.buildHw()
+                    }.borrowHw()
                     val packed = terrainGeometry(includeOpaque = true)
 
                     trace(frame())

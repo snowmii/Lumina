@@ -206,6 +206,11 @@ class NeeAtCatalogTest {
         dark.addVertex(2.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
         dark.addVertex(2.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
         dark.addVertex(2.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
+        val display = sink.select(FeatureMaterial(7, false, directRadiance = true), emissionLevel = 1f)
+        display.addVertex(4.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
+        display.addVertex(4.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
+        display.addVertex(4.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
+        display.addVertex(4.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
         sink.endOwner()
 
         val dynamic = DynamicNeeAtCatalog()

@@ -52,7 +52,8 @@ object LuminaRenderState {
     @JvmStatic
     fun quadEmission(emissionLevel: Int): Int {
         val current = state.get()
-        return if (current.quadEmits) maxOf(emissionLevel, current.lightEmission) else 0
+        val blockEmission = if (current.quadEmits) current.lightEmission else 0
+        return maxOf(emissionLevel, blockEmission)
     }
 
     @JvmStatic

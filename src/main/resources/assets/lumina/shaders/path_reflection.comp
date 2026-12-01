@@ -62,8 +62,9 @@ void main() {
                 break;
             }
             if (recordGuide) unfolded += nearest.t;
+            vec3 stepAtten;
             if (!pathStepIndirectDielectric(nearest, origin, dir, previousPos, throughput,
-                    coneWidth, coneSpread, inMedium, lightListMis, seed)) {
+                    coneWidth, coneSpread, inMedium, lightListMis, seed, stepAtten)) {
                 terminated = true;
                 break;
             }

@@ -36,6 +36,24 @@ object TriangleRecord {
     const val FLAG_WATER = 1 shl 15
     const val FACE_FLAGS_MASK = FLAG_GLASS_SEAM or FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
         FLAG_SUBMERGED or FLAG_QUAD_SECOND_TRI or FLAG_WATER
+    private const val FEATURE_MATERIAL_FLAGS_SHIFT = 4
+    private const val FEATURE_MATERIAL_FLAGS_MASK = 0xFF
+    private const val FEATURE_TEXTURE_SHIFT = Short.SIZE_BITS
+    const val FEATURE_TEXTURE_CAPACITY = 1 shl (Int.SIZE_BITS - FEATURE_TEXTURE_SHIFT)
+
+    fun featureMaterialBits(textureIndex: Int, materialFlags: Int): Int {
+        require(textureIndex in 0..<FEATURE_TEXTURE_CAPACITY) {
+            "Feature texture index $textureIndex exceeds the record field"
+        }
+        require(materialFlags and FEATURE_MATERIAL_FLAGS_MASK.inv() == 0) {
+            "Feature material flags $materialFlags exceed the record field"
+        }
+        return (textureIndex shl FEATURE_TEXTURE_SHIFT) or (materialFlags shl FEATURE_MATERIAL_FLAGS_SHIFT)
+    }
+
+    fun featureTextureIndex(flags: Int): Int = flags ushr FEATURE_TEXTURE_SHIFT
+    fun featureMaterialFlags(flags: Int): Int =
+        (flags ushr FEATURE_MATERIAL_FLAGS_SHIFT) and FEATURE_MATERIAL_FLAGS_MASK
 
     internal fun flags(words: IntArray, base: Int): Int = words[base + FLAGS_WORD]
     internal fun tint(words: IntArray, base: Int): Int = words[base + TINT_WORD]
@@ -178,8 +196,6 @@ object TriangleRecord {
         }
     }
 
-    fun thicknessCode(flags: Int): Int = (flags and THICKNESS_MASK) ushr THICKNESS_SHIFT
-
     internal fun packUv(u: Float, v: Float): Int {
         require(u in 0f..MAX_UV && v in 0f..MAX_UV) {
             "Terrain UV ($u, $v) is outside unsigned Q1.15 range"
@@ -205,8 +221,6 @@ object TriangleRecord {
 
     fun packUnorm4x8(x: Float, y: Float, z: Float, w: Float): Int =
         unorm8(x) or (unorm8(y) shl 8) or (unorm8(z) shl 16) or (unorm8(w) shl 24)
-
-    fun unpackUnorm8(word: Int, byte: Int): Float = ((word ushr (byte * 8)) and 0xFF) / 255f
 
     private fun unorm8(v: Float): Int = (v.coerceIn(0f, 1f) * 255f).roundToInt()
 
