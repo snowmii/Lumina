@@ -75,6 +75,8 @@ object LuminaConfig {
     const val MIN_TAKER_SAMPLES = 1
     const val MAX_TAKER_SAMPLES = 16
     const val MAX_NEE_BOUNCE = 3
+    const val MAX_NEE_AT_CANDIDATES = 32
+    const val MAX_NEE_AT_GLOBAL_FEEDBACK = 95
     const val DEFAULT_TAKER_SAMPLES = 1
     const val DEFAULT_TRANSPARENT_IOR = 1.5
     const val MIN_TRANSPARENT_IOR = 1.0
@@ -147,11 +149,11 @@ object LuminaConfig {
     var referenceSamples = 1024
         set(value) { field = value.coerceIn(1, 4_194_304) }
     var neeAtCandidates = 5
-        set(value) { field = value.coerceIn(1, 32) }
+        set(value) { field = value.coerceIn(1, MAX_NEE_AT_CANDIDATES) }
     var neeAtLocalShare = 65
         set(value) { field = value.coerceIn(0, 100) }
     var neeAtGlobalFeedback = 75
-        set(value) { field = value.coerceIn(0, 95) }
+        set(value) { field = value.coerceIn(0, MAX_NEE_AT_GLOBAL_FEEDBACK) }
     var neeAtHistoryDropoff = 0.005
         set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
     var neeMaxBounce = 1

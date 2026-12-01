@@ -69,6 +69,7 @@ object Lumina : ClientModInitializer {
         DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
         DebugScreenEntriesInvoker.luminaRegister(BLAS_TLAS_DEBUG, LuminaAccelDebugEntry)
         if (mcDlssLoaded) DLSSIntegration.install()
+        LuminaPanel.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
             if (screen is PauseScreen && screen.showsPauseMenu()) {

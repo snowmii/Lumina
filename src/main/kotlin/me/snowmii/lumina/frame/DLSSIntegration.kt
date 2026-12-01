@@ -9,6 +9,10 @@ import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.PanelRow
+import me.snowmii.lumina.cycleRow
+import me.snowmii.lumina.sectionRow
+import me.snowmii.lumina.toggleRow
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.ImageBinding
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
@@ -59,6 +63,21 @@ internal object DLSSIntegration {
 
     fun updateExposure(exposure: Float) {
         RayReconstruction.exposure = exposure
+    }
+
+    fun panelRows(): List<PanelRow> {
+        val controls = ClientRuntime.active().activeControls() ?: return emptyList()
+        return listOf(
+            sectionRow("options.lumina.section.dlss"),
+            toggleRow("options.lumina.dlss.enabled", controls::enabled, controls::setEnabled),
+            cycleRow("options.lumina.dlss.mode", { controls.qualityMode.displayName }) { controls.cycleQualityMode() },
+            cycleRow("options.lumina.dlss.preset", { controls.renderPreset.displayName }) { controls.cyclePreset() },
+            toggleRow("options.lumina.dlss.ray_reconstruction", controls::rayReconstructionEnabled, controls::setRayReconstructionEnabled),
+            cycleRow("options.lumina.dlss.rr_preset", { controls.rrModelPreset.displayName }) { controls.cycleRrPreset() },
+            toggleRow("options.lumina.dlss.frame_generation", controls::frameGenerationEnabled, controls::setFrameGenerationEnabled),
+            cycleRow("options.lumina.dlss.fg_multiplier", { "${controls.frameGenerationMultiplier}×" }) { controls.cycleFgMultiplier() },
+            cycleRow("options.lumina.dlss.reflex", { controls.effectiveReflexMode.displayName }) { controls.cycleReflexMode() },
+        )
     }
 
     fun updateTonemapOperator(op: Int) {
