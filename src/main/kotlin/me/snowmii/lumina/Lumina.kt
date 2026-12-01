@@ -43,7 +43,7 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun latchFrameState() {
-        worldRasterSkipped = LuminaConfig.enabled && !accelDebugVisible()
+        worldRasterSkipped = LuminaConfig.enabled
     }
 
     @JvmStatic

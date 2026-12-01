@@ -37,7 +37,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
             snapshot.cameraSectionMinZ + SECTION_SIZE.toDouble(),
         )
         if (frustum.isVisible(origin)) {
-            Gizmos.cuboid(origin.inflate(SURFACE_OFFSET), GizmoStyle.stroke(TLAS_ORIGIN_COLOR, 1.5f))
+            Gizmos.cuboid(origin.inflate(SURFACE_OFFSET), GizmoStyle.stroke(TLAS_ORIGIN_COLOR, 1.5f)).setAlwaysOnTop()
         }
 
         labelCandidates.clear()
@@ -58,7 +58,8 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
                 else -> 1.0f
             }
             val renderBox = renderBounds(box)
-            Gizmos.cuboid(renderBox, GizmoStyle.stroke(color, width))
+            val outline = Gizmos.cuboid(renderBox, GizmoStyle.stroke(color, width))
+            if (blas.feature) outline.setAlwaysOnTop()
 
             if (distSq in MIN_LABEL_DISTANCE_SQ..MAX_LABEL_DISTANCE_SQ && (blas.feature || blas.rayActive || blas.proxy)) {
                 val labelY = if (box.maxY - box.minY > 2.0) {
@@ -80,7 +81,7 @@ class LuminaAccelDebugRenderer : DebugRenderer.SimpleDebugRenderer {
                 candidate.text,
                 candidate.pos,
                 TextGizmo.Style.forColor(candidate.color).withScale(LABEL_SCALE),
-            )
+            ).setAlwaysOnTop()
         }
     }
 

@@ -32,6 +32,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 
+import java.util.Optional;
+import java.util.OptionalDouble;
+
 @Mixin(LevelRenderer.class)
 public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer {
     @Shadow @Final private GameRenderer gameRenderer;
@@ -48,6 +51,10 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
 
     @Unique private FeatureRenderDispatcher.@Nullable PreparedFrame lumina$overlayFrame;
     @Unique private @Nullable GpuBufferSlice lumina$overlayProjection;
+    @Unique private boolean lumina$hasOnTopGizmos;
+
+    /** Reversed-Z far plane; vanilla clears the always-on-top depth to this. */
+    @Unique private static final double LUMINA$FAR_DEPTH = 0.0;
 
     @Override
     public void lumina$renderTracedWorld() {
@@ -74,12 +81,15 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         if (LuminaConfig.INSTANCE.getFloatingTextMode() == FloatingTextMode.RASTERIZED) {
             lumina$submitFloatingText((LevelRenderer) (Object) this, pose, levelRenderState, submitNodeStorage);
         }
-        var gizmos = new DrawableGizmoPrimitives();
+        var standard = new DrawableGizmoPrimitives();
+        var onTop = new DrawableGizmoPrimitives();
         long now = Util.getMillis();
         for (var gizmo : renderThreadGizmos.drainGizmos()) {
-            if (!gizmo.isAlwaysOnTop()) gizmo.gizmo().emit(gizmos, gizmo.getAlphaMultiplier(now));
+            gizmo.gizmo().emit(gizmo.isAlwaysOnTop() ? onTop : standard, gizmo.getAlphaMultiplier(now));
         }
-        gizmos.submit(submitNodeStorage, levelRenderState.cameraRenderState, false);
+        standard.submit(submitNodeStorage, levelRenderState.cameraRenderState, false);
+        onTop.submit(submitNodeStorage, levelRenderState.cameraRenderState, true);
+        lumina$hasOnTopGizmos = !onTop.isEmpty();
     }
 
     @Unique
@@ -112,7 +122,14 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
 
     @Unique
     private void lumina$prepareOverlays() {
-        var frame = featureRenderDispatcher.prepareFrame(submitNodeStorage);
+        var view = RenderSystem.getModelViewStack();
+        view.pushMatrix().mul(levelRenderState.cameraRenderState.viewRotationMatrix);
+        FeatureRenderDispatcher.PreparedFrame frame;
+        try {
+            frame = featureRenderDispatcher.prepareFrame(submitNodeStorage);
+        } finally {
+            view.popMatrix();
+        }
         if (frame.isEmpty()) {
             frame.close();
             return;
@@ -159,6 +176,14 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
                 }
                 if (frame.hasAnySeeThrough() && (!Lumina.mcDlssLoaded || !DLSSIntegration.renderNativeSeeThrough(target, frame))) {
                     executeSeeThrough(frame, target);
+                }
+                if (lumina$hasOnTopGizmos) {
+                    try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                        () -> "Lumina always-on-top overlays", target.getColorTextureView(), Optional.empty(),
+                        target.getDepthTextureView(), OptionalDouble.of(LUMINA$FAR_DEPTH))) {
+                        RenderSystem.bindDefaultUniforms(pass);
+                        frame.executeAlwaysOnTop(pass);
+                    }
                 }
             } finally {
                 if (projection != null) RenderSystem.setProjectionMatrix(previousProjection, previousProjectionType);

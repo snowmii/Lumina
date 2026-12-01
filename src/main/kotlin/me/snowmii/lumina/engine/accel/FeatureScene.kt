@@ -82,6 +82,7 @@ internal class FeatureScene {
                     }
                 }
             }
+            retireTextures(capture.retireUnusedComposites())
         }
     }
 

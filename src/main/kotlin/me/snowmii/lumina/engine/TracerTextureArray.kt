@@ -48,7 +48,7 @@ internal class TracerTextureArray(
     private data class DescriptorAllocation(val pool: Long, val set: Long, val capacity: Int)
     private class RetiredIndices(val token: GpuCompletionToken, val indices: IntArray)
     private data class OwnedTexture(val image: Long, val view: Long, val allocation: Long)
-    private class CachedComposite(val index: Int, val texture: OwnedTexture)
+    private class CachedComposite(val index: Int, val texture: OwnedTexture, var lastCapture: Long)
 
     private val device = context.requireVkDevice()
     private val deviceMaxCapacity = descriptorCapacity(pushedDescriptors)
@@ -61,6 +61,7 @@ internal class TracerTextureArray(
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
     private val composites = HashMap<Any, CachedComposite>()
+    private var capture = 0L
     private val viewClosed = AtomicBoolean()
     private val retiredIndices = ArrayDeque<RetiredIndices>()
     private val freeIndices = IntArrayList()
@@ -109,7 +110,10 @@ internal class TracerTextureArray(
 
 
     fun registerComposite(key: Any, build: () -> Pair<Pair<Int, Int>, ByteArray>?): Int? {
-        composites[key]?.let { return it.index }
+        composites[key]?.let { cached ->
+            cached.lastCapture = capture
+            return cached.index
+        }
         val built = build() ?: return null
         val (dimensions, rgba) = built
         val (width, height) = dimensions
@@ -119,7 +123,7 @@ internal class TracerTextureArray(
         val texture = createCompositeTexture(width, height, rgba)
         val index = allocateIndex()
         writeImage(set, index, texture.view)
-        composites[key] = CachedComposite(index, texture)
+        composites[key] = CachedComposite(index, texture, capture)
         return index
     }
 
@@ -163,6 +167,25 @@ internal class TracerTextureArray(
         val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
         retiredIndices.addLast(RetiredIndices(lastUse, closedIndices))
         return closedIndices
+    }
+
+    /** Frees the composites the capture that just finished did not use; returns their indices. */
+    fun retireUnusedComposites(): IntArray {
+        val finished = capture++
+        val retired = IntArrayList()
+        val lastUse = context.lastSubmittedToken()
+        val iterator = composites.values.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.lastCapture == finished) continue
+            iterator.remove()
+            retired.add(entry.index)
+            context.retire(lastUse) { destroyOwnedTexture(entry.texture) }
+        }
+        if (retired.size == 0) return NO_CLOSED_INDICES
+        val indices = retired.toIntArray()
+        retiredIndices.addLast(RetiredIndices(lastUse, indices))
+        return indices
     }
 
     private fun reclaimIndices() {

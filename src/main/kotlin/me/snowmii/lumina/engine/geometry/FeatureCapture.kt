@@ -200,6 +200,8 @@ internal class FeatureCapture {
         for (index in 0 until worldEntities.size) visit(worldEntities[index])
     }
 
+    fun retireUnusedComposites(): IntArray = checkNotNull(textures).retireUnusedComposites()
+
     fun endFrame() {
         textures = null
         clearLastConsumer()

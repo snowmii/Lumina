@@ -218,7 +218,6 @@ class LuminaRenderer {
         } else false
         overlayDepthReady = giUsed && overlayDepthRequested
         HardwareRaySupport.lastGiverTakerHardware = giUsed
-        if (Lumina.accelDebugVisible()) return
         val repeatPreviousTrace = !giUsed && HardwarePathTracer.lastDirectGuides != null
         if (!giUsed && !repeatPreviousTrace) {
             clearColor(color.texture())
