@@ -42,12 +42,17 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     }
 
     @Synchronized
-    fun poll(onHit: (Int, Long) -> Unit) {
+    fun poll(onFrame: () -> Unit = {}, onHit: (Int, Long) -> Unit) {
+        var polled = false
         for (slot in slots) {
             val token = slot.token ?: continue
             if (!context.isComplete(token)) continue
             val bytes = slot.readback.pollIfComplete()
             if (bytes != null && slot.generation == generation) {
+                if (!polled) {
+                    onFrame()
+                    polled = true
+                }
                 val words = wordsFor(slot.slotCount)
                 for (wordIndex in 0 until words) {
                     var bits = bytes.getInt(wordIndex * Int.SIZE_BYTES)

@@ -3,12 +3,14 @@ package me.snowmii.lumina.engine.accel
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import net.minecraft.client.renderer.chunk.VisibilitySet
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.Vec3
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -176,6 +178,67 @@ class TerrainSectionsTest {
         assertEquals(SectionState.PROXY, moved.state)
         sections.requestHit(moved.slot, sections.sceneRevision)
         assertEquals(SectionState.REQUESTED, moved.state)
+    }
+
+    @Test
+    fun sealedCeilingVisibilityBlocksProxiesAndEmptyAirAbove() {
+        val sections = TerrainSections()
+        val crypt = SectionPos.asLong(0, 3, 0)
+        val above = SectionPos.asLong(0, 4, 0)
+        sections.refresh(crypt, onlyAir = false)
+        sections.refresh(above, onlyAir = false)
+        for (dir in Direction.entries) {
+            if (dir != Direction.DOWN) sections.refresh(SectionPos.offset(above, dir), onlyAir = false)
+        }
+        sections.moveCamera(crypt)
+
+        val sealedTop = VisibilitySet().apply {
+            for (from in Direction.entries) for (to in Direction.entries) {
+                if (from != Direction.UP && to != Direction.UP) set(from, to, true)
+            }
+        }
+        val cryptSection = requireNotNull(sections.section(crypt))
+        sections.requestHit(cryptSection.slot, sections.sceneRevision)
+        val packet = packSectionBuild(crypt, PackedTriangles.EMPTY, packVisibilitySet(sealedTop))
+        sections.post(MeshResult(crypt, cryptSection.request, packet))
+        sections.acceptResults()
+        sections.land(cryptSection, null)
+        sections.refreshLandedFrontier()
+
+        assertEquals(SectionState.DORMANT, sections.sectionState(above))
+
+        sections.refresh(above, onlyAir = true)
+        assertFalse(sections.isFeatureReachable(4, 65, 4))
+        assertTrue(sections.isFeatureReachable(20, 50, 4))
+    }
+
+    @Test
+    fun reachableColumnsIncludeOpenNeighborsAndExcludeSealedOrDistantColumns() {
+        val sections = TerrainSections()
+        val cam = SectionPos.asLong(0, 3, 0)
+        val distant = SectionPos.asLong(10, 3, 10)
+        sections.refresh(cam, onlyAir = false)
+        sections.refresh(distant, onlyAir = false)
+        sections.moveCamera(cam)
+
+        val eastOpenOnly = VisibilitySet().apply {
+            set(Direction.EAST, Direction.WEST, false)
+            set(Direction.EAST, Direction.UP, true)
+        }
+        val camSection = requireNotNull(sections.section(cam))
+        sections.requestHit(camSection.slot, sections.sceneRevision)
+        val packet = packSectionBuild(cam, PackedTriangles.EMPTY, packVisibilitySet(eastOpenOnly))
+        sections.post(MeshResult(cam, camSection.request, packet))
+        sections.acceptResults()
+        sections.land(camSection, null)
+
+        val visited = HashSet<Pair<Int, Int>>()
+        sections.forEachReachableColumn { cx, cz -> visited.add(cx to cz) }
+
+        assertTrue((0 to 0) in visited)
+        assertTrue((1 to 0) in visited)
+        assertFalse((-1 to 0) in visited)
+        assertFalse((10 to 10) in visited)
     }
 
     private fun enclosedSection() = TerrainSections().apply {

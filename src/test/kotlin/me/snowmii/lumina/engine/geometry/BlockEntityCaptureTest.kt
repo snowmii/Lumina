@@ -5,6 +5,7 @@ import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.accel.FeatureGeometryGroups
+import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.writeRecords
 import net.minecraft.client.gui.font.GlyphRenderTypes
 import net.minecraft.client.gui.font.glyphs.BakedSheetGlyph
@@ -17,7 +18,6 @@ import net.minecraft.client.renderer.Sheets
 import net.minecraft.client.renderer.SubmitNodeCollection
 import net.minecraft.client.renderer.SubmitNodeStorage
 import net.minecraft.client.renderer.blockentity.BannerRenderer
-import net.minecraft.client.renderer.feature.ModelFeatureRenderer
 import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
 import net.minecraft.client.renderer.texture.SpriteContents
@@ -37,16 +37,17 @@ import java.lang.reflect.Proxy
 import java.nio.IntBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-internal fun captureChestModel(textureIndex: Int, openness: Float = 0f): DirectFeatureMesh {
-    val sink = DirectFeatureSink()
-    sink.beginOwner()
-    renderChest(sink, textureIndex, openness)
-    return checkNotNull(sink.endOwner())
+internal fun DirectFeatureSink.ownerStream(
+    x: Int = 0, y: Int = 0, z: Int = 0, placements: GpuPoseStream? = null,
+    draw: DirectFeatureSink.() -> Unit,
+): DirectFeatureStream = DirectFeatureStream().also {
+    beginOwner(it, x, y, z, placements)
+    draw()
+    endOwner()
 }
 
 internal fun appendChestModel(stream: DirectFeatureStream, pos: BlockPos, textureIndex: Int, openness: Float = 0f) {
@@ -59,44 +60,48 @@ internal fun appendChestModel(stream: DirectFeatureStream, pos: BlockPos, textur
 private fun renderChest(sink: DirectFeatureSink, textureIndex: Int, openness: Float) {
     val model = ChestModel(ChestModel.createSingleBodyLayer().bakeRoot())
     model.setupAnim(openness)
-    model.renderToBuffer(PoseStack(), sink.select(textureIndex, cutout = true), 0, 0, -1)
+    model.renderToBuffer(PoseStack(), sink.select(FeatureMaterial(textureIndex, true)), 0, 0, -1)
 }
 
 class BlockEntityCaptureTest {
     @Test
     fun particlesCaptureTwoCutoutTrianglesPerCard() {
-        val particles = QuadParticleRenderState()
-        val layer = SingleQuadParticle.Layer.TRANSLUCENT
-        repeat(3) { i ->
-            particles.add(layer, i.toFloat(), 1f, 2f, 0f, 0f, 0f, 1f, 0.5f, 0f, 1f, 0f, 1f, -1, 0)
+        val poses = GpuPoseStream()
+        val particleFlags = (TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG) shl
+            DirectFeatureSink.MATERIAL_FLAGS_SHIFT
+        val packedMaterial = (1 and DirectFeatureSink.MATERIAL_INDEX_MASK) or particleFlags
+        DirectFeatureSink().ownerStream(placements = poses) {
+            repeat(3) { i ->
+                addParticle(i.toFloat(), 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, -1, 0)
+            }
+            addParticle(5f, 1f, 12f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, packedMaterial, 0x00FFFFFF, 0)
         }
-        val sink = DirectFeatureSink()
-        sink.beginOwner()
-        sink.translate(0f, 0f, 10f)
-        sink.particleLayer(particles, layer, 1)
-        val first = assertNotNull(sink.endOwner())
-        val (material, bucket) = first.buckets.entries.single()
-        assertTrue(material.cutout)
-        assertEquals(3, bucket.quadCount)
-        assertEquals(0, bucket.tailCount)
-        assertEquals(12f, bucket.quadVertices[2])
+        assertEquals(3, poses.particles.count)
+        assertEquals(6, poses.particles.triangleCount)
+        assertEquals(12f, poses.particles.floats[2])
+        val packet = assertNotNull(FeatureGeometryGroups().apply { includePoses(poses) }.pack(0L))
+        assertEquals(6, packet.triangleCount)
+        assertNotNull(packet.particlePlan)
     }
 
     @Test
-    fun chestModelSharesClosedCaptureAndDistinguishesLidMotion() {
-        val chestTexture = 1
-        val closed = captureChestModel(chestTexture)
-        val (material, bucket) = closed.buckets.entries.single()
-        assertEquals(chestTexture, material.textureIndex)
-        assertTrue(bucket.hasSameGeometry(captureChestModel(chestTexture).buckets.getValue(material)))
-        assertFalse(bucket.hasSameGeometry(captureChestModel(chestTexture, 1f).buckets.getValue(material)))
-    }
-
-    @Test
-    fun interleavedVanillaBannerSubmitsKeepEachClothAndItsOrderedDyes() {
-        val capture = FeaturePatternCapture {
-            if (it.pipeline() === RenderPipelines.BANNER_PATTERN) BANNER_PATTERN_TEXTURE else BANNER_CLOTH_TEXTURE
-        }
+    fun interleavedVanillaBannerSubmitsCompositeEachClothAndItsOrderedDyes() {
+        val composited = LinkedHashMap<FeaturePatternKey, Pair<Int, ByteArray>>()
+        var nextComposite = 100
+        val images = ArrayList<NativeImage>()
+        val contentsList = ArrayList<SpriteContents>()
+        val capture = FeaturePatternCapture(
+            textureIndex = {
+                if (it.pipeline() === RenderPipelines.BANNER_PATTERN) BANNER_PATTERN_TEXTURE else BANNER_CLOTH_TEXTURE
+            },
+            compositeTexture = { key, build ->
+                composited.getOrPut(key) {
+                    val (_, rgba) = assertNotNull(build())
+                    nextComposite++ to rgba
+                }.first
+            },
+            imageOf = { images[contentsList.indexOf(it)] },
+        )
         val first = BannerPatternLayers.Layer(
             Holder.direct(BannerPattern(Identifier.withDefaultNamespace("stripe"), "stripe")), DyeColor.BLUE,
         )
@@ -107,46 +112,52 @@ class BlockEntityCaptureTest {
             Sheets.BANNER_BASE, Sheets.BANNER_PATTERN_BASE,
             Sheets.getBannerSprite(first.pattern()), Sheets.getBannerSprite(second.pattern()),
         )
-        val image = NativeImage(1, 1, true)
-        SpriteContents(ids.first().texture(), FrameSize(1, 1), image).use { contents ->
+        val baseImage = NativeImage(1, 1, true).apply { setPixel(0, 0, -1) }
+        val patternBaseImage = NativeImage(1, 1, true).apply { setPixel(0, 0, -1) }
+        val firstImage = NativeImage(1, 1, true).apply { setPixel(0, 0, 0x80FFFFFF.toInt()) }
+        val secondImage = NativeImage(1, 1, true).apply { setPixel(0, 0, 0x40FFFFFF.toInt()) }
+        images += listOf(baseImage, patternBaseImage, firstImage, secondImage)
+        ids.zip(images).mapTo(contentsList) { (id, img) -> SpriteContents(id.texture(), FrameSize(1, 1), img) }
+        try {
             val sprites = SpriteGetter { id ->
-                object : TextureAtlasSprite(id.atlasLocation(), contents, ids.size, 1, ids.indexOf(id), 0, 0) {}
+                val idx = ids.indexOf(id)
+                object : TextureAtlasSprite(id.atlasLocation(), contentsList[idx], ids.size, 1, idx, 0, 0) {}
             }
 
             val patterns = listOf(first, second)
             val mesh = captureBanners(sprites, capture, patterns)
-            assertEquals(2, mesh.buckets.size)
-            val stacks = mesh.buckets.keys.map { assertNotNull(it.layers) }
+            assertEquals(2, composited.size)
+            val entries = composited.entries.toList()
             assertEquals(listOf(DyeColor.RED, DyeColor.GREEN).map { it.textureDiffuseColor }.toSet(),
-                stacks.map { it.masks.first().tint }.toSet())
-            for ((substrate, masks) in stacks) {
-                assertEquals(BANNER_CLOTH_TEXTURE, substrate?.textureIndex)
+                entries.map { it.key.masks.first().tint }.toSet())
+            for ((key, value) in entries) {
+                assertNotNull(key.substrate)
                 assertEquals(
                     listOf(DyeColor.BLUE.textureDiffuseColor, DyeColor.YELLOW.textureDiffuseColor),
-                    masks.drop(1).map { it.tint },
+                    key.masks.drop(1).map { it.tint },
                 )
-                assertEquals(listOf(0.25f, 0.5f, 0.75f), masks.map { it.u0 })
+                assertEquals(listOf(0.25f, 0.5f, 0.75f), key.masks.map { it.u0 })
+                assertEquals(255, value.second[3].toInt() and 0xFF)
             }
-            assertTrue(mesh.usesAnyTexture(intArrayOf(BANNER_PATTERN_TEXTURE)))
+            assertNotEquals(entries[0].value.second.toList(), entries[1].value.second.toList())
             assertStagedLayers(mesh)
+        } finally {
+            contentsList.forEach(SpriteContents::close)
         }
     }
 
     private fun captureBanners(
         sprites: SpriteGetter, capture: FeaturePatternCapture, layers: List<BannerPatternLayers.Layer>,
-    ): DirectFeatureMesh {
+    ): DirectFeatureStream {
         val model = BannerFlagModel(BannerFlagModel.createFlagLayer(true).bakeRoot())
-        val storage = SubmitNodeStorage()
         val collector = object : SubmitNodeStorage() {
             override fun order(order: Int): SubmitNodeCollection =
-                object : SubmitNodeCollection(false, storage.seeThrough()) {
+                object : SubmitNodeCollection(false, seeThrough()) {
                     override fun <S : Any> submitModel(
                         model: Model<in S>, state: S, pose: PoseStack, renderType: RenderType,
                         light: Int, overlay: Int, tint: Int, mapping: UvMapping?, outline: Int,
                     ) {
-                        storage.order(order).solid.submit(ModelFeatureRenderer.Submit(
-                            renderType, pose.last().copy(), model, state, light, overlay, tint, mapping, null,
-                        ))
+                        assertTrue(capture.collect(model, state, pose.last(), renderType, light, overlay, tint, mapping))
                     }
                 }
         }
@@ -158,22 +169,14 @@ class BlockEntityCaptureTest {
             )
             pose.translate(2.0, 0.0, 0.0)
         }
-        val output = FeatureCaptureOutput { _, submits, _ ->
-            for (submit in submits) assertTrue(capture.collect(submit as ModelFeatureRenderer.Submit<*>))
+        return DirectFeatureSink().ownerStream {
+            capture.emit(this)
+            capture.clear()
         }
-        val sink = DirectFeatureSink()
-        sink.beginOwner()
-        storage.drainPhases { phase ->
-            phase.sortInto(output)
-            output.flush()
-        }
-        capture.emit(sink)
-        capture.clear()
-        return assertNotNull(sink.endOwner())
     }
 
-    private fun assertStagedLayers(mesh: DirectFeatureMesh) {
-        val packet = assertNotNull(FeatureGeometryGroups().apply { addMesh(mesh, 0L) }.pack(0L))
+    private fun assertStagedLayers(mesh: DirectFeatureStream) {
+        val packet = assertNotNull(FeatureGeometryGroups().apply { addStream(mesh) }.pack(0L))
         assertTrue(packet.geometries.single().opaque)
         val records = IntBuffer.allocate(Math.toIntExact(packet.recordBytes) / Int.SIZE_BYTES)
         packet.writeRecords(records)
@@ -189,14 +192,16 @@ class BlockEntityCaptureTest {
         } as GpuTextureView
         val glyph = BakedSheetGlyph(GlyphInfo.simple(1f), renderTypes, view, 0f, 0.5f, 0f, 0.5f, 0f, 1f, 0f, 1f)
             .createGlyph(0f, 0f, -1, 0, Style.EMPTY, 0f, 0f)
-        val sink = DirectFeatureSink()
-        sink.beginOwner()
         val textureIndex = 2
-        glyph.render(Matrix4f(), sink.select(textureIndex, cutout = true, grayscale = true), 0, false)
-        glyph.render(Matrix4f(), sink.select(textureIndex, cutout = true, glyphOffset = true, grayscale = true), 0, false)
-        val (material, geometry) = checkNotNull(sink.endOwner()).buckets.entries.single()
-        assertEquals(textureIndex, material.textureIndex)
-        assertTrue(material.grayscale)
+        val stream = DirectFeatureSink().ownerStream {
+            glyph.render(Matrix4f(), select(FeatureMaterial(textureIndex, true, grayscale = true)), 0, false)
+            glyph.render(Matrix4f(), select(FeatureMaterial(textureIndex, true, grayscale = true), surfaceOffset = true), 0, false)
+        }
+        assertTrue(stream.opaque.isEmpty)
+        val geometry = stream.nonOpaque
+        val materialWord = geometry.quadRecords[TriangleRecord.TANGENT_WORD]
+        assertEquals(textureIndex, materialWord and DirectFeatureSink.MATERIAL_INDEX_MASK)
+        assertTrue(((materialWord ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT) and TerrainLayout.GRAYSCALE_TEXTURE_FLAG) != 0)
         assertEquals(2, geometry.quadCount)
         val floatsPerQuad = geometry.quadVertices.size / geometry.quadCount
         assertNotEquals(geometry.quadVertices[2], geometry.quadVertices[floatsPerQuad + 2])

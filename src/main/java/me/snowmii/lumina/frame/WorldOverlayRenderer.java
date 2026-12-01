@@ -5,9 +5,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 
 public interface WorldOverlayRenderer {
-    void lumina$beginWorldOverlays();
+    void lumina$renderTracedWorld();
 
     void lumina$drawWorldOverlays(RenderTarget target, CameraRenderState camera, GpuBufferSlice fog);
-
-    void lumina$endWorldOverlays();
 }

@@ -61,7 +61,6 @@ internal object ReferenceScenario {
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
-        "megakernel" to ({ HardwarePathTracer.megakernel } to { v -> HardwarePathTracer.megakernel = v.flag() }),
         "shaderDir" to ({ "classpath" } to { v -> HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) }) }),
         "subsurface" to ({ LuminaConfig.subsurface } to { v -> LuminaConfig.subsurface = v.flag() }),
         "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),

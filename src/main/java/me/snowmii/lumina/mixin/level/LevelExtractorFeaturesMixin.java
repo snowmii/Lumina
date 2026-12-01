@@ -1,92 +1,155 @@
 package me.snowmii.lumina.mixin.level;
 
-import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
-import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import com.llamalad7.mixinextras.sugar.Local;
 import me.snowmii.lumina.Lumina;
+import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.SelfMode;
+import me.snowmii.lumina.engine.geometry.EntityCaptureRole;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
 import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.culling.Frustum;
-import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.client.renderer.debug.DebugRenderer;
+import net.minecraft.client.renderer.debug.GameTestBlockHighlightRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
+import net.minecraft.client.renderer.state.level.PlayerRenderState;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelExtractor.class)
 public abstract class LevelExtractorFeaturesMixin {
+    @Shadow @Final private Minecraft minecraft;
+    @Shadow @Final private LevelRenderer levelRenderer;
+    @Shadow @Final private LevelRenderState levelRenderState;
+    @Shadow @Final public DebugRenderer debugRenderer;
+    @Shadow @Final public GameTestBlockHighlightRenderer gameTestBlockHighlightRenderer;
     @Shadow private ClientLevel level;
+    @Shadow private int lastViewDistance;
+    @Shadow private boolean shouldResetLevelRenderData;
+    @Shadow private boolean shouldResetChunkLayerSampler;
+    @Shadow private boolean shouldResetSkyRenderer;
 
-    @WrapWithCondition(method = "extract", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractVisibleBlockEntities(Lnet/minecraft/client/Camera;FLnet/minecraft/client/renderer/state/level/LevelRenderState;)V"))
-    private boolean lumina$extractRasterBlockEntities(LevelExtractor extractor, Camera camera, float partialTicks,
-            LevelRenderState state) {
-        return !Lumina.skipsWorldRaster();
-    }
+    @Shadow public abstract void allChanged();
 
-    @WrapWithCondition(method = "extract", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractBlockDestroyAnimation(Lnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V"))
-    private boolean lumina$extractRasterBlockCracks(LevelExtractor extractor, Camera camera, LevelRenderState state) {
-        return !Lumina.skipsWorldRaster();
-    }
-
-    @WrapOperation(method = "isEntityVisible", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z"))
-    private boolean lumina$entityShouldRender(
-            EntityRenderDispatcher instance, Entity entity, Frustum frustum, double camX, double camY, double camZ,
-            float partialTicks, Operation<Boolean> original
+    @Shadow private void extractPlayerState(
+        Camera camera, DeltaTracker deltaTracker, float partialTicks, PlayerRenderState state
     ) {
-        Frustum effective = Lumina.skipsWorldRaster() ? FeatureCapture.ALL_VISIBLE : frustum;
-        return original.call(instance, entity, effective, camX, camY, camZ, partialTicks);
+        throw new AssertionError();
     }
 
-    @WrapOperation(method = "isEntityVisible", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;isSectionCompiledAndVisible(Lnet/minecraft/core/BlockPos;J)Z"))
-    private boolean lumina$entityColumnLoaded(
-            LevelRenderer renderer, BlockPos position, long fadeMillis, Operation<Boolean> original
+    @Shadow private void extractGizmos() {
+        throw new AssertionError();
+    }
+
+    @Shadow private void drainTransientBlockQueue() {
+        throw new AssertionError();
+    }
+
+    @Inject(method = "extract", at = @At("HEAD"), cancellable = true)
+    private void lumina$extractRayTracedLevel(
+        DeltaTracker deltaTracker, Camera camera, float worldPartialTicks, CallbackInfo ci
     ) {
-        if (!Lumina.skipsWorldRaster()) return original.call(renderer, position, fadeMillis);
-        return level.getChunkSource().hasChunk(
-                SectionPos.blockToSectionCoord(position.getX()),
-                SectionPos.blockToSectionCoord(position.getZ()));
+        if (!Lumina.skipsWorldRaster()) return;
+        levelRenderState.worldPartialTicks = worldPartialTicks;
+        if (minecraft.options.getEffectiveRenderDistance() != lastViewDistance) allChanged();
+        if (shouldResetLevelRenderData) {
+            levelRenderer.resetLevelRenderData();
+            shouldResetLevelRenderData = false;
+        }
+        levelRenderState.reset();
+        shouldResetChunkLayerSampler = false;
+        shouldResetSkyRenderer = false;
+        if (level != null) levelRenderState.gameTime = level.getGameTime();
+        extractPlayerState(camera, deltaTracker, worldPartialTicks, levelRenderState.playerRenderState);
+        var pos = camera.position();
+        var frustum = camera.getCullFrustum();
+        levelRenderer.blockEntityRenderDispatcher().prepare(pos);
+        levelRenderer.entityRenderDispatcher().prepare(camera, minecraft.crosshairPickEntity);
+        drainTransientBlockQueue();
+        lumina$extractTracedEntities(camera, frustum, deltaTracker);
+        minecraft.particleEngine.extract(
+            levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
+        );
+        debugRenderer.emitGizmos(frustum, pos.x, pos.y, pos.z, deltaTracker.getGameTimeDeltaPartialTick(false));
+        gameTestBlockHighlightRenderer.emitGizmos();
+        levelRenderState.render3dCrosshair =
+            minecraft.debugEntries.isCurrentlyEnabled(DebugScreenEntries.THREE_DIMENSIONAL_CROSSHAIR);
+        var connection = minecraft.getConnection();
+        if (connection != null) {
+            levelRenderState.playerCompiledSectionCallback = connection.getPlayerCompiledSectionCallback();
+        }
+        levelRenderState.shouldShowEntityOutlines = false;
+        extractGizmos();
+        ci.cancel();
     }
 
-    @ModifyExpressionValue(method = "extractVisibleEntities", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/Camera;isDetached()Z"))
-    private boolean lumina$includeViewer(boolean detached) {
-        return detached || Lumina.skipsWorldRaster();
+    @Unique
+    private void lumina$extractTracedEntities(Camera camera, Frustum frustum, DeltaTracker deltaTracker) {
+        var dispatcher = levelRenderer.entityRenderDispatcher();
+        var tickRates = level.tickRateManager();
+        var cameraPos = camera.position();
+        Entity viewer = camera.isDetached() ? null : camera.entity();
+        boolean drawsViewer = viewer != null &&
+            (LuminaConfig.INSTANCE.getSelfMode() != SelfMode.HIDDEN || viewer != minecraft.player);
+        lumina$applyEntityViewScale();
+        FeatureCapture.beginEntityExtraction(viewer);
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof LocalPlayer && entity != camera.entity()) continue;
+            EntityCaptureRole role = FeatureCapture.entityCaptureRole(entity);
+            if (role == EntityCaptureRole.SKIP) continue;
+            float partialTicks = deltaTracker.getGameTimeDeltaPartialTick(!tickRates.isEntityFrozen(entity));
+            boolean shown = entity == viewer
+                ? drawsViewer || (entity instanceof LivingEntity living && living.isSleeping())
+                : lumina$inTracedView(entity, role, frustum, cameraPos, partialTicks);
+            if (!shown) continue;
+            if (entity.tickCount == 0) {
+                entity.xOld = entity.getX();
+                entity.yOld = entity.getY();
+                entity.zOld = entity.getZ();
+            }
+            EntityRenderState state = (entity == viewer && entity == minecraft.player && entity.tickCount != 0)
+                ? levelRenderState.playerRenderState.avatarRenderState : null;
+            if (state == null) state = dispatcher.extractEntity(entity, partialTicks);
+            FeatureCapture.rememberEntity(state, entity, role);
+            levelRenderState.entityRenderStates.add(state);
+        }
+        levelRenderState.lastEntityRenderStateCount = levelRenderState.entityRenderStates.size();
     }
 
-    @ModifyExpressionValue(method = "extractVisibleEntities", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;isEntityVisible(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDFJ)Z"))
-    private boolean lumina$viewerIsVisible(boolean visible, @Local(argsOnly = true) Camera camera, @Local Entity entity) {
-        return visible || (Lumina.skipsWorldRaster() && !camera.isDetached() && entity == camera.entity());
-    }
-
-    @ModifyExpressionValue(method = "extractVisibleEntities", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/multiplayer/ClientLevel;entitiesForRendering()Ljava/lang/Iterable;"))
-    private Iterable<Entity> lumina$beginEntityExtraction(Iterable<Entity> entities) {
-        FeatureCapture.beginEntityExtraction();
-        return entities;
-    }
-
-    @WrapOperation(method = "extractVisibleEntities", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractEntity(Lnet/minecraft/world/entity/Entity;F)Lnet/minecraft/client/renderer/entity/state/EntityRenderState;"))
-    private EntityRenderState lumina$rememberEntity(
-            LevelExtractor instance, Entity entity, float partialTicks, Operation<EntityRenderState> original
+    @Unique
+    private boolean lumina$inTracedView(
+        Entity entity, EntityCaptureRole role, Frustum frustum, Vec3 cameraPos, float partialTicks
     ) {
-        EntityRenderState state = original.call(instance, entity, partialTicks);
-        if (Lumina.skipsWorldRaster()) FeatureCapture.rememberEntity(state, entity);
-        return state;
+        Frustum cull = role == EntityCaptureRole.RAYTRACE ? FeatureCapture.ALL_VISIBLE : frustum;
+        boolean inView = levelRenderer.entityRenderDispatcher()
+            .shouldRender(entity, cull, cameraPos.x, cameraPos.y, cameraPos.z, partialTicks)
+            || (minecraft.player != null && entity.hasIndirectPassenger(minecraft.player));
+        return inView && (level.isOutsideBuildHeight(entity.blockPosition().getY())
+            || Lumina.luminaRenderer.isFeatureReachable(entity.getBoundingBox()));
+    }
+
+    // Same scale as LevelExtractor.extractVisibleEntities (Minecraft 26.3): render distance / 8 chunks,
+    // clamped to [1, 2.5], times the Entity Distance option.
+    @Unique
+    private void lumina$applyEntityViewScale() {
+        var options = minecraft.options;
+        Entity.setViewScale(
+            Mth.clamp(options.getEffectiveRenderDistance() / 8.0, 1.0, 2.5) * options.entityDistanceScaling().get()
+        );
     }
 }

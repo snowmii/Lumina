@@ -2,7 +2,6 @@ package me.snowmii.lumina.mixin.terrain;
 
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,7 +21,7 @@ public interface VertexConsumerMixin {
     )
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packedLight = instance.getLightCoordsWithEmission(vertex, emissionLevel);
-        if (!LuminaConfig.INSTANCE.getEnabled()) return packedLight;
+        if (!LuminaRenderState.buildingForRays()) return packedLight;
         return LuminaRenderState.packEmission(packedLight, LuminaRenderState.quadEmission(emissionLevel));
     }
 
@@ -30,7 +29,7 @@ public interface VertexConsumerMixin {
     private void lumina$captureBakedQuad(
         float x, float y, float z, BakedQuad quad, QuadInstance instance, CallbackInfo ci
     ) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return;
+        if (!LuminaRenderState.buildingForRays()) return;
         LuminaRenderState.setQuad(quad);
     }
 
@@ -38,7 +37,7 @@ public interface VertexConsumerMixin {
     private void lumina$clearBakedQuad(
         float x, float y, float z, BakedQuad quad, QuadInstance instance, CallbackInfo ci
     ) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return;
+        if (!LuminaRenderState.buildingForRays()) return;
         LuminaRenderState.clearQuad();
     }
 }

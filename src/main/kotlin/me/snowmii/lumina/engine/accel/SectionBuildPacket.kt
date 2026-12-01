@@ -1,11 +1,35 @@
 package me.snowmii.lumina.engine.accel
 
+import net.minecraft.client.renderer.chunk.VisibilitySet
+import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
 import net.minecraft.world.phys.AABB
 
 internal const val SECTION_BLOCK_SIZE = 16
 private const val VERTEX_FLOATS_PER_TRIANGLE = 9
 private const val POSITION_COMPONENTS = 3
+private const val DIRECTION_COUNT = 6
+internal const val ALL_FACES_VISIBLE: Long = (1L shl (DIRECTION_COUNT * DIRECTION_COUNT)) - 1L
+
+internal fun packVisibilitySet(set: VisibilitySet): Long {
+    var mask = 0L
+    val dirs = Direction.entries
+    for (from in dirs) {
+        val base = from.ordinal * DIRECTION_COUNT
+        for (to in dirs) {
+            if (set.visibilityBetween(from, to)) mask = mask or (1L shl (base + to.ordinal))
+        }
+    }
+    return mask
+}
+
+internal fun hasAnyVisibilityTo(mask: Long, face: Direction): Boolean {
+    val target = face.ordinal
+    for (from in 0 until DIRECTION_COUNT) {
+        if ((mask and (1L shl (from * DIRECTION_COUNT + target))) != 0L) return true
+    }
+    return false
+}
 
 internal fun computeSectionDebugBounds(
     sectionX: Int,
@@ -57,7 +81,6 @@ internal fun computeSectionDebugBounds(
         maxBlockY = minY + SECTION_BLOCK_SIZE,
         maxBlockZ = minZ + SECTION_BLOCK_SIZE,
         triangleCount = triangleCount,
-        triangleVertices = triangleVertices,
         geometryBounds = geometryBounds,
     )
 }
@@ -74,6 +97,7 @@ internal class SectionBuildPacket(
     val opacity: OpacityMicromapData,
     val lights: IntArray,
     val glass: Boolean = false,
+    val visibilityMask: Long = ALL_FACES_VISIBLE,
 ) {
     val sectionX: Int get() = SectionPos.x(key)
     val sectionY: Int get() = SectionPos.y(key)
@@ -81,5 +105,5 @@ internal class SectionBuildPacket(
     val empty: Boolean get() = prepared.triangleCount == 0
     val debugBounds: AccelDebugBlas = computeSectionDebugBounds(
         sectionX, sectionY, sectionZ, prepared.triangleCount, prepared.vertices,
-    ).copy(triangleVertices = FloatArray(0))
+    )
 }

@@ -15,7 +15,6 @@ import net.minecraft.client.renderer.entity.ItemFrameRenderer
 import net.minecraft.client.renderer.entity.state.EntityRenderState
 import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState
 import net.minecraft.client.renderer.feature.FeatureRendererType
-import net.minecraft.client.renderer.feature.phase.SimpleFeatureRenderPhase
 import net.minecraft.client.renderer.feature.submit.SubmitNode
 import net.minecraft.client.renderer.rendertype.RenderTypes
 import net.minecraft.client.renderer.texture.SpriteContents
@@ -23,7 +22,6 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.FrameSize
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.core.Direction
-import net.minecraft.core.SectionPos
 import net.minecraft.resources.Identifier
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
@@ -36,35 +34,9 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DirectFeatureSinkTest {
-    @Test
-    fun viewerHeadTagPartitionsThePendingQuadWithoutChangingItsTriangleRecord() {
-        val sink = DirectFeatureSink()
-        sink.beginOwner()
-        val vertices = sink.select(2, cutout = true)
-        fun quad() {
-            vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f)
-            vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f)
-            vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f)
-            vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f)
-        }
-        quad()
-        sink.viewerHead(true)
-        quad()
-        sink.viewerHead(false)
-
-        val buckets = assertNotNull(sink.endOwner()).buckets
-        val body = buckets.getValue(FeatureMaterial(textureIndex = 2, cutout = true))
-        val head = buckets.getValue(FeatureMaterial(textureIndex = 2, cutout = true,
-            flags = TerrainLayout.VIEWER_HEAD_FLAG))
-        assertEquals(1, body.quadCount)
-        assertEquals(1, head.quadCount)
-        assertContentEquals(body.quadRecords, head.quadRecords)
-    }
-
     @Test
     fun eligibleCubePlacementKeepsPoseAndMaterialAlongsideLegacyFallback() {
         val sink = DirectFeatureSink()
@@ -74,22 +46,24 @@ class DirectFeatureSinkTest {
         val pose = PoseStack().last()
         val material = FeatureMaterial(textureIndex = 2, cutout = true)
         val tint = 0x80a0b0c0.toInt()
-        sink.beginOwner(x = 16, y = 32, z = 48, placements = placements)
-        sink.select(material, emissiveOnFullBright = true)
-        pose.pose().translation(1f, 2f, 3f)
-        assertTrue(sink.placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
+        val stream = sink.ownerStream(x = 16, y = 32, z = 48, placements = placements) {
+            select(material, emissiveOnFullBright = true)
+            pose.pose().translation(1f, 2f, 3f)
+            assertTrue(placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
 
-        pose.pose().translation(4f, 5f, 6f)
-        val fallback = sink.select(material, surfaceOffset = true)
-        assertFalse(sink.placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
-        cube.compile(pose, fallback, LightCoordsUtil.FULL_BRIGHT, 0, tint)
-        assertEquals(12, assertNotNull(sink.endOwner()).triangleCount)
+            pose.pose().translation(4f, 5f, 6f)
+            val fallback = select(material, surfaceOffset = true)
+            assertFalse(placeCube(cube, pose.pose(), LightCoordsUtil.FULL_BRIGHT, tint))
+            cube.compile(pose, fallback, LightCoordsUtil.FULL_BRIGHT, 0, tint)
+        }
+        assertEquals(12, stream.triangleCount)
 
-        val placement = placements.placements.single()
         assertEquals(12, placements.triangleCount)
-        assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG, placement.material.flags)
-        assertEquals(ARGB.toABGR(tint), placement.tint)
-        assertEquals(1f, placement.emission)
+        assertEquals(0, placements.opaque.count)
+        assertEquals(1, placements.nonOpaque.count)
+        assertEquals(TerrainLayout.VERTEX_ALPHA_FLAG, placements.nonOpaque.packedMaterials[0] ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
+        assertEquals(ARGB.toABGR(tint), placements.nonOpaque.tints[0])
+        assertEquals(1f, placements.nonOpaque.emissions[0])
     }
 
     @Test
@@ -98,10 +72,8 @@ class DirectFeatureSinkTest {
         val stream = DirectFeatureStream()
         fun capture(firstAlpha: Int, secondAlpha: Int, topology: PrimitiveTopology) {
             stream.clear()
-            sink.beginOwner(stream)
-            val vertices = sink.select(2, cutout = true, topology = topology,
-                flags = TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
-                emissiveOnFullBright = true)
+            sink.beginOwner(stream, 0, 0, 0)
+            val vertices = sink.select(FeatureMaterial(2, true, flags = TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG), topology = topology, emissiveOnFullBright = true)
             vertices.addVertex(0f, 0f, 0f).setColor(255, 255, 255, firstAlpha).setLight(LightCoordsUtil.FULL_BRIGHT)
             vertices.addVertex(1f, 0f, 0f).setColor(255, 255, 255, secondAlpha)
             vertices.addVertex(1f, 1f, 0f).setColor(255, 255, 255, 0)
@@ -126,10 +98,10 @@ class DirectFeatureSinkTest {
         val glyphPose = Matrix3x2f().translation(3f, 4f)
         val corners = listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f)
         fun capture(emit: (VertexConsumer, Float, Float) -> VertexConsumer): DirectMaterialBucket {
-            sink.beginOwner()
-            val vertices = sink.select(2, cutout = true)
+            val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+            val vertices = sink.select(FeatureMaterial(2, true))
             for ((x, y) in corners) emit(vertices, x, y).setUv(x, y)
-            return assertNotNull(sink.endOwner()).buckets.values.single()
+            return owner.also { sink.endOwner() }.nonOpaque
         }
         val expected = capture { vertices, x, y -> vertices.addVertex(x + 3f, y + 4f, 0f) }
         val model = capture { vertices, x, y -> vertices.addVertex(pose, x, y, 0f) }
@@ -145,13 +117,13 @@ class DirectFeatureSinkTest {
         val sink = DirectFeatureSink()
 
         fun capture(alpha: Int): DirectMaterialBucket {
-            sink.beginOwner()
-            val vertices = sink.select(2, cutout = true)
+            val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+            val vertices = sink.select(FeatureMaterial(2, true))
             vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f).setColor(255, 255, 255, alpha)
             vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f).setColor(255, 255, 255, alpha)
             vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f).setColor(255, 255, 255, alpha)
             vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f).setColor(255, 255, 255, alpha)
-            return assertNotNull(sink.endOwner()).buckets.values.single()
+            return owner.also { sink.endOwner() }.nonOpaque
         }
 
         val before = capture(255)
@@ -167,14 +139,16 @@ class DirectFeatureSinkTest {
     @Test
     fun nonplanarQuadKeepsBothTriangleRecordsAndVertexOrder() {
         val sink = DirectFeatureSink()
-        sink.beginOwner()
-        val vertices = sink.select(2, cutout = false)
+        val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+        val vertices = sink.select(FeatureMaterial(2, false))
         vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f)
         vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f)
         vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f)
         vertices.addVertex(0f, 1f, 1f).setUv(0f, 1f)
 
-        val bucket = assertNotNull(sink.endOwner()).buckets.values.single()
+        val ended = owner.also { sink.endOwner() }
+        assertTrue(ended.nonOpaque.isEmpty)
+        val bucket = ended.opaque
         assertEquals(0, bucket.quadCount)
         assertEquals(2, bucket.tailCount)
         assertEquals(TriangleRecord.packedUv(bucket.tailRecords, 0, 2),
@@ -184,45 +158,10 @@ class DirectFeatureSinkTest {
     }
 
     @Test
-    fun streamComparisonUsesLiveGeometryRecordsMaterialsAndOrigin() {
-        val sink = DirectFeatureSink()
-        val before = DirectFeatureStream()
-        val after = DirectFeatureStream()
-        fun capture(
-            stream: DirectFeatureStream, origin: Long = 0L, texture: Int = 2, tint: Int = 255, interiorX: Float = 1f,
-        ) {
-            stream.begin(origin)
-            sink.beginOwner(stream, stream.originX, stream.originY, stream.originZ)
-            val vertices = sink.select(texture, cutout = true)
-            vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f).setColor(tint, 255, 255, 255)
-            vertices.addVertex(interiorX, 0f, 0f).setUv(1f, 0f)
-            vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f)
-            vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f)
-            sink.endOwner()
-        }
-
-        capture(before)
-        capture(after, tint = 128)
-        assertFalse(before.hasSameGeometry(after))
-        capture(after, interiorX = 0.5f)
-        assertFalse(before.hasSameGeometry(after))
-        capture(after, texture = 3)
-        assertFalse(before.hasSameGeometry(after))
-        capture(after, origin = SectionPos.asLong(1, 0, 0))
-        assertFalse(before.hasSameGeometry(after))
-        capture(after)
-        assertTrue(before.hasSameGeometry(after))
-        assertTrue(after.discardTextures(intArrayOf(2)))
-        assertFalse(before.hasSameGeometry(after))
-        before.clear()
-        assertTrue(before.hasSameGeometry(after))
-    }
-
-    @Test
     fun stripAlternatesWindingAndRestartsAtSubmitBoundary() {
         val sink = DirectFeatureSink()
-        sink.beginOwner()
-        val vertices = sink.select(1, cutout = false, topology = PrimitiveTopology.TRIANGLE_STRIP)
+        val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+        val vertices = sink.select(FeatureMaterial(1, false), topology = PrimitiveTopology.TRIANGLE_STRIP)
         vertices.addVertex(0f, 0f, 0f)
         vertices.addVertex(1f, 0f, 0f)
         vertices.addVertex(0f, 1f, 0f)
@@ -232,34 +171,36 @@ class DirectFeatureSinkTest {
         vertices.addVertex(1f, 2f, 0f)
         vertices.addVertex(0f, 3f, 0f)
 
-        val bucket = assertNotNull(sink.endOwner()).buckets.values.single()
+        val ended = owner.also { sink.endOwner() }
+        assertTrue(ended.nonOpaque.isEmpty)
+        val bucket = ended.opaque
         assertEquals(0, bucket.quadCount)
         assertEquals(3, bucket.tailCount)
         assertContentEquals(floatArrayOf(
             0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f,
             0f, 1f, 0f, 1f, 0f, 0f, 1f, 1f, 0f,
             0f, 2f, 0f, 1f, 2f, 0f, 0f, 3f, 0f,
-        ), bucket.tailVertices)
+        ), bucket.tailVertices.copyOf(bucket.tailCount * DirectMaterialBucket.FLOATS_PER_TRIANGLE))
     }
 
     @Test
     fun wrapVWrapsOutOfRangeVerticalUvsAndPreservesInRangeUvs() {
         val sink = DirectFeatureSink()
-        fun capture(wrapV: Boolean, v0: Float, v1: Float): DirectFeatureMesh {
-            sink.beginOwner()
-            val vertices = sink.select(2, cutout = false, wrapV = wrapV, emissionLevel = 1f)
+        fun capture(wrapV: Boolean, v0: Float, v1: Float): DirectFeatureStream {
+            val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+            val vertices = sink.select(FeatureMaterial(2, false), wrapV = wrapV, emissionLevel = 1f)
             vertices.addVertex(0f, 0f, 0f).setUv(0f, v0)
             vertices.addVertex(1f, 0f, 0f).setUv(1f, v1)
             vertices.addVertex(1f, 1f, 0f).setUv(1f, v1)
             vertices.addVertex(0f, 1f, 0f).setUv(0f, v0)
-            return assertNotNull(sink.endOwner())
+            return owner.also { sink.endOwner() }
         }
 
-        val plain = capture(false, 1f, 0f).buckets.values.single()
-        val inRange = capture(true, 1f, 0f).buckets.values.single()
+        val plain = capture(false, 1f, 0f).opaque
+        val inRange = capture(true, 1f, 0f).opaque
         assertContentEquals(plain.quadRecords, inRange.quadRecords)
 
-        val wrapped = capture(true, -1.75f, 6.5f).buckets.values.single()
+        val wrapped = capture(true, -1.75f, 6.5f).opaque
         assertEquals(1, wrapped.quadCount)
         assertEquals(0, wrapped.tailCount)
         assertEquals(0.25f, TriangleRecord.v(TriangleRecord.packedUv(wrapped.quadRecords, 0, 0)))
@@ -270,20 +211,23 @@ class DirectFeatureSinkTest {
     @Test
     fun particleGeometryKeepsAlphaAndFullBrightEmission() {
         val sink = DirectFeatureSink()
-        fun capture(light: Int): DirectFeatureMesh {
-            sink.beginOwner()
-            val vertices = sink.select(2, cutout = true, flags = TerrainLayout.PARTICLE_FLAG, emissiveOnFullBright = true)
+        fun capture(light: Int): DirectFeatureStream {
+            val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+            val vertices = sink.select(FeatureMaterial(2, true, flags = TerrainLayout.PARTICLE_FLAG), emissiveOnFullBright = true)
             vertices.addVertex(0f, 0f, 0f).setColor(255, 255, 255, 128).setLight(light)
             vertices.addVertex(1f, 0f, 0f).setColor(255, 255, 255, 128).setLight(light)
             vertices.addVertex(1f, 1f, 0f).setColor(255, 255, 255, 128).setLight(light)
             vertices.addVertex(0f, 1f, 0f).setColor(255, 255, 255, 128).setLight(light)
-            return assertNotNull(sink.endOwner())
+            return owner.also { sink.endOwner() }
         }
-        val (material, bucket) = capture(LightCoordsUtil.FULL_BRIGHT).buckets.entries.single()
-        assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG, material.flags)
+        val captured = capture(LightCoordsUtil.FULL_BRIGHT)
+        assertTrue(captured.opaque.isEmpty)
+        val bucket = captured.nonOpaque
+        val materialWord = bucket.quadRecords[TriangleRecord.TANGENT_WORD]
+        assertEquals(TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG, materialWord ushr DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
         assertEquals(128, ARGB.alpha(TriangleRecord.tint(bucket.quadRecords, 0)))
         assertEquals(1f, TriangleRecord.emission(bucket.quadRecords, 0))
-        assertEquals(0f, TriangleRecord.emission(capture(LightCoordsUtil.FULL_SKY).buckets.values.single().quadRecords, 0))
+        assertEquals(0f, TriangleRecord.emission(capture(LightCoordsUtil.FULL_SKY).nonOpaque.quadRecords, 0))
     }
 
     @Test
@@ -292,14 +236,14 @@ class DirectFeatureSinkTest {
         val color = ARGB.color(0.5f, -1)
         val glowMapLight = LightCoordsUtil.FULL_BRIGHT - ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT
         fun capture(emissiveOnFullBright: Boolean, light: Int): IntArray {
-            sink.beginOwner()
+            val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
             val material = FeatureMaterial(2, cutout = false, grayscale = true, translucent = true)
             val vertices = sink.select(material, emissionLevel = 0f, emissiveOnFullBright = emissiveOnFullBright)
             vertices.addVertex(0f, 0f, 0f).setUv(0f, 0f).setColor(color).setLight(light)
             vertices.addVertex(1f, 0f, 0f).setUv(1f, 0f).setColor(color).setLight(light)
             vertices.addVertex(1f, 1f, 0f).setUv(1f, 1f).setColor(color).setLight(light)
             vertices.addVertex(0f, 1f, 0f).setUv(0f, 1f).setColor(color).setLight(light)
-            return assertNotNull(sink.endOwner()).buckets.values.single().quadRecords
+            return owner.also { sink.endOwner() }.nonOpaque.quadRecords
         }
 
         val glyph = capture(emissiveOnFullBright = false, light = LightCoordsUtil.FULL_BRIGHT)
@@ -314,18 +258,18 @@ class DirectFeatureSinkTest {
     fun positionOnlyGeometryUsesFallbackTintAndDecalOffsetsAlongTheNormal() {
         val sink = DirectFeatureSink()
         val tint = ARGB.color(255, 20, 5, 40)
-        sink.beginOwner()
-        val vertices = sink.select(1, cutout = false, defaultTint = tint, decalOffset = true,
-            topology = PrimitiveTopology.TRIANGLES, emissionLevel = 1f)
+        val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+        val vertices = sink.select(FeatureMaterial(1, false), surfaceOffset = true, defaultTint = tint, topology = PrimitiveTopology.TRIANGLES, emissionLevel = 1f)
         vertices.addVertex(0f, 0f, 0f)
         vertices.addVertex(1f, 0f, 0f)
         vertices.addVertex(0f, 1f, 0f)
 
-        val mesh = assertNotNull(sink.endOwner())
-        val records = mesh.buckets.values.single().tailRecords
+        val mesh = owner.also { sink.endOwner() }
+        assertTrue(mesh.nonOpaque.isEmpty)
+        val records = mesh.opaque.tailRecords
         val recordedTint = TriangleRecord.tint(records, 0)
         assertEquals(ARGB.red(tint).toFloat() / 255f, TriangleRecord.unpackUnorm8(recordedTint, 0))
-        assertTrue(mesh.bounds.minZ > 0.0)
+        assertTrue(mesh.bounds().minZ > 0.0)
         assertEquals(1f, TriangleRecord.emission(records, 0))
     }
 
@@ -355,11 +299,11 @@ class DirectFeatureSinkTest {
                 setLightCoords(3, LightCoordsUtil.FULL_SKY)
             }
 
-            fun capture(draw: (VertexConsumer) -> Unit): DirectFeatureMesh {
+            fun capture(draw: (VertexConsumer) -> Unit): DirectFeatureStream {
                 val sink = DirectFeatureSink()
-                sink.beginOwner()
-                draw(sink.select(2, cutout = true, emissiveOnFullBright = true))
-                return assertNotNull(sink.endOwner())
+                val owner = DirectFeatureStream().also { sink.beginOwner(it, 0, 0, 0) }
+                draw(sink.select(FeatureMaterial(2, true), emissiveOnFullBright = true))
+                return owner.also { sink.endOwner() }
             }
 
             fun submitVertices(vertices: VertexConsumer, bulk: Boolean) {
@@ -388,10 +332,10 @@ class DirectFeatureSinkTest {
                 capture { it.putBakedQuadWithGlint(pose, baked, instance, glintPose) },
                 capture { submitVertices(it, bulk = true) },
             )) {
-                assertEquals(reference.buckets.keys, captured.buckets.keys)
-                assertEquals(reference.bounds, captured.bounds)
-                val expected = reference.buckets.values.single()
-                val actual = captured.buckets.values.single()
+                assertEquals(reference.opaque.isEmpty, captured.opaque.isEmpty)
+                assertEquals(reference.bounds(), captured.bounds())
+                val expected = reference.nonOpaque
+                val actual = captured.nonOpaque
                 assertEquals(0, actual.quadCount)
                 assertEquals(2, actual.tailCount)
                 assertContentEquals(expected.tailVertices, actual.tailVertices)
@@ -399,49 +343,6 @@ class DirectFeatureSinkTest {
                 assertEquals(1f, TriangleRecord.emission(actual.tailRecords, 0))
             }
         }
-    }
-
-    @Test
-    fun submitsBatchByFeatureWithinOneOwnerAndPreserveOrderedRuns() {
-        val batches = ArrayList<Batch>()
-        val output = FeatureCaptureOutput { type, submits, ordered ->
-            batches.add(Batch(type, submits.toList(), ordered))
-        }
-        val model = FeatureRendererType.create<TestSubmit>("test_model")
-        val text = FeatureRendererType.create<TestSubmit>("test_text")
-        val first = TestSubmit(model)
-        val second = TestSubmit(model)
-        val label = TestSubmit(text)
-        val last = TestSubmit(model)
-        val nextOwner = TestSubmit(model)
-
-        val unordered = SimpleFeatureRenderPhase()
-        unordered.submit(first)
-        unordered.submit(second)
-        unordered.sortInto(output)
-        output.flush()
-
-        assertEquals(1, batches.size)
-        val batch = batches.single()
-        assertEquals(model, batch.type)
-        assertEquals(setOf(first, second), batch.submits.toSet())
-        assertFalse(batch.ordered)
-        batches.clear()
-
-        output.accept(first, true)
-        output.accept(second, true)
-        output.accept(label, true)
-        output.accept(last, true)
-        output.flush()
-        output.accept(nextOwner, true)
-        output.flush()
-
-        assertEquals(listOf(
-            Batch(model, listOf(first, second), true),
-            Batch(text, listOf(label), true),
-            Batch(model, listOf(last), true),
-            Batch(model, listOf(nextOwner), true),
-        ), batches)
     }
 
     @Test
@@ -470,6 +371,4 @@ class DirectFeatureSinkTest {
     private class TestSubmit(private val type: FeatureRendererType<TestSubmit>) : SubmitNode {
         override fun featureType(): FeatureRendererType<TestSubmit> = type
     }
-
-    private data class Batch(val type: FeatureRendererType<*>, val submits: List<SubmitNode>, val ordered: Boolean)
 }

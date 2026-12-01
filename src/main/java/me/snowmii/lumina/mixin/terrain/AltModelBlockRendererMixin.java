@@ -2,7 +2,6 @@ package me.snowmii.lumina.mixin.terrain;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
-import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.engine.material.EmissiveSprites;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
@@ -30,12 +29,12 @@ public class AltModelBlockRendererMixin {
     private boolean lumina$unlitTerrain(
         AltModelBlockRendererImpl renderer, MutableQuadViewImpl quad, boolean ao, boolean emissive, boolean vanillaShade
     ) {
-        return !LuminaConfig.INSTANCE.getEnabled();
+        return !LuminaRenderState.buildingForRays();
     }
 
     @ModifyReturnValue(method = "transform", at = @At("RETURN"), remap = false)
     private boolean lumina$encodeIndigoEmission(boolean kept, MutableQuadView quad) {
-        if (!kept || !LuminaConfig.INSTANCE.getEnabled()) {
+        if (!kept || !LuminaRenderState.buildingForRays()) {
             return kept;
         }
 
@@ -43,11 +42,15 @@ public class AltModelBlockRendererMixin {
             quad.chunkLayer(ChunkSectionLayer.CUTOUT);
         }
 
-        float u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f;
-        float v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f;
-        int emission = EmissiveSprites.isEmissive(blockState, u, v)
-            ? Math.max(blockState.getLightEmission(), quad.emissive() ? 15 : 0)
-            : 0;
+        int rawEmission = Math.max(blockState.getLightEmission(), quad.emissive() ? 15 : 0);
+        int emission = 0;
+        if (rawEmission > 0) {
+            float u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f;
+            float v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f;
+            if (EmissiveSprites.isEmissive(blockState, u, v)) {
+                emission = rawEmission;
+            }
+        }
         for (int i = 0; i < 4; i++) {
             quad.lightmap(i, LuminaRenderState.packEmission(quad.lightmap(i), emission));
         }

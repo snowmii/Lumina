@@ -2,21 +2,12 @@
 never raises roughness, leaves metal albedo alone, is a no-op when dry, keeps the shading normal
 without a film and flattens it under a full film.
 """
-from pathlib import Path
 import random
-import re
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
-source = (SHADERS / "bsdf.glsl").read_text(encoding="utf-8")
-for name in ("normal_unpack.glsl", "surface_guides.glsl", "shading_normal.glsl", "material_atlas_uv.glsl"):
-    source = source.replace(f'#include "{name}"', (SHADERS / name).read_text(encoding="utf-8"))
-source = re.sub(r"set\s*=\s*\d+,\s*", "", source)
+source = load("include/bsdf.glsl")
 
 COUNT = 16384
 glsl = f"""#version 430

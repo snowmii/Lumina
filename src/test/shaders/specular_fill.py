@@ -1,15 +1,10 @@
 """GPU checks for reflection-length hole filling at depth and sky silhouettes."""
-from pathlib import Path
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-source = (SHADERS / "include/specular_fill.glsl").read_text(encoding="utf-8")
-motion_pass = (SHADERS / "path_specular_motion.comp").read_text(encoding="utf-8")
+source = load("include/specular_fill.glsl")
+motion_pass = load("path_specular_motion.comp", includes=False)
 fill_length = motion_pass[motion_pass.index("float fillLength("):motion_pass.index("void writeMotionAndBias(")]
 TAPS = 25
 CENTER = 12
@@ -29,7 +24,7 @@ void main() {{
         uint index = id * {TAPS}u + uint(tap);
         windowGuide[tap] = vec2(lengthsIn[index], depthsIn[index]);
     }}
-    vec2 center = windowGuide[SPECULAR_FILL_CENTER];
+    vec2 center = windowGuide[SPECULAR_FILL_TAPS / 2];
     results[id] = center.x == 0.0 ? fillLength(ivec2(SPECULAR_FILL_RADIUS), center.y) : center.x;
 }}
 """

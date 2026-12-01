@@ -1,8 +1,13 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
+import me.snowmii.lumina.engine.geometry.DirectFeatureSink
+import me.snowmii.lumina.engine.geometry.DirectFeatureStream
+import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import net.minecraft.core.SectionPos
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
@@ -139,7 +144,6 @@ class NeeAtCatalogTest {
             for (x in -40..<40) consume(x, 0, 0, source)
         }
         for (x in -40..<40) assertTrue(x + 40 in lights(catalog, x * 16, 0, 0), "section $x")
-        assertTrue(catalog.power.isFinite() && catalog.power > 0f)
     }
 
     @Test
@@ -149,7 +153,24 @@ class NeeAtCatalogTest {
         val after = NeeAtCatalog.build { consume -> consume(2, 0, 0, source); consume(0, 0, 0, source) }
         val remap = NeeAtCatalog.remap(before, after)
         val d = NeeAtCatalog.DISTANT_LIGHTS
-        assertEquals(listOf(d + 1, NeeAtCatalog.NO_LIGHT, d), remap.toList())
+        assertEquals(listOf(d + 1, NeeAtCatalog.NO_LIGHT, d), remap.oldToNew.toList())
+        assertEquals(listOf(2, 0), remap.newToOld.toList())
+    }
+
+    @Test
+    fun rebuiltSectionDropsBakedReuseWhenRadianceInputsChange() {
+        val attrsA = IntArray(TriangleRecord.UINTS)
+        TriangleRecord.write(attrsA, 0, TriangleRecord.LAYER_SOLID,
+            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f, tintR = 1f, tintG = 1f, tintB = 1f)
+        val attrsB = IntArray(TriangleRecord.UINTS)
+        TriangleRecord.write(attrsB, 0, TriangleRecord.LAYER_SOLID,
+            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f, tintR = 0f, tintG = 1f, tintB = 0f)
+        val verts = floatArrayOf(0f, 0f, 0.5f, 1f, 0f, 0.5f, 0f, 1f, 0.5f)
+        val before = NeeAtCatalog.build { consume -> consume(0, 0, 0, sectionNeeAtTriangles(SectionAccelArrays(verts, attrsA, 1, 0))) }
+        val after = NeeAtCatalog.build { consume -> consume(0, 0, 0, sectionNeeAtTriangles(SectionAccelArrays(verts, attrsB, 1, 0))) }
+        val remap = NeeAtCatalog.remap(before, after)
+        assertEquals(listOf(NeeAtCatalog.DISTANT_LIGHTS), remap.oldToNew.toList())
+        assertEquals(listOf(NeeAtCatalog.NO_LIGHT), remap.newToOld.toList())
     }
 
     @Test
@@ -165,7 +186,39 @@ class NeeAtCatalogTest {
         assertTrue(rebuilt.sameWords(expected))
         assertTrue(0 in lights(rebuilt, 32, 0, 0))
         assertTrue(0 in lights(active, 80, 0, 0))
-        assertEquals(NeeAtCatalog.NO_LIGHT, NeeAtCatalog.remap(active, rebuilt, firstSlot).single())
+        assertEquals(NeeAtCatalog.NO_LIGHT, NeeAtCatalog.remap(active, rebuilt, firstSlot).oldToNew.single())
+    }
+
+    @Test
+    fun dynamicEmitterCatalogCapturesEmissiveFeaturesIntoSpatialHash() {
+        val origin = SectionPos.asLong(2, 0, -1)
+        val stream = DirectFeatureStream().apply { begin(origin) }
+        val poses = GpuPoseStream()
+        val sink = DirectFeatureSink()
+        sink.beginOwner(stream, stream.originX, stream.originY, stream.originZ, poses)
+        val lit = sink.select(FeatureMaterial(7, true), emissionLevel = 1f)
+        lit.addVertex(0.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
+        lit.addVertex(0.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
+        lit.addVertex(0.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
+        lit.addVertex(0.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
+        val dark = sink.select(FeatureMaterial(7, false), emissionLevel = 0f)
+        dark.addVertex(2.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
+        dark.addVertex(2.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
+        dark.addVertex(2.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
+        dark.addVertex(2.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
+        sink.endOwner()
+
+        val dynamic = DynamicNeeAtCatalog()
+        dynamic.capture(stream, poses, origin)
+        assertEquals(2, dynamic.triangleCount)
+        assertEquals(NeeAtCatalog.FEATURE_TEX_FLAG or 7, dynamic.triangleWords[24])
+        val found = ArrayList<Int>()
+        var link = dynamic.hashWords[NeeAtCatalog.hash(32, 0, -16) and (dynamic.hashSize - 1)]
+        while (link != 0) {
+            found += dynamic.hashWords[dynamic.hashSize + (link - 1) * 2] - 1
+            link = dynamic.hashWords[dynamic.hashSize + (link - 1) * 2 + 1]
+        }
+        assertEquals(setOf(0, 1), found.toSet())
     }
 
     @Test
@@ -282,7 +335,7 @@ class NeeAtCatalogTest {
                     listOf(Triple("probe", java.io.File(probe).readBytes(), specs))
                 } else {
                     val takerSpecs = listOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
-                    (listOf("path_trace") + PATH_WAVE_STEPS.map { "path_$it" }).map { name ->
+                    PATH_WAVE_STEPS.map { "path_$it" }.map { name ->
                         val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
                         Triple(name, bytes, takerSpecs)
                     }

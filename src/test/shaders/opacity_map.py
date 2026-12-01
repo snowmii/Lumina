@@ -3,38 +3,16 @@
 Layer classes: solid, translucent (clear dielectric, whatever its subsurface bits), cutout.
 The lookup runs the production geometry texture selection with OpenGL sampler bindings.
 """
-from pathlib import Path
 import re
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-try:
-    import moderngl
-except ImportError:
-    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-    import moderngl
+from glsl import function, load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == "{") - (source[end] == "}")
-    return source[start:end + 1]
-
-
-query = (SHADERS / "rt_query.glsl").read_text(encoding="utf-8")
+query = load("include/rt_query.glsl")
 texture_flags = "\n".join(re.findall(r"^const uint LUMINA_(?:INDEXED|GRAYSCALE)_TEXTURE_FLAG = \d+u;$",
                                     query, re.MULTILINE))
-lookup = texture_flags + "\n" + function(query, "vec4 luminaTextureTexel(").replace(
-    "nonuniformEXT(sampler2D(textures[nonuniformEXT(index)], tracerTextureSampler))", "textures[index]"
-) + function(query, "float luminaCandidateAlpha(")
-atlas_hit = (SHADERS / "lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+lookup = texture_flags + "\n" + function(query, "vec4 luminaTextureTexel(") + function(query, "float luminaCandidateAlpha(")
+atlas_hit = load("include/lumina_atlas_hit.glsl")
 accept = function(atlas_hit, "bool luminaCutoutCovered(") + function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 header = """#version 430
 layout(local_size_x=64) in;

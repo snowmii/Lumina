@@ -3,17 +3,14 @@ including lookup boundaries and disks. Run python src/test/shaders/sky_cache.py.
 """
 import math
 import re
-from pathlib import Path
 import struct
 import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-atmosphere = (SHADERS / "include/atmosphere.glsl").read_text(encoding="utf-8")
-cache = (SHADERS / "include/sky_cache.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
+from glsl import load, moderngl
+
+atmosphere = load("include/atmosphere.glsl")
+cache = load("include/sky_cache.glsl")
 SKY_CACHE_BINDING = int(re.search(r"binding = (\d+), std430\) readonly buffer LuminaSkyCache", cache).group(1))
 ctx = moderngl.create_standalone_context(require=430)
 shader = ctx.compute_shader("#version 430\n" + atmosphere + cache + """
@@ -32,7 +29,7 @@ void main() {
 }
 """)
 
-build_source = (SHADERS / "sky_cache_build.comp").read_text(encoding="utf-8")
+build_source = load("sky_cache_build.comp", includes=False)
 build_main = build_source[build_source.index("void main()"):]
 builder = ctx.compute_shader("#version 430\n#define LUMINA_SKY_CACHE_WRITE\n" + atmosphere + cache + """
 layout(local_size_x = 16, local_size_y = 8) in;

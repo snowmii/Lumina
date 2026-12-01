@@ -1,11 +1,11 @@
 package me.snowmii.lumina.mixin.terrain;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.engine.accel.RayOnlySectionCompiler;
 import me.snowmii.lumina.engine.material.TerrainLayerOutput;
 import me.snowmii.lumina.engine.material.TerrainLayerRule;
@@ -13,8 +13,7 @@ import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
-import net.minecraft.client.renderer.chunk.VisGraph;
-import net.minecraft.client.renderer.chunk.VisibilitySet;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,6 +22,14 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 
 @Mixin(SectionCompiler.class)
 public abstract class SectionCompilerMixin {
+    @ModifyExpressionValue(
+        method = "compile",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;hasBlockEntity()Z")
+    )
+    private boolean lumina$collectBlockEntities(boolean hasBlockEntity) {
+        return hasBlockEntity && !((Object) this instanceof RayOnlySectionCompiler);
+    }
+
     @ModifyArg(
         method = "compile",
         index = 0,
@@ -42,7 +49,9 @@ public abstract class SectionCompilerMixin {
         BlockStateModel model,
         long seed
     ) {
-        boolean moveTranslucent = LuminaConfig.INSTANCE.getEnabled() && !TerrainLayerRule.keepsTranslucent(state);
+        boolean moveTranslucent = (Object) this instanceof RayOnlySectionCompiler
+            && model.hasMaterialFlag(BakedQuad.FLAG_TRANSLUCENT)
+            && !TerrainLayerRule.keepsTranslucent(state);
         return moveTranslucent ? new TerrainLayerOutput(output, state) : output;
     }
 
@@ -60,16 +69,5 @@ public abstract class SectionCompilerMixin {
         Operation<MeshData.SortState> original
     ) {
         return (Object) this instanceof RayOnlySectionCompiler ? null : original.call(mesh, buffer, sorting);
-    }
-
-    @WrapOperation(
-        method = "compile",
-        at = @At(
-            value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/chunk/VisGraph;resolve()Lnet/minecraft/client/renderer/chunk/VisibilitySet;"
-        )
-    )
-    private VisibilitySet lumina$skipRayOnlyVisibility(VisGraph graph, Operation<VisibilitySet> original) {
-        return (Object) this instanceof RayOnlySectionCompiler ? new VisibilitySet() : original.call(graph);
     }
 }

@@ -1,7 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.minecraft.world.phys.AABB
 import org.slf4j.LoggerFactory
 
@@ -40,8 +39,7 @@ object HardwareRaySupport {
         if (!Lumina.wantsHardwareRays()) return "Lumina RT: disabled"
         if (!contextReady) return "Lumina RT: waiting for Vulkan"
         if (disabledAfterFailure) return "Lumina RT: disabled (${failureReason ?: "error"})"
-        val tracer = if (HardwarePathTracer.megakernel) "mega" else "wave"
-        return "Lumina RT: ${if (lastGiverTakerHardware) "HW ($tracer)" else "unavailable"}"
+        return "Lumina RT: ${if (lastGiverTakerHardware) "HW" else "unavailable"}"
     }
 }
 
@@ -53,8 +51,9 @@ data class AccelDebugBlas(
     val maxBlockY: Int,
     val maxBlockZ: Int,
     val triangleCount: Int,
-    val triangleVertices: FloatArray = FloatArray(0),
     val proxy: Boolean = false,
+    val feature: Boolean = false,
+    val rayActive: Boolean = false,
     val geometryBounds: AABB = AABB(
         minBlockX.toDouble(), minBlockY.toDouble(), minBlockZ.toDouble(),
         maxBlockX.toDouble(), maxBlockY.toDouble(), maxBlockZ.toDouble(),

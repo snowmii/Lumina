@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
@@ -23,7 +23,7 @@ public abstract class IronBarsBlockMixin extends CrossCollisionBlock {
     private void lumina$skipRenderingBetweenGlassPanes(
         BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
     ) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return;
+        if (!LuminaRenderState.buildingForRays()) return;
         boolean isPane = state.is(Blocks.GLASS_PANE) || state.getBlock() instanceof StainedGlassPaneBlock;
         boolean isNeighborPane = neighborState.is(Blocks.GLASS_PANE) || neighborState.getBlock() instanceof StainedGlassPaneBlock;
         if (isPane && isNeighborPane) {

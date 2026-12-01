@@ -2,7 +2,6 @@
 #define LUMINA_PATH_WAVE_GLSL
 
 #define LUMINA_SOLID_DIELECTRICS
-#include "include/taker_profile.glsl"
 #include "include/path_trace_interface.glsl"
 #include "include/reference_accumulation.glsl"
 layout(constant_id = 0) const uint atMode = 0u;

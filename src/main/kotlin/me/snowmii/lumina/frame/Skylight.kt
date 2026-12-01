@@ -1,7 +1,6 @@
 package me.snowmii.lumina.frame
 
 import me.snowmii.lumina.LuminaConfig
-import org.joml.Quaternionf
 import org.joml.Vector3f
 import kotlin.math.cos
 import kotlin.math.sin
@@ -17,19 +16,6 @@ object Skylight {
         diskAngularRadiusRadians = 0f,
         moonDirection = Vector3f(0f, -1f, 0f),
     )
-
-    private var cachedAzimuthOffset = Double.NaN
-    private val cachedSkyRotation = Quaternionf()
-
-    @JvmStatic
-    fun skyRotation(): Quaternionf {
-        val currentOffset = LuminaConfig.sunAzimuthOffsetDegrees
-        if (currentOffset != cachedAzimuthOffset) {
-            cachedAzimuthOffset = currentOffset
-            cachedSkyRotation.rotationY(-Math.toRadians(currentOffset).toFloat())
-        }
-        return cachedSkyRotation
-    }
 
     fun forFrame(frameIndex: Int, minecraftSunAngle: Float): SkylightFrame {
         cachedState?.takeIf { cachedFrameIndex == frameIndex }?.let { return it }

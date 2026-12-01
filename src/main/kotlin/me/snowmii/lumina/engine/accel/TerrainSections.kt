@@ -12,11 +12,14 @@ import net.minecraft.client.renderer.chunk.RenderRegionCache
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
+import net.minecraft.util.Mth
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.chunk.EmptyLevelChunk
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import java.util.*
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 
 internal enum class SectionState { DORMANT, PROXY, REQUESTED, BUILT, EMPTY }
 
@@ -70,7 +73,10 @@ class TerrainSections {
         var request = 0L
         var blas: TerrainBlas? = null
         var meshed = false
+        var visibilityMask = ALL_FACES_VISIBLE
         var ready: SectionBuildPacket? = null
+        var rayHitSeen = false
+        var lastRayHitNanos = 0L
         val state: SectionState get() = when {
             request != 0L -> SectionState.REQUESTED
             blas != null -> SectionState.BUILT
@@ -89,10 +95,13 @@ class TerrainSections {
     private val ready = LongOpenHashSet()
     private val frontierChanges = LongOpenHashSet()
     private val edits = LongOpenHashSet()
+    private val reachableColumns = LongOpenHashSet()
     private val emissive = Long2ObjectOpenHashMap<IntArray>()
     private var nextRequest = 0L
     private var level: ClientLevel? = null
     private var cameraSection: Long? = null
+    private var hasRayVisibility = false
+    private var rayVisibilityNanos = 0L
 
     internal var instanceCount = 0
         private set
@@ -188,6 +197,108 @@ class TerrainSections {
         return section.meshed
     }
 
+    internal fun isFeatureReachable(blockX: Int, blockY: Int, blockZ: Int): Boolean =
+        isSectionReachable(
+            SectionPos.blockToSectionCoord(blockX),
+            SectionPos.blockToSectionCoord(blockY),
+            SectionPos.blockToSectionCoord(blockZ),
+        )
+
+    internal inline fun forEachReachableColumn(consume: (Int, Int) -> Unit) {
+        val iterator = collectReachableColumns().iterator()
+        while (iterator.hasNext()) {
+            val column = iterator.nextLong()
+            consume(ChunkPos.getX(column), ChunkPos.getZ(column))
+        }
+    }
+
+    internal fun collectReachableColumns(): LongOpenHashSet {
+        reachableColumns.clear()
+        cameraSection?.let { key ->
+            val sx = SectionPos.x(key)
+            val sz = SectionPos.z(key)
+            val cam = sections[key]
+            reachableColumns.add(ChunkPos.pack(sx, sz))
+            for (direction in HORIZONTAL_DIRECTIONS) {
+                if (cam == null || (cam.meshed && hasAnyVisibilityTo(cam.visibilityMask, direction))) {
+                    addReachableNeighborColumn(sx + direction.stepX, sz + direction.stepZ)
+                }
+            }
+        }
+        for (slot in 0 until instanceCount) {
+            val section = slots[slot] ?: continue
+            if (section.blas == null || !isSectionActive(section)) continue
+            val sx = SectionPos.x(section.key)
+            val sz = SectionPos.z(section.key)
+            reachableColumns.add(ChunkPos.pack(sx, sz))
+            for (direction in HORIZONTAL_DIRECTIONS) {
+                if (hasAnyVisibilityTo(section.visibilityMask, direction)) {
+                    addReachableNeighborColumn(sx + direction.stepX, sz + direction.stepZ)
+                }
+            }
+        }
+        return reachableColumns
+    }
+
+    private fun addReachableNeighborColumn(cx: Int, cz: Int) {
+        val key = ChunkPos.pack(cx, cz)
+        if (columns.isEmpty() || columns.contains(key)) reachableColumns.add(key)
+    }
+
+    internal fun isFeatureReachable(box: AABB): Boolean {
+        val minSx = SectionPos.blockToSectionCoord(Mth.floor(box.minX))
+        val maxSx = SectionPos.blockToSectionCoord(Mth.floor(box.maxX))
+        val minSy = SectionPos.blockToSectionCoord(Mth.floor(box.minY))
+        val maxSy = SectionPos.blockToSectionCoord(Mth.floor(box.maxY))
+        val minSz = SectionPos.blockToSectionCoord(Mth.floor(box.minZ))
+        val maxSz = SectionPos.blockToSectionCoord(Mth.floor(box.maxZ))
+        for (sx in minSx..maxSx) for (sy in minSy..maxSy) for (sz in minSz..maxSz) {
+            if (isSectionReachable(sx, sy, sz)) return true
+        }
+        return false
+    }
+
+    private fun isSectionReachable(sx: Int, sy: Int, sz: Int): Boolean {
+        val key = SectionPos.asLong(sx, sy, sz)
+        if (key == cameraSection) return true
+        val section = sections[key]
+        if (section != null) {
+            if (section.blas != null) return isSectionActive(section)
+            if (!section.meshed) return false
+        } else if (columns.isNotEmpty() && !columns.contains(ChunkPos.pack(sx, sz))) {
+            return false
+        }
+        return hasOpenActiveNeighbor(key)
+    }
+
+    private fun hasOpenActiveNeighbor(key: Long): Boolean {
+        for (direction in Direction.entries) {
+            val neighborKey = SectionPos.offset(key, direction)
+            if (neighborKey == cameraSection) {
+                val cam = sections[neighborKey]
+                if (cam == null || (cam.meshed && hasAnyVisibilityTo(cam.visibilityMask, direction.opposite))) return true
+                continue
+            }
+            val neighbor = sections[neighborKey] ?: continue
+            if (neighbor.blas != null && isSectionActive(neighbor) &&
+                hasAnyVisibilityTo(neighbor.visibilityMask, direction.opposite)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun isSectionActive(section: Section): Boolean {
+        if (!section.meshed) return false
+        if (!hasRayVisibility || section.key == cameraSection) return true
+        return section.rayHitSeen && rayVisibilityNanos - section.lastRayHitNanos <= RAY_ACTIVE_TTL_NANOS
+    }
+
+    internal fun beginRayVisibilityReadback(nowNanos: Long = System.nanoTime()) {
+        hasRayVisibility = true
+        rayVisibilityNanos = nowNanos
+    }
+
     internal fun update(camera: Vec3) {
         checkRenderThread()
         val key = SectionPos.asLong(BlockPos.containing(camera))
@@ -209,7 +320,13 @@ class TerrainSections {
     internal fun requestHit(slot: Int, revision: Long) {
         if (slot !in 0 until instanceCount) return
         val section = requireNotNull(slots[slot])
-        if (section.slotRevision <= revision && section.state == SectionState.PROXY) request(section)
+        if (section.slotRevision <= revision) {
+            if (hasRayVisibility) {
+                section.rayHitSeen = true
+                section.lastRayHitNanos = rayVisibilityNanos
+            }
+            if (section.state == SectionState.PROXY) request(section)
+        }
     }
 
     /** Meshed sections waiting for their BLAS, nearest first; each stays here until it lands or is demoted. */
@@ -223,6 +340,11 @@ class TerrainSections {
         section.blas?.let(retired::add)
         section.blas = blas
         section.meshed = true
+        section.visibilityMask = packet.visibilityMask
+        if (hasRayVisibility) {
+            section.rayHitSeen = true
+            section.lastRayHitNanos = rayVisibilityNanos
+        }
         cancelRequest(section)
         setEmitters(section.key, packet.lights)
         if (blas == null) {
@@ -389,8 +511,13 @@ class TerrainSections {
         if (section.meshed) return
         val exposed = key == cameraSection || Direction.entries.any { direction ->
             val neighbor = SectionPos.offset(key, direction)
-            sections[neighbor]?.meshed ?: (direction.axis == Direction.Axis.Y ||
-                columns.contains(ChunkPos.pack(SectionPos.x(neighbor), SectionPos.z(neighbor))))
+            val neighborSection = sections[neighbor]
+            if (neighborSection != null) {
+                neighborSection.meshed && hasAnyVisibilityTo(neighborSection.visibilityMask, direction.opposite)
+            } else {
+                direction.axis == Direction.Axis.Y ||
+                    columns.contains(ChunkPos.pack(SectionPos.x(neighbor), SectionPos.z(neighbor)))
+            }
         }
         if (exposed && section.slot < 0) addInstance(section)
         if (!exposed && section.slot >= 0) {
@@ -471,14 +598,19 @@ class TerrainSections {
         edits.clear()
         emissive.clear()
         frontierChanges.clear()
+        reachableColumns.clear()
         cameraSection = null
+        hasRayVisibility = false
+        rayVisibilityNanos = 0L
         emissiveRevision++
         sceneRevision++
     }
 
     private fun checkRenderThread() = check(RenderSystem.isOnRenderThread()) { "terrain sections are render-thread owned" }
 
-    private companion object {
+    internal companion object {
         val EMPTY_LIGHTS = IntArray(0)
+        val RAY_ACTIVE_TTL_NANOS = TimeUnit.SECONDS.toNanos(1L)
+        private val HORIZONTAL_DIRECTIONS = arrayOf(Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST)
     }
 }

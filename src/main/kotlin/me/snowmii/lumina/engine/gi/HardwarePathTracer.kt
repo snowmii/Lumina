@@ -22,7 +22,6 @@ import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.resources.model.sprite.AtlasManager
 import org.joml.Matrix4f
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -33,12 +32,14 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
+private const val NEE_AT_MODE = 1
 private const val RR_GUIDES_MODE = 2
 private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_NEE_MODE = 1024
 internal const val SHARC_MODE = 2048
 private const val MULTI_SAMPLE_MODE = 4096
 private const val OVERLAY_DEPTH_MODE = 1 shl 13
+private const val NEE_AT_PREPARE_LANES = 64
 
 object HardwarePathTracer : AutoCloseable {
     private val dispatchDisabled = System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1"
@@ -48,20 +49,10 @@ object HardwarePathTracer : AutoCloseable {
         Integer.getInteger("lumina.profile.seed") else null
     @Volatile private var context: VulkanContext? = null
     @Volatile private var state: PathTraceState? = null
-    private var neeAtPreparePipeline: HardwareRayPipeline? = null
-    private var environmentPipeline: HardwareRayPipeline? = null
-    private var skyPipeline: HardwareRayPipeline? = null
-    private var sharcResolvePipeline: HardwareRayPipeline? = null
-    private var primaryDepthPipeline: HardwareRayPipeline? = null
-    private var specularMotionPipeline: HardwareRayPipeline? = null
     @Volatile private var textureArray: TracerTextureArray? = null
-    private var takerPipeline: HardwareRayPipeline? = null
-    private var takerProfilePipeline: HardwareRayPipeline? = null
-    private var pathWave: PathWave? = null
+    private var pipelines: Pipelines? = null
     private var lastShaderDir: Path? = null
     private val shaderOverrides = HashSet<String>()
-    var megakernel = java.lang.Boolean.getBoolean("lumina.megakernel")
-    private var takerProfiler: TakerProfiler? = null
     private var exposureMeter: ExposureMeter? = null
     private var radianceReadback: RadianceReadback? = null
     private var takerOutput: HardwareRayOutput? = null
@@ -72,6 +63,7 @@ object HardwarePathTracer : AutoCloseable {
     private var overlayDepthImage: ImageBinding? = null
     private val dimensionEpoch = AtomicInteger()
     private var settingsScratch: ByteBuffer? = null
+    private val skySettingsScratch = FloatArray(6)
     private var materialTextures = emptyList<ImageBinding>()
     private val extraStorageMap = HashMap<Int, StorageBufferBinding>(8)
     private val storageGuidesMap = HashMap<Int, ImageBinding>(8)
@@ -87,41 +79,8 @@ object HardwarePathTracer : AutoCloseable {
                 context = registered
                 textureArray = TracerTextureArray(registered,
                     PathTraceLayout.DESCRIPTOR_COUNT - PathTraceLayout.OMITTED_BINDINGS.size)
-                val baseSpecs = intArrayOf(
-                    0, 1,
-                    RR_GUIDES_MODE, RR_GUIDES_MODE or 1,
-                )
-                val bounceSpecs = baseSpecs + baseSpecs.filter { it and 1 != 0 }.map { it or BOUNCE_NEE_MODE }
-                val takerSpecs = bounceSpecs + baseSpecs.map { it or NO_BOUNCES_MODE }
-                val profileTaker = java.lang.Boolean.getBoolean("lumina.profile.taker")
-                val taker = createPipeline(registered, "assets/lumina/shaders/path_trace.spv").also { pipeline ->
-                    if (megakernel || profileTaker) for (spec in takerSpecs) pipeline.specialization = spec
-                }
-                takerPipeline = taker
-                neeAtPreparePipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_prepare.spv", taker)
-                    .also { pipeline -> repeat(6) { pipeline.specialization = it } }
-                environmentPipeline = createPipeline(registered, "assets/lumina/shaders/nee_at_environment.spv", taker)
-                skyPipeline = createPipeline(registered, "assets/lumina/shaders/sky_cache_build.spv", taker)
-                sharcResolvePipeline = createPipeline(registered, "assets/lumina/shaders/sharc_resolve.spv", taker)
-                primaryDepthPipeline = createPipeline(registered, "assets/lumina/shaders/primary_depth.spv", taker)
-                specularMotionPipeline = createPipeline(registered, "assets/lumina/shaders/path_specular_motion.spv", taker)
-                takerProfilePipeline = if (profileTaker) {
-                    runCatching {
-                        createPipeline(registered, "assets/lumina/shaders/path_trace_profile.spv").also { pipeline ->
-                            for (spec in takerSpecs) pipeline.specialization = spec
-                        }
-                    }.onFailure {
-                        logger.warn("Taker profile pipeline unavailable (shader clock may not be supported)", it)
-                    }.getOrNull()
-                } else null
-                pathWave = if (takerProfilePipeline != null) null
-                    else PathWave(
-                        createPipeline = { createPipeline(registered, "assets/lumina/shaders/$it.spv", taker) },
-                        barrier = ::recordComputeBarrier,
-                        indirectBarrier = ::recordIndirectBarrier,
-                    )
+                pipelines = Pipelines(registered)
                 precompileForConfig()
-                takerProfiler = TakerProfiler(registered)
                 exposureMeter = ExposureMeter(registered)
                 LuminaExposure.reset()
                 takerOutput = HardwareRayOutput(registered)
@@ -148,15 +107,24 @@ object HardwarePathTracer : AutoCloseable {
      * nor the first NEE-AT light catalog stalls a frame on pipeline creation. Render thread only.
      */
     fun precompileForConfig() {
-        val wave = pathWave ?: return
-        val bounces = LuminaConfig.takerMaxBounces > 0
-        val fixed = (if (!bounces) NO_BOUNCES_MODE else 0) or
-            (if (LuminaConfig.sharc && bounces) SHARC_MODE else 0) or
-            (if (LuminaConfig.takerSamplesPerPixel > 1) MULTI_SAMPLE_MODE else 0)
-        val lights = if (!LuminaConfig.neeAt) intArrayOf(0)
-            else intArrayOf(0, 1 or (if (bounces && LuminaConfig.neeMaxBounce > 0) BOUNCE_NEE_MODE else 0))
-        wave.precompile(lights.flatMap { listOf(fixed or it, fixed or it or RR_GUIDES_MODE) })
+        val wave = pipelines?.wave ?: return
+        val reference = LuminaConfig.referenceMode
+        val bounces = LuminaConfig.takerMaxBounces
+        val sharc = LuminaConfig.sharc && !reference && bounces > 0
+        val multiSample = LuminaConfig.takerSamplesPerPixel > 1 || reference
+        val lightChoices = if (LuminaConfig.neeAt) listOf(false, true) else listOf(false)
+        wave.precompile(lightChoices.flatMap { lights ->
+            listOf(false, true).map { rrGuides -> pathSpec(lights, rrGuides, bounces, sharc, multiSample) }
+        })
     }
+
+    private fun pathSpec(lights: Boolean, rrGuides: Boolean, bounces: Int, sharc: Boolean, multiSample: Boolean): Int =
+        (if (lights) NEE_AT_MODE else 0) or
+            (if (rrGuides) RR_GUIDES_MODE else 0) or
+            (if (bounces <= 0) NO_BOUNCES_MODE else 0) or
+            (if (lights && bounces > 0 && LuminaConfig.neeMaxBounce > 0) BOUNCE_NEE_MODE else 0) or
+            (if (sharc) SHARC_MODE else 0) or
+            (if (multiSample) MULTI_SAMPLE_MODE else 0)
 
     @JvmStatic
     fun clearTexturesAfterAtlasDrain() {
@@ -169,7 +137,6 @@ object HardwarePathTracer : AutoCloseable {
 
     internal fun textureCapacity(): Int = textureArray?.capacity ?: 0
     internal fun textureUsed(): Int = textureArray?.usedCount ?: 0
-    internal fun textureIndexOf(view: GpuTextureView): Int = textureArray?.indexOf(view) ?: -1
 
     @JvmStatic
     fun textureViewClosed() {
@@ -219,9 +186,9 @@ object HardwarePathTracer : AutoCloseable {
     fun reloadShaders(directory: Path?) {
         if (directory == lastShaderDir || context == null) return
         state?.sharc?.invalidate()
-        val swapped = listOfNotNull(takerPipeline, takerProfilePipeline, primaryDepthPipeline, specularMotionPipeline, sharcResolvePipeline)
-            .mapNotNull { swapShader(it, directory) } +
-            (pathWave?.reloadShaders { swapShader(it, directory) } ?: emptyList())
+        val active = pipelines ?: return
+        val swapped = active.standalone.mapNotNull { swapShader(it, directory) } +
+            active.wave.reloadShaders { swapShader(it, directory) }
         lastShaderDir = directory
         logger.info("Shaders reloaded from {}: {}", directory ?: "classpath", swapped)
     }
@@ -250,11 +217,9 @@ object HardwarePathTracer : AutoCloseable {
         if (dispatchDisabled) return false
         if (!HardwareRaySupport.available() || frame.width <= 0 || frame.height <= 0) return false
         val activeContext = context ?: return false
-        val primaryDepth = primaryDepthPipeline ?: return false
-        val taker = takerPipeline ?: return false
-        val neeAtPrepare = neeAtPreparePipeline ?: return false
-        val environment = environmentPipeline ?: return false
-        val sky = skyPipeline ?: return false
+        val active = pipelines ?: return false
+        val wave = active.wave
+        val bindingOwner = wave.bindingOwner
         val output = takerOutput ?: return false
         val referenceTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
         val accelerationBindings = TerrainAccel.bindingsFor(activeContext) ?: return false
@@ -270,28 +235,24 @@ object HardwarePathTracer : AutoCloseable {
                 }
                 val referenceComplete = referenceTarget != null && activeState.reference.progress.samplesThisFrame(referenceTarget) == 0
                 val lights = if (referenceComplete) null else activeState.lightsForFrame(LuminaConfig.neeAt && frame.neeAtScene != null)
-                val sharcResolve = sharcResolvePipeline
                 val sharc = activeState.sharcForFrame(LuminaConfig.sharc && referenceTarget == null &&
-                    frame.takerMaxBounces > 0 && sharcResolve != null)
+                    frame.takerMaxBounces > 0)
                 if (radianceReadback == null) radianceReadback = RadianceReadback(activeContext)
                 val commandBuffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_COMMAND).use {
                     activeContext.allocateRecordingCommandBuffer()
                 }
                 val rrGuides = frame.specularReprojection != null
-                val skySettings = floatArrayOf(frame.skylight.sunDirection.x, frame.skylight.sunDirection.y,
-                    frame.skylight.sunDirection.z, frame.skylight.sunIntensity, frame.skylight.moonIntensity,
-                    frame.skylight.diskAngularRadiusRadians)
+                val skySettings = skySettingsScratch
+                skySettings[0] = frame.skylight.sunDirection.x
+                skySettings[1] = frame.skylight.sunDirection.y
+                skySettings[2] = frame.skylight.sunDirection.z
+                skySettings[3] = frame.skylight.sunIntensity
+                skySettings[4] = frame.skylight.moonIntensity
+                skySettings[5] = frame.skylight.diskAngularRadiusRadians
                 val skyChanged = !skySettings.contentEquals(activeState.skySettings)
                 val storageOutput = output.ensure(frame.width, frame.height)
                 output.transitionLayoutIfNeeded(commandBuffer)
-                storageGuidesMap.clear()
-                for ((bindingId, guide) in guideOutputs) {
-                    val binding = if (rrGuides || bindingId == PathTraceLayout.DEPTH_OUTPUT_BINDING && (lights != null || overlayDepth)) guide.ensure(frame.width, frame.height)
-                        else guide.bindingOrCreateDummy()
-                    guide.transitionLayoutIfNeeded(commandBuffer)
-                    storageGuidesMap[bindingId] = binding
-                }
-                val storageGuides = storageGuidesMap
+                val storageGuides = prepareGuides(commandBuffer, frame, rrGuides, depthNeeded = lights != null || overlayDepth)
                 val depthImage = storageGuides.getValue(PathTraceLayout.DEPTH_OUTPUT_BINDING)
                 val refreshReferenceDepth = overlayDepth && referenceComplete && renderedDepth != depthImage
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_INPUT).use {
@@ -304,23 +265,7 @@ object HardwarePathTracer : AutoCloseable {
                     return@runCatching false
                 }
 
-                if (LuminaFrameProfiler.isCapturing()) {
-                    LuminaFrameProfiler.recordSettings(
-                        GpuCaptureSettings(
-                            width = frame.width,
-                            height = frame.height,
-                            bounces = frame.takerMaxBounces,
-                            samplesPerPixel = frame.takerSamplesPerPixel,
-                            maxDistance = frame.accelMaxDistance,
-                            rrGuides = rrGuides,
-                            diffuseBounces = LuminaConfig.diffuseMaxBounces,
-                            neeAt = lights != null,
-                            neeCandidates = LuminaConfig.neeAtCandidates,
-                            referenceMode = referenceTarget != null,
-                            fixedSeed = profileSeed,
-                        )
-                    )
-                }
+                if (LuminaFrameProfiler.isCapturing()) recordCaptureSettings(frame, rrGuides, lights != null, referenceTarget != null)
 
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_DISPATCH_RECORD).use {
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI).use {
@@ -331,9 +276,7 @@ object HardwarePathTracer : AutoCloseable {
                     val settings = buildSettings(frame, lights != null, activeState.reference.progress, referenceTarget,
                         accelerationBindings.terrainInstanceCount)
                     extraStorageMap[PathTraceLayout.SKY_CACHE_BINDING] = StorageBufferBinding(activeState.skyCache.handle())
-                    val wave = pathWave.takeUnless { megakernel }
-                    val primaryHitsBuffer = if (lights != null || wave != null || refreshReferenceDepth) activeState.primaryHits(frame.width, frame.height)
-                        else activeState.unusedStorage.handle()
+                    val primaryHitsBuffer = activeState.primaryHits(frame.width, frame.height)
                     extraStorageMap[PathTraceLayout.PRIMARY_HIT_BINDING] = StorageBufferBinding(primaryHitsBuffer)
                     extraStorageMap[PathTraceLayout.SHARC_STORAGE_BINDING] =
                         StorageBufferBinding(sharc?.handle() ?: activeState.unusedStorage.handle())
@@ -343,20 +286,15 @@ object HardwarePathTracer : AutoCloseable {
                         if (!referenceComplete) LuminaFrameProfiler.captureGpu(commandBuffer, "g-proxy-clear") {
                             accelerationBindings.clearProxyRequests(commandBuffer)
                         }
-                        if (wave != null) activeState.clearPrimaryHitsIfNeeded(commandBuffer)
+                        activeState.clearPrimaryHitsIfNeeded(commandBuffer)
                         val changed = sharc?.prepare(commandBuffer) ?: 0
                         prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
                         changed
                     }
-                    taker.writeSettings(settings)
-                    updateBindings(taker, storageOutput, accelerationBindings, storageGuides)
+                    bindingOwner.writeSettings(settings)
+                    updateBindings(bindingOwner, storageOutput, accelerationBindings, storageGuides)
                     val multiSample = frame.takerSamplesPerPixel > 1 || referenceTarget != null
-                    val pathSpec = (if (lights != null) 1 else 0) or
-                        (if (rrGuides) RR_GUIDES_MODE else 0) or
-                        (if (frame.takerMaxBounces <= 0) NO_BOUNCES_MODE else 0) or
-                        (if (lights != null && frame.takerMaxBounces > 0 && LuminaConfig.neeMaxBounce > 0) BOUNCE_NEE_MODE else 0) or
-                        (if (sharc != null) SHARC_MODE else 0) or
-                        (if (multiSample) MULTI_SAMPLE_MODE else 0)
+                    val pathSpec = pathSpec(lights != null, rrGuides, frame.takerMaxBounces, sharc != null, multiSample)
                     val samples = if (multiSample) {
                         (referenceTarget?.let(activeState.reference.progress::samplesThisFrame) ?: frame.takerSamplesPerPixel)
                             .coerceIn(LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES)
@@ -364,109 +302,41 @@ object HardwarePathTracer : AutoCloseable {
                     val bounceLimit = if (frame.takerMaxBounces <= 0) 0 else frame.takerMaxBounces.coerceAtMost(LuminaConfig.MAX_TAKER_MAX_BOUNCES)
                     val waveFrame = PathWaveFrame(frame.width, frame.height, pathSpec)
                     val overlayMode = if (overlayDepth && !rrGuides && lights == null) OVERLAY_DEPTH_MODE else 0
-                    wave?.useSettingsOf(taker)
+                    wave.useSettingsOf(bindingOwner)
 
-                    if (wave != null && !referenceComplete) {
+                    if (!referenceComplete) {
                         val cameraFrame = if (overlayMode == 0) waveFrame else waveFrame.copy(spec = pathSpec or overlayMode)
                         wave.traceCamera(commandBuffer, cameraFrame, sample = 0)
-                    } else if (lights != null || refreshReferenceDepth) {
-                        primaryDepth.useSettingsOf(taker)
+                    } else if (refreshReferenceDepth) {
+                        active.primaryDepth.useSettingsOf(bindingOwner)
                         LuminaFrameProfiler.gpu(commandBuffer, "g-primary-depth").use {
-                            primaryDepth.dispatch(commandBuffer, frame.width, frame.height)
+                            active.primaryDepth.dispatch(commandBuffer, frame.width, frame.height)
                             recordComputeBarrier(commandBuffer)
                         }
                     }
 
-                    if (skyChanged) LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_SKY_CACHE).use {
-                        sky.useSettingsOf(taker)
-                        sky.dispatchGroups(
-                            commandBuffer,
-                            (GpuSkyCache.WIDTH + GpuSkyCache.GROUP_X - 1) / GpuSkyCache.GROUP_X,
-                            (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y,
-                        )
-                        recordComputeBarrier(commandBuffer)
-                    }
+                    if (skyChanged) recordSkyCache(commandBuffer, active.sky, bindingOwner)
+                    if (lights != null) recordNeeAt(commandBuffer, active, bindingOwner, lights, frame)
 
-                    if (lights != null) {
-                        environment.useSettingsOf(taker)
-                        neeAtPrepare.useSettingsOf(taker)
-                        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_NEE_AT).use {
-                            val groups = (lights.lightCount + 64) / 64
-                            if (lights.environmentUpdateRequired) LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
-                                environment.dispatchGroups(commandBuffer, 1, 1)
-                                recordComputeBarrier(commandBuffer)
-                            }
-                            LuminaFrameProfiler.gpu(commandBuffer, "g-nee-histogram").use {
-                                neeAtPrepare.specialization = 0
-                                neeAtPrepare.dispatchGroups(commandBuffer, groups, 1, phase = 0)
-                                recordComputeBarrier(commandBuffer)
-                                neeAtPrepare.specialization = 1
-                                neeAtPrepare.dispatch(commandBuffer, (frame.width + 1) / 2, (frame.height + 1) / 2, phase = 1)
-                                recordComputeBarrier(commandBuffer)
-                            }
-                            LuminaFrameProfiler.gpu(commandBuffer, "g-nee-proxies").use {
-                                neeAtPrepare.specialization = 2
-                                neeAtPrepare.dispatchGroups(commandBuffer, groups, 1, phase = 2)
-                                recordComputeBarrier(commandBuffer)
-                                neeAtPrepare.specialization = 3
-                                neeAtPrepare.dispatchGroups(commandBuffer, 1, 1, phase = 3)
-                                recordComputeBarrier(commandBuffer)
-                                neeAtPrepare.specialization = 4
-                                neeAtPrepare.dispatchGroups(commandBuffer, groups, 1, phase = 4)
-                                recordComputeBarrier(commandBuffer)
-                            }
-                            LuminaFrameProfiler.gpu(commandBuffer, "g-nee-tiles").use {
-                                neeAtPrepare.specialization = 5
-                                neeAtPrepare.dispatchGroups(commandBuffer, lights.tilesX(frame.width), lights.tilesY(frame.height), phase = 5)
-                                recordComputeBarrier(commandBuffer)
-                            }
-                        }
-                    }
-
-                    val profiler = takerProfiler
-                    val profilePipeline = takerProfilePipeline.takeUnless { referenceComplete }
-                    val profileBuffer = if (profilePipeline != null) {
-                        profiler?.prepare(commandBuffer, frame.width, frame.height, frame.frameIndex)
-                    } else null
-
-                    val activeTaker = if (profileBuffer != null && profilePipeline != null) profilePipeline else taker
-                    if (wave != null) LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
+                    LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         if (referenceComplete) {
                             wave.resolve(commandBuffer, waveFrame, sample = 0)
                         } else {
                             val queues = PathQueues(primaryHitsBuffer, activeState.pathListHeaders(frame.width, frame.height))
-                            for (sample in 0 until samples) {
-                                if (sample > 0) wave.traceCamera(commandBuffer, waveFrame, sample)
-                                wave.tracePaths(commandBuffer, waveFrame, sample, bounceLimit, LuminaConfig.subsurface, queues)
-                                wave.resolve(commandBuffer, waveFrame, sample)
-                            }
+                            tracePixels(commandBuffer, wave, waveFrame, samples, bounceLimit, queues)
                         }
-                    } else LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
-                        if (activeTaker !== taker) {
-                            activeTaker.useSettingsOf(taker)
-                            updateBindings(activeTaker, storageOutput, accelerationBindings, storageGuides, profileBuffer)
-                        }
-                        activeTaker.specialization = if (referenceComplete) pathSpec else pathSpec or overlayMode
-                        LuminaFrameProfiler.gpu(commandBuffer, "g-taker-path").use {
-                            activeTaker.dispatch(commandBuffer, frame.width, frame.height, phase = 0)
-                        }
-                        recordComputeBarrier(commandBuffer)
-                    }
-                    if (profileBuffer != null) {
-                        profiler?.finish(commandBuffer)
                     }
 
-                    val specularMotion = specularMotionPipeline
-                    if (rrGuides && !referenceComplete && specularMotion != null) {
+                    if (rrGuides && !referenceComplete) {
                         LuminaFrameProfiler.gpu(commandBuffer, "g-specular-motion").use {
-                            specularMotion.useSettingsOf(taker)
-                            specularMotion.dispatch(commandBuffer, frame.width, frame.height)
+                            active.specularMotion.useSettingsOf(bindingOwner)
+                            active.specularMotion.dispatch(commandBuffer, frame.width, frame.height)
                         }
                     }
 
-                    if (sharc != null && sharcResolve != null) LuminaFrameProfiler.gpu(commandBuffer, "g-sharc-resolve").use {
-                        sharcResolve.useSettingsOf(taker)
-                        sharcResolve.dispatchGroups(commandBuffer, SharcCache.CAPACITY / SharcCache.RESOLVE_GROUP_SIZE, 1,
+                    if (sharc != null) LuminaFrameProfiler.gpu(commandBuffer, "g-sharc-resolve").use {
+                        active.sharcResolve.useSettingsOf(bindingOwner)
+                        active.sharcResolve.dispatchGroups(commandBuffer, SharcCache.CAPACITY / SharcCache.RESOLVE_GROUP_SIZE, 1,
                             phase = sharcChangedCount)
                     }
 
@@ -484,21 +354,7 @@ object HardwarePathTracer : AutoCloseable {
                         exposureMeter?.record(commandBuffer, storageOutput)
                     }
 
-                    if (rrGuides) {
-                        recordGuidePublishBarrier(commandBuffer)
-                        lastDirectGuides = me.snowmii.dlss.api.RayReconstructionGuides(
-                            noisyColor = storageOutput.toDlss(),
-                            diffuseAlbedo = storageGuides.getValue(PathTraceLayout.DIFFUSE_OUTPUT_BINDING).toDlss(),
-                            specularAlbedo = storageGuides.getValue(PathTraceLayout.SPECULAR_OUTPUT_BINDING).toDlss(),
-                            normalRoughness = storageGuides.getValue(PathTraceLayout.NORMAL_OUTPUT_BINDING).toDlss(),
-                            resetHistory = false,
-                            depth = storageGuides.getValue(PathTraceLayout.DEPTH_OUTPUT_BINDING).toDlss(),
-                            specularMotion = storageGuides.getValue(PathTraceLayout.SPECULAR_MOTION_OUTPUT_BINDING).toDlss(),
-                            biasCurrentColor = storageGuides.getValue(PathTraceLayout.BIAS_CURRENT_COLOR_OUTPUT_BINDING).toDlss(),
-                        )
-                    } else {
-                        lastDirectGuides = null
-                    }
+                    lastDirectGuides = if (rrGuides) publishGuides(commandBuffer, storageOutput, storageGuides) else null
 
                     if (shouldCopyOutputToEngine(frame)) {
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_COPY).use {
@@ -516,10 +372,11 @@ object HardwarePathTracer : AutoCloseable {
                 me.snowmii.lumina.debug.ReferenceScenario.rendered(frame.width, frame.height)
                 accelerationBindings.markSubmitted(token)
                 lights?.submitted(token)
-                activeState.skySettings = skySettings
+                val prevSky = activeState.skySettings
+                if (prevSky == null) activeState.skySettings = skySettings.copyOf()
+                else skySettings.copyInto(prevSky)
                 if (referenceTarget != null) activeState.reference.progress.submitted(referenceTarget)
                 if (!referenceComplete) neeAtReprojection.submitted(frame)
-                takerProfiler?.submitted(token)
                 exposureMeter?.submitted(token)
                 radianceReadback?.submitted(token)
                 true
@@ -532,6 +389,114 @@ object HardwarePathTracer : AutoCloseable {
             }.getOrDefault(false)
         } finally {
             accelerationBindings.close()
+        }
+    }
+
+    private fun prepareGuides(
+        commandBuffer: VkCommandBuffer, frame: PathTraceFrame, rrGuides: Boolean, depthNeeded: Boolean,
+    ): Map<Int, ImageBinding> {
+        storageGuidesMap.clear()
+        for ((bindingId, guide) in guideOutputs) {
+            val needed = rrGuides || bindingId == PathTraceLayout.DEPTH_OUTPUT_BINDING && depthNeeded
+            storageGuidesMap[bindingId] = if (needed) guide.ensure(frame.width, frame.height) else guide.bindingOrCreateDummy()
+            guide.transitionLayoutIfNeeded(commandBuffer)
+        }
+        return storageGuidesMap
+    }
+
+    private fun recordCaptureSettings(frame: PathTraceFrame, rrGuides: Boolean, neeAt: Boolean, referenceMode: Boolean) {
+        LuminaFrameProfiler.recordSettings(
+            GpuCaptureSettings(
+                width = frame.width,
+                height = frame.height,
+                bounces = frame.takerMaxBounces,
+                samplesPerPixel = frame.takerSamplesPerPixel,
+                maxDistance = frame.accelMaxDistance,
+                rrGuides = rrGuides,
+                diffuseBounces = LuminaConfig.diffuseMaxBounces,
+                neeAt = neeAt,
+                neeCandidates = LuminaConfig.neeAtCandidates,
+                referenceMode = referenceMode,
+                fixedSeed = profileSeed,
+            )
+        )
+    }
+
+    private fun recordSkyCache(commandBuffer: VkCommandBuffer, sky: HardwareRayPipeline, bindingOwner: HardwareRayPipeline) =
+        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_SKY_CACHE).use {
+            sky.useSettingsOf(bindingOwner)
+            sky.dispatchGroups(
+                commandBuffer,
+                (GpuSkyCache.WIDTH + GpuSkyCache.GROUP_X - 1) / GpuSkyCache.GROUP_X,
+                (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y,
+            )
+            recordComputeBarrier(commandBuffer)
+        }
+
+    private fun recordNeeAt(
+        commandBuffer: VkCommandBuffer, active: Pipelines, bindingOwner: HardwareRayPipeline,
+        lights: NeeAtLights, frame: PathTraceFrame,
+    ) {
+        active.environment.useSettingsOf(bindingOwner)
+        active.neeAtPrepare.useSettingsOf(bindingOwner)
+        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_NEE_AT).use {
+            if (lights.environmentUpdateRequired) LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
+                active.environment.dispatchGroups(commandBuffer, 1, 1)
+                recordComputeBarrier(commandBuffer)
+            }
+            prepareNeeAt(commandBuffer, active.neeAtPrepare, lights, frame)
+        }
+    }
+
+    private fun tracePixels(
+        commandBuffer: VkCommandBuffer, wave: PathWave, frame: PathWaveFrame,
+        samples: Int, bounceLimit: Int, queues: PathQueues,
+    ) {
+        for (sample in 0 until samples) {
+            if (sample > 0) wave.traceCamera(commandBuffer, frame, sample)
+            wave.tracePaths(commandBuffer, frame, sample, bounceLimit, LuminaConfig.subsurface, queues)
+            wave.resolve(commandBuffer, frame, sample)
+        }
+    }
+
+    private fun publishGuides(
+        commandBuffer: VkCommandBuffer, noisyColor: ImageBinding, guides: Map<Int, ImageBinding>,
+    ): me.snowmii.dlss.api.RayReconstructionGuides {
+        recordGuidePublishBarrier(commandBuffer)
+        return me.snowmii.dlss.api.RayReconstructionGuides(
+            noisyColor = noisyColor.toDlss(),
+            diffuseAlbedo = guides.getValue(PathTraceLayout.DIFFUSE_OUTPUT_BINDING).toDlss(),
+            specularAlbedo = guides.getValue(PathTraceLayout.SPECULAR_OUTPUT_BINDING).toDlss(),
+            normalRoughness = guides.getValue(PathTraceLayout.NORMAL_OUTPUT_BINDING).toDlss(),
+            resetHistory = false,
+            depth = guides.getValue(PathTraceLayout.DEPTH_OUTPUT_BINDING).toDlss(),
+            specularMotion = guides.getValue(PathTraceLayout.SPECULAR_MOTION_OUTPUT_BINDING).toDlss(),
+            biasCurrentColor = guides.getValue(PathTraceLayout.BIAS_CURRENT_COLOR_OUTPUT_BINDING).toDlss(),
+        )
+    }
+
+    private fun prepareNeeAt(
+        commandBuffer: VkCommandBuffer, prepare: HardwareRayPipeline, lights: NeeAtLights, frame: PathTraceFrame,
+    ) {
+        fun run(phase: NeeAtPhase, dispatch: HardwareRayPipeline.(Int) -> Unit) {
+            prepare.specialization = phase.ordinal
+            prepare.dispatch(phase.ordinal)
+            recordComputeBarrier(commandBuffer)
+        }
+        val lightGroups = (lights.lightCount + NEE_AT_PREPARE_LANES) / NEE_AT_PREPARE_LANES
+        LuminaFrameProfiler.gpu(commandBuffer, "g-nee-histogram").use {
+            run(NeeAtPhase.BAKE_LIGHTS) { dispatchGroups(commandBuffer, lightGroups, 1, it) }
+            run(NeeAtPhase.FEEDBACK_HISTOGRAM) { dispatch(commandBuffer, (frame.width + 1) / 2, (frame.height + 1) / 2, it) }
+        }
+        LuminaFrameProfiler.gpu(commandBuffer, "g-nee-proxies").use {
+            run(NeeAtPhase.PROXY_POWER) { dispatchGroups(commandBuffer, lightGroups, 1, it) }
+            run(NeeAtPhase.PROXY_SCAN) { dispatchGroups(commandBuffer, 1, 1, it) }
+            val fillGroups = ((lights.lightCount * NeeAtLights.PROXY_SLOTS_PER_LIGHT + NEE_AT_PREPARE_LANES - 1) / NEE_AT_PREPARE_LANES)
+                .toInt().coerceAtLeast(1)
+            run(NeeAtPhase.PROXY_FILL) { dispatchGroups(commandBuffer, fillGroups, 1, it) }
+        }
+        LuminaFrameProfiler.gpu(commandBuffer, "g-nee-tiles").use {
+            run(NeeAtPhase.TILE_SAMPLES) { dispatchGroups(commandBuffer, lights.tilesX(frame.width), lights.tilesY(frame.height), it) }
         }
     }
 
@@ -554,16 +519,8 @@ object HardwarePathTracer : AutoCloseable {
         storageOutput: ImageBinding,
         accelerationBindings: TerrainAccel.Bindings,
         storageGuides: Map<Int, ImageBinding>,
-        profileBufferHandle: Long? = null,
     ) {
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_BINDINGS).use {
-            if (profileBufferHandle != null) {
-                extraStorageMap[PathTraceLayout.TAKER_PROFILE_BINDING] = StorageBufferBinding(profileBufferHandle)
-            } else {
-                extraStorageMap[PathTraceLayout.TAKER_PROFILE_BINDING] =
-                    StorageBufferBinding(requireNotNull(state).unusedStorage.handle())
-            }
-
             pipeline.updateFrameBindings(
                 null, null, storageOutput,
                 tlas = accelerationBindings.tlasHandle,
@@ -589,64 +546,60 @@ object HardwarePathTracer : AutoCloseable {
         val priorSamples = if (referenceTarget != null) referenceProgress.priorSamples else -1
         val feedbackReprojection = neeAtReprojection.matrix(frame)
         val cameraDelta = neeAtReprojection.cameraDelta
-        MemoryStack.stackPush().use { stack ->
-            val settings = Std140Builder.onStack(stack, HardwareRayPipeline.SETTINGS_SIZE)
-                .putVec4(
-                    frame.accelMaxDistance.coerceAtLeast(0.001f),
-                    frame.takerMaxBounces.coerceIn(LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES).toFloat(),
-                    LuminaConfig.diffuseMaxBounces.toFloat(),
-                    frame.transparentIor,
-                )
-                .putMat4f(frame.viewToWorld)
-                .putMat4f(frame.projection)
-                .putIVec4(frame.currentSectionX, frame.currentSectionY, frame.currentSectionZ, frame.width)
-                .putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
-                .putIVec4(
-                    (if (frame.specularReprojection != null) 1 else 0) or
-                        (if (LuminaConfig.subsurface) 2 else 0) or
-                        ((frame.rainWetness.coerceIn(0f, 1f) * 255f).roundToInt() shl 16),
-                    when {
-                        priorSamples >= 0 -> priorSamples
-                        referenceTarget != null -> frame.frameIndex
-                        else -> profileSeed ?: frame.frameIndex
-                    },
-                    (if (frame.russianRoulette) 8 else 0) or
-                        (if (frame.cameraInWater) 16 else 0) or
-                        (if (LuminaConfig.tyndallEffect) 32 else 0) or
-                        (if (LuminaConfig.tyndallLightLines) 128 else 0) or
-                        (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
-                    priorSamples,
-                )
-                .putIVec4(LuminaConfig.waterTyndallDensity.toFloat().toRawBits(), terrainInstanceCount, 0, 0)
-                .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, frame.mipBias)
-                .putVec4(
-                    frame.skylight.sunDirection.x,
-                    frame.skylight.sunDirection.y,
-                    frame.skylight.sunDirection.z,
-                    (referenceTarget?.let(referenceProgress::samplesThisFrame) ?: frame.takerSamplesPerPixel)
-                        .coerceIn(LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES).toFloat(),
-                )
-                .putVec4(
-                    frame.skylight.sunIntensity,
-                    frame.skylight.moonIntensity,
-                    frame.skylight.diskAngularRadiusRadians,
-                    LuminaConfig.subsurfaceMeanFreePath.toFloat(),
-                )
-                .putMat4f(frame.specularReprojection ?: identityMatrix)
-                .putIVec4(
-                    if (neeAt) 1 else 0,
-                    LuminaConfig.neeAtCandidates,
-                    LuminaConfig.neeAtLocalShare or (LuminaConfig.neeAtGlobalFeedback shl 8) or
-                        (LuminaConfig.neeMaxBounce shl 24),
-                    LuminaConfig.neeAtHistoryDropoff.toFloat().toRawBits(),
-                )
-                .putMat4f(feedbackReprojection)
-                .putMat4f(inverseProjection.set(frame.projection).invert())
-                .putVec4(cameraDelta.x(), cameraDelta.y(), cameraDelta.z(), 0f)
-                .get()
-            buffer.put(settings).flip()
-        }
-        return buffer
+        return Std140Builder.intoBuffer(buffer)
+            .putVec4(
+                frame.accelMaxDistance.coerceAtLeast(0.001f),
+                frame.takerMaxBounces.coerceIn(LuminaConfig.MIN_TAKER_MAX_BOUNCES, LuminaConfig.MAX_TAKER_MAX_BOUNCES).toFloat(),
+                LuminaConfig.diffuseMaxBounces.toFloat(),
+                frame.transparentIor,
+            )
+            .putMat4f(frame.viewToWorld)
+            .putMat4f(frame.projection)
+            .putIVec4(frame.currentSectionX, frame.currentSectionY, frame.currentSectionZ, frame.width)
+            .putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
+            .putIVec4(
+                (if (frame.specularReprojection != null) 1 else 0) or
+                    (if (LuminaConfig.subsurface) 2 else 0) or
+                    ((frame.rainWetness.coerceIn(0f, 1f) * 255f).roundToInt() shl 16),
+                when {
+                    priorSamples >= 0 -> priorSamples
+                    referenceTarget != null -> frame.frameIndex
+                    else -> profileSeed ?: frame.frameIndex
+                },
+                (if (frame.russianRoulette) 8 else 0) or
+                    (if (frame.cameraInWater) 16 else 0) or
+                    (if (LuminaConfig.tyndallEffect) 32 else 0) or
+                    (if (LuminaConfig.tyndallLightLines) 128 else 0) or
+                    (LuminaConfig.tyndallDensity.toFloat().toRawBits() and LuminaConfig.TYNDALL_DENSITY_MASK),
+                priorSamples,
+            )
+            .putIVec4(LuminaConfig.waterTyndallDensity.toFloat().toRawBits(), terrainInstanceCount, 0, 0)
+            .putVec4(frame.viewEyeOffset.x, frame.viewEyeOffset.y, frame.viewEyeOffset.z, frame.mipBias)
+            .putVec4(
+                frame.skylight.sunDirection.x,
+                frame.skylight.sunDirection.y,
+                frame.skylight.sunDirection.z,
+                (referenceTarget?.let(referenceProgress::samplesThisFrame) ?: frame.takerSamplesPerPixel)
+                    .coerceIn(LuminaConfig.MIN_TAKER_SAMPLES, LuminaConfig.MAX_TAKER_SAMPLES).toFloat(),
+            )
+            .putVec4(
+                frame.skylight.sunIntensity,
+                frame.skylight.moonIntensity,
+                frame.skylight.diskAngularRadiusRadians,
+                LuminaConfig.subsurfaceMeanFreePath.toFloat(),
+            )
+            .putMat4f(frame.specularReprojection ?: identityMatrix)
+            .putIVec4(
+                if (neeAt) 1 else 0,
+                LuminaConfig.neeAtCandidates,
+                LuminaConfig.neeAtLocalShare or (LuminaConfig.neeAtGlobalFeedback shl 8) or
+                    (LuminaConfig.neeMaxBounce shl 24),
+                LuminaConfig.neeAtHistoryDropoff.toFloat().toRawBits(),
+            )
+            .putMat4f(feedbackReprojection)
+            .putMat4f(inverseProjection.set(frame.projection).invert())
+            .putVec4(cameraDelta.x(), cameraDelta.y(), cameraDelta.z(), 0f)
+            .get()
     }
 
     private fun shouldCopyOutputToEngine(frame: PathTraceFrame): Boolean {
@@ -697,10 +650,52 @@ object HardwarePathTracer : AutoCloseable {
 
     override fun close() = closeResources()
 
+    private enum class NeeAtPhase { BAKE_LIGHTS, FEEDBACK_HISTOGRAM, PROXY_POWER, PROXY_SCAN, PROXY_FILL, TILE_SAMPLES }
+
+    private class Pipelines(context: VulkanContext) : AutoCloseable {
+        private val owned = ArrayList<AutoCloseable>()
+        val wave: PathWave
+        val neeAtPrepare: HardwareRayPipeline
+        val environment: HardwareRayPipeline
+        val sky: HardwareRayPipeline
+        val sharcResolve: HardwareRayPipeline
+        val primaryDepth: HardwareRayPipeline
+        val specularMotion: HardwareRayPipeline
+        val standalone: List<HardwareRayPipeline>
+
+        init {
+            try {
+                wave = PathWave(
+                    createPipeline = { shader, source -> createPipeline(context, shader, source) },
+                    barrier = ::recordComputeBarrier,
+                    indirectBarrier = ::recordIndirectBarrier,
+                ).also(owned::add)
+                fun create(shader: String) = createPipeline(context, shader, wave.bindingOwner).also(owned::add)
+                neeAtPrepare = create("nee_at_prepare").also { pipeline ->
+                    NeeAtPhase.entries.forEach { pipeline.specialization = it.ordinal }
+                }
+                environment = create("nee_at_environment")
+                sky = create("sky_cache_build")
+                sharcResolve = create("sharc_resolve")
+                primaryDepth = create("primary_depth")
+                specularMotion = create("path_specular_motion")
+                standalone = listOf(neeAtPrepare, environment, sky, sharcResolve, primaryDepth, specularMotion)
+            } catch (failure: Throwable) {
+                close()
+                throw failure
+            }
+        }
+
+        override fun close() {
+            owned.asReversed().forEach(AutoCloseable::close)
+            owned.clear()
+        }
+    }
+
     private fun createPipeline(context: VulkanContext, shader: String, bindingSource: HardwareRayPipeline? = null) =
         HardwareRayPipeline(
             context = context,
-            shaderResource = shader,
+            shaderResource = "assets/lumina/shaders/$shader.spv",
             descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT,
             tlasBinding = 5,
             geometryTableBinding = 7,
@@ -716,29 +711,11 @@ object HardwarePathTracer : AutoCloseable {
             it.completeAfterDeviceIdle()
         }
         releaseWorldResources()
-        neeAtPreparePipeline?.close()
-        neeAtPreparePipeline = null
-        environmentPipeline?.close()
-        environmentPipeline = null
-        skyPipeline?.close()
-        skyPipeline = null
-        sharcResolvePipeline?.close()
-        sharcResolvePipeline = null
-        primaryDepthPipeline?.close()
-        primaryDepthPipeline = null
-        specularMotionPipeline?.close()
-        specularMotionPipeline = null
-        takerPipeline?.close()
-        takerPipeline = null
-        takerProfilePipeline?.close()
-        takerProfilePipeline = null
-        pathWave?.close()
-        pathWave = null
+        pipelines?.close()
+        pipelines = null
         textureArray?.close()
         textureArray = null
         materialTextures = emptyList()
-        takerProfiler?.close()
-        takerProfiler = null
         exposureMeter?.close()
         exposureMeter = null
         takerOutput = null

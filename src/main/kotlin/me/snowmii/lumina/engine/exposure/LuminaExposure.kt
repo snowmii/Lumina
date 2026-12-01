@@ -39,17 +39,24 @@ object LuminaExposure : AutoCloseable {
         private set
 
     private var hasMeasurement = false
+    private var gpuDirty = true
     internal var generation = 0L
         private set
 
     fun buffer(): GpuBuffer {
-        val existing = buffer
-        if (existing != null) return existing
-        return RenderSystem.getDevice().createBuffer(
+        val buf = buffer ?: RenderSystem.getDevice().createBuffer(
             { "Lumina exposure settings" },
             GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST,
             BUFFER_SIZE
-        ).also { buffer = it }
+        ).also {
+            buffer = it
+            gpuDirty = true
+        }
+        if (gpuDirty) {
+            uploadToGpu(buf)
+            gpuDirty = false
+        }
+        return buf
     }
 
     fun reset() {
@@ -60,6 +67,7 @@ object LuminaExposure : AutoCloseable {
         sceneLuminance = 1.0f
         previousLuminance = 1.0f
         currentEv100 = 0.0f
+        gpuDirty = true
     }
 
     internal fun acceptMeteredLuminance(luminance: Float, measurementGeneration: Long) {
@@ -69,14 +77,13 @@ object LuminaExposure : AutoCloseable {
     }
 
     fun update(dt: Float) {
-
         if (!LuminaConfig.autoExposure || !hasMeasurement) {
             val manualExposure = computeManualExposure(LuminaConfig.exposureCompensation.toFloat())
             currentExposure = manualExposure
             targetExposure = manualExposure
             previousLuminance = sceneLuminance
             currentEv100 = log2(EV100_LUMINANCE_SCALE * MIDDLE_GREY / currentExposure)
-            uploadToGpu()
+            gpuDirty = true
             return
         }
 
@@ -91,7 +98,7 @@ object LuminaExposure : AutoCloseable {
         currentExposure = step.exposure
         previousLuminance = step.luminance
         currentEv100 = log2(EV100_LUMINANCE_SCALE * MIDDLE_GREY / currentExposure)
-        uploadToGpu()
+        gpuDirty = true
     }
 
     fun computeManualExposure(exposureCompensation: Float): Float {
@@ -152,8 +159,7 @@ object LuminaExposure : AutoCloseable {
         return AdaptationResult(newExposure, newLuminance, effTau, alpha)
     }
 
-    private fun uploadToGpu() {
-        val buf = buffer()
+    private fun uploadToGpu(buf: GpuBuffer) {
         MemoryStack.stackPush().use { stack ->
             val data = Std140Builder.onStack(stack, BUFFER_SIZE.toInt())
                 .putVec4(currentExposure, targetExposure, sceneLuminance, previousLuminance)
@@ -166,5 +172,6 @@ object LuminaExposure : AutoCloseable {
     override fun close() {
         buffer?.close()
         buffer = null
+        gpuDirty = true
     }
 }

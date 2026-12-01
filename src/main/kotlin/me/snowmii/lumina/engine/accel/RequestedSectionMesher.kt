@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import com.mojang.blaze3d.vertex.VertexSorting
+import me.snowmii.lumina.LuminaRenderState
 import me.snowmii.lumina.engine.geometry.CaptureScratch
 import me.snowmii.lumina.engine.geometry.captureSectionMeshes
 import net.minecraft.client.Minecraft
@@ -15,16 +16,19 @@ import org.slf4j.LoggerFactory
 import java.util.WeakHashMap
 
 /**
- * Compiler for ray-requested sections. Only the vertex meshes are read, so `SectionCompilerMixin` skips
- * translucent index sorting and visibility-graph resolution for it.
+ * Compiler for ray-requested sections. `SectionCompilerMixin` skips translucent index sorting for it.
  */
 class RayOnlySectionCompiler internal constructor(mc: Minecraft) : SectionCompiler(
-    mc.options.ambientOcclusion().get(),
+    false,
     mc.options.cutoutLeaves().get(),
     mc.modelManager.blockStateModelSet,
     mc.modelManager.fluidStateModelSet,
     mc.blockColors,
-)
+) {
+    override fun compile(
+        pos: SectionPos, region: RenderSectionRegion, sorting: VertexSorting, pack: SectionBufferBuilderPack,
+    ): Results = LuminaRenderState.buildForRays { super.compile(pos, region, sorting, pack) }
+}
 
 internal fun sectionDistanceSqr(key: Long, eye: Vec3): Double {
     val half = SectionPos.SECTION_SIZE / 2.0
@@ -43,11 +47,32 @@ internal object RequestedSectionMesher {
     private val logger = LoggerFactory.getLogger("lumina-mesher")
     private val scratchByPack = WeakHashMap<SectionBufferBuilderPack, CaptureScratch>()
 
+    private var cachedCompiler: RayOnlySectionCompiler? = null
+    private var cachedCutoutLeaves = false
+    private var cachedBlockModels: Any? = null
+    private var cachedFluidModels: Any? = null
+
     fun retainedScratchBytes(): Long = synchronized(scratchByPack) {
         scratchByPack.values.sumOf { it.retainedBytes }
     }
 
-    fun compiler(): SectionCompiler = RayOnlySectionCompiler(Minecraft.getInstance())
+    fun compiler(): SectionCompiler {
+        val mc = Minecraft.getInstance()
+        val cutout = mc.options.cutoutLeaves().get()
+        val blocks = mc.modelManager.blockStateModelSet
+        val fluids = mc.modelManager.fluidStateModelSet
+        val current = cachedCompiler
+        if (current != null && cachedCutoutLeaves == cutout &&
+            cachedBlockModels === blocks && cachedFluidModels === fluids) {
+            return current
+        }
+        return RayOnlySectionCompiler(mc).also {
+            cachedCompiler = it
+            cachedCutoutLeaves = cutout
+            cachedBlockModels = blocks
+            cachedFluidModels = fluids
+        }
+    }
 
     fun pool(): SectionBufferBuilderPool = Minecraft.getInstance().gameRenderer.renderBuffers().sectionBufferPool()
 
@@ -78,7 +103,10 @@ internal object RequestedSectionMesher {
         try {
             var packet: SectionBuildPacket? = null
             val scratch = synchronized(scratchByPack) { scratchByPack.getOrPut(pack, ::CaptureScratch) }
-            captureSectionMeshes(region, origin.origin(), results, scratch) { packet = packSectionBuild(key, it) }
+            val visibility = packVisibilitySet(results.visibilitySet)
+            captureSectionMeshes(region, origin.origin(), results, scratch) {
+                packet = packSectionBuild(key, it, visibility, scratch.packScratch)
+            }
             packet
         } finally {
             results.release()

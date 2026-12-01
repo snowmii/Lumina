@@ -59,10 +59,6 @@ fun registerComputeShader(
     commandLine(argsList)
 }
 
-val takerDefines = providers.gradleProperty("taker.defines").orNull.orEmpty()
-    .split(',')
-    .filter(String::isNotBlank)
-
 val waveSteps = listOf(
     "camera",
     "primary",
@@ -74,13 +70,6 @@ val waveSteps = listOf(
 )
 
 val productionShaderTasks = listOf(
-    registerComputeShader("compileHwTakerShader", "path_trace.comp", defines = takerDefines),
-    registerComputeShader(
-        "compileHwTakerProfileShader",
-        "path_trace.comp",
-        outputName = "path_trace_profile.spv",
-        defines = listOf("LUMINA_PROFILE_TAKER=1"),
-    ),
     registerComputeShader("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
     registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
     registerComputeShader("compileSharcResolveShader", "sharc_resolve.comp"),

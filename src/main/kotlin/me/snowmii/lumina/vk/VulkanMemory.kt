@@ -66,6 +66,9 @@ object VulkanMemory {
     fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and -alignment
 
     @JvmStatic
+    fun nextPowerOfTwo(value: Long): Long = if (value <= 1L) 1L else java.lang.Long.highestOneBit(value - 1L) shl 1
+
+    @JvmStatic
     fun checkVk(result: Int, label: String) {
         if (result == VK10.VK_ERROR_OUT_OF_DEVICE_MEMORY) {
             throw GpuMemoryExhaustedException("$label failed with VkResult $result")

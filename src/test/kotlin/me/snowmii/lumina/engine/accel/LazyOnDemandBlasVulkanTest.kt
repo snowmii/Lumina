@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import com.mojang.blaze3d.vertex.VertexConsumer
 import me.snowmii.lumina.SelfMode
 import me.snowmii.lumina.engine.HardwareRayPipeline
@@ -93,6 +94,7 @@ import kotlin.collections.ArrayDeque
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class LazyOnDemandBlasVulkanTest {
@@ -232,6 +234,16 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(SectionState.BUILT, waiting.state)
                     frame(anchorX = 1)
 
+                    val frontSection = requireNotNull(sections.section(visible))
+                    frontSection.rayHitSeen = false
+                    waiting.rayHitSeen = false
+                    assertFalse(sections.isFeatureReachable(4, 4, 4))
+                    assertFalse(sections.isFeatureReachable(4, 4, -12))
+                    trace(frame(anchorX = 1), anchorX = 1)
+                    frame(anchorX = 1)
+                    assertTrue(sections.isFeatureReachable(4, 4, 4))
+                    assertFalse(sections.isFeatureReachable(4, 4, -12))
+
                     val front = requireNotNull(sections.section(visible))
                     sections.markSlotDirty(waiting)
                     frame(anchorX = 1)
@@ -302,7 +314,7 @@ class LazyOnDemandBlasVulkanTest {
                         trace(changingAnchor, anchorX = 1)
                         val traceToken = context.lastSubmittedToken()
                         assertTrue(!context.isComplete(traceToken))
-                        features.invalidateTextures(descriptorGrowth.closeAndGrow())
+                        features.retireTextures(descriptorGrowth.closeAndGrow())
                         chestTexture = TracerTextureArray.WHITE_TEXTURE_INDEX
                         for (openness in listOf(1f, 0f)) {
                             chestOpenness = openness
@@ -328,48 +340,37 @@ class LazyOnDemandBlasVulkanTest {
                     }
                     fun observeCards(movingZ: Float) = features.record(visible) { stream, _ ->
                         DirectFeatureSink().run {
-                            beginOwner(stream)
-                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 2f, 4f, 14f)
-                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 10f, 4f, movingZ)
+                            beginOwner(stream, 0, 0, 0)
+                            emitCard(select(FeatureMaterial(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, false)), 2f, 4f, 14f)
+                            emitCard(select(FeatureMaterial(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, false)), 10f, 4f, movingZ)
                             endOwner()
                         }
                     }
                     trace(frame {
                         observeCards(movingZ = 12f)
-                        features.updateViewer(visible, DirectFeatureSink().run {
-                            beginOwner()
-                            emitCard(select(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), 4f, 2f, 18f)
-                            emitCard(select(TracerTextureArray.WHITE_TEXTURE_INDEX, cutout = true,
-                                flags = TerrainLayout.VIEWER_HEAD_FLAG), 7f, 2f, 18f)
+                        DirectFeatureSink().run {
+                            beginOwner(features.viewerBody, 0, 0, 0)
+                            emitCard(select(FeatureMaterial(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, false)), 4f, 2f, 18f)
                             endOwner()
-                        })
+                        }
                     })
                     val entityHits = hits()
                     assertEquals(6f, entityHits[4], 0.001f, "Settled entity")
                     assertEquals(8f, entityHits[8], 0.001f, "Changing entity")
                     assertEquals(-1f, entityHits[0], "Viewer is invisible to the camera ray")
                     assertEquals(0f, entityHits[16], "Viewer blocks the shadow ray")
-                    assertEquals(0f, entityHits[17], "Viewer head blocks the shadow ray")
-                    assertEquals(-1f, entityHits[18], "Viewer head is hidden from the camera")
-                    assertEquals(2f, entityHits[19], 0.001f, "Viewer head is visible to bounced light")
 
                     val lightingRevision = gpu.visualRevision
                     trace(frame(selfMode = SelfMode.FULL))
                     val full = hits()
                     assertEquals(2f, full[0], 0.001f, "Viewer body becomes camera-visible")
                     assertEquals(0f, full[16])
-                    assertEquals(0f, full[17])
-                    assertEquals(-1f, full[18])
-                    assertEquals(2f, full[19], 0.001f)
                     assertTrue(gpu.visualRevision > lightingRevision)
 
                     trace(frame(selfMode = SelfMode.HIDDEN))
                     val hiddenSelf = hits()
                     assertEquals(-1f, hiddenSelf[0])
                     assertEquals(-1f, hiddenSelf[16])
-                    assertEquals(-1f, hiddenSelf[17])
-                    assertEquals(-1f, hiddenSelf[18])
-                    assertEquals(-1f, hiddenSelf[19])
 
                     trace(frame(visibleFeatures = false))
                     val hidden = hits()
@@ -394,7 +395,7 @@ class LazyOnDemandBlasVulkanTest {
 
                     failNextTlas = true
                     assertFailsWith<GpuMemoryExhaustedException> {
-                        frame { features.invalidateTextures(intArrayOf(descriptorGrowth.index)) }
+                        frame { features.retireTextures(intArrayOf(descriptorGrowth.index)) }
                     }
                     assertEquals(null, gpu.bindings(anchor)?.use { it.tlasHandle })
                     trace(frame())

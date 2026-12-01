@@ -3,6 +3,7 @@
 #extension GL_EXT_shader_atomic_float : require
 #extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 8, local_size_y = 8) in;
+#define LUMINA_FLAG_SHADOW_PROXIES
 #include "include/path_wave.glsl"
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"

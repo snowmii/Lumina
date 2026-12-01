@@ -3,61 +3,35 @@
 The query supplies a geometry-local primitive index. The fixture offsets the
 section buffer to emulate each geometry's device address.
 """
-from pathlib import Path
 import math
 import re
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-INCLUDE = SHADERS / "include"
+from glsl import function, load, moderngl
 
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == "{") - (source[end] == "}")
-    return source[start:end + 1]
-
-
-source = (INCLUDE / "rt_query.glsl").read_text(encoding="utf-8")
+source = load("include/rt_query.glsl")
 fetch = function(source, "vec4 luminaTextureTexel(")
 record_fetch = function(source, "vec4 luminaRecordTexel(")
 texture_flags = "\n".join(re.findall(r"^const uint LUMINA_(?:INDEXED|GRAYSCALE)_TEXTURE_FLAG = \d+u;$",
                                     source, re.MULTILINE))
 
-try:
-    import moderngl
-except ImportError:
-    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-    import moderngl
-
 shader = """#version 430
 layout(local_size_x=1) in;
 layout(binding=0) uniform sampler2D textures[2];
 layout(std430,binding=0) buffer Output { vec4 results[8]; };
-uniform uint recordBase, primitive, quadCount, textureFlags, layerOffset;
-""" + (INCLUDE / "triangle_record.glsl").read_text(encoding="utf-8") + """
+uniform uint recordBase, primitive, quadCount, textureFlags;
+""" + load("include/triangle_record.glsl") + """
 layout(std430,binding=1) readonly buffer Input { LuminaTriangleRecord sourceRecords[6]; };
-struct LuminaTextureLayer { vec2 uvMin, uvMax; uint textureIndex, tint; };
-struct LuminaTextureLayers { uint count, hasSubstrate; LuminaTextureLayer layers[4]; };
-layout(std430,binding=2) readonly buffer LayerInput { LuminaTextureLayers fixtureLayers[2]; };
 struct LuminaTriangleRecordBuffer { LuminaTriangleRecord records[6]; };
 struct LuminaGeometryInfo {
     LuminaTriangleRecordBuffer fallbackRecords;
-    uint textureIndex, layerOffset, quadCount, flags;
+    uint textureIndex, reserved, quadCount, flags;
 };
 LuminaGeometryInfo geometry[1];
 #define uint64_t(value) 1u
 struct Query { bool visited, committed; };
 #define rayQueryEXT Query
 const int sceneTlas=0;
-#define LUMINA_PROFILE_BEGIN(name)
-#define LUMINA_PROFILE_END(stage, name)
 #define gl_RayFlagsSkipClosestHitShaderEXT 0u
 #define gl_RayFlagsTerminateOnFirstHitEXT 1u
 #define gl_RayFlagsCullBackFacingTrianglesEXT 2u
@@ -78,31 +52,23 @@ void rayQueryConfirmIntersectionEXT(inout Query q) { q.committed=true; }
 """
 shader += texture_flags + "\n#define blockAtlas textures[0]\n"
 shader += re.search(r"^const uint LUMINA_VIEWER_INSTANCE_MASK = .*?;$", source, re.MULTILINE).group(0)
-shader += re.search(r"^const uint LUMINA_LAYER_STACK_BIT = .*?;$", source, re.MULTILINE).group(0)
-shader += fetch.replace(
-    "nonuniformEXT(sampler2D(textures[nonuniformEXT(index)], tracerTextureSampler))", "textures[index]"
-)
-shader += function(source, "bool luminaHasTextureLayers(")
+shader += fetch
 shader += function(source, "uint luminaRecordMaterialFlags(")
-shader += function(source, "vec4 luminaBlendTextureLayers(")
-stack_bytes = struct.calcsize("<2I") + 4 * struct.calcsize("<4f2I")
-shader += re.sub(r"LuminaTextureLayers\(uint64_t\(info\.fallbackRecords\).*?;",
-                 f"fixtureLayers[offset / {stack_bytes}u];", record_fetch)
-atlas_hit = (INCLUDE / "lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+shader += record_fetch
+atlas_hit = load("include/lumina_atlas_hit.glsl")
 shader += re.search(r"^const float LUMINA_FEATURE_OPAQUE_ALPHA = .*?;$", atlas_hit, re.MULTILINE).group(0) + "\n"
 shader += function(atlas_hit, "bool luminaCutoutCovered(")
 shader += function(atlas_hit, "void luminaHitOpacity(vec4 texel, float layerType")
 shader += function(source, "LuminaTriangleRecord luminaLoadTriangleRecord(")
 shader += function(source, "LuminaTriangle luminaLoadTriangle(LuminaGeometryInfo")
-visibility = (INCLUDE / "nee_at_visibility.glsl").read_text(encoding="utf-8")
+visibility = load("include/nee_at_visibility.glsl")
 shader += function(visibility, "bool atCandidateBlocks(")
 shader += function(visibility, "vec3 atTransmittance(")
-shader = shader.replace("0ul", "0u")
 shader += """
 void main() {
     geometry[0].quadCount=quadCount;
     geometry[0].textureIndex=0u;
-    geometry[0].layerOffset=layerOffset;
+    geometry[0].reserved=0u;
     geometry[0].flags=textureFlags;
     for(uint i=0u;i+recordBase<6u;i++) geometry[0].fallbackRecords.records[i]=sourceRecords[recordBase+i];
     LuminaTriangle hit=luminaLoadTriangle(geometry[0],primitive);
@@ -146,9 +112,6 @@ for i, u in enumerate(uv_codes):
     records.extend(struct.pack("<8I", uv0, uv1, uv2, rain_flags | i % 3, oct_normals[i], 1, 0xFFFFFFFF, emission))
 record_buffer = ctx.buffer(records)
 record_buffer.bind_to_storage_buffer(1)
-layer_buffer = ctx.buffer(reserve=2 * stack_bytes)
-layer_buffer.bind_to_storage_buffer(2)
-program["layerOffset"].value = 0
 cases = 0
 for texture_flags in (0, 1):
     program["textureFlags"].value = texture_flags
@@ -174,27 +137,4 @@ for texture_flags in (0, 1):
             assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(values, expected)), (base, quads, primitive, values, expected)
             cases += 1
 
-program["textureFlags"].value = 1
-def layer(cell, texture_index, tint):
-    return struct.pack("<4f2I", cell / 6, 0, (cell + 1) / 6, 1, texture_index, tint)
-
-
-cloth = layer(0, 0, 0xFFFFFFFF)
-red = layer(0, 1, 0xFF0000FF)
-blue = layer(2, 1, 0xFFFF0000)
-green = layer(4, 1, 0xFF00FF00)
-header = struct.pack("<2I", 4, 1)
-layer_buffer.write(header + cloth + red + blue + green + header + cloth + red + green + blue)
-pattern_texels = [v for alpha in (1., 0., .5, 0., .25, 0.) for v in (1., 1., 1., alpha)]
-own_texture.write(struct.pack("24f", *pattern_texels))
-program["primitive"].value = 0
-program["recordBase"].value = 0
-program["quadCount"].value = 0
-program["layerOffset"].value = 6 * struct.calcsize("<8I")
-for offset, expected in ((0, (.375, .25, .375, 1.)), (stack_bytes, (.375, .125, .5, 1.))):
-    record_buffer.write(struct.pack("<I", 0x80000000 | offset), offset=5 * struct.calcsize("<I"))
-    program.run()
-    ctx.memory_barrier()
-    actual = struct.unpack("32f", output.read())[28:]
-    assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, expected)), (actual, expected)
-print(f"Geometry record offsets and ordered banner blends: {cases + 2} GPU cases passed")
+print(f"Geometry record offsets: {cases} GPU cases passed")

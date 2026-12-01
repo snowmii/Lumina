@@ -17,7 +17,6 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import me.snowmii.lumina.Lumina
 
 object LuminaFrameProfiler {
     enum class Zone(val text: String) {
@@ -26,9 +25,7 @@ object LuminaFrameProfiler {
         PROFILE_HUD("profile-hud"),
         CLIENT_TICK("client-tick"), TICK_PICK("tick-pick"), MEMORY_SNAPSHOT("memory-snapshot"),
         TASKS("tasks"), RENDER("render"),
-        WORLD("world"), WORLD_FEATURES("world-features"), WORLD_CHUNKS("world-chunks"), WORLD_GRAPH("world-graph"),
-        WORLD_GRAPH_SETUP("world-graph-setup"),
-        WORLD_PREPARE("world-prepare"), FEATURE_PREPARE("feature-prepare"),
+        WORLD("world"), WORLD_FEATURES("world-features"), WORLD_PREPARE("world-prepare"),
         GUI("gui"), SWAPCHAIN_BLIT("swapchain-blit"),
         SUBMIT("submit"), SUBMIT_WAIT("submit-wait"), PRESENT("present"), LIMITER("frame-limiter"),
         SUBMIT_QUEUE("submit-queue"), SUBMIT_POOL_RESET("submit-pool-reset"),
@@ -40,7 +37,7 @@ object LuminaFrameProfiler {
         PARTICLE_CAPTURE("particle-capture"),
         ACCEL_RECLAIM("accel-reclaim"), DLSS("dlss"),
         GI("gi"), GI_BINDINGS("gi-bindings"), GI_COMMAND("gi-command"),
-        GI_DISPATCH_RECORD("gi-dispatch-record"), TAKER_READBACK("taker-readback"), TAKER_DECODE("taker-decode"),
+        GI_DISPATCH_RECORD("gi-dispatch-record"),
         GI_SUBMIT("gi-submit"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
@@ -359,8 +356,6 @@ object LuminaFrameProfiler {
         if (isCapturing()) cpu(zone) else noopScope
 
     internal fun finishCaptureOnWorldExit() = capture?.finishOnWorldExit()
-    internal fun markTakerInstrumented(id: Long) { capture?.instrumented?.add(id) }
-    internal fun recordTaker(sample: TakerSample) { capture?.recordTaker(sample) }
     internal fun recordSettings(settings: GpuCaptureSettings) { capture?.recordSettings(currentFrameId(), settings) }
     internal fun recordAccel(stats: AccelCaptureStats) {
         frameAccelStats = stats
@@ -567,9 +562,7 @@ object LuminaFrameProfiler {
         val tasks = cpu[Zone.TASKS.text]
         val world = cpu[Zone.WORLD.text]
         val worldFeatures = cpu[Zone.WORLD_FEATURES.text]
-        val worldChunks = cpu[Zone.WORLD_CHUNKS.text]
         val worldPrepare = cpu[Zone.WORLD_PREPARE.text]
-        val worldGraph = cpu[Zone.WORLD_GRAPH.text]
         val gui = cpu[Zone.GUI.text]
 
         val accel = cpu[Zone.ACCEL.text]
@@ -600,10 +593,8 @@ object LuminaFrameProfiler {
         } else ""
         val mcDetail = "  (ext ${ms(extract?.meanNanos ?: 0L)}$extDetail, world ${ms(world?.meanNanos ?: 0L)}, gui ${ms(gui?.meanNanos ?: 0L)}, upd ${ms(update?.meanNanos ?: 0L)}, tasks ${ms(tasks?.meanNanos ?: 0L)})"
 
-        val hasWorldSub = (worldChunks?.maxFrameNanos ?: 0L) >= 50_000L ||
-            (worldFeatures?.maxFrameNanos ?: 0L) >= 50_000L ||
-            (worldPrepare?.maxFrameNanos ?: 0L) >= 50_000L ||
-            (worldGraph?.maxFrameNanos ?: 0L) >= 50_000L
+        val hasWorldSub = (worldFeatures?.maxFrameNanos ?: 0L) >= 50_000L ||
+            (worldPrepare?.maxFrameNanos ?: 0L) >= 50_000L
 
         val dlssPart = if (dlssCpu != null && dlssCpu.maxFrameNanos >= 50_000L) ", dlss ${ms(dlssCpu.meanNanos)}" else ""
         val compositePart = if (composite != null && composite.maxFrameNanos >= 50_000L) ", comp ${ms(composite.meanNanos)}" else ""
@@ -616,7 +607,7 @@ object LuminaFrameProfiler {
         lines.add("  CPU Work (excl. wait, 3s avg / max ms)")
         lines.add("    Minecraft   : ${ms(work.mcWork.meanNanos)} / ${ms(work.mcWork.maxFrameNanos)} ms$mcDetail")
         if (hasWorldSub) {
-            lines.add("      World Sub : chunks ${ms(worldChunks?.meanNanos ?: 0L)}, feat ${ms(worldFeatures?.meanNanos ?: 0L)}, prep ${ms(worldPrepare?.meanNanos ?: 0L)}, raster ${ms(worldGraph?.meanNanos ?: 0L)} ms")
+            lines.add("      World Sub : feat ${ms(worldFeatures?.meanNanos ?: 0L)}, prep ${ms(worldPrepare?.meanNanos ?: 0L)} ms")
         }
         lines.add("    Lumina RT   : ${cpuValue(cpu[Zone.LUMINA.text])} ms ($luminaPercent%)$luminaDetail")
         lines.add(accelSubLine)
@@ -923,8 +914,6 @@ internal class ProfileFrameWindow {
         }
     }
 }
-
-internal fun giGpuNanos(frame: Map<String, Long>): Long = frame[LuminaFrameProfiler.Zone.GPU_GI.text] ?: 0L
 
 private class ZoneTotals {
     private val sums = Object2LongOpenHashMap<String>()

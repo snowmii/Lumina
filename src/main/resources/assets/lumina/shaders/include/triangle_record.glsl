@@ -10,7 +10,6 @@ const uint LUMINA_TRI_LAYER_MASK = 3u;
 const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
 const uint LUMINA_TRI_FLAG_GLASS_SEAM = 16u;
 const uint LUMINA_TRI_FLAG_THIN = 32u;
-const uint LUMINA_TRI_FLAG_REFLECTIVE = 1u << 7u;
 const uint LUMINA_TRI_FLAG_TANGENT = 4096u;
 const uint LUMINA_TRI_FLAG_SUBMERGED = 1u << 13u;
 const uint LUMINA_TRI_FLAG_QUAD_SECOND_TRI = 1u << 14u;

@@ -1,20 +1,12 @@
 """Exercise the production Burley walk against analytic snow-layer surfaces."""
-from pathlib import Path
 import math
 import re
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-try:
-    import moderngl
-except ImportError:
-    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-    import moderngl
+from glsl import load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
-query = (SHADERS / "rt_query.glsl").read_text(encoding="utf-8")
-bsdf = (SHADERS / "bsdf.glsl").read_text(encoding="utf-8")
+query = load("include/rt_query.glsl")
+bsdf = load("include/bsdf.glsl")
 epsilon = re.search(r"const float LUMINA_RAY_ORIGIN_EPSILON = .*?;", query)[0]
 pi = re.search(r"^#define LUMINA_BSDF_PI .+$", bsdf, re.MULTILINE)[0]
 basis = bsdf[bsdf.index("void luminaOrthonormalBasis("):bsdf.index("vec3 luminaToWorld(")]

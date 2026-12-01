@@ -39,6 +39,8 @@ object EmissiveSprites {
     @Volatile
     private var table: Array<Entry?>? = null
 
+    val isInitialized: Boolean get() = table != null
+
     @JvmStatic
     fun rebuild(blocks: BlockStateModelSet, fluids: FluidStateModelSet) {
         val count = Block.BLOCK_STATE_REGISTRY.size()

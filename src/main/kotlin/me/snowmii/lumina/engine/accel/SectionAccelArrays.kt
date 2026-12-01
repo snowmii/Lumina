@@ -54,7 +54,6 @@ internal data class BlasGeometry(
     val quadCount: Int = 0,
     val textureIndex: Int = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
     val flags: Int = 0,
-    val layerOffset: Int = 0,
 ) {
     val recordBytes: Long get() = (triangleCount - quadCount) * TriangleRecord.BYTES.toLong()
 }
@@ -71,14 +70,34 @@ internal fun prepareBlas(accel: SectionAccelArrays): PreparedBlas {
     return PreparedBlas(accel.vertices, geometries)
 }
 
-internal fun packSectionBuild(key: Long, packed: PackedTriangles): SectionBuildPacket {
-    val accel = packHwSectionAccel(packed)
+internal class SectionPackScratch {
+    var records = IntArray(0)
+        private set
+    val sharedStarts = BitSet()
+    val normal = FloatArray(3)
+    val retainedBytes: Long get() = records.size * Int.SIZE_BYTES.toLong() +
+        sharedStarts.size() / Byte.SIZE_BITS + normal.size * Float.SIZE_BYTES
+
+    fun recordsFor(triangleCount: Int): IntArray {
+        val needed = triangleCount * TriangleRecord.UINTS
+        if (records.size < needed) records = IntArray(maxOf(needed, records.size * 2))
+        return records
+    }
+}
+
+internal fun packSectionBuild(
+    key: Long,
+    packed: PackedTriangles,
+    visibilityMask: Long = ALL_FACES_VISIBLE,
+    scratch: SectionPackScratch = SectionPackScratch(),
+): SectionBuildPacket {
+    val accel = packHwSectionAccel(packed, scratch)
     val prepared = prepareBlas(accel)
     val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
         else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
     val sizing = BlasSizer.querySizing(prepared.geometries, opacity)
     return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, sectionNeeAtTriangles(accel),
-        glass = accel.triangleCount != 0 && accel.mayContainGlass())
+        glass = accel.triangleCount != 0 && accel.mayContainGlass(), visibilityMask = visibilityMask)
 }
 
 internal fun emitterCell(v: FloatArray, b: Int): Int {
@@ -94,14 +113,18 @@ internal fun emitterCell(v: FloatArray, b: Int): Int {
     return cx + cy * 16 + cz * 256
 }
 
-internal fun packHwSectionAccel(packed: PackedTriangles): SectionAccelArrays {
+internal fun packHwSectionAccel(
+    packed: PackedTriangles,
+    scratch: SectionPackScratch = SectionPackScratch(),
+): SectionAccelArrays {
     if (packed.isEmpty()) return SectionAccelArrays.EMPTY
     var opaqueCount = 0
     var opaqueQuads = 0
     var nonOpaqueQuads = 0
-    val triangles = IntArray(packed.count * TriangleRecord.UINTS)
-    val sharedStarts = BitSet(packed.count)
-    val normal = FloatArray(3)
+    val triangles = scratch.recordsFor(packed.count)
+    val sharedStarts = scratch.sharedStarts
+    sharedStarts.clear()
+    val normal = scratch.normal
     val d = packed.posUvLight
     for (i in 0..<packed.count) {
         val base = i * PackedTriangles.FLOATS_PER_TRI

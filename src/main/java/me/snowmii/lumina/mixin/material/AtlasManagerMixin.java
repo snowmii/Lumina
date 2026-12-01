@@ -37,7 +37,7 @@ public abstract class AtlasManagerMixin {
         MemoryLog.mark("atlas.apply.begin");
         PbrMaterialAtlases.close();
         Lumina.luminaRenderer.waitForRenderPearl();
-        Lumina.luminaRenderer.invalidateFeatureMeshes();
+        Lumina.luminaRenderer.requestHistoryReset();
         HardwarePathTracer.clearTexturesAfterAtlasDrain();
         MemoryLog.mark("atlas.old_materials.wait_returned");
     }

@@ -4,22 +4,13 @@ slab that exits along its entry direction, panes that keep the direction with Rs
 (n1/n2)^2 radiance scale a camera path picks up when it refracts (cancels over an in-and-out round trip),
 and seams between differently tinted glass blocks that neither reflect nor bend.
 """
-from pathlib import Path
 import math
 import random
-import re
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
-source = (SHADERS / "bsdf.glsl").read_text(encoding="utf-8")
-for name in ("normal_unpack.glsl", "surface_guides.glsl", "shading_normal.glsl", "material_atlas_uv.glsl"):
-    source = source.replace(f'#include "{name}"', (SHADERS / name).read_text(encoding="utf-8"))
-source = re.sub(r"set\s*=\s*\d+,\s*", "", source)
+source = load("include/bsdf.glsl")
 
 GLASS_IOR = 1.5
 WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0
@@ -170,7 +161,7 @@ assert all(abs(a - b) < 1e-5 for a, b in zip(seam[:3], seam_direction)), seam
 
 print(f"solid_glass: {len(results)} cases ok (critical glass {critical_glass:.1f}, water {critical_water:.1f} deg)")
 
-motion_source = (SHADERS / "specular_motion.glsl").read_text(encoding="utf-8")
+motion_source = load("include/specular_motion.glsl")
 motion_context = moderngl.create_standalone_context(require=430)
 motion = motion_context.compute_shader(f"""#version 430
 layout(local_size_x = 1) in;
@@ -211,7 +202,7 @@ expected_distances = (meridional_distance, sagittal_distance, sagittal_distance,
 assert all(abs(a - b) < 1e-5 for a, b in zip(actual_distances, expected_distances)), (actual_distances, expected_distances)
 print("solid_glass: both refraction motion axes match the Snell finite differences")
 
-path_source = (SHADERS / "path_dielectric.glsl").read_text(encoding="utf-8")
+path_source = load("include/path_dielectric.glsl", includes=False)
 budget_source = path_source[path_source.index("const int PATH_MAX_SECONDARY_INTERFACES"):
                             path_source.index("vec3 pathInterfaceNormal")]
 budget = motion_context.compute_shader(f"""#version 430

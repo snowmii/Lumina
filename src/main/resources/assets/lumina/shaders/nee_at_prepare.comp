@@ -9,8 +9,6 @@ layout(constant_id = 0) const int atPhase = 0;
 
 shared uint scan[128];
 shared float powerSums[64];
-shared uint heavyLow;
-shared uint heavyHigh;
 shared uint poolLights[100];
 shared float poolWeights[100];
 
@@ -37,7 +35,8 @@ void bakeTriangleRadiance(uint light) {
     vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
     vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
     vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
-    vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
+    uint texIndex = at[b + 24u] & 0x00ffffffu;
+    vec2 atlasSize = vec2(textureSize(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), 0));
     float uvArea = abs((uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv1.y - uv0.y) * (uv2.x - uv0.x)) * 0.5;
     int side = clamp(int(ceil(sqrt(uvArea * atlasSize.x * atlasSize.y))), 1, 8);
     int sampleCount = side * side;
@@ -92,20 +91,42 @@ void main() {
     if (phase == 0) {
         if (index <= count) at[at[18] + index] = 0u;
         if (index < AT_ENV_COUNT && at[12] == 0u) at[at[23] + index] = at[at[21] + index * 8u];
-        if (index >= AT_DISTANT && index < count && (at[25] != 0u || at[26] != 0u)) {
-            if (at[25] != 0u) bakeTriangleRadiance(index);
-            uint b = atTriangleBase(index);
-            vec3 e1 = atVec(b + 8u), e2 = atVec(b + 12u);
-            vec3 radiance = atVec(b + 25u);
-            float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
-            vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
-            uint sampleBase = at[27] / 4u + (index - AT_DISTANT) * 4u;
-            atSamples[sampleBase] = vec4(atTriangleOrigin(b), maximum);
-            atSamples[sampleBase + 1u] = vec4(scaledNormal, 0.0);
-            atSamples[sampleBase + 2u] = vec4(e1, 0.0);
-            atSamples[sampleBase + 3u] = vec4(e2, 0.0);
+        if (index >= AT_DISTANT && index < count) {
+            uint tri = index - AT_DISTANT;
+            bool isDynamic = tri >= at[36];
+            if (isDynamic || at[25] != 0u || at[26] != 0u) {
+                uint b = atTriangleBase(index);
+                if (isDynamic) {
+                    bakeTriangleRadiance(index);
+                } else if (at[25] != 0u) {
+                    uint oldTri = at[33] != 0u ? tri : (at[32] != 0u ? at[at[32] + tri] : AT_NONE);
+                    if (oldTri != AT_NONE) {
+                        uint src = at[30] + oldTri * 4u;
+                        at[b + 25u] = at[src];
+                        at[b + 26u] = at[src + 1u];
+                        at[b + 27u] = at[src + 2u];
+                        at[b + 23u] = at[src + 3u];
+                    } else {
+                        bakeTriangleRadiance(index);
+                    }
+                    uint dst = at[31] + tri * 4u;
+                    at[dst] = at[b + 25u];
+                    at[dst + 1u] = at[b + 26u];
+                    at[dst + 2u] = at[b + 27u];
+                    at[dst + 3u] = at[b + 23u];
+                }
+                vec3 e1 = atVec(b + 8u), e2 = atVec(b + 12u);
+                vec3 radiance = atVec(b + 25u);
+                float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
+                vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
+                uint sampleBase = at[27] / 4u + tri * 4u;
+                atSamples[sampleBase] = vec4(atTriangleOrigin(b), maximum);
+                atSamples[sampleBase + 1u] = vec4(scaledNormal, 0.0);
+                atSamples[sampleBase + 2u] = vec4(e1, 0.0);
+                atSamples[sampleBase + 3u] = vec4(e2, 0.0);
+            }
         }
-        if (at[25] != 0u) {
+        if (at[37] != 0u) {
             powerSums[lane] = index >= AT_DISTANT && index < count ? uintBitsToFloat(at[atTriangleBase(index) + 23u]) : 0.0;
             barrier();
             for (uint stride = 32u; stride > 0u; stride >>= 1u) {
@@ -117,7 +138,7 @@ void main() {
         return;
     }
     if (phase == 1) {
-        if (at[25] != 0u && all(equal(gl_WorkGroupID.xy, uvec2(0)))) {
+        if (at[37] != 0u && all(equal(gl_WorkGroupID.xy, uvec2(0)))) {
             float sum = 0.0;
             for (uint i = lane; i < (count + 64u) / 64u; i += 64u) sum += uintBitsToFloat(at[at[19] + i * 2u]);
             powerSums[lane] = sum;
@@ -199,11 +220,14 @@ void main() {
         }
         scan[lane] = proxies;
         barrier();
-        for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-            if (lane < stride) scan[lane] += scan[lane + stride];
+        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
+            uint add = lane >= stride ? scan[lane - stride] : 0u;
+            barrier();
+            scan[lane] += add;
             barrier();
         }
-        if (lane == 0u) at[at[19] + group * 2u] = scan[0];
+        if (index < count) at[at[5] + index] = scan[lane];
+        if (lane == 63u) at[at[19] + group * 2u] = scan[63];
         return;
     }
     if (phase == 3) {
@@ -221,75 +245,42 @@ void main() {
         total = scan[lane] - total;
         for (uint i = begin; i < end; ++i) {
             uint base = at[19] + i * 2u;
-            at[base + 1u] = total; total += at[base];
+            uint groupSum = at[base];
+            at[base + 1u] = total;
+            total += groupSum;
+            at[base] = total;
         }
         if (lane == 63u) at[7] = scan[63];
         return;
     }
     if (phase == 4) {
-        uint sunProxies = count > 0u ? min(at[at[4]], 262143u) : 0u;
-        if (sunProxies >= 256u) {
-            uint outBase0 = at[6];
-            uint totalThreads = gl_NumWorkGroups.x * 64u;
-            for (uint p = index; p < sunProxies; p += totalThreads) {
-                at[outBase0 + p * 2u] = 0u;
-                at[outBase0 + p * 2u + 1u] = sunProxies;
+        uint total = at[7];
+        if (total == 0u || count == 0u) return;
+        uint groups = (count + 63u) / 64u;
+        uint groupBase = at[19];
+        uint localEndBase = at[5];
+        uint countBase = at[4];
+        uint outBase = at[6];
+        uint totalThreads = gl_NumWorkGroups.x * 64u;
+        for (uint p = index; p < total; p += totalThreads) {
+            uint lo = 0u, hi = groups - 1u;
+            while (lo < hi) {
+                uint mid = (lo + hi) >> 1u;
+                if (at[groupBase + mid * 2u] <= p) lo = mid + 1u;
+                else hi = mid;
             }
-        }
-        if (lane == 0u) {
-            heavyLow = 0u;
-            heavyHigh = 0u;
-        }
-        barrier();
-        uint n = index < count ? at[at[4] + index] : 0u;
-        if (n >= 64u) {
-            bool skipSun = group == 0u && lane == 0u && sunProxies >= 256u;
-            if (!skipSun) {
-                if (lane < 32u) atomicOr(heavyLow, 1u << lane);
-                else atomicOr(heavyHigh, 1u << (lane - 32u));
+            uint g = lo;
+            uint localP = p - at[groupBase + g * 2u + 1u];
+            uint lightBase = g * 64u;
+            uint klo = 0u, khi = min(64u, count - lightBase) - 1u;
+            while (klo < khi) {
+                uint mid = (klo + khi) >> 1u;
+                if (at[localEndBase + lightBase + mid] <= localP) klo = mid + 1u;
+                else khi = mid;
             }
-        }
-        scan[lane] = n;
-        barrier();
-        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-            uint add = lane >= stride ? scan[lane - stride] : 0u;
-            barrier(); scan[lane] += add; barrier();
-        }
-        uint start = at[at[19] + group * 2u + 1u] + scan[lane] - n;
-        if (index < count) {
-            at[at[5] + index] = start;
-        }
-        uint blockStart = at[at[19] + group * 2u + 1u];
-        uint outBase = at[6] + blockStart * 2u;
-
-        if (n > 0u && n < 64u) {
-            uint myStart = lane == 0u ? 0u : scan[lane - 1u];
-            uint myEnd = scan[lane];
-            uint myLight = group * 64u + lane;
-            for (uint p = myStart; p < myEnd; ++p) {
-                at[outBase + p * 2u] = myLight;
-                at[outBase + p * 2u + 1u] = n;
-            }
-        }
-        barrier();
-
-        while (true) {
-            uint low = heavyLow, high = heavyHigh;
-            barrier();
-            if (low == 0u && high == 0u) break;
-            uint k = low != 0u ? uint(findLSB(low)) : 32u + uint(findLSB(high));
-            if (lane == 0u) {
-                if (k < 32u) heavyLow = low & ~(1u << k);
-                else heavyHigh = high & ~(1u << (k - 32u));
-            }
-            uint kStart = k == 0u ? 0u : scan[k - 1u];
-            uint kEnd = scan[k];
-            uint kLight = group * 64u + k;
-            for (uint p = kStart + lane; p < kEnd; p += 64u) {
-                at[outBase + p * 2u] = kLight;
-                at[outBase + p * 2u + 1u] = kEnd - kStart;
-            }
-            barrier();
+            uint light = lightBase + klo;
+            at[outBase + p * 2u] = light;
+            at[outBase + p * 2u + 1u] = at[countBase + light];
         }
         return;
     }

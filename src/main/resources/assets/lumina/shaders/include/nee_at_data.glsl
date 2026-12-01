@@ -15,53 +15,11 @@ const float AT_PI = 3.141592653589793;
 const float AT_SUN_FLOOR = 0.15;
 const float AT_SKY_FLOOR = 0.10;
 
-#ifdef LUMINA_TAKER_SHARED_AT_CACHE
-shared uint atHeaderShared[32];
-shared uvec2 atEnvLeafShared[AT_ENV_COUNT];
-shared vec2 atSunShared;
-shared uint atTileShared[512];
-float atSunPdfDirect();
-float atSunTargetDirect();
-ivec2 atJitter();
-bool atTilesShared();
-uvec2 atTileBase() {
-    return uvec2(max(ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy) + atJitter(), ivec2(0))) / 8u;
-}
-void atInitSharedCache(uint lane) {
-    if (lane < 32u) {
-        atHeaderShared[lane] = at[lane];
-    }
-    if (lane == 32u) {
-        atSunShared = vec2(atSunTargetDirect(), atSunPdfDirect());
-    }
-    uint envBase = at[21];
-    if (lane < AT_ENV_COUNT) {
-        uint b0 = envBase + lane * 8u;
-        atEnvLeafShared[lane] = uvec2(at[b0], at[b0 + 5u]);
-    }
-    if (lane + 64u < AT_ENV_COUNT) {
-        uint idx = lane + 64u;
-        uint b1 = envBase + idx * 8u;
-        atEnvLeafShared[idx] = uvec2(at[b1], at[b1 + 5u]);
-    }
-    uvec2 base = atTileBase(), last = (uvec2(at[16], at[17]) + 6u) / 8u;
-    for (uint i = lane; atTilesShared() && i < 512u; i += gl_WorkGroupSize.x * gl_WorkGroupSize.y) {
-        uvec2 p = min(base + uvec2((i >> 7u) & 1u, i >> 8u), last);
-        atTileShared[i] = at[at[14] + (p.y * at[15] + p.x) * 128u + (i & 127u)];
-    }
-    barrier();
-}
-uint atHdr(uint i) { return atHeaderShared[i]; }
-uvec2 atEnvLeaf(uint envIndex) { return atEnvLeafShared[envIndex]; }
-float atSunTarget() { return atSunShared.x; }
-float atSunPdf() { return atSunShared.y; }
-#else
 uint atHdr(uint i) { return at[i]; }
 uvec2 atEnvLeaf(uint envIndex) {
     uint b = at[21] + envIndex * 8u;
     return uvec2(at[b], at[b + 5u]);
 }
-#endif
 
 uint atCount() { return atHdr(0); }
 uvec2 atSize() { return uvec2(atHdr(16), atHdr(17)); }
@@ -112,13 +70,10 @@ vec3 atSky(vec3 direction) {
     return scattering + moon;
 }
 
-float atSunPdfDirect() {
+float atSunPdf() {
     float h = sin(max(celestialParams.z, 1e-5) * 0.5);
     return 1.0 / max(4.0 * AT_PI * h * h, 1e-12);
 }
-#ifndef LUMINA_TAKER_SHARED_AT_CACHE
-float atSunPdf() { return atSunPdfDirect(); }
-#endif
 float atGlobalPdf(uint light) {
     uint total = atHdr(7);
     return light < atCount() && total > 0u ? float(at[atHdr(4) + light]) / float(total) : 0.0;
@@ -132,9 +87,13 @@ uint atSampleGlobal(float rnd) { return atSampleGlobalProxy(rnd).x; }
 
 uint atRemap(uint raw) {
     uint light = raw & ~AT_COHERENT;
-    if (light >= AT_DISTANT && atHdr(28) != 0u) {
+    if (light >= AT_DISTANT) {
         uint old = light - AT_DISTANT;
-        light = old < atHdr(29) ? at[atHdr(28) + old] : AT_NONE;
+        if (atHdr(28) != 0u) {
+            light = old < atHdr(29) ? at[atHdr(28) + old] : AT_NONE;
+        } else if (old >= atHdr(36)) {
+            return AT_NONE;
+        }
     }
     if (light >= atCount()) return AT_NONE;
     if (light > 0u && light < AT_DISTANT) {
@@ -151,21 +110,11 @@ ivec2 atJitter() {
     uint h = luminaPcgHash(uint(samplingInfo.y) ^ 0xefa917u);
     return ivec2(h & 7u, (h >> 3u) & 7u);
 }
-#ifdef LUMINA_TAKER_SHARED_AT_CACHE
-uint atTile(ivec2 pixel) {
-    uvec2 p = uvec2(max(pixel + atJitter(), ivec2(0))) / 8u;
-    if (!atTilesShared()) return atHdr(14) + (p.y * atHdr(15) + p.x) * 128u;
-    uvec2 d = p - atTileBase();
-    return (d.y * 2u + d.x) * 128u;
-}
-uint atTileEntry(uint tile, uint i) { return atTilesShared() ? atTileShared[tile + i] : at[tile + i]; }
-#else
 uint atTile(ivec2 pixel) {
     uvec2 p = uvec2(max(pixel + atJitter(), ivec2(0))) / 8u;
     return atHdr(14) + (p.y * atHdr(15) + p.x) * 128u;
 }
 uint atTileEntry(uint tile, uint i) { return at[tile + i]; }
-#endif
 float atLocalPdf(uint tile, uint light) {
     int lo = 0, hi = 127;
     while (lo <= hi) {
@@ -253,10 +202,17 @@ vec3 atEmitterRadiance(uint light, vec2 barycentric) {
     vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
     vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
     vec2 uv = uv0 * (1.0 - barycentric.x - barycentric.y) + uv1 * barycentric.x + uv2 * barycentric.y;
-    vec4 texel = textureLod(blockAtlas, uv, 0.0);
+    uint texInfo = at[b + 24u];
+    uint texIndex = texInfo & 0x00ffffffu;
+    bool feature = (texInfo & 0x80000000u) != 0u;
+    vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), uv, 0.0);
+    if ((texInfo & 0x01000000u) != 0u) texel.rgb = vec3(texel.a);
+    vec4 tint = unpackUnorm4x8(at[b + 11u]);
+    if ((texInfo & 0x02000000u) != 0u) texel.a *= tint.a;
     if (!luminaCutoutCovered(texel.a) && at[b + 22u] != 0u) return vec3(0.0);
-    float level = luminaResolveEmissionLevel(uintBitsToFloat(at[b + 7u]), uv);
-    return luminaBlockEmission(texel, unpackUnorm4x8(at[b + 11u]).rgb, level);
+    float rawLevel = uintBitsToFloat(at[b + 7u]);
+    float level = feature ? abs(rawLevel) : luminaResolveEmissionLevel(rawLevel, uv);
+    return luminaBlockEmission(texel, tint.rgb, level);
 }
 float atTrianglePdf(uint b, vec3 normal, vec3 direction, float distance2) {
     float cosine = -dot(normalize(normal), direction);
@@ -268,15 +224,27 @@ vec3 atTriangleOrigin(uint b) {
 
 uint atHitLight(LuminaBounceHit hit, vec3 previous, out float solidAnglePdf) {
     solidAnglePdf = 0.0;
-    if (!hit.blockMaterial) return AT_NONE;
+    uint hashBase;
+    uint hashMask;
+    uint indexOffset;
+    if (hit.blockMaterial) {
+        hashBase = atHdr(2);
+        hashMask = atHdr(3);
+        indexOffset = 0u;
+    } else {
+        hashBase = atHdr(34);
+        if (hashBase == 0u) return AT_NONE;
+        hashMask = atHdr(35);
+        indexOffset = atHdr(36);
+    }
     ivec3 cell = ivec3(floor(hit.position - normalize(hit.geometricNormal) * 0.01)) + sceneData.xyz * 16;
     vec3 d = hit.position - previous;
     float dist2 = dot(d, d);
-    uint entries = atHdr(2) + atHdr(3) + 1u;
-    uint link = at[atHdr(2) + (atHash(cell) & atHdr(3))];
+    uint entries = hashBase + hashMask + 1u;
+    uint link = at[hashBase + (atHash(cell) & hashMask)];
     while (link != 0u) {
         uint e = entries + (link - 1u) * 2u;
-        uint light = AT_DISTANT + at[e] - 1u;
+        uint light = AT_DISTANT + indexOffset + at[e] - 1u;
         link = at[e + 1u];
         uint b = atTriangleBase(light);
         vec3 e1 = atVec(b + 8u), e2 = atVec(b + 12u);

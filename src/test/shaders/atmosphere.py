@@ -4,16 +4,11 @@ Run: python -m pip install --target build/sky-test-python moderngl
      python src/test/shaders/atmosphere.py
 """
 import math
-from pathlib import Path
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import load, moderngl
 
-shaders = ROOT / "src/main/resources/assets/lumina/shaders"
-atmosphere = (shaders / "include/atmosphere.glsl").read_text(encoding="utf-8")
+atmosphere = load("include/atmosphere.glsl")
 ctx = moderngl.create_standalone_context(require=430)
 ctx.disable_direct(0x0BD0)
 compute = ctx.compute_shader("#version 430\n" + atmosphere + """

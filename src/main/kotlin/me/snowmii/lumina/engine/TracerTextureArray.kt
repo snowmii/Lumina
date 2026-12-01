@@ -17,6 +17,7 @@ import org.lwjgl.util.vma.VmaAllocationInfo
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
+import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkClearColorValue
 import org.lwjgl.vulkan.VkCopyDescriptorSet
 import org.lwjgl.vulkan.VkDescriptorImageInfo
@@ -35,6 +36,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties
 import org.lwjgl.vulkan.VkPhysicalDeviceMaintenance3Properties
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 import org.lwjgl.vulkan.VkWriteDescriptorSet
+import com.mojang.renderpearl.api.buffers.GpuBuffer
+import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -44,7 +47,8 @@ internal class TracerTextureArray(
 ) : AutoCloseable {
     private data class DescriptorAllocation(val pool: Long, val set: Long, val capacity: Int)
     private class RetiredIndices(val token: GpuCompletionToken, val indices: IntArray)
-    private data class WhiteTexture(val image: Long, val view: Long, val allocation: Long)
+    private data class OwnedTexture(val image: Long, val view: Long, val allocation: Long)
+    private class CachedComposite(val index: Int, val texture: OwnedTexture)
 
     private val device = context.requireVkDevice()
     private val deviceMaxCapacity = descriptorCapacity(pushedDescriptors)
@@ -53,13 +57,16 @@ internal class TracerTextureArray(
     val set: Long get() = checkNotNull(descriptors).set
     val capacity: Int get() = descriptors?.capacity ?: 0
     val usedCount: Int get() = (nextIndex - freeIndices.size).coerceAtLeast(0)
-    private var whiteTexture: WhiteTexture? = null
+    private var whiteTexture: OwnedTexture? = null
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
+    private val composites = HashMap<Any, CachedComposite>()
     private val viewClosed = AtomicBoolean()
     private val retiredIndices = ArrayDeque<RetiredIndices>()
     private val freeIndices = IntArrayList()
     private var nextIndex = RESERVED_TEXTURE_COUNT
+    var invalidationEpoch = 0L
+        private set
 
     private fun allocateDescriptors(capacity: Int): DescriptorAllocation = MemoryStack.stackPush().use { stack ->
         val size = VkDescriptorPoolSize.calloc(1, stack)
@@ -100,7 +107,26 @@ internal class TracerTextureArray(
 
     fun register(view: GpuTextureView, image: ImageBinding): Int = registerView(view) { image }
 
-    fun indexOf(view: GpuTextureView): Int = indices[view] ?: -1
+
+    fun registerComposite(key: Any, build: () -> Pair<Pair<Int, Int>, ByteArray>?): Int? {
+        composites[key]?.let { return it.index }
+        val built = build() ?: return null
+        val (dimensions, rgba) = built
+        val (width, height) = dimensions
+        if (width <= 0 || height <= 0) return null
+        ensureDescriptors()
+        reclaimIndices()
+        val texture = createCompositeTexture(width, height, rgba)
+        val index = allocateIndex()
+        writeImage(set, index, texture.view)
+        composites[key] = CachedComposite(index, texture)
+        return index
+    }
+
+    private fun allocateIndex(): Int = if (freeIndices.size == 0) {
+        if (nextIndex == capacity) growDescriptors()
+        nextIndex++
+    } else freeIndices.removeInt(freeIndices.size - 1)
 
     private inline fun registerView(view: GpuTextureView, imageBinding: () -> ImageBinding): Int {
         check(!view.isClosed) { "Cannot register a closed tracer texture view" }
@@ -109,10 +135,7 @@ internal class TracerTextureArray(
         if (image.view == blockAtlasView) return TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         ensureDescriptors()
         reclaimIndices()
-        val index = if (freeIndices.size == 0) {
-            if (nextIndex == capacity) growDescriptors()
-            nextIndex++
-        } else freeIndices.removeInt(freeIndices.size - 1)
+        val index = allocateIndex()
         writeImage(set, index, image.view)
         indices[view] = index
         return index
@@ -135,6 +158,7 @@ internal class TracerTextureArray(
         }
         if (retired.size == 0) return NO_CLOSED_INDICES
         val closedIndices = retired.toIntArray()
+        invalidationEpoch++
         val lastSubmission = context.lastSubmittedToken()
         val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
         retiredIndices.addLast(RetiredIndices(lastUse, closedIndices))
@@ -152,10 +176,13 @@ internal class TracerTextureArray(
     fun clearAfterCompletion() {
         check(context.isComplete(context.lastSubmittedToken())) { "Tracer work is in flight during atlas reload" }
         indices.clear()
+        for (entry in composites.values) destroyOwnedTexture(entry.texture)
+        composites.clear()
         retiredIndices.clear()
         freeIndices.clear()
         nextIndex = RESERVED_TEXTURE_COUNT
         blockAtlasView = VK10.VK_NULL_HANDLE
+        invalidationEpoch++
     }
 
     private fun ensureDescriptors(atlases: AtlasManager? = null) {
@@ -165,7 +192,7 @@ internal class TracerTextureArray(
         val required = maxOf(MIN_INITIAL_CAPACITY, atlasCount + RESERVED_TEXTURE_COUNT)
         val initialCapacity = Integer.highestOneBit(required - 1) * 2L
         val initial = allocateDescriptors(minOf(initialCapacity, deviceMaxCapacity.toLong()).toInt())
-        var white: WhiteTexture? = null
+        var white: OwnedTexture? = null
         try {
             white = createWhiteTexture()
             writeImage(initial.set, WHITE_TEXTURE_INDEX, white.view)
@@ -173,7 +200,7 @@ internal class TracerTextureArray(
             descriptors = initial
         } catch (failure: Throwable) {
             VK10.vkDestroyDescriptorPool(device, initial.pool, null)
-            white?.let { texture -> context.retire(context.lastSubmittedToken()) { destroyWhiteTexture(texture) } }
+            white?.let { texture -> context.retire(context.lastSubmittedToken()) { destroyOwnedTexture(texture) } }
             throw failure
         }
     }
@@ -208,7 +235,63 @@ internal class TracerTextureArray(
         VK10.vkUpdateDescriptorSets(device, write, null)
     }
 
-    private fun createWhiteTexture(): WhiteTexture = MemoryStack.stackPush().use { stack ->
+    private fun createWhiteTexture(): OwnedTexture = createOwnedTexture(1, 1) { stack, command, image, range ->
+        val barriers = VkImageMemoryBarrier.calloc(1, stack)
+        val barrier = barriers[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image)
+            .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+            .subresourceRange(range[0])
+            .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+            .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+        VK10.vkCmdPipelineBarrier(
+            command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, null, null, barriers,
+        )
+        val color = VkClearColorValue.calloc(stack)
+        val channels = color.float32()
+        while (channels.hasRemaining()) channels.put(1f)
+        VK10.vkCmdClearColorImage(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL, color, range)
+        barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+        VK10.vkCmdPipelineBarrier(
+            command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, null, null, barriers,
+        )
+    }
+
+    private fun createCompositeTexture(width: Int, height: Int, rgba: ByteArray): OwnedTexture =
+        createOwnedTexture(width, height) { stack, command, image, range ->
+            val staging = ByteBuffer.allocateDirect(rgba.size).put(rgba).flip()
+            val upload = context.uploadTransient(staging, 4L, GpuBuffer.USAGE_COPY_SRC)
+            val barriers = VkImageMemoryBarrier.calloc(1, stack)
+            val barrier = barriers[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image)
+                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .subresourceRange(range[0])
+                .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            VK10.vkCmdPipelineBarrier(
+                command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, null, null, barriers,
+            )
+            val region = VkBufferImageCopy.calloc(1, stack)
+            region[0].bufferOffset(upload.offset).bufferRowLength(0).bufferImageHeight(0)
+            region[0].imageSubresource()
+                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)
+            region[0].imageOffset().set(0, 0, 0)
+            region[0].imageExtent().set(width, height, 1)
+            VK10.vkCmdCopyBufferToImage(command, upload.buffer, image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region)
+            barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL).newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
+                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+            VK10.vkCmdPipelineBarrier(
+                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, null, null, barriers,
+            )
+        }
+
+    private inline fun createOwnedTexture(
+        width: Int,
+        height: Int,
+        recordUpload: (MemoryStack, org.lwjgl.vulkan.VkCommandBuffer, Long, VkImageSubresourceRange.Buffer) -> Unit,
+    ): OwnedTexture = MemoryStack.stackPush().use { stack ->
         val vma = VulkanMemory.allocatorOf(device)
         val format = VK10.VK_FORMAT_R8G8B8A8_UNORM
         val create = VkImageCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
@@ -216,12 +299,12 @@ internal class TracerTextureArray(
             .samples(VK10.VK_SAMPLE_COUNT_1_BIT).tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
             .usage(VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT)
             .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
-        create.extent().set(1, 1, 1)
+        create.extent().set(width, height, 1)
         val placement = VmaAllocationCreateInfo.calloc(stack).usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
         val handle = stack.mallocLong(1)
         val allocation = stack.mallocPointer(1)
         val info = VmaAllocationInfo.calloc(stack)
-        checkVk(Vma.vmaCreateImage(vma, create, placement, handle, allocation, info), "vmaCreateImage (tracer white)")
+        checkVk(Vma.vmaCreateImage(vma, create, placement, handle, allocation, info), "vmaCreateImage (tracer owned)")
         val image = handle[0]
         val memory = allocation[0]
         var view = VK10.VK_NULL_HANDLE
@@ -231,39 +314,19 @@ internal class TracerTextureArray(
                 .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
             val viewInfo = VkImageViewCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
                 .image(image).viewType(VK10.VK_IMAGE_VIEW_TYPE_2D).format(format).subresourceRange(range[0])
-            checkVk(VK10.vkCreateImageView(device, viewInfo, null, handle), "vkCreateImageView (tracer white)")
+            checkVk(VK10.vkCreateImageView(device, viewInfo, null, handle), "vkCreateImageView (tracer owned)")
             view = handle[0]
-
             val command = context.allocateRecordingCommandBuffer()
-            val barriers = VkImageMemoryBarrier.calloc(1, stack)
-            val barrier = barriers[0].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER).image(image)
-                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
-                .subresourceRange(range[0])
-                .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
-                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            VK10.vkCmdPipelineBarrier(
-                command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, null, null, barriers,
-            )
-            val color = VkClearColorValue.calloc(stack)
-            val channels = color.float32()
-            while (channels.hasRemaining()) channels.put(1f)
-            VK10.vkCmdClearColorImage(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL, color, range)
-            barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
-            VK10.vkCmdPipelineBarrier(
-                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                0, null, null, barriers,
-            )
+            recordUpload(stack, command, image, range)
             context.enqueueOnEngineEncoder(command)
-            WhiteTexture(image, view, memory)
+            OwnedTexture(image, view, memory)
         } catch (failure: Throwable) {
-            destroyWhiteTexture(WhiteTexture(image, view, memory))
+            destroyOwnedTexture(OwnedTexture(image, view, memory))
             throw failure
         }
     }
 
-    private fun destroyWhiteTexture(texture: WhiteTexture) {
+    private fun destroyOwnedTexture(texture: OwnedTexture) {
         VK10.vkDestroyImageView(device, texture.view, null)
         GpuMemoryLedger.release(texture.allocation)
         Vma.vmaDestroyImage(VulkanMemory.allocatorOf(device), texture.image, texture.allocation)
@@ -312,10 +375,13 @@ internal class TracerTextureArray(
     override fun close() {
         val allocation = descriptors
         val white = whiteTexture
+        val ownedComposites = composites.values.map { it.texture }
+        composites.clear()
         context.retire(context.lastSubmittedToken()) {
             if (allocation != null) VK10.vkDestroyDescriptorPool(device, allocation.pool, null)
             VK10.vkDestroyDescriptorSetLayout(device, layout, null)
-            if (white != null) destroyWhiteTexture(white)
+            if (white != null) destroyOwnedTexture(white)
+            for (texture in ownedComposites) destroyOwnedTexture(texture)
         }
     }
 

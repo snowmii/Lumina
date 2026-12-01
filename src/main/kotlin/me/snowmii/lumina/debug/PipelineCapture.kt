@@ -40,10 +40,10 @@ internal class PipelineCapture(
     private class RecordedFrame(
         val id: Long, val gpu: List<ProfileSpan>, val cpu: RecordedCpuFrame,
         val settings: GpuCaptureSettings?, val accel: AccelCaptureStats?,
-        val takerInstrumented: Boolean, val elapsedNanos: (Long, Long) -> Long,
+        val elapsedNanos: (Long, Long) -> Long,
     ) {
         fun export(): GpuCaptureFrame =
-            GpuCaptureFrame(id, captureGpuSpans(gpu, elapsedNanos), takerInstrumented, settings, cpu.export(), accel)
+            GpuCaptureFrame(id, captureGpuSpans(gpu, elapsedNanos), settings, cpu.export(), accel)
     }
 
     init {
@@ -86,12 +86,8 @@ internal class PipelineCapture(
         logger.info("GPU capture: {}", exportStatus)
         return Thread.ofPlatform().daemon(false).name("lumina-profile-export").start {
             runCatching {
-                val takerSamples = if (taker.isEmpty()) emptyList() else {
-                    val frameIds = frames.mapTo(HashSet()) { it.id }
-                    taker.filter { it.frame in frameIds }
-                }
                 val report = GpuCaptureReport(capturedAt, timestampPeriodNs, droppedSpans, warmup,
-                    frames.map { it.export() }, takerSamples,
+                    frames.map { it.export() },
                     complete = complete, requestedFrames = frameCount, completionReason = completionReason)
                 writeGpuCapture(directory, report)
             }
@@ -128,13 +124,6 @@ internal class PipelineCapture(
             val start = firstRtNanos ?: return false
             return seen >= warmup && nanoTime() - start >= delayNanos
         }
-    val instrumented = HashSet<Long>()
-    private val taker = ArrayList<TakerSample>()
-    fun recordTaker(sample: TakerSample) {
-        if (finished) return
-        taker += sample
-        if (taker.size > frameCount) taker.removeAt(0)
-    }
 
     fun accept(snapshot: ProfileSnapshot, elapsedNanos: (Long, Long) -> Long) {
         if (finished) return
@@ -166,7 +155,7 @@ internal class PipelineCapture(
                 seen++
                 continue
             }
-            frames += RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, id in instrumented, elapsedNanos)
+            frames += RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, elapsedNanos)
             if (frames.size < frameCount) continue
             finish()
             return
@@ -180,7 +169,7 @@ internal data class GpuCaptureSettings(val width: Int, val height: Int, val boun
     val maxDistance: Float, val rrGuides: Boolean = false,
     val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
     val referenceMode: Boolean = false, val fixedSeed: Int? = null)
-internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>, val takerInstrumented: Boolean = false,
+internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>,
     val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val accel: AccelCaptureStats? = null)
 internal data class AccelCaptureStats(
     val blases: Int = 0, val stagedBytes: Long = 0L, val grownBytes: Long = 0L,
@@ -229,11 +218,8 @@ internal class CaptureFrameTimings {
 
     fun take(frame: Long): RecordedCpuFrame = RecordedCpuFrame(cpu.remove(frame).orEmpty(), intervals.remove(frame))
 }
-internal data class TakerStage(val name: String, val ticks: Long, val calls: Long)
-internal data class TakerSample(val frame: Long, val width: Int, val height: Int, val stages: List<TakerStage>)
 internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriodNs: Double,
     val droppedSpans: Long, val warmupFrames: Int, val frames: List<GpuCaptureFrame>,
-    val taker: List<TakerSample> = emptyList(),
     val measurement: String = "Vulkan TOP_OF_PIPE to BOTTOM_OF_PIPE; elapsed intervals include waits and overlap. " +
         "Nanoseconds are units, not guaranteed 1 ns precision. World frames include startup before GI is ready.",
     val complete: Boolean = true,
@@ -280,12 +266,6 @@ internal fun writeGpuCapture(directory: Path, report: GpuCaptureReport): Path {
     Files.writeString(directory.resolve("$basename.json"), json)
     Files.writeString(directory.resolve("$basename.csv"), captureSpanCsv(report.frames, cpu = false))
     Files.writeString(directory.resolve("$basename-cpu.csv"), captureSpanCsv(report.frames, cpu = true))
-    if (report.taker.isNotEmpty()) Files.writeString(directory.resolve("$basename-taker.csv"), buildString {
-        appendLine("frame,stage,shader_clock_ticks,sampled_calls")
-        for (sample in report.taker) for (stage in sample.stages) {
-            appendLine("${sample.frame},${stage.name},${stage.ticks},${stage.calls}")
-        }
-    })
     val template = requireNotNull(PipelineCapture::class.java.getResourceAsStream("/assets/lumina/profiler.html"))
         .bufferedReader().use { it.readText() }
     return Files.writeString(directory.resolve("$basename.html"), template.replace("/*CAPTURE_DATA*/null", json))

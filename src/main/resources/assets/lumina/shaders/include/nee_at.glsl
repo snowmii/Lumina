@@ -15,14 +15,11 @@ struct AtLightSample {
     float solidAnglePdf;
 };
 
-float atSunTargetDirect() {
+float atSunTarget() {
     float sunElevation = asin(clamp(sunDirection.y, -1.0, 1.0));
     float sunOverlap = luminaSunHorizonOverlap(sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
     return sunOverlap > 0.0 ? max(celestialParams.x * sunOverlap, 1e-8) : 0.0;
 }
-#ifndef LUMINA_TAKER_SHARED_AT_CACHE
-float atSunTarget() { return atSunTargetDirect(); }
-#endif
 
 float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, float continuationPdf, uint tile,
     bool localAvailable) {
@@ -134,7 +131,6 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
     uint globalTotal = globalCount > 0 ? atHdr(7) : 0u;
     uint globalProxyBase = globalTotal > 0u ? atHdr(6) : 0u;
     float invGlobalTotal = globalTotal > 0u ? 1.0 / float(globalTotal) : 0.0;
-    LUMINA_PROFILE_BEGIN(candidates);
     for (int i = 0; i < count; ++i) {
         bool localSource = i >= globalCount;
         float sourcePdf;
@@ -166,7 +162,6 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
             chosenWeight = weight;
         }
     }
-    LUMINA_PROFILE_END(10, candidates);
     if (chosenLight != AT_NONE) {
         atSampleCandidate(chosenLight, position, geometricNormal, bsdfVertex.tTrans > 0.0, remaining, maxDist2, exposure,
             samplesBase, sunTarget, chosen, chosenSeed);
@@ -244,18 +239,6 @@ vec3 atShadeChosenScored(AtLightSample chosen, float ratio, vec3 normal, vec3 ge
         float minimumGlobalPdf = 1.0 / float(max(atHdr(7), max(atCount(), 12u)));
         score = lum * invSpp / pow(max(chosenGlobalPdf, minimumGlobalPdf), 0.65);
     }
-    return direct;
-}
-
-vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
-    bool hasCompetitor, bool diffuseCompetes, uint tile, int count, int localCount, float invSpp, inout AtFeedback feedback,
-    inout uint seed) {
-    LUMINA_PROFILE_BEGIN(selectedShading);
-    float score;
-    vec3 direct = atShadeChosenScored(chosen, ratio, normal, geometricNormal, outgoing, material, hasCompetitor, diffuseCompetes,
-        tile, count, localCount, invSpp, score);
-    if (score > 0.0) atFeedbackAdd(feedback, chosen.light | AT_COHERENT, score, seed);
-    LUMINA_PROFILE_END(11, selectedShading);
     return direct;
 }
 

@@ -13,7 +13,6 @@ const uint PATH_HIT_BARY = 11u;
 const uint PATH_HIT_T = 13u;
 const uint PATH_RADIANCE = 14u;
 const uint PATH_CAMERA_DIRECTION = PATH_RADIANCE;
-const uint PATH_PIXEL_WORDS = 17u;
 
 const uint PATH_WALK_PIXEL_ROW = 17u;
 
@@ -128,9 +127,6 @@ vec3 pathUnpackDirection(uint packed) {
 }
 
 uint pathCounter(uint flags, uint shift) { return (flags >> shift) & PATH_COUNTER_MASK; }
-uint pathWithCounter(uint flags, uint shift, uint value) {
-    return (flags & ~(PATH_COUNTER_MASK << shift)) | (min(value, PATH_COUNTER_MASK) << shift);
-}
 
 uint pathReflIndex(uint word, uint slot) { return (PATH_REFL_ROW + word) * pathPixels + slot; }
 uint pathIndirectIndex(uint word, uint slot) { return (PATH_INDIRECT_ROW + word) * pathPixels + slot; }

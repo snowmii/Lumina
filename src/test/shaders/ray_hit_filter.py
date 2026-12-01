@@ -10,28 +10,11 @@ from pathlib import Path
 import itertools
 import math
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-try:
-    import moderngl
-except ImportError:
-    sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-    import moderngl
+from glsl import function, load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-production = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
+production = load("include/rt_query.glsl")
 reference = (Path(__file__).parent / "fixtures/rt_hit_reference.glsl").read_text(encoding="utf-8")
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == "{") - (source[end] == "}")
-    return source[start:end + 1]
 
 
 def struct_text(source, name):
@@ -71,7 +54,7 @@ uniform float footprint;
 uniform float encodedEmission;
 uniform float layer;
 layout(std430, binding = 0) buffer Results { vec4 results[]; };
-""" + (SHADERS / "include/lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+""" + load("include/lumina_atlas_hit.glsl")
 
 reference_header = common + f"""
 const float attributes[15] = float[15](0, 0, {", ".join(str(v) for v in UV)}, {", ".join(str(v) for v in NORMAL)},
@@ -85,10 +68,10 @@ float luminaResolveEmissionLevel(float encoded, vec2 uv) {{
 
 production_header = common.replace(
     "layout(binding = 1) uniform sampler2D luminaNormalAoAtlas;", "").replace(
-    "layout(binding = 2) uniform sampler2D luminaPropertiesAtlas;", "") + (SHADERS / "include/triangle_record.glsl").read_text(encoding="utf-8") + """
+    "layout(binding = 2) uniform sampler2D luminaPropertiesAtlas;", "") + load("include/triangle_record.glsl") + """
 layout(binding = 3) uniform sampler2DArray luminaMaterialAtlas;
 #define LUMINA_PBR_EMISSION_ATLAS luminaMaterialAtlas
-""" + (SHADERS / "include/material_atlas_uv.glsl").read_text(encoding="utf-8") + """
+""" + load("include/material_atlas_uv.glsl") + """
 uniform uvec4 recordUvFlags;
 uniform uvec4 recordFrame;
 struct LuminaGeometryInfo { uint flags; };

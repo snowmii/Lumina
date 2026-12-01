@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.geometry
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
+import me.snowmii.lumina.engine.accel.SectionPackScratch
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
 import net.minecraft.client.renderer.block.BlockAndTintGetter
@@ -37,6 +38,7 @@ internal class CaptureScratch {
     val emitters = EmitterCells()
     val pos = BlockPos.MutableBlockPos()
     val cells = QuadCells()
+    val packScratch = SectionPackScratch()
     private val rain = CachedRainProbe()
 
     @Volatile
@@ -51,7 +53,7 @@ internal class CaptureScratch {
     }
 
     private fun primitiveBytes(): Long = (quadVertices.size + quadUvs.size + quadColors.size) * Float.SIZE_BYTES.toLong() +
-        builder.retainedBytes + emitters.retainedBytes + rain.retainedBytes
+        builder.retainedBytes + emitters.retainedBytes + rain.retainedBytes + packScratch.retainedBytes
 }
 
 private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
@@ -270,7 +272,7 @@ private fun faceFlags(
     val fx = cells.fx
     var fy = cells.fy
     val fz = cells.fz
-    if (water && quadOrientation(vertices, cells.flat).second) fy++
+    if (water && (quadOrientation(vertices, cells.flat) and ORIENTATION_UPWARD_INSIDE) != 0) fy++
     if (!inCaptureRegion(fx, fy, fz)) return flags
     pos.set(origin.x + fx, origin.y + fy, origin.z + fz)
     val front = region.getBlockState(pos)
@@ -293,7 +295,9 @@ internal fun cornerRainReach(
     val fy = cells.fy
     val fz = cells.fz
     if (!inCaptureRegion(fx, fy, fz)) return 0
-    val (faceAxis, upwardInsideBlock) = quadOrientation(vertices, cells.flat)
+    val orientation = quadOrientation(vertices, cells.flat)
+    val faceAxis = orientation and ORIENTATION_AXIS_MASK
+    val upwardInsideBlock = (orientation and ORIENTATION_UPWARD_INSIDE) != 0
     val a1 = if (faceAxis == 0) 1 else 0
     val a2 = if (faceAxis == 2) 1 else 2
     val frontLocal = when (faceAxis) {
@@ -335,7 +339,10 @@ internal fun cornerRainReach(
     return reach
 }
 
-private fun quadOrientation(vertices: FloatArray, insideOwnBlock: Boolean): Pair<Int, Boolean> {
+private const val ORIENTATION_AXIS_MASK = 3
+private const val ORIENTATION_UPWARD_INSIDE = 4
+
+private fun quadOrientation(vertices: FloatArray, insideOwnBlock: Boolean): Int {
     val e1x = vertices[3] - vertices[0]
     val e1y = vertices[4] - vertices[1]
     val e1z = vertices[5] - vertices[2]
@@ -349,9 +356,9 @@ private fun quadOrientation(vertices: FloatArray, insideOwnBlock: Boolean): Pair
     val any = abs(ny)
     val anz = abs(nz)
     return when {
-        any >= anx && any >= anz -> 1 to (insideOwnBlock && ny > 0f)
-        anx >= anz -> 0 to false
-        else -> 2 to false
+        any >= anx && any >= anz -> 1 or if (insideOwnBlock && ny > 0f) ORIENTATION_UPWARD_INSIDE else 0
+        anx >= anz -> 0
+        else -> 2
     }
 }
 

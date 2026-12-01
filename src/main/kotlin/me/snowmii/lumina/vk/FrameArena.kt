@@ -47,10 +47,8 @@ class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (
 
     private fun take(need: Long): Block {
         val block = free.filter { it.buffer.size() >= need }.minByOrNull { it.buffer.size() }?.also(free::remove)
-            ?: create(nextPowerOfTwo(maxOf(need, footprint))).let { Block(it, base(it)) }
+            ?: create(VulkanMemory.nextPowerOfTwo(maxOf(need, footprint))).let { Block(it, base(it)) }
         open += block
         return block
     }
-
-    private fun nextPowerOfTwo(value: Long): Long = if (value <= 1L) 1L else java.lang.Long.highestOneBit(value - 1L) shl 1
 }

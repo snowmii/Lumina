@@ -1,18 +1,15 @@
 """GPU regression: authored rounded normals stay independent of the view."""
-from pathlib import Path
 import math
-import re
 import struct
-import moderngl
 
-ROOT = Path(__file__).resolve().parents[3]
-INCLUDE = ROOT / 'src/main/resources/assets/lumina/shaders/include'
+from glsl import load, moderngl
+
 ctx = moderngl.create_standalone_context(require=430)
 count = 2048
 source = '''#version 430
 layout(local_size_x=64) in;
 layout(std430, binding=0) buffer Results { vec4 result[]; };
-''' + (INCLUDE / 'shading_normal.glsl').read_text() + '''
+''' + load('include/shading_normal.glsl') + '''
 void main() {
     uint i = gl_GlobalInvocationID.x;
     float angle = float(i) / 2047.0 * 1.57079632679;
@@ -42,9 +39,7 @@ for i in range(count):
     assert (nx, ny, nz) == (ox, oy, oz), (i, 'view-dependent normal')
 print('Rounded normals: 2048 GPU samples retain authored rounding across both view horizons')
 
-bsdf = (INCLUDE / 'bsdf.glsl').read_text()
-bsdf = re.sub(r'#include "([^"]+)"', lambda m: (INCLUDE / m[1]).read_text(), bsdf)
-bsdf = re.sub(r'set\s*=\s*\d+,\s*', '', bsdf)
+bsdf = load('include/bsdf.glsl')
 transport = ctx.compute_shader('''#version 430
 layout(local_size_x=64) in;
 layout(std430, binding=0) buffer Results { vec4 result[]; };

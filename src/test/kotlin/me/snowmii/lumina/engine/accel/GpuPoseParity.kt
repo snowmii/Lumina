@@ -5,6 +5,7 @@ import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.geometry.ownerStream
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
@@ -46,38 +47,52 @@ internal fun checkGpuPoseParity(context: VulkanContext) {
             Matrix4f().translation(-1f, 1f, 2f).scale(0f),
         )
         val geometry = FeatureGeometryGroups()
+        val dx = (ownerX - SectionPos.sectionToBlockCoord(SectionPos.x(origin))).toFloat()
+        val dy = (ownerY - SectionPos.sectionToBlockCoord(SectionPos.y(origin))).toFloat()
+        val dz = (ownerZ - SectionPos.sectionToBlockCoord(SectionPos.z(origin))).toFloat()
         for (transform in transforms) {
-            assertTrue(stream.add(cube, transform, ownerX, ownerY, ownerZ, material, ARGB.toABGR(color), emission))
+            assertTrue(stream.add(cube, transform, material, ARGB.toABGR(color), emission,
+                offsetX = dx, offsetY = dy, offsetZ = dz))
             val pose = PoseStack().last()
             pose.pose().set(transform)
-            val sink = DirectFeatureSink()
-            sink.beginOwner()
-            cube.compile(pose, sink.select(material, emissionLevel = emission), 0, 0, color)
-            geometry.addMesh(sink.endOwner(), ownerX, ownerY, ownerZ)
+            geometry.addStream(DirectFeatureSink().ownerStream(ownerX, ownerY, ownerZ) {
+                cube.compile(pose, select(material, emissionLevel = emission), 0, 0, color)
+            })
         }
         val expected = assertNotNull(geometry.pack(origin))
         val vertexStride = TerrainLayout.VERTICES_PER_TRIANGLE * TerrainLayout.VERTEX_BYTES
         val positions = visible(expected.vertexBytes + Float.SIZE_BYTES)
         val records = visible(stream.triangleCount.toLong() * TriangleRecord.BYTES + TriangleRecord.BYTES)
         val expander = GpuPoseExpander(context).also(owned::addFirst)
-        var triangle = 0
-        val destinations = stream.placements.map { placement ->
-            GpuPoseDestination(placement, Float.SIZE_BYTES + triangle * vertexStride,
-                TriangleRecord.BYTES + triangle.toLong() * TriangleRecord.BYTES).also {
-                triangle += placement.triangleCount
-            }
-        }
-        val dispatch = expander.stage(destinations, origin, positions.deviceAddress(device), records.deviceAddress(device)) { size, fill ->
-            val input = visible(size)
-            fill(MemoryUtil.memByteBuffer(input.mappedAddress(), Math.toIntExact(size)))
-            input.deviceAddress(device)
-        }
+        val plans = listOf(GpuPoseBucketPlan(stream.nonOpaque, Float.SIZE_BYTES.toLong(), TriangleRecord.BYTES.toLong()))
         val command = context.allocateRecordingCommandBuffer()
+        val dispatch = expander.stage(
+            command = command,
+            plans = plans,
+            positionsAddress = positions.deviceAddress(device),
+            recordsAddress = records.deviceAddress(device),
+            uploadTransient = { size, fill ->
+                val input = visible(size)
+                fill(MemoryUtil.memByteBuffer(input.mappedAddress(), Math.toIntExact(size)))
+                input.deviceAddress(device)
+            },
+            stageToBuffer = { targetHandle, dstOffset, size, fill ->
+                val stage = DeviceBuffer.createStaging(device, size).also(owned::addFirst)
+                fill(MemoryUtil.memByteBuffer(stage.mappedAddress(), Math.toIntExact(size)).order(java.nio.ByteOrder.LITTLE_ENDIAN))
+                org.lwjgl.system.MemoryStack.stackPush().use { stack ->
+                    val copy = org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack)
+                    copy[0].srcOffset(0L).dstOffset(dstOffset).size(size)
+                    VK.vkCmdCopyBuffer(command, stage.handle(), targetHandle, copy)
+                }
+            },
+        )
+        GpuBarriers.afterTransfer(command)
         expander.record(command, dispatch)
         expander.afterDispatches(command)
         GpuBarriers.memory(command, VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK.VK_PIPELINE_STAGE_HOST_BIT,
             VK.VK_ACCESS_SHADER_WRITE_BIT, VK.VK_ACCESS_HOST_READ_BIT)
-        context.enqueueOnEngineEncoder(command)
+        val token = context.enqueueOnEngineEncoder(command)
+        expander.retireSubmitted(token)
         context.waitForDeviceIdle()
 
         val actualPositions = MemoryUtil.memFloatBuffer(positions.mappedAddress() + Float.SIZE_BYTES,

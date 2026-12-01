@@ -1,22 +1,12 @@
 """GPU test for two-sided BSDF energy conservation and PDF consistency (luminaBsdfPdf == luminaBsdfPdfPrepared)."""
-from pathlib import Path
 import math
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
-
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders/include"
+from glsl import load, moderngl
 
 ctx = moderngl.create_standalone_context(require=430)
 
-import re
-bsdf_source = (SHADERS / "bsdf.glsl").read_text(encoding="utf-8")
-for name in ("normal_unpack.glsl", "surface_guides.glsl", "shading_normal.glsl", "material_atlas_uv.glsl"):
-    bsdf_source = bsdf_source.replace(f'#include "{name}"', (SHADERS / name).read_text(encoding="utf-8"))
-bsdf_source = re.sub(r"set\s*=\s*\d+,\s*", "", bsdf_source)
+bsdf_source = load("include/bsdf.glsl")
 
 bsdf_glsl = f"""#version 430
 layout(local_size_x = 64) in;

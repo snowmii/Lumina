@@ -62,6 +62,11 @@ internal class HardwareRayPipeline(
     private var settings: BufferSlice? = null
     private val reusableBindings = FrameBindings()
     private var frameBindings: FrameBindings? = null
+    private var descriptorsDirty = true
+    private var lastBoundCommandBuffer = 0L
+    private var lastPushedSettings: BufferSlice? = null
+    private val pushConstantScratch = MemoryUtil.memAllocInt(1)
+    private val pushConstantAddress = MemoryUtil.memAddress(pushConstantScratch)
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
@@ -90,30 +95,37 @@ internal class HardwareRayPipeline(
             "$shaderResource needs ${presentBindings.size} push descriptors, device allows ${context.maxPushDescriptors}"
         }
         shaderModule = createShaderModule(spirvBuffer(classpathSpirv()))
-        val layoutBindings = VkDescriptorSetLayoutBinding.calloc(presentBindings.size)
-        try {
-            for ((index, binding) in presentBindings.withIndex()) {
-                layoutBindings[index].binding(binding).descriptorType(bindingTypes[index])
-                    .descriptorCount(1).stageFlags(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
+        if (bindingSource != null) {
+            require(bindingSource.bindingSource == null) { "binding source must own its bindings" }
+            require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
+                "$shaderResource layout differs from ${bindingSource.shaderResource}"
             }
-            descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
-            pipelineLayout = createPipelineLayout(descriptorSetLayout)
+            descriptorSetLayout = bindingSource.descriptorSetLayout
+            pipelineLayout = bindingSource.pipelineLayout
             pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
-            if (bindingSource != null) {
-                require(bindingSource.bindingSource == null) { "binding source must own its bindings" }
-                require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
-                    "$shaderResource layout differs from ${bindingSource.shaderResource}"
+            sampler = VK10.VK_NULL_HANDLE
+        } else {
+            val layoutBindings = VkDescriptorSetLayoutBinding.calloc(presentBindings.size)
+            try {
+                for ((index, binding) in presentBindings.withIndex()) {
+                    layoutBindings[index].binding(binding).descriptorType(bindingTypes[index])
+                        .descriptorCount(1).stageFlags(VK12.VK_SHADER_STAGE_COMPUTE_BIT)
                 }
+                descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
+                pipelineLayout = createPipelineLayout(descriptorSetLayout)
+                pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
+            } finally {
+                layoutBindings.free()
             }
-        } finally {
-            layoutBindings.free()
+            sampler = createSampler()
         }
-        sampler = if (bindingSource == null) createSampler() else VK10.VK_NULL_HANDLE
     }
 
     fun writeSettings(data: ByteBuffer) {
         require(data.remaining() == SETTINGS_SIZE) { "settings must be $SETTINGS_SIZE bytes, got ${data.remaining()}" }
         settings = context.uploadTransient(data, context.minUniformBufferOffsetAlignment, GpuBuffer.USAGE_UNIFORM)
+        descriptorsDirty = true
+        lastBoundCommandBuffer = 0L
     }
 
     fun useSettingsOf(source: HardwareRayPipeline) {
@@ -143,6 +155,8 @@ internal class HardwareRayPipeline(
             extraTextures, extraStorageBuffers, extraStorageImages,
         )
         frameBindings = reusableBindings
+        descriptorsDirty = true
+        lastBoundCommandBuffer = 0L
     }
 
     private class FrameBindings {
@@ -237,9 +251,21 @@ internal class HardwareRayPipeline(
 
     private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int) {
         val owner = bindingSource ?: this
+        val cmdAddress = commandBuffer.address()
+        if (owner.descriptorsDirty || owner.lastBoundCommandBuffer != cmdAddress || settings != owner.lastPushedSettings) {
+            pushFrameDescriptors(commandBuffer, owner)
+            owner.descriptorsDirty = false
+            owner.lastBoundCommandBuffer = cmdAddress
+            owner.lastPushedSettings = settings
+        }
+        VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
+        pushConstantScratch.put(0, phase)
+        VK10.nvkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, Int.SIZE_BYTES, pushConstantAddress)
+    }
+
+    private fun pushFrameDescriptors(commandBuffer: VkCommandBuffer, owner: HardwareRayPipeline) {
         val bindings = checkNotNull(owner.frameBindings) { "${owner.shaderResource} frame bindings were never updated" }
         MemoryStack.stackPush().use { stack ->
-            VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
             val writes = VkWriteDescriptorSet.calloc(presentBindings.size, stack)
             settings?.let { writeUniformBuffer(stack, writes.get(), it) }
             if (1 !in omittedBindings) writeCombinedImage(stack, writes.get(), 1, requireNotNull(bindings.albedo).view, owner.sampler)
@@ -268,7 +294,6 @@ internal class HardwareRayPipeline(
                 VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
                     pipelineLayout, 1, stack.longs(it.set), null)
             }
-            VK10.vkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, stack.ints(phase))
         }
     }
 
@@ -470,10 +495,13 @@ internal class HardwareRayPipeline(
     }
 
     override fun close() {
-        if (bindingSource == null) VK10.vkDestroySampler(device, sampler, null)
+        MemoryUtil.memFree(pushConstantScratch)
         pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
-        VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
-        VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
+        if (bindingSource == null) {
+            VK10.vkDestroySampler(device, sampler, null)
+            VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
+            VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
+        }
         VK10.vkDestroyShaderModule(device, shaderModule, null)
     }
 

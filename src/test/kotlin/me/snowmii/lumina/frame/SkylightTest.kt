@@ -1,32 +1,9 @@
 package me.snowmii.lumina.frame
 
-import me.snowmii.lumina.LuminaConfig
-import org.joml.Matrix4f
-import org.joml.Vector3f
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
 class SkylightTest {
-    @Test
-    fun renderedSunMatchesLightingDirectionAcrossDayAndAzimuth() {
-        val original = LuminaConfig.sunAzimuthOffsetDegrees
-        try {
-            var frame = 10000
-            for (azimuth in listOf(-180.0, -90.0, 0.0, 45.0, 90.0, 180.0)) {
-                LuminaConfig.sunAzimuthOffsetDegrees = azimuth
-                for (angle in listOf(0f, 0.4f, 1.57f, 3.14f, 4.71f)) {
-                    val rendered = Matrix4f().rotate(Skylight.skyRotation())
-                        .rotateY(-Math.PI.toFloat() / 2f).rotateX(angle)
-                        .transformDirection(Vector3f(0f, 1f, 0f))
-                    val lighting = Skylight.forFrame(frame++, angle).sunDirection
-                    assertTrue(rendered.distance(lighting) < 1e-4f, "$azimuth / $angle: $rendered != $lighting")
-                }
-            }
-        } finally {
-            LuminaConfig.sunAzimuthOffsetDegrees = original
-        }
-    }
-
     @Test
     fun twilightIsSharedBySkyAndTransport() {
         val sunset = Skylight.forFrame(110, (Math.PI / 2).toFloat())

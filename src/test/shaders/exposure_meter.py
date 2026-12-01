@@ -1,16 +1,11 @@
 """Execute the production exposure meter against synthetic HDR scenes on the GPU."""
-from pathlib import Path
 import math
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import load, moderngl
 
 ctx = moderngl.create_standalone_context(require=430)
-source = (ROOT / "src/main/resources/assets/lumina/shaders/exposure_meter.comp").read_text(encoding="utf-8")
-shader = ctx.compute_shader(source.replace("#version 460", "#version 430").replace("set = 0, ", ""))
+shader = ctx.compute_shader(load("exposure_meter.comp"))
 samples = ctx.buffer(reserve=64 * 36 * 4)
 samples.bind_to_storage_buffer(5)
 

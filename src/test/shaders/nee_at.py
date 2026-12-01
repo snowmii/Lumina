@@ -11,28 +11,17 @@ import re
 import struct
 import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == "{") - (source[end] == "}")
-    return source[start:end + 1]
+from glsl import function, load, moderngl
 
 
 def pane_endpoint_source():
-    dielectric = (SHADERS / "include/path_dielectric.glsl").read_text(encoding="utf-8")
-    triangle_record = (SHADERS / "include/triangle_record.glsl").read_text(encoding="utf-8")
-    normal_unpack = (SHADERS / "include/normal_unpack.glsl").read_text(encoding="utf-8")
-    surface_guides = (SHADERS / "include/surface_guides.glsl").read_text(encoding="utf-8")
-    bsdf = (SHADERS / "include/bsdf.glsl").read_text(encoding="utf-8")
-    rt_query = (SHADERS / "include/rt_query.glsl").read_text(encoding="utf-8")
-    data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8")
+    dielectric = load("include/path_dielectric.glsl", includes=False)
+    triangle_record = load("include/triangle_record.glsl", includes=False)
+    normal_unpack = load("include/normal_unpack.glsl", includes=False)
+    surface_guides = load("include/surface_guides.glsl", includes=False)
+    bsdf = load("include/bsdf.glsl", includes=False)
+    rt_query = load("include/rt_query.glsl", includes=False)
+    data = load("include/nee_at_data.glsl", includes=False)
     dielectric_consts = dielectric[dielectric.index("const uint BRANCH_SEED"):dielectric.index("vec3 pathInterfaceNormal")]
     source = "\n".join((
         """#version 430
@@ -203,7 +192,7 @@ def pane_endpoint_checks(ctx):
 
 
 def camera_gpu_checks(ctx):
-    primary_hits = (SHADERS / "include/primary_hits.glsl").read_text(encoding="utf-8")
+    primary_hits = load("include/primary_hits.glsl", includes=False)
     camera_ray = function(primary_hits, "vec3 luminaCameraRayDirection(")
     program = ctx.compute_shader('''#version 430
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -255,9 +244,9 @@ void main() {
 
 
 def mis_handoff_checks(ctx, prefix):
-    direct = (SHADERS / "include/nee_at.glsl").read_text(encoding="utf-8")
-    path = (SHADERS / "include/path_decode.glsl").read_text(encoding="utf-8")
-    state = (SHADERS / "include/path_state.glsl").read_text(encoding="utf-8")
+    direct = load("include/nee_at.glsl", includes=False)
+    path = load("include/path_decode.glsl", includes=False)
+    state = load("include/path_state.glsl", includes=False)
     flag = next(line for line in state.splitlines() if line.startswith("const uint PATH_NEE_LOCAL"))
     shader = ctx.compute_shader("\n".join((prefix, flag, function(direct, "float atEndpointWeight("), r'''
 uniform bool writeContinuation;
@@ -309,21 +298,15 @@ def gpu_checks(pane_only=False):
     lock = Path(os.environ["USERPROFILE"]) / "gpu-bench.lock"
     owner = lock.read_text(encoding="utf-8").strip() if lock.exists() else ""
     assert owner.startswith("codex-lumina-nee-at "), "Run through with-gpu-lock.ps1"
-    try:
-        import moderngl
-    except ImportError:
-        sys.path[:0] = [str(ROOT / "build/nee-at-test-python"), str(ROOT / "build/sky-test-python")]
-        import moderngl
     ctx = moderngl.create_standalone_context(require=430)
     pane_endpoint_checks(ctx)
     if pane_only:
         return
     camera_gpu_checks(ctx)
-    data = (SHADERS / "include/nee_at_data.glsl").read_text(encoding="utf-8").replace("set = 0, ", "")
-    shader = (SHADERS / "nee_at_prepare.comp").read_text(encoding="utf-8")
+    data = load("include/nee_at_data.glsl", includes=False)
+    shader = load("nee_at_prepare.comp", includes=False)
     shader = shader.replace("layout(constant_id = 0) const int atPhase = 0;\n#define phase atPhase", "")
-    shader = shader.replace("#version 460", "#version 430").replace("#extension GL_EXT_ray_query : require", "")
-    hit_policy = (SHADERS / "include/lumina_atlas_hit.glsl").read_text(encoding="utf-8")
+    hit_policy = load("include/lumina_atlas_hit.glsl", includes=False)
     shader = shader.replace('#include "include/path_trace_interface.glsl"', function(hit_policy, "bool luminaCutoutCovered(") + r'''
 uniform int phase;
 uniform ivec4 samplingInfo;
@@ -335,8 +318,9 @@ uniform vec4 celestialParams;
 uniform vec4 cameraOffset;
 uniform mat4 feedbackReprojection;
 layout(r32f, binding = 0) uniform readonly image2D outputDepth;
-uniform sampler2D blockAtlas;
-struct LuminaGeometryInfo { uint flags; uint textureIndex; uint layerOffset; };
+uniform sampler2D textures[1];
+#define blockAtlas textures[0]
+struct LuminaGeometryInfo { uint flags; uint textureIndex; uint reserved; };
 vec4 luminaTextureTexel(LuminaGeometryInfo info, vec2 uv, float lod) { return textureLod(blockAtlas, uv, lod); }
 uniform sampler2DArray luminaMaterialAtlas;
 struct LuminaBounceHit {
@@ -376,7 +360,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
 ''').replace('#include "include/nee_at_data.glsl"', data)
     program = ctx.compute_shader(shader)
     prefix = shader[:shader.index("shared uint scan[128];")]
-    environment = (SHADERS / "nee_at_environment.comp").read_text(encoding="utf-8")
+    environment = load("nee_at_environment.comp", includes=False)
     environment = environment[environment.index("shared uvec3 nodes[AT_ENV_COUNT];"):]
     env_program = ctx.compute_shader(prefix.replace("local_size_x = 8, local_size_y = 8", "local_size_x = 64") + environment)
     floats = lambda x: struct.unpack("I", struct.pack("f", x))[0]
@@ -386,7 +370,10 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         pixels = width * height
         tiles_x, tiles_y = (width + 14) // 8, (height + 14) // 8
         low_pixels = ((width + 1) // 2) * ((height + 1) // 2)
-        cursor = 32
+        header_words = 40
+        triangles = 2
+        baked_words = 4
+        cursor = header_words
         def take(n):
             nonlocal cursor
             old = cursor
@@ -397,8 +384,9 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
                    take(tiles_x * tiles_y * 128), take(count + 1), take(((count + 64) // 64) * 2), take(88 * 8), take(4096), take(88)]
         cursor = (cursor + 15) & ~15
         offsets.append(take(count * 16))
+        baked = [take(triangles * baked_words), take(triangles * baked_words)]
         words = [0] * (cursor + 16)
-        h = [0] * 32
+        h = [0] * header_words
         h[0] = count
         h[1:4] = [offsets[0], offsets[0] + 56, 15]
         h[8] = floats(1)
@@ -407,8 +395,10 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         h[15:21] = [tiles_x, width, height, offsets[9], offsets[10], (width + 1) // 2]
         h[21:24] = offsets[11:14]
         h[27] = offsets[14]
-        words[:32] = h
-        for triangle in range(2):
+        h[30:32] = baked
+        h[36] = triangles
+        words[:header_words] = h
+        for triangle in range(triangles):
             base = offsets[0] + triangle * 28
             words[base + 7] = floats(1)
             words[base + 11] = 0x00FFFFFF
@@ -428,7 +418,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
         atlas.use(1)
         materials = ctx.texture_array((1, 1, 3), 4, struct.pack("12f", *([0.0] * 12)), dtype="f4")
         materials.use(2)
-        program["blockAtlas"].value = 1
+        program["textures"].value = 1
         program["luminaMaterialAtlas"].value = 2
         program["feedbackReprojection"].write(identity)
         program["cameraOffset"].value = (0, 0, 0, 1)
@@ -444,6 +434,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
             h[9] = int(frame > 0)
             h[25] = int(frame == 0)
             h[26] = 1
+            h[37] = h[25]
             h[12] = int(frame % 2 == 0)
             if frame:
                 h[10], h[11] = h[11], h[10]
@@ -451,6 +442,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
             storage.write(struct.pack("15I", *h[9:24]), offset=36)
             storage.write(struct.pack("2I", *h[25:27]), offset=100)
             storage.write(struct.pack("I", h[27]), offset=108)
+            storage.write(struct.pack("8I", *h[30:38]), offset=120)
             if h[12]:
                 env_program.run()
                 ctx.memory_barrier()
@@ -463,7 +455,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1); }
                 program.run(group_x=gx, group_y=gy)
                 ctx.memory_barrier()
             values = struct.unpack(f"{len(words)}I", storage.read())
-            for triangle in range(2):
+            for triangle in range(triangles):
                 for channel, srgb in enumerate((.8, .4, .2)):
                     baked = struct.unpack("f", struct.pack("I", values[offsets[0] + triangle*28 + 25 + channel]))[0]
                     assert isclose(baked, ((srgb+.055)/1.055)**2.4, rel_tol=1e-5)
@@ -652,10 +644,7 @@ void main() {
         assert abs(sum(result[axis::8]) / (128*128)) < 1e-5
         assert abs(sum(result[axis+4::8]) / (128*128) - 1/3) < 2e-4
     output.release()
-    def expand(file):
-        text = file.read_text(encoding="utf-8")
-        return re.sub(r'#include "([^"]+)"', lambda m: expand(file.parent / m[1]), text)
-    bsdf = expand(SHADERS / "include/bsdf.glsl").replace("set = 0, ", "")
+    bsdf = load("include/bsdf.glsl")
     bsdf_test = ctx.compute_shader("#version 430\n" + bsdf + r'''
 layout(local_size_x = 64) in;
 layout(std430, binding = 26) buffer Results { vec4 results[]; };

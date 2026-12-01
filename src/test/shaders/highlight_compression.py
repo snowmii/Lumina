@@ -1,22 +1,12 @@
 """Run both production output shaders, including regression checks for exposure halos."""
-from pathlib import Path
 import math
 import struct
-import sys
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "build/sky-test-python"))
-import moderngl
+from glsl import NATIVE, SHADERS, load, moderngl
 
-SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-NATIVE = ROOT.parent / "mc-dlss/streamline/native"
-common = (SHADERS / "include/highlight_compression.glsl").read_text(encoding="utf-8")
-native_common = (NATIVE / "highlight_compression.glsl").read_text(encoding="utf-8")
+common = load("include/highlight_compression.glsl")
 ctx = moderngl.create_standalone_context(require=450)
-native = (NATIVE / "mc_dlss_tonemap.comp").read_text(encoding="utf-8")
-native = native.replace("#extension GL_GOOGLE_include_directive : require", "")
-native = native.replace('#include "highlight_compression.glsl"', native_common).replace("set = 0, ", "")
-native = native.replace("layout(push_constant)", "layout(std140, binding = 1)")
+native = load("mc_dlss_tonemap.comp", NATIVE).replace("layout(push_constant)", "layout(std140, binding = 1)")
 tonemap = ctx.compute_shader(native)
 vertex = """#version 330
 out vec2 texCoord;

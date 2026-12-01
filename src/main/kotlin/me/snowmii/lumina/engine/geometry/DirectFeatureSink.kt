@@ -4,13 +4,11 @@ import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
-import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
-import net.minecraft.client.particle.SingleQuadParticle
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
-import net.minecraft.client.renderer.state.level.QuadParticleRenderState
+import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.core.SectionPos
 import net.minecraft.util.ARGB
@@ -20,7 +18,6 @@ import org.joml.Matrix3x2fc
 import org.joml.Matrix4fc
 import org.joml.Vector2f
 import org.joml.Vector3f
-import java.util.Arrays
 import kotlin.math.floor
 
 internal data class FeatureMaterial(
@@ -28,29 +25,17 @@ internal data class FeatureMaterial(
     val cutout: Boolean,
     val grayscale: Boolean = false,
     val flags: Int = 0,
-    val layers: FeatureTextureLayers? = null,
     val translucent: Boolean = false,
 ) {
     val triangleLayer = TriangleRecord.layerOf(translucent = translucent, cutout = cutout)
-
-    fun usesAnyTexture(indices: IntArray): Boolean = textureIndex in indices ||
-        layers?.masks?.any { it.textureIndex in indices } == true
-}
-
-internal class DirectFeatureMesh(
-    val buckets: Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>,
-    val bounds: AABB,
-) {
-    val triangleCount: Int = buckets.values.sumOf { it.quadCount * 2 + it.tailCount }
-
-    fun usesAnyTexture(indices: IntArray): Boolean = buckets.keys.any { it.usesAnyTexture(indices) }
+    val opaque = triangleLayer == TriangleRecord.LAYER_SOLID && flags and TerrainLayout.VERTEX_ALPHA_FLAG == 0
+    val packed = (textureIndex and DirectFeatureSink.MATERIAL_INDEX_MASK) or
+        ((flags or if (grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0) shl DirectFeatureSink.MATERIAL_FLAGS_SHIFT)
 }
 
 internal class DirectFeatureStream {
-    private val materials = Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>()
-    private val scratch = ArrayList<DirectMaterialBucket>()
-    private var usedBuckets = 0
-    val buckets: Map<FeatureMaterial, DirectMaterialBucket> get() = materials
+    val opaque = DirectMaterialBucket()
+    val nonOpaque = DirectMaterialBucket()
     var originX = 0
         private set
     var originY = 0
@@ -74,8 +59,8 @@ internal class DirectFeatureStream {
     }
 
     fun clear() {
-        materials.clear()
-        usedBuckets = 0
+        opaque.clear()
+        nonOpaque.clear()
         triangleCount = 0
         minX = Double.POSITIVE_INFINITY
         minY = Double.POSITIVE_INFINITY
@@ -85,14 +70,7 @@ internal class DirectFeatureStream {
         maxZ = Double.NEGATIVE_INFINITY
     }
 
-    fun bucket(key: FeatureMaterial): DirectMaterialBucket {
-        materials[key]?.let { return it }
-        if (usedBuckets == scratch.size) scratch.add(DirectMaterialBucket())
-        val bucket = scratch[usedBuckets++]
-        bucket.clear()
-        materials[key] = bucket
-        return bucket
-    }
+    fun bucket(key: FeatureMaterial): DirectMaterialBucket = if (key.opaque) opaque else nonOpaque
 
     fun finishOwner(
         count: Int, x: Int, y: Int, z: Int,
@@ -108,50 +86,7 @@ internal class DirectFeatureStream {
         maxZ = maxOf(maxZ, z + localMaxZ.toDouble())
     }
 
-    fun snapshotBuckets(): Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket> {
-        val snapshot = Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>(materials.size)
-        val entries = materials.object2ObjectEntrySet().fastIterator()
-        while (entries.hasNext()) {
-            val entry = entries.next()
-            snapshot[entry.key] = entry.value.snapshot()
-        }
-        return snapshot
-    }
-
     fun bounds(): AABB = AABB(minX, minY, minZ, maxX, maxY, maxZ)
-
-    fun hasSameGeometry(other: DirectFeatureStream): Boolean {
-        if (triangleCount != other.triangleCount) return false
-        if (triangleCount == 0) return true
-        if (originX != other.originX || originY != other.originY || originZ != other.originZ ||
-            minX != other.minX || minY != other.minY || minZ != other.minZ ||
-            maxX != other.maxX || maxY != other.maxY || maxZ != other.maxZ) return false
-        return hasSameGeometry(other.materials)
-    }
-
-    private fun hasSameGeometry(other: Object2ObjectLinkedOpenHashMap<FeatureMaterial, DirectMaterialBucket>): Boolean {
-        if (materials.size != other.size) return false
-        val entries = materials.object2ObjectEntrySet().fastIterator()
-        val otherEntries = other.object2ObjectEntrySet().fastIterator()
-        while (entries.hasNext()) {
-            val entry = entries.next()
-            val otherEntry = otherEntries.next()
-            if (entry.key != otherEntry.key || !entry.value.hasSameGeometry(otherEntry.value)) return false
-        }
-        return true
-    }
-
-    fun discardTextures(indices: IntArray): Boolean {
-        val before = triangleCount
-        val entries = materials.object2ObjectEntrySet().fastIterator()
-        while (entries.hasNext()) {
-            val entry = entries.next()
-            if (!entry.key.usesAnyTexture(indices)) continue
-            triangleCount -= entry.value.quadCount * TRIANGLES_PER_QUAD + entry.value.tailCount
-            entries.remove()
-        }
-        return triangleCount != before
-    }
 }
 
 internal class DirectMaterialBucket {
@@ -168,21 +103,12 @@ internal class DirectMaterialBucket {
     var tailRecords = EMPTY_RECORDS
         private set
 
+    val triangleCount: Int get() = quadCount * TRIANGLES_PER_QUAD + tailCount
+    val isEmpty: Boolean get() = quadCount == 0 && tailCount == 0
+
     internal fun clear() {
         quadCount = 0
         tailCount = 0
-    }
-
-    internal fun hasSameGeometry(other: DirectMaterialBucket): Boolean {
-        if (quadCount != other.quadCount || tailCount != other.tailCount) return false
-        val quadFloats = quadCount * FLOATS_PER_QUAD
-        val quadWords = quadCount * TriangleRecord.UINTS
-        val tailFloats = tailCount * FLOATS_PER_TRIANGLE
-        val tailWords = tailCount * TriangleRecord.UINTS
-        return Arrays.equals(quadVertices, 0, quadFloats, other.quadVertices, 0, quadFloats) &&
-            Arrays.equals(quadRecords, 0, quadWords, other.quadRecords, 0, quadWords) &&
-            Arrays.equals(tailVertices, 0, tailFloats, other.tailVertices, 0, tailFloats) &&
-            Arrays.equals(tailRecords, 0, tailWords, other.tailRecords, 0, tailWords)
     }
 
     internal fun appendQuad(positions: FloatArray, records: IntArray, shared: Boolean, x: Float, y: Float, z: Float) {
@@ -254,21 +180,6 @@ internal class DirectMaterialBucket {
         positions.copyInto(target, offset + FLOATS_PER_QUAD - POSITION_COMPONENTS, endIndex = POSITION_COMPONENTS)
     }
 
-    internal fun snapshot(): DirectMaterialBucket {
-        val snapshot = DirectMaterialBucket()
-        snapshot.quadCount = quadCount
-        snapshot.tailCount = tailCount
-        if (quadCount != 0) {
-            snapshot.quadVertices = quadVertices.copyOf(quadCount * FLOATS_PER_QUAD)
-            snapshot.quadRecords = quadRecords.copyOf(quadCount * TriangleRecord.UINTS)
-        }
-        if (tailCount != 0) {
-            snapshot.tailVertices = tailVertices.copyOf(tailCount * FLOATS_PER_TRIANGLE)
-            snapshot.tailRecords = tailRecords.copyOf(tailCount * TriangleRecord.UINTS)
-        }
-        return snapshot
-    }
-
     companion object {
         const val FLOATS_PER_TRIANGLE = TRIANGLE_CORNERS * POSITION_COMPONENTS
         const val FLOATS_PER_QUAD = TRIANGLES_PER_QUAD * FLOATS_PER_TRIANGLE
@@ -278,7 +189,6 @@ internal class DirectMaterialBucket {
 }
 
 internal class DirectFeatureSink : VertexConsumer {
-    private val localStream = DirectFeatureStream()
     private val positions = FloatArray(QUAD_CORNERS * POSITION_COMPONENTS)
     private val uvs = FloatArray(QUAD_CORNERS * UV_COMPONENTS)
     private val colors = IntArray(QUAD_CORNERS)
@@ -288,14 +198,15 @@ internal class DirectFeatureSink : VertexConsumer {
     private val normal = FloatArray(POSITION_COMPONENTS)
     private val quadRecords = IntArray(TRIANGLES_PER_QUAD * TriangleRecord.UINTS)
     private var targetStream: DirectFeatureStream? = null
+    private var ownerX = 0
+    private var ownerY = 0
+    private var ownerZ = 0
     private var streamX = 0
     private var streamY = 0
     private var streamZ = 0
     private var ownerTriangles = 0
     private var material: FeatureMaterial? = null
     private var alphaMaterial: FeatureMaterial? = null
-    private var bucketMaterial: FeatureMaterial? = null
-    private var bucket: DirectMaterialBucket? = null
     private var emissionLevel = 0f
     private var emissiveOnFullBright = false
     private var surfaceOffset = false
@@ -305,40 +216,46 @@ internal class DirectFeatureSink : VertexConsumer {
     private var corners = 0
     private var hasVertex = false
     private var reverseStrip = false
-    private var offsetX = 0f
-    private var offsetY = 0f
-    private var offsetZ = 0f
     private var minX = Float.POSITIVE_INFINITY
     private var minY = Float.POSITIVE_INFINITY
     private var minZ = Float.POSITIVE_INFINITY
     private var maxX = Float.NEGATIVE_INFINITY
     private var maxY = Float.NEGATIVE_INFINITY
     private var maxZ = Float.NEGATIVE_INFINITY
-    private var viewerHead = false
-    private var headMaterialBase: FeatureMaterial? = null
-    private var headMaterial: FeatureMaterial? = null
     private var placementStream: GpuPoseStream? = null
-    private var placementX = 0
-    private var placementY = 0
-    private var placementZ = 0
-
     fun beginOwner(
-        stream: DirectFeatureStream? = null, x: Int = 0, y: Int = 0, z: Int = 0,
+        stream: DirectFeatureStream, x: Int, y: Int, z: Int,
         placements: GpuPoseStream? = null,
     ) {
         discardOwner()
-        if (placements != null) {
-            placementStream = placements
-            placementX = x
-            placementY = y
-            placementZ = z
-        }
-        targetStream = stream ?: localStream
-        if (stream != null) {
-            streamX = x - stream.originX
-            streamY = y - stream.originY
-            streamZ = z - stream.originZ
-        }
+        placementStream = placements
+        ownerX = x
+        ownerY = y
+        ownerZ = z
+        target(stream)
+    }
+
+    fun discardOwner() {
+        placementStream = null
+        targetStream = null
+        ownerTriangles = 0
+        material = null
+        alphaMaterial = null
+        corners = 0
+        hasVertex = false
+        reverseStrip = false
+    }
+
+    fun endOwner() {
+        finishPrimitive()
+        finishTarget()
+    }
+
+    private fun target(stream: DirectFeatureStream) {
+        targetStream = stream
+        streamX = ownerX - stream.originX
+        streamY = ownerY - stream.originY
+        streamZ = ownerZ - stream.originZ
         minX = Float.POSITIVE_INFINITY
         minY = Float.POSITIVE_INFINITY
         minZ = Float.POSITIVE_INFINITY
@@ -347,66 +264,61 @@ internal class DirectFeatureSink : VertexConsumer {
         maxZ = Float.NEGATIVE_INFINITY
     }
 
-    fun discardOwner() {
-        viewerHead = false
-        headMaterialBase = null
-        headMaterial = null
-        placementStream = null
-        localStream.clear()
-        targetStream = null
-        streamX = 0
-        streamY = 0
-        streamZ = 0
+    private fun finishTarget() {
+        checkNotNull(targetStream).finishOwner(ownerTriangles, streamX, streamY, streamZ, minX, minY, minZ, maxX, maxY, maxZ)
         ownerTriangles = 0
-        material = null
-        alphaMaterial = null
-        bucketMaterial = null
-        bucket = null
-        corners = 0
-        hasVertex = false
-        reverseStrip = false
-        translate(0f, 0f, 0f)
     }
 
-    fun endOwner(): DirectFeatureMesh? {
-        finishPrimitive()
-        val target = targetStream ?: return null
-        target.finishOwner(ownerTriangles, streamX, streamY, streamZ, minX, minY, minZ, maxX, maxY, maxZ)
-        if (target !== localStream || ownerTriangles == 0) return null
-        return DirectFeatureMesh(localStream.snapshotBuckets(), localStream.bounds())
-    }
-
-    fun translate(x: Float, y: Float, z: Float) {
-        offsetX = x
-        offsetY = y
-        offsetZ = z
-    }
-
-    fun particleLayer(particles: QuadParticleRenderState, layer: SingleQuadParticle.Layer, textureIndex: Int) {
-        particles.buildLayer(layer, select(textureIndex, cutout = true,
-            flags = TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG, emissiveOnFullBright = true))
+    fun addParticle(
+        x: Float, y: Float, z: Float, scale: Float,
+        qx: Float, qy: Float, qz: Float, qw: Float,
+        u0: Float, u1: Float, v0: Float, v1: Float,
+        packedMaterial: Int, argb: Int, light: Int,
+    ) {
+        if (ARGB.alpha(argb) == 0) return
+        val placements = placementStream ?: return
+        val emission = if (light == LightCoordsUtil.FULL_BRIGHT || light == GLOW_MAP_LIGHT) 1f else 0f
+        placements.particles.add(
+            x + streamX.toFloat(),
+            y + streamY.toFloat(),
+            z + streamZ.toFloat(),
+            scale, qx, qy, qz, qw, u0, u1, v0, v1,
+            packedMaterial, ARGB.toABGR(argb), emission,
+        )
     }
 
     fun beginSubmit() {
         finishPrimitive()
     }
 
-    fun viewerHead(enabled: Boolean) {
-        if (viewerHead == enabled) return
-        finishPrimitive()
-        viewerHead = enabled
-    }
-
-    fun placeCube(cube: ModelPart.Cube, transform: Matrix4fc, light: Int, color: Int): Boolean {
+    fun placeCube(
+        cube: ModelPart.Cube, transform: Matrix4fc, light: Int, color: Int, mapping: UvMapping? = null,
+    ): Boolean {
         val placements = placementStream ?: return false
         val current = material ?: return false
         if (cube.javaClass != ModelPart.Cube::class.java || topology != PrimitiveTopology.QUADS ||
-            surfaceOffset || wrapV || current.grayscale || current.layers != null ||
-            current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0 ||
-            offsetX != 0f || offsetY != 0f || offsetZ != 0f) return false
+            surfaceOffset || wrapV || current.grayscale ||
+            current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0) return false
         finishPrimitive()
-        return placements.add(cube, transform, placementX, placementY, placementZ,
-            activeMaterial(color), ARGB.toABGR(color), vertexLight(light))
+        val activeMat = activeMaterial(color)
+        val abgr = ARGB.toABGR(color)
+        val emission = vertexLight(light)
+        return placements.add(cube, transform, activeMat, abgr, emission, mapping,
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
+    }
+
+    val hasPlacementStream: Boolean
+        get() = placementStream != null
+
+    fun placeShape(
+        shape: GpuPoseShape, transform: Matrix4fc, material: FeatureMaterial, color: Int, emission: Float,
+        validateTransform: Boolean = true,
+    ): Boolean {
+        val placements = placementStream ?: return false
+        finishPrimitive()
+        val abgr = ARGB.toABGR(color)
+        return placements.addShape(shape, transform, material, abgr, emission,
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(), validateTransform)
     }
 
     fun select(
@@ -429,34 +341,10 @@ internal class DirectFeatureSink : VertexConsumer {
         if (this.material !== material) {
             this.material = material
             this.alphaMaterial = alphaMaterial
-        } else if (alphaMaterial != null) {
+        } else if (alphaMaterial !== null) {
             this.alphaMaterial = alphaMaterial
         }
         return this
-    }
-
-    fun select(
-        textureIndex: Int, cutout: Boolean, glyphOffset: Boolean = false, grayscale: Boolean = false,
-        emissionLevel: Float = 0f,
-        topology: PrimitiveTopology = PrimitiveTopology.QUADS,
-        flags: Int = 0,
-        decalOffset: Boolean = false,
-        wrapV: Boolean = false,
-        emissiveOnFullBright: Boolean = false,
-        defaultTint: Int = WHITE_TINT,
-    ): VertexConsumer {
-        val next = if (textureIndex == NO_TEXTURE) null else {
-            val current = material?.takeIf { it.layers == null }
-            if (current != null && current.textureIndex == textureIndex && current.cutout == cutout &&
-                current.grayscale == grayscale && current.flags == flags) {
-                current
-            } else {
-                FeatureMaterial(textureIndex, cutout, grayscale, flags = flags)
-            }
-        }
-        return select(next, alphaMaterial = null, surfaceOffset = glyphOffset || decalOffset,
-            emissionLevel = emissionLevel, topology = topology, wrapV = wrapV,
-            emissiveOnFullBright = emissiveOnFullBright, defaultTint = defaultTint)
     }
 
     private fun finishPrimitive() {
@@ -510,16 +398,16 @@ internal class DirectFeatureSink : VertexConsumer {
     }
 
     private fun emitQuad() {
-        val key = activeMaterial(colors[0] and colors[1] and colors[2] and colors[3])
+        val alphaBits = colors[0] and colors[1] and colors[2] and colors[3]
+        val key = activeMaterial(alphaBits)
         val particle = key.flags and TerrainLayout.PARTICLE_FLAG != 0
         if (particle && ARGB.alpha(colors[0] or colors[1] or colors[2] or colors[3]) == 0) return
-        val packedMaterial = packTriangleMaterial(key)
-        writeTriangle(key.triangleLayer, 0, 1, 2, packedMaterial, particle)
+        writeTriangle(key.triangleLayer, 0, 1, 2, key.packed, particle)
         val fourthUv = TriangleRecord.packUv(uvs[3 * UV_COMPONENTS], uvs[3 * UV_COMPONENTS + 1])
         val shared = (TriangleRecord.canShareFourthUv(quadRecords, 0, fourthUv) &&
             hasUniformQuadColorAndEmission() && (particle || hasOppositePositionEdges())) ||
             shareOrWriteQuadSecond(fourthUv, particle)
-        currentBucket(key).appendQuad(positions, quadRecords, shared,
+        checkNotNull(targetStream).bucket(key).appendQuad(positions, quadRecords, shared,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
         ownerTriangles += TRIANGLES_PER_QUAD
         for (vertex in 0..<QUAD_CORNERS) addVertexBounds(vertex)
@@ -542,11 +430,12 @@ internal class DirectFeatureSink : VertexConsumer {
     }
 
     private fun emitTriangle(a: Int, b: Int, c: Int) {
-        val key = activeMaterial(colors[a] and colors[b] and colors[c])
+        val alphaBits = colors[a] and colors[b] and colors[c]
+        val key = activeMaterial(alphaBits)
         val particle = key.flags and TerrainLayout.PARTICLE_FLAG != 0
         if (particle && ARGB.alpha(colors[a] or colors[b] or colors[c]) == 0) return
-        writeTriangle(key.triangleLayer, a, b, c, packTriangleMaterial(key), particle)
-        currentBucket(key).appendTriangle(positions, a, b, c, quadRecords,
+        writeTriangle(key.triangleLayer, a, b, c, key.packed, particle)
+        checkNotNull(targetStream).bucket(key).appendTriangle(positions, a, b, c, quadRecords,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
         ownerTriangles++
         addVertexBounds(a)
@@ -556,24 +445,11 @@ internal class DirectFeatureSink : VertexConsumer {
 
     private fun activeMaterial(sharedColorBits: Int): FeatureMaterial {
         val current = checkNotNull(material)
-        val key = if (current.flags and TerrainLayout.VERTEX_ALPHA_FLAG != 0 || ARGB.alpha(sharedColorBits) == CHANNEL_MAX) {
+        return if (current.flags and TerrainLayout.VERTEX_ALPHA_FLAG != 0 || ARGB.alpha(sharedColorBits) == CHANNEL_MAX) {
             current
         } else {
             alphaMaterial ?: current.copy(flags = current.flags or TerrainLayout.VERTEX_ALPHA_FLAG).also { alphaMaterial = it }
         }
-        if (!viewerHead) return key
-        if (headMaterialBase !== key) {
-            headMaterialBase = key
-            headMaterial = key.copy(flags = key.flags or TerrainLayout.VIEWER_HEAD_FLAG)
-        }
-        return checkNotNull(headMaterial)
-    }
-
-    private fun currentBucket(key: FeatureMaterial): DirectMaterialBucket {
-        val current = bucket
-        if (bucketMaterial === key && current != null) return current
-        bucketMaterial = key
-        return checkNotNull(targetStream).bucket(key).also { bucket = it }
     }
 
     private fun geometricNormal(a: Int, b: Int, c: Int) = TriangleRecord.geometricNormal(
@@ -618,12 +494,6 @@ internal class DirectFeatureSink : VertexConsumer {
             if (skipNormal) 0f else normal[0], if (skipNormal) 1f else normal[1], if (skipNormal) 0f else normal[2],
             triangleTint(2, 3, 0), triangleEmission(2, 3, 0),
         )
-    }
-
-    private fun packTriangleMaterial(key: FeatureMaterial): Int {
-        val triFlags = (key.flags and TerrainLayout.VIEWER_HEAD_FLAG.inv()) or
-            (if (key.grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0)
-        return (key.textureIndex and MATERIAL_INDEX_MASK) or (triFlags shl MATERIAL_FLAGS_SHIFT)
     }
 
     private fun addVertexBounds(vertex: Int) {
@@ -699,9 +569,9 @@ internal class DirectFeatureSink : VertexConsumer {
 
     private fun storeVertex(index: Int, x: Float, y: Float, z: Float, color: Int, u: Float, v: Float, emission: Float) {
         val offset = index * POSITION_COMPONENTS
-        positions[offset] = x + offsetX
-        positions[offset + 1] = y + offsetY
-        positions[offset + 2] = z + offsetZ
+        positions[offset] = x
+        positions[offset + 1] = y
+        positions[offset + 2] = z
         colors[index] = color
         vertexEmission[index] = emission
         storeUv(index, u, v)
@@ -747,7 +617,6 @@ internal class DirectFeatureSink : VertexConsumer {
     override fun setLineWidth(width: Float): VertexConsumer = this
 
     companion object {
-        private const val NO_TEXTURE = -1
         private const val WHITE_TINT = -1
         private const val CHANNEL_MAX = (1 shl Byte.SIZE_BITS) - 1
         private const val TRIANGLE_CHANNEL_MAX = TRIANGLE_CORNERS * CHANNEL_MAX.toFloat()

@@ -32,6 +32,7 @@ data class PathTraceFrame(
     val anchorVersion: Long = 0L,
     val rrHistoryReset: Boolean = false,
     val neeAtScene: TerrainSections? = null,
+    val dynamicEmitters: DynamicNeeAtCatalog? = null,
     val cameraInWater: Boolean = false,
     val mipBias: Float = 0f,
     val rainWetness: Float = 0f,

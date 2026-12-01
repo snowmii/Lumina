@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import me.snowmii.lumina.engine.geometry.DirectFeatureSink;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.SpriteCoordinateExpander;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
@@ -15,7 +16,12 @@ public class ModelPartCubePlacementMixin {
         target = "Lnet/minecraft/client/model/geom/ModelPart$Cube;compile(Lcom/mojang/blaze3d/vertex/PoseStack$Pose;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"))
     private boolean lumina$emitLegacyCube(ModelPart.Cube cube, PoseStack.Pose pose, VertexConsumer consumer,
                                          int light, int overlay, int color) {
-        return !(consumer instanceof DirectFeatureSink sink &&
-            FeatureCapture.captureModelCube((ModelPart) (Object) this, cube, pose, sink, light, overlay, color));
+        if (consumer instanceof DirectFeatureSink sink) {
+            return !FeatureCapture.captureModelCube(cube, pose, sink, null, light, color);
+        }
+        if (consumer instanceof SpriteCoordinateExpander expander && expander.delegate() instanceof DirectFeatureSink sink) {
+            return !FeatureCapture.captureModelCube(cube, pose, sink, expander.mapping(), light, color);
+        }
+        return true;
     }
 }

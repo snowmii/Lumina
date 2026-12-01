@@ -5,24 +5,31 @@ import me.snowmii.lumina.engine.HardwareRayPipeline
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class PathWave(
-    private val createPipeline: (String) -> HardwareRayPipeline,
+    private val createPipeline: (String, HardwareRayPipeline?) -> HardwareRayPipeline,
     private val barrier: (VkCommandBuffer) -> Unit,
     private val indirectBarrier: (VkCommandBuffer) -> Unit,
 ) : AutoCloseable {
     private class Step(val pipeline: HardwareRayPipeline, val zone: String, val specializationMask: Int)
 
     private val steps = mutableListOf<Step>()
-    private val camera = step("camera")
+    private val camera = step("camera", bindingSource = null)
+    val bindingOwner: HardwareRayPipeline get() = camera.pipeline
     private val primary = step("primary")
     private val walk = step("walk")
     private val reflection = step("reflection", usesSharc = true)
     private val indirect = step("indirect", usesSharc = true)
     private val resolve = step("resolve")
 
-    private fun step(name: String, usesSharc: Boolean = false) =
-        Step(createPipeline("path_$name"), "g-wave-$name", if (usesSharc) -1 else SHARC_MODE.inv()).also { steps += it }
+    private fun step(
+        name: String,
+        usesSharc: Boolean = false,
+        bindingSource: HardwareRayPipeline? = camera.pipeline,
+    ) = Step(createPipeline("path_$name", bindingSource), "g-wave-$name", if (usesSharc) -1 else SHARC_MODE.inv())
+        .also { steps += it }
 
-    fun useSettingsOf(settings: HardwareRayPipeline) = steps.forEach { it.pipeline.useSettingsOf(settings) }
+    fun useSettingsOf(settings: HardwareRayPipeline) = steps.forEach {
+        if (it.pipeline !== settings) it.pipeline.useSettingsOf(settings)
+    }
 
     fun precompile(specs: List<Int>) = steps.forEach { step ->
         specs.forEach { step.pipeline.specialization = it and step.specializationMask }
@@ -81,7 +88,7 @@ internal class PathWave(
         sync(commandBuffer)
     }
 
-    override fun close() = steps.forEach { it.pipeline.close() }
+    override fun close() = steps.asReversed().forEach { it.pipeline.close() }
 }
 
 internal data class PathWaveFrame(val width: Int, val height: Int, val spec: Int)

@@ -4,7 +4,7 @@ layout(local_size_x = 1) in;
 const vec4 viewEyeOffset = vec4(0.0);
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
 #define LUMINA_PROXY_REQUEST_BINDING 27
-#include "include/taker_profile.glsl"
+#define LUMINA_TRACE_PROXIES
 #include "include/bsdf.glsl"
 #include "include/rt_query.glsl"
 #include "include/nee_at_visibility.glsl"

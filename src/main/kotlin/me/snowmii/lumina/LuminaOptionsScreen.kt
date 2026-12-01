@@ -35,7 +35,7 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.floatingTextMode,
         { mode ->
             LuminaConfig.floatingTextMode = mode
-            Lumina.luminaRenderer.invalidateFeatureMeshes()
+            Lumina.luminaRenderer.requestHistoryReset()
         },
     )
     private val selfMode = OptionInstance(

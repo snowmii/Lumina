@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.CardinalLighting;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class CardinalLightingMixin {
     @Inject(method = "byFace", at = @At("HEAD"), cancellable = true)
     private void disableCardinalLighting(Direction direction, CallbackInfoReturnable<Float> cir) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return;
+        if (!LuminaRenderState.buildingForRays()) return;
         cir.setReturnValue(1.0F);
     }
 }

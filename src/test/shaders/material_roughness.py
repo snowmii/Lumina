@@ -1,17 +1,10 @@
 """Exercise the production atlas decoder and the GGX limit on a GPU."""
-from pathlib import Path
 import math
-import re
 import struct
 
-import moderngl
+from glsl import load, moderngl
 
-
-INCLUDES = Path(__file__).resolve().parents[3] / "src/main/resources/assets/lumina/shaders/include"
-source = (INCLUDES / "bsdf.glsl").read_text(encoding="utf-8")
-for name in ("normal_unpack.glsl", "surface_guides.glsl", "shading_normal.glsl", "material_atlas_uv.glsl"):
-    source = source.replace(f'#include "{name}"', (INCLUDES / name).read_text(encoding="utf-8"))
-source = re.sub(r"set\s*=\s*\d+,\s*", "", source)
+source = load("include/bsdf.glsl")
 
 compute = """
 layout(local_size_x = 64) in;
@@ -81,7 +74,7 @@ for index, values in enumerate(struct.iter_unpack("12f", output.read())):
 
 print("Material roughness: all 256 codes, mip interpolation, exact mirror and GGX evaluation/PDF limits passed.")
 
-remap = ctx.compute_shader("#version 430\n" + (INCLUDES / "material_atlas_uv.glsl").read_text(encoding="utf-8") + """
+remap = ctx.compute_shader("#version 430\n" + load("include/material_atlas_uv.glsl") + """
 layout(local_size_x = 1) in;
 layout(binding = 0) uniform sampler2DArray atlas;
 layout(std430, binding = 0) writeonly buffer Results { vec4 results[2]; };

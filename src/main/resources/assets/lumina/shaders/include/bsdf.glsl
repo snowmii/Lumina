@@ -84,12 +84,6 @@ vec3 luminaTranslucentTransmittance(vec3 linearColor, float alpha) {
 const float LUMINA_WATER_IOR = 1.0 + 2.0 * 21.0 / 127.0;
 const vec3 LUMINA_WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
 
-vec3 luminaBeerLambert(vec3 linearColor, float distance) {
-    vec3 absorption = max(-log(max(linearColor, vec3(1.0e-4))), vec3(0.0));
-    const float volumeDensity = 1.0;
-    return exp(-absorption * max(distance, 0.0) * volumeDensity);
-}
-
 vec3 luminaGlassBeerLambert(vec3 linearColor, float alpha, float distance) {
     vec3 absorption = max(-log(max(linearColor, vec3(1.0e-4))), vec3(0.0)) * clamp(alpha, 0.0, 1.0);
     return exp(-absorption * max(distance, 0.0));
@@ -126,34 +120,6 @@ LuminaInterfaceEvent luminaInterfaceEvent(vec3 direction, vec3 normal, bool wate
     // Camera paths carry radiance, which scales by (n1/n2)^2 across a refracting boundary (PBRT 4e, 9.5.2).
     event.radianceScale = (event.ior.x / event.ior.y) * (event.ior.x / event.ior.y);
     return event;
-}
-
-LuminaDielectricSample luminaSampleDielectric(
-    vec3 direction,
-    vec3 interfaceNormal,
-    float n1,
-    float n2,
-    float transmissionWeight,
-    inout uint seed
-) {
-    LuminaDielectricSample sampleValue;
-    float cosIncident = clamp(-dot(direction, interfaceNormal), 0.0, 1.0);
-    float reflectance = luminaDielectricFresnel(cosIncident, n1, n2);
-    float transmittance = clamp(transmissionWeight, 0.0, 1.0) * (1.0 - reflectance);
-    float selected = luminaNextFloat(seed);
-    sampleValue.valid = selected < reflectance + transmittance;
-    sampleValue.refracted = false;
-    sampleValue.direction = reflect(direction, interfaceNormal);
-    if (sampleValue.valid && selected >= reflectance) {
-        vec3 transmitted = refract(direction, interfaceNormal, n1 / max(n2, 1.0e-4));
-        if (dot(transmitted, transmitted) > 1.0e-8) {
-            sampleValue.refracted = true;
-            sampleValue.direction = normalize(transmitted);
-        } else {
-            sampleValue.valid = false;
-        }
-    }
-    return sampleValue;
 }
 
 float luminaGgxDistribution(vec3 normal, vec3 halfVector, float a2) {
@@ -403,120 +369,6 @@ vec3 luminaSampleDiffuseDirection(LuminaSurface material, vec3 normal, inout uin
     float tTrans = 0.5 * clamp(material.transmissionWeight, 0.0, 1.0);
     if (tTrans > 0.0 && luminaNextFloat(seed) < tTrans) direction -= 2.0 * dot(normal, direction) * normal;
     return direction;
-}
-
-const int LUMINA_SSS_STEPS = 4;
-
-vec3 luminaSampleSphere(inout uint seed) {
-    float z = 1.0 - 2.0 * luminaNextFloat(seed);
-    float phi = 2.0 * LUMINA_BSDF_PI * luminaNextFloat(seed);
-    float r = sqrt(max(1.0 - z * z, 0.0));
-    return vec3(r * cos(phi), r * sin(phi), z);
-}
-
-vec3 luminaSssFaceNormal(uint face) {
-    if (face == 0u) return vec3(1.0, 0.0, 0.0);
-    if (face == 1u) return vec3(-1.0, 0.0, 0.0);
-    if (face == 2u) return vec3(0.0, 1.0, 0.0);
-    if (face == 3u) return vec3(0.0, -1.0, 0.0);
-    if (face == 4u) return vec3(0.0, 0.0, 1.0);
-    return vec3(0.0, 0.0, -1.0);
-}
-
-vec3 luminaClampSssExit(vec3 position, vec3 boxMin, vec3 boxMax, uint exitFace) {
-    vec3 margin = min((boxMax - boxMin) * 0.25, vec3(1.0e-3));
-    vec3 clamped = clamp(position, boxMin + margin, boxMax - margin);
-    if (exitFace == 0u) clamped.x = boxMax.x;
-    else if (exitFace == 1u) clamped.x = boxMin.x;
-    else if (exitFace == 2u) clamped.y = boxMax.y;
-    else if (exitFace == 3u) clamped.y = boxMin.y;
-    else if (exitFace == 4u) clamped.z = boxMax.z;
-    else clamped.z = boxMin.z;
-    return clamped;
-}
-
-vec3 luminaSubsurfaceWalk(
-    vec3 entry,
-    vec3 normal,
-    uint exposedMask,
-    float yMinFrac,
-    float yMaxFrac,
-    float meanFreePath,
-    inout uint seed,
-    out vec3 exitNormal,
-    out int scatterCount
-) {
-    vec3 cell = floor(entry - normal * 1.0e-3);
-    vec3 boxMin = cell + vec3(0.0, yMinFrac, 0.0);
-    vec3 boxMax = cell + vec3(1.0, yMaxFrac, 1.0);
-    vec3 position = clamp(entry, boxMin, boxMax);
-    vec3 direction = luminaToWorld(luminaSampleCosineHemisphere(seed), -normal);
-    scatterCount = 0;
-
-    for (int scatter = 0; scatter < LUMINA_SSS_STEPS; ++scatter) {
-        float remaining = -log(1.0 - luminaNextFloat(seed)) * meanFreePath;
-        for (int bounce = 0; bounce < 4; ++bounce) {
-            float tHit = remaining;
-            uint hitFace = 6u;
-
-            if (direction.x > 1.0e-6) {
-                float t = (boxMax.x - position.x) / direction.x;
-                if (t < tHit) { tHit = t; hitFace = 0u; }
-            } else if (direction.x < -1.0e-6) {
-                float t = (boxMin.x - position.x) / direction.x;
-                if (t < tHit) { tHit = t; hitFace = 1u; }
-            }
-            if (direction.y > 1.0e-6) {
-                float t = (boxMax.y - position.y) / direction.y;
-                if (t < tHit) { tHit = t; hitFace = 2u; }
-            } else if (direction.y < -1.0e-6) {
-                float t = (boxMin.y - position.y) / direction.y;
-                if (t < tHit) { tHit = t; hitFace = 3u; }
-            }
-            if (direction.z > 1.0e-6) {
-                float t = (boxMax.z - position.z) / direction.z;
-                if (t < tHit) { tHit = t; hitFace = 4u; }
-            } else if (direction.z < -1.0e-6) {
-                float t = (boxMin.z - position.z) / direction.z;
-                if (t < tHit) { tHit = t; hitFace = 5u; }
-            }
-
-            position = clamp(position + direction * max(tHit, 0.0), boxMin, boxMax);
-            if (hitFace == 6u) {
-                break;
-            }
-            if ((exposedMask & (1u << hitFace)) != 0u) {
-                exitNormal = luminaSssFaceNormal(hitFace);
-                return luminaClampSssExit(position, boxMin, boxMax, hitFace);
-            }
-            remaining = max(remaining - max(tHit, 0.0), 0.0);
-            uint axis = hitFace >> 1u;
-            if (axis == 0u) direction.x = -direction.x;
-            else if (axis == 1u) direction.y = -direction.y;
-            else direction.z = -direction.z;
-        }
-        direction = luminaSampleSphere(seed);
-        scatterCount++;
-    }
-
-    uint bestFace = 0u;
-    float bestDist = 1.0e30;
-    float dists[6] = float[6](
-        boxMax.x - position.x,
-        position.x - boxMin.x,
-        boxMax.y - position.y,
-        position.y - boxMin.y,
-        boxMax.z - position.z,
-        position.z - boxMin.z
-    );
-    for (uint f = 0u; f < 6u; ++f) {
-        if ((exposedMask & (1u << f)) != 0u && dists[f] < bestDist) {
-            bestDist = dists[f];
-            bestFace = f;
-        }
-    }
-    exitNormal = luminaSssFaceNormal(bestFace);
-    return luminaClampSssExit(position, boxMin, boxMax, bestFace);
 }
 
 LuminaBsdfSample luminaSampleBsdf(

@@ -143,7 +143,35 @@ private object LuminaAccelDebugEntry : DebugScreenEntry {
         serverOrClientLevel: Level?,
         clientChunk: LevelChunk?,
         serverChunk: LevelChunk?,
-    ) = Unit
+    ) {
+        val snapshot = Lumina.luminaRenderer.accelDebugSnapshot() ?: return
+        if (!snapshot.ready) {
+            displayer.addLine("Accel Debug: waiting for TLAS")
+            return
+        }
+        var built = 0
+        var active = 0
+        var proxies = 0
+        var features = 0
+        var featureTris = 0
+        for (blas in snapshot.blases) {
+            when {
+                blas.feature -> {
+                    features++
+                    featureTris += blas.triangleCount
+                }
+                blas.proxy -> proxies++
+                else -> {
+                    built++
+                    if (blas.rayActive) active++
+                }
+            }
+        }
+        displayer.addLine(
+            "Accel Debug: TLAS ${snapshot.tlasInstanceCount} | Built $built (Active $active) | Proxy $proxies | Feature $features ($featureTris tris)"
+        )
+        displayer.addLine("Accel Legend: Cyan=Active  Slate=Inactive  Amber=Proxy  Green=Feature  Yellow=CamSec")
+    }
 
     override fun category(): DebugEntryCategory = DebugEntryCategory.RENDERER
 }

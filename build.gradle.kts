@@ -155,7 +155,6 @@ tasks.withType<JavaExec>()
             systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").getOrElse("0"))
             systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").getOrElse("0"))
             systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").getOrElse("6000"))
-            forwardProperty("profile.taker", "lumina.profile.taker")
             forwardProperty("profile.jfr", "lumina.profile.jfr")
         }
 
@@ -168,12 +167,6 @@ tasks.withType<JavaExec>()
                 "configs", "motion", "strafe", "strafeFrames", "freeze", "showWindow", "saveMovingRaw",
             )) {
                 forwardProperty("reference.$refProp", "lumina.reference.$refProp")
-            }
-            if (providers.gradleProperty("profile.taker").orNull == "true") {
-                systemProperty("lumina.profile.taker", "true")
-                systemProperty("lumina.profile.directory", layout.buildDirectory.dir("reports/gpu").get().asFile.absolutePath)
-                systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").getOrElse("300"))
-                forwardProperty("profile.warmup", "lumina.profile.warmup")
             }
         }
     }

@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
@@ -10,7 +11,6 @@ import org.joml.Vector3fc
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.cos
 
 internal class SharcCache(context: VulkanContext) : AutoCloseable {
@@ -18,10 +18,10 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
         context.requireVkDevice(), BYTE_SIZE,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
     )
-    private val changed = ConcurrentLinkedQueue<Long>()
+    private val changed = LongOpenHashSet()
     private val header = MemoryUtil.memAllocInt(HEADER_UPLOAD_WORDS)
-    @Volatile private var needsClear = true
-    @Volatile private var changedEverywhere = false
+    private var needsClear = true
+    private var changedEverywhere = false
     private val lastSunDirection = Vector3f(Float.NaN)
     private var lastSunScale = Double.NaN
     private var lastBlockLightScale = Double.NaN
@@ -29,7 +29,15 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
     fun handle(): Long = buffer.handle()
 
     fun markSectionsChanged(sectionKeys: List<Long>) {
-        if (!needsClear) changed.addAll(sectionKeys)
+        if (needsClear || changedEverywhere) return
+        for (i in 0 until sectionKeys.size) {
+            changed.add(sectionKeys[i])
+            if (changed.size > MAX_CHANGED) {
+                changedEverywhere = true
+                changed.clear()
+                return
+            }
+        }
     }
 
     fun invalidate() {
@@ -63,23 +71,26 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
             changed.clear()
             return MAX_CHANGED + 1
         }
-        val first = changed.poll() ?: return 0
-        val sections = LinkedHashSet<Long>()
-        sections += first
-        while (sections.size <= MAX_CHANGED) sections += changed.poll() ?: break
-        if (sections.size > MAX_CHANGED) {
+        val count = changed.size
+        if (count == 0) return 0
+        if (count > MAX_CHANGED) {
             changed.clear()
             return MAX_CHANGED + 1
         }
-        for ((i, section) in sections.withIndex()) {
+        var i = 0
+        val iterator = changed.iterator()
+        while (iterator.hasNext()) {
+            val section = iterator.nextLong()
             header.put(i * 3, SectionPos.x(section)).put(i * 3 + 1, SectionPos.y(section)).put(i * 3 + 2, SectionPos.z(section))
+            i++
         }
+        changed.clear()
         LuminaFrameProfiler.captureGpu(command, "g-sharc-upload") {
             beforeTransfer(command)
-            VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, sections.size * 12L, MemoryUtil.memAddress(header))
+            VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, count * 12L, MemoryUtil.memAddress(header))
             afterTransfer(command)
         }
-        return sections.size
+        return count
     }
 
     private fun beforeTransfer(command: VkCommandBuffer) = GpuBarriers.memory(

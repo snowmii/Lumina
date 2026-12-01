@@ -1,6 +1,5 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaConfig;
 import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidRenderer;
@@ -19,7 +18,14 @@ public abstract class FluidRendererEmissionMixin {
     private void lumina$beginFluidEmission(
         BlockAndTintGetter level, BlockPos pos, FluidRenderer.Output output, BlockState blockState, FluidState fluidState, CallbackInfo ci
     ) {
-        if (LuminaConfig.INSTANCE.getEnabled()) LuminaRenderState.setBlockState(fluidState.createLegacyBlock());
+        if (LuminaRenderState.buildingForRays()) LuminaRenderState.setBlockState(fluidState.createLegacyBlock());
+    }
+
+    @Inject(method = "tesselate", at = @At("RETURN"))
+    private void lumina$clearFluidEmission(
+        BlockAndTintGetter level, BlockPos pos, FluidRenderer.Output output, BlockState blockState, FluidState fluidState, CallbackInfo ci
+    ) {
+        LuminaRenderState.clearBlockState();
     }
 
     @ModifyArg(
@@ -28,7 +34,7 @@ public abstract class FluidRendererEmissionMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/VertexConsumer;addVertex(FFFIFFIIFFF)V")
     )
     private int lumina$packFluidEmission(int lightCoords) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return lightCoords;
+        if (!LuminaRenderState.buildingForRays()) return lightCoords;
         return LuminaRenderState.packEmission(lightCoords, LuminaRenderState.lightEmission());
     }
 }

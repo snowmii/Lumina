@@ -31,20 +31,24 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
     float waterExitT = maxDistance;
     bool exitsWater = false;
 #endif
-    LUMINA_PROFILE_BEGIN(shadowInit);
     uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT
         | gl_RayFlagsCullBackFacingTrianglesEXT;
 #ifdef LUMINA_SOLID_DIELECTRICS
     if (luminaInMedium) queryFlags = gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT;
 #endif
+    uint shadowMask = 0x5fu | LUMINA_VIEWER_INSTANCE_MASK;
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
+    shadowMask |= LUMINA_PROXY_INSTANCE_MASK;
+#endif
     rayQueryInitializeEXT(query, sceneTlas, queryFlags,
-        0x5fu | LUMINA_VIEWER_INSTANCE_MASK, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
-    LUMINA_PROFILE_END(17, shadowInit);
-    while (true) {
-        LUMINA_PROFILE_BEGIN(shadowTraversal);
-        bool proceed = rayQueryProceedEXT(query);
-        LUMINA_PROFILE_END(14, shadowTraversal);
-        if (!proceed) break;
+        shadowMask, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
+    while (rayQueryProceedEXT(query)) {
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+            luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, false)));
+            continue;
+        }
+#endif
         if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         uint tableIndex = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xffffffu) +
             rayQueryGetIntersectionGeometryIndexEXT(query, false);
@@ -53,7 +57,6 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
             rayQueryConfirmIntersectionEXT(query);
             continue;
         }
-        LUMINA_PROFILE_BEGIN(shadowCandidate);
         uint primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
         bool sharedSecond;
         uint recordIndex = luminaRecordIndex(primitive, candidateGeometry.quadCount, sharedSecond);
@@ -119,7 +122,6 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
 #else
         bool blocks = atCandidateBlocks(candidateGeometry, recordIndex, uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
 #endif
-        LUMINA_PROFILE_END(15, shadowCandidate);
         if (blocks) rayQueryConfirmIntersectionEXT(query);
     }
 #ifdef LUMINA_SOLID_DIELECTRICS
@@ -127,6 +129,13 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return transmittance;
 #else
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec3(1.0);
+#endif
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
+    uint hitAttr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu) +
+        rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    if ((geometry[hitAttr].flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u) {
+        luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)));
+    }
 #endif
     return vec3(0.0);
 }

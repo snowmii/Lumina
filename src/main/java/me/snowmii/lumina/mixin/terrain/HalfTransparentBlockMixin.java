@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.LuminaRenderState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.HalfTransparentBlock;
@@ -20,7 +20,7 @@ public abstract class HalfTransparentBlockMixin extends Block {
     private void lumina$skipRenderingAgainstFullFace(
         BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
     ) {
-        if (!LuminaConfig.INSTANCE.getEnabled()) return;
+        if (!LuminaRenderState.buildingForRays()) return;
         if (neighborState.canOcclude() && Block.isFaceFull(neighborState.getFaceOcclusionShape(direction.getOpposite()), direction.getOpposite())) {
             cir.setReturnValue(true);
         }

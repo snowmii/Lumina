@@ -13,6 +13,7 @@ import me.snowmii.lumina.engine.accel.FeatureScene
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.geometry.FeatureCapture
+import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
@@ -31,8 +32,8 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
-import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.material.FogType
+import net.minecraft.world.phys.AABB
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
@@ -132,7 +133,7 @@ class LuminaRenderer {
         }
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val textures = if (terrainReady) HardwarePathTracer.prepareTextureArray(blockAtlas, mc.atlasManager) else null
-        textures?.retireClosedViews()?.let(features::invalidateTextures)
+        textures?.retireClosedViews()?.let(features::retireTextures)
         val capture = textures?.let { featureCapture.frame(mc, cameraPosition, it) }
         if (terrainReady) {
             TerrainAccel.readRequests(terrain)
@@ -156,6 +157,7 @@ class LuminaRenderer {
         if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             val viewer = capture?.viewerEntity
             val selfMode = if (viewer != null && viewer === mc.player) LuminaConfig.selfMode else SelfMode.LIGHTING_ONLY
+            features.computePoseBounds = Lumina.accelDebugVisible()
             TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode)
         }
         val anchor = TerrainAccel.worldAnchor()
@@ -201,6 +203,7 @@ class LuminaRenderer {
                         } else null,
                         rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
                         neeAtScene = terrain,
+                        dynamicEmitters = features.dynamicEmitters,
                         visualRevision = TerrainAccel.visualRevision(),
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = currentMipBias(width),
@@ -253,42 +256,24 @@ class LuminaRenderer {
         if (LuminaConfig.enabled) terrain.markBlockChanged(level, pos)
     }
 
-    fun registerBlockEntity(entity: BlockEntity) = features.registerBlockEntity(entity)
+    fun loadColumn(level: ClientLevel, x: Int, z: Int) = terrain.loadColumn(level, x, z)
 
-    fun removeBlockEntity(pos: BlockPos) = features.removeBlockEntity(pos)
+    fun unloadColumn(level: ClientLevel, x: Int, z: Int) = terrain.unloadColumn(level, x, z)
 
-    fun loadColumn(level: ClientLevel, x: Int, z: Int) {
-        terrain.loadColumn(level, x, z)
-        features.loadColumn(level, x, z)
-    }
-
-    fun unloadColumn(level: ClientLevel, x: Int, z: Int) {
-        terrain.unloadColumn(level, x, z)
-        features.unloadColumn(level, x, z)
-    }
-
-    fun dropUnloadedColumns(level: ClientLevel) {
-        terrain.dropUnloadedColumns(level)
-        features.dropUnloadedColumns(level)
-    }
+    fun dropUnloadedColumns(level: ClientLevel) = terrain.dropUnloadedColumns(level)
 
     fun isSectionTraceable(pos: BlockPos): Boolean {
         val level = mc.level ?: return false
         return terrain.isSectionTraceable(level, pos)
     }
 
+    fun isFeatureReachable(box: AABB): Boolean = terrain.isFeatureReachable(box)
+
     fun invalidateGeometryEpoch() {
         requestHistoryReset()
-        featureCapture.invalidateMeshes()
-        features.invalidateMeshes()
+        GpuPoseStream.clearCaches()
         terrain.rebuildAll()
         TerrainAccel.invalidate(terrain)
-    }
-
-    fun invalidateFeatureMeshes() {
-        featureCapture.invalidateMeshes()
-        features.invalidateMeshes()
-        requestHistoryReset()
     }
 
     fun accelDebugSnapshot() = TerrainAccel.debugSnapshot(terrain)
@@ -296,13 +281,13 @@ class LuminaRenderer {
     internal fun terrainQueuedPacketBytes(): Long = terrain.queuedPacketBytes()
 
     fun onLevelChange(newLevel: ClientLevel?) {
-        featureCapture.invalidateMeshes()
         features.onLevelChange(newLevel)
         LuminaExposure.reset()
         requestHistoryReset()
         projectionCaptured = false
         terrain.onLevelChange(newLevel)
         if (newLevel == null) {
+            GpuPoseStream.clearCaches()
             val hadTargets = targets != null
             closeTargets()
             if (hadTargets) waitForRenderPearl()
@@ -343,13 +328,14 @@ class LuminaRenderer {
 
     private fun compositeToMain(color: GpuTextureView, noisy: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
+        val exposureBuffer = LuminaExposure.buffer()
         RenderSystem.getDevice().createCommandEncoder().createRenderPass(
             { "Lumina guide preview" }, color, Optional.empty()
         ).use {
             it.setPipeline(RenderSystem.getCompiledPipeline(Pipelines.PREVIEW))
             RenderSystem.bindDefaultUniforms(it)
             it.setUniform("ColorTexture", noisy, sampler)
-            it.setUniform("LuminaExposureSettings", LuminaExposure.buffer())
+            it.setUniform("LuminaExposureSettings", exposureBuffer)
             it.draw(3, 1, 0, 0)
         }
     }

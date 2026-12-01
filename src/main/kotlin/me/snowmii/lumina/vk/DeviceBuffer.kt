@@ -5,9 +5,6 @@ import org.lwjgl.system.MemoryUtil
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.VmaAllocationInfo
-import org.lwjgl.util.vma.VmaDefragmentationInfo
-import org.lwjgl.util.vma.VmaDefragmentationPassMoveInfo
-import org.lwjgl.util.vma.VmaDefragmentationStats
 import org.lwjgl.util.vma.VmaPoolCreateInfo
 import org.lwjgl.util.vma.VmaStatistics
 import org.lwjgl.vulkan.VK10
@@ -15,7 +12,6 @@ import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkBufferCreateInfo
 import org.lwjgl.vulkan.VkBufferDeviceAddressInfo
 import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkMemoryRequirements
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
@@ -31,20 +27,6 @@ class DeviceBuffer private constructor(
     fun handle(): Long = buffer
 
     fun size(): Long = size
-
-    internal fun allocationHandle(): Long = allocation
-
-    internal fun replaceBufferHandle(newBuffer: Long): Long {
-        val previous = buffer
-        buffer = newBuffer
-        if (previous != 0L && trackAddresses) {
-            liveAddresses.remove(previous)?.let { range ->
-                destroyedAddresses.addFirst(range)
-                while (destroyedAddresses.size > ADDRESS_HISTORY_LIMIT) destroyedAddresses.pollLast()
-            }
-        }
-        return previous
-    }
 
     fun mappedAddress(): Long {
         check(mappedAddress != 0L) { "Buffer is not host-mapped" }
@@ -254,177 +236,18 @@ class GpuBufferPool(
         VulkanMemory.checkVk(Vma.vmaCreatePool(vma, info, pointer), "vmaCreatePool")
         pointer[0].also { Vma.vmaSetPoolName(vma, it, name) }
     }
-    private val slicesByAllocation = HashMap<Long, Slice>()
-    private var defragContext = 0L
-    private var pendingPass: PendingDefragPass? = null
-    private var freedSinceDefrag = 0L
-    var defragBytesMoved = 0L
-        private set
-    var defragBlocksFreed = 0L
-        private set
+    private var liveSlices = 0
 
     fun allocate(size: Long, alignment: Long = 1L): Slice {
         require(size > 0L) { "size must be positive" }
         require(alignment <= minAlignment) { "alignment $alignment exceeds the pool's $minAlignment" }
         val slice = Slice(DeviceBuffer.createInPool(device, size, usage, pool, withinBudget = true))
-        slicesByAllocation[slice.allocation] = slice
+        liveSlices++
         return slice
     }
 
-    fun liveBytes(): Long = statistics { it.allocationBytes() }
-    fun reservedBytes(): Long = statistics { it.blockBytes() }
-    fun blockCount(): Int = statistics { it.blockCount() }
-    fun allocationCount(): Int = statistics { it.allocationCount() }
-
     internal fun memorySummary(): String = statistics {
         "${it.allocationBytes() shr 20}/${it.blockBytes() shr 20} MiB (${it.blockCount()} blocks)"
-    }
-
-    /** True when the pool has an active defragmentation cycle or at least one whole block of newly freed reclaimable space. */
-    fun canStepDefrag(): Boolean {
-        if (pendingPass != null) return false
-        if (defragContext != 0L) return true
-        return statistics { stats ->
-            val blocks = stats.blockCount()
-            if (blocks <= 1) return@statistics false
-            val avgBlock = stats.blockBytes() / blocks
-            freedSinceDefrag >= avgBlock && stats.blockBytes() - stats.allocationBytes() >= avgBlock
-        }
-    }
-
-    /**
-     * Runs one VMA defragmentation pass. For each suggested move, [relocate] receives the slice, old VkBuffer handle,
-     * and newly bound destination VkBuffer handle, records the GPU copy, and returns an optional old resource to
-     * destroy once the GPU finishes the pass (or returns null to ignore the move). [maxAllocationsPerPass] 0 lets VMA
-     * size the pass.
-     */
-    fun recordDefragPass(
-        maxAllocationsPerPass: Int = 0,
-        relocate: (slice: Slice, oldBuffer: Long, newBuffer: Long) -> DefragOutcome?,
-    ): Int {
-        if (pendingPass != null) return 0
-        if (defragContext == 0L) {
-            if (!canStepDefrag()) return 0
-            freedSinceDefrag = 0L
-            MemoryStack.stackPush().use { stack ->
-                val info = VmaDefragmentationInfo.calloc(stack)
-                    .flags(Vma.VMA_DEFRAGMENTATION_FLAG_ALGORITHM_FAST_BIT)
-                    .pool(pool)
-                    .maxAllocationsPerPass(maxAllocationsPerPass)
-                val out = stack.mallocPointer(1)
-                VulkanMemory.checkVk(Vma.vmaBeginDefragmentation(vma, info, out), "vmaBeginDefragmentation")
-                defragContext = out[0]
-            }
-        }
-        val passInfo = VmaDefragmentationPassMoveInfo.calloc()
-        val result = Vma.vmaBeginDefragmentationPass(vma, defragContext, passInfo)
-        if (result == VK10.VK_SUCCESS) {
-            passInfo.free()
-            endDefragContext()
-            return 0
-        }
-        check(result == VK10.VK_INCOMPLETE) { "vmaBeginDefragmentationPass failed with VkResult $result" }
-
-        val moved = ArrayList<MovedSlice>()
-        val moves = passInfo.pMoves()
-        val count = passInfo.moveCount()
-        if (moves != null) {
-            for (i in 0 until count) {
-                val move = moves[i]
-                val slice = slicesByAllocation[move.srcAllocation()]
-                if (slice == null || !slice.isLive) {
-                    move.operation(Vma.VMA_DEFRAGMENTATION_MOVE_OPERATION_IGNORE)
-                    continue
-                }
-                val newBuffer = createBoundBuffer(slice.size, move.dstTmpAllocation())
-                if (newBuffer == 0L) {
-                    move.operation(Vma.VMA_DEFRAGMENTATION_MOVE_OPERATION_IGNORE)
-                    continue
-                }
-                val oldBuffer = slice.handle
-                val outcome = try {
-                    relocate(slice, oldBuffer, newBuffer)
-                } catch (failure: Throwable) {
-                    VK10.vkDestroyBuffer(device, newBuffer, null)
-                    throw failure
-                }
-                if (outcome == null) {
-                    VK10.vkDestroyBuffer(device, newBuffer, null)
-                    move.operation(Vma.VMA_DEFRAGMENTATION_MOVE_OPERATION_IGNORE)
-                    continue
-                }
-                slice.applyRelocation(newBuffer)
-                slice.inDefragPass = true
-                moved += MovedSlice(slice, oldBuffer, outcome.retireOld)
-            }
-        }
-
-        if (moved.isEmpty()) {
-            val endResult = Vma.vmaEndDefragmentationPass(vma, defragContext, passInfo)
-            passInfo.free()
-            if (endResult == VK10.VK_SUCCESS) endDefragContext()
-            return 0
-        }
-        pendingPass = PendingDefragPass(passInfo, moved)
-        return moved.size
-    }
-
-    fun markDefragSubmitted(token: GpuCompletionToken) {
-        val pass = pendingPass ?: return
-        if (pass.token == null) pass.token = token
-    }
-
-    fun finishCompletedDefragPass(completed: GpuCompletionToken): Boolean {
-        val pass = pendingPass ?: return false
-        val token = pass.token ?: return false
-        if (token > completed) return false
-        completePass(pass)
-        return true
-    }
-
-    private fun completePass(pass: PendingDefragPass) {
-        pendingPass = null
-        // Vulkan requires destroying old acceleration structures and VkBuffers before VMA frees their backing memory.
-        for (entry in pass.moved) {
-            entry.retireOld?.run()
-            VK10.vkDestroyBuffer(device, entry.oldBuffer, null)
-        }
-        val endResult = Vma.vmaEndDefragmentationPass(vma, defragContext, pass.info)
-        pass.info.free()
-        for (entry in pass.moved) {
-            entry.slice.inDefragPass = false
-            if (entry.slice.closeAfterDefrag) entry.slice.finishClose()
-        }
-        if (endResult == VK10.VK_SUCCESS) endDefragContext()
-    }
-
-    private fun endDefragContext() {
-        val ctx = defragContext
-        if (ctx == 0L) return
-        defragContext = 0L
-        MemoryStack.stackPush().use { stack ->
-            val stats = VmaDefragmentationStats.calloc(stack)
-            Vma.vmaEndDefragmentation(vma, ctx, stats)
-            defragBytesMoved += stats.bytesMoved()
-            defragBlocksFreed += stats.deviceMemoryBlocksFreed()
-        }
-    }
-
-    private fun createBoundBuffer(size: Long, dstAllocation: Long): Long = MemoryStack.stackPush().use { stack ->
-        val info = VkBufferCreateInfo.calloc(stack)
-            .sType(VK10.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
-            .size(size)
-            .usage(bufferUsage)
-            .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
-        val out = stack.mallocLong(1)
-        if (VK10.vkCreateBuffer(device, info, null, out) != VK10.VK_SUCCESS) return 0L
-        val handle = out[0]
-        VK10.vkGetBufferMemoryRequirements(device, handle, VkMemoryRequirements.calloc(stack))
-        if (Vma.vmaBindBufferMemory(vma, dstAllocation, handle) != VK10.VK_SUCCESS) {
-            VK10.vkDestroyBuffer(device, handle, null)
-            return 0L
-        }
-        handle
     }
 
     private inline fun <T> statistics(read: (VmaStatistics) -> T): T = MemoryStack.stackPush().use { stack ->
@@ -434,27 +257,13 @@ class GpuBufferPool(
     }
 
     override fun close() {
-        pendingPass?.let(::completePass)
-        endDefragContext()
-        check(slicesByAllocation.isEmpty()) { "GPU buffer pool still has ${slicesByAllocation.size} live buffers" }
+        check(liveSlices == 0) { "GPU buffer pool still has $liveSlices live buffers" }
         Vma.vmaDestroyPool(vma, pool)
     }
 
-    class DefragOutcome(val retireOld: Runnable? = null)
-
-    private class MovedSlice(val slice: Slice, val oldBuffer: Long, val retireOld: Runnable?)
-
-    private class PendingDefragPass(val info: VmaDefragmentationPassMoveInfo, val moved: List<MovedSlice>) {
-        var token: GpuCompletionToken? = null
-    }
-
     inner class Slice internal constructor(val buffer: DeviceBuffer) : AutoCloseable {
-        internal val allocation = buffer.allocationHandle()
-        internal var isLive = true
-            private set
-        internal var inDefragPass = false
-        internal var closeAfterDefrag = false
-        private var address = buffer.deviceAddress(device)
+        private var isLive = true
+        private val address = buffer.deviceAddress(device)
 
         val size: Long get() = buffer.size()
         val handle: Long get() = buffer.handle()
@@ -464,25 +273,10 @@ class GpuBufferPool(
             return address
         }
 
-        internal fun applyRelocation(newBuffer: Long) {
-            buffer.replaceBufferHandle(newBuffer)
-            address = buffer.deviceAddress(device)
-        }
-
         override fun close() {
             if (!isLive) return
             isLive = false
-            if (inDefragPass) {
-                closeAfterDefrag = true
-                return
-            }
-            finishClose()
-        }
-
-        internal fun finishClose() {
-            closeAfterDefrag = false
-            slicesByAllocation.remove(allocation)
-            freedSinceDefrag += size
+            liveSlices--
             buffer.close()
         }
     }

@@ -34,7 +34,6 @@ class PipelineCaptureTest {
             end - begin
         }
         capture.recordAccel(1, AccelCaptureStats(tlasMetadataBytes = 1024L))
-        capture.recordTaker(TakerSample(1, 32, 32, listOf(TakerStage("query", 100, 1))))
         capture.accept(snapshot(1, "g-world"), elapsed)
         assertEquals(null, exportThread.get())
         capture.accept(snapshot(2, "g-world"), elapsed)
@@ -45,7 +44,6 @@ class PipelineCaptureTest {
         assertEquals(true, report["complete"].asBoolean)
         val frame = report["frames"].asJsonArray[0].asJsonObject
         assertEquals(1024L, frame["accel"].asJsonObject["tlasMetadataBytes"].asLong)
-        assertEquals(1, report["taker"].asJsonArray.size())
     }
 
     @Test

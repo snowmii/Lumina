@@ -2,15 +2,10 @@ package me.snowmii.lumina
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import me.snowmii.lumina.engine.geometry.capturesEntityGeometry
-import net.minecraft.client.renderer.entity.state.EntityRenderState
-import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState
-import net.minecraft.network.chat.Component
-import net.minecraft.world.entity.Display
+import me.snowmii.lumina.engine.geometry.EntityCaptureRole
+import me.snowmii.lumina.engine.geometry.classifyFloatingEntity
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class FloatingTextModeTest {
     @Test
@@ -31,37 +26,42 @@ class FloatingTextModeTest {
     }
 
     @Test
-    fun opaqueDepthTestedTextDisplayCanJoinTheRayScene() {
-        val display = textDisplay()
-        assertFalse(capturesEntityGeometry(display, FloatingTextMode.RASTERIZED))
-        assertTrue(capturesEntityGeometry(display, FloatingTextMode.RAYTRACED))
-
-        val entity = EntityRenderState()
-        for (mode in FloatingTextMode.entries) {
-            assertTrue(capturesEntityGeometry(entity, mode))
-        }
+    fun textDisplayRoutesByFloatingTextMode() {
+        assertEquals(
+            EntityCaptureRole.OVERLAY_ONLY,
+            classifyFloatingEntity(isTextDisplay = true, isInvisibleEmptyArmorStand = false, hasVisibleName = false, mode = FloatingTextMode.RASTERIZED),
+        )
+        assertEquals(
+            EntityCaptureRole.RAYTRACE,
+            classifyFloatingEntity(isTextDisplay = true, isInvisibleEmptyArmorStand = false, hasVisibleName = false, mode = FloatingTextMode.RAYTRACED),
+        )
     }
 
     @Test
-    fun authoredSeeThroughAndBlendingFollowTheSelectedMode() {
-        for (display in listOf(
-            textDisplay(flags = Display.TextDisplay.FLAG_SEE_THROUGH),
-            textDisplay(flags = Display.TextDisplay.FLAG_USE_DEFAULT_BACKGROUND),
-            textDisplay(background = Display.TextDisplay.INITIAL_BACKGROUND),
-            textDisplay(opacity = 127),
-        )) {
-            assertFalse(capturesEntityGeometry(display, FloatingTextMode.RASTERIZED))
-            assertTrue(capturesEntityGeometry(display, FloatingTextMode.RAYTRACED))
-        }
-    }
-
-    private fun textDisplay(flags: Byte = 0, background: Int = 0, opacity: Int = -1) =
-        TextDisplayEntityRenderState().apply {
-            textRenderState = Display.TextDisplay.TextRenderState(
-                Component.literal("label"), 1, Display.IntInterpolator.constant(opacity),
-                Display.IntInterpolator.constant(background), flags,
+    fun invisibleEmptyArmorStandSkipsMarkersAndRoutesHologramsByMode() {
+        assertEquals(
+            EntityCaptureRole.OVERLAY_ONLY,
+            classifyFloatingEntity(isTextDisplay = false, isInvisibleEmptyArmorStand = true, hasVisibleName = true, mode = FloatingTextMode.RASTERIZED),
+        )
+        assertEquals(
+            EntityCaptureRole.RAYTRACE,
+            classifyFloatingEntity(isTextDisplay = false, isInvisibleEmptyArmorStand = true, hasVisibleName = true, mode = FloatingTextMode.RAYTRACED),
+        )
+        assertEquals(
+            EntityCaptureRole.SKIP,
+            classifyFloatingEntity(isTextDisplay = false, isInvisibleEmptyArmorStand = true, hasVisibleName = false, mode = FloatingTextMode.RASTERIZED),
+        )
+        assertEquals(
+            EntityCaptureRole.SKIP,
+            classifyFloatingEntity(isTextDisplay = false, isInvisibleEmptyArmorStand = true, hasVisibleName = false, mode = FloatingTextMode.RAYTRACED),
+        )
+        for (mode in FloatingTextMode.entries) {
+            assertEquals(
+                EntityCaptureRole.RAYTRACE,
+                classifyFloatingEntity(isTextDisplay = false, isInvisibleEmptyArmorStand = false, hasVisibleName = false, mode = mode),
             )
         }
+    }
 
     private fun parseMode(value: String): FloatingTextMode =
         JsonParser.parseString("""{"floatingTextMode": $value}""").asJsonObject.floatingTextMode

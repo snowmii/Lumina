@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #include "include/triangle_record.glsl"
 
 layout(local_size_x = 64) in;
@@ -12,13 +13,25 @@ layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer R
 };
 
 struct Placement {
-    vec4 rowX;
-    vec4 rowY;
-    vec4 rowZ;
-    uvec4 offsetTint;
-    uvec4 faceMaterial;
+    float m[12];
+    uint firstFace;
+    uint faceLayer;
+    uint material;
+    uint tint;
     Positions positions;
     Records records;
+    uint emission;
+    uint _pad;
+};
+
+struct Particle {
+    vec4 posScale;
+    vec4 quat;
+    vec4 uv;
+    uint material;
+    uint tint;
+    uint emission;
+    uint _pad;
 };
 
 struct Face {
@@ -26,25 +39,48 @@ struct Face {
     uvec4 uvs;
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Placements {
+struct Chunk {
+    uint placementIndex;
+    uint firstFace;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Placements {
     Placement placements[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Particles {
+    Particle particles[];
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Shapes {
     Face faces[];
 };
 
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Chunks {
+    Chunk chunks[];
+};
+
 layout(push_constant) uniform PoseDispatch {
     Placements inputPlacements;
     Shapes inputShapes;
-    uint invocationCount;
-    uint firstInvocation;
+    Chunks inputChunks;
+    uint count;
+    uint first;
+    uint chunked;
 };
 
 const uint CUBE_FACES = 6u;
 const uint VERTICES_PER_FACE = 6u;
 const uint COORDINATES = 3u;
 const uint CORNER_INDICES[6] = uint[6](0u, 1u, 2u, 2u, 3u, 0u);
+const uint PARTICLE_LAYER = 2u;
+const uint PARTICLE_UP_NORMAL = 0x7FFF0000u;
+
+uint packUv(float u, float v) {
+    uint pu = min(uint(floor(clamp(u, 0.0, 1.0) * 32768.0 + 0.5)), 65535u);
+    uint pv = min(uint(floor(clamp(v, 0.0, 1.0) * 32768.0 + 0.5)), 65535u);
+    return pu | (pv << 16u);
+}
 
 float transformRow(vec4 row, vec3 point) {
     precise float result = row.x * point.x + (row.y * point.y + (row.z * point.z + row.w));
@@ -62,32 +98,89 @@ uint encodeNormal(vec3 first, vec3 second, vec3 third) {
 }
 
 void main() {
-    uint index = firstInvocation + gl_GlobalInvocationID.x;
-    if (index >= invocationCount) return;
-    Placement placement = inputPlacements.placements[index / CUBE_FACES];
-    uint faceIndex = index % CUBE_FACES;
-    uint faceCount = placement.faceMaterial.y & 0xFFFFu;
+    if (chunked == 2u) {
+        uint index = first + gl_GlobalInvocationID.x;
+        if (index >= count) return;
+        Particles particleBuf = Particles(uint64_t(inputPlacements));
+        Positions outPos = Positions(uint64_t(inputShapes));
+        Records outRecs = Records(uint64_t(inputChunks));
+        Particle p = particleBuf.particles[index];
+        vec3 pos = p.posScale.xyz;
+        float scale = p.posScale.w;
+        vec4 q = p.quat;
+        vec3 right = vec3(
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+            2.0 * (q.x * q.y + q.w * q.z),
+            2.0 * (q.x * q.z - q.w * q.y)
+        ) * scale;
+        vec3 up = vec3(
+            2.0 * (q.x * q.y - q.w * q.z),
+            1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+            2.0 * (q.y * q.z + q.w * q.x)
+        ) * scale;
+        vec3 posed[4];
+        posed[0] = pos + right - up;
+        posed[1] = pos + right + up;
+        posed[2] = pos - right + up;
+        posed[3] = pos - right - up;
+        for (uint vertex = 0u; vertex < VERTICES_PER_FACE; ++vertex) {
+            vec3 corner = posed[CORNER_INDICES[vertex]];
+            uint firstWord = (index * VERTICES_PER_FACE + vertex) * COORDINATES;
+            outPos.words[firstWord] = corner.x;
+            outPos.words[firstWord + 1u] = corner.y;
+            outPos.words[firstWord + 2u] = corner.z;
+        }
+        uvec4 uvs = uvec4(
+            packUv(p.uv.y, p.uv.w),
+            packUv(p.uv.y, p.uv.z),
+            packUv(p.uv.x, p.uv.z),
+            packUv(p.uv.x, p.uv.w)
+        );
+        uvec4 frame = uvec4(PARTICLE_UP_NORMAL, p.material, p.tint, p.emission);
+        uint primitive = index * 2u;
+        outRecs.records[primitive] = LuminaTriangleRecord(uvec4(uvs.xyz, PARTICLE_LAYER), frame);
+        outRecs.records[primitive + 1u] = LuminaTriangleRecord(
+            uvec4(uvs.zwx, PARTICLE_LAYER | LUMINA_TRI_FLAG_QUAD_SECOND_TRI), frame);
+        return;
+    }
+    uint placementIndex;
+    uint faceIndex;
+    if (chunked == 0u) {
+        uint index = first + gl_GlobalInvocationID.x;
+        if (index >= count) return;
+        placementIndex = index / CUBE_FACES;
+        faceIndex = index % CUBE_FACES;
+    } else {
+        uint chunkIndex = first + gl_WorkGroupID.x;
+        if (chunkIndex >= count) return;
+        Chunk chunk = inputChunks.chunks[chunkIndex];
+        placementIndex = chunk.placementIndex;
+        faceIndex = chunk.firstFace + gl_LocalInvocationID.x;
+    }
+    Placement placement = inputPlacements.placements[placementIndex];
+    uint faceCount = placement.faceLayer & 0xFFFFu;
     if (faceIndex >= faceCount) return;
-    Face face = inputShapes.faces[placement.faceMaterial.x + faceIndex];
-    vec3 offset = uintBitsToFloat(placement.offsetTint.xyz);
+    Face face = inputShapes.faces[placement.firstFace + faceIndex];
+    vec4 rowX = vec4(placement.m[0], placement.m[1], placement.m[2], placement.m[3]);
+    vec4 rowY = vec4(placement.m[4], placement.m[5], placement.m[6], placement.m[7]);
+    vec4 rowZ = vec4(placement.m[8], placement.m[9], placement.m[10], placement.m[11]);
     vec3 posed[4];
     for (uint corner = 0u; corner < 4u; ++corner) {
         uint local = corner * COORDINATES;
         vec3 position = uintBitsToFloat(uvec3(face.positions[local], face.positions[local + 1u], face.positions[local + 2u]));
-        posed[corner] = vec3(transformRow(placement.rowX, position), transformRow(placement.rowY, position),
-            transformRow(placement.rowZ, position));
+        posed[corner] = vec3(transformRow(rowX, position), transformRow(rowY, position), transformRow(rowZ, position));
     }
     for (uint vertex = 0u; vertex < VERTICES_PER_FACE; ++vertex) {
-        vec3 position = posed[CORNER_INDICES[vertex]] + offset;
-        uint first = (faceIndex * VERTICES_PER_FACE + vertex) * COORDINATES;
-        placement.positions.words[first] = position.x;
-        placement.positions.words[first + 1u] = position.y;
-        placement.positions.words[first + 2u] = position.z;
+        vec3 position = posed[CORNER_INDICES[vertex]];
+        uint firstWord = (faceIndex * VERTICES_PER_FACE + vertex) * COORDINATES;
+        placement.positions.words[firstWord] = position.x;
+        placement.positions.words[firstWord + 1u] = position.y;
+        placement.positions.words[firstWord + 2u] = position.z;
     }
-    uint layer = placement.faceMaterial.y >> 16u;
+    uint layer = placement.faceLayer >> 16u;
     uint primitive = faceIndex * 2u;
-    uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), placement.faceMaterial.z,
-        placement.offsetTint.w, placement.faceMaterial.w);
+    uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), placement.material,
+        placement.tint, placement.emission);
     placement.records.records[primitive] = LuminaTriangleRecord(uvec4(face.uvs.xyz, layer), frame);
     frame.x = encodeNormal(posed[2], posed[3], posed[0]);
     placement.records.records[primitive + 1u] = LuminaTriangleRecord(
