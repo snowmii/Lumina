@@ -173,32 +173,20 @@ void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth, bool wri
     }
 }
 
-bool specularGuideSurface(PathVertex vertex) {
-    return vertex.valid && luminaGlossy(vertex.material);
-}
-
 vec3 specularGuideEye() { return cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz; }
 
-void writeSpecularGuideStart(ivec2 pixel, bool glossy, float fillGateDepth) {
-    imageStore(specularHitDistance, pixel,
-        vec4(0.0, glossy ? SPECULAR_GUIDE_HOLE : SPECULAR_GUIDE_NONE, fillGateDepth, 0.0));
+void clearSpecularGuide(ivec2 pixel) {
+    imageStore(specularHitDistance, pixel, vec4(0.0));
 }
 
-float writeSpecularHop(ivec2 pixel, vec3 viewDirection, float unfolded, bool mirrorGuides,
-    float primaryDepth, float fillGateDepth) {
+float writeSpecularHop(ivec2 pixel, vec3 viewDirection, float unfolded, bool mirrorGuides, float primaryDepth) {
     unfolded = min(unfolded, LUMINA_SPECULAR_SKY);
-    imageStore(specularHitDistance, pixel,
-        vec4(unfolded, mirrorGuides ? SPECULAR_GUIDE_MIRROR : SPECULAR_GUIDE_SAMPLED, fillGateDepth, 0.0));
+    imageStore(specularHitDistance, pixel, vec4(unfolded, 0.0, imageLoad(specularHitDistance, pixel).z, 0.0));
     if (!mirrorGuides) return primaryDepth;
     if (unfolded >= LUMINA_SPECULAR_SKY) return 0.0;
     vec4 clip = luminaSpecularClip(specularGuideEye(), viewDirection, unfolded, cameraOffset.xyz,
         mat3(viewToWorld), projection);
     return clip.w > 1.0e-6 && clip.z >= 0.0 && clip.z <= clip.w ? clip.z / clip.w : primaryDepth;
-}
-
-float writeSpecularHop(ivec2 pixel, vec3 viewDirection, float unfolded, bool mirrorGuides, float primaryDepth) {
-    return writeSpecularHop(pixel, viewDirection, unfolded, mirrorGuides, primaryDepth,
-        imageLoad(specularHitDistance, pixel).z);
 }
 
 void writeReflectedSkyGuide(ivec2 pixel, vec3 viewDirection, bool mirrorGuides, float primaryDepth) {

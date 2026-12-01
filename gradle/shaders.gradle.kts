@@ -65,6 +65,7 @@ val waveSteps = listOf(
     "walk",
     "reflection",
     "indirect",
+    "reflection_guide",
     "resolve",
     "specular_motion",
 )

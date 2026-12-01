@@ -18,6 +18,7 @@ internal class PathWave(
     private val walk = step("walk")
     private val reflection = step("reflection", usesSharc = true)
     private val indirect = step("indirect", usesSharc = true)
+    private val reflectionGuide = step("reflection_guide")
     private val resolve = step("resolve")
 
     private fun step(
@@ -56,6 +57,9 @@ internal class PathWave(
         if (bounceLimit > 0) {
             dispatchIndirect(commandBuffer, reflection, wave, sample, queues.buffer, queues.reflArgs)
             dispatchIndirect(commandBuffer, indirect, wave, sample, queues.buffer, queues.indirectArgs)
+            if (sample == 0 && wave.spec and GUIDE_RAYS_MODE != 0) {
+                dispatchIndirect(commandBuffer, reflectionGuide, wave, sample, queues.buffer, queues.guideArgs)
+            }
         }
     }
 
@@ -97,6 +101,7 @@ internal data class PathQueues(val buffer: Long, val listHeaders: Long) {
     val walkArgs get() = listHeaders
     val reflArgs get() = listHeaders + LIST_HEADER_BYTES
     val indirectArgs get() = listHeaders + 2L * LIST_HEADER_BYTES
+    val guideArgs get() = listHeaders + 3L * LIST_HEADER_BYTES
 
     private companion object {
         const val LIST_HEADER_BYTES = 16L

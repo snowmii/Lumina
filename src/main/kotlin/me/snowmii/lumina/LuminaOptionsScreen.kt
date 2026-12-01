@@ -160,6 +160,17 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
         LuminaConfig.russianRoulette = it
         Lumina.luminaRenderer.requestHistoryReset()
     }
+    private val reflectionGuides = OptionInstance(
+        "options.lumina.reflection_guides",
+        OptionInstance.cachedConstantTooltip(Component.translatable("options.lumina.reflection_guides.tooltip")),
+        { caption, value -> Component.translatable("options.generic_value", caption, Component.translatable(value.translationKey)) },
+        OptionInstance.Enum(ReflectionGuideMode.entries, Codec.STRING.xmap(ReflectionGuideMode::byId, ReflectionGuideMode::id)),
+        LuminaConfig.reflectionGuides,
+        { mode ->
+            LuminaConfig.reflectionGuides = mode
+            Lumina.luminaRenderer.requestHistoryReset()
+        },
+    )
     private val wetSurfaces = toggle("options.lumina.wet_surfaces", LuminaConfig.wetSurfaces) {
         LuminaConfig.wetSurfaces = it
     }
@@ -283,7 +294,8 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(neeAtGlobalFeedback)
             addBig(neeMaxBounce)
             addBig(russianRoulette)
-        addBig(sharc)
+            addBig(reflectionGuides)
+            addBig(sharc)
             addBig(mipBias)
             addBig(transparentIor)
         }

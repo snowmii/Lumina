@@ -1,0 +1,24 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_KHR_shader_subgroup_ballot : require
+layout(local_size_x = 64) in;
+#include "include/path_wave.glsl"
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    pathBindSize(size);
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= primaryHits[pathGuideArgs() + PATH_LIST_COUNT]) return;
+    uint slot = pathGuideSlot(index);
+
+    ivec2 pixel = pathUnpackPixel(primaryHits[pathReflIndex(REFL_PIXEL, slot)]);
+    luminaInMedium = (primaryHits[pathReflIndex(REFL_FLAGS, slot)] & PATH_IN_MEDIUM) != 0u;
+    float unfolded = uintBitsToFloat(primaryHits[pathReflIndex(REFL_UNFOLDED, slot)]);
+    LuminaNearest nearest;
+    uint kind = luminaTraceNearest(pathLoadReflOrigin(slot),
+        pathUnpackDirection(primaryHits[pathReflIndex(REFL_DIRECTION, slot)]),
+        max(traceParams.x, 0.001), false, nearest);
+    writeSpecularHop(pixel, vec3(0.0),
+        kind == LUMINA_NEAREST_TRIANGLE ? unfolded + nearest.t : LUMINA_SPECULAR_SKY, false, 0.0);
+}

@@ -2,6 +2,7 @@ package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.ReflectionGuideMode
 import me.snowmii.lumina.SelfMode
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
@@ -59,6 +60,7 @@ internal object ReferenceScenario {
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
+        "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v -> LuminaConfig.reflectionGuides = ReflectionGuideMode.byId(v) }),
         "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "shaderDir" to ({ "classpath" } to { v -> HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) }) }),

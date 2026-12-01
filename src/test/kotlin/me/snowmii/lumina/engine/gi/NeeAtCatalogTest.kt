@@ -87,7 +87,7 @@ import kotlin.test.assertTrue
 class NeeAtCatalogTest {
     private companion object {
         val PATH_WAVE_STEPS = listOf(
-            "camera", "primary", "walk", "reflection", "indirect", "resolve", "specular_motion",
+            "camera", "primary", "walk", "reflection", "indirect", "reflection_guide", "resolve", "specular_motion",
         )
     }
 

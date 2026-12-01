@@ -85,6 +85,7 @@ ivec2 pathTilePixel(uint index, ivec2 size) {
 uint pathWalkArgs() { return PATH_STATE_WORDS * pathPixels + 0u; }
 uint pathReflArgs() { return PATH_STATE_WORDS * pathPixels + 4u; }
 uint pathIndirectArgs() { return PATH_STATE_WORDS * pathPixels + 8u; }
+uint pathGuideArgs() { return PATH_STATE_WORDS * pathPixels + 12u; }
 
 void pathResetEmptyHeader(uint header) {
     primaryHits[header] = 0u;
@@ -129,66 +130,66 @@ vec3 pathUnpackDirection(uint packed) {
 uint pathCounter(uint flags, uint shift) { return (flags >> shift) & PATH_COUNTER_MASK; }
 
 uint pathReflIndex(uint word, uint slot) { return (PATH_REFL_ROW + word) * pathPixels + slot; }
+uint pathGuideSlot(uint index) { return pathPixels - 1u - index; }
+vec3 pathLoadReflOrigin(uint slot) {
+    return vec3(
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN, slot)]),
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN + 1u, slot)]),
+        uintBitsToFloat(primaryHits[pathReflIndex(REFL_ORIGIN + 2u, slot)])
+    );
+}
 uint pathIndirectIndex(uint word, uint slot) { return (PATH_INDIRECT_ROW + word) * pathPixels + slot; }
 uint pathWalkPixel(uint slot) { return primaryHits[PATH_WALK_PIXEL_ROW * pathPixels + slot]; }
 
 #ifdef GL_KHR_shader_subgroup_ballot
-void pathAppendWalk(bool pending) {
-    uvec4 ballot = subgroupBallot(pending);
-    uint total = subgroupBallotBitCount(ballot);
-    if (total == 0u) return;
-    uint base = 0u;
-    if (subgroupElect()) {
-        uint header = pathWalkArgs();
-        base = atomicAdd(primaryHits[header + PATH_LIST_COUNT], total);
-        atomicMax(primaryHits[header], (base + total + 63u) / 64u);
-    }
-    uint slot = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
-    if (pending) {
-        primaryHits[PATH_WALK_PIXEL_ROW * pathPixels + slot] = pathPixel;
-    }
-}
-
-void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
-    vec3 throughput, float misPdf, float unfolded) {
+uint pathListReserve(bool emit, uint header) {
     uvec4 ballot = subgroupBallot(emit);
     uint total = subgroupBallotBitCount(ballot);
-    if (total == 0u) return;
+    if (total == 0u) return 0u;
     uint base = 0u;
     if (subgroupElect()) {
-        uint header = pathReflArgs();
         base = atomicAdd(primaryHits[header + PATH_LIST_COUNT], total);
         atomicMax(primaryHits[header], (base + total + 63u) / 64u);
     }
-    uint slot = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
-    if (!emit) return;
-    vec3 clampedThroughput = min(throughput, vec3(65504.0));
+    return subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
+}
+
+void pathAppendWalk(bool pending) {
+    uint slot = pathListReserve(pending, pathWalkArgs());
+    if (pending) primaryHits[PATH_WALK_PIXEL_ROW * pathPixels + slot] = pathPixel;
+}
+
+void pathStoreReflRay(uint slot, ivec2 coord, uint flags, vec3 origin, vec3 dir, float unfolded) {
     primaryHits[pathReflIndex(REFL_PIXEL, slot)] = pathPackPixel(coord);
     primaryHits[pathReflIndex(REFL_FLAGS, slot)] = flags;
-    primaryHits[pathReflIndex(REFL_SEED, slot)] = seed;
     primaryHits[pathReflIndex(REFL_ORIGIN, slot)] = floatBitsToUint(origin.x);
     primaryHits[pathReflIndex(REFL_ORIGIN + 1u, slot)] = floatBitsToUint(origin.y);
     primaryHits[pathReflIndex(REFL_ORIGIN + 2u, slot)] = floatBitsToUint(origin.z);
     primaryHits[pathReflIndex(REFL_DIRECTION, slot)] = pathPackDirection(dir);
+    primaryHits[pathReflIndex(REFL_UNFOLDED, slot)] = floatBitsToUint(unfolded);
+}
+
+void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
+    vec3 throughput, float misPdf, float unfolded) {
+    uint slot = pathListReserve(emit, pathReflArgs());
+    if (!emit) return;
+    vec3 clampedThroughput = min(throughput, vec3(65504.0));
+    pathStoreReflRay(slot, coord, flags, origin, dir, unfolded);
+    primaryHits[pathReflIndex(REFL_SEED, slot)] = seed;
     primaryHits[pathReflIndex(REFL_CONE, slot)] = packHalf2x16(cone);
     primaryHits[pathReflIndex(REFL_THROUGHPUT, slot)] = packHalf2x16(clampedThroughput.xy);
     primaryHits[pathReflIndex(REFL_THROUGHPUT + 1u, slot)] = packHalf2x16(vec2(clampedThroughput.z, 0.0));
     primaryHits[pathReflIndex(REFL_MIS_PDF, slot)] = floatBitsToUint(misPdf);
-    primaryHits[pathReflIndex(REFL_UNFOLDED, slot)] = floatBitsToUint(unfolded);
+}
+
+void pathAppendReflGuide(bool emit, ivec2 coord, uint flags, vec3 origin, vec3 dir, float unfolded) {
+    uint index = pathListReserve(emit, pathGuideArgs());
+    if (emit) pathStoreReflRay(pathGuideSlot(index), coord, flags, origin, dir, unfolded);
 }
 
 void pathAppendIndirect(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
     vec3 throughput, float misPdf) {
-    uvec4 ballot = subgroupBallot(emit);
-    uint total = subgroupBallotBitCount(ballot);
-    if (total == 0u) return;
-    uint base = 0u;
-    if (subgroupElect()) {
-        uint header = pathIndirectArgs();
-        base = atomicAdd(primaryHits[header + PATH_LIST_COUNT], total);
-        atomicMax(primaryHits[header], (base + total + 63u) / 64u);
-    }
-    uint slot = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
+    uint slot = pathListReserve(emit, pathIndirectArgs());
     if (!emit) return;
     vec3 clampedThroughput = min(throughput, vec3(65504.0));
     primaryHits[pathIndirectIndex(IND_PIXEL, slot)] = pathPackPixel(coord);

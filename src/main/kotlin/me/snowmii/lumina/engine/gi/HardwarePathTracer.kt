@@ -34,6 +34,8 @@ import kotlin.math.roundToInt
 
 private const val NEE_AT_MODE = 1
 private const val RR_GUIDES_MODE = 2
+private const val REFLECTION_ALWAYS_MODE = 4
+internal const val GUIDE_RAYS_MODE = 8
 private const val NO_BOUNCES_MODE = 512
 private const val BOUNCE_NEE_MODE = 1024
 internal const val SHARC_MODE = 2048
@@ -124,7 +126,9 @@ object HardwarePathTracer : AutoCloseable {
             (if (bounces <= 0) NO_BOUNCES_MODE else 0) or
             (if (lights && bounces > 0 && LuminaConfig.neeMaxBounce > 0) BOUNCE_NEE_MODE else 0) or
             (if (sharc) SHARC_MODE else 0) or
-            (if (multiSample) MULTI_SAMPLE_MODE else 0)
+            (if (multiSample) MULTI_SAMPLE_MODE else 0) or
+            (if (LuminaConfig.reflectionGuides.shadeAlways) REFLECTION_ALWAYS_MODE else 0) or
+            (if (rrGuides && LuminaConfig.reflectionGuides.guideRays) GUIDE_RAYS_MODE else 0)
 
     @JvmStatic
     fun clearTexturesAfterAtlasDrain() {

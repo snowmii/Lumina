@@ -36,10 +36,9 @@ void writeMissGuides(ivec2 pixel, ivec2 size, vec3 throughput, bool hadTir, bool
         } else if (crossedDielectric) {
             storeRrGuides(pixel, 0.0, normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0)), 0.0,
                 throughput, vec3(aux), 0.0);
-            writeSpecularGuideStart(pixel, totalBounceLimit() > 0, imageLoad(specularHitDistance, pixel).z);
         } else {
             writePrimaryRrGuides(pixel, missVertex(), 0.0, true);
-            writeSpecularGuideStart(pixel, false, 0.0);
+            clearSpecularGuide(pixel);
         }
     }
     writePrimaryFeedback(pixel, size, 0.0);
@@ -64,11 +63,9 @@ AtFeedback writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 t
             bool dielectricGuide = aux > 0.0;
             storeRrSurfaceGuides(pixel, vertex.shadingNormal, dielectricGuide ? 0.0 : rrMaterialRoughness(vertex),
                 diffuse, specular, dot(vertex.emission, vertex.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0);
-            writeSpecularGuideStart(pixel, totalBounceLimit() > 0 && (dielectricGuide || specularGuideSurface(vertex)),
-                dielectricGuide ? imageLoad(specularHitDistance, pixel).z : 0.0);
         } else {
             writePrimaryRrGuides(pixel, vertex, primaryDepth, false);
-            writeSpecularGuideStart(pixel, totalBounceLimit() > 0 && specularGuideSurface(vertex), 0.0);
+            clearSpecularGuide(pixel);
         }
     }
     return readPrimaryFeedback(pixel, size, primaryDepth);
@@ -85,6 +82,10 @@ void main() {
     }
 
     bool emitRefl = false;
+    bool emitGuide = false;
+    vec3 guideOrigin;
+    vec3 guideDir;
+    float guideUnfolded;
     bool walkPending = false;
     bool emitIndirect = false;
     uint nextFlags;
@@ -235,11 +236,20 @@ void main() {
                     }
                 }
             }
+            if (guideRays && stepSample() == 0u && hasContinuation && !crossedDielectric && !emitRefl
+                    && luminaGlossy(vertex.material)) {
+                guideDir = reflect(-vertex.outgoing, vertex.shadingNormal);
+                emitGuide = dot(guideDir, vertex.geometricNormal) > 0.0;
+                guideOrigin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, guideDir);
+                guideUnfolded = vertex.distance;
+            }
         }
     }
 
     pathAppendRefl(emitRefl, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
         nextCone, nextThroughput, nextMisPdf, nextUnfolded);
+    pathAppendReflGuide(emitGuide, pixel, (flags & PATH_IN_MEDIUM) != 0u ? PATH_IN_MEDIUM : 0u,
+        guideOrigin, guideDir, guideUnfolded);
     pathAppendWalk(walkPending);
     pathAppendIndirect(emitIndirect, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
         nextCone, nextThroughput, nextMisPdf);

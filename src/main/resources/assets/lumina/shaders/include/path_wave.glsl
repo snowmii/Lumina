@@ -7,6 +7,8 @@
 layout(constant_id = 0) const uint atMode = 0u;
 layout(push_constant) uniform PathStep { uint pathStep; };
 const bool rrGuides = (atMode & 2u) != 0u;
+const bool reflectionAlways = (atMode & 4u) != 0u;
+const bool guideRays = (atMode & 10u) == 10u;
 const bool noBounces = (atMode & 512u) != 0u;
 const bool bounceNee = (atMode & 1024u) != 0u;
 const bool sharcMode = (atMode & 2048u) != 0u;

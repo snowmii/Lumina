@@ -2,10 +2,6 @@
 #define LUMINA_SPECULAR_MOTION_GLSL
 
 const float LUMINA_SPECULAR_SKY = 65504.0;
-const float SPECULAR_GUIDE_NONE = 0.0;
-const float SPECULAR_GUIDE_HOLE = 1.0;
-const float SPECULAR_GUIDE_SAMPLED = 2.0;
-const float SPECULAR_GUIDE_MIRROR = 3.0;
 const int SPECULAR_GUIDE_HOPS = 4;
 
 vec4 luminaSpecularClip(vec3 eye, vec3 direction, float unfoldedDistance,

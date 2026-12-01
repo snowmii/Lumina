@@ -67,6 +67,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
                 0, 1, 1, 0,
                 0, 1, 1, 0,
                 0, 1, 1, 0,
+                0, 1, 1, 0,
             )
             VK10.vkCmdUpdateBuffer(
                 commandBuffer,
@@ -85,7 +86,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         Math.multiplyExact(paddedPixels(width, height), PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
 
     private companion object {
-        const val PATH_HEADER_BYTES = 48L
+        const val PATH_HEADER_BYTES = 64L
     }
 
     internal var sharc: SharcCache? = null

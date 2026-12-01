@@ -32,6 +32,19 @@ enum class SelfMode(val id: String) {
     }
 }
 
+/** How glass and water reflections are traced and guided for DLSS-RR; see docs/stable-reflection-guides.md. */
+enum class ReflectionGuideMode(val id: String, val shadeAlways: Boolean, val guideRays: Boolean) {
+    ALWAYS("always", shadeAlways = true, guideRays = true),
+    STABLE("stable", shadeAlways = false, guideRays = true),
+    FRESNEL("fresnel", shadeAlways = false, guideRays = false);
+
+    val translationKey: String get() = "options.lumina.reflection_guides.$id"
+
+    companion object {
+        fun byId(id: String?): ReflectionGuideMode = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: STABLE
+    }
+}
+
 private const val FLOATING_TEXT_MODE = "floatingTextMode"
 private const val SELF_MODE = "selfMode"
 
@@ -146,6 +159,7 @@ object LuminaConfig {
     var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES
         set(value) { field = value.coerceIn(MIN_TAKER_SAMPLES, MAX_TAKER_SAMPLES) }
     var russianRoulette = true
+    var reflectionGuides = ReflectionGuideMode.STABLE
     var mipBias = true
     var sharc = false
     var wetSurfaces = true
@@ -203,6 +217,7 @@ object LuminaConfig {
             json.get("neeAtHistoryDropoff")?.asDouble?.let { neeAtHistoryDropoff = it }
             (json.get("neeMaxBounce") ?: json.get("sunNeeMaxBounce"))?.asInt?.let { neeMaxBounce = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
+            json.get("reflectionGuides")?.asString?.let { reflectionGuides = ReflectionGuideMode.byId(it) }
             json.get("mipBias")?.asBoolean?.let { mipBias = it }
             json.get("sharc")?.asBoolean?.let { sharc = it }
             json.get("wetSurfaces")?.asBoolean?.let { wetSurfaces = it }
@@ -255,6 +270,7 @@ object LuminaConfig {
             addProperty("neeAtHistoryDropoff", neeAtHistoryDropoff)
             addProperty("neeMaxBounce", neeMaxBounce)
             addProperty("russianRoulette", russianRoulette)
+            addProperty("reflectionGuides", reflectionGuides.id)
             addProperty("mipBias", mipBias)
             addProperty("sharc", sharc)
             addProperty("wetSurfaces", wetSurfaces)
