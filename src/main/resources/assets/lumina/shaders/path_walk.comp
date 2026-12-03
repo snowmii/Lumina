@@ -21,7 +21,6 @@ void main() {
     vec2 indCone = vec2(0.0);
     vec3 indThroughput = vec3(0.0);
     float indMisPdf = 0.0;
-    uint indMisSpot = WG_NONE;
 
     if (bound) {
         pathPixel = pathWalkPixel(slot);
@@ -42,8 +41,8 @@ void main() {
         if (atEnabled()) {
             luminaInMedium = exitInMedium;
             PathVertex vertex = subsurfaceExitVertex(exitPos, exitNormal);
-            vec3 direct = pathEvaluateInlineNee(vertex, cone.y, max(traceParams.x, 0.001),
-                diffuseLimit > 0, diffuseLimit > 0, seed, indMisSpot);
+            vec3 direct = pathEvaluateInlineNee(vertex, max(traceParams.x, 0.001),
+                diffuseLimit > 0, diffuseLimit > 0, seed);
             if (direct != vec3(0.0) && luminaFinite(throughput * direct)) {
                 pathStoreVec3(PATH_RADIANCE, pathLoadVec3(PATH_RADIANCE) + throughput * direct);
             }
@@ -70,5 +69,5 @@ void main() {
     }
 
     pathAppendIndirect(emitIndirect, pixel, indFlags, indSeed, indOrigin, indDir,
-        indCone, indThroughput, indMisPdf, indMisSpot);
+        indCone, indThroughput, indMisPdf);
 }

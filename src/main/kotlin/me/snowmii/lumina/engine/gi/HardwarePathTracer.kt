@@ -180,9 +180,7 @@ object HardwarePathTracer : AutoCloseable {
     internal fun discardRadiance() { radianceReadback?.discardCompleted() }
 
     internal fun sectionsChanged(sectionKeys: List<Long>) {
-        if (sectionKeys.isEmpty()) return
-        state?.sharc?.markSectionsChanged(sectionKeys)
-        state?.worldGrid?.markSectionsChanged(sectionKeys)
+        if (sectionKeys.isNotEmpty()) state?.sharc?.markSectionsChanged(sectionKeys)
     }
 
     fun invalidate() {
@@ -213,7 +211,6 @@ object HardwarePathTracer : AutoCloseable {
         if (directory == lastShaderDir || context == null) return
         awaitBackgroundCompile()
         state?.sharc?.invalidate()
-        state?.worldGrid?.invalidate()
         val active = pipelines ?: return
         val swapped = active.standalone.mapNotNull { swapShader(it, directory) } +
             active.wave.reloadShaders({ swapShader(it, directory) }, { rt, stage -> swapRtShader(rt, stage, directory) })
@@ -282,7 +279,6 @@ object HardwarePathTracer : AutoCloseable {
                 }
                 val referenceComplete = referenceTarget != null && activeState.reference.progress.samplesThisFrame(referenceTarget) == 0
                 val lights = if (referenceComplete) null else activeState.lightsForFrame(LuminaConfig.neeAt && frame.neeAtScene != null)
-                val worldGrid = activeState.worldGridForFrame(lights != null)
                 val sharc = activeState.sharcForFrame(LuminaConfig.sharc && referenceTarget == null &&
                     frame.takerMaxBounces > 0 && LuminaConfig.diffuseMaxBounces > 0)
                 if (radianceReadback == null) radianceReadback = RadianceReadback(activeContext)
@@ -336,11 +332,6 @@ object HardwarePathTracer : AutoCloseable {
                         activeState.clearPrimaryHitsIfNeeded(commandBuffer)
                         val changed = sharc?.prepare(commandBuffer) ?: 0
                         prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
-                        worldGrid?.prepare(commandBuffer, frame, requireNotNull(frame.neeAtScene))
-                        extraStorageMap[PathTraceLayout.WORLD_GRID_BINDING] =
-                            StorageBufferBinding(worldGrid?.handle() ?: activeState.unusedStorage.handle())
-                        extraStorageMap[PathTraceLayout.WORLD_GRID_CHANGES_BINDING] =
-                            StorageBufferBinding(worldGrid?.changesHandle() ?: activeState.unusedStorage.handle())
                         changed
                     }
                     bindingOwner.writeSettings(settings)
@@ -392,12 +383,6 @@ object HardwarePathTracer : AutoCloseable {
                         active.sharcResolve.useSettingsOf(bindingOwner)
                         active.sharcResolve.dispatchGroups(commandBuffer, SharcCache.CAPACITY / SharcCache.RESOLVE_GROUP_SIZE, 1,
                             phase = sharcChangedCount)
-                    }
-
-                    if (worldGrid != null && !referenceComplete) LuminaFrameProfiler.gpu(commandBuffer, "g-world-grid-resolve").use {
-                        recordIndirectBarrier(commandBuffer)
-                        active.worldGridResolve.useSettingsOf(bindingOwner)
-                        active.worldGridResolve.dispatchIndirect(commandBuffer, worldGrid.handle(), WorldGrid.RESOLVE_ARGS_OFFSET)
                     }
 
                     if (!referenceComplete) accelerationBindings.recordProxyReadback(commandBuffer)
@@ -711,7 +696,6 @@ object HardwarePathTracer : AutoCloseable {
         val environment: HardwareRayPipeline
         val sky: HardwareRayPipeline
         val sharcResolve: HardwareRayPipeline
-        val worldGridResolve: HardwareRayPipeline
         val primaryDepth: HardwareRayPipeline
         val specularMotion: HardwareRayPipeline
         val standalone: List<HardwareRayPipeline>
@@ -731,10 +715,9 @@ object HardwarePathTracer : AutoCloseable {
                 environment = create("nee_at_environment")
                 sky = create("sky_cache_build")
                 sharcResolve = create("sharc_resolve")
-                worldGridResolve = create("world_grid_resolve")
                 primaryDepth = create("primary_depth")
                 specularMotion = create("path_specular_motion")
-                standalone = listOf(neeAtPrepare, environment, sky, sharcResolve, worldGridResolve, primaryDepth, specularMotion)
+                standalone = listOf(neeAtPrepare, environment, sky, sharcResolve, primaryDepth, specularMotion)
             } catch (failure: Throwable) {
                 close()
                 throw failure

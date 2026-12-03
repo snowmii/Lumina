@@ -82,7 +82,6 @@ void main() {
     vec2 nextCone;
     vec3 nextThroughput;
     float nextMisPdf;
-    uint nextMisSpot = WG_NONE;
     float nextUnfolded;
 
     if (inBounds && (flags & PATH_ALIVE) != 0u) {
@@ -172,8 +171,8 @@ void main() {
             if (!walkPending) {
                 bool currentNee = atEnabled() && !luminaExactDelta(vertex.material);
                 if (currentNee && neeScale > 0.0) {
-                    vec3 direct = pathEvaluateInlineNee(vertex, coneWidth, max(traceParams.x, 0.001),
-                        hasContinuation, diffuseContinues, seed, nextMisSpot);
+                    vec3 direct = pathEvaluateInlineNee(vertex, max(traceParams.x, 0.001),
+                        hasContinuation, diffuseContinues, seed);
                     if (luminaFinite(direct)) radiance += throughput * neeScale * direct;
                 }
                 pathStoreVec3(PATH_RADIANCE, radiance);
@@ -219,10 +218,10 @@ void main() {
     }
 
     pathAppendRefl(emitRefl, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
-        nextCone, nextThroughput, nextMisPdf, nextMisSpot, nextUnfolded);
+        nextCone, nextThroughput, nextMisPdf, nextUnfolded);
     pathAppendReflGuide(emitGuide, pixel, (flags & PATH_IN_MEDIUM) != 0u ? PATH_IN_MEDIUM : 0u,
         guideOrigin, guideDir, guideUnfolded);
     pathAppendWalk(walkPending);
     pathAppendIndirect(emitIndirect, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
-        nextCone, nextThroughput, nextMisPdf, nextMisSpot);
+        nextCone, nextThroughput, nextMisPdf);
 }

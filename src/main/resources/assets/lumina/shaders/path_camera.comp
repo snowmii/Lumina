@@ -321,5 +321,5 @@ void main() {
     }
 
     pathAppendRefl(emitRefl, pixel, reflFlags, reflSeed, reflOrigin, reflDir,
-        reflConeArg, reflWeight, 0.0, WG_NONE, reflUnfolded);
+        reflConeArg, reflWeight, 0.0, reflUnfolded);
 }

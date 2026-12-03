@@ -28,7 +28,6 @@ void main() {
         unpackHalf2x16(throughputZ).x
     );
     float misPdf = uintBitsToFloat(primaryHits[pathReflIndex(REFL_MIS_PDF, slot)]);
-    uint misSpot = primaryHits[pathReflIndex(REFL_MIS_SPOT, slot)];
     float unfolded = uintBitsToFloat(primaryHits[pathReflIndex(REFL_UNFOLDED, slot)]);
 
     bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
@@ -84,7 +83,7 @@ void main() {
                 vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
                 writeReflectedSkyGuide(pixel, camDir, true, imageLoad(outputDepth, pixel).r);
             }
-            radiance += throughput * pathEvaluateSkyMis(dir, lightListMis, misPdf, misSpot);
+            radiance += throughput * pathEvaluateSkyMis(dir, lightListMis, misPdf);
             break;
         }
 
@@ -120,17 +119,16 @@ void main() {
             writeReflectedRrGuides(pixel, camDir, unfolded, vertex, worldToVirtual, imageLoad(outputDepth, pixel).r);
         }
 
-        vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf, misSpot);
+        vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf);
         radiance += throughput * emitted;
 
         remaining -= hit.distance;
         if (remaining <= 0.0001 || !shaded) break;
 
         bool runNee = canNee && !luminaExactDelta(vertex.material);
-        uint vertexSpot = WG_NONE;
         if (runNee) {
-            vec3 direct = pathEvaluateInlineNee(vertex, footprint, remaining, hasNext,
-                diffuseEvents < diffuseLimit, seed, vertexSpot);
+            vec3 direct = pathEvaluateInlineNee(vertex, remaining, hasNext,
+                diffuseEvents < diffuseLimit, seed);
             if (luminaFinite(direct)) radiance += throughput * direct;
         }
         if (!hasNext) break;
@@ -151,7 +149,6 @@ void main() {
         dir = s.direction;
         lightListMis = runNee && s.misPdf > 0.0;
         misPdf = s.misPdf;
-        misSpot = vertexSpot;
         recordMirror = recordMirror && s.exactDelta && hop < SPECULAR_GUIDE_HOPS;
         if (recordMirror) worldToVirtual = luminaAppendMirror(worldToVirtual, vertex.shadingNormal);
     }

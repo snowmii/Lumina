@@ -81,7 +81,6 @@ void main() {
 
     bool lightListMis = false;
     float misPdf = 0.0;
-    uint misSpot = WG_NONE;
     vec3 previousPos = origin;
 
     for (int bounce = 0; bounce <= maxBounces; ++bounce) {
@@ -108,7 +107,7 @@ void main() {
             if (chainDepth > 0) transToNext[chainDepth - 1] *= segTrans;
             if (kind != LUMINA_NEAREST_TRIANGLE) {
                 if (kind == LUMINA_NEAREST_PROXY) return;
-                vec3 sky = pathEvaluateSkyMis(dir, lightListMis, misPdf, misSpot);
+                vec3 sky = pathEvaluateSkyMis(dir, lightListMis, misPdf);
                 if (chainDepth > 0) {
                     flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, sky);
                 }
@@ -130,7 +129,7 @@ void main() {
 
         vec3 hitEmitted = bounce == 0
             ? vertex.emission
-            : pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf, misSpot);
+            : pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf);
 
         remaining -= vertex.distance;
         coneWidth = footprint;
@@ -168,7 +167,6 @@ void main() {
 
         bool isLeaf = !pushCache && bounce >= maxBounces;
         vec3 direct = vec3(0.0);
-        uint vertexSpot = WG_NONE;
         if (atEnabled() && (pushCache || !luminaExactDelta(vertex.material))) {
             luminaInMedium = inMedium;
             PathVertex neeVertex = vertex;
@@ -177,7 +175,7 @@ void main() {
                 neeVertex.outgoing = vertex.geometricNormal;
                 neeVertex.material = luminaSurfaceFromPrimary(vec3(1.0), vec3(0.0), 1.0, 1.0);
             }
-            direct = pathEvaluateInlineNee(neeVertex, footprint, remaining, !isLeaf, !isLeaf, seed, vertexSpot);
+            direct = pathEvaluateInlineNee(neeVertex, remaining, !isLeaf, !isLeaf, seed);
             if (!luminaFinite(direct)) direct = vec3(0.0);
         }
 
@@ -201,7 +199,6 @@ void main() {
             dir = nextDir;
             lightListMis = atEnabled();
             misPdf = nDotL * LUMINA_INV_PI;
-            misSpot = vertexSpot;
             continue;
         }
 
@@ -236,6 +233,5 @@ void main() {
         dir = s.direction;
         lightListMis = atEnabled() && !luminaExactDelta(vertex.material) && s.misPdf > 0.0;
         misPdf = s.misPdf;
-        misSpot = vertexSpot;
     }
 }

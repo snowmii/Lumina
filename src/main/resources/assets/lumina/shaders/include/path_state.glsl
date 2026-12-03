@@ -26,9 +26,8 @@ const uint REFL_CONE = 7u;
 const uint REFL_THROUGHPUT = 8u;
 const uint REFL_MIS_PDF = 10u;
 const uint REFL_UNFOLDED = 11u;
-const uint REFL_MIS_SPOT = 12u;
 
-const uint PATH_INDIRECT_ROW = 31u;
+const uint PATH_INDIRECT_ROW = 30u;
 const uint IND_PIXEL = 0u;
 const uint IND_FLAGS = 1u;
 const uint IND_SEED = 2u;
@@ -37,9 +36,8 @@ const uint IND_DIRECTION = 6u;
 const uint IND_CONE = 7u;
 const uint IND_THROUGHPUT = 8u;
 const uint IND_MIS_PDF = 10u;
-const uint IND_MIS_SPOT = 11u;
 
-const uint PATH_STATE_WORDS = 43u;
+const uint PATH_STATE_WORDS = 41u;
 const uint PATH_LIST_COUNT = 3u;
 
 const uint PATH_CODE_MISS = 0xFFFFFFFFu;
@@ -195,7 +193,7 @@ void pathStoreReflRay(uint slot, ivec2 coord, uint flags, vec3 origin, vec3 dir,
 }
 
 void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
-    vec3 throughput, float misPdf, uint misSpot, float unfolded) {
+    vec3 throughput, float misPdf, float unfolded) {
     uint slot = pathListReserve(emit, pathReflArgs());
     if (!emit) return;
     vec3 clampedThroughput = min(throughput, vec3(65504.0));
@@ -206,7 +204,6 @@ void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, 
     primaryHits[pathReflIndex(REFL_THROUGHPUT + 1u, slot)] =
         packHalf2x16(vec2(clampedThroughput.z, 0.0));
     primaryHits[pathReflIndex(REFL_MIS_PDF, slot)] = floatBitsToUint(misPdf);
-    primaryHits[pathReflIndex(REFL_MIS_SPOT, slot)] = misSpot;
 }
 
 void pathAppendReflGuide(bool emit, ivec2 coord, uint flags, vec3 origin, vec3 dir, float unfolded) {
@@ -215,7 +212,7 @@ void pathAppendReflGuide(bool emit, ivec2 coord, uint flags, vec3 origin, vec3 d
 }
 
 void pathAppendIndirect(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
-    vec3 throughput, float misPdf, uint misSpot) {
+    vec3 throughput, float misPdf) {
     uint slot = pathListReserve(emit, pathIndirectArgs());
     if (!emit) return;
     vec3 clampedThroughput = min(throughput, vec3(65504.0));
@@ -231,7 +228,6 @@ void pathAppendIndirect(bool emit, ivec2 coord, uint flags, uint seed, vec3 orig
     primaryHits[pathIndirectIndex(IND_THROUGHPUT + 1u, slot)] =
         packHalf2x16(vec2(clampedThroughput.z, 0.0));
     primaryHits[pathIndirectIndex(IND_MIS_PDF, slot)] = floatBitsToUint(misPdf);
-    primaryHits[pathIndirectIndex(IND_MIS_SPOT, slot)] = misSpot;
 }
 #endif
 

@@ -287,7 +287,7 @@ void main() {
         dot(moon, -sunDirection.xyz), luminaLuminance(atMoonRadiance(-sunDirection.xyz)) * (atMoonRadiance(-moon) == vec3(0.0) ? 1.0 : 0.0));
 }
 ''')))
-    at_point = nee_at[nee_at.index("struct AtPoint"):nee_at.index("ivec3 atWorldBlock(")]
+    at_point = nee_at[nee_at.index("struct AtPoint"):nee_at.index("float atEndpointWeight(")]
     probes = compute("\n".join(("#version 430", local_size, prefix, data, at_point,
                                 function(nee_at, "bool atSampleBlockPoint("), '''
 uniform vec3 position;

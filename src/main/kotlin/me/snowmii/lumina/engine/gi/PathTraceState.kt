@@ -107,17 +107,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         return null
     }
 
-    internal var worldGrid: WorldGrid? = null
-        private set
-
-    internal fun worldGridForFrame(enabled: Boolean): WorldGrid? {
-        if (enabled) return worldGrid ?: WorldGrid(context).also { worldGrid = it }
-        val previous = worldGrid ?: return null
-        worldGrid = null
-        context.retire(context.lastSubmittedToken(), previous::close)
-        return null
-    }
-
     internal fun lightsForFrame(enabled: Boolean): NeeAtLights? {
         if (enabled) return neeAtLights ?: NeeAtLights(context).also { neeAtLights = it }
         val previous = neeAtLights ?: return null
@@ -132,7 +121,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         reference.invalidate()
         neeAtLights?.invalidate()
         sharc?.invalidate()
-        worldGrid?.invalidate()
     }
 
     override fun close() {
@@ -141,8 +129,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         neeAtLights = null
         sharc?.close()
         sharc = null
-        worldGrid?.close()
-        worldGrid = null
         skyCache.close()
         primaryHits?.close()
         primaryHits = null

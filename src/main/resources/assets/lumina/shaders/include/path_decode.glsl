@@ -35,14 +35,12 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     }
 }
 
-vec3 pathEvaluateInlineNee(PathVertex vertex, float footprint, float remaining, bool hasContinuation,
-    bool diffuseContinues, inout uint seed, out uint misSpot) {
-    WgPoint point = wgPoint(vertex.position, vertex.geometricNormal, footprint, seed);
-    misSpot = wgSamplingSpot(point);
+vec3 pathEvaluateInlineNee(PathVertex vertex, float remaining, bool hasContinuation, bool diffuseContinues,
+    inout uint seed) {
     AtLightSample chosen;
     float ratio;
     if (!atChooseLight(vertex.position, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
-        vertex.material, remaining, atCandidateCount(), misSpot, chosen, ratio, seed)) {
+        vertex.material, remaining, atCandidateCount(), chosen, ratio, seed)) {
         return vec3(0.0);
     }
     vec3 direct = atShadeChosen(chosen, ratio, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
@@ -51,32 +49,26 @@ vec3 pathEvaluateInlineNee(PathVertex vertex, float footprint, float remaining, 
     vec3 transmittance = atShadowTransmittance(vertex.position, vertex.geometricNormal, chosen, remaining);
     if (transmittance == vec3(0.0)) return vec3(0.0);
     vec3 contribution = direct * transmittance;
-    if (!luminaFinite(contribution)) return vec3(0.0);
-    float globalPdf = atLightPdf(chosen.light);
-    if (globalPdf > 0.0) {
-        float average = dot(contribution, vec3(1.0 / 3.0));
-        wgFeedback(point, atLightKey(chosen.light), average / pow(globalPdf, WG_FEEDBACK_PDF_POWER), seed);
-    }
-    return contribution;
+    return luminaFinite(contribution) ? contribution : vec3(0.0);
 }
 
-vec3 pathEvaluateSkyMis(vec3 direction, bool lightListMis, float misPdf, uint misSpot) {
+vec3 pathEvaluateSkyMis(vec3 direction, bool lightListMis, float misPdf) {
     vec3 skyEnv, moon, sun;
     evaluateSkyComponents(direction, skyEnv, moon, sun);
     if (!lightListMis || !atEnabled()) return skyEnv + moon + sun;
-    vec3 radiance = skyEnv * atEndpointWeight(atEnvironmentLight(direction), AT_ENV_PATCH_PDF, misPdf, misSpot);
-    if (dot(moon, moon) > 0.0) radiance += moon * atEndpointWeight(AT_MOON, atDiscPdf(), misPdf, misSpot);
-    if (dot(sun, sun) > 0.0) radiance += sun * atEndpointWeight(AT_SUN, atDiscPdf(), misPdf, misSpot);
+    vec3 radiance = skyEnv * atEndpointWeight(atEnvironmentLight(direction), AT_ENV_PATCH_PDF, misPdf);
+    if (dot(moon, moon) > 0.0) radiance += moon * atEndpointWeight(AT_MOON, atDiscPdf(), misPdf);
+    if (dot(sun, sun) > 0.0) radiance += sun * atEndpointWeight(AT_SUN, atDiscPdf(), misPdf);
     return radiance;
 }
 
 vec3 pathEvaluateEmissionMis(LuminaBounceHit hit, vec3 emitted, vec3 previousPos,
-    bool lightListMis, float misPdf, uint misSpot) {
+    bool lightListMis, float misPdf) {
     if (!(dot(emitted, emitted) > 0.0) || !atEnabled() || !lightListMis) return emitted;
     float solidAnglePdf;
     uint light = atHitLight(hit, previousPos, solidAnglePdf);
     if (light == AT_NONE) return emitted;
-    return emitted * atEndpointWeight(light, solidAnglePdf, misPdf, misSpot);
+    return emitted * atEndpointWeight(light, solidAnglePdf, misPdf);
 }
 
 bool sharcDiffuseSurface(LuminaBounceHit hit, PathVertex vertex) {

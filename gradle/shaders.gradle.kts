@@ -82,7 +82,6 @@ val productionShaderTasks = listOf(
     registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
     registerComputeShader("compileSharcUpdateShader", "sharc_update.comp"),
     registerComputeShader("compileSharcResolveShader", "sharc_resolve.comp"),
-    registerComputeShader("compileWorldGridResolveShader", "world_grid_resolve.comp"),
     registerComputeShader("compilePrimaryDepthShader", "primary_depth.comp"),
     registerComputeShader("compileSkyCacheShader", "sky_cache_build.comp"),
     registerComputeShader("compileExposureMeterShader", "exposure_meter.comp", withIncludes = false),

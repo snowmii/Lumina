@@ -3,7 +3,6 @@
 
 #include "nee_at_data.glsl"
 #include "nee_at_visibility.glsl"
-#include "world_grid.glsl"
 
 struct AtLightSample {
     uint light;
@@ -25,51 +24,9 @@ struct AtPoint {
     vec2 pixelUv;
 };
 
-ivec3 atWorldBlock(vec3 position) { return sceneData.xyz * 16 + ivec3(floor(position)); }
-
-uvec2 atLightKey(uint light) {
-    if (light < AT_DISTANT) return uvec2(light, WG_KEY_FIXED);
-    uint lb = atLightBase(light);
-    uint moving = light >= AT_DISTANT + atHdr(1) ? WG_KEY_MOVING : 0u;
-    return uvec2((at[lb] & 0xFFFFu) | (at[lb + 2u] << 16u), (at[lb + 1u] & 0xFFFFu) | WG_KEY_BLOCK | moving);
-}
-
-int atUnwrap16(uint packed, int near) { return near + (int((packed - uint(near)) << 16u) >> 16); }
-
-uint atKeyLight(uvec2 key, ivec3 near) {
-    if ((key.y & WG_KEY_FIXED) != 0u) return key.x < AT_DISTANT ? key.x : AT_NONE;
-    if ((key.y & WG_KEY_BLOCK) == 0u) return AT_NONE;
-    bool moving = (key.y & WG_KEY_MOVING) != 0u;
-    uint hashBase = atHdr(moving ? 10 : 8);
-    if (hashBase == 0u) return AT_NONE;
-    uint hashMask = atHdr(moving ? 11 : 9);
-    ivec3 block = ivec3(atUnwrap16(key.x, near.x), atUnwrap16(key.y, near.y), atUnwrap16(key.x >> 16u, near.z));
-    uint entries = hashBase + hashMask + 1u;
-    uint link = at[hashBase + (atHash(block) & hashMask)];
-    while (link != 0u) {
-        uint e = entries + (link - 1u) * 2u;
-        uint blockLight = at[atGroupBase(at[e])];
-        link = at[e + 1u];
-        uint lb = atHdr(2) + blockLight * AT_LIGHT_WORDS;
-        if (ivec3(at[lb], at[lb + 1u], at[lb + 2u]) == block) return AT_DISTANT + blockLight;
-    }
-    return AT_NONE;
-}
-
-int atLocalCount(uint spot, int count) {
-    return spot == WG_NONE ? 0 : int(float(count - 1) * WG_LOCAL_RATIO + 0.75);
-}
-
-float atSelectionPdf(uint light, uint spot, int count) {
-    if (light >= atCount()) return 0.0;
-    int localCount = atLocalCount(spot, count);
-    float local = localCount > 0 ? float(localCount) * wgLocalPdf(spot, atLightKey(light)) : 0.0;
-    return (local + float(count - localCount) * atLightPdf(light)) / float(count);
-}
-
-float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint spot) {
+float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf) {
     if (!(bsdfPdf > 0.0) || light >= atCount() || !atEnabled()) return 1.0;
-    float q = atSelectionPdf(light, spot, atCandidateCount()) * solidAnglePdf;
+    float q = atLightPdf(light) * solidAnglePdf;
     return bsdfPdf / (bsdfPdf + q);
 }
 
@@ -178,7 +135,7 @@ bool atSamplePoint(uint light, vec3 position, vec3 geometricNormal, bool backSid
 }
 
 bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
-    float remaining, int count, uint spot, out AtLightSample chosen, out float ratio, inout uint seed) {
+    float remaining, int count, out AtLightSample chosen, out float ratio, inout uint seed) {
     chosen.light = AT_NONE;
     chosen.direction = vec3(0.0);
     chosen.distance = 0.0;
@@ -201,18 +158,9 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
     float sum = 0.0, chosenWeight = 0.0;
     uint chosenLight = AT_NONE;
     uint chosenSeed = 0u;
-    int globalCount = count - atLocalCount(spot, count);
-    ivec3 near = atWorldBlock(position);
     for (int i = 0; i < count; ++i) {
-        uint light;
-        if (i < globalCount) {
-            light = atSampleProxy(luminaNextFloat(seed));
-        } else {
-            float localPdf;
-            light = atKeyLight(wgSampleLocal(spot, luminaNextFloat(seed), localPdf), near);
-            if (light >= atCount()) continue;
-        }
-        float selectionPdf = atSelectionPdf(light, spot, count);
+        uint light = atSampleProxy(luminaNextFloat(seed));
+        float selectionPdf = atLightPdf(light);
         if (!(selectionPdf > 0.0)) continue;
         uint candidateSeed = seed;
         AtPoint point;
@@ -238,7 +186,7 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
     chosen.direction = point.direction;
     chosen.distance = chosenLight >= AT_DISTANT ? point.distance : remaining;
     chosen.radianceOverPdf = point.radianceOverPdf;
-    chosen.misBasePdf = atSelectionPdf(chosenLight, spot, count);
+    chosen.misBasePdf = atLightPdf(chosenLight);
     chosen.effectivePdf = chosen.misBasePdf * float(count);
     if (chosenLight >= AT_DISTANT) {
         chosen.emitted = atTableEmission(point.table, point.pixelUv);
