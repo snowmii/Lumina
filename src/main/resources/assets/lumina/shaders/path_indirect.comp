@@ -1,39 +1,17 @@
 #version 460
 #extension GL_EXT_ray_query : require
+#extension GL_EXT_ray_tracing : require
 #extension GL_EXT_shader_atomic_float : require
-#extension GL_KHR_shader_subgroup_ballot : require
-layout(local_size_x = 64) in;
 #define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
-#define LUMINA_MAX_NEE_CANDIDATES 2
 #define LUMINA_SINGLE_MIP_FILTER
 #include "include/path_wave.glsl"
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"
 
-void flushSharcChain(inout uint e0, inout uint e1, inout uint e2,
-    uvec2 w1, uvec2 r1, uvec2 w2, uvec2 r2, vec3 tail) {
-    if (luminaFinite(tail)) {
-        if (e2 != SHARC_NONE) {
-            sharcAddSample(e2, tail);
-            tail = sharcUnpackHalf3(r2) + sharcUnpackHalf3(w2) * tail;
-        }
-        if (e1 != SHARC_NONE) {
-            sharcAddSample(e1, tail);
-            tail = sharcUnpackHalf3(r1) + sharcUnpackHalf3(w1) * tail;
-        }
-        if (e0 != SHARC_NONE) {
-            sharcAddSample(e0, tail);
-        }
-    }
-    e0 = SHARC_NONE;
-    e1 = SHARC_NONE;
-    e2 = SHARC_NONE;
-}
-
 void main() {
     ivec2 size = imageSize(outputColor);
     pathBindSize(size);
-    uint slot = gl_GlobalInvocationID.x;
+    uint slot = gl_LaunchIDEXT.x;
     if (slot >= primaryHits[pathIndirectArgs() + PATH_LIST_COUNT]) return;
 
     ivec2 pixel = pathUnpackPixel(primaryHits[pathIndirectIndex(IND_PIXEL, slot)]);
@@ -49,37 +27,23 @@ void main() {
     vec2 cone = unpackHalf2x16(primaryHits[pathIndirectIndex(IND_CONE, slot)]);
     float coneSpread = cone.x;
     float coneWidth = cone.y;
+    uint throughputZ = primaryHits[pathIndirectIndex(IND_THROUGHPUT + 1u, slot)];
     vec3 throughput = vec3(
         unpackHalf2x16(primaryHits[pathIndirectIndex(IND_THROUGHPUT, slot)]),
-        unpackHalf2x16(primaryHits[pathIndirectIndex(IND_THROUGHPUT + 1u, slot)]).x
+        unpackHalf2x16(throughputZ).x
     );
     float misPdf = uintBitsToFloat(primaryHits[pathIndirectIndex(IND_MIS_PDF, slot)]);
+    uint misSpot = primaryHits[pathIndirectIndex(IND_MIS_SPOT, slot)];
     vec3 radiance = vec3(0.0);
     float remaining = max(traceParams.x, 0.001);
 
-    uint trainEntry0 = SHARC_NONE;
-    uint trainEntry1 = SHARC_NONE;
-    uint trainEntry2 = SHARC_NONE;
-    uvec2 linkWeight1 = uvec2(0u);
-    uvec2 linkRad1 = uvec2(0u);
-    uvec2 linkWeight2 = uvec2(0u);
-    uvec2 linkRad2 = uvec2(0u);
-    vec3 segWeight = vec3(1.0);
-    vec3 segRad = vec3(0.0);
-    bool hasDisplay = false;
-    uvec2 displayRadiance = uvec2(0u);
-
     bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
     bool lightListMis = (flags & PATH_LIGHT_LIST_MIS) != 0u;
-    bool localAvailable = (flags & PATH_NEE_LOCAL) != 0u;
     int diffuseEvents = int(pathCounter(flags, PATH_DIFFUSE_EVENTS_SHIFT));
 
     int totalLimit = totalBounceLimit();
     int diffuseLimit = clamp(int(traceParams.z + 0.5), 0, totalLimit);
-    int neeMaxBounce = int((uint(lightParams.z) >> 24u) & 255u);
-    uint sharcHash = sharcMode ? sharcTileHash(uvec2(pixel), uint(samplingInfo.y)) : 1u;
-    bool sharcTrainWarm = sharcMode && (sharcHash & 15u) == 0u;
-    bool sharcTrainCold = sharcMode && (sharcHash & 3u) == 0u;
+    int neeMaxBounce = lightParams.z;
     float blockLightIntensity = max(cameraOffset.w, 0.0);
 
     for (int bounce = 1; bounce <= totalLimit; ++bounce) {
@@ -94,43 +58,32 @@ void main() {
                 terminated = true;
                 break;
             }
-            vec3 dielecAtten;
+            vec3 reflectionNormal;
             if (!pathStepIndirectDielectric(nearest, origin, dir, previousPos, throughput,
-                    coneWidth, coneSpread, inMedium, lightListMis, seed, dielecAtten)) {
+                    coneWidth, coneSpread, inMedium, lightListMis, seed, reflectionNormal)) {
                 terminated = true;
                 break;
             }
-            if (sharcMode && trainEntry0 != SHARC_NONE) segWeight *= dielecAtten;
         }
-        if (terminated) {
-            trainEntry0 = SHARC_NONE;
-            trainEntry1 = SHARC_NONE;
-            trainEntry2 = SHARC_NONE;
+        if (terminated) break;
+
+        if (kind != LUMINA_NEAREST_TRIANGLE) {
+            radiance += throughput * pathEvaluateSkyMis(dir, lightListMis, misPdf, misSpot);
             break;
         }
 
-        if (kind != LUMINA_NEAREST_TRIANGLE) {
-            if (kind == LUMINA_NEAREST_PROXY && sharcMode) {
-                trainEntry0 = SHARC_NONE;
-                trainEntry1 = SHARC_NONE;
-                trainEntry2 = SHARC_NONE;
-            }
-            vec3 sky = pathEvaluateSkyMis(dir, pixel, lightListMis, localAvailable, misPdf);
-            radiance += throughput * sky;
-            if (sharcMode && trainEntry0 != SHARC_NONE) segRad += segWeight * sky;
-            break;
-        }
+        float footprint = coneWidth + nearest.t * coneSpread;
 
         bool hasNext = bounce < totalLimit;
         bool nextNee = atEnabled() && bounceNee && bounce <= neeMaxBounce;
-        float footprint = coneWidth + nearest.t * coneSpread;
-        bool sharcSurface = sharcMode && nearest.instanceId < terrainInstanceCount;
-        float sharcCamDist = sharcSurface ? distance(cameraOffset.xyz, origin + dir * nearest.t) : 0.0;
-        bool sharcCanQuery = sharcSurface && sharcFootprintEligible(sharcCamDist, footprint);
-        bool pathEnds = bounce >= totalLimit || diffuseEvents >= diffuseLimit;
-        bool sharcCanTrain = sharcSurface && sharcTrainCold && !pathEnds;
-        bool sharcNeeded = sharcCanQuery || sharcCanTrain;
-        bool shaded = hasNext || nextNee || sharcNeeded;
+        bool shaded = hasNext || nextNee;
+        if (sharcMode && hasNext && diffuseEvents < diffuseLimit && remaining > nearest.t) {
+            vec3 fastExitant;
+            if (pathTrySharcFastNearest(nearest, origin, dir, footprint, diffuseEvents > 0, fastExitant)) {
+                radiance += throughput * fastExitant;
+                break;
+            }
+        }
         PathVertex vertex;
         {
             LuminaBounceHit hit;
@@ -138,90 +91,26 @@ void main() {
             vertex = shaded
                 ? vertexFromHit(hit, dir, blockLightIntensity)
                 : terminalVertexFromHit(hit, dir, blockLightIntensity);
-            if (!vertex.valid) {
-                trainEntry0 = SHARC_NONE;
-                trainEntry1 = SHARC_NONE;
-                trainEntry2 = SHARC_NONE;
-                break;
-            }
+            if (!vertex.valid) break;
             if (shaded && vertex.subsurface > 0.0) {
                 vertex.material.diffuseWeight += vertex.subsurface;
                 vertex.subsurface = 0.0;
             }
-            if (hit.submerged) {
-                vec3 waterAtten = luminaWaterBeerLambert(hit.distance);
-                throughput *= waterAtten;
-                if (sharcMode && trainEntry0 != SHARC_NONE) segWeight *= waterAtten;
-            }
-            vec3 emitted = pathEvaluateEmissionMis(pixel, hit, vertex.emission, previousPos, throughput,
-                bounce == 1, lightListMis, localAvailable, misPdf, seed);
+            if (hit.submerged) throughput *= luminaWaterBeerLambert(hit.distance);
+            vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf, misSpot);
             radiance += throughput * emitted;
-            if (sharcMode && trainEntry0 != SHARC_NONE) segRad += segWeight * emitted;
         }
 
         remaining -= vertex.distance;
         coneWidth = footprint;
-        if (remaining <= 0.0001) {
-            trainEntry0 = SHARC_NONE;
-            trainEntry1 = SHARC_NONE;
-            trainEntry2 = SHARC_NONE;
-            break;
-        }
-        if (!shaded) break;
-
-        if (sharcNeeded) {
-            uint entry = sharcVertexEntry(vertex, sharcCamDist, sharcCanTrain && trainEntry2 == SHARC_NONE);
-            if (entry != SHARC_NONE) {
-                bool warm = sharcWarm(entry);
-                uint rawEntry = entry & ~SHARC_NEW_ENTRY;
-                bool inChain = (trainEntry0 != SHARC_NONE && (trainEntry0 & ~SHARC_NEW_ENTRY) == rawEntry)
-                    || (trainEntry1 != SHARC_NONE && (trainEntry1 & ~SHARC_NEW_ENTRY) == rawEntry)
-                    || (trainEntry2 != SHARC_NONE && (trainEntry2 & ~SHARC_NEW_ENTRY) == rawEntry);
-                if (warm && sharcCanQuery && !inChain) {
-                    vec3 cached = sharcRadiance(entry);
-                    if (!sharcTrainWarm || pathEnds) {
-                        radiance += throughput * cached;
-                        if (trainEntry0 != SHARC_NONE) segRad += segWeight * cached;
-                        break;
-                    }
-                    if (!hasDisplay) {
-                        hasDisplay = true;
-                        displayRadiance = sharcPackHalf3(radiance + throughput * cached);
-                    }
-                    if (trainEntry0 != SHARC_NONE) {
-                        flushSharcChain(trainEntry0, trainEntry1, trainEntry2,
-                            linkWeight1, linkRad1, linkWeight2, linkRad2, segRad + segWeight * cached);
-                    }
-                    trainEntry0 = entry;
-                    segWeight = vec3(1.0);
-                    segRad = vec3(0.0);
-                } else if (sharcCanTrain && !inChain && (!warm || sharcTrainWarm) && trainEntry2 == SHARC_NONE) {
-                    if (trainEntry0 == SHARC_NONE) {
-                        trainEntry0 = entry;
-                    } else if (trainEntry1 == SHARC_NONE) {
-                        trainEntry1 = entry;
-                        linkWeight1 = sharcPackHalf3(segWeight);
-                        linkRad1 = sharcPackHalf3(segRad);
-                    } else {
-                        trainEntry2 = entry;
-                        linkWeight2 = sharcPackHalf3(segWeight);
-                        linkRad2 = sharcPackHalf3(segRad);
-                    }
-                    segWeight = vec3(1.0);
-                    segRad = vec3(0.0);
-                }
-            }
-        }
+        if (remaining <= 0.0001 || !shaded) break;
 
         bool diffuseContinues = diffuseEvents < diffuseLimit;
         bool currentNee = nextNee && !luminaExactDelta(vertex.material);
+        uint vertexSpot = WG_NONE;
         if (currentNee) {
-            vec3 direct = pathEvaluateInlineNee(pixel, size, vertex, remaining, hasNext,
-                diffuseContinues, 0x5C00u + uint(bounce), localAvailable, seed);
-            if (luminaFinite(direct)) {
-                radiance += throughput * direct;
-                if (sharcMode && trainEntry0 != SHARC_NONE) segRad += segWeight * direct;
-            }
+            vec3 direct = pathEvaluateInlineNee(vertex, footprint, remaining, hasNext, diffuseContinues, seed, vertexSpot);
+            if (luminaFinite(direct)) radiance += throughput * direct;
         }
 
         if (!hasNext) break;
@@ -229,53 +118,22 @@ void main() {
         LuminaBsdfSample s = pathSampleContinuation(vertex, diffuseLimit - diffuseEvents, totalLimit - bounce, seed);
         if (!(s.pdf > 0.0)) break;
         if (!s.specular) diffuseEvents++;
-        vec3 bsdfWeight = s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
-        throughput *= bsdfWeight;
-        if (!luminaFinite(throughput)) {
-            trainEntry0 = SHARC_NONE;
-            trainEntry1 = SHARC_NONE;
-            trainEntry2 = SHARC_NONE;
-            break;
-        }
-        float strength = max(max(throughput.r, throughput.g), throughput.b);
-        if (strength <= 0.0) {
-            if (max(max(bsdfWeight.r, bsdfWeight.g), bsdfWeight.b) > 0.0) {
-                trainEntry0 = SHARC_NONE;
-                trainEntry1 = SHARC_NONE;
-                trainEntry2 = SHARC_NONE;
-            }
-            break;
-        }
-        float rrScale = 1.0;
-        if (!s.exactDelta && !pathSurvivesRoulette(throughput, seed, rrScale)) break;
-        if (sharcMode && trainEntry0 != SHARC_NONE) {
-            segWeight *= bsdfWeight * rrScale;
-            if (!luminaFinite(segWeight)) {
-                trainEntry0 = SHARC_NONE;
-                trainEntry1 = SHARC_NONE;
-                trainEntry2 = SHARC_NONE;
-            }
-        }
+        throughput *= s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
+        if (!luminaFinite(throughput)) break;
+        if (max(max(throughput.r, throughput.g), throughput.b) <= 0.0) break;
+        if (!s.exactDelta && !pathSurvivesRoulette(throughput, seed)) break;
 
         if (!s.specular) coneSpread = max(coneSpread, 0.25);
-        previousPos = vertex.position;
         origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, s.direction);
+        previousPos = origin;
         dir = s.direction;
         lightListMis = currentNee && s.misPdf > 0.0;
         misPdf = s.misPdf;
+        misSpot = vertexSpot;
     }
 
-    if (sharcMode) {
-        if (trainEntry0 != SHARC_NONE) {
-            flushSharcChain(trainEntry0, trainEntry1, trainEntry2,
-                linkWeight1, linkRad1, linkWeight2, linkRad2, segRad);
-        }
-        if (hasDisplay) {
-            radiance = sharcUnpackHalf3(displayRadiance);
-        }
-    }
     if (radiance != vec3(0.0) && luminaFinite(radiance)) {
         pathBindPixel(pixel, size);
-        pathStoreVec3(PATH_RADIANCE, pathLoadVec3(PATH_RADIANCE) + radiance);
+        pathAtomicAddRadiance(radiance);
     }
 }

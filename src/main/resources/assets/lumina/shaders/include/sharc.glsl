@@ -10,12 +10,8 @@ const uint SHARC_NEW_ENTRY = SHARC_CAPACITY;
 const uint SHARC_MAX_CHANGED = 15u;
 const uint SHARC_PROBES = 8u;
 const uint SHARC_NONE = 0xFFFFFFFFu;
-const float SHARC_MIN_SAMPLES = 32.0;
-const float SHARC_MIN_DARK_SAMPLES = 4096.0;
-const float SHARC_EDIT_KEEP_SAMPLES = 4.0;
-const uint SHARC_HISTORY_FRAMES = 256u;
+const uint SHARC_ACCUMULATION_FRAMES = 64u;
 const int SHARC_CHANGE_REACH = 15;
-const float SHARC_MAX_SAMPLE_RADIANCE = 64.0;
 const uint SHARC_CELL_WORDS = 16u;
 const uint SHARC_TRUSTED = 0x80000000u;
 const uint SHARC_OCCUPIED_KEY = 0x80000000u;
@@ -23,12 +19,10 @@ const uint SHARC_PENDING_KEY = 0x40000000u;
 const uint SHARC_TOUCHED = 0x80000000u;
 const uint SHARC_IDLE_MASK = 0x7FFF0000u;
 const uint SHARC_TOUCH_IDLE = 8u;
-const float SHARC_MAX_RELATIVE_VARIANCE = 0.0625;
-const float SHARC_QUERY_FOOTPRINT_SCALE = 0.35;
 
 uint sharcCell(uint entry) { return 64u + (entry << 4u); }
 
-uint sharcLevel(float cameraDistance) { return uint(clamp(floor(log2(max(cameraDistance, 1.0) / 16.0)), 0.0, 3.0)); }
+uint sharcLevel(float cameraDistance) { return uint(clamp(floor(log2(max(cameraDistance / 16.0, 1.0))), 0.0, 3.0)); }
 
 uvec2 sharcKey(vec3 position, vec3 geometricNormal, ivec3 section, float cameraDistance) {
     vec3 a = abs(geometricNormal);
@@ -83,29 +77,12 @@ void sharcAddSample(uint entry, vec3 radiance) {
     uint b = sharcCell(entry);
     atomicAdd(sharc[b + 6u], 1u);
     vec3 safeRadiance = max(radiance, vec3(0.0));
-    float peak = max(max(safeRadiance.r, safeRadiance.g), safeRadiance.b);
-    if (!(peak > 0.0)) return;
-    if (peak > SHARC_MAX_SAMPLE_RADIANCE) {
-        safeRadiance *= SHARC_MAX_SAMPLE_RADIANCE / peak;
-    }
+    if (safeRadiance == vec3(0.0)) return;
     atomicAdd(sharcFloat[b + 8u], safeRadiance.r);
     atomicAdd(sharcFloat[b + 9u], safeRadiance.g);
     atomicAdd(sharcFloat[b + 10u], safeRadiance.b);
     float radianceLuminance = luminaLuminance(safeRadiance);
     atomicAdd(sharcFloat[b + 7u], radianceLuminance * radianceLuminance);
-}
-
-uint sharcTileHash(uvec2 pixel, uint frame) {
-    return luminaPcgHash(((pixel.x >> 3u) | ((pixel.y >> 2u) << 16u)) ^ luminaPcgHash(frame ^ 0x5A4Cu));
-}
-
-uvec2 sharcPackHalf3(vec3 v) {
-    vec3 c = clamp(v, vec3(0.0), vec3(65504.0));
-    return uvec2(packHalf2x16(c.xy), packHalf2x16(vec2(c.z, 0.0)));
-}
-
-vec3 sharcUnpackHalf3(uvec2 p) {
-    return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x);
 }
 
 #endif

@@ -94,7 +94,7 @@ internal class RasterInputs(private val context: VulkanContext, private val clea
         }
     }
 
-    private companion object {
+    companion object {
         const val SIZE = 64
         const val TEXEL_BYTES = 16
         const val FORMAT = VK_FORMAT_R32G32B32A32_SFLOAT

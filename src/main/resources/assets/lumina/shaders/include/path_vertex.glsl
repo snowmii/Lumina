@@ -13,14 +13,10 @@ struct PathVertex {
     bool valid;
 };
 
-void evaluateSkyComponents(vec3 direction, out vec3 skyEnv, out vec3 sun) {
-    vec3 sky = luminaCachedSkyRadiance(direction, sunDirection.xyz);
-    vec3 moon = luminaAtmosphereDisks(direction, sunDirection.xyz, 0.0, -sunDirection.xyz,
-        celestialParams.y, celestialParams.z);
-    skyEnv = sky + moon;
-    float sunElevation = asin(clamp(sunDirection.y, -1.0, 1.0));
-    float sunOverlap = luminaSunHorizonOverlap(sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
-    float sunTarget = sunOverlap > 0.0 ? max(celestialParams.x * sunOverlap, 1.0e-8) : 0.0;
+void evaluateSkyComponents(vec3 direction, out vec3 skyEnv, out vec3 moon, out vec3 sun) {
+    skyEnv = atSky(direction);
+    moon = atMoonRadiance(direction);
+    float sunTarget = atSunTarget();
     sun = sunTarget > 0.0
         ? luminaSunDiskRadiance(direction, sunDirection.xyz, sunTarget, celestialParams.z)
             * luminaCachedCelestialTransmittance(false)
@@ -28,9 +24,9 @@ void evaluateSkyComponents(vec3 direction, out vec3 skyEnv, out vec3 sun) {
 }
 
 vec3 evaluateSky(vec3 direction) {
-    vec3 skyEnv, sun;
-    evaluateSkyComponents(direction, skyEnv, sun);
-    return skyEnv + sun;
+    vec3 skyEnv, moon, sun;
+    evaluateSkyComponents(direction, skyEnv, moon, sun);
+    return skyEnv + moon + sun;
 }
 
 float primaryFeedbackDepth(PathVertex primary) {
@@ -109,29 +105,18 @@ PathVertex terminalVertexFromHit(LuminaBounceHit hit, vec3 direction, float bloc
     return v;
 }
 
-bool pathSurvivesRoulette(inout vec3 throughput, inout uint seed, out float rrScale) {
-    rrScale = 1.0;
+bool pathSurvivesRoulette(inout vec3 throughput, inout uint seed) {
     float strength = max(max(throughput.r, throughput.g), throughput.b);
     if ((samplingInfo.z & 8) == 0 || strength >= 1.0) return true;
     float survival = max(strength, 0.05);
     if (luminaNextFloat(seed) >= survival) return false;
-    rrScale = 1.0 / survival;
-    throughput *= rrScale;
+    throughput *= 1.0 / survival;
     return true;
 }
 
-bool pathSurvivesRoulette(inout vec3 throughput, inout uint seed) {
-    float unusedScale;
-    return pathSurvivesRoulette(throughput, seed, unusedScale);
-}
-
-bool sharcFootprintEligible(float cameraDistance, float footprint) {
-    return footprint >= SHARC_QUERY_FOOTPRINT_SCALE * float(1u << sharcLevel(cameraDistance));
-}
-
-uint sharcVertexEntry(PathVertex vertex, float cameraDistance, bool insert) {
-    if (vertex.material.linearRoughness < LUMINA_GLOSSY_ROUGHNESS) return SHARC_NONE;
-    return sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, cameraDistance), insert);
+bool sharcEligible(float cameraDistance, float hitDistance, float footprint, bool diffuseBounce) {
+    float voxelSize = float(1u << sharcLevel(cameraDistance));
+    return (diffuseBounce ? hitDistance : footprint) >= voxelSize;
 }
 
 void storeRrSurfaceGuides(ivec2 pixel, vec3 guideNormal, float guideRoughness,
@@ -196,14 +181,14 @@ void writeReflectedSkyGuide(ivec2 pixel, vec3 viewDirection, bool mirrorGuides, 
 }
 
 void writeReflectedRrGuides(ivec2 pixel, vec3 viewDirection, float unfolded, PathVertex reflected,
-    bool mirrorGuides, float primaryDepth) {
-    float depth = writeSpecularHop(pixel, viewDirection, unfolded, mirrorGuides, primaryDepth);
-    if (!mirrorGuides) return;
+    mat3 worldToVirtual, float primaryDepth) {
+    float depth = writeSpecularHop(pixel, viewDirection, unfolded, true, primaryDepth);
     vec3 diffuse = reflected.material.diffuseAlbedo * (reflected.material.diffuseWeight + reflected.subsurface);
     vec3 specular = dot(reflected.shadingNormal, reflected.outgoing) > 0.0
         ? directionalSpecularGuide(reflected.material, reflected.shadingNormal, reflected.outgoing)
         : vec3(0.0);
-    storeRrGuides(pixel, depth, reflected.shadingNormal, rrMaterialRoughness(reflected), diffuse, specular, 0.0);
+    storeRrGuides(pixel, depth, normalize(worldToVirtual * reflected.shadingNormal),
+        rrMaterialRoughness(reflected), diffuse, specular, 0.0);
 }
 
 float subsurfaceDiffuseProb(PathVertex vertex, float totalDiff, float nDotV) {

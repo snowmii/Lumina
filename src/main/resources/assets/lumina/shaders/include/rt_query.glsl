@@ -2,6 +2,9 @@
 #define LUMINA_RT_QUERY_GLSL
 
 #extension GL_EXT_ray_query : require
+#ifdef LUMINA_RT_SER
+#extension GL_EXT_shader_invocation_reorder : require
+#endif
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -44,7 +47,7 @@ layout(std430, set = 0, binding = LUMINA_GEOMETRY_TABLE_BINDING) readonly buffer
 const uint LUMINA_PROXY_INSTANCE_MASK = 0x20u;
 const uint LUMINA_VIEWER_INSTANCE_MASK = 0x80u;
 
-#ifdef LUMINA_PROXY_REQUEST_BINDING
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && (defined(LUMINA_TRACE_PROXIES) || defined(LUMINA_FLAG_SHADOW_PROXIES))
 layout(std430, set = 0, binding = LUMINA_PROXY_REQUEST_BINDING) buffer LuminaProxyRequestBuffer {
     uint luminaProxyRequests[];
 };
@@ -54,11 +57,6 @@ void luminaFlagProxySlot(uint slotId) {
     uint bit = 1u << (slotId & 31u);
     if ((luminaProxyRequests[word] & bit) == 0u) atomicOr(luminaProxyRequests[word], bit);
 }
-#endif
-
-#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_TRACE_PROXIES)
-bool luminaHitProxy = false;
-
 float luminaIntersectSectionProxy(vec3 origin, vec3 direction, float tMin, float tMax) {
     float nearT = tMin;
     float farT = tMax;
@@ -75,6 +73,9 @@ float luminaIntersectSectionProxy(vec3 origin, vec3 direction, float tMin, float
     }
     return nearT;
 }
+#endif
+
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_TRACE_PROXIES)
 const uint LUMINA_NEAREST_INSTANCE_MASK = 0xFFu;
 #else
 #undef LUMINA_TRACE_PROXIES
@@ -396,9 +397,6 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
     nearest.dielectric = false;
     nearest.backFace = false;
     float nearestT = maxDistance + 1.0;
-#ifdef LUMINA_TRACE_PROXIES
-    luminaHitProxy = false;
-#endif
     rayQueryEXT query;
     uint queryFlags = gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsCullBackFacingTrianglesEXT;
 #ifdef LUMINA_SOLID_DIELECTRICS
@@ -508,28 +506,32 @@ uint luminaTraceNearest(vec3 worldOrigin, vec3 direction, float maxDistance, boo
 #ifdef LUMINA_TRACE_PROXIES
     if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionGeneratedEXT) {
         luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)));
-        luminaHitProxy = true;
         nearest.kind = LUMINA_NEAREST_PROXY;
         return nearest.kind;
     }
 #endif
-    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        return nearest.kind;
-    }
-    nearest.kind = LUMINA_NEAREST_TRIANGLE;
-    nearest.instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(query, true));
-    nearest.t = rayQueryGetIntersectionTEXT(query, true);
-    nearest.attr = luminaTriangleAttrIndex(query, true);
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        nearest.kind = LUMINA_NEAREST_TRIANGLE;
+        nearest.instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(query, true));
+        nearest.t = rayQueryGetIntersectionTEXT(query, true);
+        nearest.attr = luminaTriangleAttrIndex(query, true);
 #ifdef LUMINA_TRACE_PROXIES
-    if (cameraRay && (geometry[nearest.attr.x].flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u) {
-        luminaFlagProxySlot(nearest.instanceId);
-    }
+        if (cameraRay && (geometry[nearest.attr.x].flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u) {
+            luminaFlagProxySlot(nearest.instanceId);
+        }
 #endif
 #ifdef LUMINA_SOLID_DIELECTRICS
-    nearest.dielectric = nearest.t == dielectricT;
-    nearest.backFace = nearest.dielectric && !rayQueryGetIntersectionFrontFaceEXT(query, true);
+        nearest.dielectric = nearest.t == dielectricT;
+        nearest.backFace = nearest.dielectric && !rayQueryGetIntersectionFrontFaceEXT(query, true);
 #endif
-    nearest.bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+        nearest.bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    }
+#ifdef LUMINA_RT_SER
+    uint hint = nearest.kind != LUMINA_NEAREST_TRIANGLE
+        ? 0u
+        : (nearest.dielectric ? 1u : (32u | (nearest.attr.x & 31u)));
+    reorderThreadEXT(hint, 6u);
+#endif
     return nearest.kind;
 }
 

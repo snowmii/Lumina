@@ -52,9 +52,6 @@ internal object ReferenceScenario {
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
         "candidates" to ({ LuminaConfig.neeAtCandidates } to { v -> LuminaConfig.neeAtCandidates = v.toInt() }),
-        "localShare" to ({ LuminaConfig.neeAtLocalShare } to { v -> LuminaConfig.neeAtLocalShare = v.toInt() }),
-        "globalFeedback" to ({ LuminaConfig.neeAtGlobalFeedback } to { v -> LuminaConfig.neeAtGlobalFeedback = v.toInt() }),
-        "historyDropoff" to ({ LuminaConfig.neeAtHistoryDropoff } to { v -> LuminaConfig.neeAtHistoryDropoff = v.toDouble() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
         "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
@@ -65,21 +62,19 @@ internal object ReferenceScenario {
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "shaderDir" to ({ "classpath" } to { v -> HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) }) }),
         "subsurface" to ({ LuminaConfig.subsurface } to { v -> LuminaConfig.subsurface = v.flag() }),
-        "tyndall" to ({ LuminaConfig.tyndallEffect } to { v -> LuminaConfig.tyndallEffect = v.flag() }),
-        "lightLines" to ({ LuminaConfig.tyndallLightLines } to { v -> LuminaConfig.tyndallLightLines = v.flag() }),
-        "tyndallDensity" to ({ LuminaConfig.tyndallDensity } to { v -> LuminaConfig.tyndallDensity = v.toDouble() }),
-        "waterDensity" to ({ LuminaConfig.waterTyndallDensity } to { v -> LuminaConfig.waterTyndallDensity = v.toDouble() }),
     )
+    private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity")
     private fun String.flag() = this == "1" || this == "true"
 
     private val configs = (System.getProperty("lumina.reference.configs") ?: "bsdf:neeAt=0;nee-at:neeAt=1")
         .split(';').filter { it.isNotBlank() }.map { spec ->
             val name = spec.substringBefore(':')
-            name to spec.substringAfter(':', "").split(',').filter { it.isNotBlank() }.associate {
+            name to spec.substringAfter(':', "").split(',').filter { it.isNotBlank() }.mapNotNull {
                 val (key, value) = it.split('=', limit = 2)
+                if (key in retiredKnobs) return@mapNotNull null
                 require(key in knobs) { "Unknown reference knob '$key' (known: ${knobs.keys})" }
                 key to value
-            }
+            }.toMap()
         }
 
     private val capturesSelf = configs.any { "self" in it.second }

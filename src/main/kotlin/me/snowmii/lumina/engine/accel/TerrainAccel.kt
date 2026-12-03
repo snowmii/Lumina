@@ -150,7 +150,6 @@ object TerrainAccel : AutoCloseable {
     ) : AutoCloseable {
         val proxyRequestBufferHandle: Long get() = requests.bufferHandle
         val proxyRequestSizeBytes: Long get() = requests.sizeBytes
-        internal val terrainInstanceCount: Int get() = slot.terrainCount
         fun clearProxyRequests(commandBuffer: VkCommandBuffer) = requests.clear(commandBuffer)
         fun recordProxyReadback(commandBuffer: VkCommandBuffer) = requests.recordReadback(commandBuffer)
         fun markSubmitted(token: GpuCompletionToken) {
@@ -197,6 +196,7 @@ object TerrainAccel : AutoCloseable {
         val active = requireNotNull(gpu)
         val anchor = committedAnchor?.select(camera.x, camera.y, camera.z, renderDistanceBlocks)
             ?: StationaryWorldAnchor.at(camera.x, camera.y, camera.z)
+        if (capture == null) features.clear(SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ))
         try {
             committedAnchor = if (active.update(sections, anchor, camera, features, capture,
                     ReferenceScenario.worldFeaturesVisible, selfMode)) anchor else null
@@ -441,7 +441,7 @@ internal class TerrainGpu(
             else sections.readySections(camera)
         val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
         if (features != null) try {
-            features.update(capture, origin, captureViewer = selfMode != SelfMode.HIDDEN, sections = sections)
+            if (capture != null) features.update(capture, origin, selfMode != SelfMode.HIDDEN, worldFeaturesVisible, sections)
         } finally {
             featureTextureRevision = features.textureRevision
         }

@@ -35,8 +35,8 @@ vec3 pathInterfaceNormal(LuminaTriangle tri, vec2 uv, float lod, bool water, vec
 
 bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout vec3 direction, inout vec3 previousPos,
     inout vec3 throughput, inout float coneWidth, float coneSpread, inout bool inMedium,
-    inout bool lightListMis, inout uint seed, out vec3 stepAtten) {
-    stepAtten = vec3(1.0);
+    inout bool lightListMis, inout uint seed, out vec3 reflectionNormal) {
+    reflectionNormal = vec3(0.0);
     vec3 position = origin + direction * nearest.t;
     LuminaGeometryInfo geom = geometry[nearest.attr.x];
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
@@ -47,7 +47,6 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     if ((geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u) {
         vec3 tint = luminaFeatureTranslucentTint(geom, record, uv);
         throughput *= tint;
-        stepAtten *= tint;
         if (!luminaFinite(throughput) || max(max(throughput.r, throughput.g), throughput.b) <= 0.0) return false;
         origin = luminaOffsetRayOrigin(position, geometric, direction);
         return true;
@@ -61,7 +60,6 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
     if ((water && back) || (!back && tri.submerged)) {
         vec3 waterAtten = luminaWaterBeerLambert(nearest.t);
         throughput *= waterAtten;
-        stepAtten *= waterAtten;
     }
     if (pane && back) {
         origin = luminaOffsetRayOrigin(position, geometric, direction);
@@ -84,14 +82,17 @@ bool pathStepIndirectDielectric(LuminaNearest nearest, inout vec3 origin, inout 
         : vec3(1.0);
 
     vec3 reflected = reflect(direction, normal);
-    if (water && dot(reflected, facing) <= 0.0) reflected = reflect(direction, facing);
+    if (water && dot(reflected, facing) <= 0.0) {
+        normal = facing;
+        reflected = reflect(direction, normal);
+    }
     bool reflects = totalInternal || luminaNextFloat(seed) < reflectance;
     vec3 interfaceAtten = reflects ? vec3(1.0) : tint * event.radianceScale;
     throughput *= interfaceAtten;
-    stepAtten *= interfaceAtten;
     if (!luminaFinite(throughput) || max(max(throughput.r, throughput.g), throughput.b) <= 0.0) return false;
     if (!reflects && !pane) inMedium = water ? !back : (!back || tri.submerged);
     if (reflects) {
+        reflectionNormal = normal;
         direction = reflected;
         lightListMis = false;
         previousPos = position;

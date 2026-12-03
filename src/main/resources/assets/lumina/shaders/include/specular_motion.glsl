@@ -4,6 +4,10 @@
 const float LUMINA_SPECULAR_SKY = 65504.0;
 const int SPECULAR_GUIDE_HOPS = 4;
 
+mat3 luminaAppendMirror(mat3 worldToVirtual, vec3 normal) {
+    return worldToVirtual - 2.0 * outerProduct(worldToVirtual * normal, normal);
+}
+
 vec4 luminaSpecularClip(vec3 eye, vec3 direction, float unfoldedDistance,
     vec3 camera, mat3 viewToWorld, mat4 projection) {
     vec4 point = unfoldedDistance >= LUMINA_SPECULAR_SKY ? vec4(direction, 0.0)

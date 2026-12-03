@@ -1,0 +1,241 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_atomic_float : require
+#extension GL_KHR_shader_subgroup_ballot : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
+#define LUMINA_SINGLE_MIP_FILTER
+#include "include/path_wave.glsl"
+#include "include/path_dielectric.glsl"
+#include "include/path_decode.glsl"
+
+void flushIrradianceChain(
+    int depth,
+    uint entries[3],
+    vec3 directIrr[3],
+    vec3 emitted[3],
+    vec3 reflectance[3],
+    vec3 transToNext[3],
+    vec3 tailExitant
+) {
+    vec3 nextExitant = tailExitant;
+    for (int i = depth - 1; i >= 0; --i) {
+        vec3 irr = directIrr[i] + transToNext[i] * nextExitant;
+        if (!luminaFinite(irr)) return;
+        sharcAddSample(entries[i], irr);
+        nextExitant = emitted[i] + reflectance[i] * irr;
+    }
+}
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 tileOrigin = tile * 8;
+    if (any(greaterThanEqual(tileOrigin, size))) return;
+
+    uint frame = uint(samplingInfo.y);
+    ivec2 extent = min(size - tileOrigin, ivec2(8));
+    uint offset = luminaPcgHash(uint(tile.y * size.x + tile.x));
+    uint sub = (frame + offset) % uint(extent.x * extent.y);
+    ivec2 pixel = tileOrigin + ivec2(int(sub) % extent.x, int(sub) / extent.x);
+    pathBindPixel(pixel, size);
+
+    uint flags = pathLoad(PATH_FLAGS);
+    if ((flags & PATH_ALIVE) == 0u) return;
+    int totalLimit = totalBounceLimit();
+    int diffuseLimit = clamp(int(traceParams.z + 0.5), 0, totalLimit);
+    if (diffuseLimit <= 0) return;
+    bool traceCamera = (flags & PATH_CAMERA_DIELECTRIC) != 0u;
+    uint code = pathLoad(PATH_HIT_CODE);
+    if (!traceCamera && code >= PATH_CODE_PROXY) return;
+
+    vec3 origin = cameraEye();
+    vec3 dir = (!traceCamera && multiSample)
+        ? pathLoadVec3(PATH_CAMERA_DIRECTION)
+        : luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
+    float coneSpread;
+    float coneWidth;
+    if (!traceCamera && multiSample) {
+        vec2 cone = unpackHalf2x16(pathLoad(PATH_CONE));
+        coneSpread = cone.x;
+        coneWidth = cone.y;
+    } else {
+        coneSpread = luminaPixelConeSpread(projection, vec2(size));
+        coneWidth = 1.0e-5;
+    }
+
+    LuminaNearest nearest;
+    if (!traceCamera) nearest = loadNearest(code);
+    bool inMedium = traceCamera ? ((samplingInfo.x & 1) != 0) : ((flags & PATH_IN_MEDIUM) != 0u);
+    uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), frame, 0x5A8Cu);
+    float remaining = max(traceParams.x, 0.001);
+    int maxBounces = clamp(totalLimit, 1, 4);
+    float blockLightIntensity = max(cameraOffset.w, 0.0);
+
+    uint entries[3];
+    vec3 directIrr[3];
+    vec3 emitted[3];
+    vec3 reflectance[3];
+    vec3 transToNext[3];
+    int chainDepth = 0;
+
+    bool lightListMis = false;
+    float misPdf = 0.0;
+    uint misSpot = WG_NONE;
+    vec3 previousPos = origin;
+
+    for (int bounce = 0; bounce <= maxBounces; ++bounce) {
+        if (bounce > 0 || traceCamera) {
+            uint kind = LUMINA_NEAREST_MISS;
+            bool terminated = false;
+            vec3 segTrans = vec3(1.0);
+            for (int subStep = 0; ; ++subStep) {
+                luminaInMedium = inMedium;
+                kind = luminaTraceNearest(origin, dir, remaining, false, nearest);
+                if (kind != LUMINA_NEAREST_TRIANGLE || !nearest.dielectric) break;
+                if (!pathAdvanceSecondaryInterface(subStep, nearest.t, remaining)) {
+                    terminated = true;
+                    break;
+                }
+                vec3 reflectionNormal;
+                if (!pathStepIndirectDielectric(nearest, origin, dir, previousPos, segTrans,
+                        coneWidth, coneSpread, inMedium, lightListMis, seed, reflectionNormal)) {
+                    terminated = true;
+                    break;
+                }
+            }
+            if (terminated) return;
+            if (chainDepth > 0) transToNext[chainDepth - 1] *= segTrans;
+            if (kind != LUMINA_NEAREST_TRIANGLE) {
+                if (kind == LUMINA_NEAREST_PROXY) return;
+                vec3 sky = pathEvaluateSkyMis(dir, lightListMis, misPdf, misSpot);
+                if (chainDepth > 0) {
+                    flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, sky);
+                }
+                return;
+            }
+        }
+
+        float footprint = coneWidth + nearest.t * coneSpread;
+        LuminaBounceHit hit;
+        pathDecodeNearest(nearest, origin, dir, footprint, hit);
+        PathVertex vertex = vertexFromHit(hit, dir, blockLightIntensity);
+        if (!vertex.valid) return;
+        vertex.material.diffuseWeight += vertex.subsurface;
+        vertex.subsurface = 0.0;
+
+        if (bounce > 0 && hit.submerged && chainDepth > 0) {
+            transToNext[chainDepth - 1] *= luminaWaterBeerLambert(hit.distance);
+        }
+
+        vec3 hitEmitted = bounce == 0
+            ? vertex.emission
+            : pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf, misSpot);
+
+        remaining -= vertex.distance;
+        coneWidth = footprint;
+        if (remaining <= 0.0001) {
+            if (chainDepth > 0) {
+                flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, hitEmitted);
+            }
+            return;
+        }
+
+        bool pushCache = false;
+        uint cacheEntry = SHARC_NONE;
+        vec3 cacheRefl = vec3(0.0);
+        if (sharcDiffuseSurface(hit, vertex)) {
+            cacheRefl = pathSharcReflectance(vertex);
+            float camDist = distance(cameraOffset.xyz, vertex.position);
+            cacheEntry = sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, camDist),
+                chainDepth < 3 && bounce < maxBounces);
+            if (cacheEntry != SHARC_NONE) {
+                uint rawEntry = cacheEntry & ~SHARC_NEW_ENTRY;
+                bool inChain = (chainDepth > 0 && (entries[0] & ~SHARC_NEW_ENTRY) == rawEntry)
+                    || (chainDepth > 1 && (entries[1] & ~SHARC_NEW_ENTRY) == rawEntry)
+                    || (chainDepth > 2 && (entries[2] & ~SHARC_NEW_ENTRY) == rawEntry);
+
+                if (bounce > 0 && !inChain && sharcWarm(cacheEntry) && sharcEligible(camDist, hit.distance, footprint, true)) {
+                    vec3 bootExitant = hitEmitted + cacheRefl * sharcRadiance(cacheEntry);
+                    if (chainDepth > 0) {
+                        flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, bootExitant);
+                    }
+                    return;
+                }
+                pushCache = !inChain && chainDepth < 3 && bounce < maxBounces;
+            }
+        }
+
+        bool isLeaf = !pushCache && bounce >= maxBounces;
+        vec3 direct = vec3(0.0);
+        uint vertexSpot = WG_NONE;
+        if (atEnabled() && (pushCache || !luminaExactDelta(vertex.material))) {
+            luminaInMedium = inMedium;
+            PathVertex neeVertex = vertex;
+            if (pushCache) {
+                neeVertex.shadingNormal = vertex.geometricNormal;
+                neeVertex.outgoing = vertex.geometricNormal;
+                neeVertex.material = luminaSurfaceFromPrimary(vec3(1.0), vec3(0.0), 1.0, 1.0);
+            }
+            direct = pathEvaluateInlineNee(neeVertex, footprint, remaining, !isLeaf, !isLeaf, seed, vertexSpot);
+            if (!luminaFinite(direct)) direct = vec3(0.0);
+        }
+
+        if (pushCache) {
+            entries[chainDepth] = cacheEntry;
+            directIrr[chainDepth] = direct;
+            emitted[chainDepth] = hitEmitted;
+            reflectance[chainDepth] = cacheRefl;
+            transToNext[chainDepth] = vec3(1.0);
+            chainDepth++;
+
+            vec3 nextDir = luminaToWorld(luminaSampleCosineHemisphere(seed), vertex.geometricNormal);
+            float nDotL = dot(vertex.geometricNormal, nextDir);
+            if (nDotL <= 1.0e-8) {
+                flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, vec3(0.0));
+                return;
+            }
+            coneSpread = max(coneSpread, 0.25);
+            origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, nextDir);
+            previousPos = origin;
+            dir = nextDir;
+            lightListMis = atEnabled();
+            misPdf = nDotL * LUMINA_INV_PI;
+            misSpot = vertexSpot;
+            continue;
+        }
+
+        if (isLeaf) {
+            if (chainDepth > 0) {
+                flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, hitEmitted + direct);
+            }
+            return;
+        }
+
+        LuminaBsdfSample s = pathSampleContinuation(vertex, maxBounces - bounce, maxBounces - bounce, seed);
+        if (!(s.pdf > 0.0)) {
+            if (chainDepth > 0) {
+                flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, hitEmitted + direct);
+            }
+            return;
+        }
+        vec3 bsdfWeight = s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
+        if (!luminaFinite(bsdfWeight) || max(max(bsdfWeight.r, bsdfWeight.g), bsdfWeight.b) <= 0.0) {
+            if (chainDepth > 0) {
+                flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, hitEmitted + direct);
+            }
+            return;
+        }
+        if (chainDepth > 0) {
+            directIrr[chainDepth - 1] += transToNext[chainDepth - 1] * (hitEmitted + direct);
+            transToNext[chainDepth - 1] *= bsdfWeight;
+        }
+        if (!s.specular) coneSpread = max(coneSpread, 0.25);
+        origin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, s.direction);
+        previousPos = origin;
+        dir = s.direction;
+        lightListMis = atEnabled() && !luminaExactDelta(vertex.material) && s.misPdf > 0.0;
+        misPdf = s.misPdf;
+        misSpot = vertexSpot;
+    }
+}

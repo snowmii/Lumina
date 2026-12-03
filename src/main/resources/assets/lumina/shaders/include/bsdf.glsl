@@ -12,6 +12,10 @@
 
 #ifndef LUMINA_RNG_GLSL
 #define LUMINA_RNG_GLSL
+int luminaSignExtend(uint value, int bits) {
+    return int(value << uint(32 - bits)) >> (32 - bits);
+}
+
 uint luminaPcgHash(uint seed) {
     uint state = seed * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;

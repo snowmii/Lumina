@@ -126,7 +126,7 @@ class LazyOnDemandBlasVulkanTest {
             val omittedBindings = (1..28).toSet() - setOf(4, 5, 7) - textureBindings - storageBindings
             val textures = TracerTextureArray(context, 29 - omittedBindings.size)
             cleanup.addFirst { textures.close() }
-            textures.setBlockAtlas(inputs.diffuse)
+            textures.setBlockAtlas(inputs.diffuse, RasterInputs.SIZE, RasterInputs.SIZE)
             val resultBytes = 5 * 4 * Float.SIZE_BYTES
             val distance = DeviceBuffer.createHostVisible(device, resultBytes.toLong(),
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
@@ -157,7 +157,8 @@ class LazyOnDemandBlasVulkanTest {
                         return anchor
                     }
 
-                    fun trace(anchor: StationaryWorldAnchor, anchorX: Int = 0) = requireNotNull(gpu.bindings(anchor)).use { bindings ->
+                    fun trace(anchor: StationaryWorldAnchor, anchorX: Int = 0, phase: Int = anchorX) =
+                        requireNotNull(gpu.bindings(anchor)).use { bindings ->
                         val command = context.allocateRecordingCommandBuffer()
                         bindings.clearProxyRequests(command)
                         pipeline.updateFrameBindings(inputs.diffuse, inputs.diffuse, inputs.depth,
@@ -171,7 +172,7 @@ class LazyOnDemandBlasVulkanTest {
                                     bindings.proxyRequestBufferHandle, 0, bindings.proxyRequestSizeBytes),
                                 28 to StorageBufferBinding(distance.handle()),
                             ))
-                        pipeline.dispatchGroups(command, 1, 1, anchorX)
+                        pipeline.dispatchGroups(command, 1, 1, phase)
                         bindings.recordProxyReadback(command)
                         MemoryStack.stackPush().use { stack ->
                             val barrier = VkMemoryBarrier.calloc(1, stack)
@@ -400,6 +401,51 @@ class LazyOnDemandBlasVulkanTest {
                     assertEquals(null, gpu.bindings(anchor)?.use { it.tlasHandle })
                     trace(frame())
                     assertEquals(11f, hits()[8], 0.001f)
+
+                    features.clear(visible)
+                    sections.refresh(visible, onlyAir = false)
+                    val opaqueSection = requireNotNull(sections.section(visible))
+                    sections.requestHit(opaqueSection.slot, sections.sceneRevision)
+                    sections.post(MeshResult(visible, opaqueSection.request, packSectionBuild(visible, packed)))
+                    sections.refresh(occluded, onlyAir = false)
+                    val farther = SectionPos.asLong(0, 0, -2)
+                    sections.refresh(farther, onlyAir = false)
+
+                    trace(frame(), phase = -1)
+                    assertEquals(0f, hits()[0], "Built terrain blocks the shadow ray")
+                    val blockedAnchor = frame()
+                    assertEquals(SectionState.PROXY, sections.sectionState(occluded))
+                    assertEquals(SectionState.PROXY, sections.sectionState(farther))
+
+                    opaqueSection.rayHitSeen = false
+                    trace(blockedAnchor, phase = -2)
+                    assertEquals(1f, hits()[1], "The secondary traversal ignores unresolved terrain")
+                    assertEquals(12f, hits()[4], 0.001f, "The secondary traversal still sees built terrain")
+                    val secondaryAnchor = frame()
+                    assertFalse(opaqueSection.rayHitSeen, "A secondary hit does not touch terrain residency")
+                    assertEquals(SectionState.PROXY, sections.sectionState(occluded))
+                    assertEquals(SectionState.PROXY, sections.sectionState(farther))
+
+                    trace(secondaryAnchor, phase = -3)
+                    assertEquals(1f, hits()[0], "Secondary shadow rays ignore proxies")
+                    val shadowAnchor = frame()
+                    assertEquals(SectionState.PROXY, sections.sectionState(occluded))
+                    assertEquals(SectionState.PROXY, sections.sectionState(farther))
+
+                    trace(shadowAnchor, phase = -4)
+                    assertEquals(1f, hits()[0], "Primary shadow requests preserve visibility")
+                    frame()
+                    val requested = requireNotNull(sections.section(occluded))
+                    assertEquals(SectionState.REQUESTED, requested.state)
+                    assertEquals(SectionState.PROXY, sections.sectionState(farther))
+
+                    sections.refresh(occluded, onlyAir = true)
+                    sections.refresh(occluded, onlyAir = false)
+                    trace(frame(), phase = -5)
+                    assertEquals(1f, hits()[0], "The camera ray reaches the nearest proxy")
+                    frame()
+                    assertEquals(SectionState.REQUESTED, sections.sectionState(occluded))
+                    assertEquals(SectionState.PROXY, sections.sectionState(farther))
                 }
             }
         } finally {

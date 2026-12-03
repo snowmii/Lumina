@@ -1,323 +1,185 @@
 #version 460
 #extension GL_EXT_ray_query : require
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 64) in;
 #include "include/path_trace_interface.glsl"
-#define LUMINA_NEE_AT_PACK_SAMPLES
 #include "include/nee_at_data.glsl"
 layout(constant_id = 0) const int atPhase = 0;
-#define phase atPhase
 
-shared uint scan[128];
-shared float powerSums[64];
-shared uint poolLights[100];
-shared float poolWeights[100];
+// RTXPT LightingConfig.h: RTXPT_LIGHTING_SAMPLING_PROXY_RATIO, RTXPT_LIGHTING_MAX_SAMPLING_PROXIES_PER_LIGHT,
+// LightsBaker.hlsl MIN_WEIGHT_THRESHOLD and the 0.8 power-to-weight exponent.
+const uint AT_MAX_PROXIES_PER_LIGHT = 256u * 1024u - 1u;
+const float AT_MIN_WEIGHT = 1e-8;
+const float AT_WEIGHT_EXPONENT = 0.8;
 
-uint insertOneBit(uint value, uint bit) {
-    uint mask = bit - 1u;
-    return ((value & ~mask) << 1u) | (value & mask) | bit;
+shared float fluxScratch[64];
+shared uint pixelCounter;
+#define ALIAS_BUILD_CAPACITY AT_TRI_ALIAS_MAX
+#include "include/alias_build.glsl"
+
+void scanChunks(float chunkValue, uint lane) {
+    fluxScratch[lane] = chunkValue;
+    barrier();
+    if (lane == 0u) {
+        for (uint i = 1u; i < 64u; ++i) fluxScratch[i] += fluxScratch[i - 1u];
+    }
+    barrier();
 }
 
-void sortLights(uint size, uint lane) {
-    for (uint k = 2u; k <= size; k <<= 1u) for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-        if (lane < size / 2u) {
-            uint right = insertOneBit(lane, j);
-            uint left = right ^ (k == 2u * j ? k - 1u : j);
-            uint a = scan[left], b = scan[right];
-            scan[left] = min(a, b);
-            scan[right] = max(a, b);
+uvec2 laneChunk(uint count, uint lane) {
+    uint chunk = (count + 63u) / 64u;
+    uint begin = min(lane * chunk, count);
+    return uvec2(begin, min(begin + chunk, count));
+}
+
+void buildPixelTable(uint table, uint lane) {
+    uint tb = atTableBase(table);
+    uvec2 origin = uvec2(at[tb + 1u], at[tb + 2u]);
+    uint width = at[tb + 3u];
+    uint area = width * at[tb + 4u];
+    uint pool = atHdr(7) + at[tb + 8u] * AT_PIXEL_WORDS;
+    vec2 size = atTableTextureSize(tb);
+    if (lane == 0u) pixelCounter = 0u;
+    barrier();
+    for (uint i = lane; i < area; i += 64u) {
+        uvec2 pixel = origin + uvec2(i % width, i / width);
+        float luminance = luminaLuminance(atTableEmission(tb, atPixelCentreUv(pixel, size)));
+        if (!(luminance > 0.0)) continue;
+        uint slot = atomicAdd(pixelCounter, 1u);
+        at[pool + slot * AT_PIXEL_WORDS] = pixel.x | (pixel.y << 16u);
+        at[pool + slot * AT_PIXEL_WORDS + 1u] = floatBitsToUint(luminance);
+    }
+    barrier();
+    uint count = pixelCounter;
+    uvec2 range = laneChunk(count, lane);
+    float partial = 0.0;
+    for (uint i = range.x; i < range.y; ++i) {
+        float luminance = atF(pool + i * AT_PIXEL_WORDS + 1u);
+        partial += luminance;
+        if (count <= AT_TRI_ALIAS_MAX) aliasScale[i] = luminance;
+    }
+    scanChunks(partial, lane);
+    float total = fluxScratch[63];
+    if (lane == 0u) {
+        at[tb + 9u] = floatBitsToUint(total);
+        at[tb + 10u] = count;
+    }
+    if (count == 0u) return;
+    if (count <= AT_TRI_ALIAS_MAX) {
+        buildVoseAlias(count, total, lane);
+        for (uint i = lane; i < count; i += 64u) {
+            at[pool + i * AT_PIXEL_WORDS + 1u] = atPackAlias(aliasProb[i], aliasTarget[i]);
         }
-        barrier();
+        return;
+    }
+    float running = lane > 0u ? fluxScratch[lane - 1u] : 0.0;
+    for (uint i = range.x; i < range.y; ++i) {
+        running += atF(pool + i * AT_PIXEL_WORDS + 1u);
+        at[pool + i * AT_PIXEL_WORDS + 1u] = floatBitsToUint(min(running, total));
     }
 }
 
-void bakeTriangleRadiance(uint light) {
-    uint b = atTriangleBase(light);
-    vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
-    vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
-    vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
-    uint texIndex = at[b + 24u] & 0x00ffffffu;
-    vec2 atlasSize = vec2(textureSize(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), 0));
-    float uvArea = abs((uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv1.y - uv0.y) * (uv2.x - uv0.x)) * 0.5;
-    int side = clamp(int(ceil(sqrt(uvArea * atlasSize.x * atlasSize.y))), 1, 8);
-    int sampleCount = side * side;
-    vec3 average = vec3(0.0);
-    for (int i = 0; i < sampleCount; ++i) {
-        vec2 cell = (vec2(i % side, i / side) + 0.5) / float(side);
-        float r = sqrt(cell.x);
-        average += atEmitterRadiance(light, vec2(r * (1.0 - cell.y), r * cell.y)) / float(sampleCount);
+float projectedReach(vec3 direction) {
+    float side = 2.0 * traceParams.x;
+    return side * side * (abs(direction.x) + abs(direction.y) + abs(direction.z));
+}
+
+float blockLightPower(uint light) {
+    uint lb = atLightBase(light);
+    uint first = atGroupFirst(lb);
+    float power = 0.0;
+    for (uint g = 0u; g < atGroupCount(lb); ++g) {
+        uint gb = atGroupBase(first + g);
+        uint quadFirst = at[gb + 1u];
+        uint quadCount = at[gb + 2u] & 0x00ffffffu;
+        float groupWeight = 0.0;
+        for (uint q = 0u; q < quadCount; ++q) {
+            uint qb = atQuadBase(quadFirst + q);
+            uint tb = atTableBase(at[qb + 15u] & ~AT_LONE_QUAD);
+            vec2 size = atTableTextureSize(tb);
+            vec2 uvE1 = atVec2(qb + 11u), uvE2 = atVec2(qb + 13u);
+            float uvArea = abs(uvE1.x * uvE2.y - uvE1.y * uvE2.x) * size.x * size.y;
+            float w = atF(tb + 9u) * length(cross(atVec(qb + 3u), atVec(qb + 6u))) / uvArea;
+            w = w > 0.0 && !isinf(w) ? w : 0.0;
+            at[qb + 16u] = floatBitsToUint(w);
+            groupWeight += w;
+        }
+        at[gb + 3u] = floatBitsToUint(groupWeight);
+        power += groupWeight;
     }
-    at[b + 25u] = floatBitsToUint(average.r);
-    at[b + 26u] = floatBitsToUint(average.g);
-    at[b + 27u] = floatBitsToUint(average.b);
-    float flux = uintBitsToFloat(at[b + 15u]) * AT_PI * max(luminaLuminance(average), 0.0);
-    at[b + 23u] = floatBitsToUint(pow(flux, 0.8));
+    return AT_PI * power * max(cameraOffset.w, 0.0);
 }
 
-bool reproject(ivec2 pixel, out uint previousIndex) {
-    previousIndex = atPixel(pixel);
-    if (at[9] == 0u) return false;
-    float depth = imageLoad(outputDepth, pixel).r;
-    return atReprojectFeedback(pixel, depth, previousIndex);
+float lightPower(uint light) {
+    if (light >= AT_DISTANT) return blockLightPower(light);
+    if (light == AT_SUN) {
+        return atSunTarget() * luminaLuminance(luminaCachedCelestialTransmittance(false)) * projectedReach(sunDirection.xyz);
+    }
+    if (light == AT_MOON) {
+        return luminaLuminance(atMoonRadiance(-sunDirection.xyz)) / atDiscPdf() * projectedReach(-sunDirection.xyz);
+    }
+    return atEnvPatchWeight(light) * projectedReach(atSquareToSphere(atEnvPatchUv(light, vec2(0.5))));
 }
 
-AtFeedback readCoherent(ivec2 pixel) {
-    pixel = clamp(pixel, ivec2(0), ivec2(atSize()) - 1);
-    uint previous;
-    if (!reproject(pixel, previous)) return atEmptyFeedback();
-    AtFeedback r = atReadFeedback(at[10], previous, 3u, true);
-    return r;
+float lightWeight(uint light) {
+    float weight = pow(max(lightPower(light), 0.0), AT_WEIGHT_EXPONENT);
+    return weight >= AT_MIN_WEIGHT && !isinf(weight) ? weight : 0.0;
 }
 
-AtFeedback readLowHistory(ivec2 lowPixel) {
-    uvec2 lowSize = (atSize() + 1u) / 2u;
-    lowPixel = clamp(lowPixel, ivec2(0), ivec2(lowSize) - 1);
-    uint h = luminaPcgHash(uint(samplingInfo.y) ^ uint(lowPixel.x * 73856093 ^ lowPixel.y * 19349663));
-    ivec2 fullPixel = min(lowPixel * 2 + ivec2(int(h & 1u), int((h >> 1u) & 1u)), ivec2(atSize()) - 1);
-    return readCoherent(fullPixel);
+uint proxyCount(float weight, float total, uint spare) {
+    return weight > 0.0 ? min(uint(ceil(float(spare) * weight / total)), AT_MAX_PROXIES_PER_LIGHT) : 0u;
 }
 
-uint mirrorCoordinate(int p, uint size) {
-    int period = int(size * 2u);
-    int q = (p % period + period) % period;
-    return uint(q < int(size) ? q : period - 1 - q);
+void buildProxyCounts(uint lane) {
+    uint count = atCount();
+    uint weights = atHdr(13);
+    uint starts = atHdr(17);
+    uint spare = atHdr(16) - min(count, atHdr(16));
+    uvec2 range = laneChunk(count, lane);
+    float partial = 0.0;
+    for (uint i = range.x; i < range.y; ++i) partial += atF(weights + i);
+    scanChunks(partial, lane);
+    float total = fluxScratch[63];
+    barrier();
+    float proxies = 0.0;
+    for (uint i = range.x; i < range.y; ++i) proxies += float(proxyCount(atF(weights + i), total, spare));
+    scanChunks(proxies, lane);
+    uint all = min(uint(fluxScratch[63]), atHdr(16));
+    uint running = lane > 0u ? uint(fluxScratch[lane - 1u]) : 0u;
+    for (uint i = range.x; i < range.y; ++i) {
+        uint n = proxyCount(atF(weights + i), total, spare);
+        at[starts + i] = running;
+        at[weights + i] = floatBitsToUint(all > 0u ? float(n) / float(all) : 0.0);
+        running += n;
+    }
+    if (lane == 0u) {
+        at[starts + count] = all;
+        at[14] = all;
+    }
 }
-ivec2 mirrorPixel(ivec2 p) { return ivec2(mirrorCoordinate(p.x, at[16]), mirrorCoordinate(p.y, at[17])); }
+
+void writeProxy(uint slot) {
+    uint count = atCount();
+    uint starts = atHdr(17);
+    if (slot >= atHdr(14)) return;
+    uint lo = 0u, hi = count - 1u;
+    while (lo < hi) {
+        uint mid = (lo + hi + 1u) >> 1u;
+        if (at[starts + mid] <= slot) lo = mid;
+        else hi = mid - 1u;
+    }
+    at[atHdr(15) + slot] = lo;
+}
 
 void main() {
     uint lane = gl_LocalInvocationIndex;
-    uint group = gl_WorkGroupID.x;
-    uint index = group * 64u + lane;
-    uint count = atCount();
-    if (phase == 0) {
-        if (index <= count) at[at[18] + index] = 0u;
-        if (index < AT_ENV_COUNT && at[12] == 0u) at[at[23] + index] = at[at[21] + index * 8u];
-        if (index >= AT_DISTANT && index < count) {
-            uint tri = index - AT_DISTANT;
-            bool isDynamic = tri >= at[36];
-            if (isDynamic || at[25] != 0u || at[26] != 0u) {
-                uint b = atTriangleBase(index);
-                if (isDynamic) {
-                    bakeTriangleRadiance(index);
-                } else if (at[25] != 0u) {
-                    uint oldTri = at[33] != 0u ? tri : (at[32] != 0u ? at[at[32] + tri] : AT_NONE);
-                    if (oldTri != AT_NONE) {
-                        uint src = at[30] + oldTri * 4u;
-                        at[b + 25u] = at[src];
-                        at[b + 26u] = at[src + 1u];
-                        at[b + 27u] = at[src + 2u];
-                        at[b + 23u] = at[src + 3u];
-                    } else {
-                        bakeTriangleRadiance(index);
-                    }
-                    uint dst = at[31] + tri * 4u;
-                    at[dst] = at[b + 25u];
-                    at[dst + 1u] = at[b + 26u];
-                    at[dst + 2u] = at[b + 27u];
-                    at[dst + 3u] = at[b + 23u];
-                }
-                vec3 e1 = atVec(b + 8u), e2 = atVec(b + 12u);
-                vec3 radiance = atVec(b + 25u);
-                float maximum = max(max(max(radiance.r, radiance.g), radiance.b), 1e-8);
-                vec3 scaledNormal = cross(e1, e2) * (maximum * 0.5);
-                uint sampleBase = at[27] / 4u + tri * 4u;
-                atSamples[sampleBase] = vec4(atTriangleOrigin(b), maximum);
-                atSamples[sampleBase + 1u] = vec4(scaledNormal, 0.0);
-                atSamples[sampleBase + 2u] = vec4(e1, 0.0);
-                atSamples[sampleBase + 3u] = vec4(e2, 0.0);
-            }
-        }
-        if (at[37] != 0u) {
-            powerSums[lane] = index >= AT_DISTANT && index < count ? uintBitsToFloat(at[atTriangleBase(index) + 23u]) : 0.0;
-            barrier();
-            for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-                if (lane < stride) powerSums[lane] += powerSums[lane + stride];
-                barrier();
-            }
-            if (lane == 0u) at[at[19] + group * 2u] = floatBitsToUint(powerSums[0]);
-        }
-        return;
-    }
-    if (phase == 1) {
-        if (at[37] != 0u && all(equal(gl_WorkGroupID.xy, uvec2(0)))) {
-            float sum = 0.0;
-            for (uint i = lane; i < (count + 64u) / 64u; i += 64u) sum += uintBitsToFloat(at[at[19] + i * 2u]);
-            powerSums[lane] = sum;
-            barrier();
-            for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-                if (lane < stride) powerSums[lane] += powerSums[lane + stride];
-                barrier();
-            }
-            if (lane == 0u) at[8] = floatBitsToUint(powerSums[0]);
-        }
-        uvec2 lowSize = (atSize() + 1u) / 2u;
-        ivec2 lowPixel = ivec2(gl_GlobalInvocationID.xy);
-        bool inBounds = all(lessThan(uvec2(lowPixel), lowSize));
-        ivec2 lowOrigin = ivec2(gl_WorkGroupID.xy * 8u) - 1;
-        for (uint i = lane; i < 100u; i += 64u) {
-            AtFeedback history = readLowHistory(lowOrigin + ivec2(i % 10u, i / 10u));
-            poolLights[i] = history.light;
-            poolWeights[i] = history.weight;
-        }
-        barrier();
-        uint center = (lane / 8u + 1u) * 10u + lane % 8u + 1u;
-        scan[lane] = inBounds && poolWeights[center] > 0.0 ? poolLights[center] & ~AT_COHERENT : AT_NONE;
-        barrier();
-        sortLights(64u, lane);
-        uint light = scan[lane];
-        if (light < count) {
-            if (lane == 63u || scan[lane + 1u] >= count) atomicAdd(at[at[18] + count], lane + 1u);
-            if (lane == 0u || scan[lane - 1u] != light) {
-                uint lo = lane + 1u, hi = 64u;
-                while (lo < hi) {
-                    uint mid = (lo + hi) >> 1u;
-                    if (scan[mid] <= light) lo = mid + 1u; else hi = mid;
-                }
-                atomicAdd(at[at[18] + light], lo - lane);
-            }
-        }
-        if (inBounds) {
-            ivec2 localCoord = ivec2(lane & 7u, lane >> 3u) + 1;
-            AtFeedback pooled = atEmptyFeedback();
-            uint poolSeed = luminaPixelSeed(uvec2(lowPixel), lowSize.x, uint(samplingInfo.y), 0x1A6u);
-            float dropoff = atDropoff();
-            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-                ivec2 c = localCoord + ivec2(dx, dy);
-                uint idx = uint(c.y * 10 + c.x);
-                float scale = (dx == 0 && dy == 0) ? 1.0 : dropoff;
-                atFeedbackAdd(pooled, poolLights[idx], poolWeights[idx] * scale, poolSeed);
-            }
-            atWriteFeedback(at[13], uint(lowPixel.y) * at[20] + uint(lowPixel.x), 2u, pooled);
-        }
-        return;
-    }
-    if (phase == 2) {
-        float blockScale = pow(max(cameraOffset.w, 0.0), 0.8);
-        float sunOverlap = luminaSunHorizonOverlap(asin(clamp(sunDirection.y, -1.0, 1.0)), LUMINA_HORIZON_OFFSET, celestialParams.z);
-        float sunPower = pow(max(celestialParams.x * sunOverlap
-            * dot(luminaCachedCelestialTransmittance(false), vec3(0.2126, 0.7152, 0.0722)), 0.0), 0.8);
-        float blockPower = uintBitsToFloat(at[8]) * blockScale;
-        float skyPower = uintBitsToFloat(at[24]);
-        float sum = blockPower + skyPower + sunPower;
-        uint valid = at[at[18] + count];
-        float coverage = float(valid) / float(max(((at[16] + 1u) / 2u) * ((at[17] + 1u) / 2u), 1u));
-        float confidence = at[9] != 0u ? smoothstep(0.0, 0.02, coverage) : 0.0;
-        float feedbackBlend = atGlobalFeedback() * confidence;
-        float sunShare = sunPower > 0.0 ? max(sunPower / max(sum, 1e-30), AT_SUN_FLOOR * (1.0 - confidence)) : 0.0;
-        float skyShare = skyPower > 0.0 ? max(skyPower / max(sum, 1e-30), AT_SKY_FLOOR * (1.0 - confidence)) : 0.0;
-        float blockShare = blockPower > 0.0 ? max(1.0 - sunShare - skyShare, 0.0) : 0.0;
-        float shares = sunShare + skyShare + blockShare;
-        uint proxies = 0u;
-        if (index < count) {
-            float power = index == 0u ? sunPower : index < AT_DISTANT ?
-                uintBitsToFloat(at[at[21] + (index - 1u) * 8u + 1u]) : uintBitsToFloat(at[atTriangleBase(index) + 23u]) * blockScale;
-            float baseline = (index == 0u ? sunShare
-                : index < AT_DISTANT ? skyShare * power / max(skyPower, 1e-30)
-                : blockShare * power / max(blockPower, 1e-30)) / max(shares, 1e-30);
-            float feedback = float(at[at[18] + index]) / float(max(valid, 1u));
-            float probability = clamp(mix(baseline, feedback, feedbackBlend), 0.0, 1.0);
-            proxies = power > 0.0 ? min(uint(floor(10.5 * float(count) * probability)) + 1u, 262143u) : 0u;
-            at[at[4] + index] = proxies;
-        }
-        scan[lane] = proxies;
-        barrier();
-        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-            uint add = lane >= stride ? scan[lane - stride] : 0u;
-            barrier();
-            scan[lane] += add;
-            barrier();
-        }
-        if (index < count) at[at[5] + index] = scan[lane];
-        if (lane == 63u) at[at[19] + group * 2u] = scan[63];
-        return;
-    }
-    if (phase == 3) {
-        uint groups = (count + 63u) / 64u;
-        uint chunk = (groups + 63u) / 64u;
-        uint begin = min(lane * chunk, groups), end = min(begin + chunk, groups);
-        uint total = 0u;
-        for (uint i = begin; i < end; ++i) total += at[at[19] + i * 2u];
-        scan[lane] = total;
-        barrier();
-        for (uint stride = 1u; stride < 64u; stride <<= 1u) {
-            uint add = lane >= stride ? scan[lane - stride] : 0u;
-            barrier(); scan[lane] += add; barrier();
-        }
-        total = scan[lane] - total;
-        for (uint i = begin; i < end; ++i) {
-            uint base = at[19] + i * 2u;
-            uint groupSum = at[base];
-            at[base + 1u] = total;
-            total += groupSum;
-            at[base] = total;
-        }
-        if (lane == 63u) at[7] = scan[63];
-        return;
-    }
-    if (phase == 4) {
-        uint total = at[7];
-        if (total == 0u || count == 0u) return;
-        uint groups = (count + 63u) / 64u;
-        uint groupBase = at[19];
-        uint localEndBase = at[5];
-        uint countBase = at[4];
-        uint outBase = at[6];
-        uint totalThreads = gl_NumWorkGroups.x * 64u;
-        for (uint p = index; p < total; p += totalThreads) {
-            uint lo = 0u, hi = groups - 1u;
-            while (lo < hi) {
-                uint mid = (lo + hi) >> 1u;
-                if (at[groupBase + mid * 2u] <= p) lo = mid + 1u;
-                else hi = mid;
-            }
-            uint g = lo;
-            uint localP = p - at[groupBase + g * 2u + 1u];
-            uint lightBase = g * 64u;
-            uint klo = 0u, khi = min(64u, count - lightBase) - 1u;
-            while (klo < khi) {
-                uint mid = (klo + khi) >> 1u;
-                if (at[localEndBase + lightBase + mid] <= localP) klo = mid + 1u;
-                else khi = mid;
-            }
-            uint light = lightBase + klo;
-            at[outBase + p * 2u] = light;
-            at[outBase + p * 2u + 1u] = at[countBase + light];
-        }
-        return;
-    }
-    if (phase == 5) {
-        uvec2 tile = gl_WorkGroupID.xy;
-        ivec2 topLeft = ivec2(tile * 8u) - atJitter();
-        ivec2 p = mirrorPixel(topLeft + ivec2(int(lane & 7u), int(lane >> 3u)));
-        uint seedA = luminaPixelSeed(uvec2(p), at[16], uint(samplingInfo.y), 0x123u);
-        AtFeedback a = readCoherent(p);
-        AtFeedback lowA = atReadFeedback(at[13], uint(p.y / 2) * at[20] + uint(p.x / 2), 2u, false);
-        atFeedbackAdd(a, lowA.light, lowA.weight * atDropoff(), seedA);
-        if ((a.light & ~AT_COHERENT) >= count && at[7] > 0u) a.light = atSampleGlobal(luminaNextFloat(seedA));
-        uint seed = luminaPcgHash(tile.x + tile.y * at[15] ^ lane ^ uint(samplingInfo.y) * 97u);
-        ivec2 q = mirrorPixel(ivec2(vec2(topLeft) + 4.0 +
-            (vec2(luminaNextFloat(seed), luminaNextFloat(seed)) - 0.5) * 32.0 + 0.5));
-        AtFeedback b = atReadFeedback(at[13], uint(q.y / 2) * at[20] + uint(q.x / 2), 2u, false);
-        if ((b.light & ~AT_COHERENT) >= count && at[7] > 0u) b.light = atSampleGlobal(luminaNextFloat(seed));
-        scan[lane] = a.light & ~AT_COHERENT;
-        scan[lane + 64u] = b.light & ~AT_COHERENT;
-        barrier();
-        sortLights(128u, lane);
-        uint destination = at[14] + (tile.y * at[15] + tile.x) * 128u;
-        for (uint m = lane; m < 128u; m += 64u) {
-            uint light = scan[m];
-            uint first = m;
-            if (m > 0u && scan[m - 1u] == light) {
-                uint lo = 0u, hi = m;
-                while (lo < hi) { uint mid = (lo + hi) >> 1u; if (scan[mid] < light) lo = mid + 1u; else hi = mid; }
-                first = lo;
-            }
-            uint upper = m + 1u;
-            if (m < 127u && scan[m + 1u] == light) {
-                uint lo = m + 1u, hi = 128u;
-                while (lo < hi) { uint mid = (lo + hi) >> 1u; if (scan[mid] <= light) lo = mid + 1u; else hi = mid; }
-                upper = lo;
-            }
-            at[destination + m] = light | ((upper - first) << 23u);
-        }
+    uint index = gl_GlobalInvocationID.x;
+    if (atPhase == 0) {
+        if (gl_WorkGroupID.x < atHdr(6)) buildPixelTable(gl_WorkGroupID.x, lane);
+    } else if (atPhase == 1) {
+        if (index < atCount()) at[atHdr(13) + index] = floatBitsToUint(lightWeight(index));
+    } else if (atPhase == 2) {
+        if (gl_WorkGroupID.x == 0u) buildProxyCounts(lane);
+    } else {
+        writeProxy(index);
     }
 }

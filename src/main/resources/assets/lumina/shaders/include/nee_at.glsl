@@ -3,173 +3,260 @@
 
 #include "nee_at_data.glsl"
 #include "nee_at_visibility.glsl"
+#include "world_grid.glsl"
 
 struct AtLightSample {
     uint light;
     vec3 direction;
     float distance;
     float radianceOverPdf;
-    bool localSource;
-    float globalPdf;
-    vec2 emitterBarycentric;
+    float effectivePdf;
+    float misBasePdf;
+    vec3 emitted;
     float solidAnglePdf;
 };
 
-float atSunTarget() {
-    float sunElevation = asin(clamp(sunDirection.y, -1.0, 1.0));
-    float sunOverlap = luminaSunHorizonOverlap(sunElevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
-    return sunOverlap > 0.0 ? max(celestialParams.x * sunOverlap, 1e-8) : 0.0;
+struct AtPoint {
+    vec3 direction;
+    float distance;
+    float radianceOverPdf;
+    float pdfScale;
+    uint table;
+    vec2 pixelUv;
+};
+
+ivec3 atWorldBlock(vec3 position) { return sceneData.xyz * 16 + ivec3(floor(position)); }
+
+uvec2 atLightKey(uint light) {
+    if (light < AT_DISTANT) return uvec2(light, WG_KEY_FIXED);
+    uint lb = atLightBase(light);
+    uint moving = light >= AT_DISTANT + atHdr(1) ? WG_KEY_MOVING : 0u;
+    return uvec2((at[lb] & 0xFFFFu) | (at[lb + 2u] << 16u), (at[lb + 1u] & 0xFFFFu) | WG_KEY_BLOCK | moving);
 }
 
-float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, float continuationPdf, uint tile,
-    bool localAvailable) {
-    if (!(bsdfPdf > 0.0) || light >= atCount() || !atEnabled()) return 1.0;
-    float q = atSelectionSum(light, tile, localAvailable) * solidAnglePdf;
-    return bsdfPdf / max(continuationPdf + q, 1e-30);
-}
+int atUnwrap16(uint packed, int near) { return near + (int((packed - uint(near)) << 16u) >> 16); }
 
-bool atSampleCandidateCore(uint light, vec3 position, vec3 geometricNormal, bool backSide, float maxDist2,
-    float exposure, uint samplesBase, float sunTarget, out vec3 direction, out float radianceOverPdf,
-    out float dist, out vec2 bary, out float solidAnglePdf, inout uint seed) {
-    direction = vec3(0.0);
-    radianceOverPdf = 0.0;
-    dist = 0.0;
-    bary = vec2(0.0);
-    solidAnglePdf = 0.0;
-    if (light < AT_DISTANT) {
-        if (light == 0u) {
-            if (!(sunTarget > 0.0)) return false;
-            direction = luminaSampleSunDirection(sunDirection.xyz, celestialParams.z, seed);
-            radianceOverPdf = sunTarget;
-            solidAnglePdf = atSunPdf();
-        } else {
-            uvec2 envLeaf = atEnvLeaf(light - 1u);
-            float envRadiance = uintBitsToFloat(envLeaf.y);
-            if (!(envRadiance > 0.0)) return false;
-            uvec3 n = atNode(envLeaf.x);
-            vec2 rnd = vec2(luminaNextFloat(seed), luminaNextFloat(seed));
-            direction = atSquareToSphere((vec2(n.yz) + rnd) / float(n.x));
-            float n2 = float(n.x * n.x);
-            radianceOverPdf = envRadiance * (4.0 * AT_PI / n2);
-            solidAnglePdf = n2 / (4.0 * AT_PI);
-        }
-        return (backSide || dot(geometricNormal, direction) > 0.0) && radianceOverPdf > 0.0;
+uint atKeyLight(uvec2 key, ivec3 near) {
+    if ((key.y & WG_KEY_FIXED) != 0u) return key.x < AT_DISTANT ? key.x : AT_NONE;
+    if ((key.y & WG_KEY_BLOCK) == 0u) return AT_NONE;
+    bool moving = (key.y & WG_KEY_MOVING) != 0u;
+    uint hashBase = atHdr(moving ? 10 : 8);
+    if (hashBase == 0u) return AT_NONE;
+    uint hashMask = atHdr(moving ? 11 : 9);
+    ivec3 block = ivec3(atUnwrap16(key.x, near.x), atUnwrap16(key.y, near.y), atUnwrap16(key.x >> 16u, near.z));
+    uint entries = hashBase + hashMask + 1u;
+    uint link = at[hashBase + (atHash(block) & hashMask)];
+    while (link != 0u) {
+        uint e = entries + (link - 1u) * 2u;
+        uint blockLight = at[atGroupBase(at[e])];
+        link = at[e + 1u];
+        uint lb = atHdr(2) + blockLight * AT_LIGHT_WORDS;
+        if (ivec3(at[lb], at[lb + 1u], at[lb + 2u]) == block) return AT_DISTANT + blockLight;
     }
-    if (!(exposure > 0.0)) return false;
-    uint b = samplesBase + (light - AT_DISTANT) * 4u;
-    vec4 p0Max = atSamples[b];
-    vec3 p0 = p0Max.xyz;
-    vec3 scaledNormal = atSamples[b + 1u].xyz;
-    float negDotN = dot(scaledNormal, position - p0);
-    if (negDotN <= 0.0) return false;
-    vec3 e1 = atSamples[b + 2u].xyz, e2 = atSamples[b + 3u].xyz;
-    float r = sqrt(luminaNextFloat(seed));
-    float u = r * (1.0 - luminaNextFloat(seed));
-    float v = r - u;
-    vec3 d = (p0 - position) + e1 * u + e2 * v;
+    return AT_NONE;
+}
+
+int atLocalCount(uint spot, int count) {
+    return spot == WG_NONE ? 0 : int(float(count - 1) * WG_LOCAL_RATIO + 0.75);
+}
+
+float atSelectionPdf(uint light, uint spot, int count) {
+    if (light >= atCount()) return 0.0;
+    int localCount = atLocalCount(spot, count);
+    float local = localCount > 0 ? float(localCount) * wgLocalPdf(spot, atLightKey(light)) : 0.0;
+    return (local + float(count - localCount) * atLightPdf(light)) / float(count);
+}
+
+float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint spot) {
+    if (!(bsdfPdf > 0.0) || light >= atCount() || !atEnabled()) return 1.0;
+    float q = atSelectionPdf(light, spot, atCandidateCount()) * solidAnglePdf;
+    return bsdfPdf / (bsdfPdf + q);
+}
+
+bool atSampleBlockPoint(uint light, vec3 position, vec3 geometricNormal, bool backSide, float maxDist2,
+    float exposure, out AtPoint point, inout uint seed) {
+    uint lb = atLightBase(light);
+    vec3 corner = atBlockCorner(lb);
+    vec3 local = position - corner;
+    float front = atFrontWeight(lb, local);
+    if (!(front > 0.0)) return false;
+
+    float u = luminaNextFloat(seed) * front;
+    uint first = atGroupFirst(lb);
+    uint gb = 0u;
+    for (uint g = 0u; g < atGroupCount(lb); ++g) {
+        uint candidate = atGroupBase(first + g);
+        if (!atGroupFaces(candidate, local)) continue;
+        gb = candidate;
+        float w = max(atF(candidate + 3u), 0.0);
+        if (u < w) break;
+        u -= w;
+    }
+    float groupWeight = max(atF(gb + 3u), 0.0);
+    if (!(groupWeight > 0.0)) return false;
+
+    u = luminaNextFloat(seed) * groupWeight;
+    uint quadFirst = at[gb + 1u];
+    uint quadCount = at[gb + 2u] & 0x00ffffffu;
+    uint qb = atQuadBase(quadFirst);
+    for (uint q = 0u; q < quadCount; ++q) {
+        uint candidate = atQuadBase(quadFirst + q);
+        float w = max(atF(candidate + 16u), 0.0);
+        if (w <= 0.0) continue;
+        qb = candidate;
+        if (u < w) break;
+        u -= w;
+    }
+
+    uint tableWord = at[qb + 15u];
+    uint tb = atTableBase(tableWord & ~AT_LONE_QUAD);
+    uint count = at[tb + 10u];
+    if (count == 0u) return false;
+    uint pool = atHdr(7) + at[tb + 8u] * AT_PIXEL_WORDS;
+    float pick = luminaNextFloat(seed);
+    uint entry = count <= AT_TRI_ALIAS_MAX
+        ? atAliasPick(pool + 1u, AT_PIXEL_WORDS, count, pick)
+        : atCdfSearch(pool + 1u, AT_PIXEL_WORDS, count, pick * atF(tb + 9u));
+    uint packed = at[pool + entry * AT_PIXEL_WORDS];
+    uvec2 pixel = uvec2(packed & 0xffffu, packed >> 16u);
+    vec2 size = atTableTextureSize(tb);
+    vec2 uv = (vec2(pixel) + vec2(luminaNextFloat(seed), luminaNextFloat(seed))) / size;
+
+    vec2 uv0 = atVec2(qb + 9u), uvE1 = atVec2(qb + 11u), uvE2 = atVec2(qb + 13u);
+    vec2 duv = uv - uv0;
+    float det = uvE1.x * uvE2.y - uvE1.y * uvE2.x;
+    float s = (duv.x * uvE2.y - duv.y * uvE2.x) / det;
+    float t = (uvE1.x * duv.y - uvE1.y * duv.x) / det;
+    if (!(s >= 0.0 && t >= 0.0 && s <= 1.0 && t <= 1.0)) return false;
+    if ((tableWord & AT_LONE_QUAD) != 0u && s + t > 1.0) return false;
+
+    vec3 e1 = atVec(qb + 3u), e2 = atVec(qb + 6u);
+    vec3 d = corner + atVec(qb) + e1 * s + e2 * t - position;
     float distance2 = dot(d, d);
     if (distance2 <= 1e-8 || distance2 > maxDist2 || (!backSide && dot(geometricNormal, d) <= 0.0)) return false;
     float invDist = inversesqrt(distance2);
-    dist = distance2 * invDist;
-    direction = d * invDist;
-    bary = vec2(u, v);
-    float scaledAreaCos = negDotN * invDist;
-    radianceOverPdf = scaledAreaCos * exposure * (invDist * invDist);
-    solidAnglePdf = (p0Max.w * distance2) / max(scaledAreaCos, p0Max.w * 1e-20);
-    return radianceOverPdf > 0.0;
+    point.direction = d * invDist;
+    point.distance = distance2 * invDist;
+    float cosLight = -dot(normalize(cross(e1, e2)), point.direction);
+    if (!(cosLight > 0.0)) return false;
+    point.radianceOverPdf = exposure * front * cosLight / distance2;
+    point.pdfScale = distance2 / (front * cosLight);
+    point.table = tb;
+    point.pixelUv = atPixelCentreUv(pixel, size);
+    return point.radianceOverPdf > 0.0;
 }
 
-bool atSampleCandidateEval(uint light, vec3 position, vec3 geometricNormal, bool backSide, float maxDist2,
-    float exposure, uint samplesBase, float sunTarget, out vec3 direction, out float radianceOverPdf, inout uint seed) {
-    float dist;
-    vec2 bary;
-    float solidAnglePdf;
-    return atSampleCandidateCore(light, position, geometricNormal, backSide, maxDist2, exposure, samplesBase, sunTarget,
-        direction, radianceOverPdf, dist, bary, solidAnglePdf, seed);
-}
-
-bool atSampleCandidate(uint light, vec3 position, vec3 geometricNormal, bool backSide, float remaining, float maxDist2,
-    float exposure, uint samplesBase, float sunTarget, out AtLightSample candidate, inout uint seed) {
-    candidate.light = light;
-    candidate.distance = remaining;
-    candidate.localSource = false;
-    candidate.globalPdf = -1.0;
-    float dist;
-    bool ok = atSampleCandidateCore(light, position, geometricNormal, backSide, maxDist2, exposure, samplesBase,
-        sunTarget, candidate.direction, candidate.radianceOverPdf, dist, candidate.emitterBarycentric,
-        candidate.solidAnglePdf, seed);
-    if (light >= AT_DISTANT) candidate.distance = dist;
-    return ok;
+bool atSamplePoint(uint light, vec3 position, vec3 geometricNormal, bool backSide, float maxDist2,
+    float exposure, float sunTarget, out AtPoint point, inout uint seed) {
+    point.direction = vec3(0.0);
+    point.distance = 0.0;
+    point.radianceOverPdf = 0.0;
+    point.pdfScale = 0.0;
+    point.table = AT_NONE;
+    point.pixelUv = vec2(0.0);
+    if (light >= AT_DISTANT) {
+        if (!(exposure > 0.0)) return false;
+        return atSampleBlockPoint(light, position, geometricNormal, backSide, maxDist2, exposure, point, seed);
+    }
+    if (light == AT_SUN) {
+        if (!(sunTarget > 0.0)) return false;
+        point.direction = luminaSampleSunDirection(sunDirection.xyz, celestialParams.z, seed);
+        point.radianceOverPdf = sunTarget;
+        point.pdfScale = atDiscPdf();
+    } else if (light == AT_MOON) {
+        point.direction = luminaSampleSunDirection(-sunDirection.xyz, celestialParams.z, seed);
+        point.pdfScale = atDiscPdf();
+        point.radianceOverPdf = luminaLuminance(atMoonRadiance(point.direction)) / point.pdfScale;
+    } else {
+        float envRadiance = atEnvPatchMaxRadiance(light);
+        if (!(envRadiance > 0.0)) return false;
+        point.direction = atSquareToSphere(atEnvPatchUv(light, vec2(luminaNextFloat(seed), luminaNextFloat(seed))));
+        point.radianceOverPdf = envRadiance / AT_ENV_PATCH_PDF;
+        point.pdfScale = AT_ENV_PATCH_PDF;
+    }
+    return (backSide || dot(geometricNormal, point.direction) > 0.0) && point.radianceOverPdf > 0.0;
 }
 
 bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
-    uint tile, float remaining, int count, int localCount, out AtLightSample chosen, out float ratio, inout uint seed) {
+    float remaining, int count, uint spot, out AtLightSample chosen, out float ratio, inout uint seed) {
     chosen.light = AT_NONE;
     chosen.direction = vec3(0.0);
     chosen.distance = 0.0;
     chosen.radianceOverPdf = 0.0;
-    chosen.localSource = false;
-    chosen.globalPdf = -1.0;
-    chosen.emitterBarycentric = vec2(0.0);
+    chosen.effectivePdf = 0.0;
+    chosen.misBasePdf = 0.0;
+    chosen.emitted = vec3(0.0);
     chosen.solidAnglePdf = 0.0;
     ratio = 0.0;
-    float maxDist = remaining + 0.002;
-    if (!atEnabled() || luminaExactDelta(material) || remaining <= 0.0001) return false;
+    if (!atEnabled() || luminaExactDelta(material) || remaining <= 0.0001 || atHdr(14) == 0u) return false;
     LuminaBsdfVertex bsdfVertex = luminaPrepareBsdfVertex(material, normal, outgoing);
     if (bsdfVertex.pDiffuse <= 0.0 && bsdfVertex.specPdfScale <= 0.0) return false;
-    int globalCount = count - localCount;
+
+    float exposure = max(cameraOffset.w, 0.0);
+    float sunTarget = atSunTarget();
+    float maxDist = remaining + 0.002;
+    float maxDist2 = maxDist * maxDist;
+    bool backSide = bsdfVertex.tTrans > 0.0;
+
     float sum = 0.0, chosenWeight = 0.0;
     uint chosenLight = AT_NONE;
     uint chosenSeed = 0u;
-    bool chosenLocal = false;
-    float chosenSourcePdf = 0.0;
-    float maxDist2 = maxDist * maxDist;
-    float exposure = max(cameraOffset.w, 0.0);
-    uint samplesBase = atHdr(27) / 4u;
-    uint lightCount = atCount();
-    float sunTarget = atSunTarget();
-    uint globalTotal = globalCount > 0 ? atHdr(7) : 0u;
-    uint globalProxyBase = globalTotal > 0u ? atHdr(6) : 0u;
-    float invGlobalTotal = globalTotal > 0u ? 1.0 / float(globalTotal) : 0.0;
+    int globalCount = count - atLocalCount(spot, count);
+    ivec3 near = atWorldBlock(position);
     for (int i = 0; i < count; ++i) {
-        bool localSource = i >= globalCount;
-        float sourcePdf;
         uint light;
-        if (localSource) {
-            light = atSampleLocal(tile, luminaNextFloat(seed), sourcePdf);
+        if (i < globalCount) {
+            light = atSampleProxy(luminaNextFloat(seed));
         } else {
-            if (globalTotal == 0u) continue;
-            uint b = globalProxyBase + min(uint(luminaNextFloat(seed) * float(globalTotal)), globalTotal - 1u) * 2u;
-            light = at[b];
-            sourcePdf = float(at[b + 1u]) * invGlobalTotal;
+            float localPdf;
+            light = atKeyLight(wgSampleLocal(spot, luminaNextFloat(seed), localPdf), near);
+            if (light >= atCount()) continue;
         }
-        if (!(sourcePdf > 0.0) || light >= lightCount) continue;
-        vec3 candidateDir;
-        float candidateRadianceOverPdf;
+        float selectionPdf = atSelectionPdf(light, spot, count);
+        if (!(selectionPdf > 0.0)) continue;
         uint candidateSeed = seed;
-        if (!atSampleCandidateEval(light, position, geometricNormal, bsdfVertex.tTrans > 0.0, maxDist2, exposure,
-            samplesBase, sunTarget, candidateDir, candidateRadianceOverPdf, seed)) continue;
-        float scatteringPdf = luminaBsdfPdfPrepared(bsdfVertex, normal, outgoing, candidateDir);
+        AtPoint point;
+        if (!atSamplePoint(light, position, geometricNormal, backSide, maxDist2, exposure, sunTarget, point, seed)) continue;
+        float scatteringPdf = luminaBsdfPdfPrepared(bsdfVertex, normal, outgoing, point.direction);
         if (!(scatteringPdf > 0.0)) continue;
-        float weight = candidateRadianceOverPdf * scatteringPdf / sourcePdf;
+        float weight = point.radianceOverPdf * scatteringPdf / (selectionPdf * float(count));
         if (isnan(weight) || isinf(weight) || !(weight > 0.0)) continue;
         sum += weight;
         if (luminaNextFloat(seed) < weight / sum) {
             chosenLight = light;
             chosenSeed = candidateSeed;
-            chosenLocal = localSource;
-            chosenSourcePdf = sourcePdf;
             chosenWeight = weight;
         }
     }
-    if (chosenLight != AT_NONE) {
-        atSampleCandidate(chosenLight, position, geometricNormal, bsdfVertex.tTrans > 0.0, remaining, maxDist2, exposure,
-            samplesBase, sunTarget, chosen, chosenSeed);
-        chosen.localSource = chosenLocal;
-        chosen.globalPdf = chosenSourcePdf;
+    if (chosenLight == AT_NONE) return false;
+
+    AtPoint point;
+    if (!atSamplePoint(chosenLight, position, geometricNormal, backSide, maxDist2, exposure, sunTarget, point, chosenSeed)) {
+        return false;
+    }
+    chosen.light = chosenLight;
+    chosen.direction = point.direction;
+    chosen.distance = chosenLight >= AT_DISTANT ? point.distance : remaining;
+    chosen.radianceOverPdf = point.radianceOverPdf;
+    chosen.misBasePdf = atSelectionPdf(chosenLight, spot, count);
+    chosen.effectivePdf = chosen.misBasePdf * float(count);
+    if (chosenLight >= AT_DISTANT) {
+        chosen.emitted = atTableEmission(point.table, point.pixelUv);
+        chosen.solidAnglePdf = luminaLuminance(chosen.emitted) * point.pdfScale;
+        chosen.emitted *= exposure;
+    } else if (chosenLight == AT_MOON) {
+        chosen.emitted = atMoonRadiance(chosen.direction);
+        chosen.solidAnglePdf = point.pdfScale;
+    } else if (chosenLight != AT_SUN) {
+        chosen.emitted = atSky(chosen.direction);
+        chosen.solidAnglePdf = point.pdfScale;
+    } else {
+        chosen.emitted = luminaSunDiskRadiance(chosen.direction, sunDirection.xyz, sunTarget, celestialParams.z)
+            * luminaCachedCelestialTransmittance(false);
+        chosen.solidAnglePdf = point.pdfScale;
     }
     ratio = sum / max(chosenWeight, 1e-30);
-    return chosen.light != AT_NONE && chosenWeight > 0.0;
+    return chosen.solidAnglePdf > 0.0;
 }
 
 float atShadowDistance(float distance, float remaining) {
@@ -189,53 +276,82 @@ vec3 atShadowTransmittance(vec3 position, vec3 geometricNormal, AtLightSample ch
     return atTransmittance(origin, toTarget / dist, atShadowDistance(dist, remaining));
 }
 
-vec3 atChosenEmitted(AtLightSample chosen) {
-    if (chosen.light >= AT_DISTANT) return atEmitterRadiance(chosen.light, chosen.emitterBarycentric) * max(cameraOffset.w, 0.0);
-    if (chosen.light > 0u) return atSky(chosen.direction);
-    return luminaSunDiskRadiance(chosen.direction, sunDirection.xyz, atSunTarget(), celestialParams.z)
-        * luminaCachedCelestialTransmittance(false);
-}
-
-void atChosenPdfs(AtLightSample chosen, uint tile, int localCount, out float globalPdf, out float selectionSum) {
-    if (chosen.localSource) {
-        globalPdf = atGlobalPdf(chosen.light);
-        float localPdf = localCount > 0 ? (chosen.globalPdf >= 0.0 ? chosen.globalPdf : atLocalPdf(tile, chosen.light)) : 0.0;
-        selectionSum = globalPdf + localPdf;
-    } else {
-        globalPdf = chosen.globalPdf >= 0.0 ? chosen.globalPdf : atGlobalPdf(chosen.light);
-        selectionSum = globalPdf + (localCount > 0 ? atLocalPdf(tile, chosen.light) : 0.0);
-    }
-}
-
-vec3 atShadeChosenScored(AtLightSample chosen, float ratio, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
-    bool hasCompetitor, bool diffuseCompetes, uint tile, int count, int localCount, float invSpp, out float score) {
-    score = 0.0;
+vec3 atShadeChosen(AtLightSample chosen, float ratio, vec3 normal, vec3 geometricNormal, vec3 outgoing,
+    LuminaSurface material, bool hasCompetitor, bool diffuseCompetes) {
     if (!luminaBsdfDirectionValid(material, normal, geometricNormal, chosen.direction)) return vec3(0.0);
-    vec3 emitted = atChosenEmitted(chosen);
     LuminaBsdfLobes lobes = luminaEvaluateBsdfLobes(material, normal, outgoing, chosen.direction);
     vec3 scattering = lobes.diffuse + lobes.specular;
-    if (emitted == vec3(0.0) || scattering == vec3(0.0)) return vec3(0.0);
-    float chosenGlobalPdf, selectionSum;
-    atChosenPdfs(chosen, tile, localCount, chosenGlobalPdf, selectionSum);
-    float lightPdf = selectionSum * chosen.solidAnglePdf;
-    float sourceCount = float(chosen.localSource ? localCount : count - localCount);
-    float coefficient = ratio / max(sourceCount * lightPdf, 1e-30);
+    if (chosen.emitted == vec3(0.0) || scattering == vec3(0.0)) return vec3(0.0);
+    float misLightPdf = chosen.misBasePdf * chosen.solidAnglePdf;
+    float coefficient = ratio / max(chosen.effectivePdf * chosen.solidAnglePdf, 1e-30);
     if (hasCompetitor) {
         if (diffuseCompetes) {
             float competitorPdf = luminaBsdfMixturePdf(material, dot(normal, outgoing), lobes);
-            scattering *= lightPdf / max(lightPdf + competitorPdf, 1e-30);
+            scattering *= misLightPdf / max(misLightPdf + competitorPdf, 1e-30);
         } else {
-            float mis = lightPdf / max(lightPdf + lobes.specularPdf, 1e-30);
+            float mis = misLightPdf / max(misLightPdf + lobes.specularPdf, 1e-30);
             scattering = lobes.diffuse + lobes.specular * mis;
         }
     }
-    vec3 direct = emitted * scattering * (coefficient * abs(dot(normal, chosen.direction)));
-    float lum = luminaLuminance(max(direct, vec3(0.0)));
-    if (lum > 0.0) {
-        float minimumGlobalPdf = 1.0 / float(max(atHdr(7), max(atCount(), 12u)));
-        score = lum * invSpp / pow(max(chosenGlobalPdf, minimumGlobalPdf), 0.65);
+    return chosen.emitted * scattering * (coefficient * abs(dot(normal, chosen.direction)));
+}
+
+float atHitPixelLuminance(LuminaBounceHit hit) {
+    LuminaGeometryInfo geom = geometry[hit.triangleId.x];
+    LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, hit.triangleId.y);
+    uint texIndex = (geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u
+        ? record.uvFlags.w >> LUMINA_TRI_FEATURE_TEXTURE_SHIFT
+        : LUMINA_BLOCK_ATLAS_TEXTURE_INDEX;
+    vec2 size = vec2(textureSize(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), 0));
+    vec2 uv = atPixelCentreUv(uvec2(clamp(floor(hit.uv * size), vec2(0.0), size - 1.0)), size);
+    vec4 texel = luminaRecordTexel(geom, record.uvFlags.w, uv, 0.0);
+    if (hit.particle) texel.a *= unpackUnorm4x8(record.frame.z).a;
+    return luminaLuminance(atTexelEmission(texel, hit.tint, hit.materialTexture, uv, hit.emissionLevel));
+}
+
+uint atHitLight(LuminaBounceHit hit, vec3 previous, out float solidAnglePdf) {
+    solidAnglePdf = 0.0;
+    if (hit.directRadiance) return AT_NONE;
+    uint hashBase = hit.blockMaterial ? atHdr(8) : atHdr(10);
+    if (hashBase == 0u) return AT_NONE;
+    uint hashMask = hit.blockMaterial ? atHdr(9) : atHdr(11);
+    ivec3 block = ivec3(floor(hit.position)) + sceneData.xyz * 16;
+    uint entries = hashBase + hashMask + 1u;
+    uint link = at[hashBase + (atHash(block) & hashMask)];
+    vec3 toPrevious = previous - hit.position;
+    float distance2 = dot(toPrevious, toPrevious);
+    while (link != 0u) {
+        uint e = entries + (link - 1u) * 2u;
+        uint gb = atGroupBase(at[e]);
+        link = at[e + 1u];
+        uint blockLight = at[gb];
+        uint lb = atHdr(2) + blockLight * AT_LIGHT_WORDS;
+        vec3 corner = atBlockCorner(lb);
+        vec3 from = previous - corner;
+        if (!atGroupFaces(gb, from)) continue;
+        vec3 p = hit.position - corner;
+        uint quadFirst = at[gb + 1u];
+        uint quadCount = at[gb + 2u] & 0x00ffffffu;
+        for (uint q = 0u; q < quadCount; ++q) {
+            uint qb = atQuadBase(quadFirst + q);
+            vec3 e1 = atVec(qb + 3u), e2 = atVec(qb + 6u);
+            vec3 n = cross(e1, e2);
+            float nn = dot(n, n);
+            vec3 rel = p - atVec(qb);
+            if (abs(dot(rel, n)) > sqrt(nn) * LUMINA_RAY_ORIGIN_MAX) continue;
+            float s = dot(cross(rel, e2), n) / nn;
+            float t = dot(cross(e1, rel), n) / nn;
+            if (s < 0.0 || t < 0.0 || s > 1.0 || t > 1.0) continue;
+            if ((at[qb + 15u] & AT_LONE_QUAD) != 0u && s + t > 1.0) continue;
+            float cosLight = dot(n, toPrevious) * inversesqrt(nn * distance2);
+            if (!(cosLight > 0.0)) continue;
+            float front = atFrontWeight(lb, from);
+            if (!(front > 0.0)) return AT_NONE;
+            solidAnglePdf = atHitPixelLuminance(hit) / front * distance2 / cosLight;
+            return AT_DISTANT + blockLight;
+        }
     }
-    return direct;
+    return AT_NONE;
 }
 
 #endif

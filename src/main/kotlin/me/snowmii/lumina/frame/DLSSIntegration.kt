@@ -2,7 +2,6 @@ package me.snowmii.lumina.frame
 
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
-import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.api.RayReconstructionGuides
@@ -35,30 +34,14 @@ internal object DLSSIntegration {
             LuminaFrameProfiler.endWorld()
             Lumina.renderWorldIfNeeded()
         }
-        RayReconstruction.guides = { Lumina.guides?.let(::guidesOf) }
+        RayReconstruction.guides = { Lumina.guides as? RayReconstructionGuides }
     }
 
-    fun isRayReconstructionActive(): Boolean {
-        if (LuminaConfig.referenceMode) return false
-        if (!RayReconstruction.enabled) return false
+    fun upscalingOutputWidth(): Int? {
         val runtime = ClientRuntime.active()
-        val controls = runtime.activeControls()
-        return controls != null && controls.enabled && runtime.activeWorldPhase() != null
-    }
-
-    fun isUpscalingActive(): Boolean {
-        val runtime = ClientRuntime.active()
-        return runtime.activeControls()?.enabled == true && runtime.activeWorldPhase()?.activeMotion != null
-    }
-
-    fun shouldCompositePreview(frame: GuideFrame): Boolean {
-        if (guidesOf(frame) == null) return true
-        return !isRayReconstructionActive()
-    }
-
-    fun shouldCopyOutputToEngine(frame: me.snowmii.lumina.engine.gi.PathTraceFrame): Boolean {
-        if (frame.specularReprojection == null) return true
-        return !isRayReconstructionActive()
+        if (runtime.activeControls()?.enabled != true) return null
+        val phase = runtime.activeWorldPhase() ?: return null
+        return phase.destinationTarget?.width?.takeIf { phase.activeMotion != null }
     }
 
     fun updateExposure(exposure: Float) {
@@ -92,8 +75,7 @@ internal object DLSSIntegration {
         ClientRuntime.active().activeWorldPhase()?.activeMotion?.reprojection
     } else null
 
-    fun rrHistoryReset(): Boolean =
-        ClientRuntime.active().activeWorldPhase()?.activeMotion?.reset != false
+    fun requestHistoryReset() = RayReconstruction.requestHistoryReset()
 
     @JvmStatic
     fun worldOverlayProjection(): GpuBufferSlice? = ClientRuntime.active().activeWorldPhase()?.unjitteredProjection
@@ -101,17 +83,6 @@ internal object DLSSIntegration {
     @JvmStatic
     fun renderNativeSeeThrough(target: RenderTarget, frame: FeatureRenderDispatcher.PreparedFrame): Boolean =
         ClientRuntime.renderLoop().uiPhase()?.renderSeeThrough(target, null, frame::executeSeeThrough) == true
-
-    private fun guidesOf(frame: GuideFrame): RayReconstructionGuides? =
-        frame.directGuides as? RayReconstructionGuides
 }
 
 internal fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view, image, format)
-
-data class GuideFrame(
-    val width: Int,
-    val height: Int,
-    val noisyColor: GpuTextureView,
-    val resetHistory: Boolean = false,
-    val directGuides: Any? = null,
-)

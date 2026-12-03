@@ -8,19 +8,6 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"
 
-AtFeedback readPrimaryFeedback(ivec2 pixel, ivec2 size, float primaryDepth) {
-    if (!atEnabled()) return atEmptyFeedback();
-    uint feedbackSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xF3D0u);
-    at[at[11] + atPixel(pixel) * 3u + 2u] = floatBitsToUint(primaryDepth);
-    return atReadReprojectedFeedback(pixel, primaryDepth, feedbackSeed);
-}
-
-void writePrimaryFeedback(ivec2 pixel, ivec2 size, float primaryDepth) {
-    if (atEnabled()) {
-        atWriteFeedback(at[11], atPixel(pixel), 3u, readPrimaryFeedback(pixel, size, primaryDepth));
-    }
-}
-
 PathVertex missVertex() {
     PathVertex vertex;
     vertex.valid = false;
@@ -41,43 +28,43 @@ void writeMissGuides(ivec2 pixel, ivec2 size, vec3 throughput, bool hadTir, bool
             clearSpecularGuide(pixel);
         }
     }
-    writePrimaryFeedback(pixel, size, 0.0);
 }
 
-AtFeedback writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 throughput,
+void writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 throughput,
     bool hadTir, bool crossedDielectric, float aux) {
-    if (stepSample() != 0u) return atEmptyFeedback();
-    float primaryDepth = !(rrGuides || atEnabled()) ? 0.0
-        : crossedDielectric && !hadTir ? imageLoad(outputDepth, pixel).r
+    if (stepSample() != 0u || !rrGuides) return;
+    float primaryDepth = crossedDielectric && !hadTir
+        ? imageLoad(outputDepth, pixel).r
         : primaryFeedbackDepth(vertex);
-    if (rrGuides) {
-        if (hadTir) {
-            vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
-            writeReflectedRrGuides(pixel, camDir, aux + vertex.distance, vertex, true, primaryDepth);
-        } else if (crossedDielectric) {
-            vec3 diffuse = vertex.material.diffuseAlbedo
-                * (vertex.material.diffuseWeight + vertex.subsurface) * throughput;
-            vec3 specular = vec3(aux) + throughput * (dot(vertex.shadingNormal, vertex.outgoing) > 0.0
-                ? directionalSpecularGuide(vertex.material, vertex.shadingNormal, vertex.outgoing)
-                : vec3(0.0));
-            bool dielectricGuide = aux > 0.0;
-            storeRrSurfaceGuides(pixel, vertex.shadingNormal, dielectricGuide ? 0.0 : rrMaterialRoughness(vertex),
-                diffuse, specular, dot(vertex.emission, vertex.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0);
-        } else {
-            writePrimaryRrGuides(pixel, vertex, primaryDepth, false);
-            clearSpecularGuide(pixel);
-        }
+    if (hadTir) {
+        vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
+        vec4 first = imageLoad(outputNormal, pixel);
+        vec3 second = imageLoad(outputDiffuse, pixel).xyz;
+        mat3 worldToVirtual = mat3(first.xyz, second, sign(first.w) * cross(first.xyz, second));
+        writeReflectedRrGuides(pixel, camDir, aux + vertex.distance, vertex, worldToVirtual, primaryDepth);
+    } else if (crossedDielectric) {
+        vec3 diffuse = vertex.material.diffuseAlbedo
+            * (vertex.material.diffuseWeight + vertex.subsurface) * throughput;
+        vec3 specular = vec3(aux) + throughput * (dot(vertex.shadingNormal, vertex.outgoing) > 0.0
+            ? directionalSpecularGuide(vertex.material, vertex.shadingNormal, vertex.outgoing)
+            : vec3(0.0));
+        bool dielectricGuide = aux > 0.0;
+        storeRrSurfaceGuides(pixel, vertex.shadingNormal, dielectricGuide ? 0.0 : rrMaterialRoughness(vertex),
+            diffuse, specular, dot(vertex.emission, vertex.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0);
+    } else {
+        writePrimaryRrGuides(pixel, vertex, primaryDepth, false);
+        clearSpecularGuide(pixel);
     }
-    return readPrimaryFeedback(pixel, size, primaryDepth);
 }
 
 void main() {
     ivec2 size = imageSize(outputColor);
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    pathBindSize(size);
     bool inBounds = all(lessThan(pixel, size));
     uint flags = 0u;
     if (inBounds) {
-        pathBindPixel(pixel, size);
+        pathPixel = pathTileIndex(pixel, size);
         flags = pathLoad(PATH_FLAGS);
     }
 
@@ -95,6 +82,7 @@ void main() {
     vec2 nextCone;
     vec3 nextThroughput;
     float nextMisPdf;
+    uint nextMisSpot = WG_NONE;
     float nextUnfolded;
 
     if (inBounds && (flags & PATH_ALIVE) != 0u) {
@@ -137,7 +125,7 @@ void main() {
             writeMissGuides(pixel, size, throughput, hadTir, crossedDielectric, aux);
             pathStoreVec3(PATH_RADIANCE, throughput * evaluateSky(direction));
         } else {
-            AtFeedback primaryFeedback = writeSurfaceGuides(pixel, size, vertex, throughput, hadTir, crossedDielectric, aux);
+            writeSurfaceGuides(pixel, size, vertex, throughput, hadTir, crossedDielectric, aux);
 
             uint seed = storedCamera
                 ? pathLoad(PATH_SEED)
@@ -168,9 +156,6 @@ void main() {
                         : vec3(0.0);
                     vec3 walkThroughput = throughput * vertex.material.diffuseAlbedo * (vec3(1.0) - entrySpecular)
                         * (totalDiff / max(pDiffuse, 1.0e-8));
-                    if (stepSample() == 0u && atEnabled()) {
-                        atWriteFeedback(at[11], atPixel(pixel), 3u, primaryFeedback);
-                    }
                     pathStoreVec3(PATH_RADIANCE, radiance);
                     pathStoreVec3(PATH_POSITION, vertex.position);
                     pathStore(PATH_AUX, pathPackDirection(vertex.geometricNormal));
@@ -186,22 +171,10 @@ void main() {
 
             if (!walkPending) {
                 bool currentNee = atEnabled() && !luminaExactDelta(vertex.material);
-                bool localAvailable = false;
-                uint feedbackLight = AT_NONE;
-                float feedbackScore = 0.0;
                 if (currentNee && neeScale > 0.0) {
-                    vec3 direct = pathEvaluateInlineNeeScored(pixel, size, vertex, max(traceParams.x, 0.001),
-                        hasContinuation, diffuseContinues, localAvailable, seed, feedbackLight, feedbackScore);
+                    vec3 direct = pathEvaluateInlineNee(vertex, coneWidth, max(traceParams.x, 0.001),
+                        hasContinuation, diffuseContinues, seed, nextMisSpot);
                     if (luminaFinite(direct)) radiance += throughput * neeScale * direct;
-                }
-                if (stepSample() == 0u && atEnabled()) {
-                    if (feedbackScore > 0.0) {
-                        uint feedbackSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0x5AD0u);
-                        atFeedbackAdd(primaryFeedback, feedbackLight, feedbackScore, feedbackSeed);
-                    }
-                    atWriteFeedback(at[11], atPixel(pixel), 3u, primaryFeedback);
-                } else if (feedbackScore > 0.0) {
-                    pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, 0x5AD0u);
                 }
                 pathStoreVec3(PATH_RADIANCE, radiance);
 
@@ -210,8 +183,7 @@ void main() {
                     if (s.pdf > 0.0) {
                         throughput *= s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
                         if (luminaFinite(throughput) && max(max(throughput.r, throughput.g), throughput.b) > 0.0) {
-                            uint misFlags = currentNee && neeScale > 0.0 && s.misPdf > 0.0
-                                ? PATH_LIGHT_LIST_MIS | (localAvailable ? PATH_NEE_LOCAL : 0u) : 0u;
+                            uint misFlags = currentNee && neeScale > 0.0 && s.misPdf > 0.0 ? PATH_LIGHT_LIST_MIS : 0u;
                             nextOrigin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, s.direction);
                             nextDir = s.direction;
                             nextCone = vec2(s.specular ? coneSpread : max(coneSpread, 0.25), coneWidth);
@@ -247,10 +219,10 @@ void main() {
     }
 
     pathAppendRefl(emitRefl, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
-        nextCone, nextThroughput, nextMisPdf, nextUnfolded);
+        nextCone, nextThroughput, nextMisPdf, nextMisSpot, nextUnfolded);
     pathAppendReflGuide(emitGuide, pixel, (flags & PATH_IN_MEDIUM) != 0u ? PATH_IN_MEDIUM : 0u,
         guideOrigin, guideDir, guideUnfolded);
     pathAppendWalk(walkPending);
     pathAppendIndirect(emitIndirect, pixel, nextFlags, nextSeed, nextOrigin, nextDir,
-        nextCone, nextThroughput, nextMisPdf);
+        nextCone, nextThroughput, nextMisPdf, nextMisSpot);
 }

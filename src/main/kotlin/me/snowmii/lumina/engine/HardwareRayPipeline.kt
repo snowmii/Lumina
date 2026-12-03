@@ -23,6 +23,7 @@ import org.lwjgl.vulkan.VkDescriptorImageInfo
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
 import org.lwjgl.vulkan.VkDevice
+import org.lwjgl.vulkan.VkPipelineCacheCreateInfo
 import org.lwjgl.vulkan.VkPipelineExecutableInfoKHR
 import org.lwjgl.vulkan.VkPipelineExecutableStatisticKHR
 import org.lwjgl.vulkan.VkPipelineInfoKHR
@@ -56,13 +57,16 @@ internal class HardwareRayPipeline(
     private var shaderModule: Long
     private val descriptorSetLayout: Long
     private val pipelineLayout: Long
-    private val pipelines = HashMap<Int, Long>()
+    private val pipelineCache: Long
+    private val pipelines = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private var pipeline = 0L
     private val sampler: Long
     private var settings: BufferSlice? = null
     private val reusableBindings = FrameBindings()
     private var frameBindings: FrameBindings? = null
     private var descriptorsDirty = true
+    internal var bindingsVersion = 0L
+        private set
     private var lastBoundCommandBuffer = 0L
     private var lastPushedSettings: BufferSlice? = null
     private val pushConstantScratch = MemoryUtil.memAllocInt(1)
@@ -102,6 +106,7 @@ internal class HardwareRayPipeline(
             }
             descriptorSetLayout = bindingSource.descriptorSetLayout
             pipelineLayout = bindingSource.pipelineLayout
+            pipelineCache = bindingSource.pipelineCache
             pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
             sampler = VK10.VK_NULL_HANDLE
         } else {
@@ -113,6 +118,7 @@ internal class HardwareRayPipeline(
                 }
                 descriptorSetLayout = createDescriptorSetLayout(layoutBindings)
                 pipelineLayout = createPipelineLayout(descriptorSetLayout)
+                pipelineCache = createPipelineCache()
                 pipeline = createComputePipeline(shaderModule, pipelineLayout, 0).also { pipelines[0] = it }
             } finally {
                 layoutBindings.free()
@@ -125,6 +131,7 @@ internal class HardwareRayPipeline(
         require(data.remaining() == SETTINGS_SIZE) { "settings must be $SETTINGS_SIZE bytes, got ${data.remaining()}" }
         settings = context.uploadTransient(data, context.minUniformBufferOffsetAlignment, GpuBuffer.USAGE_UNIFORM)
         descriptorsDirty = true
+        bindingsVersion++
         lastBoundCommandBuffer = 0L
     }
 
@@ -156,6 +163,7 @@ internal class HardwareRayPipeline(
         )
         frameBindings = reusableBindings
         descriptorsDirty = true
+        bindingsVersion++
         lastBoundCommandBuffer = 0L
     }
 
@@ -263,7 +271,16 @@ internal class HardwareRayPipeline(
         VK10.nvkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, Int.SIZE_BYTES, pushConstantAddress)
     }
 
-    private fun pushFrameDescriptors(commandBuffer: VkCommandBuffer, owner: HardwareRayPipeline) {
+    internal fun pushDescriptorsTo(commandBuffer: VkCommandBuffer, bindPoint: Int, targetPipelineLayout: Long) {
+        pushFrameDescriptors(commandBuffer, bindingSource ?: this, bindPoint, targetPipelineLayout)
+    }
+
+    private fun pushFrameDescriptors(
+        commandBuffer: VkCommandBuffer,
+        owner: HardwareRayPipeline,
+        bindPoint: Int = VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
+        targetPipelineLayout: Long = pipelineLayout,
+    ) {
         val bindings = checkNotNull(owner.frameBindings) { "${owner.shaderResource} frame bindings were never updated" }
         MemoryStack.stackPush().use { stack ->
             val writes = VkWriteDescriptorSet.calloc(presentBindings.size, stack)
@@ -288,11 +305,11 @@ internal class HardwareRayPipeline(
                 }
             }
             KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
-                commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, writes.flip(),
+                commandBuffer, bindPoint, targetPipelineLayout, 0, writes.flip(),
             )
             textureArray?.let {
-                VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
-                    pipelineLayout, 1, stack.longs(it.set), null)
+                VK10.vkCmdBindDescriptorSets(commandBuffer, bindPoint,
+                    targetPipelineLayout, 1, stack.longs(it.set), null)
             }
         }
     }
@@ -379,6 +396,14 @@ internal class HardwareRayPipeline(
         }
     }
 
+    private fun createPipelineCache(): Long = MemoryStack.stackPush().use { stack ->
+        val createInfo = VkPipelineCacheCreateInfo.calloc(stack)
+            .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO)
+        val handle = stack.mallocLong(1)
+        VulkanMemory.checkVk(VK10.vkCreatePipelineCache(device, createInfo, null, handle), "vkCreatePipelineCache")
+        handle[0]
+    }
+
     private fun createPipelineLayout(setLayout: Long): Long = MemoryStack.stackPush().use { stack ->
         val setLayouts = textureArray?.let { stack.longs(setLayout, it.layout) } ?: stack.longs(setLayout)
         val range = org.lwjgl.vulkan.VkPushConstantRange.calloc(1, stack)
@@ -395,8 +420,14 @@ internal class HardwareRayPipeline(
     var specialization: Int = 0
         set(value) {
             field = value
-            pipeline = pipelines.getOrPut(value) { createComputePipeline(shaderModule, pipelineLayout, value) }
+            pipeline = compile(value)
         }
+
+    fun isCompiled(spec: Int): Boolean = pipelines.containsKey(spec)
+
+    /** Thread-safe: concurrent callers for one spec wait for a single build. */
+    fun compile(spec: Int): Long =
+        pipelines.computeIfAbsent(spec) { createComputePipeline(shaderModule, pipelineLayout, it) }
 
     fun reloadSpirv(bytes: ByteArray) {
         val module = createShaderModule(spirvBuffer(bytes))
@@ -437,7 +468,7 @@ internal class HardwareRayPipeline(
             createInfo[0].stage(stage[0])
             createInfo[0].layout(pipelineLayout)
             if (PIPELINE_STATS) createInfo[0].flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
-            VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, 0L, createInfo, null, handle), "vkCreateComputePipelines")
+            VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, pipelineCache, createInfo, null, handle), "vkCreateComputePipelines")
             if (PIPELINE_STATS) logPipelineStatistics(handle[0], specValue)
             handle[0]
         } } finally {
@@ -499,6 +530,7 @@ internal class HardwareRayPipeline(
         pipelines.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
         if (bindingSource == null) {
             VK10.vkDestroySampler(device, sampler, null)
+            VK10.vkDestroyPipelineCache(device, pipelineCache, null)
             VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
             VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
         }
@@ -506,7 +538,7 @@ internal class HardwareRayPipeline(
     }
 
     companion object {
-        const val SETTINGS_SIZE = 480
+        const val SETTINGS_SIZE = 400
     }
 }
 

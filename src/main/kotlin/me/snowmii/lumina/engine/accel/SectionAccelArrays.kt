@@ -2,11 +2,9 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.engine.gi.sectionNeeAtTriangles
+import me.snowmii.lumina.engine.gi.sectionEmissiveQuads
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import java.util.BitSet
-import kotlin.math.floor
-import kotlin.math.sqrt
 
 data class SectionAccelArrays(
     val vertices: FloatArray, val attrs: IntArray, val opaqueTriCount: Int,
@@ -96,21 +94,8 @@ internal fun packSectionBuild(
     val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
         else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
     val sizing = BlasSizer.querySizing(prepared.geometries, opacity)
-    return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, sectionNeeAtTriangles(accel),
+    return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, sectionEmissiveQuads(accel),
         glass = accel.triangleCount != 0 && accel.mayContainGlass(), visibilityMask = visibilityMask)
-}
-
-internal fun emitterCell(v: FloatArray, b: Int): Int {
-    val e1x = v[b + 3] - v[b]; val e1y = v[b + 4] - v[b + 1]; val e1z = v[b + 5] - v[b + 2]
-    val e2x = v[b + 6] - v[b]; val e2y = v[b + 7] - v[b + 1]; val e2z = v[b + 8] - v[b + 2]
-    val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
-    val length = sqrt(nx * nx + ny * ny + nz * nz)
-    if (!(length > 1.0e-6f)) return -1
-    val cx = floor((v[b] + v[b + 3] + v[b + 6]) / 3f - nx / length * 0.01f).toInt()
-    val cy = floor((v[b + 1] + v[b + 4] + v[b + 7]) / 3f - ny / length * 0.01f).toInt()
-    val cz = floor((v[b + 2] + v[b + 5] + v[b + 8]) / 3f - nz / length * 0.01f).toInt()
-    if (cx !in 0..15 || cy !in 0..15 || cz !in 0..15) return -1
-    return cx + cy * 16 + cz * 256
 }
 
 internal fun packHwSectionAccel(

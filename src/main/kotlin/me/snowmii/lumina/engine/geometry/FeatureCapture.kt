@@ -196,6 +196,8 @@ internal class FeatureCapture {
     val viewerEntity: Entity? get() = mc.gameRenderer.mainCamera().takeUnless { it.isDetached }?.entity()
     val viewerRenderState: EntityRenderState? get() = extractedViewerState
 
+    fun textureSize(index: Int): Int = textures?.packedSize(index) ?: 0
+
     fun frame(mc: Minecraft, camera: Vec3, textures: TracerTextureArray): FeatureCapture {
         this.mc = mc
         this.camera = camera

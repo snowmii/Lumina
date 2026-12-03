@@ -25,7 +25,8 @@ const uint REFL_DIRECTION = 6u;
 const uint REFL_CONE = 7u;
 const uint REFL_THROUGHPUT = 8u;
 const uint REFL_MIS_PDF = 10u;
-const uint REFL_UNFOLDED = 12u;
+const uint REFL_UNFOLDED = 11u;
+const uint REFL_MIS_SPOT = 12u;
 
 const uint PATH_INDIRECT_ROW = 31u;
 const uint IND_PIXEL = 0u;
@@ -36,6 +37,7 @@ const uint IND_DIRECTION = 6u;
 const uint IND_CONE = 7u;
 const uint IND_THROUGHPUT = 8u;
 const uint IND_MIS_PDF = 10u;
+const uint IND_MIS_SPOT = 11u;
 
 const uint PATH_STATE_WORDS = 43u;
 const uint PATH_LIST_COUNT = 3u;
@@ -46,7 +48,6 @@ const uint PATH_CODE_PROXY = 0xFFFFFFFEu;
 const uint PATH_ALIVE = 1u;
 const uint PATH_IN_MEDIUM = 2u;
 const uint PATH_LIGHT_LIST_MIS = 64u;
-const uint PATH_NEE_LOCAL = 128u;
 const uint PATH_MIRROR_GUIDES = 512u;
 const uint PATH_CAMERA_DIELECTRIC = 1024u;
 const uint PATH_REFL_DIELECTRIC = 2048u;
@@ -58,6 +59,11 @@ const uint PATH_COUNTER_MASK = 31u;
 
 uint pathPixel;
 uint pathPixels;
+uint pathGroupsPerRow;
+
+// Vulkan requires maxComputeWorkGroupCount to be at least (65535, 65535, 65535).
+// https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-minmax
+const uint PATH_MIN_MAX_GROUPS = 65535u;
 
 uint pathTileIndex(ivec2 pixel, ivec2 size) {
     uvec2 tiles = (uvec2(size) + 7u) >> 3u;
@@ -68,7 +74,10 @@ uint pathTileIndex(ivec2 pixel, ivec2 size) {
 
 void pathBindSize(ivec2 size) {
     uvec2 tiles = (uvec2(size) + 7u) >> 3u;
-    pathPixels = (tiles.x * tiles.y) << 6u;
+    uint groups = tiles.x * tiles.y;
+    pathPixels = groups << 6u;
+    uint minRowWidth = (groups + PATH_MIN_MAX_GROUPS - 1u) / PATH_MIN_MAX_GROUPS;
+    pathGroupsPerRow = clamp(tiles.x, minRowWidth, PATH_MIN_MAX_GROUPS);
 }
 
 void pathBindPixel(ivec2 pixel, ivec2 size) {
@@ -83,14 +92,13 @@ ivec2 pathTilePixel(uint index, ivec2 size) {
 }
 
 uint pathWalkArgs() { return PATH_STATE_WORDS * pathPixels + 0u; }
-uint pathReflArgs() { return PATH_STATE_WORDS * pathPixels + 4u; }
-uint pathIndirectArgs() { return PATH_STATE_WORDS * pathPixels + 8u; }
-uint pathGuideArgs() { return PATH_STATE_WORDS * pathPixels + 12u; }
+uint pathReflArgs() { return PATH_STATE_WORDS * pathPixels + 8u; }
+uint pathIndirectArgs() { return PATH_STATE_WORDS * pathPixels + 16u; }
+uint pathGuideArgs() { return PATH_STATE_WORDS * pathPixels + 24u; }
 
 void pathResetEmptyHeader(uint header) {
     primaryHits[header] = 0u;
     primaryHits[header + 1u] = 1u;
-    primaryHits[header + 2u] = 1u;
     primaryHits[header + PATH_LIST_COUNT] = 0u;
 }
 
@@ -106,6 +114,11 @@ void pathStoreVec3(uint word, vec3 value) {
     pathStoreFloat(word, value.x);
     pathStoreFloat(word + 1u, value.y);
     pathStoreFloat(word + 2u, value.z);
+}
+void pathAtomicAddRadiance(vec3 value) {
+    atomicAdd(primaryHitsFloat[pathIndex(PATH_RADIANCE)], value.x);
+    atomicAdd(primaryHitsFloat[pathIndex(PATH_RADIANCE + 1u)], value.y);
+    atomicAdd(primaryHitsFloat[pathIndex(PATH_RADIANCE + 2u)], value.z);
 }
 vec3 pathLoadHalf3(uint word) { return vec3(unpackHalf2x16(pathLoad(word)), unpackHalf2x16(pathLoad(word + 1u)).x); }
 void pathStoreHalf3(uint word, vec3 value) {
@@ -141,7 +154,11 @@ vec3 pathLoadReflOrigin(uint slot) {
 uint pathIndirectIndex(uint word, uint slot) { return (PATH_INDIRECT_ROW + word) * pathPixels + slot; }
 uint pathWalkPixel(uint slot) { return primaryHits[PATH_WALK_PIXEL_ROW * pathPixels + slot]; }
 
-#ifdef GL_KHR_shader_subgroup_ballot
+#if defined(GL_KHR_shader_subgroup_ballot) && !defined(LUMINA_RT_RAYGEN)
+uint pathQueueInvocation() {
+    return gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
 uint pathListReserve(bool emit, uint header) {
     uvec4 ballot = subgroupBallot(emit);
     uint total = subgroupBallotBitCount(ballot);
@@ -149,7 +166,15 @@ uint pathListReserve(bool emit, uint header) {
     uint base = 0u;
     if (subgroupElect()) {
         base = atomicAdd(primaryHits[header + PATH_LIST_COUNT], total);
-        atomicMax(primaryHits[header], (base + total + 63u) / 64u);
+        uint rowSize = pathGroupsPerRow * 64u;
+        uint end = base + total;
+        if (base < rowSize) {
+            atomicMax(primaryHits[header], min((end + 63u) / 64u, pathGroupsPerRow));
+        }
+        uint previousRows = (max(base, 1u) - 1u) / rowSize + 1u;
+        if (end > previousRows * rowSize) {
+            atomicMax(primaryHits[header + 1u], (end - 1u) / rowSize + 1u);
+        }
     }
     return subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
 }
@@ -170,7 +195,7 @@ void pathStoreReflRay(uint slot, ivec2 coord, uint flags, vec3 origin, vec3 dir,
 }
 
 void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
-    vec3 throughput, float misPdf, float unfolded) {
+    vec3 throughput, float misPdf, uint misSpot, float unfolded) {
     uint slot = pathListReserve(emit, pathReflArgs());
     if (!emit) return;
     vec3 clampedThroughput = min(throughput, vec3(65504.0));
@@ -178,8 +203,10 @@ void pathAppendRefl(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, 
     primaryHits[pathReflIndex(REFL_SEED, slot)] = seed;
     primaryHits[pathReflIndex(REFL_CONE, slot)] = packHalf2x16(cone);
     primaryHits[pathReflIndex(REFL_THROUGHPUT, slot)] = packHalf2x16(clampedThroughput.xy);
-    primaryHits[pathReflIndex(REFL_THROUGHPUT + 1u, slot)] = packHalf2x16(vec2(clampedThroughput.z, 0.0));
+    primaryHits[pathReflIndex(REFL_THROUGHPUT + 1u, slot)] =
+        packHalf2x16(vec2(clampedThroughput.z, 0.0));
     primaryHits[pathReflIndex(REFL_MIS_PDF, slot)] = floatBitsToUint(misPdf);
+    primaryHits[pathReflIndex(REFL_MIS_SPOT, slot)] = misSpot;
 }
 
 void pathAppendReflGuide(bool emit, ivec2 coord, uint flags, vec3 origin, vec3 dir, float unfolded) {
@@ -188,7 +215,7 @@ void pathAppendReflGuide(bool emit, ivec2 coord, uint flags, vec3 origin, vec3 d
 }
 
 void pathAppendIndirect(bool emit, ivec2 coord, uint flags, uint seed, vec3 origin, vec3 dir, vec2 cone,
-    vec3 throughput, float misPdf) {
+    vec3 throughput, float misPdf, uint misSpot) {
     uint slot = pathListReserve(emit, pathIndirectArgs());
     if (!emit) return;
     vec3 clampedThroughput = min(throughput, vec3(65504.0));
@@ -201,8 +228,10 @@ void pathAppendIndirect(bool emit, ivec2 coord, uint flags, uint seed, vec3 orig
     primaryHits[pathIndirectIndex(IND_DIRECTION, slot)] = pathPackDirection(dir);
     primaryHits[pathIndirectIndex(IND_CONE, slot)] = packHalf2x16(cone);
     primaryHits[pathIndirectIndex(IND_THROUGHPUT, slot)] = packHalf2x16(clampedThroughput.xy);
-    primaryHits[pathIndirectIndex(IND_THROUGHPUT + 1u, slot)] = packHalf2x16(vec2(clampedThroughput.z, 0.0));
+    primaryHits[pathIndirectIndex(IND_THROUGHPUT + 1u, slot)] =
+        packHalf2x16(vec2(clampedThroughput.z, 0.0));
     primaryHits[pathIndirectIndex(IND_MIS_PDF, slot)] = floatBitsToUint(misPdf);
+    primaryHits[pathIndirectIndex(IND_MIS_SPOT, slot)] = misSpot;
 }
 #endif
 

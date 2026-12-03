@@ -5,10 +5,7 @@ layout(local_size_x = 64) in;
 #include "include/bsdf.glsl"
 #include "include/sharc.glsl"
 
-const uint SHARC_IDLE_FRAMES = 120u;
 layout(push_constant) uniform SharcChanges { uint count; } sharcChanges;
-
-int sharcSigned(uint value, int bits) { return int(value << uint(32 - bits)) >> (32 - bits); }
 
 bool sharcChanged(uint k0, uint k1) {
     int level = int((k0 >> 25u) & 3u);
@@ -16,19 +13,19 @@ bool sharcChanged(uint k0, uint k1) {
         ivec3 section = ivec3(int(sharc[1u + i * 3u]), int(sharc[2u + i * 3u]), int(sharc[3u + i * 3u])) * 16;
         ivec3 lo = (section - SHARC_CHANGE_REACH) >> level;
         ivec3 hi = (section + 15 + SHARC_CHANGE_REACH) >> level;
-        if (sharcSigned(uint(lo.x) - k0, 22) <= 0 && sharcSigned(uint(hi.x) - k0, 22) >= 0
-            && sharcSigned(uint(lo.y) - (k1 >> 22u), 10) <= 0 && sharcSigned(uint(hi.y) - (k1 >> 22u), 10) >= 0
-            && sharcSigned(uint(lo.z) - k1, 22) <= 0 && sharcSigned(uint(hi.z) - k1, 22) >= 0) return true;
+        if (luminaSignExtend(uint(lo.x) - k0, 22) <= 0 && luminaSignExtend(uint(hi.x) - k0, 22) >= 0
+            && luminaSignExtend(uint(lo.y) - (k1 >> 22u), 10) <= 0 && luminaSignExtend(uint(hi.y) - (k1 >> 22u), 10) >= 0
+            && luminaSignExtend(uint(lo.z) - k1, 22) <= 0 && luminaSignExtend(uint(hi.z) - k1, 22) >= 0) return true;
     }
     return false;
 }
 
 bool sharcTrusted(vec3 historyR, float historyN, float historySquares) {
-    if (historyN < SHARC_MIN_SAMPLES) return false;
+    if (historyN < 2.0) return false;
     float mean = luminaLuminance(historyR) / historyN;
-    if (mean <= 1.0e-9) return historyN >= SHARC_MIN_DARK_SAMPLES;
+    if (mean <= 1.0e-9) return historyN >= float(SHARC_ACCUMULATION_FRAMES);
     float variance = max(historySquares / historyN - mean * mean, 0.0);
-    return variance <= SHARC_MAX_RELATIVE_VARIANCE * mean * mean * historyN;
+    return variance <= mean * mean * (historyN - 1.0);
 }
 
 void evictSharcCell(uint base) {
@@ -58,7 +55,7 @@ void main() {
     bool changed = sharcChanges.count > SHARC_MAX_CHANGED ||
         (sharcChanges.count != 0u && sharcChanged(k0, sharc[b + 1u]));
     if (count == 0u) {
-        if (!touched && ++idle > SHARC_IDLE_FRAMES) {
+        if (!touched && ++idle > SHARC_ACCUMULATION_FRAMES) {
             evictSharcCell(b);
             return;
         }
@@ -73,19 +70,18 @@ void main() {
     vec3 historyR = vec3(sharcFloat[b + 11u], sharcFloat[b + 12u], sharcFloat[b + 13u]);
     float historyN = sharcFloat[b + 14u];
     float historySquares = sharcFloat[b + 15u];
-    if (changed && historyN > SHARC_EDIT_KEEP_SAMPLES) {
-        float scale = SHARC_EDIT_KEEP_SAMPLES / historyN;
-        historyR *= scale;
-        historyN = SHARC_EDIT_KEEP_SAMPLES;
-        historySquares *= scale;
+    if (changed) {
+        historyR = vec3(0.0);
+        historyN = 0.0;
+        historySquares = 0.0;
     }
     if (count > 0u && !any(isnan(r)) && !any(isinf(r)) && !isnan(squares) && !isinf(squares)) {
-        float keep = 1.0 - 1.0 / float(SHARC_HISTORY_FRAMES);
+        float keep = 1.0 - 1.0 / float(SHARC_ACCUMULATION_FRAMES);
         historyR = historyR * keep + r;
         historyN = historyN * keep + float(count);
         historySquares = historySquares * keep + squares;
         idle = 0u;
-    } else if (count != 0u && !touched && ++idle > SHARC_IDLE_FRAMES) {
+    } else if (count != 0u && !touched && ++idle > SHARC_ACCUMULATION_FRAMES) {
         evictSharcCell(b);
         return;
     }

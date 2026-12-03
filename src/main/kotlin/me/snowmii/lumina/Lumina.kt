@@ -6,8 +6,8 @@ import me.snowmii.lumina.debug.ReferenceWorld
 import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.GuideFrame
 import me.snowmii.lumina.mixin.accessor.DebugScreenEntriesInvoker
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
@@ -43,7 +43,9 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun latchFrameState() {
-        worldRasterSkipped = LuminaConfig.enabled
+        worldRasterSkipped = HardwareRaySupport.available() &&
+            HardwareRaySupport.lastGiverTakerHardware && TerrainAccel.worldAnchor() != null &&
+            PbrMaterialAtlases.textureView != null && PbrMaterialAtlases.lookupView != null
     }
 
     @JvmStatic
@@ -54,7 +56,7 @@ object Lumina : ClientModInitializer {
 
     @JvmField
     @Volatile
-    var guides: GuideFrame? = null
+    var guides: Any? = null
 
 
     override fun onInitializeClient() {
@@ -103,8 +105,10 @@ object Lumina : ClientModInitializer {
         MemoryLog.mark(if (newLevel == null) "world.leave" else "world.enter")
         if (newLevel == null) ReferenceWorld.release()
         if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
+        worldRasterSkipped = false
         worldRendered = false
         guides = null
+        HardwareRaySupport.lastGiverTakerHardware = false
         luminaRenderer.onLevelChange(newLevel)
         if (newLevel == null) MemoryLog.mark("world.leave.reclaimed")
     }

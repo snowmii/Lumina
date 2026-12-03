@@ -20,7 +20,6 @@ import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.GuideFrame
 import me.snowmii.lumina.frame.Pipelines
 import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
@@ -112,6 +111,9 @@ class LuminaRenderer {
         Lumina.guides = null
         val target = mc.gameRenderer.mainRenderTarget()
         val color = target.colorTextureView ?: return
+        val replaceRaster = Lumina.skipsWorldRaster()
+        val outputWidth = if (Lumina.mcDlssLoaded) DLSSIntegration.upscalingOutputWidth() else null
+        val sceneDepth = target.depthTextureView.takeIf { outputWidth != null && replaceRaster }
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
@@ -142,6 +144,7 @@ class LuminaRenderer {
 
         mc.gameRenderer.mainCamera().getViewRotationMatrix(scratchViewToWorld).invert()
         scratchBaseProjection.set(mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.projectionMatrix)
+        if (!projectionCaptured) levelProjectionMatrix.set(scratchBaseProjection)
         effectiveEyeInView(scratchBaseProjection, levelProjectionMatrix, scratchViewEyeOffset, scratchInvMat)
         if (projectionCaptured && scratchBaseProjection.m23() != 0f) {
             val wScale = -scratchBaseProjection.m23()
@@ -162,8 +165,9 @@ class LuminaRenderer {
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
+            pendingHistoryReset.set(true)
             HardwareRaySupport.lastGiverTakerHardware = false
-            if (Lumina.skipsWorldRaster()) clearColor(color.texture())
+            if (replaceRaster) clearColor(color.texture())
             return
         }
         scratchHwCameraOffset.set(
@@ -198,44 +202,32 @@ class LuminaRenderer {
                         transparentIor = LuminaConfig.transparentIor.toFloat(),
                         takerSamplesPerPixel = LuminaConfig.takerSamplesPerPixel,
                         russianRoulette = LuminaConfig.russianRoulette,
-                        specularReprojection = if (Lumina.mcDlssLoaded) {
+                        specularReprojection = if (outputWidth != null) {
                             DLSSIntegration.specularReprojection()
                         } else null,
-                        rrHistoryReset = Lumina.mcDlssLoaded && DLSSIntegration.rrHistoryReset(),
                         neeAtScene = terrain,
                         dynamicEmitters = features.dynamicEmitters,
                         visualRevision = TerrainAccel.visualRevision(),
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
-                        mipBias = currentMipBias(width),
+                        mipBias = rasterMipBias(LuminaConfig.mipBias, outputWidth != null, width, outputWidth ?: width),
                         rainWetness = rainWetness.update(
                             rainLevel, mc.level?.levelData?.gameTime ?: 0L,
                             LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
                         ),
                     ),
-                    overlayDepth = overlayDepthRequested,
+                    overlayDepth = overlayDepthRequested || sceneDepth != null,
                 )
             }
         } else false
         overlayDepthReady = giUsed && overlayDepthRequested
         HardwareRaySupport.lastGiverTakerHardware = giUsed
-        val repeatPreviousTrace = !giUsed && HardwarePathTracer.lastDirectGuides != null
-        if (!giUsed && !repeatPreviousTrace) {
-            clearColor(color.texture())
-            return
-        }
-
-        val resetDlss = consumeHistoryReset()
-        val directGuides = (HardwarePathTracer.lastDirectGuides as? me.snowmii.dlss.api.RayReconstructionGuides)?.copy(resetHistory = resetDlss)
-        val guideFrame = GuideFrame(
-            width = width,
-            height = height,
-            noisyColor = noisy,
-            resetHistory = resetDlss,
-            directGuides = directGuides,
-        )
-        Lumina.guides = guideFrame
-        val compositePreview = !Lumina.mcDlssLoaded || DLSSIntegration.shouldCompositePreview(guideFrame)
-        if (compositePreview) {
+        if (!giUsed) {
+            pendingHistoryReset.set(true)
+            if (replaceRaster) clearColor(color.texture())
+        } else if (replaceRaster) {
+            if (sceneDepth != null) HardwarePathTracer.copyOverlayDepth(sceneDepth)
+            if (outputWidth != null && consumeHistoryReset()) DLSSIntegration.requestHistoryReset()
+            Lumina.guides = HardwarePathTracer.lastDirectGuides
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use {
                 LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
                     compositeToMain(color, noisy)
@@ -270,6 +262,7 @@ class LuminaRenderer {
 
     fun invalidateGeometryEpoch() {
         requestHistoryReset()
+        HardwarePathTracer.invalidate()
         GpuPoseStream.clearCaches()
         terrain.rebuildAll()
         TerrainAccel.invalidate(terrain)
@@ -293,6 +286,7 @@ class LuminaRenderer {
             HardwarePathTracer.releaseWorldResources()
             TerrainAccel.releaseWorld(terrain)
         } else {
+            HardwarePathTracer.invalidate()
             targets?.let { clearColor(it.texture) }
             TerrainAccel.invalidate(terrain)
         }
@@ -317,13 +311,6 @@ class LuminaRenderer {
     fun waitForGpuIdle() {
         TerrainAccel.waitForDeviceIdle()
     }
-
-    private fun currentMipBias(renderWidth: Int): Float = rasterMipBias(
-        LuminaConfig.mipBias,
-        Lumina.mcDlssLoaded && DLSSIntegration.isUpscalingActive(),
-        renderWidth,
-        Minecraft.getInstance().window.width,
-    )
 
     private fun compositeToMain(color: GpuTextureView, noisy: GpuTextureView) {
         val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)

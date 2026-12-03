@@ -5,7 +5,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.frame.Skylight
 import org.joml.Matrix4f
 import org.joml.Vector3f
-import org.joml.Vector4f
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -41,36 +40,14 @@ class ReferenceAccumulationTest {
     }
 
     @Test
-    fun feedbackTracksPreviousJitterWithoutChangingDlssMotion() {
-        val baseProjection = Matrix4f().perspective(1.1f, 1.5f, 1000f, .1f, true)
-        val previous = cameraFrame().copy(
-            projection = Matrix4f().translation(.5f / 64, -.5f / 64, 0f).mul(baseProjection),
-            specularReprojection = Matrix4f(),
-        )
-        val current = previous.copy(
-            projection = Matrix4f().translation(-.5f / 64, .5f / 64, 0f).mul(baseProjection),
-            frameIndex = 2,
-        )
-        val history = NeeAtReprojection()
-        history.submitted(previous)
-        val feedbackClip = history.matrix(current).transform(Vector4f(0f, 0f, .5f, 1f))
-        assertEquals(1f / 64, feedbackClip.x / feedbackClip.w, 1e-6f)
-        assertEquals(-1f / 64, feedbackClip.y / feedbackClip.w, 1e-6f)
-        assertEquals(.5f, feedbackClip.z / feedbackClip.w, 1e-6f)
-        assertEquals(Matrix4f(), current.specularReprojection)
-        history.invalidate()
-        assertEquals(Matrix4f(), history.matrix(current))
-    }
-
-    @Test
-    fun inactiveDlssResetDoesNotDiscardIndependentCameraHistory() {
+    fun cameraDeltaSurvivesAnAnchorChange() {
         val old = cameraFrame()
-        val history = NeeAtReprojection()
+        val history = CameraTranslationHistory()
         history.submitted(old)
         val shifted = old.copy(currentSectionX = 1_800_001, cameraOffset = Vector3f(0f, 0f, 0f), frameIndex = 2)
-        assertEquals(.25f, history.matrix(shifted).m30(), 0f)
+        assertEquals(.25f, history.delta(shifted).x(), 0f)
         history.invalidate()
-        assertEquals(0f, history.matrix(shifted).m30(), 0f)
+        assertEquals(0f, history.delta(shifted).x(), 0f)
     }
 
     private fun cameraFrame(): PathTraceFrame {
@@ -84,7 +61,6 @@ class ReferenceAccumulationTest {
             override fun close() = Unit
         }
         return PathTraceFrame(unused, unused, unused, unused, 64, 64, Matrix4f(), Matrix4f(), 1_800_000, 0, 0,
-            Vector3f(15.75f, 0f, 0f), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1,
-            rrHistoryReset = true)
+            Vector3f(15.75f, 0f, 0f), Vector3f(), Skylight.NO_SKYLIGHT, 1, 1)
     }
 }

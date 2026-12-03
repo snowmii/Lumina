@@ -1,10 +1,11 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.LuminaConfig
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.FeatureCapture
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
-import me.snowmii.lumina.engine.gi.DynamicNeeAtCatalog
+import me.snowmii.lumina.engine.gi.DynamicEmitters
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.world.level.block.entity.BeaconBeamOwner
 import net.minecraft.world.level.chunk.EmptyLevelChunk
@@ -13,7 +14,7 @@ internal class FeatureScene {
     private val stream = DirectFeatureStream()
     private val poses = GpuPoseStream()
     val viewerBody = DirectFeatureStream()
-    val dynamicEmitters = DynamicNeeAtCatalog()
+    val dynamicEmitters = DynamicEmitters()
     private var level: ClientLevel? = null
     var textureRevision = 0L
         private set
@@ -30,8 +31,10 @@ internal class FeatureScene {
         if (closedIndices.isNotEmpty()) textureRevision++
     }
 
-    fun update(capture: FeatureCapture?, origin: Long, captureViewer: Boolean = true, sections: TerrainSections) {
-        capture ?: return
+    fun update(
+        capture: FeatureCapture, origin: Long, captureViewer: Boolean, worldFeaturesVisible: Boolean,
+        sections: TerrainSections,
+    ) {
         record(origin) { captured, capturedPoses ->
             val current = level ?: return@record
             val ox = captured.originX
@@ -74,7 +77,7 @@ internal class FeatureScene {
             } finally {
                 capture.endWorld()
             }
-            dynamicEmitters.capture(captured, capturedPoses, origin)
+            if (worldFeaturesVisible && LuminaConfig.neeAt) dynamicEmitters.capture(captured, capturedPoses, origin, capture::textureSize)
             if (captureViewer) {
                 capture.viewerRenderState?.let { state ->
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
@@ -87,11 +90,15 @@ internal class FeatureScene {
     }
 
     fun record(origin: Long, fill: (DirectFeatureStream, GpuPoseStream) -> Unit) {
+        clear(origin)
+        fill(stream, poses)
+    }
+
+    fun clear(origin: Long) {
         dynamicEmitters.clear()
         stream.begin(origin)
         viewerBody.begin(origin)
         poses.clear()
-        fill(stream, poses)
     }
 
     fun appendWorld(groups: FeatureGeometryGroups) {

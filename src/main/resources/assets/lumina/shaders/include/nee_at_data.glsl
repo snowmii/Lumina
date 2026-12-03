@@ -2,29 +2,35 @@
 #define LUMINA_NEE_AT_DATA_GLSL
 
 layout(std430, set = 0, binding = 25) buffer NeeAtStorage { uint at[]; };
-#ifdef LUMINA_NEE_AT_PACK_SAMPLES
-layout(std430, set = 0, binding = 23) writeonly buffer NeeAtSamples { vec4 atSamples[]; };
-#else
-layout(std430, set = 0, binding = 23) readonly restrict buffer NeeAtSamples { vec4 atSamples[]; };
-#endif
+
 const uint AT_NONE = 0x7fffffffu;
-const uint AT_COHERENT = 0x80000000u;
-const uint AT_ENV_COUNT = 88u;
-const uint AT_DISTANT = AT_ENV_COUNT + 1u;
+const uint AT_SUN = 0u;
+const uint AT_MOON = 1u;
+const uint AT_ENV_FIRST = 2u;
+const uint AT_ENV_SIDE = 16u;
+const uint AT_ENV_COUNT = AT_ENV_SIDE * AT_ENV_SIDE;
+const uint AT_DISTANT = AT_ENV_FIRST + AT_ENV_COUNT;
+const uint AT_ENV_PATCH_WORDS = 2u;
 const float AT_PI = 3.141592653589793;
-const float AT_SUN_FLOOR = 0.15;
-const float AT_SKY_FLOOR = 0.10;
+const float AT_ENV_PATCH_PDF = float(AT_ENV_COUNT) / (4.0 * AT_PI);
+const uint AT_TRI_ALIAS_MAX = 256u;
+const float AT_ALIAS_PROB_SCALE = 65535.0;
+
+const uint AT_LIGHT_WORDS = 4u;
+const uint AT_GROUP_WORDS = 10u;
+const uint AT_QUAD_WORDS = 17u;
+const uint AT_TABLE_WORDS = 11u;
+const uint AT_PIXEL_WORDS = 2u;
+const uint AT_AXIS_OTHER = 6u;
+const uint AT_LONE_QUAD = 0x80000000u;
+
+const uint AT_TEX_GRAYSCALE = 1u << 24u;
+const uint AT_TEX_PARTICLE = 1u << 25u;
+const uint AT_TEX_MATERIAL_TEXTURES = 1u << 26u;
+const uint AT_TEX_BLOCK_ATLAS_MATERIAL = 1u << 27u;
 
 uint atHdr(uint i) { return at[i]; }
-uvec2 atEnvLeaf(uint envIndex) {
-    uint b = at[21] + envIndex * 8u;
-    return uvec2(at[b], at[b + 5u]);
-}
-
 uint atCount() { return atHdr(0); }
-uvec2 atSize() { return uvec2(atHdr(16), atHdr(17)); }
-uint atPixel(ivec2 p) { return uint(p.y) * atHdr(16) + uint(p.x); }
-float atDropoff() { return uintBitsToFloat(uint(lightParams.w)); }
 bool atEnabled() {
 #ifdef LUMINA_NEE_AT_SPECIALIZED
     return (atMode & 1u) != 0u;
@@ -32,8 +38,10 @@ bool atEnabled() {
     return (lightParams.x & 1) != 0;
 #endif
 }
-float atLocalRatio() { return float(uint(lightParams.z) & 255u) / 100.0; }
-float atGlobalFeedback() { return float((uint(lightParams.z) >> 8u) & 255u) / 100.0; }
+
+uint atEnvPatchBase(uint light) { return atHdr(21) + (light - AT_ENV_FIRST) * AT_ENV_PATCH_WORDS; }
+float atEnvPatchWeight(uint light) { return uintBitsToFloat(at[atEnvPatchBase(light)]); }
+float atEnvPatchMaxRadiance(uint light) { return uintBitsToFloat(at[atEnvPatchBase(light) + 1u]); }
 
 vec3 atSquareToSphere(vec2 uv) {
     vec2 p = 2.0 * uv - 1.0;
@@ -56,217 +64,134 @@ vec2 atSphereToSquare(vec3 d) {
     return 0.5 + 0.5 * vec2(d.x < 0.0 ? -u : u, d.z < 0.0 ? -v : v);
 }
 
-uvec3 atNode(uint nodeBits) { return uvec3(1u << (nodeBits >> 28u), (nodeBits >> 14u) & 16383u, nodeBits & 16383u); }
-uint atPackNode(uvec3 n) { return (uint(findMSB(n.x)) << 28u) | (n.y << 14u) | n.z; }
+vec2 atEnvPatchUv(uint light, vec2 offset) {
+    uint index = light - AT_ENV_FIRST;
+    return (vec2(index % AT_ENV_SIDE, index / AT_ENV_SIDE) + offset) / float(AT_ENV_SIDE);
+}
+
 uint atEnvironmentLight(vec3 direction) {
-    uvec2 p = min(uvec2(atSphereToSquare(direction) * 64.0), uvec2(63));
-    return at[atHdr(22) + p.y * 64u + p.x];
+    uvec2 p = min(uvec2(atSphereToSquare(direction) * float(AT_ENV_SIDE)), uvec2(AT_ENV_SIDE - 1u));
+    return AT_ENV_FIRST + p.x + p.y * AT_ENV_SIDE;
 }
 
 vec3 atSky(vec3 direction) {
-    vec3 scattering = luminaCachedSkyRadiance(direction, sunDirection.xyz);
-    vec3 moon = luminaAtmosphereDisks(direction, sunDirection.xyz, 0.0, -sunDirection.xyz,
-        celestialParams.y, celestialParams.z);
-    return scattering + moon;
+    return luminaCachedSkyRadiance(direction, sunDirection.xyz);
 }
 
-float atSunPdf() {
+float atDiscTarget(vec3 discDirection, float intensity) {
+    float elevation = asin(clamp(discDirection.y, -1.0, 1.0));
+    return intensity * luminaSunHorizonOverlap(elevation, LUMINA_HORIZON_OFFSET, celestialParams.z);
+}
+
+float atSunTarget() { return atDiscTarget(sunDirection.xyz, celestialParams.x); }
+float atMoonTarget() { return atDiscTarget(-sunDirection.xyz, celestialParams.y); }
+
+vec3 atMoonRadiance(vec3 direction) {
+    vec3 d = normalize(direction);
+    float target = atMoonTarget();
+    if (!(target > 0.0) || dot(d, -sunDirection.xyz) < cos(celestialParams.z)) return vec3(0.0);
+    return luminaCachedCelestialTransmittance(true) * (target * luminaDiskHorizonFade(d.y)) * LUMINA_MOON_DISK_RADIANCE;
+}
+
+float atDiscPdf() {
     float h = sin(max(celestialParams.z, 1e-5) * 0.5);
     return 1.0 / max(4.0 * AT_PI * h * h, 1e-12);
 }
-float atGlobalPdf(uint light) {
-    uint total = atHdr(7);
-    return light < atCount() && total > 0u ? float(at[atHdr(4) + light]) / float(total) : 0.0;
-}
-uvec2 atSampleGlobalProxy(float rnd) {
-    uint total = atHdr(7);
-    uint b = atHdr(6) + min(uint(rnd * float(total)), total - 1u) * 2u;
-    return uvec2(at[b], at[b + 1u]);
-}
-uint atSampleGlobal(float rnd) { return atSampleGlobalProxy(rnd).x; }
-
-uint atRemap(uint raw) {
-    uint light = raw & ~AT_COHERENT;
-    if (light >= AT_DISTANT) {
-        uint old = light - AT_DISTANT;
-        if (atHdr(28) != 0u) {
-            light = old < atHdr(29) ? at[atHdr(28) + old] : AT_NONE;
-        } else if (old >= atHdr(36)) {
-            return AT_NONE;
-        }
-    }
-    if (light >= atCount()) return AT_NONE;
-    if (light > 0u && light < AT_DISTANT) {
-        uint oldPacked = at[atHdr(23) + light - 1u];
-        if (oldPacked != at[atHdr(21) + (light - 1u) * 8u]) {
-            uvec3 n = atNode(oldPacked);
-            light = atEnvironmentLight(atSquareToSphere((vec2(n.yz) + 0.5) / float(n.x)));
-        }
-    }
-    return light | (raw & AT_COHERENT);
-}
-
-ivec2 atJitter() {
-    uint h = luminaPcgHash(uint(samplingInfo.y) ^ 0xefa917u);
-    return ivec2(h & 7u, (h >> 3u) & 7u);
-}
-uint atTile(ivec2 pixel) {
-    uvec2 p = uvec2(max(pixel + atJitter(), ivec2(0))) / 8u;
-    return atHdr(14) + (p.y * atHdr(15) + p.x) * 128u;
-}
-uint atTileEntry(uint tile, uint i) { return at[tile + i]; }
-float atLocalPdf(uint tile, uint light) {
-    int lo = 0, hi = 127;
-    while (lo <= hi) {
-        int m = (lo + hi) >> 1;
-        uint value = atTileEntry(tile, uint(m));
-        uint index = value & 0x7fffffu;
-        if (index == light) return float(value >> 23u) * (1.0 / 128.0);
-        if (index < light) lo = m + 1; else hi = m - 1;
-    }
-    return 0.0;
-}
-uint atSampleLocal(uint tile, float rnd, out float pdf) {
-    uint value = atTileEntry(tile, min(uint(rnd * 128.0), 127u));
-    pdf = float(value >> 23u) * (1.0 / 128.0);
-    return value & 0x7fffffu;
-}
 
 int atCandidateCount() {
-#ifdef LUMINA_MAX_NEE_CANDIDATES
-    return clamp(min(lightParams.y, LUMINA_MAX_NEE_CANDIDATES), 1, 32);
-#else
     return clamp(lightParams.y, 1, 32);
-#endif
-}
-int atLocalCount(int count) {
-    return atHdr(9) != 0u ? clamp(int(round(float(count) * atLocalRatio())), 0, count - 1) : 0;
-}
-float atSelectionSum(uint light, uint tile, bool localAvailable) {
-    return atGlobalPdf(light) + (localAvailable ? atLocalPdf(tile, light) : 0.0);
 }
 
-struct AtFeedback { uint light; float weight; };
-AtFeedback atEmptyFeedback() { return AtFeedback(AT_NONE, 0.0); }
-void atFeedbackAdd(inout AtFeedback r, uint light, float weight, inout uint seed) {
-    if (!(weight > 0.0) || isnan(weight) || isinf(weight) || (light & ~AT_COHERENT) >= atCount()) return;
-    weight = min(weight, 1e12);
-    float total = r.weight + weight;
-    if (luminaNextFloat(seed) < weight / total) r.light = light;
-    r.weight = min(total, 1e12);
-}
-AtFeedback atReadFeedback(uint base, uint index, uint stride, bool remap) {
-    uint raw = at[base + index * stride];
-    uint light = remap ? atRemap(raw) : raw;
-    float weight = uintBitsToFloat(at[base + index * stride + 1u]);
-    return (light & ~AT_COHERENT) < atCount() && !isnan(weight) && !isinf(weight)
-        ? AtFeedback(light, max(weight, 0.0)) : atEmptyFeedback();
-}
-void atWriteFeedback(uint base, uint index, uint stride, AtFeedback r) {
-    at[base + index * stride] = r.light;
-    at[base + index * stride + 1u] = floatBitsToUint(r.weight);
-}
-
-bool atReprojectFeedback(ivec2 pixel, float depth, out uint previousIndex) {
-    previousIndex = atPixel(pixel);
-    if (atHdr(9) == 0u) return false;
-    vec2 ndc = (vec2(pixel) + 0.5) / vec2(atSize()) * 2.0 - 1.0;
-    vec4 previous = feedbackReprojection * vec4(ndc, depth, 1.0);
-    if (previous.w <= 0.0) return false;
-    vec3 clip = previous.xyz / previous.w;
-    ivec2 p = ivec2(floor((clip.xy * 0.5 + 0.5) * vec2(atSize())));
-    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(atSize())))) return false;
-    previousIndex = atPixel(p);
-    float historicDepth = uintBitsToFloat(at[atHdr(10) + previousIndex * 3u + 2u]);
-    return historicDepth > 0.0 && clip.z > 0.0 && max(historicDepth / clip.z, clip.z / historicDepth) <= 1.5;
-}
-
-AtFeedback atReadReprojectedFeedback(ivec2 pixel, float depth, inout uint seed) {
-    AtFeedback r = atEmptyFeedback();
-    uint previousIndex;
-    if (atReprojectFeedback(pixel, depth, previousIndex)) {
-        r = atReadFeedback(atHdr(10), previousIndex, 3u, true);
-        if (r.weight > 0.0) r.weight = atDropoff() > 0.0 ? max(r.weight * atDropoff(), 1e-12) : 0.0;
-    }
-    AtFeedback low = atReadFeedback(atHdr(13), uint(pixel.y / 2) * atHdr(20) + uint(pixel.x / 2), 2u, false);
-    atFeedbackAdd(r, low.light, low.weight * atDropoff(), seed);
-    return r;
-}
-
+float atF(uint word) { return uintBitsToFloat(at[word]); }
+vec3 atVec(uint b) { return vec3(atF(b), atF(b + 1u), atF(b + 2u)); }
+vec2 atVec2(uint b) { return vec2(atF(b), atF(b + 1u)); }
 uint atHash(ivec3 c) { return uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u; }
-uint atTriangleBase(uint light) { return atHdr(1) + (light - AT_DISTANT) * 28u; }
-vec3 atVec(uint b) { return vec3(uintBitsToFloat(at[b]), uintBitsToFloat(at[b + 1u]), uintBitsToFloat(at[b + 2u])); }
-vec3 atEmitterRadiance(uint light, vec2 barycentric) {
-    uint b = atTriangleBase(light);
-    vec2 uv0 = vec2(uintBitsToFloat(at[b + 16u]), uintBitsToFloat(at[b + 17u]));
-    vec2 uv1 = vec2(uintBitsToFloat(at[b + 18u]), uintBitsToFloat(at[b + 19u]));
-    vec2 uv2 = vec2(uintBitsToFloat(at[b + 20u]), uintBitsToFloat(at[b + 21u]));
-    vec2 uv = uv0 * (1.0 - barycentric.x - barycentric.y) + uv1 * barycentric.x + uv2 * barycentric.y;
-    uint texInfo = at[b + 24u];
-    uint texIndex = texInfo & 0x00ffffffu;
-    bool feature = (texInfo & 0x80000000u) != 0u;
-    vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), uv, 0.0);
-    if ((texInfo & 0x01000000u) != 0u) texel = vec4(vec3(1.0), texel.r);
-    vec4 tint = unpackUnorm4x8(at[b + 11u]);
-    if ((texInfo & 0x02000000u) != 0u) texel.a *= tint.a;
-    if (!luminaCutoutCovered(texel.a) && at[b + 22u] != 0u) return vec3(0.0);
-    float rawLevel = uintBitsToFloat(at[b + 7u]);
-    float atlasEmission = 1.0;
-    if (!feature || (texInfo & 0x08000000u) != 0u) {
-        atlasEmission = luminaSampleHitAtlasEmission(LUMINA_BLOCK_ATLAS_TEXTURE_INDEX, uv, 0.0);
-    } else if ((texInfo & 0x04000000u) != 0u) {
-        atlasEmission = luminaSampleHitAtlasEmission(texIndex + 1u, uv, 0.0);
-    }
-    float level = luminaCombineEmission(rawLevel, atlasEmission);
-    return luminaBlockEmission(texel, tint.rgb, level);
-}
-float atTrianglePdf(uint b, vec3 normal, vec3 direction, float distance2) {
-    float cosine = -dot(normalize(normal), direction);
-    return cosine > 0.0 ? distance2 / max(uintBitsToFloat(at[b + 15u]) * cosine, 1e-20) : 0.0;
-}
-vec3 atTriangleOrigin(uint b) {
-    return vec3(ivec3(at[b], at[b + 1u], at[b + 2u]) - sceneData.xyz) * 16.0 + atVec(b + 4u);
+
+uint atLightBase(uint light) { return atHdr(2) + (light - AT_DISTANT) * AT_LIGHT_WORDS; }
+uint atGroupBase(uint group) { return atHdr(3) + group * AT_GROUP_WORDS; }
+uint atQuadBase(uint quad) { return atHdr(4) + quad * AT_QUAD_WORDS; }
+uint atTableBase(uint table) { return atHdr(5) + table * AT_TABLE_WORDS; }
+uint atGroupCount(uint lightBase) { return at[lightBase + 3u] >> 29u; }
+uint atGroupFirst(uint lightBase) { return at[lightBase + 3u] & 0x1fffffffu; }
+
+vec3 atBlockCorner(uint lightBase) {
+    return vec3(ivec3(at[lightBase], at[lightBase + 1u], at[lightBase + 2u]) - sceneData.xyz * 16);
 }
 
-uint atHitLight(LuminaBounceHit hit, vec3 previous, out float solidAnglePdf) {
-    solidAnglePdf = 0.0;
-    uint hashBase;
-    uint hashMask;
-    uint indexOffset;
-    if (hit.blockMaterial) {
-        hashBase = atHdr(2);
-        hashMask = atHdr(3);
-        indexOffset = 0u;
-    } else {
-        hashBase = atHdr(34);
-        if (hashBase == 0u) return AT_NONE;
-        hashMask = atHdr(35);
-        indexOffset = atHdr(36);
+float atLightPdf(uint light) {
+    return light < atCount() ? max(atF(atHdr(13) + light), 0.0) : 0.0;
+}
+
+bool atGroupFaces(uint groupBase, vec3 local) {
+    uint axis = at[groupBase + 2u] >> 24u;
+    if (axis == AT_AXIS_OTHER) return true;
+    uint a = axis >> 1u;
+    return (axis & 1u) == 0u ? local[a] > atF(groupBase + 4u + a) : local[a] < atF(groupBase + 7u + a);
+}
+
+float atFrontWeight(uint lightBase, vec3 local) {
+    float sum = 0.0;
+    uint first = atGroupFirst(lightBase);
+    for (uint g = 0u; g < atGroupCount(lightBase); ++g) {
+        uint gb = atGroupBase(first + g);
+        if (atGroupFaces(gb, local)) sum += max(atF(gb + 3u), 0.0);
     }
-    ivec3 cell = ivec3(floor(hit.position - normalize(hit.geometricNormal) * 0.01)) + sceneData.xyz * 16;
-    vec3 d = hit.position - previous;
-    float dist2 = dot(d, d);
-    uint entries = hashBase + hashMask + 1u;
-    uint link = at[hashBase + (atHash(cell) & hashMask)];
-    while (link != 0u) {
-        uint e = entries + (link - 1u) * 2u;
-        uint light = AT_DISTANT + indexOffset + at[e] - 1u;
-        link = at[e + 1u];
-        uint b = atTriangleBase(light);
-        vec3 e1 = atVec(b + 8u), e2 = atVec(b + 12u);
-        vec3 n = cross(e1, e2);
-        vec3 p = hit.position - atTriangleOrigin(b);
-        float nn = dot(n, n);
-        if (abs(dot(p, n)) > sqrt(nn) * 0.0002) continue;
-        float u = dot(cross(p, e2), n) / nn;
-        float v = dot(cross(e1, p), n) / nn;
-        if (u < -1e-5 || v < -1e-5 || u + v > 1.00001) continue;
-        float pdf = atTrianglePdf(b, n, normalize(d), dist2);
-        if (pdf <= 0.0) continue;
-        solidAnglePdf = pdf;
-        return light;
+    return sum;
+}
+
+uint atTableMaterialTexture(uint texInfo) {
+    if ((texInfo & AT_TEX_MATERIAL_TEXTURES) != 0u) return (texInfo & 0x00ffffffu) + 1u;
+    return (texInfo & AT_TEX_BLOCK_ATLAS_MATERIAL) != 0u ? LUMINA_BLOCK_ATLAS_TEXTURE_INDEX : LUMINA_NO_MATERIAL_TEXTURE;
+}
+
+vec3 atTexelEmission(vec4 texel, vec3 tint, uint materialTexture, vec2 uv, float rawLevel) {
+    float level = luminaCombineEmission(rawLevel, luminaSampleHitAtlasEmission(materialTexture, uv, 0.0));
+    return luminaHasBrightness(level) ? luminaBlockEmission(texel, tint, level) : vec3(0.0);
+}
+
+vec2 atTableTextureSize(uint tableBase) {
+    uint texIndex = at[tableBase] & 0x00ffffffu;
+    return vec2(textureSize(sampler2D(textures[nonuniformEXT(texIndex)], tracerTextureSampler), 0));
+}
+
+vec3 atTableEmission(uint tableBase, vec2 uv) {
+    uint texInfo = at[tableBase];
+    vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(texInfo & 0x00ffffffu)], tracerTextureSampler), uv, 0.0);
+    if ((texInfo & AT_TEX_GRAYSCALE) != 0u) texel = vec4(vec3(1.0), texel.r);
+    vec4 tint = unpackUnorm4x8(at[tableBase + 5u]);
+    if ((texInfo & AT_TEX_PARTICLE) != 0u) texel.a *= tint.a;
+    if (at[tableBase + 7u] != 0u && !luminaCutoutCovered(texel.a)) return vec3(0.0);
+    return atTexelEmission(texel, tint.rgb, atTableMaterialTexture(texInfo), uv, atF(tableBase + 6u));
+}
+
+vec2 atPixelCentreUv(uvec2 pixel, vec2 size) { return (vec2(pixel) + 0.5) / size; }
+
+uint atPackAlias(float prob, uint target) {
+    return (uint(round(clamp(prob, 0.0, 1.0) * AT_ALIAS_PROB_SCALE)) << 16u) | (target & 0xFFFFu);
+}
+
+uint atAliasPick(uint tableBase, uint stride, uint count, float u) {
+    float scaled = u * float(count);
+    uint idx = min(uint(scaled), count - 1u);
+    uint packed = at[tableBase + idx * stride];
+    float prob = float(packed >> 16u) * (1.0 / AT_ALIAS_PROB_SCALE);
+    return (scaled - float(idx)) < prob ? idx : (packed & 0xFFFFu);
+}
+
+uint atCdfSearch(uint base, uint stride, uint count, float target) {
+    uint lo = 0u, hi = count - 1u;
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1u;
+        if (atF(base + mid * stride) <= target) lo = mid + 1u;
+        else hi = mid;
     }
-    return AT_NONE;
+    return lo;
+}
+
+uint atSampleProxy(float u) {
+    uint total = atHdr(14);
+    if (total == 0u) return AT_NONE;
+    return at[atHdr(15) + min(uint(u * float(total)), total - 1u)];
 }
 
 #endif

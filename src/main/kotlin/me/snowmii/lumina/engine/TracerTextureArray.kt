@@ -16,6 +16,7 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.VmaAllocationInfo
+import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
@@ -63,6 +64,7 @@ internal class TracerTextureArray(
     private var whiteTexture: OwnedTexture? = null
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
+    private val sizes = it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap()
     private val composites = HashMap<Any, CachedComposite>()
     private val materialTextures = HashMap<Int, MaterialTextures>()
     private var capture = 0L
@@ -98,7 +100,14 @@ internal class TracerTextureArray(
         }
     }
 
-    fun setBlockAtlas(atlas: ImageBinding, atlases: AtlasManager? = null) {
+    /** Mip-0 size of the texture at [index] as `width shl 16 or height`, or 0 when unknown. */
+    fun packedSize(index: Int): Int = sizes.get(index)
+
+    fun setBlockAtlas(view: GpuTextureView, atlases: AtlasManager? = null) =
+        setBlockAtlas(requireBinding(view), view.getWidth(0), view.getHeight(0), atlases)
+
+    fun setBlockAtlas(atlas: ImageBinding, width: Int, height: Int, atlases: AtlasManager? = null) {
+        sizes.put(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, packSize(width, height))
         if (blockAtlasView == atlas.view) return
         check(blockAtlasView == VK10.VK_NULL_HANDLE || context.isComplete(context.lastSubmittedToken())) {
             "Cannot replace the block atlas while tracer work is in flight"
@@ -132,6 +141,7 @@ internal class TracerTextureArray(
         reclaimIndices()
         val texture = createCompositeTexture(width, height, rgba)
         val index = allocateIndex()
+        sizes.put(index, packSize(width, height))
         writeImage(set, index, texture.view)
         composites[key] = CachedComposite(index, texture, capture)
         return index
@@ -169,6 +179,7 @@ internal class TracerTextureArray(
             materialTextures[index] = ownedMaterials
         }
         indices[view] = index
+        sizes.put(index, packSize(view.getWidth(0), view.getHeight(0)))
         return index
     }
 
@@ -276,6 +287,7 @@ internal class TracerTextureArray(
         try {
             white = createWhiteTexture()
             writeImage(initial.set, WHITE_TEXTURE_INDEX, white.view)
+            sizes.put(WHITE_TEXTURE_INDEX, packSize(1, 1))
             whiteTexture = white
             descriptors = initial
         } catch (failure: Throwable) {
@@ -332,8 +344,10 @@ internal class TracerTextureArray(
         VK10.vkCmdClearColorImage(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL, color, range)
         barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
             .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+        val dstStage = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
         VK10.vkCmdPipelineBarrier(
-            command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage,
             0, null, null, barriers,
         )
     }
@@ -361,8 +375,10 @@ internal class TracerTextureArray(
             VK10.vkCmdCopyBufferToImage(command, upload.buffer, image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region)
             barrier.oldLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL).newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
                 .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+            val dstStage = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+                if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
             VK10.vkCmdPipelineBarrier(
-                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage,
                 0, null, null, barriers,
             )
         }
@@ -413,9 +429,15 @@ internal class TracerTextureArray(
     }
 
     private fun createLayout(): Long = MemoryStack.stackPush().use { stack ->
+        val stages = VK10.VK_SHADER_STAGE_COMPUTE_BIT or if (context.rayTracingPipelineEnabled) {
+            KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR or
+                KHRRayTracingPipeline.VK_SHADER_STAGE_ANY_HIT_BIT_KHR or
+                KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR or
+                KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR
+        } else 0
         val binding = VkDescriptorSetLayoutBinding.calloc(1, stack)
             .binding(0).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
-            .descriptorCount(deviceMaxCapacity).stageFlags(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
+            .descriptorCount(deviceMaxCapacity).stageFlags(stages)
         val flags = VkDescriptorSetLayoutBindingFlagsCreateInfo.calloc(stack)
             .sType(VK12.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
             .pBindingFlags(stack.ints(VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT or
@@ -469,6 +491,7 @@ internal class TracerTextureArray(
     }
 
     companion object {
+        fun packSize(width: Int, height: Int): Int = width shl 16 or height
         const val WHITE_TEXTURE_INDEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX + 1
         private const val RESERVED_TEXTURE_COUNT = WHITE_TEXTURE_INDEX + 1
         private const val MIN_INITIAL_CAPACITY = 64

@@ -9,11 +9,12 @@ import net.minecraft.core.SectionPos
 import org.joml.Vector3f
 import org.joml.Vector3fc
 import org.lwjgl.system.MemoryUtil
+import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.cos
 
-internal class SharcCache(context: VulkanContext) : AutoCloseable {
+internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
     private val buffer = DeviceBuffer.createDeviceLocal(
         context.requireVkDevice(), BYTE_SIZE,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
@@ -93,13 +94,17 @@ internal class SharcCache(context: VulkanContext) : AutoCloseable {
         return count
     }
 
+    private val shaderStages: Int
+        get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
+
     private fun beforeTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
-        command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        command, shaderStages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
     )
 
     private fun afterTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
-        command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
         VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
     )
 

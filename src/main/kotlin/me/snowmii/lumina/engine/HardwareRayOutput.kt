@@ -8,6 +8,7 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.VmaAllocationInfo
+import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
@@ -48,15 +49,17 @@ class HardwareRayOutput(
         val firstUse = needsGeneralLayout
         if (!firstUse) return
         needsGeneralLayout = false
+        val dstStages = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
         recordImageBarrier(
             commandBuffer,
             image,
             VK10.VK_IMAGE_LAYOUT_UNDEFINED,
             VK10.VK_IMAGE_LAYOUT_GENERAL,
             0,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            dstStages,
         )
     }
 

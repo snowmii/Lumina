@@ -1,13 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.engine.accel.SectionAccelArrays
-import me.snowmii.lumina.engine.geometry.DirectFeatureSink
-import me.snowmii.lumina.engine.geometry.DirectFeatureStream
-import me.snowmii.lumina.engine.geometry.GpuPoseStream
-import me.snowmii.lumina.engine.geometry.TriangleRecord
-import net.minecraft.core.SectionPos
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import org.junit.Assume.assumeTrue
@@ -82,148 +75,12 @@ import org.lwjgl.vulkan.VkSpecializationInfo
 import org.lwjgl.vulkan.VkSpecializationMapEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
-class NeeAtCatalogTest {
+class PathWavePipelineStatsTest {
     private companion object {
         val PATH_WAVE_STEPS = listOf(
             "camera", "primary", "walk", "reflection", "indirect", "reflection_guide", "resolve", "specular_motion",
         )
-    }
-
-    private fun triangle(emission: Float = 1f): IntArray {
-        val attrs = IntArray(TriangleRecord.UINTS)
-        TriangleRecord.write(attrs, 0, TriangleRecord.LAYER_SOLID,
-            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = emission)
-        return sectionNeeAtTriangles(SectionAccelArrays(
-            floatArrayOf(0f, 0f, 0.5f, 1f, 0f, 0.5f, 0f, 1f, 0.5f), attrs, 1, 0))
-    }
-
-    @Test
-    fun onlyEmissiveTrianglesBecomeLights() {
-        assertTrue(triangle(-0.5f).isNotEmpty())
-        assertTrue(triangle(0f).isEmpty())
-    }
-
-    @Test
-    fun catalogKeepsLargeWorldCoordinatesAsIntegersAndFindsNegativeCells() {
-        val catalog = NeeAtCatalog.build { consume -> consume(-1_000_001, -4, 1_000_001, triangle()) }
-        assertEquals(NeeAtCatalog.DISTANT_LIGHTS + 1, catalog.lightCount)
-        assertTrue(0 in lights(catalog, -16_000_016, -64, 16_000_016))
-    }
-
-    @Test
-    fun offsetTrianglesAreListedUnderEveryBlockTheyReach() {
-        val attrs = IntArray(TriangleRecord.UINTS)
-        TriangleRecord.write(attrs, 0, TriangleRecord.LAYER_CUTOUT,
-            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f)
-        val triangles = sectionNeeAtTriangles(SectionAccelArrays(
-            floatArrayOf(0.4f, 0f, 0.5f, 1.3f, 0f, 0.5f, 0.4f, 1f, 0.5f), attrs, 1, 0))
-        val catalog = NeeAtCatalog.build { consume -> consume(0, 0, 0, triangles) }
-        assertEquals(1, catalog.words[NeeAtCatalog.CUTOUT_WORD])
-        assertTrue(0 in lights(catalog, 0, 0, 0))
-        assertTrue(0 in lights(catalog, 1, 0, 0))
-    }
-
-    private fun lights(catalog: NeeAtCatalog, x: Int, y: Int, z: Int): List<Int> {
-        val heads = catalog.triangleCount * NeeAtCatalog.TRIANGLE_WORDS
-        val entries = heads + catalog.hashSize
-        val found = ArrayList<Int>()
-        var link = catalog.words[heads + (NeeAtCatalog.hash(x, y, z) and (catalog.hashSize - 1))]
-        while (link != 0) {
-            found += catalog.words[entries + (link - 1) * 2] - 1
-            link = catalog.words[entries + (link - 1) * 2 + 1]
-        }
-        return found
-    }
-
-    @Test
-    fun everyTriangleRemainsReachableWhenHashBucketsCollide() {
-        val source = triangle()
-        val catalog = NeeAtCatalog.build { consume ->
-            for (x in -40..<40) consume(x, 0, 0, source)
-        }
-        for (x in -40..<40) assertTrue(x + 40 in lights(catalog, x * 16, 0, 0), "section $x")
-    }
-
-    @Test
-    fun rebuildRemapsSurvivingLightsAndDropsRemovedOnes() {
-        val source = triangle()
-        val before = NeeAtCatalog.build { consume -> for (x in 0..<3) consume(x, 0, 0, source) }
-        val after = NeeAtCatalog.build { consume -> consume(2, 0, 0, source); consume(0, 0, 0, source) }
-        val remap = NeeAtCatalog.remap(before, after)
-        val d = NeeAtCatalog.DISTANT_LIGHTS
-        assertEquals(listOf(d + 1, NeeAtCatalog.NO_LIGHT, d), remap.oldToNew.toList())
-        assertEquals(listOf(2, 0), remap.newToOld.toList())
-    }
-
-    @Test
-    fun rebuiltSectionDropsBakedReuseWhenRadianceInputsChange() {
-        val attrsA = IntArray(TriangleRecord.UINTS)
-        TriangleRecord.write(attrsA, 0, TriangleRecord.LAYER_SOLID,
-            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f, tintR = 1f, tintG = 1f, tintB = 1f)
-        val attrsB = IntArray(TriangleRecord.UINTS)
-        TriangleRecord.write(attrsB, 0, TriangleRecord.LAYER_SOLID,
-            0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, emissionLevel = 1f, tintR = 0f, tintG = 1f, tintB = 0f)
-        val verts = floatArrayOf(0f, 0f, 0.5f, 1f, 0f, 0.5f, 0f, 1f, 0.5f)
-        val before = NeeAtCatalog.build { consume -> consume(0, 0, 0, sectionNeeAtTriangles(SectionAccelArrays(verts, attrsA, 1, 0))) }
-        val after = NeeAtCatalog.build { consume -> consume(0, 0, 0, sectionNeeAtTriangles(SectionAccelArrays(verts, attrsB, 1, 0))) }
-        val remap = NeeAtCatalog.remap(before, after)
-        assertEquals(listOf(NeeAtCatalog.DISTANT_LIGHTS), remap.oldToNew.toList())
-        assertEquals(listOf(NeeAtCatalog.NO_LIGHT), remap.newToOld.toList())
-    }
-
-    @Test
-    fun rebuiltWorkspacePublishesOnlyItsLiveWords() {
-        val source = triangle()
-        val firstSlot = NeeAtCatalog.Workspace()
-        val secondSlot = NeeAtCatalog.Workspace()
-        NeeAtCatalog.build(firstSlot) { consume -> for (x in 0..<80) consume(x, 0, 0, source) }
-        val active = NeeAtCatalog.build(secondSlot) { consume -> consume(5, 0, 0, source) }
-        val expected = NeeAtCatalog.build { consume -> consume(2, 0, 0, source) }
-        val rebuilt = NeeAtCatalog.build(firstSlot) { consume -> consume(2, 0, 0, source) }
-        assertEquals(expected.wordCount, rebuilt.wordCount)
-        assertTrue(rebuilt.sameWords(expected))
-        assertTrue(0 in lights(rebuilt, 32, 0, 0))
-        assertTrue(0 in lights(active, 80, 0, 0))
-        assertEquals(NeeAtCatalog.NO_LIGHT, NeeAtCatalog.remap(active, rebuilt, firstSlot).oldToNew.single())
-    }
-
-    @Test
-    fun dynamicEmitterCatalogCapturesEmissiveFeaturesIntoSpatialHash() {
-        val origin = SectionPos.asLong(2, 0, -1)
-        val stream = DirectFeatureStream().apply { begin(origin) }
-        val poses = GpuPoseStream()
-        val sink = DirectFeatureSink()
-        sink.beginOwner(stream, stream.originX, stream.originY, stream.originZ, poses)
-        val lit = sink.select(FeatureMaterial(7, true), emissionLevel = 1f)
-        lit.addVertex(0.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
-        lit.addVertex(0.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
-        lit.addVertex(0.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
-        lit.addVertex(0.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
-        val dark = sink.select(FeatureMaterial(7, false), emissionLevel = 0f)
-        dark.addVertex(2.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
-        dark.addVertex(2.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
-        dark.addVertex(2.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
-        dark.addVertex(2.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
-        val display = sink.select(FeatureMaterial(7, false, directRadiance = true), emissionLevel = 1f)
-        display.addVertex(4.2f, 0.2f, 0.5f).setColor(-1).setUv(0f, 0f)
-        display.addVertex(4.8f, 0.2f, 0.5f).setColor(-1).setUv(1f, 0f)
-        display.addVertex(4.8f, 0.8f, 0.5f).setColor(-1).setUv(1f, 1f)
-        display.addVertex(4.2f, 0.8f, 0.5f).setColor(-1).setUv(0f, 1f)
-        sink.endOwner()
-
-        val dynamic = DynamicNeeAtCatalog()
-        dynamic.capture(stream, poses, origin)
-        assertEquals(2, dynamic.triangleCount)
-        assertEquals(NeeAtCatalog.FEATURE_TEX_FLAG or 7, dynamic.triangleWords[24])
-        val found = ArrayList<Int>()
-        var link = dynamic.hashWords[NeeAtCatalog.hash(32, 0, -16) and (dynamic.hashSize - 1)]
-        while (link != 0) {
-            found += dynamic.hashWords[dynamic.hashSize + (link - 1) * 2] - 1
-            link = dynamic.hashWords[dynamic.hashSize + (link - 1) * 2 + 1]
-        }
-        assertEquals(setOf(0, 1), found.toSet())
     }
 
     @Test

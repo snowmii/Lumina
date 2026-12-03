@@ -26,10 +26,11 @@ fun resolveGlslc(): File {
     return candidates.firstOrNull(File::isFile) ?: file("glslc")
 }
 
-fun registerComputeShader(
+fun registerShader(
     taskName: String,
     sourceName: String,
-    outputName: String = sourceName.removeSuffix(".comp") + ".spv",
+    stage: String,
+    outputName: String,
     defines: List<String> = emptyList(),
     withIncludes: Boolean = true,
 ): TaskProvider<Exec> = tasks.register<Exec>(taskName) {
@@ -37,6 +38,7 @@ fun registerComputeShader(
     val output = shaderOutputDir.map { it.file(outputName) }
     inputs.file(input)
     if (withIncludes) inputs.files(shaderIncludes)
+    inputs.property("stage", stage)
     if (defines.isNotEmpty()) inputs.property("defines", defines.joinToString(","))
     outputs.file(output)
     doFirst { output.get().asFile.parentFile.mkdirs() }
@@ -46,7 +48,7 @@ fun registerComputeShader(
         add("--target-env=vulkan1.3")
         add("--target-spv=spv1.6")
         add("-O")
-        add("-fshader-stage=compute")
+        add("-fshader-stage=$stage")
         if (withIncludes) {
             add("-I")
             add(shaderDir.asFile.path)
@@ -59,13 +61,18 @@ fun registerComputeShader(
     commandLine(argsList)
 }
 
+fun registerComputeShader(
+    taskName: String,
+    sourceName: String,
+    outputName: String = sourceName.removeSuffix(".comp") + ".spv",
+    defines: List<String> = emptyList(),
+    withIncludes: Boolean = true,
+): TaskProvider<Exec> = registerShader(taskName, sourceName, "compute", outputName, defines, withIncludes)
+
 val waveSteps = listOf(
     "camera",
     "primary",
     "walk",
-    "reflection",
-    "indirect",
-    "reflection_guide",
     "resolve",
     "specular_motion",
 )
@@ -73,7 +80,9 @@ val waveSteps = listOf(
 val productionShaderTasks = listOf(
     registerComputeShader("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
     registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
+    registerComputeShader("compileSharcUpdateShader", "sharc_update.comp"),
     registerComputeShader("compileSharcResolveShader", "sharc_resolve.comp"),
+    registerComputeShader("compileWorldGridResolveShader", "world_grid_resolve.comp"),
     registerComputeShader("compilePrimaryDepthShader", "primary_depth.comp"),
     registerComputeShader("compileSkyCacheShader", "sky_cache_build.comp"),
     registerComputeShader("compileExposureMeterShader", "exposure_meter.comp", withIncludes = false),
@@ -84,7 +93,43 @@ val productionShaderTasks = listOf(
         sourceName = "path_$step.comp",
         outputName = "path_$step.spv",
     )
-}
+} + listOf(
+    registerShader(
+        taskName = "compilePathIndirectRayGenShader",
+        sourceName = "path_indirect.comp",
+        stage = "rgen",
+        outputName = "path_indirect_rgen.spv",
+        defines = listOf("LUMINA_RT_RAYGEN"),
+    ),
+    registerShader(
+        taskName = "compilePathIndirectSerRayGenShader",
+        sourceName = "path_indirect.comp",
+        stage = "rgen",
+        outputName = "path_indirect_ser_rgen.spv",
+        defines = listOf("LUMINA_RT_RAYGEN", "LUMINA_RT_SER"),
+    ),
+    registerShader(
+        taskName = "compilePathReflectionRayGenShader",
+        sourceName = "path_reflection.comp",
+        stage = "rgen",
+        outputName = "path_reflection_rgen.spv",
+        defines = listOf("LUMINA_RT_RAYGEN"),
+    ),
+    registerShader(
+        taskName = "compilePathReflectionSerRayGenShader",
+        sourceName = "path_reflection.comp",
+        stage = "rgen",
+        outputName = "path_reflection_ser_rgen.spv",
+        defines = listOf("LUMINA_RT_RAYGEN", "LUMINA_RT_SER"),
+    ),
+    registerShader(
+        taskName = "compilePathReflectionGuideRayGenShader",
+        sourceName = "path_reflection_guide.comp",
+        stage = "rgen",
+        outputName = "path_reflection_guide_rgen.spv",
+        defines = listOf("LUMINA_RT_RAYGEN"),
+    ),
+)
 
 val compileLazyOnDemandBlasTestShader = tasks.register<Exec>("compileLazyOnDemandBlasTestShader") {
     val input = layout.projectDirectory.file("src/test/shaders/lazy_on_demand_blas.comp").asFile

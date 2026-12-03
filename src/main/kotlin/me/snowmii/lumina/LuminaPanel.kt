@@ -165,10 +165,6 @@ private fun luminaRows(): List<PanelRow> = listOf(
         resetHistory()
     },
     intRow("options.lumina.nee_at_candidates", 1..LuminaConfig.MAX_NEE_AT_CANDIDATES, { LuminaConfig.neeAtCandidates }) { LuminaConfig.neeAtCandidates = it },
-    intRow("options.lumina.nee_at_local_share", 0..100, { LuminaConfig.neeAtLocalShare }, { "$it%" }) { LuminaConfig.neeAtLocalShare = it },
-    intRow("options.lumina.nee_at_global_feedback", 0..LuminaConfig.MAX_NEE_AT_GLOBAL_FEEDBACK, { LuminaConfig.neeAtGlobalFeedback }, { "$it%" }) {
-        LuminaConfig.neeAtGlobalFeedback = it
-    },
     intRow("options.lumina.nee_max_bounce", 0..LuminaConfig.MAX_NEE_BOUNCE, { LuminaConfig.neeMaxBounce }) { LuminaConfig.neeMaxBounce = it },
 
     sectionRow("options.lumina.section.surfaces"),
@@ -198,26 +194,6 @@ private fun luminaRows(): List<PanelRow> = listOf(
         { LuminaConfig.subsurfaceMeanFreePath }, { "${(it * 100).roundToInt()} cm" },
     ) {
         LuminaConfig.subsurfaceMeanFreePath = it
-        resetHistory()
-    },
-
-    sectionRow("options.lumina.section.atmosphere"),
-    toggleRow("options.lumina.tyndall_effect", { LuminaConfig.tyndallEffect }) {
-        LuminaConfig.tyndallEffect = it
-        resetHistory()
-    },
-    logRow(
-        "options.lumina.tyndall_density", LuminaConfig.MIN_TYNDALL_DENSITY..LuminaConfig.MAX_TYNDALL_DENSITY,
-        { LuminaConfig.tyndallDensity }, fixed(5, " /m"),
-    ) {
-        LuminaConfig.tyndallDensity = it
-        resetHistory()
-    },
-    logRow(
-        "options.lumina.water_tyndall_density", LuminaConfig.MIN_WATER_TYNDALL_DENSITY..LuminaConfig.MAX_WATER_TYNDALL_DENSITY,
-        { LuminaConfig.waterTyndallDensity }, fixed(3, " /m"),
-    ) {
-        LuminaConfig.waterTyndallDensity = it
         resetHistory()
     },
 )
@@ -355,13 +331,23 @@ class LuminaPanel : Screen(Component.translatable("options.lumina.title")) {
         return true
     }
 
+    private val movementKeys = with(minecraft.options) { listOf(keyUp, keyDown, keyLeft, keyRight, keyJump, keyShift, keySprint) }
+
+    private fun passMovement(event: KeyEvent, down: Boolean): Boolean {
+        val matching = movementKeys.filter { it.matches(event) }
+        matching.forEach { it.setDown(down) }
+        return matching.isNotEmpty()
+    }
+
     override fun keyPressed(event: KeyEvent): Boolean {
         if (OPEN_KEY.matches(event)) {
             onClose()
             return true
         }
-        return super.keyPressed(event)
+        return passMovement(event, true) || super.keyPressed(event)
     }
+
+    override fun keyReleased(event: KeyEvent): Boolean = passMovement(event, false) || super.keyReleased(event)
 
     override fun removed() {
         LuminaConfig.saveConfig()

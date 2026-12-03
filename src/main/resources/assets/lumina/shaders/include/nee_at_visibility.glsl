@@ -42,13 +42,21 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
     uint shadowMask = 0x5fu | LUMINA_VIEWER_INSTANCE_MASK;
 #if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
     shadowMask |= LUMINA_PROXY_INSTANCE_MASK;
+    float proxyT = maxDistance;
+    uint proxySlot = 0xFFFFFFFFu;
 #endif
     rayQueryInitializeEXT(query, sceneTlas, queryFlags,
         shadowMask, origin, LUMINA_RAY_T_MIN, direction, maxDistance);
     while (rayQueryProceedEXT(query)) {
 #if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
-            luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, false)));
+            float distance = luminaIntersectSectionProxy(
+                rayQueryGetIntersectionObjectRayOriginEXT(query, false),
+                rayQueryGetIntersectionObjectRayDirectionEXT(query, false), LUMINA_RAY_T_MIN, proxyT);
+            if (distance >= 0.0 && distance < proxyT) {
+                proxyT = distance;
+                proxySlot = uint(rayQueryGetIntersectionInstanceIdEXT(query, false));
+            }
             continue;
         }
 #endif
@@ -146,13 +154,18 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
 #endif
         if (blocks) rayQueryConfirmIntersectionEXT(query);
     }
-#ifdef LUMINA_SOLID_DIELECTRICS
-    if (exitsWater) transmittance *= luminaWaterBeerLambert(waterExitT);
-    if (luminaInMedium && glassBackT < minGlassFrontT) transmittance *= glassBackTransmittance;
-    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return transmittance;
-#else
-    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec3(1.0);
+    if (rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+#if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
+        if (proxySlot != 0xFFFFFFFFu) luminaFlagProxySlot(proxySlot);
 #endif
+#ifdef LUMINA_SOLID_DIELECTRICS
+        if (exitsWater) transmittance *= luminaWaterBeerLambert(waterExitT);
+        if (luminaInMedium && glassBackT < minGlassFrontT) transmittance *= glassBackTransmittance;
+        return transmittance;
+#else
+        return vec3(1.0);
+#endif
+    }
 #if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
     uint hitAttr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu) +
         rayQueryGetIntersectionGeometryIndexEXT(query, true);

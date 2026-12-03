@@ -76,18 +76,10 @@ object LuminaConfig {
     const val MAX_TAKER_SAMPLES = 16
     const val MAX_NEE_BOUNCE = 3
     const val MAX_NEE_AT_CANDIDATES = 32
-    const val MAX_NEE_AT_GLOBAL_FEEDBACK = 95
     const val DEFAULT_TAKER_SAMPLES = 1
     const val DEFAULT_TRANSPARENT_IOR = 1.5
     const val MIN_TRANSPARENT_IOR = 1.0
     const val MAX_TRANSPARENT_IOR = 3.0
-    const val TYNDALL_DENSITY_MASK = -0x100
-    const val MIN_TYNDALL_DENSITY = 0.00001
-    const val MAX_TYNDALL_DENSITY = 0.100
-    const val DEFAULT_TYNDALL_DENSITY = 0.015
-    const val DEFAULT_WATER_TYNDALL_DENSITY = 0.080
-    const val MIN_WATER_TYNDALL_DENSITY = 0.001
-    const val MAX_WATER_TYNDALL_DENSITY = 1.000
 
     const val MIN_RAIN_MINUTES = 1
     const val MAX_RAIN_SOAK_MINUTES = 30
@@ -150,12 +142,6 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(1, 4_194_304) }
     var neeAtCandidates = 5
         set(value) { field = value.coerceIn(1, MAX_NEE_AT_CANDIDATES) }
-    var neeAtLocalShare = 65
-        set(value) { field = value.coerceIn(0, 100) }
-    var neeAtGlobalFeedback = 75
-        set(value) { field = value.coerceIn(0, MAX_NEE_AT_GLOBAL_FEEDBACK) }
-    var neeAtHistoryDropoff = 0.005
-        set(value) { field = if (value.isFinite()) value.coerceIn(0.0, 0.1) else 0.005 }
     var neeMaxBounce = 1
         set(value) { field = value.coerceIn(0, MAX_NEE_BOUNCE) }
     var takerSamplesPerPixel = DEFAULT_TAKER_SAMPLES
@@ -174,13 +160,6 @@ object LuminaConfig {
         set(value) { field = value.coerceIn(MIN_RAIN_MINUTES, MAX_RAIN_SOAK_MINUTES) }
     var rainDryMinutes = DEFAULT_RAIN_DRY_MINUTES
         set(value) { field = value.coerceIn(MIN_RAIN_MINUTES, MAX_RAIN_DRY_MINUTES) }
-    var tyndallEffect = true
-    var tyndallLightLines = true
-    var tyndallDensity = DEFAULT_TYNDALL_DENSITY
-        set(value) { field = if (value.isFinite()) value.coerceIn(MIN_TYNDALL_DENSITY, MAX_TYNDALL_DENSITY) else DEFAULT_TYNDALL_DENSITY }
-    var waterTyndallDensity = DEFAULT_WATER_TYNDALL_DENSITY
-        set(value) { field = if (value.isFinite()) value.coerceIn(MIN_WATER_TYNDALL_DENSITY, MAX_WATER_TYNDALL_DENSITY) else DEFAULT_WATER_TYNDALL_DENSITY }
-
 
     fun loadConfig() {
         val path = configFile
@@ -214,9 +193,6 @@ object LuminaConfig {
             json.get("referenceMode")?.asBoolean?.let { referenceMode = it }
             json.get("referenceSamples")?.asInt?.let { referenceSamples = it }
             json.get("neeAtCandidates")?.asInt?.let { neeAtCandidates = it }
-            json.get("neeAtLocalShare")?.asInt?.let { neeAtLocalShare = it }
-            json.get("neeAtGlobalFeedback")?.asInt?.let { neeAtGlobalFeedback = it }
-            json.get("neeAtHistoryDropoff")?.asDouble?.let { neeAtHistoryDropoff = it }
             (json.get("neeMaxBounce") ?: json.get("sunNeeMaxBounce"))?.asInt?.let { neeMaxBounce = it }
             json.get("russianRoulette")?.asBoolean?.let { russianRoulette = it }
             json.get("reflectionGuides")?.asString?.let { reflectionGuides = ReflectionGuideMode.byId(it) }
@@ -227,9 +203,6 @@ object LuminaConfig {
             json.get("subsurfaceMeanFreePath")?.asDouble?.let { subsurfaceMeanFreePath = it }
             json.get("rainSoakMinutes")?.asInt?.let { rainSoakMinutes = it }
             json.get("rainDryMinutes")?.asInt?.let { rainDryMinutes = it }
-            json.get("tyndallEffect")?.asBoolean?.let { tyndallEffect = it }
-            json.get("hazeDensity")?.asDouble?.let { tyndallDensity = it }
-            json.get("waterTyndallDensity")?.asDouble?.let { waterTyndallDensity = it }
             json.get("autoExposure")?.asBoolean?.let { autoExposure = it }
             json.get("tonemapOperator")?.asString?.let { tonemapOperator = TonemapOperator.byId(it) }
             json.get("exposureCompensation")?.asDouble?.let { exposureCompensation = it }
@@ -267,9 +240,6 @@ object LuminaConfig {
             addProperty("referenceMode", referenceMode)
             addProperty("referenceSamples", referenceSamples)
             addProperty("neeAtCandidates", neeAtCandidates)
-            addProperty("neeAtLocalShare", neeAtLocalShare)
-            addProperty("neeAtGlobalFeedback", neeAtGlobalFeedback)
-            addProperty("neeAtHistoryDropoff", neeAtHistoryDropoff)
             addProperty("neeMaxBounce", neeMaxBounce)
             addProperty("russianRoulette", russianRoulette)
             addProperty("reflectionGuides", reflectionGuides.id)
@@ -280,9 +250,6 @@ object LuminaConfig {
             addProperty("subsurfaceMeanFreePath", subsurfaceMeanFreePath)
             addProperty("rainSoakMinutes", rainSoakMinutes)
             addProperty("rainDryMinutes", rainDryMinutes)
-            addProperty("tyndallEffect", tyndallEffect)
-            addProperty("hazeDensity", tyndallDensity)
-            addProperty("waterTyndallDensity", waterTyndallDensity)
         }
         Files.writeString(configFile, GsonBuilder().setPrettyPrinting().create().toJson(json))
     }

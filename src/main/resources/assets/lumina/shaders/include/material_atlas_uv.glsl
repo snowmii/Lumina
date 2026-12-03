@@ -42,6 +42,11 @@ vec4 luminaDecodeMaterialProperties(vec4 properties) {
 vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {
     float maxLod = max(float(textureQueryLevels(atlas) - 1), 0.0);
     float clamped = clamp(lod, 0.0, maxLod);
+#ifdef LUMINA_SINGLE_MIP_FILTER
+    float singleLod = min(floor(clamped + 0.5), maxLod);
+    vec4 texel = textureLod(atlas, vec3(uv, float(layer)), singleLod);
+    return layer == 1 ? luminaDecodeMaterialProperties(texel) : texel;
+#else
     float lodLo = floor(clamped);
     float lodHi = min(lodLo + 1.0, maxLod);
     float frac = fract(clamped);
@@ -56,6 +61,7 @@ vec4 luminaSampleMaterialLayerLod(sampler2DArray atlas, vec2 uv, int layer, floa
         return vec4(mix(lo.r, hiProps.r, frac), emission, lo.ba);
     }
     return mix(lo, hi, frac);
+#endif
 }
 
 vec4 luminaSampleMaterialLod(sampler2DArray atlas, vec2 uv, int layer, float lod) {

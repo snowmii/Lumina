@@ -5,14 +5,11 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     ivec4 sceneData;
     vec4 cameraOffset;
     ivec4 samplingInfo;
-    float waterTyndallDensity;
-    uint terrainInstanceCount;
     vec4 viewEyeOffset;
     vec4 sunDirection;
     vec4 celestialParams;
     mat4 specularReprojection;
     ivec4 lightParams;
-    mat4 feedbackReprojection;
     mat4 inverseProjection;
 #ifdef LUMINA_REFRACTION_MOTION
     vec4 cameraDelta;
@@ -20,7 +17,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
 };
 
 layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
-layout(set = 0, binding = 17, rgba16f) uniform writeonly image2D outputNormal;
+layout(set = 0, binding = 17, rgba16f) uniform image2D outputNormal;
 layout(set = 0, binding = 18, rgba16f) uniform image2D outputDiffuse;
 layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
 layout(set = 0, binding = 20, r32f) uniform image2D outputDepth;

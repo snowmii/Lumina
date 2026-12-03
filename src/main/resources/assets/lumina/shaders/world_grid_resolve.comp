@@ -1,0 +1,99 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x = 64) in;
+
+#include "include/path_trace_interface.glsl"
+#include "include/bsdf.glsl"
+#include "include/world_grid.glsl"
+
+uint keys0[WG_SLOTS];
+uint keys1[WG_SLOTS];
+float cdf[WG_SLOTS];
+uint counts[WG_SLOTS];
+
+uint gatherSlots(uint b) {
+    uint n = 0u;
+    float total = 0.0;
+    for (uint s = 0u; s < WG_SLOTS; ++s) {
+        uint slot = b + WG_SLOT_BASE + s * WG_SLOT_WORDS;
+        uint k1 = wg[slot + 1u];
+        float weight = max(wgFloat[slot + 2u], 0.0);
+        wgFloat[slot + 2u] = weight * WG_HISTORY_DROPOFF;
+        if (k1 == 0u) continue;
+        total += weight;
+        keys0[n] = wg[slot];
+        keys1[n] = k1 & WG_KEY_MASK;
+        cdf[n] = total;
+        counts[n] = 1u;
+        n++;
+    }
+    return n;
+}
+
+void topUp(uint n, inout uint seed) {
+    uint topUps = WG_PROXIES - n;
+    float total = cdf[n - 1u];
+    if (!(total > 0.0)) {
+        for (uint t = 0u; t < topUps; ++t) counts[t % n]++;
+        return;
+    }
+    float step = total / float(topUps);
+    float target = luminaNextFloat(seed) * step;
+    uint j = 0u;
+    for (uint t = 0u; t < topUps; ++t, target += step) {
+        while (j + 1u < n && cdf[j] <= target) j++;
+        counts[j]++;
+    }
+}
+
+uint sortAndMerge(uint n) {
+    for (uint i = 1u; i < n; ++i) {
+        uint k0 = keys0[i], k1 = keys1[i], c = counts[i];
+        uint j = i;
+        while (j > 0u && wgKeyLess(uvec2(k0, k1), uvec2(keys0[j - 1u], keys1[j - 1u]))) {
+            keys0[j] = keys0[j - 1u];
+            keys1[j] = keys1[j - 1u];
+            counts[j] = counts[j - 1u];
+            j--;
+        }
+        keys0[j] = k0;
+        keys1[j] = k1;
+        counts[j] = c;
+    }
+    uint m = 0u;
+    for (uint i = 0u; i < n; ++i) {
+        if (m > 0u && keys0[m - 1u] == keys0[i] && keys1[m - 1u] == keys1[i]) {
+            counts[m - 1u] += counts[i];
+            continue;
+        }
+        keys0[m] = keys0[i];
+        keys1[m] = keys1[i];
+        counts[m] = counts[i];
+        m++;
+    }
+    return m;
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= wg[WG_ACTIVE_COUNT]) return;
+    uint spot = wg[wg[WG_ACTIVE_BASE] + index];
+    uint b = wgSpotBase(spot);
+    uint n = gatherSlots(b);
+    if (n == 0u) {
+        wg[b + WG_SPOT_ENTRIES] = 0u;
+        return;
+    }
+    uint seed = luminaPcgHash(spot ^ luminaPcgHash(wg[WG_FRAME]));
+    topUp(n, seed);
+    uint entries = sortAndMerge(n);
+    uint list = b + WG_LIST_BASE;
+    uint end = 0u;
+    for (uint e = 0u; e < entries; ++e) {
+        end += counts[e];
+        wg[list + e * WG_ENTRY_WORDS] = keys0[e];
+        wg[list + e * WG_ENTRY_WORDS + 1u] = keys1[e] | (end << WG_COUNT_SHIFT);
+    }
+    wg[b + WG_SPOT_ENTRIES] = entries;
+}

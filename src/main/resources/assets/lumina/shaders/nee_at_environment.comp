@@ -4,129 +4,19 @@ layout(local_size_x = 64) in;
 #include "include/path_trace_interface.glsl"
 #include "include/nee_at_data.glsl"
 
-shared uvec3 nodes[AT_ENV_COUNT];
-shared float weights[AT_ENV_COUNT];
-shared vec3 nodeRad[AT_ENV_COUNT];
-shared float powers[AT_ENV_COUNT];
-shared vec3 sampleRad[64];
-shared uint bestIdxScratch[64];
-shared float bestWeightScratch[64];
-shared uvec3 chosenNode;
-shared uint chosenIndex;
+const uint SAMPLE_SIDE = 4u;
 
 void main() {
-    uint lane = gl_LocalInvocationIndex;
-    uint envBase = at[21];
-    for (uint i = lane; i < AT_ENV_COUNT; i += 64u)
-        at[at[23] + i] = at[9] != 0u ? at[envBase + i * 8u] : atPackNode(uvec3(4, 0, 0));
-
-    for (uint baseNode = 0u; baseNode < 16u; baseNode += 4u) {
-        uint child = lane >> 4u;
-        uint s = lane & 15u;
-        uint nodeIdx = baseNode + child;
-        uvec3 n = uvec3(4u, nodeIdx & 3u, nodeIdx >> 2u);
-        vec2 cell = (vec2(uvec2(s & 3u, s >> 2u)) + vec2(0.5)) * 0.25;
-        vec2 uv = (vec2(n.yz) + cell) / float(n.x);
-        sampleRad[lane] = atSky(atSquareToSphere(uv));
-        barrier();
-        if (s < 8u) sampleRad[lane] += sampleRad[lane + 8u];
-        barrier();
-        if (s < 4u) sampleRad[lane] += sampleRad[lane + 4u];
-        barrier();
-        if (s < 2u) sampleRad[lane] += sampleRad[lane + 2u];
-        barrier();
-        if (s == 0u) {
-            vec3 rad = (sampleRad[lane] + sampleRad[lane + 1u]) * (1.0 / 16.0);
-            nodes[nodeIdx] = n;
-            nodeRad[nodeIdx] = rad;
-            weights[nodeIdx] = max(luminaLuminance(rad) * (4.0 * AT_PI) / float(n.x * n.x), 1e-8);
+    float minWeight = max(celestialParams.x, celestialParams.y) > 0.0 ? 1e-8 : 0.0;
+    for (uint light = AT_ENV_FIRST + gl_LocalInvocationIndex; light < AT_DISTANT; light += gl_WorkGroupSize.x) {
+        vec3 sum = vec3(0.0);
+        for (uint s = 0u; s < SAMPLE_SIDE * SAMPLE_SIDE; ++s) {
+            vec2 offset = (vec2(s % SAMPLE_SIDE, s / SAMPLE_SIDE) + 0.5) / float(SAMPLE_SIDE);
+            sum += atSky(atSquareToSphere(atEnvPatchUv(light, offset)));
         }
-        barrier();
-    }
-
-    uint count = 16u;
-    for (uint split = 0u; split < 24u; ++split) {
-        uint myBest = 0u;
-        float myWeight = -1.0;
-        if (lane < count) {
-            if (nodes[lane].x < 64u) {
-                myBest = lane;
-                myWeight = weights[lane];
-            }
-        }
-        if (lane + 64u < count) {
-            if (nodes[lane + 64u].x < 64u) {
-                float w2 = weights[lane + 64u];
-                if (w2 > myWeight) {
-                    myWeight = w2;
-                    myBest = lane + 64u;
-                }
-            }
-        }
-        bestIdxScratch[lane] = myBest;
-        bestWeightScratch[lane] = myWeight;
-        barrier();
-        for (uint stride = 32u; stride > 0u; stride >>= 1u) {
-            if (lane < stride) {
-                float wOther = bestWeightScratch[lane + stride];
-                uint iOther = bestIdxScratch[lane + stride];
-                float wCur = bestWeightScratch[lane];
-                uint iCur = bestIdxScratch[lane];
-                if (wOther > wCur || (wOther == wCur && iOther < iCur)) {
-                    bestWeightScratch[lane] = wOther;
-                    bestIdxScratch[lane] = iOther;
-                }
-            }
-            barrier();
-        }
-        if (bestWeightScratch[0] <= 0.0) break;
-        if (lane == 0u) {
-            chosenIndex = bestIdxScratch[0];
-            chosenNode = nodes[chosenIndex];
-        }
-        barrier();
-
-        uint child = lane >> 4u;
-        uint s = lane & 15u;
-        uvec3 n = uvec3(chosenNode.x * 2u, chosenNode.yz * 2u + uvec2(child & 1u, child >> 1u));
-        vec2 cell = (vec2(uvec2(s & 3u, s >> 2u)) + vec2(0.5)) * 0.25;
-        vec2 uv = (vec2(n.yz) + cell) / float(n.x);
-        sampleRad[lane] = atSky(atSquareToSphere(uv));
-        barrier();
-        if (s < 8u) sampleRad[lane] += sampleRad[lane + 8u];
-        barrier();
-        if (s < 4u) sampleRad[lane] += sampleRad[lane + 4u];
-        barrier();
-        if (s < 2u) sampleRad[lane] += sampleRad[lane + 2u];
-        barrier();
-        if (s == 0u) {
-            vec3 rad = (sampleRad[lane] + sampleRad[lane + 1u]) * (1.0 / 16.0);
-            uint dst = child == 0u ? chosenIndex : count + child - 1u;
-            nodes[dst] = n;
-            nodeRad[dst] = rad;
-            weights[dst] = max(luminaLuminance(rad) * (4.0 * AT_PI) / float(n.x * n.x), 1e-8);
-        }
-        count += 3u;
-        barrier();
-    }
-
-    for (uint i = lane; i < AT_ENV_COUNT; i += 64u) {
-        uvec3 n = nodes[i];
-        at[envBase + i * 8u] = atPackNode(n);
-        float power = pow(weights[i], 0.8);
-        powers[i] = power;
-        at[envBase + i * 8u + 1u] = floatBitsToUint(power);
-        vec3 radiance = nodeRad[i];
-        for (uint c = 0u; c < 3u; ++c) at[envBase + i * 8u + 2u + c] = floatBitsToUint(radiance[c]);
-        at[envBase + i * 8u + 5u] = floatBitsToUint(max(max(max(radiance.r, radiance.g), radiance.b), 1e-8));
-        uint side = 64u / n.x;
-        for (uint y = 0u; y < side; ++y) for (uint x = 0u; x < side; ++x)
-            at[at[22] + (n.z * side + y) * 64u + n.y * side + x] = i + 1u;
-    }
-    barrier();
-    if (lane == 0u) {
-        float total = 0.0;
-        for (uint i = 0u; i < AT_ENV_COUNT; ++i) total += powers[i];
-        at[24] = floatBitsToUint(total);
+        vec3 radiance = sum / float(SAMPLE_SIDE * SAMPLE_SIDE);
+        uint base = atEnvPatchBase(light);
+        at[base] = floatBitsToUint(max(luminaLuminance(radiance) / AT_ENV_PATCH_PDF, minWeight));
+        at[base + 1u] = floatBitsToUint(max(max(radiance.r, max(radiance.g, radiance.b)), 1e-8));
     }
 }

@@ -116,11 +116,17 @@ float luminaSunHorizonOverlap(float sunElevation, float horizonElevation, float 
 }
 #endif
 
+const vec3 LUMINA_MOON_DISK_RADIANCE = 20.0 * vec3(0.85, 0.92, 1.1);
+
+float luminaDiskHorizonFade(float directionY) {
+    return smoothstep(LUMINA_HORIZON_OFFSET - 0.002, LUMINA_HORIZON_OFFSET + 0.002, directionY);
+}
+
 vec3 luminaAtmosphereDisks(vec3 viewDir, vec3 sunDir, float sunIntensity,
     vec3 moonDir, float moonIntensity, float diskRadius) {
     vec3 rd = normalize(viewDir);
     vec3 ro = vec3(0.0, LUMINA_PLANET_RADIUS + 100.0, 0.0);
-    float horizonFade = smoothstep(LUMINA_HORIZON_OFFSET - 0.002, LUMINA_HORIZON_OFFSET + 0.002, rd.y);
+    float horizonFade = luminaDiskHorizonFade(rd.y);
     vec3 skyRadiance = vec3(0.0);
     if (diskRadius > 0.0 && sunIntensity > 1.0e-5 && horizonFade > 0.0) {
         float sunElevation = asin(clamp(sunDir.y, -1.0, 1.0));
@@ -152,7 +158,7 @@ vec3 luminaAtmosphereDisks(vec3 viewDir, vec3 sunDir, float sunIntensity,
             vec3 atMoon = luminaToAtmosphereDir(normalize(moonDir));
             vec3 safeMoonDir = atMoon.y < 0.0 ? normalize(vec3(atMoon.x, 0.0, atMoon.z)) : atMoon;
             vec3 moonTransmittance = exp(-luminaOpticalDepthToSun(ro, safeMoonDir));
-            skyRadiance += moonTransmittance * (moonIntensity * moonOverlap * horizonFade) * (20.0 * vec3(0.85, 0.92, 1.1));
+            skyRadiance += moonTransmittance * (moonIntensity * moonOverlap * horizonFade) * LUMINA_MOON_DISK_RADIANCE;
         }
     }
 

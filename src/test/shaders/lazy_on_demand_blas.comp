@@ -5,13 +5,38 @@ const vec4 viewEyeOffset = vec4(0.0);
 #define LUMINA_GEOMETRY_TABLE_BINDING 7
 #define LUMINA_PROXY_REQUEST_BINDING 27
 #define LUMINA_TRACE_PROXIES
+#define LUMINA_FLAG_SHADOW_PROXIES
 #include "include/bsdf.glsl"
 #include "include/rt_query.glsl"
 #include "include/nee_at_visibility.glsl"
+#undef LUMINA_FLAG_SHADOW_PROXIES
+#define atCandidateBlocks atSecondaryCandidateBlocks
+#define atTransmittance atSecondaryTransmittance
+#include "include/nee_at_visibility.glsl"
+#undef atTransmittance
+#undef atCandidateBlocks
 layout(std430, set = 0, binding = 28) writeonly buffer TraceResult { vec4 hits[5]; };
 layout(push_constant) uniform TraceSettings { int anchorX; };
 
 void main() {
+    if (anchorX < 0) {
+        vec3 origin = vec3(4, 2, anchorX == -1 ? 20.0 : 4.0);
+        vec3 direction = vec3(0, 0, -1);
+        if (anchorX == -2 || anchorX == -5) {
+            LuminaNearest nearest;
+            uint kind = luminaTraceNearest(origin, direction, 64.0, anchorX == -5, nearest);
+            hits[0] = vec4(kind == LUMINA_NEAREST_PROXY ? 1.0 : 0.0, kind == LUMINA_NEAREST_MISS ? 1.0 : 0.0, 0, 0);
+            if (anchorX == -2) {
+                uint built = luminaTraceNearest(vec3(4, 2, 20), direction, 64.0, false, nearest);
+                hits[1] = vec4(built == LUMINA_NEAREST_TRIANGLE ? nearest.t : -1.0, 0, 0, 0);
+            }
+        } else if (anchorX == -3) {
+            hits[0] = vec4(atSecondaryTransmittance(origin, direction, 64.0), 0);
+        } else {
+            hits[0] = vec4(atTransmittance(origin, direction, 64.0), 0);
+        }
+        return;
+    }
     const vec2 rays[3] = vec2[3](vec2(4, 2), vec2(2, 4), vec2(10, 4));
     for (int i = 0; i < rays.length(); ++i) {
         LuminaBounceHit hit;

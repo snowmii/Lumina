@@ -393,6 +393,13 @@ class TerrainSections {
     }
 
     /** Edited sections whose new geometry, or removal, has reached the committed TLAS. */
+    internal inline fun forEachBuiltSection(consume: (key: Long, triangles: Int) -> Unit) {
+        for (section in sections.values) {
+            val blas = section.blas ?: continue
+            consume(section.key, blas.geometries.sumOf { it.triangleCount })
+        }
+    }
+
     internal fun takeLandedEdits(): List<Long> {
         if (edits.isEmpty()) return emptyList()
         val landed = LongArrayList()
@@ -407,7 +414,7 @@ class TerrainSections {
         return landed
     }
 
-    internal fun forEachSectionNeeAtTriangles(consume: (Int, Int, Int, IntArray) -> Unit) {
+    internal fun forEachSectionEmissiveQuads(consume: (Int, Int, Int, IntArray) -> Unit) {
         for (entry in emissive.long2ObjectEntrySet()) {
             val key = entry.longKey
             consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), entry.value)

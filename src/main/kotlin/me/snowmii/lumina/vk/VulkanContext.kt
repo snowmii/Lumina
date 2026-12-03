@@ -60,6 +60,7 @@ class VulkanContext private constructor(
     private val submittedCommandBufferSink: Consumer<VkCommandBuffer?>,
     private val completedSubmitRetirementSink: Consumer<Runnable>?,
     private val transientMemory: Supplier<TransientMemory>? = null,
+    private val transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
 ) {
     init {
         require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
@@ -76,21 +77,37 @@ class VulkanContext private constructor(
     fun requireVkPhysicalDevice(): VkPhysicalDevice =
         checkNotNull(vkPhysicalDevice) { "VulkanContext has no live VkPhysicalDevice (handle-only context)" }
 
-    val minUniformBufferOffsetAlignment: Long by lazy { deviceLimits.first }
-    val maxPushDescriptors: Int by lazy { deviceLimits.second }
+    val rayTracingPipelineEnabled: Boolean
+        get() = vkDevice?.capabilities?.VK_KHR_ray_tracing_pipeline == true
 
-    private val deviceLimits: Pair<Long, Int> by lazy {
+    val rayTracingSerEnabled: Boolean
+        get() = vkDevice?.capabilities?.VK_EXT_ray_tracing_invocation_reorder == true
+
+    val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
+    val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors
+    val maxStorageBufferRange: Long get() = deviceLimits.maxStorageBufferRange
+
+    private data class DeviceLimits(
+        val minUniformBufferOffsetAlignment: Long,
+        val maxPushDescriptors: Int,
+        val maxStorageBufferRange: Long,
+    )
+
+    private val deviceLimits: DeviceLimits by lazy {
         MemoryStack.stackPush().use { stack ->
             val push = VkPhysicalDevicePushDescriptorPropertiesKHR.calloc(stack)
                 .sType(KHRPushDescriptor.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)
             val properties = VkPhysicalDeviceProperties2.calloc(stack)
                 .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(push.address())
             VK11.vkGetPhysicalDeviceProperties2(requireVkPhysicalDevice(), properties)
-            properties.properties().limits().minUniformBufferOffsetAlignment() to push.maxPushDescriptors()
+            val limits = properties.properties().limits()
+            DeviceLimits(limits.minUniformBufferOffsetAlignment(), push.maxPushDescriptors(),
+                Integer.toUnsignedLong(limits.maxStorageBufferRange()))
         }
     }
 
     fun uploadTransient(data: ByteBuffer, alignment: Long, usage: Int): BufferSlice {
+        transientUploader?.let { return it(data, alignment, usage) }
         val memory = checkNotNull(transientMemory) { "VulkanContext has no engine transient memory" }.get()
         val slice = memory.uploadStaging(data, alignment, usage)
         return BufferSlice((slice.buffer() as VulkanGpuBuffer).vkBuffer(), slice.offset(), slice.length())
@@ -213,6 +230,7 @@ class VulkanContext private constructor(
         }
 
         @JvmStatic
+        @JvmOverloads
         fun fromCapturedDevice(
             vkPhysicalDevice: VkPhysicalDevice,
             vkDevice: VkDevice,
@@ -221,10 +239,11 @@ class VulkanContext private constructor(
             commandBufferSource: Supplier<VkCommandBuffer>,
             commandBufferSink: Consumer<VkCommandBuffer>,
             completedSubmitRetirementSink: Consumer<Runnable>,
+            transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
         ): VulkanContext = VulkanContext(
             vkPhysicalDevice, vkDevice, vkQueue, graphicsQueueFamily, 0.0,
             commandBufferSource, { commandBuffer -> commandBufferSink.accept(requireNotNull(commandBuffer)) },
-            completedSubmitRetirementSink,
+            completedSubmitRetirementSink, transientUploader = transientUploader,
         )
 
         @JvmStatic

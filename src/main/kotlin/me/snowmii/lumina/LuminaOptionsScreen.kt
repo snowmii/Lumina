@@ -10,8 +10,6 @@ import net.minecraft.client.OptionInstance
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.options.OptionsSubScreen
 import net.minecraft.network.chat.Component
-import kotlin.math.log10
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 @Suppress("MagicNumber")
@@ -143,12 +141,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
     private val neeAtCandidates = intOption(
         "options.lumina.nee_at_candidates", "options.lumina.nee_at_candidates.tooltip", 1, 32, LuminaConfig.neeAtCandidates,
     ) { LuminaConfig.neeAtCandidates = it }
-    private val neeAtLocalShare = intOption(
-        "options.lumina.nee_at_local_share", "options.lumina.nee_at_local_share.tooltip", 0, 100, LuminaConfig.neeAtLocalShare,
-    ) { LuminaConfig.neeAtLocalShare = it }
-    private val neeAtGlobalFeedback = intOption(
-        "options.lumina.nee_at_global_feedback", "options.lumina.nee_at_global_feedback.tooltip", 0, 95, LuminaConfig.neeAtGlobalFeedback,
-    ) { LuminaConfig.neeAtGlobalFeedback = it }
     private val neeMaxBounce = intOption(
         "options.lumina.nee_max_bounce", "options.lumina.nee_max_bounce.tooltip", 0, LuminaConfig.MAX_NEE_BOUNCE, LuminaConfig.neeMaxBounce,
     ) { LuminaConfig.neeMaxBounce = it }
@@ -200,46 +192,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             Lumina.luminaRenderer.requestHistoryReset()
         },
     )
-    private val tyndallEffect = toggle("options.lumina.tyndall_effect", LuminaConfig.tyndallEffect) {
-        LuminaConfig.tyndallEffect = it
-        Lumina.luminaRenderer.requestHistoryReset()
-    }
-    private val airDensityLogMin = log10(LuminaConfig.MIN_TYNDALL_DENSITY)
-    private val airDensityLogStep = (log10(LuminaConfig.MAX_TYNDALL_DENSITY) - airDensityLogMin) / 100
-
-    private fun airDensityForStep(step: Int) = 10.0.pow(airDensityLogMin + step * airDensityLogStep)
-
-    private val tyndallDensity = OptionInstance(
-        "options.lumina.tyndall_density", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.tyndall_density.tooltip")
-        ),
-        { caption, value ->
-            val density = String.format(java.util.Locale.ROOT, "%.7f", airDensityForStep(value)).trimEnd('0')
-            Component.translatable("options.generic_value", caption, Component.literal("$density /m"))
-        },
-        OptionInstance.IntRange(0, 100),
-        ((log10(LuminaConfig.tyndallDensity) - airDensityLogMin) / airDensityLogStep).roundToInt().coerceIn(0, 100),
-        {
-            LuminaConfig.tyndallDensity = airDensityForStep(it)
-            Lumina.luminaRenderer.requestHistoryReset()
-        },
-    )
-    private val waterTyndallDensity = OptionInstance(
-        "options.lumina.water_tyndall_density", OptionInstance.cachedConstantTooltip(
-            Component.translatable("options.lumina.water_tyndall_density.tooltip")
-        ),
-        { caption, value ->
-            val density = 10.0.pow(-2.5 + value * 0.022)
-            val formatted = String.format(java.util.Locale.ROOT, "%.4f /m", density)
-            Component.translatable("options.generic_value", caption, Component.literal(formatted))
-        },
-        OptionInstance.IntRange(0, 100),
-        ((log10(LuminaConfig.waterTyndallDensity) + 2.5) / 0.022).roundToInt().coerceIn(0, 100),
-        {
-            LuminaConfig.waterTyndallDensity = 10.0.pow(-2.5 + it * 0.022)
-            Lumina.luminaRenderer.requestHistoryReset()
-        },
-    )
     private val sharc = toggle("options.lumina.sharc", LuminaConfig.sharc) { LuminaConfig.sharc = it }
     private val mipBias = toggle("options.lumina.mip_bias", LuminaConfig.mipBias) {
         LuminaConfig.mipBias = it
@@ -278,9 +230,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(rainDryMinutes)
             addBig(subsurface)
             addBig(subsurfaceDistance)
-            addBig(tyndallEffect)
-            addBig(tyndallDensity)
-            addBig(waterTyndallDensity)
             addBig(sunAzimuth)
             addBig(sunIntensity)
             addBig(sunDiskSize)
@@ -290,8 +239,6 @@ class LuminaOptionsScreen(lastScreen: Screen) : OptionsSubScreen(
             addBig(takerSamplesPerPixel)
             addBig(neeAt)
             addBig(neeAtCandidates)
-            addBig(neeAtLocalShare)
-            addBig(neeAtGlobalFeedback)
             addBig(neeMaxBounce)
             addBig(russianRoulette)
             addBig(reflectionGuides)

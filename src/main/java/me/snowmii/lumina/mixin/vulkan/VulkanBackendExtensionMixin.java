@@ -28,9 +28,7 @@ public abstract class VulkanBackendExtensionMixin {
         final VulkanPhysicalDevice physicalDevice,
         final Operation<VkDevice> original
     ) {
-        final FeatureSet merged = featureSet.composite(new FeatureSet(
-            "lumina", LuminaVkBootstrap.deviceExtensions(), LuminaVkBootstrap.deviceFeatures()
-        ));
+        final FeatureSet merged = featureSet.composite(LuminaVkBootstrap.deviceFeatureSet(physicalDevice.vkPhysicalDevice()));
         return original.call(merged, physicalDevice);
     }
 
