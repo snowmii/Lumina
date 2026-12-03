@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.gi.sectionEmissiveQuads
+import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -48,7 +48,14 @@ class SectionAccelArraysTest {
                     corner, shared.sharedSecond(primitive)))
             }
         }
-        assertContentEquals(sectionEmissiveQuads(reference), sectionEmissiveQuads(shared))
+        val referenceLights = SectionLights.collect(0L, reference).lights
+        val sharedLights = SectionLights.collect(0L, shared).lights
+        assertEquals(referenceLights.map { it.origin }, sharedLights.map { it.origin })
+        assertEquals(referenceLights.map { it.classes }, sharedLights.map { it.classes })
+        for (primitive in 0 until shared.triangleCount) {
+            assertEquals(TriangleRecord.emitterOrdinal(reference.attrs, reference.recordOffset(primitive)),
+                TriangleRecord.emitterOrdinal(shared.attrs, shared.recordOffset(primitive)))
+        }
         val mask = AtlasAlphaMask(2, 2, intArrayOf(0xFF, 0xFF0000))
         val referenceOpacity = OpacityMicromapData.bake(prepareBlas(reference), reference, mask)
         val sharedOpacity = OpacityMicromapData.bake(prepareBlas(shared), shared, mask)

@@ -31,14 +31,7 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
 
     fun markSectionsChanged(sectionKeys: List<Long>) {
         if (needsClear || changedEverywhere) return
-        for (i in 0 until sectionKeys.size) {
-            changed.add(sectionKeys[i])
-            if (changed.size > MAX_CHANGED) {
-                changedEverywhere = true
-                changed.clear()
-                return
-            }
-        }
+        changed.addAll(sectionKeys)
     }
 
     fun invalidate() {
@@ -70,22 +63,16 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
         if (changedEverywhere) {
             changedEverywhere = false
             changed.clear()
-            return MAX_CHANGED + 1
+            return ALL_CHANGED
         }
-        val count = changed.size
+        val count = minOf(changed.size, MAX_UPLOADED_CHANGES)
         if (count == 0) return 0
-        if (count > MAX_CHANGED) {
-            changed.clear()
-            return MAX_CHANGED + 1
-        }
-        var i = 0
         val iterator = changed.iterator()
-        while (iterator.hasNext()) {
+        for (i in 0 until count) {
             val section = iterator.nextLong()
+            iterator.remove()
             header.put(i * 3, SectionPos.x(section)).put(i * 3 + 1, SectionPos.y(section)).put(i * 3 + 2, SectionPos.z(section))
-            i++
         }
-        changed.clear()
         LuminaFrameProfiler.captureGpu(command, "g-sharc-upload") {
             beforeTransfer(command)
             VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, count * 12L, MemoryUtil.memAddress(header))
@@ -116,10 +103,12 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
     companion object {
         const val CAPACITY = 1 shl 18
         const val RESOLVE_GROUP_SIZE = 64
-        private const val HEADER_WORDS = 64
+        const val ALL_CHANGED = -1
+        private const val MAX_UPDATE_BUFFER_BYTES = 65536
+        private const val HEADER_WORDS = MAX_UPDATE_BUFFER_BYTES / Int.SIZE_BYTES
         private const val CELL_WORDS = 16
-        private const val MAX_CHANGED = 15
-        private const val HEADER_UPLOAD_WORDS = MAX_CHANGED * 3
+        private const val MAX_UPLOADED_CHANGES = (HEADER_WORDS - 1) / 3
+        private const val HEADER_UPLOAD_WORDS = MAX_UPLOADED_CHANGES * 3
         private const val SUN_JUMP_DEGREES = 2.0
         private val SUN_JUMP_COSINE = cos(Math.toRadians(SUN_JUMP_DEGREES)).toFloat()
         const val BYTE_SIZE = (HEADER_WORDS + CAPACITY.toLong() * CELL_WORDS) * 4

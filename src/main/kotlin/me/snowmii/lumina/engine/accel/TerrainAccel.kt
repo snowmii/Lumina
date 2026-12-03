@@ -72,7 +72,7 @@ internal object TerrainLayout {
     const val BLOCK_ATLAS_TEXTURE_INDEX = 0
     const val GEOMETRY_TRIANGLES_OFFSET = 0L
     const val GEOMETRY_TEXTURE_INDEX_OFFSET = 8L
-    const val GEOMETRY_LAYER_OFFSET = 12L
+    const val GEOMETRY_LIGHT_BASE_OFFSET = 12L
     const val GEOMETRY_QUAD_COUNT_OFFSET = 16L
     const val GEOMETRY_FLAGS_OFFSET = 20L
     const val INDEXED_TEXTURE_FLAG = 1
@@ -1073,15 +1073,17 @@ internal class TerrainGpu(
             else -> TerrainLayout.TERRAIN_MASK
         }
         writeInstanceMetadata(writer, section.key, blas?.geometries, blas?.recordsAddress ?: 0L,
-            blas?.address ?: proxyAddress, TerrainLayout.terrainGeometryIndex(index), mask, instanceAddress, tableAddress)
+            blas?.address ?: proxyAddress, TerrainLayout.terrainGeometryIndex(index), mask, instanceAddress, tableAddress,
+            section.lightBase)
     }
 
     private fun writeInstanceMetadata(writer: TlasInstanceWriter, key: Long, geometries: List<BlasGeometry>?,
-        recordsAddress: Long, blasAddress: Long, geometryIndex: Int, mask: Int, instanceAddress: Long, tableAddress: Long) {
+        recordsAddress: Long, blasAddress: Long, geometryIndex: Int, mask: Int, instanceAddress: Long, tableAddress: Long,
+        lightBase: Int = 0) {
         writer.write(instanceAddress, key, blasAddress, geometryIndex, mask)
         val count = geometries?.size ?: 0
         check(count <= TerrainLayout.TERRAIN_GEOMETRIES_PER_SLOT)
-        if (geometries != null) writeGeometryRecords(tableAddress, recordsAddress, geometries)
+        if (geometries != null) writeGeometryRecords(tableAddress, recordsAddress, geometries, lightBase)
         val used = count * TerrainLayout.GEOMETRY_RECORD_BYTES
         if (used < TerrainLayout.TERRAIN_GEOMETRY_BYTES) {
             MemoryUtil.memSet(tableAddress + used, 0, TerrainLayout.TERRAIN_GEOMETRY_BYTES - used)
@@ -1218,14 +1220,14 @@ internal class TerrainGpu(
         }
     }
 
-    private fun writeGeometryRecords(address: Long, baseAddress: Long, geometries: List<BlasGeometry>) {
+    private fun writeGeometryRecords(address: Long, baseAddress: Long, geometries: List<BlasGeometry>, lightBase: Int) {
         var recordsAddress = baseAddress
         for (index in geometries.indices) {
             val geometry = geometries[index]
             val record = address + index * TerrainLayout.GEOMETRY_RECORD_BYTES
             MemoryUtil.memPutLong(record + TerrainLayout.GEOMETRY_TRIANGLES_OFFSET, recordsAddress)
             MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_TEXTURE_INDEX_OFFSET, geometry.textureIndex)
-            MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_LAYER_OFFSET, 0)
+            MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_LIGHT_BASE_OFFSET, lightBase)
             MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_QUAD_COUNT_OFFSET, geometry.quadCount)
             MemoryUtil.memPutInt(record + TerrainLayout.GEOMETRY_FLAGS_OFFSET, geometry.flags)
             recordsAddress += geometry.recordBytes

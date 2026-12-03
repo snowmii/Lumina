@@ -114,6 +114,11 @@ bool pathSurvivesRoulette(inout vec3 throughput, inout uint seed) {
     return true;
 }
 
+uint sharcLevel(float cameraDistance) {
+    float tileWidth = SHARC_TILE_PIXELS * cameraDistance * luminaPixelConeSpread(projection, vec2(imageSize(outputColor)));
+    return uint(clamp(ceil(log2(max(tileWidth, 1.0))), 0.0, float(SHARC_SECTION_LEVEL)));
+}
+
 bool sharcEligible(float cameraDistance, float hitDistance, float footprint, bool diffuseBounce) {
     float voxelSize = float(1u << sharcLevel(cameraDistance));
     return (diffuseBounce ? hitDistance : footprint) >= voxelSize;

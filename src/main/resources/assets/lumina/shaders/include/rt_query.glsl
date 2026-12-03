@@ -29,11 +29,12 @@ layout(set = 1, binding = 0) uniform texture2D textures[];
 struct LuminaGeometryInfo {
     LuminaTriangleRecordBuffer fallbackRecords;
     uint textureIndex;
-    uint reserved;
+    uint lightBase;
     uint quadCount;
     uint flags;
 };
 const uint LUMINA_INDEXED_TEXTURE_FLAG = 1u;
+const uint LUMINA_VERTEX_ALPHA_FLAG = 2u;
 const uint LUMINA_GRAYSCALE_TEXTURE_FLAG = 4u;
 const uint LUMINA_MATERIAL_TEXTURES_FLAG = 8u;
 const uint LUMINA_PARTICLE_FLAG = 16u;

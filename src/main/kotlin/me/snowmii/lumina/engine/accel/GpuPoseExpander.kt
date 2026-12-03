@@ -17,7 +17,6 @@ import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo
-import org.lwjgl.vulkan.VkPhysicalDeviceProperties
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
@@ -49,11 +48,7 @@ internal data class GpuPoseDispatch(
 
 internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
-    private val maxGroups = MemoryStack.stackPush().use { stack ->
-        val properties = VkPhysicalDeviceProperties.calloc(stack)
-        VK.vkGetPhysicalDeviceProperties(context.requireVkPhysicalDevice(), properties)
-        properties.limits().maxComputeWorkGroupCount(0)
-    }
+    private val maxGroups = context.maxComputeWorkGroupCountX
     private val layout = createLayout()
     private val pipeline = try {
         createPipeline()
@@ -168,7 +163,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
                     target.putInt(writePos + 60, tints[i])
                     target.putLong(writePos + 64, positionsAddress + vertexOffset)
                     target.putLong(writePos + 72, recordsAddress + recordOffset)
-                    target.putFloat(writePos + 80, emissions[i])
+                    target.putInt(writePos + 80, TriangleRecord.packEmission(emissions[i], bucket.lightIds[i]))
                     target.putInt(writePos + 84, 0)
                     if (!isCube) {
                         var face = 0
@@ -198,7 +193,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
                     }
                     target.putInt(writePos + 48, pMats[i])
                     target.putInt(writePos + 52, pTints[i])
-                    target.putFloat(writePos + 56, pEmissions[i])
+                    target.putInt(writePos + 56, TriangleRecord.packEmission(pEmissions[i], pBucket.lightIds[i]))
                     target.putInt(writePos + 60, 0)
                     writePos += PARTICLE_BYTES.toInt()
                 }
@@ -270,7 +265,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
             push.putInt(24, total.toInt()).putInt(32, mode)
             var first = 0L
             while (first < total) {
-                val groups = minOf(maxGroups.toLong(), (total - first + itemsPerGroup - 1) / itemsPerGroup).toInt()
+                val groups = minOf(maxGroups, (total - first + itemsPerGroup - 1) / itemsPerGroup).toInt()
                 push.putInt(28, first.toInt())
                 VK.vkCmdPushConstants(command, layout, VK.VK_SHADER_STAGE_COMPUTE_BIT, 0, push)
                 VK.vkCmdDispatch(command, groups, 1, 1)

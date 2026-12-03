@@ -7,6 +7,8 @@ import it.unimi.dsi.fastutil.longs.LongComparator
 import it.unimi.dsi.fastutil.longs.LongHeaps
 import it.unimi.dsi.fastutil.longs.LongIterator
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import me.snowmii.lumina.engine.gi.SectionLights
+import me.snowmii.lumina.engine.gi.StaticLightArena
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
 import net.minecraft.core.BlockPos
@@ -59,8 +61,8 @@ internal inline fun nearestSectionRequests(
 }
 
 private val SectionBuildPacket.payloadBytes: Long get() = prepared.vertices.size * Float.SIZE_BYTES.toLong() +
-    (attrs.size.toLong() + lights.size + opacity.indices.size + opacity.geometryUsage.size) * Int.SIZE_BYTES +
-    opacity.geometryEnabled.size + opacity.triangles.sumOf { it.size.toLong() }
+    (attrs.size.toLong() + opacity.indices.size + opacity.geometryUsage.size) * Int.SIZE_BYTES +
+    lights.payloadBytes + opacity.geometryEnabled.size + opacity.triangles.sumOf { it.size.toLong() }
 
 /**
  * Render-thread table of non-air terrain sections and their active TLAS instances.
@@ -69,6 +71,7 @@ private val SectionBuildPacket.payloadBytes: Long get() = prepared.vertices.size
 class TerrainSections {
     internal class Section(val key: Long) {
         var slot = -1
+        var lightBase = 0
         var slotRevision = 0L
         var request = 0L
         var blas: TerrainBlas? = null
@@ -96,7 +99,7 @@ class TerrainSections {
     private val frontierChanges = LongOpenHashSet()
     private val edits = LongOpenHashSet()
     private val reachableColumns = LongOpenHashSet()
-    private val emissive = Long2ObjectOpenHashMap<IntArray>()
+    internal val lightArena = StaticLightArena()
     private var nextRequest = 0L
     private var level: ClientLevel? = null
     private var cameraSection: Long? = null
@@ -109,8 +112,6 @@ class TerrainSections {
     internal val changed = BitSet()
     internal val retired = ArrayList<TerrainBlas>()
     var sceneRevision = 0L
-        private set
-    var emissiveRevision = 0L
         private set
 
     internal fun section(key: Long): Section? = sections[key]
@@ -346,7 +347,7 @@ class TerrainSections {
             section.lastRayHitNanos = rayVisibilityNanos
         }
         cancelRequest(section)
-        setEmitters(section.key, packet.lights)
+        section.lightBase = lightArena.replace(section.key, packet.lights)
         if (blas == null) {
             removeInstance(section)
         } else if (section.slot < 0) {
@@ -376,7 +377,7 @@ class TerrainSections {
         section.blas = null
         section.meshed = false
         cancelRequest(section)
-        setEmitters(section.key, EMPTY_LIGHTS)
+        section.lightBase = lightArena.replace(section.key, SectionLights.EMPTY)
         if (section.slot >= 0) {
             changed.set(section.slot)
             section.slotRevision = ++sceneRevision
@@ -405,13 +406,6 @@ class TerrainSections {
             }
         }
         return landed
-    }
-
-    internal fun forEachSectionEmissiveQuads(consume: (Int, Int, Int, IntArray) -> Unit) {
-        for (entry in emissive.long2ObjectEntrySet()) {
-            val key = entry.longKey
-            consume(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), entry.value)
-        }
     }
 
     internal fun post(result: MeshResult) = inbox.add(result)
@@ -563,7 +557,7 @@ class TerrainSections {
         section.blas?.let(retired::add)
         removeInstance(section)
         cancelRequest(section)
-        setEmitters(key, EMPTY_LIGHTS)
+        lightArena.replace(key, SectionLights.EMPTY)
         return true
     }
 
@@ -577,15 +571,6 @@ class TerrainSections {
         }
     }
 
-    private fun setEmitters(key: Long, lights: IntArray) {
-        if (lights.isEmpty()) {
-            if (emissive.remove(key) != null) emissiveRevision++
-        } else if (emissive[key]?.contentEquals(lights) != true) {
-            emissive[key] = lights
-            emissiveRevision++
-        }
-    }
-
     private fun clearSections() {
         for (section in sections.values) section.blas?.let(retired::add)
         sections.clear()
@@ -596,20 +581,18 @@ class TerrainSections {
         toSubmit.clear()
         ready.clear()
         edits.clear()
-        emissive.clear()
+        lightArena.clear()
         frontierChanges.clear()
         reachableColumns.clear()
         cameraSection = null
         hasRayVisibility = false
         rayVisibilityNanos = 0L
-        emissiveRevision++
         sceneRevision++
     }
 
     private fun checkRenderThread() = check(RenderSystem.isOnRenderThread()) { "terrain sections are render-thread owned" }
 
     internal companion object {
-        val EMPTY_LIGHTS = IntArray(0)
         val RAY_ACTIVE_TTL_NANOS = TimeUnit.SECONDS.toNanos(1L)
         private val HORIZONTAL_DIRECTIONS = arrayOf(Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST)
     }

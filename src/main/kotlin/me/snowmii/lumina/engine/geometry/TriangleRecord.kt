@@ -57,7 +57,18 @@ object TriangleRecord {
 
     internal fun flags(words: IntArray, base: Int): Int = words[base + FLAGS_WORD]
     internal fun tint(words: IntArray, base: Int): Int = words[base + TINT_WORD]
-    internal fun emission(words: IntArray, base: Int): Float = Float.fromBits(words[base + EMISSION_WORD])
+    internal fun emission(words: IntArray, base: Int): Float = java.lang.Float.float16ToFloat(words[base + EMISSION_WORD].toShort())
+    internal fun packEmission(level: Float, ordinal: Int = 0): Int =
+        (java.lang.Float.floatToFloat16(level).toInt() and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
+
+    internal fun emitterOrdinal(words: IntArray, base: Int): Int = words[base + EMISSION_WORD] ushr Short.SIZE_BITS
+
+    internal fun setEmitterOrdinal(words: IntArray, base: Int, ordinal: Int) {
+        require(ordinal in 0..HALF_WORD_MASK)
+        val offset = base + EMISSION_WORD
+        words[offset] = (words[offset] and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
+    }
+
     internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int {
         if (!sharedSecond) return words[base + corner]
         return when (corner) {
@@ -76,7 +87,7 @@ object TriangleRecord {
         words: IntArray, uv: Int, nx: Float, ny: Float, nz: Float, tint: Int, emission: Float,
     ): Boolean {
         val normal = packDirection(nx, ny, nz)
-        val packedEmission = emission.toRawBits()
+        val packedEmission = packEmission(emission)
         if (canShareFourthUv(words, 0, uv) && words[NORMAL_WORD] == normal &&
             words[TINT_WORD] == tint && words[EMISSION_WORD] == packedEmission) return true
         words[UINTS] = words[2]
@@ -140,7 +151,7 @@ object TriangleRecord {
         out[base + NORMAL_WORD] = packDirection(nx, ny, nz)
         out[base + TANGENT_WORD] = 0
         out[base + TINT_WORD] = tint
-        out[base + EMISSION_WORD] = emissionLevel.toRawBits()
+        out[base + EMISSION_WORD] = packEmission(emissionLevel)
     }
 
     fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {

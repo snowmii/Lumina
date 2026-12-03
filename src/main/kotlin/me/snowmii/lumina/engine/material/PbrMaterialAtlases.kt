@@ -325,7 +325,17 @@ object PbrMaterialAtlases {
     @JvmStatic var alphaMask: AtlasAlphaMask
         get() = AtlasAlphaMask.current
         private set(value) { AtlasAlphaMask.current = value }
+    private data class AnimatedBounds(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
+
     private val waterBounds = ArrayList<FloatArray>()
+    private var animatedBounds = emptyList<AnimatedBounds>()
+    internal var animationTick = 0L
+        private set
+    internal var reloadRevision = 0L
+        private set
+
+    internal fun animatesPixels(x: Int, y: Int, width: Int, height: Int): Boolean =
+        animatedBounds.any { b -> b.x0 < x + width && x < b.x1 && b.y0 < y + height && y < b.y1 }
 
     fun isWater(u: Float, v: Float): Boolean {
         for (i in 0..<waterBounds.size) {
@@ -355,10 +365,17 @@ object PbrMaterialAtlases {
         val scratch = TranslationScratch()
         var normalAnimated = 0
         var materialAnimated = 0
+        val animated = LinkedHashSet<AnimatedBounds>()
+        fun addAnimated(sprite: TextureAtlasSprite) {
+            val x0 = (sprite.u0 * blocks.width()).roundToInt()
+            val y0 = (sprite.v0 * blocks.height()).roundToInt()
+            animated.add(AnimatedBounds(x0, y0, x0 + sprite.contents().width(), y0 + sprite.contents().height()))
+        }
         waterBounds.clear()
 
         materials.upload(blocks, packing) {
             for ((id, baseSprite) in blocks.regions()) {
+                if (baseSprite.isAnimated) addAnimated(baseSprite)
                 if (isWaterSprite(id)) {
                     waterBounds.add(floatArrayOf(baseSprite.u0, baseSprite.v0, baseSprite.u1, baseSprite.v1))
                 }
@@ -387,11 +404,16 @@ object PbrMaterialAtlases {
                         generateMaterialMips(material, blocks.mipLevel(), MaterialMip.LINEAR)
                         sprite(materialSprite, translated.animation, 1)
                         if (normalSprite.isAnimated) normalAnimated++
-                        if (materialSprite.isAnimated) materialAnimated++
+                        if (materialSprite.isAnimated) {
+                            materialAnimated++
+                            addAnimated(baseSprite)
+                        }
                     }
                 }
             }
         }
+        animatedBounds = animated.toList()
+        reloadRevision++
         emissionAtlas = EmissionAtlas(emissionPixels)
         clearGlassTranslucent = hasTranslucentAlpha(blocks.regions()[clearGlassId])
         alphaMask = AtlasAlphaMask.build(blocks)
@@ -410,6 +432,7 @@ object PbrMaterialAtlases {
 
     @JvmStatic
     fun tick() {
+        animationTick++
         if (java.lang.Boolean.getBoolean("lumina.profile.skipAtlasAnimation")) return
         materials.tick()
     }
@@ -418,6 +441,8 @@ object PbrMaterialAtlases {
     fun close() {
         materials.close()
         emissionAtlas = EmissionAtlas.EMPTY
+        animatedBounds = emptyList()
+        reloadRevision++
         clearGlassTranslucent = null
         alphaMask = AtlasAlphaMask.EMPTY
         waterBounds.clear()

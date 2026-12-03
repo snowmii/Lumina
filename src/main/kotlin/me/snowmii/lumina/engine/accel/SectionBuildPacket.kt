@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.gi.SectionLights
 import net.minecraft.client.renderer.chunk.VisibilitySet
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
@@ -95,7 +96,7 @@ internal class SectionBuildPacket(
     val prepared: PreparedBlas,
     val sizing: BlasSizing,
     val opacity: OpacityMicromapData,
-    val lights: IntArray,
+    val lights: SectionLights,
     val glass: Boolean = false,
     val visibilityMask: Long = ALL_FACES_VISIBLE,
 ) {

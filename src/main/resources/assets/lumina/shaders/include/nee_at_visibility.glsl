@@ -82,7 +82,7 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
                 vec4 texel = luminaRecordTexel(candidateGeometry, rec.uvFlags.w, luminaRecordBarycentricUv(uvFlags, bary), 0.0);
                 vec4 tint = unpackUnorm4x8(rec.frame.z);
                 uint matFlags = luminaRecordMaterialFlags(candidateGeometry, rec.uvFlags.w);
-                float alpha = texel.a * ((matFlags & 2u) != 0u ? tint.a : 1.0);
+                float alpha = texel.a * ((matFlags & LUMINA_VERTEX_ALPHA_FLAG) != 0u ? tint.a : 1.0);
                 if (alpha < 0.01) continue;
                 if (alpha >= LUMINA_FEATURE_OPAQUE_ALPHA) {
                     rayQueryConfirmIntersectionEXT(query);

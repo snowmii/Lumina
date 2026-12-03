@@ -409,8 +409,8 @@ internal class DirectFeatureSink : VertexConsumer {
         writeTriangle(key.triangleLayer, 0, 1, 2, key.packed, particle)
         val fourthUv = TriangleRecord.packUv(uvs[3 * UV_COMPONENTS], uvs[3 * UV_COMPONENTS + 1])
         val shared = (TriangleRecord.canShareFourthUv(quadRecords, 0, fourthUv) &&
-            hasUniformQuadColorAndEmission() && (particle || hasOppositePositionEdges())) ||
-            shareOrWriteQuadSecond(fourthUv, particle)
+            hasUniformQuadColorAndEmission() && hasOppositePositionEdges()) ||
+            shareOrWriteQuadSecond(fourthUv)
         checkNotNull(targetStream).bucket(key).appendQuad(positions, quadRecords, shared,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
         ownerTriangles += TRIANGLES_PER_QUAD
@@ -477,28 +477,28 @@ internal class DirectFeatureSink : VertexConsumer {
     private fun triangleEmission(a: Int, b: Int, c: Int): Float =
         (vertexEmission[a] + vertexEmission[b] + vertexEmission[c]) / TRIANGLE_CORNERS
 
-    private fun writeTriangle(layer: Int, a: Int, b: Int, c: Int, packedMaterial: Int, skipNormal: Boolean) {
+    private fun writeTriangle(layer: Int, a: Int, b: Int, c: Int, packedMaterial: Int, skipTangent: Boolean) {
         val uvA = a * UV_COMPONENTS
         val uvB = b * UV_COMPONENTS
         val uvC = c * UV_COMPONENTS
-        if (!skipNormal) geometricNormal(a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS)
+        geometricNormal(a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS)
         TriangleRecord.writePackedTint(
             quadRecords, 0, layer or packedMaterial,
             uvs[uvA], uvs[uvA + 1], uvs[uvB], uvs[uvB + 1], uvs[uvC], uvs[uvC + 1],
-            if (skipNormal) 0f else normal[0], if (skipNormal) 1f else normal[1], if (skipNormal) 0f else normal[2],
+            normal[0], normal[1], normal[2],
             triangleTint(a, b, c), triangleEmission(a, b, c),
         )
-        if (!skipNormal) {
+        if (!skipTangent) {
             TriangleRecord.writeTangent(quadRecords, 0,
                 positions, a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS, uvs, uvA, uvB, uvC)
         }
     }
 
-    private fun shareOrWriteQuadSecond(uv: Int, skipNormal: Boolean): Boolean {
-        if (!skipNormal) geometricNormal(2 * POSITION_COMPONENTS, 3 * POSITION_COMPONENTS, 0)
+    private fun shareOrWriteQuadSecond(uv: Int): Boolean {
+        geometricNormal(2 * POSITION_COMPONENTS, 3 * POSITION_COMPONENTS, 0)
         return TriangleRecord.shareOrWriteQuadSecond(
             quadRecords, uv,
-            if (skipNormal) 0f else normal[0], if (skipNormal) 1f else normal[1], if (skipNormal) 0f else normal[2],
+            normal[0], normal[1], normal[2],
             triangleTint(2, 3, 0), triangleEmission(2, 3, 0),
         )
     }

@@ -56,7 +56,7 @@ vec3 pathEvaluateSkyMis(vec3 direction, bool lightListMis, float misPdf) {
     vec3 skyEnv, moon, sun;
     evaluateSkyComponents(direction, skyEnv, moon, sun);
     if (!lightListMis || !atEnabled()) return skyEnv + moon + sun;
-    vec3 radiance = skyEnv * atEndpointWeight(atEnvironmentLight(direction), AT_ENV_PATCH_PDF, misPdf);
+    vec3 radiance = skyEnv * atEndpointWeight(atSkyOctant(direction), atSkyDirectionPdf(direction), misPdf);
     if (dot(moon, moon) > 0.0) radiance += moon * atEndpointWeight(AT_MOON, atDiscPdf(), misPdf);
     if (dot(sun, sun) > 0.0) radiance += sun * atEndpointWeight(AT_SUN, atDiscPdf(), misPdf);
     return radiance;
@@ -87,7 +87,7 @@ bool pathTrySharcFastNearest(LuminaNearest nearest, vec3 origin, vec3 dir, float
     if ((geom.flags & LUMINA_INDEXED_TEXTURE_FLAG) != 0u) return false;
     LuminaTriangleRecord record = luminaLoadTriangleRecord(geom, nearest.attr.y);
     uint triFlags = record.uvFlags.w;
-    if ((triFlags & (LUMINA_TRI_FLAG_THIN | LUMINA_TRI_FLAG_SUBMERGED)) != 0u || record.frame.w != 0u) return false;
+    if ((triFlags & (LUMINA_TRI_FLAG_THIN | LUMINA_TRI_FLAG_SUBMERGED)) != 0u || (record.frame.w & 0xffffu) != 0u) return false;
     vec3 pos = origin + dir * nearest.t;
     float camDist = distance(cameraOffset.xyz, pos);
     if (!sharcEligible(camDist, nearest.t, footprint, diffuseBounce)) return false;
@@ -95,7 +95,7 @@ bool pathTrySharcFastNearest(LuminaNearest nearest, vec3 origin, vec3 dir, float
     vec3 geoN = luminaDecodeDirection(record.frame.x);
     vec3 faceN = normalize(dot(geoN, outgoing) >= 0.0 ? geoN : -geoN);
     if (!luminaFinite(pos) || !luminaFinite(faceN)) return false;
-    uint entry = sharcFind(sharcKey(pos, faceN, sceneData.xyz, camDist), false);
+    uint entry = sharcFind(sharcKey(pos, faceN, sceneData.xyz, sharcLevel(camDist)), false);
     if (!sharcWarm(entry)) return false;
 
     vec2 uv0 = luminaDecodeRecordUv(record.uvFlags.x);

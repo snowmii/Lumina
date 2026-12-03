@@ -1,9 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
 import it.unimi.dsi.fastutil.ints.IntArrayList
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
 import me.snowmii.lumina.engine.accel.SectionAccelArrays
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
@@ -13,33 +12,23 @@ import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
+import org.joml.Vector2f
+import org.joml.Vector3f
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.sqrt
 
-/** Block models are authored on a 1/16 grid; half a model pixel separates a face from the block behind it. */
-private const val HALF_MODEL_PIXEL = 1f / 32f
-
-/**
- * Glowing parallelograms (or lone triangles) in section-local coordinates, [WORDS] ints each:
- * origin, e1, e2, uv0, uvE1, uvE2, raw emission level, tint, texInfo, flags ([CUTOUT], [LONE]).
- */
 internal class EmissiveQuads {
-    var words = IntArray(0)
-        private set
-    var count = 0
-        private set
+    val faces = ArrayList<EmitterFace>()
     private val p = FloatArray(18)
     private val t = FloatArray(12)
 
-    fun clear() {
-        count = 0
-    }
-
-    fun toArray(): IntArray = words.copyOf(count * WORDS)
+    fun clear() = faces.clear()
 
     fun corner(index: Int, x: Float, y: Float, z: Float, u: Float, v: Float) {
         p[index * 3] = x; p[index * 3 + 1] = y; p[index * 3 + 2] = z
@@ -87,100 +76,599 @@ internal class EmissiveQuads {
         val du2 = t[s2 * 2] - t[o * 2]; val dv2 = t[s2 * 2 + 1] - t[o * 2 + 1]
         val det = du1 * dv2 - dv1 * du2
         if (!(area > 0f) || !area.isFinite() || det == 0f || !det.isFinite()) return
-        val needed = (count + 1) * WORDS
-        if (words.size < needed) words = words.copyOf(maxOf(needed, words.size * 2, 64 * WORDS))
-        val b = count++ * WORDS
-        for (axis in 0..2) {
-            words[b + axis] = p[o * 3 + axis].toRawBits()
-            words[b + 3 + axis] = e1[axis].toRawBits()
-            words[b + 6 + axis] = e2[axis].toRawBits()
-        }
-        words[b + 9] = t[o * 2].toRawBits(); words[b + 10] = t[o * 2 + 1].toRawBits()
-        words[b + 11] = du1.toRawBits(); words[b + 12] = dv1.toRawBits()
-        words[b + 13] = du2.toRawBits(); words[b + 14] = dv2.toRawBits()
-        words[b + 15] = level.toRawBits()
-        words[b + 16] = tint
-        words[b + 17] = texInfo
-        words[b + 18] = (if (cutout) CUTOUT else 0) or (if (lone) LONE else 0)
+        faces += EmitterFace(
+            Vector3f(p[o * 3], p[o * 3 + 1], p[o * 3 + 2]), Vector3f(e1), Vector3f(e2),
+            Vector2f(t[o * 2], t[o * 2 + 1]), Vector2f(du1, dv1), Vector2f(du2, dv2),
+            level, tint, texInfo, (if (cutout) CUTOUT else 0) or (if (lone) LONE else 0),
+        )
     }
 
     companion object {
-        const val WORDS = 19
-        const val CUTOUT = 1
-        const val LONE = 2
+        const val LONE = 1 shl 4
+        const val CUTOUT = 1 shl 5
+        const val HAS_PIXELS = 1 shl 6
         const val GRAYSCALE_TEX = 1 shl 24
         const val PARTICLE_TEX = 1 shl 25
         const val MATERIAL_TEXTURES_TEX = 1 shl 26
         const val BLOCK_ATLAS_MATERIAL_TEX = 1 shl 27
+        const val CUTOUT_TEX = 1 shl 28
         const val TERRAIN_TEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX or BLOCK_ATLAS_MATERIAL_TEX
     }
 }
 
-private fun cutout(records: IntArray, base: Int) =
+internal fun emitterCutout(records: IntArray, base: Int) =
     TriangleRecord.flags(records, base) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
 
-internal fun sectionEmissiveQuads(accel: SectionAccelArrays): IntArray {
-    val out = EmissiveQuads()
-    var triangle = 0
-    while (triangle < accel.triangleCount) {
-        val attr = accel.recordOffset(triangle)
-        val paired = triangle + 1 < accel.triangleCount &&
-            accel.flags(triangle + 1) and TriangleRecord.FLAG_QUAD_SECOND_TRI != 0
-        val level = TriangleRecord.emission(accel.attrs, attr)
-        if (level != 0f && level.isFinite()) {
-            for (corner in 0..2) {
-                out.recordCorner(corner, accel.vertices, triangle * 9 + corner * 3,
-                    TriangleRecord.packedUv(accel.attrs, attr, corner, false))
-            }
-            val tint = TriangleRecord.tint(accel.attrs, attr)
-            val cut = cutout(accel.attrs, attr)
-            if (paired) {
-                for (corner in 0..2) {
-                    out.recordCorner(3 + corner, accel.vertices, (triangle + 1) * 9 + corner * 3,
-                        TriangleRecord.packedUv(accel.attrs, accel.recordOffset(triangle + 1), corner,
-                            accel.sharedSecond(triangle + 1)))
-                }
-                out.pair(level, tint, EmissiveQuads.TERRAIN_TEX, cut)
-            } else {
-                out.lone(level, tint, EmissiveQuads.TERRAIN_TEX, cut)
-            }
-        }
-        triangle += if (paired) 2 else 1
+internal const val CLUSTER_SIDE = 4
+internal const val PLANE_STEPS_PER_BLOCK = 32
+internal const val AXIS_CLASSES = 6
+internal const val OTHER_CLASS = AXIS_CLASSES
+internal const val CLASS_COUNT = AXIS_CLASSES + 1
+private const val MAX_PLANE_STEPS = CLUSTER_SIDE * PLANE_STEPS_PER_BLOCK
+private const val HALF_MODEL_PIXEL = 1f / PLANE_STEPS_PER_BLOCK
+
+internal data class EmitterFace(
+    val origin: Vector3f,
+    val e1: Vector3f,
+    val e2: Vector3f,
+    val uv: Vector2f,
+    val uvE1: Vector2f,
+    val uvE2: Vector2f,
+    val emission: Float,
+    val tint: Int,
+    val texture: Int,
+    val flags: Int,
+) {
+    val lone: Boolean get() = flags and EmissiveQuads.LONE != 0
+
+    fun block(anchor: BlockPos): BlockPos {
+        val normal = e1.cross(e2, Vector3f()).normalize()
+        val centroid = Vector3f(e1).add(e2).mul(if (lone) 1f / 3f else 0.5f).add(origin)
+            .fma(-HALF_MODEL_PIXEL, normal)
+        return anchor.offset(floor(centroid.x).toInt(), floor(centroid.y).toInt(), floor(centroid.z).toInt())
     }
-    return out.toArray()
+
+    fun faceClass(): Int {
+        val normal = e1.cross(e2, Vector3f())
+        val axis = (0..2).singleOrNull { normal[it] != 0f } ?: return OTHER_CLASS
+        return axis * 2 + if (normal[axis] < 0f) 1 else 0
+    }
+
+    fun at(origin: Vector3f) = copy(origin = origin)
 }
 
-/** Glowing entity, block-entity and particle faces captured this frame, relative to the origin section. */
+internal data class EmitterTile(val face: EmitterFace, val width: Int = 1, val height: Int = 1)
+
+internal data class SurfaceLight(
+    val origin: BlockPos,
+    val classes: List<List<EmitterTile>>,
+    val planes: List<Int>,
+) {
+    val quadCount = classes.sumOf { it.size }
+}
+
+internal class SectionLights(val lights: List<SurfaceLight>) {
+    val payloadBytes: Long get() = lights.sumOf {
+        (GPU_LIGHT_WORDS + it.quadCount.toLong() * GPU_QUAD_WORDS) * Int.SIZE_BYTES
+    }
+
+    companion object {
+        val EMPTY = SectionLights(emptyList())
+
+        fun collect(key: Long, accel: SectionAccelArrays): SectionLights {
+            val anchor = SectionPos.of(key).origin()
+            val blocks = collectBlocks(accel, anchor)
+            if (blocks.isEmpty()) return EMPTY
+
+            val lights = ArrayList<SurfaceLight>()
+            while (blocks.isNotEmpty()) {
+                val (origin, faces) = floodCluster(blocks)
+                val ordinal = lights.size + 1
+                val shift = Vector3f(
+                    (anchor.x - origin.x).toFloat(), (anchor.y - origin.y).toFloat(), (anchor.z - origin.z).toFloat(),
+                )
+                val localFaces = faces.map { (face, record, secondRecord) ->
+                    TriangleRecord.setEmitterOrdinal(accel.attrs, record, ordinal)
+                    if (secondRecord != record) TriangleRecord.setEmitterOrdinal(accel.attrs, secondRecord, ordinal)
+                    face.at(Vector3f(face.origin).add(shift))
+                }
+                lights += cluster(origin, localFaces)
+            }
+            return SectionLights(lights)
+        }
+
+        private fun collectBlocks(accel: SectionAccelArrays, anchor: BlockPos): MutableMap<BlockPos, MutableList<TaggedFace>> {
+            val blocks = LinkedHashMap<BlockPos, MutableList<TaggedFace>>()
+            val quads = EmissiveQuads()
+            var triangle = 0
+            while (triangle < accel.triangleCount) {
+                val first = triangle++
+                val record = accel.recordOffset(first)
+                val emission = TriangleRecord.emission(accel.attrs, record)
+                if (emission <= 0f || !emission.isFinite()) continue
+
+                val tint = TriangleRecord.tint(accel.attrs, record)
+                val cutout = emitterCutout(accel.attrs, record)
+                val paired = isEmitterPair(accel, triangle, emission, tint, cutout)
+                val secondRecord = if (paired) accel.recordOffset(triangle++) else record
+                val shared = paired && accel.sharedSecond(first + 1)
+                val corners = if (paired) 6 else 3
+                for (corner in 0 until corners) {
+                    val second = corner >= 3
+                    val uv = TriangleRecord.packedUv(accel.attrs, if (second) secondRecord else record,
+                        corner % 3, second && shared)
+                    quads.recordCorner(corner, accel.vertices, (first * 3 + corner) * 3, uv)
+                }
+                quads.clear()
+                if (paired) quads.pair(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
+                else quads.lone(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
+                val block = quads.faces.firstOrNull()?.block(anchor) ?: continue
+                val faces = blocks.getOrPut(block) { ArrayList() }
+                for (face in quads.faces) faces += TaggedFace(face, record, secondRecord)
+            }
+            return blocks
+        }
+
+        private fun isEmitterPair(
+            accel: SectionAccelArrays, second: Int, emission: Float, tint: Int, cutout: Boolean,
+        ): Boolean {
+            if (second >= accel.triangleCount || second == accel.opaqueTriCount) return false
+            if (accel.flags(second) and TriangleRecord.FLAG_QUAD_SECOND_TRI == 0) return false
+            val record = accel.recordOffset(second)
+            return TriangleRecord.emission(accel.attrs, record) == emission &&
+                TriangleRecord.tint(accel.attrs, record) == tint && emitterCutout(accel.attrs, record) == cutout
+        }
+
+        private fun floodCluster(blocks: MutableMap<BlockPos, MutableList<TaggedFace>>): Pair<BlockPos, List<TaggedFace>> {
+            val first = blocks.keys.first()
+            val queue = ArrayList<BlockPos>()
+            val faces = ArrayList<TaggedFace>()
+            queue += first
+            faces += blocks.remove(first)!!
+            var min = first
+            var max = first
+            var index = 0
+            while (index < queue.size) {
+                val block = queue[index++]
+                for (direction in Direction.entries) {
+                    val next = block.relative(direction)
+                    val adjacent = blocks[next] ?: continue
+                    val lo = BlockPos(minOf(min.x, next.x), minOf(min.y, next.y), minOf(min.z, next.z))
+                    val hi = BlockPos(maxOf(max.x, next.x), maxOf(max.y, next.y), maxOf(max.z, next.z))
+                    val span = hi.subtract(lo)
+                    if (maxOf(span.x, span.y, span.z) < CLUSTER_SIDE) {
+                        min = lo
+                        max = hi
+                        queue += next
+                        faces += adjacent
+                        blocks.remove(next)
+                    }
+                }
+            }
+            return min to faces
+        }
+
+        private fun cluster(origin: BlockPos, faces: List<EmitterFace>): SurfaceLight {
+            val classes = List(CLASS_COUNT) { ArrayList<EmitterTile>() }
+            val planes = IntArray(AXIS_CLASSES)
+            for (tile in tileFaces(faces)) {
+                val face = tile.face
+                var axisClass = face.faceClass()
+                if (axisClass != OTHER_CLASS) {
+                    val positive = axisClass % 2 == 0
+                    val plane = face.origin[axisClass / 2] * PLANE_STEPS_PER_BLOCK
+                    val steps = (if (positive) floor(plane) else ceil(plane)).toInt()
+                    val assigned = classes[axisClass]
+                    if (plane !in 0f..MAX_PLANE_STEPS.toFloat() || assigned.size == UByte.MAX_VALUE.toInt()) {
+                        axisClass = OTHER_CLASS
+                    } else {
+                        planes[axisClass] = when {
+                            assigned.isEmpty() -> steps
+                            positive -> minOf(planes[axisClass], steps)
+                            else -> maxOf(planes[axisClass], steps)
+                        }
+                    }
+                }
+                classes[axisClass] += tile
+            }
+            return SurfaceLight(origin, classes, planes.toList())
+        }
+
+        private fun tileFaces(faces: List<EmitterFace>): List<EmitterTile> {
+            val remaining = HashMap<EmitterFace, Int>()
+            for (face in faces) {
+                if (!face.lone && unitAxis(face.e1) && unitAxis(face.e2)) remaining.merge(face, 1, Int::plus)
+            }
+            val tiles = ArrayList<EmitterTile>()
+            for (face in faces) {
+                if (remaining[face] == null) {
+                    tiles += EmitterTile(face)
+                    continue
+                }
+                while ((remaining[face] ?: 0) > 0) {
+                    var start = face
+                    while (true) {
+                        val prevX = step(start, -1, 0)
+                        if ((remaining[prevX] ?: 0) > 0) { start = prevX; continue }
+                        val prevY = step(start, 0, -1)
+                        if ((remaining[prevY] ?: 0) > 0) { start = prevY; continue }
+                        break
+                    }
+                    var width = 1
+                    while (width < CLUSTER_SIDE && (remaining[step(start, width, 0)] ?: 0) > 0) width++
+                    var height = 1
+                    while (height < CLUSTER_SIDE && (0 until width).all { (remaining[step(start, it, height)] ?: 0) > 0 }) height++
+                    for (y in 0 until height) for (x in 0 until width) {
+                        val member = step(start, x, y)
+                        remaining[member] = remaining.getValue(member) - 1
+                    }
+                    tiles += EmitterTile(start, width, height)
+                }
+            }
+            return tiles
+        }
+
+        private fun step(face: EmitterFace, x: Int, y: Int): EmitterFace {
+            if (x == 0 && y == 0) return face
+            val origin = Vector3f(face.origin).fma(x.toFloat(), face.e1).fma(y.toFloat(), face.e2)
+            origin.set(origin.x + 0f, origin.y + 0f, origin.z + 0f)
+            return face.at(origin)
+        }
+
+        private fun unitAxis(edge: Vector3f): Boolean =
+            (0..2).any { axis -> abs(edge[axis]) == 1f && edge[(axis + 1) % 3] == 0f && edge[(axis + 2) % 3] == 0f }
+    }
+
+    private data class TaggedFace(val face: EmitterFace, val record: Int, val secondRecord: Int)
+}
+
+private const val SUN_AND_MOON = 2
+internal const val SKY_OCTANTS = 1 shl 3
+internal const val SKY_PATCHES_PER_OCTANT = 4 * 8
+internal const val EXTRA_PROXIES_PER_LIGHT = 8
+internal const val FIRST_DYNAMIC_LIGHT = SUN_AND_MOON + SKY_OCTANTS
+internal const val FIRST_STATIC_LIGHT = 1 shl 15
+internal const val LIGHT_ID_LIMIT = 1 shl 20
+internal const val GENERATION_BITS = 12
+internal const val GENERATION_MASK = (1 shl GENERATION_BITS) - 1
+internal const val LIGHT_FLAG_DYNAMIC_MOVING = 1 shl GENERATION_BITS
+internal const val GPU_LIGHT_WORDS = 16
+
+internal class BlockAllocator(private val limit: Int = Int.MAX_VALUE) {
+    data class Block(val first: Int, val size: Int)
+
+    private val free = Array(Int.SIZE_BITS - 1) { IntArrayList() }
+    var end = 0
+        private set
+
+    fun allocate(count: Int): Block {
+        require(count > 0)
+        val exponent = Int.SIZE_BITS - Integer.numberOfLeadingZeros(count - 1)
+        check(exponent < free.size)
+        val size = 1 shl exponent
+        val list = free[exponent]
+        if (list.isNotEmpty()) return Block(list.removeInt(list.size - 1), size)
+        check(size <= limit - end) { "Light storage exhausted: need ${size.toLong() + end} slots, capacity is $limit" }
+        return Block(end, size).also { end += size }
+    }
+
+    fun free(block: Block) {
+        free[Integer.numberOfTrailingZeros(block.size)].add(block.first)
+    }
+}
+
+internal class LightSlots(private val firstId: Int, limit: Int) {
+    private val allocator = BlockAllocator(limit - firstId)
+    val active = IntArrayList()
+    private var positions = IntArray(0)
+    private var generations = ShortArray(0)
+    val end: Int get() = firstId + allocator.end
+
+    fun allocate(count: Int): BlockAllocator.Block {
+        val block = allocator.allocate(count)
+        if (allocator.end > positions.size) {
+            val size = maxOf(allocator.end, positions.size * 2)
+            positions = positions.copyOf(size)
+            generations = generations.copyOf(size)
+        }
+        for (slot in block.first until block.first + count) {
+            positions[slot] = active.size
+            active.add(firstId + slot)
+        }
+        return block
+    }
+
+    fun free(block: BlockAllocator.Block, count: Int) {
+        for (slot in block.first until block.first + count) {
+            val position = positions[slot]
+            val last = active.removeInt(active.size - 1)
+            if (position < active.size) {
+                active.set(position, last)
+                positions[last - firstId] = position
+            }
+            generations[slot] = ((generations[slot] + 1) and GENERATION_MASK).toShort()
+        }
+        allocator.free(block)
+    }
+
+    fun id(block: BlockAllocator.Block): Int = firstId + block.first
+    fun generation(id: Int): Int = generations[id - firstId].toInt()
+}
+
+internal class StaticLightArena {
+    data class Section(val block: BlockAllocator.Block, val source: SectionLights)
+
+    val slots = LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT)
+    val sections = Long2ObjectOpenHashMap<Section>()
+    val changed = LongOpenHashSet()
+
+    fun replace(key: Long, lights: SectionLights): Int {
+        val previous = sections[key]
+        if (previous?.source?.lights == lights.lights) return slots.id(previous.block)
+        val count = lights.lights.size
+        if (previous != null) {
+            sections.remove(key)
+            slots.free(previous.block, previous.source.lights.size)
+        }
+        if (count == 0) {
+            if (previous != null) changed.add(key)
+            return 0
+        }
+        val block = slots.allocate(count)
+        sections.put(key, Section(block, lights))
+        changed.add(key)
+        return slots.id(block)
+    }
+
+    fun clear() {
+        val iterator = sections.long2ObjectEntrySet().fastIterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            slots.free(entry.value.block, entry.value.source.lights.size)
+            changed.add(entry.longKey)
+        }
+        sections.clear()
+    }
+}
+
+internal const val TEX_INDEX_MASK = EmissiveQuads.GRAYSCALE_TEX - 1
+internal const val GPU_QUAD_WORDS = 16
+internal const val GPU_PIXEL_WORDS = 3
+internal const val GPU_BAKE_WORDS = 9
+private const val HALF_MASK = 0xffff
+
+internal data class SpritePixels(
+    val texture: Int, val size: Int, val x: Int, val y: Int, val width: Int, val height: Int,
+    val tint: Int, val emission: Float, val cutout: Boolean,
+) {
+    val count: Int = Math.multiplyExact(width, height)
+    val entries: Int get() = count + 1
+
+    fun bakeAt(target: IntArray, offset: Int, pool: Int) {
+        target[offset] = if (cutout) texture or EmissiveQuads.CUTOUT_TEX else texture
+        target[offset + 1] = size
+        target[offset + 2] = x
+        target[offset + 3] = y
+        target[offset + 4] = width
+        target[offset + 5] = tint
+        target[offset + 6] = emission.toRawBits()
+        target[offset + 7] = count
+        target[offset + 8] = pool
+    }
+}
+
+internal class QuadPixels(val tile: EmitterTile, size: Int) {
+    private val face = tile.face
+    private val width = size ushr Short.SIZE_BITS
+    private val height = size and HALF_MASK
+    val sprite: SpritePixels? = if (width > 0 && height > 0) bounds(size) else null
+
+    private fun bounds(size: Int): SpritePixels {
+        val far = if (face.lone) 0f else 1f
+        fun axis(uv: Float, a: Float, b: Float, size: Int): IntRange {
+            val left = (uv + minOf(0f, a, b, far * (a + b))) * size
+            val right = (uv + maxOf(0f, a, b, far * (a + b))) * size
+            val first = floor(left).toInt().coerceIn(0, size - 1)
+            val last = (ceil(right).toInt() - 1).coerceIn(first, size - 1)
+            return first..last
+        }
+        val x = axis(face.uv.x, face.uvE1.x, face.uvE2.x, width)
+        val y = axis(face.uv.y, face.uvE1.y, face.uvE2.y, height)
+        return SpritePixels(face.texture, size, x.first, y.first, x.last - x.first + 1, y.last - y.first + 1,
+            face.tint, face.emission, face.flags and EmissiveQuads.CUTOUT != 0)
+    }
+
+    fun write(target: IntArray, offset: Int, pool: Int) {
+        for (axis in 0..2) {
+            target[offset + axis] = face.origin[axis].toRawBits()
+            target[offset + 3 + axis] = (face.e1[axis] * tile.width).toRawBits()
+            target[offset + 6 + axis] = (face.e2[axis] * tile.height).toRawBits()
+        }
+        val pixels = sprite ?: return
+        target[offset + 10] = pool
+        val tileBits = (tile.width - 1) or ((tile.height - 1) shl 2)
+        target[offset + 11] = face.flags or tileBits or EmissiveQuads.HAS_PIXELS
+        val a = face.uvE1
+        val b = face.uvE2
+        val det = a.x * b.y - a.y * b.x
+        val u = pixels.x.toFloat() / width - face.uv.x
+        val v = pixels.y.toFloat() / height - face.uv.y
+        target[offset + 12] = ((u * b.y - v * b.x) / det).toRawBits()
+        target[offset + 13] = ((v * a.x - u * a.y) / det).toRawBits()
+        target[offset + 14] = packHalf(b.y / (det * width), -b.x / (det * height))
+        target[offset + 15] = packHalf(-a.y / (det * width), a.x / (det * height))
+    }
+
+    private fun packHalf(a: Float, b: Float): Int =
+        (java.lang.Float.floatToFloat16(a).toInt() and HALF_MASK) or
+            (java.lang.Float.floatToFloat16(b).toInt() shl Short.SIZE_BITS)
+}
+
+internal class SpritePixelTablePool {
+    class Table(
+        val pixels: SpritePixels,
+        val block: BlockAllocator.Block,
+        val animated: Boolean,
+        val blockAtlas: Boolean,
+    ) {
+        var references = 1
+    }
+
+    val allocator = BlockAllocator()
+    private val tables = HashMap<SpritePixels, Table>()
+    private val animated = LinkedHashSet<Table>()
+    private val nonBlockAtlas = LinkedHashSet<Table>()
+    private val added = LinkedHashSet<Table>()
+
+    fun retain(pixels: SpritePixels): Table {
+        val existing = tables[pixels]
+        if (existing != null) {
+            existing.references++
+            return existing
+        }
+        val blockAtlas = (pixels.texture and TEX_INDEX_MASK) == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
+        val isAnimated = !blockAtlas || PbrMaterialAtlases.animatesPixels(pixels.x, pixels.y, pixels.width, pixels.height)
+        val table = Table(pixels, allocator.allocate(pixels.entries), isAnimated, blockAtlas)
+        tables[pixels] = table
+        added.add(table)
+        if (isAnimated) animated.add(table)
+        if (!blockAtlas) nonBlockAtlas.add(table)
+        return table
+    }
+
+    fun release(table: Table) {
+        if (--table.references != 0) return
+        tables.remove(table.pixels)
+        animated.remove(table)
+        nonBlockAtlas.remove(table)
+        added.remove(table)
+        allocator.free(table.block)
+    }
+
+    fun rebakeNonBlockAtlas() {
+        added.addAll(nonBlockAtlas)
+    }
+
+    fun drainBakes(tick: Boolean): List<Table> {
+        if (tick) added.addAll(animated)
+        return added.toList().also { added.clear() }
+    }
+}
+
 class DynamicEmitters {
-    internal val quads = EmissiveQuads()
-    var originX = 0
-        private set
-    var originY = 0
-        private set
-    var originZ = 0
-        private set
+    internal data class Light(val id: Int, val generation: Int, val flags: Int, val surface: SurfaceLight)
+
+    internal data class StationaryMark(
+        val opaqueQuads: Int,
+        val opaqueTails: Int,
+        val nonOpaqueQuads: Int,
+        val nonOpaqueTails: Int,
+        val opaquePoses: Int,
+        val nonOpaquePoses: Int,
+    ) {
+        companion object {
+            val ZERO = StationaryMark(0, 0, 0, 0, 0, 0)
+
+            fun of(stream: DirectFeatureStream, poses: GpuPoseStream) = StationaryMark(
+                stream.opaque.quadCount, stream.opaque.tailCount,
+                stream.nonOpaque.quadCount, stream.nonOpaque.tailCount,
+                poses.opaque.count, poses.nonOpaque.count,
+            )
+        }
+    }
+
+    private sealed interface Key {
+        data class Block(val pos: BlockPos, val moving: Boolean) : Key
+        data object Viewer : Key
+    }
+
+    private class Capture(val origin: BlockPos, val moving: Boolean) {
+        val faces = ArrayList<EmitterFace>()
+        val assignIds = ArrayList<(Int) -> Unit>()
+    }
+
+    private val quads = EmissiveQuads()
+    private val slots = LightSlots(FIRST_DYNAMIC_LIGHT, FIRST_STATIC_LIGHT)
+    private val blocks = HashMap<Key, BlockAllocator.Block>()
+    private val captured = LinkedHashMap<Key, Capture>()
+    private var anchor = BlockPos.ZERO
+    internal var textureRevision = 0L
     internal var textureSize: (Int) -> Int = { 0 }
         private set
+    internal var lights: List<Light> = emptyList()
+        private set
 
-    val isEmpty: Boolean get() = quads.count == 0
-
-    fun clear() = quads.clear()
-
-    internal fun capture(stream: DirectFeatureStream, poses: GpuPoseStream, origin: Long, textureSize: (Int) -> Int) {
-        clear()
+    internal fun capture(
+        worldStream: DirectFeatureStream?,
+        viewerStream: DirectFeatureStream?,
+        poses: GpuPoseStream?,
+        stationary: StationaryMark = StationaryMark.ZERO,
+        origin: Long,
+        textureSize: (Int) -> Int,
+    ) {
         this.textureSize = textureSize
-        originX = SectionPos.x(origin)
-        originY = SectionPos.y(origin)
-        originZ = SectionPos.z(origin)
-        val dx = (stream.originX - SectionPos.sectionToBlockCoord(originX)).toFloat()
-        val dy = (stream.originY - SectionPos.sectionToBlockCoord(originY)).toFloat()
-        val dz = (stream.originZ - SectionPos.sectionToBlockCoord(originZ)).toFloat()
-        appendBucket(stream.opaque, dx, dy, dz)
-        appendBucket(stream.nonOpaque, dx, dy, dz)
-        appendPoses(poses.opaque)
-        appendPoses(poses.nonOpaque)
+        anchor = SectionPos.of(origin).origin()
+        if (worldStream != null) {
+            val dx = (worldStream.originX - anchor.x).toFloat()
+            val dy = (worldStream.originY - anchor.y).toFloat()
+            val dz = (worldStream.originZ - anchor.z).toFloat()
+            appendBucket(worldStream.opaque, dx, dy, dz, stationary.opaqueQuads, stationary.opaqueTails, viewer = false)
+            appendBucket(worldStream.nonOpaque, dx, dy, dz, stationary.nonOpaqueQuads, stationary.nonOpaqueTails, viewer = false)
+        }
+        if (viewerStream != null) {
+            val dx = (viewerStream.originX - anchor.x).toFloat()
+            val dy = (viewerStream.originY - anchor.y).toFloat()
+            val dz = (viewerStream.originZ - anchor.z).toFloat()
+            appendBucket(viewerStream.opaque, dx, dy, dz, 0, 0, viewer = true)
+            appendBucket(viewerStream.nonOpaque, dx, dy, dz, 0, 0, viewer = true)
+        }
+        if (poses == null) return
+        appendPoses(poses.opaque, stationary.opaquePoses)
+        appendPoses(poses.nonOpaque, stationary.nonOpaquePoses)
         appendParticles(poses.particles)
     }
+
+    internal fun finish() {
+        val iterator = blocks.iterator()
+        while (iterator.hasNext()) {
+            val (key, slot) = iterator.next()
+            if (key in captured) continue
+            slots.free(slot, 1)
+            iterator.remove()
+        }
+        lights = captured.map { (key, capture) ->
+            val id = slots.id(blocks.getOrPut(key) { slots.allocate(1) })
+            for (assign in capture.assignIds) assign(id)
+            val origin = capture.origin
+            val shift = Vector3f(
+                (anchor.x - origin.x).toFloat(), (anchor.y - origin.y).toFloat(), (anchor.z - origin.z).toFloat(),
+            )
+            val quads = capture.faces.map { EmitterTile(it.at(Vector3f(it.origin).add(shift))) }
+            val classes = List(CLASS_COUNT) { if (it == OTHER_CLASS) quads else emptyList() }
+            val flags = if (capture.moving) LIGHT_FLAG_DYNAMIC_MOVING else 0
+            Light(id, slots.generation(id), flags, SurfaceLight(origin, classes, List(AXIS_CLASSES) { 0 }))
+        }
+        captured.clear()
+    }
+
+    internal fun clear() {
+        captured.clear()
+        finish()
+    }
+
+    private fun append(moving: Boolean, viewer: Boolean = false, block: BlockPos? = null, assign: (Int) -> Unit) {
+        if (quads.faces.isEmpty()) return
+        val pos = block ?: quads.faces.first().block(anchor)
+        val key: Key = if (viewer) Key.Viewer else Key.Block(pos, moving)
+        val capture = captured.getOrPut(key) { Capture(pos, moving || viewer) }
+        if (capture.faces.size + quads.faces.size <= UShort.MAX_VALUE.toInt()) {
+            capture.faces += quads.faces
+            capture.assignIds += assign
+        }
+        quads.clear()
+    }
+
+    private fun emission(level: Float): Float = java.lang.Float.float16ToFloat(java.lang.Float.floatToFloat16(level))
 
     private fun texInfo(packedMaterial: Int): Int {
         val texIndex = TriangleRecord.featureTextureIndex(packedMaterial)
@@ -201,7 +689,10 @@ class DynamicEmitters {
     private fun directRadiance(packedMaterial: Int): Boolean =
         TriangleRecord.featureMaterialFlags(packedMaterial) and TerrainLayout.DIRECT_RADIANCE_FLAG != 0
 
-    private fun appendBucket(bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float) {
+    private fun appendBucket(
+        bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float,
+        stationaryQuads: Int, stationaryTails: Int, viewer: Boolean,
+    ) {
         if (bucket.isEmpty) return
         val records = bucket.quadRecords
         val vertices = bucket.quadVertices
@@ -215,7 +706,10 @@ class DynamicEmitters {
                 quads.recordCorner(corner, vertices, vb + corner * 3,
                     TriangleRecord.packedUv(records, rb, corner % 3, corner >= 3), dx, dy, dz)
             }
-            quads.pair(level, TriangleRecord.tint(records, rb), texInfo(material), cutout(records, rb))
+            quads.pair(level, TriangleRecord.tint(records, rb), texInfo(material), emitterCutout(records, rb))
+            append(moving = viewer || q >= stationaryQuads, viewer = viewer) {
+                TriangleRecord.setEmitterOrdinal(records, rb, it)
+            }
         }
         val tailRecords = bucket.tailRecords
         val tailVertices = bucket.tailVertices
@@ -229,14 +723,17 @@ class DynamicEmitters {
                 quads.recordCorner(corner, tailVertices, vb + corner * 3,
                     TriangleRecord.packedUv(tailRecords, rb, corner, false), dx, dy, dz)
             }
-            quads.lone(level, TriangleRecord.tint(tailRecords, rb), texInfo(material), cutout(tailRecords, rb))
+            quads.lone(level, TriangleRecord.tint(tailRecords, rb), texInfo(material), emitterCutout(tailRecords, rb))
+            append(moving = viewer || t >= stationaryTails, viewer = viewer) {
+                TriangleRecord.setEmitterOrdinal(tailRecords, rb, it)
+            }
         }
     }
 
-    private fun appendPoses(bucket: GpuPoseBucket) {
+    private fun appendPoses(bucket: GpuPoseBucket, stationaryCount: Int) {
         val m = bucket.transforms
         for (i in 0 until bucket.count) {
-            val level = bucket.emissions[i]
+            val level = emission(bucket.emissions[i])
             val material = bucket.packedMaterials[i]
             if (!(level > 0f) || !level.isFinite() || directRadiance(material)) continue
             val shape = bucket.shapes[i] ?: continue
@@ -259,18 +756,22 @@ class DynamicEmitters {
                 }
                 quads.parallelogram(level, bucket.tints[i], tex, cut)
             }
+            append(moving = i >= stationaryCount) { bucket.lightIds[i] = it }
         }
     }
 
     private fun appendParticles(bucket: GpuParticleBucket) {
         val f = bucket.floats
         for (i in 0 until bucket.count) {
-            val level = bucket.emissions[i]
+            val level = emission(bucket.emissions[i])
             if (!(level > 0f) || !level.isFinite()) continue
             val b = i * GpuParticleBucket.PARTICLE_FLOATS
             val px = f[b]; val py = f[b + 1]; val pz = f[b + 2]; val scale = f[b + 3]
             val qx = f[b + 4]; val qy = f[b + 5]; val qz = f[b + 6]; val qw = f[b + 7]
-            val u0 = f[b + 8]; val u1 = f[b + 9]; val v0 = f[b + 10]; val v1 = f[b + 11]
+            val uv0 = TriangleRecord.packUv(f[b + 8].coerceIn(0f, 1f), f[b + 10].coerceIn(0f, 1f))
+            val uv1 = TriangleRecord.packUv(f[b + 9].coerceIn(0f, 1f), f[b + 11].coerceIn(0f, 1f))
+            val u0 = TriangleRecord.u(uv0); val u1 = TriangleRecord.u(uv1)
+            val v0 = TriangleRecord.v(uv0); val v1 = TriangleRecord.v(uv1)
             val rx = (1f - 2f * (qy * qy + qz * qz)) * scale
             val ry = (2f * (qx * qy + qw * qz)) * scale
             val rz = (2f * (qx * qz - qw * qy)) * scale
@@ -281,243 +782,8 @@ class DynamicEmitters {
             quads.corner(1, px + rx + ux, py + ry + uy, pz + rz + uz, u1, v0)
             quads.corner(2, px - rx + ux, py - ry + uy, pz - rz + uz, u0, v0)
             quads.parallelogram(level, bucket.tints[i], texInfo(bucket.packedMaterials[i]), true)
-        }
-    }
-}
-
-/**
- * GPU light records for one batch of glowing quads, laid out as `nee_at_data.glsl` reads them. Indices are global:
- * a dynamic catalog built [after] the static one continues its numbering.
- */
-internal class LightCatalog private constructor(
-    val lights: IntArray,
-    val groups: IntArray,
-    val quads: IntArray,
-    val tables: IntArray,
-    val hash: IntArray,
-    val hashMask: Int,
-    val lightBase: Int, val groupBase: Int, val quadBase: Int, val tableBase: Int, val pixelBase: Int,
-    val pixelCount: Int,
-) {
-    class Source(val sectionX: Int, val sectionY: Int, val sectionZ: Int, val quads: IntArray, val count: Int = quads.size / EmissiveQuads.WORDS)
-
-    private data class TableKey(val texInfo: Int, val x: Int, val y: Int, val w: Int, val h: Int, val tint: Int, val level: Int, val cutout: Int)
-
-    val lightCount: Int get() = lights.size / LIGHT_WORDS
-    val groupCount: Int get() = groups.size / GROUP_WORDS
-    val quadCount: Int get() = quads.size / QUAD_WORDS
-    val tableCount: Int get() = tables.size / TABLE_WORDS
-    val lightEnd: Int get() = lightBase + lightCount
-    val groupEnd: Int get() = groupBase + groupCount
-    val quadEnd: Int get() = quadBase + quadCount
-    val tableEnd: Int get() = tableBase + tableCount
-    val pixelEnd: Int get() = pixelBase + pixelCount
-
-    companion object {
-        const val LIGHT_WORDS = 4
-        const val GROUP_WORDS = 10
-        const val QUAD_WORDS = 17
-        const val TABLE_WORDS = 11
-        const val PIXEL_WORDS = 2
-        /** `nee_at_data.glsl`: sun, moon, then a 16x16 grid of equal-area sky patches. */
-        const val ENVIRONMENT_PATCHES = 16 * 16
-        const val ENVIRONMENT_PATCH_WORDS = 2
-        const val DISTANT_LIGHTS = 2 + ENVIRONMENT_PATCHES
-        /** RTXPT LightingConfig.h RTXPT_LIGHTING_MAX_LIGHTS. */
-        const val MAX_LIGHTS = 512 * 1024
-        private const val AXIS_OTHER = 6
-        private const val AXIS_CLASSES = 7
-
-        val EMPTY = build(emptyList(), { 0 }, null, 0)
-
-        fun hash(x: Int, y: Int, z: Int): Int = (x * 73856093) xor (y * 19349663) xor (z * 83492791)
-
-        fun hashSize(entries: Int): Int = Integer.highestOneBit(maxOf(entries * 2, 16) - 1) shl 1
-
-        fun build(sources: List<Source>, textureSize: (Int) -> Int, after: LightCatalog?, maxLights: Int): LightCatalog {
-            val lightBase = after?.lightEnd ?: 0
-            val groupBase = after?.groupEnd ?: 0
-            val quadBase = after?.quadEnd ?: 0
-            val tableBase = after?.tableEnd ?: 0
-            val pixelBase = after?.pixelEnd ?: 0
-            val total = sources.sumOf { it.count }
-            val keys = LongArray(total)
-            val sourceOf = IntArray(total)
-            val blocks = IntArrayList()
-            val lightOf = Long2IntOpenHashMap().apply { defaultReturnValue(-1) }
-            var kept = 0
-            var global = 0
-            for ((s, source) in sources.withIndex()) {
-                val w = source.quads
-                for (q in 0 until source.count) {
-                    val b = q * EmissiveQuads.WORDS
-                    val index = global++
-                    val size = textureSize(w[b + 17] and 0x00ffffff)
-                    if (size ushr 16 == 0 || size and 0xffff == 0) continue
-                    val e1 = vec(w, b + 3); val e2 = vec(w, b + 6)
-                    val n = cross(e1, e2)
-                    val length = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
-                    val lone = w[b + 18] and EmissiveQuads.LONE != 0
-                    val share = if (lone) 1f / 3f else 0.5f
-                    val block = IntArray(3) { axis ->
-                        val centroid = Float.fromBits(w[b + axis]) + (e1[axis] + e2[axis]) * share
-                        SectionPos.sectionToBlockCoord(source.sectionAxis(axis)) +
-                            floor(centroid - n[axis] / length * HALF_MODEL_PIXEL).toInt()
-                    }
-                    val blockKey = BlockPos.asLong(block[0], block[1], block[2])
-                    var light = lightOf.get(blockKey)
-                    if (light < 0) {
-                        if (lightOf.size >= maxLights) continue
-                        light = lightOf.size
-                        lightOf.put(blockKey, light)
-                        blocks.add(block[0]); blocks.add(block[1]); blocks.add(block[2])
-                    }
-                    keys[kept] = ((light.toLong() * AXIS_CLASSES + axisClass(n)) shl 32) or index.toLong()
-                    sourceOf[index] = s
-                    kept++
-                }
-            }
-            java.util.Arrays.sort(keys, 0, kept)
-
-            val lights = IntArray(lightOf.size * LIGHT_WORDS)
-            val groups = IntArrayList()
-            val quads = IntArray(kept * QUAD_WORDS)
-            val tables = IntArrayList()
-            val tableOf = Object2IntOpenHashMap<TableKey>().apply { defaultReturnValue(-1) }
-            val entries = IntArrayList()
-            val touched = LongOpenHashSet()
-            var pixels = 0
-            var groupStart = -1
-            var lightKey = -1
-            var groupKey = -1L
-            val firstInSource = IntArray(sources.size)
-            for (s in 1 until sources.size) firstInSource[s] = firstInSource[s - 1] + sources[s - 1].count
-
-            fun closeGroup() {
-                if (groupStart < 0) return
-                for (block in touched.iterator()) {
-                    entries.add(hash(BlockPos.getX(block), BlockPos.getY(block), BlockPos.getZ(block)))
-                    entries.add(groupBase + groupStart / GROUP_WORDS)
-                }
-                touched.clear()
-            }
-
-            for (k in 0 until kept) {
-                val key = keys[k]
-                val index = key.toInt()
-                val classKey = (key ushr 32).toInt()
-                val light = classKey / AXIS_CLASSES
-                val axis = classKey % AXIS_CLASSES
-                val source = sources[sourceOf[index]]
-                val w = source.quads
-                val b = (index - firstInSource[sourceOf[index]]) * EmissiveQuads.WORDS
-                val cx = blocks.getInt(light * 3); val cy = blocks.getInt(light * 3 + 1); val cz = blocks.getInt(light * 3 + 2)
-                if (light != lightKey) {
-                    lightKey = light
-                    val lb = light * LIGHT_WORDS
-                    lights[lb] = cx; lights[lb + 1] = cy; lights[lb + 2] = cz
-                    lights[lb + 3] = groupBase + groups.size / GROUP_WORDS
-                }
-                if (key ushr 32 != groupKey) {
-                    closeGroup()
-                    groupKey = key ushr 32
-                    groupStart = groups.size
-                    groups.add(lightBase + light); groups.add(quadBase + k); groups.add(axis shl 24); groups.add(0)
-                    repeat(3) { groups.add(Float.POSITIVE_INFINITY.toRawBits()) }
-                    repeat(3) { groups.add(Float.NEGATIVE_INFINITY.toRawBits()) }
-                    lights[light * LIGHT_WORDS + 3] += 1 shl 29
-                }
-                groups[groupStart + 2] = groups.getInt(groupStart + 2) + 1
-
-                val shift = FloatArray(3) { axisIndex ->
-                    (SectionPos.sectionToBlockCoord(source.sectionAxis(axisIndex)) - blocks.getInt(light * 3 + axisIndex)).toFloat()
-                }
-                val qb = k * QUAD_WORDS
-                val origin = FloatArray(3) { Float.fromBits(w[b + it]) + shift[it] }
-                val e1 = vec(w, b + 3); val e2 = vec(w, b + 6)
-                for (a in 0..2) quads[qb + a] = origin[a].toRawBits()
-                w.copyInto(quads, qb + 3, b + 3, b + 15)
-                val lone = w[b + 18] and EmissiveQuads.LONE != 0
-                val tableCount = tables.size
-                val table = table(w, b, lone, textureSize, tables, tableOf, pixelBase + pixels)
-                if (tables.size != tableCount) pixels += tables.getInt(tableCount + 3) * tables.getInt(tableCount + 4)
-                quads[qb + 15] = (tableBase + table) or (if (lone) Int.MIN_VALUE else 0)
-
-                val n = cross(e1, e2)
-                val length = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
-                val corner = intArrayOf(cx, cy, cz)
-                val low = IntArray(3)
-                val high = IntArray(3)
-                for (a in 0..2) {
-                    val far = if (lone) 0f else e1[a] + e2[a]
-                    val lo = origin[a] + minOf(0f, e1[a], e2[a], far)
-                    val hi = origin[a] + maxOf(0f, e1[a], e2[a], far)
-                    groups[groupStart + 4 + a] = minOf(Float.fromBits(groups.getInt(groupStart + 4 + a)), lo).toRawBits()
-                    groups[groupStart + 7 + a] = maxOf(Float.fromBits(groups.getInt(groupStart + 7 + a)), hi).toRawBits()
-                    val pad = abs(n[a] / length) * HALF_MODEL_PIXEL
-                    low[a] = corner[a] + floor(lo - pad).toInt()
-                    high[a] = corner[a] + ceil(hi + pad).toInt() - 1
-                }
-                for (x in low[0]..high[0]) for (y in low[1]..high[1]) for (z in low[2]..high[2]) {
-                    touched.add(BlockPos.asLong(x, y, z))
-                }
-            }
-            closeGroup()
-
-            val entryCount = entries.size / 2
-            val size = hashSize(entryCount)
-            val hash = IntArray(size + entryCount * 2)
-            for (e in 0 until entryCount) {
-                val head = entries.getInt(e * 2) and (size - 1)
-                hash[size + e * 2] = entries.getInt(e * 2 + 1)
-                hash[size + e * 2 + 1] = hash[head]
-                hash[head] = e + 1
-            }
-            return LightCatalog(lights, groups.toIntArray(), quads, tables.toIntArray(), hash, size - 1,
-                lightBase, groupBase, quadBase, tableBase, pixelBase, pixels)
-        }
-
-        private fun Source.sectionAxis(axis: Int) = when (axis) { 0 -> sectionX; 1 -> sectionY; else -> sectionZ }
-
-        private fun vec(w: IntArray, b: Int) = FloatArray(3) { Float.fromBits(w[b + it]) }
-
-        private fun cross(a: FloatArray, b: FloatArray) = floatArrayOf(
-            a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
-
-        private fun axisClass(n: FloatArray): Int {
-            val nonZero = (0..2).filter { n[it] != 0f }
-            if (nonZero.size != 1) return AXIS_OTHER
-            val a = nonZero[0]
-            return (a shl 1) or (if (n[a] < 0f) 1 else 0)
-        }
-
-        private fun table(
-            w: IntArray, b: Int, lone: Boolean, textureSize: (Int) -> Int,
-            tables: IntArrayList, tableOf: Object2IntOpenHashMap<TableKey>, nextPixel: Int,
-        ): Int {
-            val texInfo = w[b + 17]
-            val packed = textureSize(texInfo and 0x00ffffff)
-            val width = packed ushr 16
-            val height = packed and 0xffff
-            val u0 = Float.fromBits(w[b + 9]); val v0 = Float.fromBits(w[b + 10])
-            val du1 = Float.fromBits(w[b + 11]); val dv1 = Float.fromBits(w[b + 12])
-            val du2 = Float.fromBits(w[b + 13]); val dv2 = Float.fromBits(w[b + 14])
-            val far = if (lone) 0f else 1f
-            val minU = u0 + minOf(0f, du1, du2, far * (du1 + du2)); val maxU = u0 + maxOf(0f, du1, du2, far * (du1 + du2))
-            val minV = v0 + minOf(0f, dv1, dv2, far * (dv1 + dv2)); val maxV = v0 + maxOf(0f, dv1, dv2, far * (dv1 + dv2))
-            val x0 = floor(minU * width).toInt().coerceIn(0, width - 1)
-            val y0 = floor(minV * height).toInt().coerceIn(0, height - 1)
-            val x1 = (ceil(maxU * width).toInt() - 1).coerceIn(x0, width - 1)
-            val y1 = (ceil(maxV * height).toInt() - 1).coerceIn(y0, height - 1)
-            val cut = w[b + 18] and EmissiveQuads.CUTOUT
-            val key = TableKey(texInfo, x0, y0, x1 - x0 + 1, y1 - y0 + 1, w[b + 16], w[b + 15], cut)
-            val existing = tableOf.getInt(key)
-            if (existing >= 0) return existing
-            val index = tables.size / TABLE_WORDS
-            tableOf.put(key, index)
-            tables.add(texInfo); tables.add(x0); tables.add(y0); tables.add(key.w); tables.add(key.h)
-            tables.add(key.tint); tables.add(key.level); tables.add(cut); tables.add(nextPixel); tables.add(0); tables.add(0)
-            return index
+            val block = anchor.offset(floor(px).toInt(), floor(py).toInt(), floor(pz).toInt())
+            append(moving = true, block = block) { bucket.lightIds[i] = it }
         }
     }
 }

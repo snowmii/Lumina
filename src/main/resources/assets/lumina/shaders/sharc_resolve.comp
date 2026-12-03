@@ -8,7 +8,7 @@ layout(local_size_x = 64) in;
 layout(push_constant) uniform SharcChanges { uint count; } sharcChanges;
 
 bool sharcChanged(uint k0, uint k1) {
-    int level = int((k0 >> 25u) & 3u);
+    int level = int((k0 >> 25u) & 7u);
     for (uint i = 0u; i < sharcChanges.count; ++i) {
         ivec3 section = ivec3(int(sharc[1u + i * 3u]), int(sharc[2u + i * 3u]), int(sharc[3u + i * 3u])) * 16;
         ivec3 lo = (section - SHARC_CHANGE_REACH) >> level;
@@ -50,18 +50,17 @@ void main() {
         sharc[b] = k0;
         meta = 0u;
     }
-    uint idle = (meta & SHARC_IDLE_MASK) >> 16u;
-    if (touched) idle = 0u;
-    bool changed = sharcChanges.count > SHARC_MAX_CHANGED ||
+    uint idle = touched ? 0u : min(((meta & SHARC_IDLE_MASK) >> 16u) + 1u, SHARC_IDLE_MAX);
+    bool changed = sharcChanges.count == SHARC_ALL_CHANGED ||
         (sharcChanges.count != 0u && sharcChanged(k0, sharc[b + 1u]));
     if (count == 0u) {
-        if (!touched && ++idle > SHARC_ACCUMULATION_FRAMES) {
+        if ((meta & SHARC_EVICT) != 0u && !touched) {
             evictSharcCell(b);
             return;
         }
         if (!changed) {
             if (touched) sharc[b + 6u] = 0u;
-            sharc[b + 2u] = (meta & ~SHARC_IDLE_MASK) | (idle << 16u);
+            sharc[b + 2u] = (meta & SHARC_TRUSTED) | (idle << 16u);
             return;
         }
     }
@@ -81,9 +80,6 @@ void main() {
         historyN = historyN * keep + float(count);
         historySquares = historySquares * keep + squares;
         idle = 0u;
-    } else if (count != 0u && !touched && ++idle > SHARC_ACCUMULATION_FRAMES) {
-        evictSharcCell(b);
-        return;
     }
     sharc[b + 6u] = 0u;
     sharc[b + 7u] = 0u;

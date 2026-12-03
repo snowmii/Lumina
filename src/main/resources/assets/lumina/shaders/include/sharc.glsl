@@ -7,7 +7,10 @@ layout(std430, set = 0, binding = 26) buffer SharcFloatStorage { float sharcFloa
 
 const uint SHARC_CAPACITY = 1u << 18u;
 const uint SHARC_NEW_ENTRY = SHARC_CAPACITY;
-const uint SHARC_MAX_CHANGED = 15u;
+const uint SHARC_ALL_CHANGED = 0xFFFFFFFFu;
+const uint SHARC_HEADER_WORDS = 16384u;
+const float SHARC_TILE_PIXELS = 8.0;
+const uint SHARC_SECTION_LEVEL = 4u;
 const uint SHARC_PROBES = 8u;
 const uint SHARC_NONE = 0xFFFFFFFFu;
 const uint SHARC_ACCUMULATION_FRAMES = 64u;
@@ -17,21 +20,36 @@ const uint SHARC_TRUSTED = 0x80000000u;
 const uint SHARC_OCCUPIED_KEY = 0x80000000u;
 const uint SHARC_PENDING_KEY = 0x40000000u;
 const uint SHARC_TOUCHED = 0x80000000u;
-const uint SHARC_IDLE_MASK = 0x7FFF0000u;
+const uint SHARC_EVICT = 0x40000000u;
+const uint SHARC_IDLE_MASK = 0x3FFF0000u;
+const uint SHARC_IDLE_MAX = SHARC_IDLE_MASK >> 16u;
 const uint SHARC_TOUCH_IDLE = 8u;
 
-uint sharcCell(uint entry) { return 64u + (entry << 4u); }
+uint sharcCell(uint entry) { return SHARC_HEADER_WORDS + (entry << 4u); }
 
-uint sharcLevel(float cameraDistance) { return uint(clamp(floor(log2(max(cameraDistance / 16.0, 1.0))), 0.0, 3.0)); }
-
-uvec2 sharcKey(vec3 position, vec3 geometricNormal, ivec3 section, float cameraDistance) {
+uvec2 sharcKey(vec3 position, vec3 geometricNormal, ivec3 section, uint level) {
     vec3 a = abs(geometricNormal);
     uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
     uint face = axis * 2u + (geometricNormal[axis] > 0.0 ? 1u : 0u);
-    uint level = sharcLevel(cameraDistance);
     ivec3 cell = (section * 16 + ivec3(floor(position + geometricNormal * 0.01))) >> int(level);
     return uvec2((uint(cell.x) & 0x3FFFFFu) | (face << 22u) | (level << 25u) | SHARC_OCCUPIED_KEY,
         (uint(cell.z) & 0x3FFFFFu) | ((uint(cell.y) & 0x3FFu) << 22u));
+}
+
+void sharcMarkLeastRecent(uint hash) {
+    uint victim = SHARC_NONE;
+    uint oldest = 0u;
+    for (uint probe = 0u; probe < SHARC_PROBES; ++probe) {
+        uint entry = (hash + probe) & (SHARC_CAPACITY - 1u);
+        uint b = sharcCell(entry);
+        if (sharc[b] == 0u) return;
+        uint idle = sharc[b + 2u] & SHARC_IDLE_MASK;
+        if (victim == SHARC_NONE || idle > oldest) {
+            victim = entry;
+            oldest = idle;
+        }
+    }
+    atomicOr(sharc[sharcCell(victim) + 2u], SHARC_EVICT);
 }
 
 uint sharcFind(uvec2 key, bool insert) {
@@ -44,7 +62,11 @@ uint sharcFind(uvec2 key, bool insert) {
         if (k0 == key.x && sharc[b + 1u] == key.y) return entry;
         if (k0 == 0u && vacant == SHARC_NONE) vacant = entry;
     }
-    if (!insert || vacant == SHARC_NONE) return SHARC_NONE;
+    if (!insert) return SHARC_NONE;
+    if (vacant == SHARC_NONE) {
+        sharcMarkLeastRecent(hash);
+        return SHARC_NONE;
+    }
     uint b = sharcCell(vacant);
     // Resolve publishes k0 after the compute barrier; concurrent lookups never observe a half-written key.
     uint pending = (key.x & ~SHARC_OCCUPIED_KEY) | SHARC_PENDING_KEY;

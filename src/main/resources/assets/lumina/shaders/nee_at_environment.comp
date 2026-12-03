@@ -1,22 +1,44 @@
 #version 460
 #extension GL_EXT_ray_query : require
 layout(local_size_x = 64) in;
+#define LUMINA_NEE_AT_PREP
 #include "include/path_trace_interface.glsl"
 #include "include/nee_at_data.glsl"
+
+#define ALIAS_BUILD_CAPACITY AT_PATCHES_PER_OCTANT
+#include "include/alias_build.glsl"
 
 const uint SAMPLE_SIDE = 4u;
 
 void main() {
-    float minWeight = max(celestialParams.x, celestialParams.y) > 0.0 ? 1e-8 : 0.0;
-    for (uint light = AT_ENV_FIRST + gl_LocalInvocationIndex; light < AT_DISTANT; light += gl_WorkGroupSize.x) {
-        vec3 sum = vec3(0.0);
-        for (uint s = 0u; s < SAMPLE_SIDE * SAMPLE_SIDE; ++s) {
-            vec2 offset = (vec2(s % SAMPLE_SIDE, s / SAMPLE_SIDE) + 0.5) / float(SAMPLE_SIDE);
-            sum += atSky(atSquareToSphere(atEnvPatchUv(light, offset)));
+    uint lane = gl_LocalInvocationIndex;
+    uint light = AT_SKY_FIRST + gl_WorkGroupID.x;
+    uint base = atSkyPatchBase(light);
+    if (lane < AT_PATCHES_PER_OCTANT) {
+        float sum = 0.0;
+        for (uint sampleIndex = 0u; sampleIndex < SAMPLE_SIDE * SAMPLE_SIDE; ++sampleIndex) {
+            vec2 offset = (vec2(sampleIndex % SAMPLE_SIDE, sampleIndex / SAMPLE_SIDE) + 0.5) / float(SAMPLE_SIDE);
+            sum += max(luminaLuminance(atSky(atSkyPatchDirection(light, lane, offset))), 0.0);
         }
-        vec3 radiance = sum / float(SAMPLE_SIDE * SAMPLE_SIDE);
-        uint base = atEnvPatchBase(light);
-        at[base] = floatBitsToUint(max(luminaLuminance(radiance) / AT_ENV_PATCH_PDF, minWeight));
-        at[base + 1u] = floatBitsToUint(max(max(radiance.r, max(radiance.g, radiance.b)), 1e-8));
+        float luminance = sum / float(SAMPLE_SIDE * SAMPLE_SIDE);
+        aliasScale[lane] = luminance;
+        at[base + lane * AT_PATCH_WORDS + 1u] = floatBitsToUint(luminance);
     }
+    barrier();
+
+    if (lane == 0u) {
+        float total = 0.0;
+        for (uint patchIndex = 0u; patchIndex < AT_PATCHES_PER_OCTANT; ++patchIndex) total += aliasScale[patchIndex];
+        at[at[AT_SKY] + light] = floatBitsToUint(total * AT_PATCH_SOLID_ANGLE);
+        if (light == AT_SKY_FIRST) {
+            at[at[AT_SKY] + AT_SUN] = floatBitsToUint(atSunTarget() * luminaLuminance(luminaCachedCelestialTransmittance(false)));
+            at[at[AT_SKY] + AT_MOON] = floatBitsToUint(luminaLuminance(atMoonRadiance(-sunDirection.xyz)) / atDiscPdf());
+        }
+        aliasProb[0] = total;
+    }
+    barrier();
+    float total = aliasProb[0];
+    barrier();
+    buildVoseAlias(AT_PATCHES_PER_OCTANT, total, lane);
+    if (lane < AT_PATCHES_PER_OCTANT) at[base + lane * AT_PATCH_WORDS] = atPackAlias(aliasProb[lane], aliasTarget[lane]);
 }

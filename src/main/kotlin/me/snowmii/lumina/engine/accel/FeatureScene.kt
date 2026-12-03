@@ -25,10 +25,14 @@ internal class FeatureScene {
 
     fun onLevelChange(newLevel: ClientLevel?) {
         level = newLevel
+        dynamicEmitters.clear()
     }
 
     fun retireTextures(closedIndices: IntArray) {
-        if (closedIndices.isNotEmpty()) textureRevision++
+        if (closedIndices.isNotEmpty()) {
+            textureRevision++
+            dynamicEmitters.textureRevision++
+        }
     }
 
     fun update(
@@ -40,6 +44,7 @@ internal class FeatureScene {
             val ox = captured.originX
             val oy = captured.originY
             val oz = captured.originZ
+            var stationary = DynamicEmitters.StationaryMark.ZERO
             capture.beginWorld(captured, capturedPoses)
             try {
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
@@ -66,6 +71,7 @@ internal class FeatureScene {
                         }
                     }
                 }
+                stationary = DynamicEmitters.StationaryMark.of(captured, capturedPoses)
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
                     capture.forEachWorldEntity { state ->
                         capture.captureWorldEntity(state, ox, oy, oz)
@@ -77,7 +83,6 @@ internal class FeatureScene {
             } finally {
                 capture.endWorld()
             }
-            if (worldFeaturesVisible && LuminaConfig.neeAt) dynamicEmitters.capture(captured, capturedPoses, origin, capture::textureSize)
             if (captureViewer) {
                 capture.viewerRenderState?.let { state ->
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
@@ -85,17 +90,32 @@ internal class FeatureScene {
                     }
                 }
             }
+            if (LuminaConfig.neeAt) {
+                dynamicEmitters.capture(
+                    worldStream = captured.takeIf { worldFeaturesVisible },
+                    viewerStream = viewerBody.takeIf { captureViewer },
+                    poses = capturedPoses.takeIf { worldFeaturesVisible },
+                    stationary = stationary,
+                    origin = origin,
+                    textureSize = capture::textureSize,
+                )
+            }
             retireTextures(capture.retireUnusedComposites())
         }
     }
 
     fun record(origin: Long, fill: (DirectFeatureStream, GpuPoseStream) -> Unit) {
-        clear(origin)
+        clearGeometry(origin)
         fill(stream, poses)
+        dynamicEmitters.finish()
     }
 
     fun clear(origin: Long) {
         dynamicEmitters.clear()
+        clearGeometry(origin)
+    }
+
+    private fun clearGeometry(origin: Long) {
         stream.begin(origin)
         viewerBody.begin(origin)
         poses.clear()

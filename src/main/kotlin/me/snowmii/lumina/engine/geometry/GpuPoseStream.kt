@@ -125,6 +125,8 @@ internal class GpuPoseBucket {
         private set
     var emissions = FloatArray(INITIAL_CAPACITY)
         private set
+    var lightIds = IntArray(INITIAL_CAPACITY)
+        private set
 
     fun add(
         shape: GpuPoseShape, transform: Matrix4fc,
@@ -151,6 +153,7 @@ internal class GpuPoseBucket {
         triangleLayers[index] = triangleLayer
         tints[index] = tint
         emissions[index] = emission
+        lightIds[index] = 0
         count = index + 1
         triangleCount += shape.triangleCount
         if (shape.faceCount <= GpuPoseShape.MAX_CUBE_FACES) cubeCount++ else chunkedCount++
@@ -193,6 +196,7 @@ internal class GpuPoseBucket {
         triangleLayers = triangleLayers.copyOf(next)
         tints = tints.copyOf(next)
         emissions = emissions.copyOf(next)
+        lightIds = lightIds.copyOf(next)
     }
 
     companion object {
@@ -212,6 +216,8 @@ internal class GpuParticleBucket {
     var tints = IntArray(INITIAL_CAPACITY)
         private set
     var emissions = FloatArray(INITIAL_CAPACITY)
+        private set
+    var lightIds = IntArray(INITIAL_CAPACITY)
         private set
 
     fun add(
@@ -241,6 +247,7 @@ internal class GpuParticleBucket {
         packedMaterials[index] = packedMaterial
         tints[index] = tintAbgr
         emissions[index] = emission
+        lightIds[index] = 0
         count = index + 1
     }
 
@@ -266,6 +273,7 @@ internal class GpuParticleBucket {
         packedMaterials = packedMaterials.copyOf(next)
         tints = tints.copyOf(next)
         emissions = emissions.copyOf(next)
+        lightIds = lightIds.copyOf(next)
     }
 
     companion object {

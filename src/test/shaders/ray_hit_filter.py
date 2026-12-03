@@ -118,10 +118,6 @@ production_program = ctx.compute_shader(
     production_header + production_functions(production) + body.replace("SETUP", production_setup))
 
 
-def float_bits(value):
-    return struct.unpack("<I", struct.pack("<f", value))[0]
-
-
 def pack_unorm4x8(r, g, b, a):
     def unorm(v):
         return round(max(0.0, min(1.0, v)) * 255)
@@ -138,7 +134,7 @@ def pack_record(layer, emission):
         0,
         0x7FFF,
         pack_unorm4x8(*TINT, 1.0),
-        float_bits(emission),
+        struct.unpack("<H", struct.pack("<e", emission))[0],
     )
     return (*uv_words, flags), frame
 

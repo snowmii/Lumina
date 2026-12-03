@@ -86,11 +86,13 @@ class VulkanContext private constructor(
     val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
     val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors
     val maxStorageBufferRange: Long get() = deviceLimits.maxStorageBufferRange
+    val maxComputeWorkGroupCountX: Long get() = deviceLimits.maxComputeWorkGroupCountX
 
     private data class DeviceLimits(
         val minUniformBufferOffsetAlignment: Long,
         val maxPushDescriptors: Int,
         val maxStorageBufferRange: Long,
+        val maxComputeWorkGroupCountX: Long,
     )
 
     private val deviceLimits: DeviceLimits by lazy {
@@ -102,7 +104,8 @@ class VulkanContext private constructor(
             VK11.vkGetPhysicalDeviceProperties2(requireVkPhysicalDevice(), properties)
             val limits = properties.properties().limits()
             DeviceLimits(limits.minUniformBufferOffsetAlignment(), push.maxPushDescriptors(),
-                Integer.toUnsignedLong(limits.maxStorageBufferRange()))
+                Integer.toUnsignedLong(limits.maxStorageBufferRange()),
+                Integer.toUnsignedLong(limits.maxComputeWorkGroupCount(0)))
         }
     }
 

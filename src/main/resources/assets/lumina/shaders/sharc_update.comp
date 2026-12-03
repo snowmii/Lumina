@@ -146,7 +146,7 @@ void main() {
         if (sharcDiffuseSurface(hit, vertex)) {
             cacheRefl = pathSharcReflectance(vertex);
             float camDist = distance(cameraOffset.xyz, vertex.position);
-            cacheEntry = sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, camDist),
+            cacheEntry = sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, sharcLevel(camDist)),
                 chainDepth < 3 && bounce < maxBounces);
             if (cacheEntry != SHARC_NONE) {
                 uint rawEntry = cacheEntry & ~SHARC_NEW_ENTRY;

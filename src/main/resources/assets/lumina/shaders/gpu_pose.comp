@@ -74,7 +74,6 @@ const uint VERTICES_PER_FACE = 6u;
 const uint COORDINATES = 3u;
 const uint CORNER_INDICES[6] = uint[6](0u, 1u, 2u, 2u, 3u, 0u);
 const uint PARTICLE_LAYER = 2u;
-const uint PARTICLE_UP_NORMAL = 0x7FFF0000u;
 
 uint packUv(float u, float v) {
     uint pu = min(uint(floor(clamp(u, 0.0, 1.0) * 32768.0 + 0.5)), 65535u);
@@ -153,7 +152,7 @@ void main() {
             packUv(p.uv.x, p.uv.z),
             packUv(p.uv.x, p.uv.w)
         );
-        uvec4 frame = uvec4(PARTICLE_UP_NORMAL, 0u, p.tint, p.emission);
+        uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), 0u, p.tint, p.emission);
         uint flags = PARTICLE_LAYER | p.material;
         uint primitive = index * 2u;
         outRecs.records[primitive] = LuminaTriangleRecord(uvec4(uvs.xyz, flags), frame);

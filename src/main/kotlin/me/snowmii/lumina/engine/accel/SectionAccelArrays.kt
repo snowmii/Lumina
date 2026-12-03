@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.engine.gi.sectionEmissiveQuads
+import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import java.util.BitSet
 
@@ -94,7 +94,7 @@ internal fun packSectionBuild(
     val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
         else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
     val sizing = BlasSizer.querySizing(prepared.geometries, opacity)
-    return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, sectionEmissiveQuads(accel),
+    return SectionBuildPacket(key, accel.attrs, prepared, sizing, opacity, SectionLights.collect(key, accel),
         glass = accel.triangleCount != 0 && accel.mayContainGlass(), visibilityMask = visibilityMask)
 }
 

@@ -92,6 +92,7 @@ import java.nio.ByteOrder
 import java.util.Collections
 import kotlin.collections.ArrayDeque
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -300,7 +301,7 @@ class LazyOnDemandBlasVulkanTest {
                     checkChestHit(sections.instanceCount)
                     frame(anchorX = 1)
                     val terrainRevision = sections.sceneRevision
-                    val emissiveRevision = sections.emissiveRevision
+                    val lightIds = sections.lightArena.slots.active.toIntArray()
                     val settledVisualRevision = gpu.visualRevision
 
                     chestOpenness = 0.5f
@@ -330,7 +331,7 @@ class LazyOnDemandBlasVulkanTest {
                     checkChestHit(sections.instanceCount)
                     assertEquals(SectionState.BUILT, section.state)
                     assertEquals(terrainRevision, sections.sceneRevision)
-                    assertEquals(emissiveRevision, sections.emissiveRevision)
+                    assertContentEquals(lightIds, sections.lightArena.slots.active.toIntArray())
 
                     sections.refresh(visible, onlyAir = true)
                     fun emitCard(sink: VertexConsumer, x: Float, y: Float, z: Float) {

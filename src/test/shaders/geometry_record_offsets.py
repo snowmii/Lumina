@@ -25,7 +25,7 @@ layout(std430,binding=1) readonly buffer Input { LuminaTriangleRecord sourceReco
 struct LuminaTriangleRecordBuffer { LuminaTriangleRecord records[6]; };
 struct LuminaGeometryInfo {
     LuminaTriangleRecordBuffer fallbackRecords;
-    uint textureIndex, reserved, quadCount, flags;
+    uint textureIndex, lightBase, quadCount, flags;
 };
 LuminaGeometryInfo geometry[1];
 #define uint64_t(value) 1u
@@ -68,7 +68,7 @@ shader += """
 void main() {
     geometry[0].quadCount=quadCount;
     geometry[0].textureIndex=0u;
-    geometry[0].reserved=0u;
+    geometry[0].lightBase=0u;
     geometry[0].flags=textureFlags;
     for(uint i=0u;i+recordBase<6u;i++) geometry[0].fallbackRecords.records[i]=sourceRecords[recordBase+i];
     LuminaTriangle hit=luminaLoadTriangle(geometry[0],primitive);
@@ -112,7 +112,7 @@ def record_buffer(upper_flags):
         v0 = (uv_scale // 2) << 16
         v1 = (uv_scale * 3 // 4) << 16
         uv0, uv1, uv2 = u | v0, (u + du) | v0, (u + du) | v1
-        emission = struct.unpack("<I", struct.pack("<f", i + .5))[0]
+        emission = struct.unpack("<H", struct.pack("<e", i + .5))[0] | ((i + 1) << 16)
         records.extend(struct.pack("<8I", uv0, uv1, uv2, upper_flags | i % 3, oct_normals[i], 0, 0xFFFFFFFF, emission))
     return ctx.buffer(records)
 

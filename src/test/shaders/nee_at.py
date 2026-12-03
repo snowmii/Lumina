@@ -21,7 +21,6 @@ def pane_endpoint_source():
     surface_guides = load("include/surface_guides.glsl", includes=False)
     bsdf = load("include/bsdf.glsl", includes=False)
     rt_query = load("include/rt_query.glsl", includes=False)
-    data = load("include/nee_at_data.glsl", includes=False)
     dielectric_consts = dielectric[dielectric.index("const uint BRANCH_SEED"):dielectric.index("vec3 pathInterfaceNormal")]
     source = "\n".join((
         """#version 430
@@ -279,56 +278,75 @@ layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     uint seed = luminaPcgHash(idx + 1u);
-    uint light = AT_ENV_FIRST + idx % AT_ENV_COUNT;
+    uint light = AT_SKY_FIRST + idx % AT_OCTANTS;
+    uint patchIndex = (idx / AT_OCTANTS) % AT_PATCHES_PER_OCTANT;
     vec2 inside = vec2(luminaNextFloat(seed), luminaNextFloat(seed)) * 0.9 + 0.05;
-    vec3 direction = atSquareToSphere(atEnvPatchUv(light, inside));
+    vec3 direction = atSkyPatchDirection(light, patchIndex, inside);
+    float pdf = atSkyDirectionPdf(direction);
+    float expected = atPatchDirectionPdf(light, patchIndex);
     vec3 moon = luminaSampleSunDirection(-sunDirection.xyz, celestialParams.z, seed);
-    results[idx] = vec4(atEnvironmentLight(direction) == light ? 1.0 : 0.0, atEnvPatchWeight(light),
+    results[idx] = vec4(atSkyOctant(direction) == light && pdf == expected ? 1.0 : 0.0, pdf,
         dot(moon, -sunDirection.xyz), luminaLuminance(atMoonRadiance(-sunDirection.xyz)) * (atMoonRadiance(-moon) == vec3(0.0) ? 1.0 : 0.0));
 }
 ''')))
     at_point = nee_at[nee_at.index("struct AtPoint"):nee_at.index("float atEndpointWeight(")]
     probes = compute("\n".join(("#version 430", local_size, prefix, data, at_point,
-                                function(nee_at, "bool atSampleBlockPoint("), '''
+                                function(nee_at, "uint atChooseQuad("), function(nee_at, "bool atSampleBlockPoint("), '''
 uniform vec3 position;
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     uint seed = luminaPcgHash(idx + 1u);
-    uint light = atSampleProxy(luminaNextFloat(seed));
+    float total = atTotalCelestialPower();
+    float celestial = atCelestialShare(total);
+    uint light = atSelectLight(luminaNextFloat(seed), total, celestial);
     AtPoint point;
-    bool hit = atSampleBlockPoint(AT_DISTANT, position, vec3(0.0), true, 1e6, 1.0, point, seed);
-    float pdf = hit ? luminaLuminance(atTableEmission(point.table, point.pixelUv)) * point.pdfScale : 0.0;
-    float analytic = point.distance * point.distance / max(abs(point.direction.y), 1e-30);
-    results[idx] = vec4(light == AT_DISTANT ? atLightPdf(light) : 0.0, hit ? 1.0 : 0.0, pdf, analytic);
+    bool hit = atSampleBlockPoint(AT_FIRST_STATIC, position, vec3(0.0), true, 1e6, 1.0, point, seed);
+    float analytic = hit ? point.distance * point.distance / abs(point.direction.y) : 0.0;
+    results[idx] = vec4(light == AT_FIRST_STATIC ? atLightPdf(light, total, celestial) : 0.0,
+        hit ? 1.0 : 0.0, hit ? point.solidAnglePdf : 0.0, analytic);
 }
 ''')))
 
     def float_bits(value):
         return struct.unpack("I", struct.pack("f", value))[0]
 
-    environment_patches = 16 * 16
-    light_count = 2 + environment_patches + 1
-    budget = 12 * light_count
-    lights_base = 24
-    groups_base = lights_base + 4
-    quads_base = groups_base + 10
-    tables_base = quads_base + 17
-    pixels_base = tables_base + 11
-    env_base = pixels_base + 2
-    weights_base = env_base + environment_patches * 2
-    starts_base = weights_base + light_count
-    proxies_base = starts_base + light_count + 1
-    words = [0] * (proxies_base + budget)
-    words[0:8] = [light_count, 1, lights_base, groups_base, quads_base, tables_base, 1, pixels_base]
-    words[13:18] = [weights_base, 0, proxies_base, budget, starts_base]
-    words[21] = env_base
-    words[lights_base:lights_base + 4] = [0, 0, 0, 1 << 29]
-    words[groups_base:groups_base + 10] = [0, 0, 1 | (2 << 24), 0, 0, 0, 0, 1, 1, 1]
+    def half2(x, y):
+        return struct.unpack("I", struct.pack("2e", x, y))[0]
+
+    octants, patches_per_octant = 2 ** 3, 4 * 8
+    first_dynamic = 2 + octants
+    static_light = 1 << 15
+    surface_count = 1
+    budget = (1 + 8) * surface_count
+    words = [0] * 32
+
+    def region(contents):
+        first = len(words)
+        words.extend(contents)
+        return first
+
+    face_class = 2
+    lights_base = region([0, 0, 0, 0, 1 << 16, *([0] * 7), 0, 0, 1 << (8 * (face_class - 2)), 0])
     origin, e1, e2 = (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
-    uv0, uv_e1, uv_e2 = (0.0, 0.0), (0.0, 1.0), (1.0, 0.0)
-    words[quads_base:quads_base + 15] = [float_bits(v) for v in (*origin, *e1, *e2, *uv0, *uv_e1, *uv_e2)]
-    words[tables_base:tables_base + 9] = [0, 0, 0, 1, 1, 0xFFFFFFFF, float_bits(1.0), 1, 0]
+    cutout = 1 << 5
+    has_pixels = 1 << 6
+    texture_cutout = 1 << 28
+    quads_base = region([*(float_bits(v) for v in (*origin, *e1, *e2)), 0, 0, cutout | has_pixels,
+                         0, 0, half2(0, 1), half2(1, 0)])
+    pixels_base = region([0] * (2 * 3))
+    bake_base = region([texture_cutout, (1 << 16) | 1, 0, 0, 1, 0xFFFFFFFF, float_bits(1.0), 1, 0])
+    active_base = region([static_light])
+    dirty_base = region([static_light])
+    multiplicity_base = region([0] * (static_light - first_dynamic + 1))
+    prefix_base = region([0] * surface_count)
+    proxies_base = region([0] * budget)
+    groups_base = region([0])
+    alias_base = region([0])
+    sky_base = region([0] * (first_dynamic + octants * patches_per_octant * 2))
+    words[:17] = [lights_base, quads_base, quads_base, pixels_base, bake_base, active_base, dirty_base,
+                  multiplicity_base, prefix_base, proxies_base, groups_base, alias_base, sky_base,
+                  surface_count, 1, surface_count, 0]
 
     storage = ctx.buffer(struct.pack(f"{len(words)}I", *words))
     sample_count = 4096
@@ -347,9 +365,9 @@ void main() {
     def bake(alpha):
         storage.write(struct.pack(f"{len(words)}I", *words))
         atlas.write(struct.pack("4f", .8, .4, .2, alpha))
-        for phase, groups in ((0, 1), (1, (light_count + 63) // 64), (2, 1), (3, (budget + 63) // 64)):
+        for phase in range(8):
             prepare["atPhase"].value = phase
-            prepare.run(group_x=groups)
+            prepare.run(group_x=1)
             ctx.memory_barrier()
 
     def sample(position):
@@ -367,12 +385,12 @@ void main() {
 
     for shader in (environment, skies):
         shader["celestialParams"].value = (0, 1, .01, 0)
-    environment.run(group_x=1)
+    environment.run(group_x=octants)
     ctx.memory_barrier()
     skies.run(group_x=sample_count // 64)
     ctx.memory_barrier()
     sky = list(struct.iter_unpack("4f", output.read()))
-    assert all(found == 1.0 for found, _, _, _ in sky), "Sky lookup missed the patch a direction came from"
+    assert all(found == 1.0 for found, _, _, _ in sky), "Sky direction and patch PDFs disagreed"
     assert all(weight > 0.0 for _, weight, _, _ in sky), "Sky pass left a patch without weight"
     disc_cosine = cos(.01)
     assert all(cosine >= disc_cosine - 1e-6 for _, _, cosine, _ in sky), "A sampled moon direction left the moon disc"
@@ -383,8 +401,7 @@ void main() {
 
     for resource in (atlas, output, storage, skies, environment, probes, prepare):
         resource.release()
-    print("Production NEE gives powered block lights every proxy, samples them with the area pdf, "
-          "never from behind, skips cutouts, maps every sky direction to its own patch, and keeps the moon in its disc")
+    print("Production NEE validates surface proxies, area PDFs, backface culling, cutouts, sky PDFs, and the moon disc")
 
 
 def bsdf_energy_checks(ctx):

@@ -44,7 +44,6 @@ internal const val BOUNCE_NEE_MODE = 1024
 internal const val SHARC_MODE = 2048
 internal const val MULTI_SAMPLE_MODE = 4096
 private const val OVERLAY_DEPTH_MODE = 1 shl 13
-private const val NEE_AT_PREPARE_LANES = 64
 
 object HardwarePathTracer : AutoCloseable {
     private val dispatchDisabled = System.getenv("LUMINA_DISABLE_HW_GI_DISPATCH") == "1"
@@ -360,7 +359,8 @@ object HardwarePathTracer : AutoCloseable {
                     }
 
                     if (skyChanged) recordSkyCache(commandBuffer, active.sky, bindingOwner)
-                    if (lights != null && !referenceComplete) recordNeeAt(commandBuffer, active, bindingOwner, lights)
+                    if (lights != null && !referenceComplete) recordNeeAt(commandBuffer, active, bindingOwner, lights,
+                        activeContext.maxComputeWorkGroupCountX)
 
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_TAKER).use {
                         if (referenceComplete) {
@@ -478,16 +478,16 @@ object HardwarePathTracer : AutoCloseable {
 
     private fun recordNeeAt(
         commandBuffer: VkCommandBuffer, active: Pipelines, bindingOwner: HardwareRayPipeline,
-        lights: NeeAtLights,
+        lights: NeeAtLights, maxGroupsPerRow: Long,
     ) {
         active.environment.useSettingsOf(bindingOwner)
         active.neeAtPrepare.useSettingsOf(bindingOwner)
         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_NEE_AT).use {
             if (lights.environmentUpdateRequired) LuminaFrameProfiler.gpu(commandBuffer, "g-nee-environment").use {
-                active.environment.dispatchGroups(commandBuffer, 1, 1)
+                active.environment.dispatchGroups(commandBuffer, SKY_OCTANTS, 1)
                 recordComputeBarrier(commandBuffer)
             }
-            prepareNeeAt(commandBuffer, active, lights)
+            prepareNeeAt(commandBuffer, active, lights, maxGroupsPerRow)
         }
     }
 
@@ -519,24 +519,31 @@ object HardwarePathTracer : AutoCloseable {
     }
 
     private fun prepareNeeAt(
-        commandBuffer: VkCommandBuffer, active: Pipelines, lights: NeeAtLights,
+        commandBuffer: VkCommandBuffer, active: Pipelines, lights: NeeAtLights, maxGroupsPerRow: Long,
     ) {
         val prepare = active.neeAtPrepare
-        fun run(phase: NeeAtPhase, sync: (VkCommandBuffer) -> Unit = ::recordComputeBarrier,
-                dispatch: HardwareRayPipeline.(Int) -> Unit) {
+        fun run(phase: NeeAtPhase, groups: Int) {
+            if (groups == 0) return
+            val rows = Math.toIntExact((groups + maxGroupsPerRow - 1) / maxGroupsPerRow)
+            val columns = (groups + rows - 1) / rows
             prepare.specialization = phase.ordinal
-            prepare.dispatch(phase.ordinal)
-            sync(commandBuffer)
+            prepare.dispatchGroups(commandBuffer, columns, rows, phase.ordinal)
+            recordComputeBarrier(commandBuffer)
         }
         LuminaFrameProfiler.gpu(commandBuffer, "g-nee-bake").use {
-            run(NeeAtPhase.PIXEL_TABLES) { dispatchGroups(commandBuffer, lights.tableCount.coerceAtLeast(1), 1, it) }
-            run(NeeAtPhase.LIGHT_WEIGHTS) { dispatchGroups(commandBuffer, groupsFor(lights.lightCount), 1, it) }
-            run(NeeAtPhase.PROXY_COUNTS) { dispatchGroups(commandBuffer, 1, 1, it) }
-            run(NeeAtPhase.PROXIES, ::recordIndirectBarrier) { dispatchGroups(commandBuffer, groupsFor(lights.proxyBudget), 1, it) }
+            run(NeeAtPhase.BAKE, lights.tableCount)
+            if (lights.surfaceUpdateRequired && lights.lightCount > 0) {
+                val groups = neeAtGroups(lights.lightCount)
+                run(NeeAtPhase.CLASS_FLUX, lights.dirtyLightCount)
+                run(NeeAtPhase.POWER_SUMS, groups)
+                run(NeeAtPhase.POWER_TOTAL, 1)
+                run(NeeAtPhase.PROXY_SUMS, groups)
+                run(NeeAtPhase.GROUP_OFFSETS, 1)
+                run(NeeAtPhase.PROXY_OFFSETS, groups)
+                run(NeeAtPhase.SCATTER, neeAtGroups(lights.proxyBudget))
+            }
         }
     }
-
-    private fun groupsFor(threads: Int) = ((threads + NEE_AT_PREPARE_LANES - 1) / NEE_AT_PREPARE_LANES).coerceAtLeast(1)
 
     private fun prepareFrameBindings(
         frame: PathTraceFrame, activeState: PathTraceState, commandBuffer: VkCommandBuffer,
@@ -687,7 +694,7 @@ object HardwarePathTracer : AutoCloseable {
 
     override fun close() = closeResources()
 
-    private enum class NeeAtPhase { PIXEL_TABLES, LIGHT_WEIGHTS, PROXY_COUNTS, PROXIES }
+    private enum class NeeAtPhase { BAKE, CLASS_FLUX, POWER_SUMS, POWER_TOTAL, PROXY_SUMS, GROUP_OFFSETS, PROXY_OFFSETS, SCATTER }
 
     private class Pipelines(context: VulkanContext) : AutoCloseable {
         private val owned = ArrayList<AutoCloseable>()

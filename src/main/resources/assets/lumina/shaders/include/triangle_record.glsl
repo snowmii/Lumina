@@ -7,6 +7,7 @@ struct LuminaTriangleRecord {
 };
 
 const uint LUMINA_TRI_LAYER_MASK = 3u;
+const uint LUMINA_TRI_LAYER_CUTOUT = 2u;
 const uint LUMINA_TRI_FLAG_LEFT_HANDED = 8u;
 const uint LUMINA_TRI_FLAG_GLASS_SEAM = 16u;
 const uint LUMINA_TRI_FLAG_THIN = 32u;
@@ -97,7 +98,7 @@ LuminaTriangle luminaDecodeTriangleRecord(LuminaTriangleRecord record, bool feat
     tri.normal = luminaDecodeDirection(record.frame.x);
     tri.tangent = (flags & LUMINA_TRI_FLAG_TANGENT) != 0u
         ? luminaDecodeDirection(record.frame.y) : vec3(0.0);
-    tri.emissionLevel = uintBitsToFloat(record.frame.w);
+    tri.emissionLevel = unpackHalf2x16(record.frame.w).x;
     tri.tint = unpackUnorm4x8(record.frame.z).rgb;
     return tri;
 }

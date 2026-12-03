@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.gi.SectionLights
+
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
@@ -63,7 +65,7 @@ class TerrainSectionsTest {
         val attrs = IntArray(TriangleRecord.UINTS)
         val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
         val packet = SectionBuildPacket(key, attrs, PreparedBlas(vertices, listOf(BlasGeometry(1, true))),
-            BlasSizing.EMPTY, OpacityMicromapData.EMPTY, IntArray(0))
+            BlasSizing.EMPTY, OpacityMicromapData.EMPTY, SectionLights.EMPTY)
         val bytes = attrs.size * Int.SIZE_BYTES.toLong() + vertices.size * Float.SIZE_BYTES.toLong()
 
         sections.post(MeshResult(key, section.request, packet))
