@@ -16,9 +16,9 @@ import me.snowmii.lumina.engine.accel.TerrainGpu
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.accel.packSectionBuild
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.device.BufferSlice
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
@@ -131,13 +131,13 @@ class PathIndirectVulkanTest {
 
             val stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
                 if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-            fun barrier(cmd: VkCommandBuffer) = GpuBarriers.memory(
-                cmd, stages, stages,
+            fun barrier(cmd: VkCommandBuffer) = cmd.memoryBarrier(
+                stages, stages,
                 VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT,
             )
-            fun indirectBarrier(cmd: VkCommandBuffer) = GpuBarriers.memory(
-                cmd, stages, stages or VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+            fun indirectBarrier(cmd: VkCommandBuffer) = cmd.memoryBarrier(
+                stages, stages or VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                 VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT or VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
             )

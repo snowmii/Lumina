@@ -37,7 +37,7 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
     }
 
     fun recordHostBarrier(command: VkCommandBuffer, srcStage: Int, srcAccess: Int) {
-        GpuBarriers.memory(command, srcStage, VK10.VK_PIPELINE_STAGE_HOST_BIT, srcAccess, VK10.VK_ACCESS_HOST_READ_BIT)
+        command.memoryBarrier(srcStage, VK10.VK_PIPELINE_STAGE_HOST_BIT, srcAccess, VK10.VK_ACCESS_HOST_READ_BIT)
         recording = true
     }
 

@@ -2,8 +2,9 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.vk.accel.BoxBlas
 import me.snowmii.lumina.vk.accel.AccelerationStructure
+import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryUtil
@@ -55,14 +56,14 @@ internal class ProxyAabbBlas private constructor(
                 scratch = DeviceBuffer.createDeviceLocal(
                     device, sizes.buildScratch + scratchAlignment, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true,
                 )
-                GpuBarriers.memory(
-                    command, VK10.VK_PIPELINE_STAGE_HOST_BIT,
+                command.memoryBarrier(
+                    VK10.VK_PIPELINE_STAGE_HOST_BIT,
                     AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                     VK10.VK_ACCESS_HOST_WRITE_BIT, AS.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR,
                 )
                 val scratchAddress = VulkanMemory.alignUp(scratch.deviceAddress(device), scratchAlignment)
                 box.build(command, acceleration.handle(), scratchAddress)
-                GpuBarriers.afterAccelerationStructureBuild(command)
+                command.barrierAfterAccelerationStructureBuild()
                 return ProxyAabbBlas(requireNotNull(acceleration), requireNotNull(storage), input, requireNotNull(scratch))
             } catch (failure: Throwable) {
                 acceleration?.close()

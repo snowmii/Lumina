@@ -8,6 +8,7 @@ import me.snowmii.lumina.engine.gi.RR_GUIDES_MODE
 import me.snowmii.lumina.engine.gi.SHARC_MODE
 import me.snowmii.lumina.vk.pipeline.RayGenPipeline
 import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.pipeline.ShaderModule
 import me.snowmii.lumina.vk.pipeline.readShader
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -29,7 +30,7 @@ internal class HardwareRayTracingPipeline(
 
     private data class Key(val stage: RayGen, val specValue: Int)
 
-    private val modules = HashMap<RayGen, Long>()
+    private val modules = HashMap<RayGen, ShaderModule>()
     private val compiledPipelines = ConcurrentHashMap<Key, RayGenPipeline.Program>()
     private val rayGenPipeline = RayGenPipeline(
         context, bindingSource.presentBindings, bindingSource.bindingTypes, textureArray.layout,
@@ -41,7 +42,7 @@ internal class HardwareRayTracingPipeline(
     init {
         try {
             rayGenVariants.forEach { stage ->
-                modules[stage] = rayGenPipeline.createModule(readShader(stage.resource))
+                modules[stage] = ShaderModule(context, readShader(stage.resource))
             }
         } catch (failure: Throwable) {
             close()
@@ -58,7 +59,7 @@ internal class HardwareRayTracingPipeline(
     }
 
     fun reloadSpirv(stage: RayGen, bytes: ByteArray) {
-        val module = rayGenPipeline.createModule(bytes)
+        val module = ShaderModule(context, bytes)
         val keys = compiledPipelines.keys.filter { it.stage == stage }
         val rebuilt = HashMap<Key, RayGenPipeline.Program>(keys.size)
         val previousModule = modules.getValue(stage)
@@ -67,15 +68,15 @@ internal class HardwareRayTracingPipeline(
             for (key in keys) rebuilt[key] = buildPipeline(stage, key.specValue)
         } catch (failure: Throwable) {
             modules[stage] = previousModule
-            rebuilt.values.forEach(rayGenPipeline::destroy)
-            rayGenPipeline.destroyModule(module)
+            rebuilt.values.forEach(RayGenPipeline.Program::close)
+            module.close()
             throw failure
         }
         val retiredPipelines = keys.mapNotNull { compiledPipelines.remove(it) }
         compiledPipelines.putAll(rebuilt)
         context.retire(context.lastSubmittedToken()) {
-            retiredPipelines.forEach(rayGenPipeline::destroy)
-            rayGenPipeline.destroyModule(previousModule)
+            retiredPipelines.forEach(RayGenPipeline.Program::close)
+            previousModule.close()
         }
     }
 
@@ -108,9 +109,9 @@ internal class HardwareRayTracingPipeline(
         rayGenPipeline.build(modules.getValue(stage), specValue)
 
     override fun close() {
-        compiledPipelines.values.forEach(rayGenPipeline::destroy)
+        compiledPipelines.values.forEach(RayGenPipeline.Program::close)
         compiledPipelines.clear()
-        modules.values.forEach(rayGenPipeline::destroyModule)
+        modules.values.forEach(ShaderModule::close)
         modules.clear()
         rayGenPipeline.close()
     }

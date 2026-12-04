@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.commands.bufferBarrier
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.memory.DeviceBuffer
@@ -77,7 +77,8 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         fun clear(command: VkCommandBuffer) {
             check(live)
             command.fillBuffer(bufferHandle, 0L, sizeBytes, 0)
-            GpuBarriers.buffer(command, bufferHandle, sizeBytes,
+            command.bufferBarrier(
+                bufferHandle, sizeBytes,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
         }
@@ -85,7 +86,8 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         fun recordReadback(command: VkCommandBuffer) {
             check(live && !copied)
             check(slot.readback.beginRecord(sizeBytes))
-            GpuBarriers.buffer(command, bufferHandle, sizeBytes,
+            command.bufferBarrier(
+                bufferHandle, sizeBytes,
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK10.VK_ACCESS_TRANSFER_READ_BIT)

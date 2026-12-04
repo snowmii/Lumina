@@ -22,8 +22,10 @@ import org.lwjgl.vulkan.VkImageViewCreateInfo
 import java.nio.ByteBuffer
 
 /** A single-mip, single-layer 2D colour image with its view and memory. */
-class GpuImage(val image: Long, val view: Long, private val allocation: Long) {
-    fun destroy(device: VkDevice) = destroyImage(device, view, image, allocation)
+class GpuImage private constructor(
+    private val device: VkDevice, val image: Long, val view: Long, private val allocation: Long,
+) : AutoCloseable {
+    override fun close() = destroyImage(device, view, image, allocation)
 
     companion object {
         fun create2D(
@@ -52,7 +54,7 @@ class GpuImage(val image: Long, val view: Long, private val allocation: Long) {
                         .image(image).viewType(VK10.VK_IMAGE_VIEW_TYPE_2D).format(format)
                     view.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
                     VulkanMemory.checkVk(VK10.vkCreateImageView(device, view, null, handle), "vkCreateImageView")
-                    GpuImage(image, handle[0], allocation[0])
+                    GpuImage(device, image, handle[0], allocation[0])
                 } catch (failure: Throwable) {
                     destroyImage(device, VK10.VK_NULL_HANDLE, image, allocation[0])
                     throw failure
@@ -137,8 +139,8 @@ fun VkCommandBuffer.clearColorImage(image: Long, value: Float) {
 }
 
 internal fun VulkanContext.createWhiteSampledTexture(): GpuImage = createSampledRgba8Image(1, 1) { command, image ->
-    GpuBarriers.images(
-        command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+    command.imageBarriers(
+        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
         listOf(
             ImageTransition(
                 image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_GENERAL,
@@ -154,8 +156,8 @@ internal fun VulkanContext.createSampledRgba8Texture(width: Int, height: Int, rg
     createSampledRgba8Image(width, height) { command, image ->
         val staging = ByteBuffer.allocateDirect(rgba.size).put(rgba).flip()
         val upload = uploadTransient(staging, Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
-        GpuBarriers.images(
-            command, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        command.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             listOf(
                 ImageTransition(
                     image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -172,8 +174,8 @@ internal fun VulkanContext.createSampledRgba8Texture(width: Int, height: Int, rg
 private fun VulkanContext.makeSampled(command: VkCommandBuffer, image: Long, from: Int) {
     val dstStage = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
         if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-    GpuBarriers.images(
-        command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage,
+    command.imageBarriers(
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage,
         listOf(
             ImageTransition(
                 image, from, VK10.VK_IMAGE_LAYOUT_GENERAL,
@@ -198,7 +200,7 @@ private inline fun VulkanContext.createSampledRgba8Image(
         recordUpload(command, texture.image)
         enqueueOnEngineEncoder(command)
     } catch (failure: Throwable) {
-        texture.destroy(device)
+        texture.close()
         throw failure
     }
     return texture

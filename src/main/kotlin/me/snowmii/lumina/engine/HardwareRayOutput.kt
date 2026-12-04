@@ -2,8 +2,8 @@ package me.snowmii.lumina.engine
 
 import me.snowmii.lumina.vk.commands.copyImage
 import me.snowmii.lumina.vk.commands.ImageTransition
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.commands.GpuImage
+import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
 import org.lwjgl.vulkan.KHRRayTracingPipeline
@@ -47,8 +47,8 @@ class HardwareRayOutput(
         needsGeneralLayout = false
         val dstStages = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-        GpuBarriers.images(
-            commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStages,
+        commandBuffer.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStages,
             listOf(
                 ImageTransition(
                     checkNotNull(image).image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_GENERAL,
@@ -84,8 +84,8 @@ class HardwareRayOutput(
                     VK10.VK_ACCESS_TRANSFER_WRITE_BIT, anyAccess,
                 )
             }
-            GpuBarriers.images(
-                commandBuffer, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, before,
+            commandBuffer.imageBarriers(
+                VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, before,
             )
             for ((output, destination) in copies) {
                 commandBuffer.copyImage(
@@ -93,8 +93,8 @@ class HardwareRayOutput(
                     destination.image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, output.width, output.height,
                 )
             }
-            GpuBarriers.images(
-                commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, after,
+            commandBuffer.imageBarriers(
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, after,
             )
         }
     }
@@ -104,11 +104,11 @@ class HardwareRayOutput(
         image = null
         width = 0
         height = 0
-        context.retire(context.lastSubmittedToken()) { retired.destroy(device) }
+        context.retire(context.lastSubmittedToken()) { retired.close() }
     }
 
     override fun close() {
-        image?.destroy(device)
+        image?.close()
         image = null
         width = 0
         height = 0

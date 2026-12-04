@@ -10,6 +10,7 @@ import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VkCommandBuffer
+import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelinePropertiesKHR
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
@@ -26,11 +27,17 @@ internal class RayGenPipeline(
     textureLayout: Long,
 ) : AutoCloseable {
     class Program(
+        private val device: VkDevice,
         val pipeline: Long,
-        val sbt: DeviceBuffer,
+        private val sbt: DeviceBuffer,
         val rayGenAddress: Long,
         val rayGenSize: Long,
-    )
+    ) : AutoCloseable {
+        override fun close() {
+            VK10.vkDestroyPipeline(device, pipeline, null)
+            sbt.close()
+        }
+    }
 
     private val device = context.requireVkDevice()
     private val handleSize: Int
@@ -59,15 +66,15 @@ internal class RayGenPipeline(
                     Integer.toUnsignedLong(limits.maxComputeWorkGroupSize(0)),
             )
         }
-        val cache = createPipelineCache(device)
+        val cache = context.createPipelineCache()
         var setLayout = VK10.VK_NULL_HANDLE
         try {
-            setLayout = createPushDescriptorSetLayout(
-                device, KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR,
+            setLayout = context.createPushDescriptorSetLayout(
+                KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR,
                 bindings, bindingTypes,
             )
-            layout = createPipelineLayout(
-                device, KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR, Int.SIZE_BYTES,
+            layout = context.createPipelineLayout(
+                KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR, Int.SIZE_BYTES,
                 setLayout, textureLayout,
             )
         } catch (failure: Throwable) {
@@ -78,10 +85,6 @@ internal class RayGenPipeline(
         pipelineCache = cache
         descriptorSetLayout = setLayout
     }
-
-    fun createModule(spirv: ByteArray): Long = createShaderModule(device, spirv)
-
-    fun destroyModule(module: Long) = VK10.vkDestroyShaderModule(device, module, null)
 
     fun traceIndirect(commandBuffer: VkCommandBuffer, program: Program, indirectDeviceAddress: Long, phase: Int) {
         VK10.vkCmdBindPipeline(
@@ -104,7 +107,7 @@ internal class RayGenPipeline(
         }
     }
 
-    fun build(module: Long, specValue: Int): Program {
+    fun build(module: ShaderModule, specValue: Int): Program {
         val pipeline = createPipeline(module, specValue)
         return try {
             withBindingTable(pipeline)
@@ -114,7 +117,7 @@ internal class RayGenPipeline(
         }
     }
 
-    private fun createPipeline(module: Long, specValue: Int): Long =
+    private fun createPipeline(module: ShaderModule, specValue: Int): Long =
         MemoryStack.stackPush().use { stack ->
             val specEntry = VkSpecializationMapEntry.calloc(1, stack)
                 .constantID(0).offset(0).size(Int.SIZE_BYTES.toLong())
@@ -126,7 +129,7 @@ internal class RayGenPipeline(
             stages[0]
                 .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                 .stage(KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR)
-                .module(module)
+                .module(module.handle)
                 .pName(stack.ASCII("main"))
                 .pSpecializationInfo(specInfo)
 
@@ -180,17 +183,12 @@ internal class RayGenPipeline(
                 val dst = table.mappedAddress() + (alignedAddress - rawAddress)
                 MemoryUtil.memSet(dst, 0, rayGenBlock)
                 MemoryUtil.memCopy(MemoryUtil.memAddress(handles), dst, handleSize.toLong())
-                return Program(pipeline, table, alignedAddress, rayGenBlock)
+                return Program(device, pipeline, table, alignedAddress, rayGenBlock)
             }
         } catch (failure: Throwable) {
             table.close()
             throw failure
         }
-    }
-
-    fun destroy(program: Program) {
-        VK10.vkDestroyPipeline(device, program.pipeline, null)
-        program.sbt.close()
     }
 
     override fun close() {

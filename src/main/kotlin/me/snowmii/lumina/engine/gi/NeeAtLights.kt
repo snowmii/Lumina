@@ -8,8 +8,8 @@ import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.GpuCompletionToken
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
@@ -237,7 +237,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 FRAME_HEADER_WORDS.toLong() * Int.SIZE_BYTES,
                 MemoryUtil.memAddress(frameHeader),
             )
-            GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
                 VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
         }
         needsFullSync = false
@@ -365,7 +366,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                     }
                     command.copyBuffer(previous.handle(), target.handle(), copies)
                 }
-                GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                command.memoryBarrier(
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
             }
             retired += previous
@@ -410,7 +412,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 command.copyBuffer(upload.buffer, target.handle(), copies)
             }
         }
-        GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
     }
 
@@ -423,7 +426,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private val shaderStages: Int get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
         if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
 
-    private fun beforeTransfer(command: VkCommandBuffer, access: Int) = GpuBarriers.memory(command, shaderStages,
+    private fun beforeTransfer(command: VkCommandBuffer, access: Int) = command.memoryBarrier(
+        shaderStages,
         VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, access)
 
     override fun close() {

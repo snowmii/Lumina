@@ -3,8 +3,8 @@ package me.snowmii.lumina.engine.accel
 import me.snowmii.lumina.vk.accel.fillTriangleGeometry
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import me.snowmii.lumina.vk.accel.AccelerationStructure
+import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.memory.VulkanMemory
@@ -288,7 +288,7 @@ class OpacityMicromapVulkanTest {
                     micromaps[1].stage(opacity, secondScratch.deviceAddress(), ::upload),
                 )
                 val vertices = upload(36L) { it.asFloatBuffer().put(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)) }
-                GpuBarriers.afterTransfer(cmd)
+                cmd.barrierAfterTransfer()
                 cmd.buildOpacityMicromaps(micromapBuilds)
                 fun build(geometries: VkAccelerationStructureGeometryKHR.Buffer, type: Int,
                     synchronize: Boolean = true): AccelerationStructure {

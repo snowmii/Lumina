@@ -5,13 +5,11 @@ import me.snowmii.lumina.engine.geometry.GpuParticleBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.pipeline.createPipelineLayout
-import me.snowmii.lumina.vk.pipeline.destroyPipelineLayout
 import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import org.lwjgl.system.MemoryStack
@@ -48,13 +46,7 @@ internal data class GpuPoseDispatch(
 internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val maxGroups = context.maxComputeWorkGroupCountX
-    private val layout = createPipelineLayout(device, VK.VK_SHADER_STAGE_COMPUTE_BIT, PUSH_BYTES)
-    private val pipeline = try {
-        ComputePipeline(context, SHADER, layout)
-    } catch (failure: Throwable) {
-        destroyPipelineLayout(device, layout)
-        throw failure
-    }
+    private val pipeline = ComputePipeline.withPushConstants(context, SHADER, PUSH_BYTES)
     private var shapesBuffer: DeviceBuffer? = null
     private var shapesAddress = 0L
     private var shapesFaceCapacity = 0
@@ -262,7 +254,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
             while (first < total) {
                 val groups = minOf(maxGroups, (total - first + itemsPerGroup - 1) / itemsPerGroup).toInt()
                 push.putInt(28, first.toInt())
-                command.pushComputeConstants(layout, push)
+                command.pushComputeConstants(pipeline.layout, push)
                 command.dispatchGroups(groups, 1)
                 first += groups.toLong() * itemsPerGroup
             }
@@ -280,7 +272,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
         }
     }
 
-    fun afterDispatches(command: VkCommandBuffer) = GpuBarriers.memory(command,
+    fun afterDispatches(command: VkCommandBuffer) = command.memoryBarrier(
         VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK.VK_ACCESS_SHADER_WRITE_BIT, VK.VK_ACCESS_SHADER_READ_BIT)
@@ -294,7 +286,6 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
         shapesFaceCapacity = 0
         shapesFaceCount = 0
         pipeline.close()
-        destroyPipelineLayout(device, layout)
     }
 
     companion object {

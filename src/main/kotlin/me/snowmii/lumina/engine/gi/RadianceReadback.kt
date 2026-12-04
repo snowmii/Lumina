@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
-import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.device.GpuCompletionToken
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
@@ -49,8 +49,8 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
         width = newWidth
         height = newHeight
         images = newImages
-        GpuBarriers.memory(
-            command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
         )
         for ((index, source) in sources.withIndex()) {

@@ -6,8 +6,9 @@ import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.geometry.ownerStream
+import me.snowmii.lumina.vk.commands.barrierAfterTransfer
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.VulkanContext
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.core.Direction
@@ -87,10 +88,11 @@ internal fun checkGpuPoseParity(context: VulkanContext) {
                 }
             },
         )
-        GpuBarriers.afterTransfer(command)
+        command.barrierAfterTransfer()
         expander.record(command, dispatch)
         expander.afterDispatches(command)
-        GpuBarriers.memory(command, VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK.VK_PIPELINE_STAGE_HOST_BIT,
+        command.memoryBarrier(
+            VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK.VK_PIPELINE_STAGE_HOST_BIT,
             VK.VK_ACCESS_SHADER_WRITE_BIT, VK.VK_ACCESS_HOST_READ_BIT)
         val token = context.enqueueOnEngineEncoder(command)
         expander.retireSubmitted(token)

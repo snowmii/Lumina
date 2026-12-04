@@ -14,8 +14,8 @@ internal class ComputeBindings(
     context: VulkanContext, bindings: List<Int>, types: List<Int>, textureLayout: Long?,
 ) : AutoCloseable {
     private val device = context.requireVkDevice()
-    private val descriptorLayout = createPushDescriptorSetLayout(
-        device, VK10.VK_SHADER_STAGE_COMPUTE_BIT, bindings, types,
+    private val descriptorLayout = context.createPushDescriptorSetLayout(
+        VK10.VK_SHADER_STAGE_COMPUTE_BIT, bindings, types,
     )
     val pipelineLayout: Long
     val pipelineCache: Long
@@ -25,11 +25,11 @@ internal class ComputeBindings(
         var layout = VK10.VK_NULL_HANDLE
         var cache = VK10.VK_NULL_HANDLE
         try {
-            layout = createPipelineLayout(
-                device, VK10.VK_SHADER_STAGE_COMPUTE_BIT, Int.SIZE_BYTES,
+            layout = context.createPipelineLayout(
+                VK10.VK_SHADER_STAGE_COMPUTE_BIT, Int.SIZE_BYTES,
                 *listOfNotNull(descriptorLayout, textureLayout).toLongArray(),
             )
-            cache = createPipelineCache(device)
+            cache = context.createPipelineCache()
             sampler = createSampler()
             pipelineLayout = layout
             pipelineCache = cache

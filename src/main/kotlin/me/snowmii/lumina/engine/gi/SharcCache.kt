@@ -2,8 +2,8 @@ package me.snowmii.lumina.engine.gi
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.updateBuffer
@@ -87,13 +87,13 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
         get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
 
-    private fun beforeTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
-        command, shaderStages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+    private fun beforeTransfer(command: VkCommandBuffer) = command.memoryBarrier(
+        shaderStages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
     )
 
-    private fun afterTransfer(command: VkCommandBuffer) = GpuBarriers.memory(
-        command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
+    private fun afterTransfer(command: VkCommandBuffer) = command.memoryBarrier(
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
         VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
     )
 

@@ -26,7 +26,6 @@ internal class TracerTextureArray(
     private class CachedComposite(val index: Int, val texture: GpuImage, var lastCapture: Long)
     private class MaterialTextures(val normalAo: GpuImage, val material: GpuImage)
 
-    private val device = context.requireVkDevice()
     private val table = TextureTable(
         context, pushedDescriptors, TriangleRecord.FEATURE_TEXTURE_CAPACITY, RESERVED_TEXTURE_COUNT,
     )
@@ -136,7 +135,7 @@ internal class TracerTextureArray(
         val material = try {
             context.createSampledRgba8Texture(images.width, images.height, rgba(images.material))
         } catch (failure: Throwable) {
-            normalAo.destroy(device)
+            normalAo.close()
             throw failure
         }
         return MaterialTextures(normalAo, material)
@@ -148,8 +147,8 @@ internal class TracerTextureArray(
     }.array()
 
     private fun destroy(textures: MaterialTextures) {
-        textures.normalAo.destroy(device)
-        textures.material.destroy(device)
+        textures.normalAo.close()
+        textures.material.close()
     }
 
     fun noteViewClosed() {
@@ -194,7 +193,7 @@ internal class TracerTextureArray(
             if (entry.lastCapture == finished) continue
             iterator.remove()
             retired.add(entry.index)
-            context.retire(lastUse) { entry.texture.destroy(device) }
+            context.retire(lastUse) { entry.texture.close() }
         }
         if (retired.size == 0) return NO_CLOSED_INDICES
         val indices = retired.toIntArray()
@@ -213,7 +212,7 @@ internal class TracerTextureArray(
     fun clearAfterCompletion() {
         check(context.isComplete(context.lastSubmittedToken())) { "Tracer work is in flight during atlas reload" }
         indices.clear()
-        for (entry in composites.values) entry.texture.destroy(device)
+        for (entry in composites.values) entry.texture.close()
         composites.clear()
         materialTextures.values.forEach(::destroy)
         materialTextures.clear()
@@ -234,7 +233,7 @@ internal class TracerTextureArray(
         try {
             table.resize(minOf(initialCapacity, table.maxCapacity.toLong()).toInt(), 0)
         } catch (failure: Throwable) {
-            context.retire(context.lastSubmittedToken()) { white.destroy(device) }
+            context.retire(context.lastSubmittedToken()) { white.close() }
             throw failure
         }
         table.writeImage(WHITE_TEXTURE_INDEX, white.view)
@@ -256,9 +255,9 @@ internal class TracerTextureArray(
         val ownedMaterials = materialTextures.values.toList()
         materialTextures.clear()
         context.retire(context.lastSubmittedToken()) {
-            table.destroy()
-            if (white != null) white.destroy(device)
-            for (texture in ownedComposites) texture.destroy(device)
+            table.close()
+            if (white != null) white.close()
+            for (texture in ownedComposites) texture.close()
             ownedMaterials.forEach(::destroy)
         }
     }

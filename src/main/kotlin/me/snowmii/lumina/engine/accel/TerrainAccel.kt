@@ -7,6 +7,8 @@ import me.snowmii.lumina.vk.accel.buildTlas
 import me.snowmii.lumina.vk.accel.triangleBlasSizingStackBytes
 import me.snowmii.lumina.vk.accel.buildTriangleBlases
 import me.snowmii.lumina.vk.accel.TriangleBlasBuild
+import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
+import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.GrowableStack
 import me.snowmii.lumina.vk.accel.buildOpacityMicromaps
 import me.snowmii.lumina.vk.commands.copyBuffer
@@ -22,7 +24,6 @@ import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.FrameArena
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.device.GpuCompletionToken
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
@@ -733,7 +734,7 @@ internal class TerrainGpu(
         if (builds.isEmpty()) return false
         frameBlases += builds.size
         frameTerrainBlases += terrainBuilds.size
-        GpuBarriers.afterTransfer(commandBuffer)
+        commandBuffer.barrierAfterTransfer()
         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS).use {
             var dispatchedPose = false
             for (build in builds) build.pose?.let { dispatch ->
@@ -746,7 +747,7 @@ internal class TerrainGpu(
             }
             commandBuffer.buildTriangleBlases(builds.map { it.input }, TerrainLayout.VERTEX_BYTES, buildStack)
         }
-        GpuBarriers.afterAccelerationStructureBuild(commandBuffer)
+        commandBuffer.barrierAfterAccelerationStructureBuild()
         if (terrainBuilds.isNotEmpty()) recordedCompaction = recordCompactedSizes(commandBuffer, terrainBuilds)
         for (build in terrainBuilds) {
             val section = build.blas.section
@@ -829,7 +830,7 @@ internal class TerrainGpu(
                 copied = true
             }
         }
-        if (copied) GpuBarriers.afterAccelerationStructureBuild(commandBuffer)
+        if (copied) commandBuffer.barrierAfterAccelerationStructureBuild()
     }
 
     private fun copyCompacted(commandBuffer: VkCommandBuffer, source: TerrainBlas, size: Long): TerrainBlas {
@@ -867,7 +868,7 @@ internal class TerrainGpu(
             commandBuffer.buildTlas(
                 slot.tlas.handle(), slot.instancesAddress, count, slot.scratchAddress, TLAS_BUILD_FLAGS, updateSourceTlas,
             )
-            GpuBarriers.afterAccelerationStructureBuild(commandBuffer)
+            commandBuffer.barrierAfterAccelerationStructureBuild()
         }
         slot.count = count
         slot.terrainCount = terrainCount
@@ -942,7 +943,7 @@ internal class TerrainGpu(
             commandBuffer.copyBuffer(instances.buffer.handle(), slot.instances.handle(), instanceCopies)
             commandBuffer.copyBuffer(table.buffer.handle(), slot.geometryTable.handle(), tableCopies)
         }
-        GpuBarriers.afterTransfer(commandBuffer)
+        commandBuffer.barrierAfterTransfer()
         return instances.size + table.size
     }
 

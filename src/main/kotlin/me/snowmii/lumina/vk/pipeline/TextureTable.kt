@@ -26,7 +26,7 @@ internal class TextureTable(
     pushedDescriptors: Int,
     requestedMaxCapacity: Int,
     reservedMinimum: Int,
-) {
+) : AutoCloseable {
     private class Allocation(val pool: Long, val set: Long, val capacity: Int)
 
     private val device = context.requireVkDevice()
@@ -145,7 +145,7 @@ internal class TextureTable(
 
     private fun destroyAllocation(allocation: Allocation) = VK10.vkDestroyDescriptorPool(device, allocation.pool, null)
 
-    fun destroy() {
+    override fun close() {
         allocation?.let(::destroyAllocation)
         VK10.vkDestroyDescriptorSetLayout(device, layout, null)
     }

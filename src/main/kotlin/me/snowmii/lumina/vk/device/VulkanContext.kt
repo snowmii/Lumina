@@ -104,9 +104,11 @@ class VulkanContext private constructor(
                 .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(push.address())
             VK11.vkGetPhysicalDeviceProperties2(requireVkPhysicalDevice(), properties)
             val limits = properties.properties().limits()
-            DeviceLimits(limits.minUniformBufferOffsetAlignment(), push.maxPushDescriptors(),
+            DeviceLimits(
+                limits.minUniformBufferOffsetAlignment(), push.maxPushDescriptors(),
                 Integer.toUnsignedLong(limits.maxStorageBufferRange()),
-                Integer.toUnsignedLong(limits.maxComputeWorkGroupCount(0)))
+                Integer.toUnsignedLong(limits.maxComputeWorkGroupCount(0)),
+            )
         }
     }
 
@@ -188,7 +190,9 @@ class VulkanContext private constructor(
     companion object {
         private val nextContextId = AtomicLong()
         private val listeners = ArrayList<Consumer<VulkanContext>>()
-        @Volatile private var currentContext: VulkanContext? = null
+
+        @Volatile
+        private var currentContext: VulkanContext? = null
 
         @JvmStatic
         fun getCurrent(): VulkanContext? = currentContext

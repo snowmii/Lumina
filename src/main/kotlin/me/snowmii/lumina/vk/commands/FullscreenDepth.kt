@@ -50,7 +50,7 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
     settingsBinding: Int,
     uploadSettings: (MemoryStack) -> BufferSlice,
 ) {
-    GpuBarriers.memory(this,
+    memoryBarrier(
         VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or
             VK.VK_PIPELINE_STAGE_TRANSFER_BIT or DEPTH_STAGES,
         VK.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or DEPTH_STAGES,
@@ -80,7 +80,8 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
         VK.vkCmdDraw(this, FULLSCREEN_TRIANGLE_VERTICES, 1, 0, 0)
         KHRDynamicRendering.vkCmdEndRenderingKHR(this)
     }
-    GpuBarriers.memory(this, DEPTH_STAGES,
+    memoryBarrier(
+        DEPTH_STAGES,
         DEPTH_STAGES or VK.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             VK.VK_PIPELINE_STAGE_TRANSFER_BIT,
         DEPTH_WRITE, VK.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT or DEPTH_WRITE or

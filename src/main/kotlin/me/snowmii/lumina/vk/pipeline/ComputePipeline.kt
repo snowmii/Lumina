@@ -18,23 +18,27 @@ val PIPELINE_STATS = java.lang.Boolean.getBoolean("lumina.profile.pipelineStats"
 
 /**
  * One compute shader and its compiled variants, one per value of specialization constant 0.
- * The layout and cache belong to the caller.
+ * A layout and cache passed in belong to the caller; [withPushConstants] makes a pipeline that owns its layout.
  */
-class ComputePipeline(
+class ComputePipeline private constructor(
     private val context: VulkanContext,
     private val name: String,
-    private val layout: Long,
-    private val cache: Long = VK10.VK_NULL_HANDLE,
+    val layout: Long,
+    private val cache: Long,
+    private val ownsLayout: Boolean,
 ) : AutoCloseable {
+    constructor(context: VulkanContext, name: String, layout: Long, cache: Long) :
+        this(context, name, layout, cache, false)
+
     private val device = context.requireVkDevice()
-    private var module = createShaderModule(device, readShader(name))
+    private var module = ShaderModule(context, readShader(name))
     private val variants = ConcurrentHashMap<Int, Long>()
 
     init {
         try {
             compile(0)
         } catch (failure: Throwable) {
-            VK10.vkDestroyShaderModule(device, module, null)
+            module.close()
             throw failure
         }
     }
@@ -48,13 +52,13 @@ class ComputePipeline(
         VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, compile(spec))
 
     fun reload(spirv: ByteArray) {
-        val replacement = createShaderModule(device, spirv)
+        val replacement = ShaderModule(context, spirv)
         val rebuilt = HashMap<Int, Long>(variants.size)
         try {
             for (spec in variants.keys) rebuilt[spec] = build(replacement, spec)
         } catch (failure: Throwable) {
             rebuilt.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
-            VK10.vkDestroyShaderModule(device, replacement, null)
+            replacement.close()
             throw failure
         }
         val retiredModule = module
@@ -64,18 +68,18 @@ class ComputePipeline(
         variants.putAll(rebuilt)
         context.retire(context.lastSubmittedToken()) {
             retiredVariants.forEach { VK10.vkDestroyPipeline(device, it, null) }
-            VK10.vkDestroyShaderModule(device, retiredModule, null)
+            retiredModule.close()
         }
     }
 
-    private fun build(shader: Long, specValue: Int): Long = MemoryStack.stackPush().use { stack ->
+    private fun build(shader: ShaderModule, specValue: Int): Long = MemoryStack.stackPush().use { stack ->
         val specEntry = VkSpecializationMapEntry.calloc(1, stack).constantID(0).offset(0).size(4)
         val info = VkComputePipelineCreateInfo.calloc(1, stack)
         info[0].sType(VK10.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO).layout(layout)
         info[0].stage()
             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
             .stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
-            .module(shader)
+            .module(shader.handle)
             .pName(stack.UTF8("main"))
             .pSpecializationInfo(VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
                 .pData(stack.malloc(4).putInt(0, specValue)))
@@ -116,6 +120,19 @@ class ComputePipeline(
     override fun close() {
         variants.values.forEach { VK10.vkDestroyPipeline(device, it, null) }
         variants.clear()
-        VK10.vkDestroyShaderModule(device, module, null)
+        module.close()
+        if (ownsLayout) VK10.vkDestroyPipelineLayout(device, layout, null)
+    }
+
+    companion object {
+        fun withPushConstants(context: VulkanContext, name: String, pushBytes: Int): ComputePipeline {
+            val layout = context.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, pushBytes)
+            return try {
+                ComputePipeline(context, name, layout, VK10.VK_NULL_HANDLE, true)
+            } catch (failure: Throwable) {
+                VK10.vkDestroyPipelineLayout(context.requireVkDevice(), layout, null)
+                throw failure
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ import me.snowmii.lumina.engine.exposure.ExposureMeter
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.requireBinding
 import me.snowmii.lumina.frame.toDlss
-import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
 import net.minecraft.client.resources.model.sprite.AtlasManager
@@ -667,8 +667,7 @@ object HardwarePathTracer : AutoCloseable {
 
     private fun recordRenderInputBarrier(commandBuffer: VkCommandBuffer) {
         val dstStages = tracerStageMask()
-        GpuBarriers.memory(
-            commandBuffer,
+        commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or
                 VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT or VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT or
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT or VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT or
@@ -689,8 +688,7 @@ object HardwarePathTracer : AutoCloseable {
 
     private fun recordComputeBarrier(commandBuffer: VkCommandBuffer) {
         val stages = tracerStageMask()
-        GpuBarriers.memory(
-            commandBuffer,
+        commandBuffer.memoryBarrier(
             stages,
             stages,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
@@ -698,8 +696,7 @@ object HardwarePathTracer : AutoCloseable {
         )
     }
 
-    private fun recordGuidePublishBarrier(commandBuffer: VkCommandBuffer) = GpuBarriers.memory(
-        commandBuffer,
+    private fun recordGuidePublishBarrier(commandBuffer: VkCommandBuffer) = commandBuffer.memoryBarrier(
         tracerStageMask(),
         VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         VK10.VK_ACCESS_SHADER_WRITE_BIT,
@@ -708,8 +705,7 @@ object HardwarePathTracer : AutoCloseable {
 
     private fun recordIndirectBarrier(commandBuffer: VkCommandBuffer) {
         val stages = tracerStageMask()
-        GpuBarriers.memory(
-            commandBuffer,
+        commandBuffer.memoryBarrier(
             stages,
             stages or VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,

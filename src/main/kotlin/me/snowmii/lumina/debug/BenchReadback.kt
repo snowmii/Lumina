@@ -2,8 +2,8 @@ package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import me.snowmii.lumina.vk.device.GpuCompletionToken
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
@@ -66,16 +66,14 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
         postCursor = (postCursor + 1) % postSlots.size
 
         val cmd = context.allocateRecordingCommandBuffer()
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_MEMORY_WRITE_BIT,
             VK10.VK_ACCESS_TRANSFER_READ_BIT,
         )
         cmd.copyImageToBuffer(binding.image, slot.buffer.handle(), 0L, width, height)
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_PIPELINE_STAGE_HOST_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -117,8 +115,7 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
         val slot = acquireSlot(rawSlots, rawCursor, totalBytes) ?: return null
         rawCursor = (rawCursor + 1) % rawSlots.size
 
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT,
@@ -129,8 +126,7 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
             cmd.copyImageToBuffer(binding.image, slot.buffer.handle(), offset, width, height)
             offset += width.toLong() * height * bpp
         }
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_PIPELINE_STAGE_HOST_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -181,16 +177,14 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
         val bytes = width.toLong() * height * 8L
         val slot = acquireSlot(rawSlots, rawCursor, bytes) ?: return null
         rawCursor = (rawCursor + 1) % rawSlots.size
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_ACCESS_TRANSFER_READ_BIT,
         )
         cmd.copyImageToBuffer(source.image, slot.buffer.handle(), 0L, width, height)
-        GpuBarriers.memory(
-            cmd,
+        cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_PIPELINE_STAGE_HOST_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT,

@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.material
 
-import me.snowmii.lumina.vk.commands.GpuBarriers
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
@@ -13,6 +12,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.device.VulkanContext
 import me.snowmii.lumina.vk.commands.copyMipChain
 import net.minecraft.client.renderer.texture.SpriteLoader
@@ -252,7 +252,7 @@ internal data class PbrAtlasCopy(
 internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<PbrAtlasCopy>) {
     if (copies.isEmpty()) return
     MemoryStack.stackPush().use { stack ->
-        GpuBarriers.memory(commandBuffer,
+        commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
         val regions = VkImageCopy.calloc(copies.maxOf { it.mipLevels }, stack)
@@ -260,7 +260,7 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
             commandBuffer.copyMipChain(copy.source, copy.destination, copy.x, copy.y, copy.width, copy.height,
                 copy.mipLevels, copy.layer, regions)
         }
-        GpuBarriers.memory(commandBuffer,
+        commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or
                 VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
