@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.queryMicromapSizing
 import me.snowmii.lumina.vk.triangleBlasSizes
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure
@@ -39,7 +40,7 @@ internal object BlasSizer {
                 dev, stack, geometries, TerrainLayout.VERTEX_BYTES, flags,
                 opacityExtension(opacity, micromapHandle, 0L),
             )
-            val micromap = queryMicromapSizing(dev, opacity)
+            val micromap = queryMicromapSizing(dev, opacity.triangles.size, OpacityMicromapData.LEVEL)
             BlasSizing(maxOf(sizes.buildScratch, micromap.scratchBytes), sizes.structure, micromap.storageBytes)
         }
     }

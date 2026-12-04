@@ -5,6 +5,8 @@ import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.fillBuffer
+import me.snowmii.lumina.vk.updateBuffer
 import net.minecraft.core.SectionPos
 import org.joml.Vector3f
 import org.joml.Vector3fc
@@ -52,7 +54,7 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
         if (needsClear) {
             LuminaFrameProfiler.captureGpu(command, "g-sharc-clear") {
                 beforeTransfer(command)
-                VK10.vkCmdFillBuffer(command, buffer.handle(), 0L, BYTE_SIZE, 0)
+                command.fillBuffer(buffer.handle(), 0L, BYTE_SIZE, 0)
                 afterTransfer(command)
             }
             needsClear = false
@@ -75,7 +77,7 @@ internal class SharcCache(private val context: VulkanContext) : AutoCloseable {
         }
         LuminaFrameProfiler.captureGpu(command, "g-sharc-upload") {
             beforeTransfer(command)
-            VK10.nvkCmdUpdateBuffer(command, buffer.handle(), 4L, count * 12L, MemoryUtil.memAddress(header))
+            command.updateBuffer(buffer.handle(), 4L, count * 12L, MemoryUtil.memAddress(header))
             afterTransfer(command)
         }
         return count

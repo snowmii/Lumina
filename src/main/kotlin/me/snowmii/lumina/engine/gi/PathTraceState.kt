@@ -4,6 +4,7 @@ import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.updateBuffer
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
@@ -66,8 +67,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
                 0, 1, 1, 0, 1, 1, 0, 0,
                 0, 1, 1, 0, 1, 1, 0, 0,
             )
-            VK10.vkCmdUpdateBuffer(
-                commandBuffer,
+            commandBuffer.updateBuffer(
                 buffer.handle(),
                 Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL),
                 headers,

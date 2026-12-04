@@ -80,6 +80,24 @@ fun VkCommandBuffer.copyImage(
     }
 }
 
+internal fun VkCommandBuffer.copyMipChain(
+    source: Long, destination: Long, x: Int, y: Int, width: Int, height: Int,
+    mipLevels: Int, layer: Int, regions: VkImageCopy.Buffer,
+) {
+    regions.limit(mipLevels)
+    for (level in 0..<mipLevels) {
+        val region = regions[level]
+        region.srcSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+            .mipLevel(level).baseArrayLayer(0).layerCount(1)
+        region.dstSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+            .mipLevel(level).baseArrayLayer(layer).layerCount(1)
+        region.dstOffset().set(x shr level, y shr level, 0)
+        region.extent().set(maxOf(1, width shr level), maxOf(1, height shr level), 1)
+    }
+    VK10.vkCmdCopyImage(this, source, VK10.VK_IMAGE_LAYOUT_GENERAL,
+        destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
+}
+
 fun VkCommandBuffer.copyBufferToImage(
     buffer: Long, offset: Long, image: Long, imageLayout: Int, width: Int, height: Int,
 ) {

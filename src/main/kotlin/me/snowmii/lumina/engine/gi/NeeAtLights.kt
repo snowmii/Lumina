@@ -13,6 +13,9 @@ import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.copyBuffer
+import me.snowmii.lumina.vk.fillBuffer
+import me.snowmii.lumina.vk.updateBuffer
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
@@ -228,8 +231,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 .put(10, tilesX)
                 .put(11, if (historyValid) 1 else 0)
             beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            VK10.nvkCmdUpdateBuffer(
-                command,
+            command.updateBuffer(
                 target.handle(),
                 FRAME_HEADER_START.toLong() * Int.SIZE_BYTES,
                 FRAME_HEADER_WORDS.toLong() * Int.SIZE_BYTES,
@@ -361,7 +363,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                             .dstOffset(nextOffsets[i].toLong() * Int.SIZE_BYTES)
                             .size(capacity[i].toLong() * region.words * Int.SIZE_BYTES)
                     }
-                    VK10.vkCmdCopyBuffer(command, previous.handle(), target.handle(), copies)
+                    command.copyBuffer(previous.handle(), target.handle(), copies)
                 }
                 GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
@@ -386,8 +388,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
         val multiplicityCapacity = capacity[Region.MULTIPLICITY.ordinal]
         if (multiplicityCapacity > 0) {
-            VK10.vkCmdFillBuffer(
-                command,
+            command.fillBuffer(
                 target.handle(),
                 offsets[Region.MULTIPLICITY.ordinal].toLong() * Int.SIZE_BYTES,
                 multiplicityCapacity.toLong() * Int.SIZE_BYTES,
@@ -406,7 +407,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 copy(index + 1, offsets[write.region.ordinal] + write.index * write.region.words, write.words.size)
             }
             LuminaFrameProfiler.captureGpu(command, "g-nee-light-upload") {
-                VK10.vkCmdCopyBuffer(command, upload.buffer, target.handle(), copies)
+                command.copyBuffer(upload.buffer, target.handle(), copies)
             }
         }
         GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,

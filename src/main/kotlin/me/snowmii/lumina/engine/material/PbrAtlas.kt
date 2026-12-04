@@ -14,6 +14,7 @@ import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.copyMipChain
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -256,21 +257,8 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
             VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
         val regions = VkImageCopy.calloc(copies.maxOf { it.mipLevels }, stack)
         for (copy in copies) {
-            regions.limit(copy.mipLevels)
-            for (level in 0..<copy.mipLevels) {
-                regions[level].srcSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(level).baseArrayLayer(0).layerCount(1)
-                regions[level].dstSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(level).baseArrayLayer(copy.layer).layerCount(1)
-                regions[level].dstOffset().set(copy.x shr level, copy.y shr level, 0)
-                regions[level].extent().set(
-                    maxOf(1, copy.width shr level),
-                    maxOf(1, copy.height shr level),
-                    1
-                )
-            }
-            VK10.vkCmdCopyImage(commandBuffer, copy.source, VK10.VK_IMAGE_LAYOUT_GENERAL,
-                copy.destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
+            commandBuffer.copyMipChain(copy.source, copy.destination, copy.x, copy.y, copy.width, copy.height,
+                copy.mipLevels, copy.layer, regions)
         }
         GpuBarriers.memory(commandBuffer,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,

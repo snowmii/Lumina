@@ -5,29 +5,24 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.BufferSlice
+import me.snowmii.lumina.vk.ComputeBindings
 import me.snowmii.lumina.vk.ComputePipeline
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
 import me.snowmii.lumina.vk.accelerationStructure
 import me.snowmii.lumina.vk.combinedImage
-import me.snowmii.lumina.vk.createPipelineCache
-import me.snowmii.lumina.vk.createPipelineLayout
-import me.snowmii.lumina.vk.createPushDescriptorSetLayout
+import me.snowmii.lumina.vk.dispatchGroups
+import me.snowmii.lumina.vk.dispatchIndirect
+import me.snowmii.lumina.vk.imageBindingOf
+import me.snowmii.lumina.vk.pushComputeInt
+import me.snowmii.lumina.vk.pushDescriptors
 import me.snowmii.lumina.vk.sampler
 import me.snowmii.lumina.vk.storageBuffer
 import me.snowmii.lumina.vk.storageImage
 import me.snowmii.lumina.vk.uniformBuffer
-import me.snowmii.lumina.vk.imageBindingOf
-import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRAccelerationStructure
-import org.lwjgl.vulkan.KHRPushDescriptor
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkSamplerCreateInfo
-import org.lwjgl.vulkan.VkWriteDescriptorSet
 import java.nio.ByteBuffer
 
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
@@ -44,12 +39,8 @@ internal class HardwareRayPipeline(
     private val bindingSource: HardwareRayPipeline? = null,
     private val textureArray: TracerTextureArray? = null,
 ) : AutoCloseable {
-    private val device: VkDevice = context.requireVkDevice()
-    private val descriptorSetLayout: Long
-    private val pipelineLayout: Long
-    private val pipelineCache: Long
+    private val gpuBindings: ComputeBindings
     private val compute: ComputePipeline
-    private val sampler: Long
     private var settings: BufferSlice? = null
     private val reusableBindings = FrameBindings()
     private var frameBindings: FrameBindings? = null
@@ -58,8 +49,6 @@ internal class HardwareRayPipeline(
         private set
     private var lastBoundCommandBuffer = 0L
     private var lastPushedSettings: BufferSlice? = null
-    private val pushConstantScratch = MemoryUtil.memAllocInt(1)
-    private val pushConstantAddress = MemoryUtil.memAddress(pushConstantScratch)
     private val storageBufferBindings = buildSet {
         if (geometryTableBinding >= 0) add(geometryTableBinding)
         addAll(extraStorageBufferBindings)
@@ -92,22 +81,15 @@ internal class HardwareRayPipeline(
             require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
                 "$shaderResource layout differs from ${bindingSource.shaderResource}"
             }
-            descriptorSetLayout = bindingSource.descriptorSetLayout
-            pipelineLayout = bindingSource.pipelineLayout
-            pipelineCache = bindingSource.pipelineCache
-            sampler = VK10.VK_NULL_HANDLE
-        } else {
-            descriptorSetLayout = createPushDescriptorSetLayout(
-                device, VK10.VK_SHADER_STAGE_COMPUTE_BIT, presentBindings, bindingTypes,
-            )
-            pipelineLayout = createPipelineLayout(
-                device, VK10.VK_SHADER_STAGE_COMPUTE_BIT, Int.SIZE_BYTES,
-                *listOfNotNull(descriptorSetLayout, textureArray?.layout).toLongArray(),
-            )
-            pipelineCache = createPipelineCache(device)
-            sampler = createSampler()
         }
-        compute = ComputePipeline(context, shaderResource, pipelineLayout, pipelineCache)
+        gpuBindings = bindingSource?.gpuBindings
+            ?: ComputeBindings(context, presentBindings, bindingTypes, textureArray?.layout)
+        compute = try {
+            ComputePipeline(context, shaderResource, gpuBindings.pipelineLayout, gpuBindings.pipelineCache)
+        } catch (failure: Throwable) {
+            if (bindingSource == null) gpuBindings.close()
+            throw failure
+        }
     }
 
     fun writeSettings(data: ByteBuffer) {
@@ -198,12 +180,12 @@ internal class HardwareRayPipeline(
     fun dispatchGroups(commandBuffer: VkCommandBuffer, groupsX: Int, groupsY: Int, phase: Int = 0) {
         require(groupsX >= 0 && groupsY >= 0) { "dispatch group counts must be non-negative" }
         bindDispatch(commandBuffer, phase)
-        VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, 1)
+        commandBuffer.dispatchGroups(groupsX, groupsY)
     }
 
     fun dispatchIndirect(commandBuffer: VkCommandBuffer, buffer: Long, offset: Long, phase: Int = 0) {
         bindDispatch(commandBuffer, phase)
-        VK10.vkCmdDispatchIndirect(commandBuffer, buffer, offset)
+        commandBuffer.dispatchIndirect(buffer, offset)
     }
 
     private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int) {
@@ -216,8 +198,7 @@ internal class HardwareRayPipeline(
             owner.lastPushedSettings = settings
         }
         compute.bind(commandBuffer, specialization)
-        pushConstantScratch.put(0, phase)
-        VK10.nvkCmdPushConstants(commandBuffer, pipelineLayout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, Int.SIZE_BYTES, pushConstantAddress)
+        commandBuffer.pushComputeInt(gpuBindings.pipelineLayout, phase)
     }
 
     internal fun pushDescriptorsTo(commandBuffer: VkCommandBuffer, bindPoint: Int, targetPipelineLayout: Long) {
@@ -228,20 +209,22 @@ internal class HardwareRayPipeline(
         commandBuffer: VkCommandBuffer,
         owner: HardwareRayPipeline,
         bindPoint: Int = VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
-        targetPipelineLayout: Long = pipelineLayout,
+        targetPipelineLayout: Long = gpuBindings.pipelineLayout,
     ) {
         val bindings = checkNotNull(owner.frameBindings) { "${owner.shaderResource} frame bindings were never updated" }
-        MemoryStack.stackPush().use { stack ->
-            val writes = VkWriteDescriptorSet.calloc(presentBindings.size, stack)
+        val sampler = owner.gpuBindings.sampler
+        commandBuffer.pushDescriptors(
+            bindPoint, targetPipelineLayout, presentBindings.size, textureArray?.set,
+        ) { stack, writes ->
             settings?.let { writes.get().uniformBuffer(stack, 0, it.buffer, it.offset, it.size) }
-            if (1 !in omittedBindings) writes.get().combinedImage(stack, 1, requireNotNull(bindings.albedo).view, owner.sampler)
-            if (2 !in omittedBindings) writes.get().combinedImage(stack, 2, requireNotNull(bindings.normal).view, owner.sampler)
+            if (1 !in omittedBindings) writes.get().combinedImage(stack, 1, requireNotNull(bindings.albedo).view, sampler)
+            if (2 !in omittedBindings) writes.get().combinedImage(stack, 2, requireNotNull(bindings.normal).view, sampler)
             writes.get().storageImage(stack, 4, bindings.output.view)
             var texIndex = 0
             for (binding in 5..<descriptorCount) {
                 when (binding) {
                     in omittedBindings -> Unit
-                    textureSamplerBinding -> writes.get().sampler(stack, binding, owner.sampler)
+                    textureSamplerBinding -> writes.get().sampler(stack, binding, sampler)
                     tlasBinding -> writes.get().accelerationStructure(stack, binding, bindings.tlas)
                     geometryTableBinding -> writes.get().storageBuffer(stack, binding,
                         bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize)
@@ -250,15 +233,8 @@ internal class HardwareRayPipeline(
                     }
                     in extraStorageImageBindings ->
                         writes.get().storageImage(stack, binding, bindings.extraStorageImages.getValue(binding).view)
-                    else -> writes.get().combinedImage(stack, binding, bindings.extraTextures[texIndex++].view, owner.sampler)
+                    else -> writes.get().combinedImage(stack, binding, bindings.extraTextures[texIndex++].view, sampler)
                 }
-            }
-            KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
-                commandBuffer, bindPoint, targetPipelineLayout, 0, writes.flip(),
-            )
-            textureArray?.let {
-                VK10.vkCmdBindDescriptorSets(commandBuffer, bindPoint,
-                    targetPipelineLayout, 1, stack.longs(it.set), null)
             }
         }
     }
@@ -275,35 +251,9 @@ internal class HardwareRayPipeline(
 
     fun reloadSpirv(bytes: ByteArray) = compute.reload(bytes)
 
-    private fun createSampler(): Long {
-        val createInfo = VkSamplerCreateInfo.calloc()
-        val handle = MemoryUtil.memAllocLong(1)
-        return try {
-            createInfo.sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-            createInfo.magFilter(VK10.VK_FILTER_NEAREST)
-            createInfo.minFilter(VK10.VK_FILTER_NEAREST)
-            createInfo.mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-            createInfo.maxLod(VK10.VK_LOD_CLAMP_NONE)
-            createInfo.addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-            createInfo.addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-            createInfo.addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-            VulkanMemory.checkVk(VK10.vkCreateSampler(device, createInfo, null, handle), "vkCreateSampler")
-            handle.get(0)
-        } finally {
-            createInfo.free()
-            MemoryUtil.memFree(handle)
-        }
-    }
-
     override fun close() {
-        MemoryUtil.memFree(pushConstantScratch)
         compute.close()
-        if (bindingSource == null) {
-            VK10.vkDestroySampler(device, sampler, null)
-            VK10.vkDestroyPipelineCache(device, pipelineCache, null)
-            VK10.vkDestroyPipelineLayout(device, pipelineLayout, null)
-            VK10.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null)
-        }
+        if (bindingSource == null) gpuBindings.close()
     }
 
     companion object {

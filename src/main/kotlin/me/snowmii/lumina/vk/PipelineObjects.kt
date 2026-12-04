@@ -61,6 +61,8 @@ fun createPipelineLayout(device: VkDevice, stage: Int, pushBytes: Int, vararg se
         handle[0]
     }
 
+fun destroyPipelineLayout(device: VkDevice, layout: Long) = VK10.vkDestroyPipelineLayout(device, layout, null)
+
 fun createPipelineCache(device: VkDevice): Long = MemoryStack.stackPush().use { stack ->
     val info = VkPipelineCacheCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO)
     val handle = stack.mallocLong(1)

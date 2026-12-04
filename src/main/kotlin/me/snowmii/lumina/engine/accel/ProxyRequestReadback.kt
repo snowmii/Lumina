@@ -6,6 +6,7 @@ import me.snowmii.lumina.vk.AsyncGpuReadback
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.fillBuffer
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
@@ -75,7 +76,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
         fun clear(command: VkCommandBuffer) {
             check(live)
-            VK10.vkCmdFillBuffer(command, bufferHandle, 0L, sizeBytes, 0)
+            command.fillBuffer(bufferHandle, 0L, sizeBytes, 0)
             GpuBarriers.buffer(command, bufferHandle, sizeBytes,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)

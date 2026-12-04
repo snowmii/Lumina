@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
+import me.snowmii.lumina.vk.MICROMAP_TRIANGLE_BYTES
 import me.snowmii.lumina.vk.VulkanMemory
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -23,12 +24,11 @@ internal class OpacityMicromapData(
     val uploadBytes: Long get() = if (indices.isEmpty()) 0L else
         VulkanMemory.alignUp(indices.size * Int.SIZE_BYTES.toLong(), ALIGNMENT) +
             VulkanMemory.alignUp(triangles.size * BYTES_PER_TRIANGLE.toLong(), ALIGNMENT) +
-            VulkanMemory.alignUp(triangles.size * DESCRIPTOR_BYTES, ALIGNMENT)
+            VulkanMemory.alignUp(triangles.size * MICROMAP_TRIANGLE_BYTES, ALIGNMENT)
 
     companion object {
         const val LEVEL = 5
         const val ALIGNMENT = 256L
-        const val DESCRIPTOR_BYTES = 8L
         const val BYTES_PER_TRIANGLE = (1 shl (2 * LEVEL)) / 4
         const val TRANSPARENT = -1
         const val OPAQUE = -2

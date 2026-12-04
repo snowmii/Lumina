@@ -8,6 +8,7 @@ import me.snowmii.lumina.vk.triangleBlasSizingStackBytes
 import me.snowmii.lumina.vk.buildTriangleBlases
 import me.snowmii.lumina.vk.TriangleBlasBuild
 import me.snowmii.lumina.vk.GrowableStack
+import me.snowmii.lumina.vk.buildOpacityMicromaps
 import me.snowmii.lumina.vk.copyBuffer
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
@@ -26,6 +27,7 @@ import me.snowmii.lumina.vk.GpuBufferPool
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.GpuUse
+import me.snowmii.lumina.vk.OpacityMicromap
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.VulkanMemory
 import net.minecraft.core.SectionPos
@@ -740,7 +742,7 @@ internal class TerrainGpu(
             }
             if (dispatchedPose) requireNotNull(poseExpander).afterDispatches(commandBuffer)
             if (terrainBuilds.isNotEmpty()) {
-                OpacityMicromap.recordBatch(commandBuffer, terrainBuilds.mapNotNull { it.input.opacity })
+                commandBuffer.buildOpacityMicromaps(terrainBuilds.mapNotNull { it.input.opacity })
             }
             commandBuffer.buildTriangleBlases(builds.map { it.input }, TerrainLayout.VERTEX_BYTES, buildStack)
         }
@@ -760,7 +762,8 @@ internal class TerrainGpu(
         val owned = ArrayList<AutoCloseable>()
         try {
             val micromap = if (!BlasSizer.micromapsEnabled || packet.opacity.indices.isEmpty()) null
-                else OpacityMicromap.create(device, packet.opacity).also(owned::add)
+                else OpacityMicromap.create(device, packet.opacity.triangles.size, OpacityMicromapData.LEVEL)
+                    .also(owned::add)
             val sizing = if (micromap == null) packet.sizing
                 else BlasSizer.querySizing(prepared.geometries, packet.opacity, micromap.handle)
             val recordBytes = attrs.size * Int.SIZE_BYTES.toLong()
@@ -783,7 +786,7 @@ internal class TerrainGpu(
             val blas = TerrainBlas(section, acceleration, storage, records, micromap, prepared.geometries,
                 packet.glass, blases::remove)
             blases += blas
-            val extension = opacity?.let { opacityExtension(it.data, it.handle, it.indicesAddress) }
+            val extension = opacity?.let { opacityExtension(packet.opacity, it.handle, it.indicesAddress) }
             val input = TriangleBlasBuild(
                 blas.handle, blas.geometries, positions.address, scratch, TERRAIN_BLAS_BUILD_FLAGS, extension,
             )
@@ -936,8 +939,8 @@ internal class TerrainGpu(
                     staged++
                 }
             }
-            VK10.vkCmdCopyBuffer(commandBuffer, instances.buffer.handle(), slot.instances.handle(), instanceCopies)
-            VK10.vkCmdCopyBuffer(commandBuffer, table.buffer.handle(), slot.geometryTable.handle(), tableCopies)
+            commandBuffer.copyBuffer(instances.buffer.handle(), slot.instances.handle(), instanceCopies)
+            commandBuffer.copyBuffer(table.buffer.handle(), slot.geometryTable.handle(), tableCopies)
         }
         GpuBarriers.afterTransfer(commandBuffer)
         return instances.size + table.size
