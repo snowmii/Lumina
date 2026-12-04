@@ -22,7 +22,6 @@ import org.lwjgl.vulkan.EXTOpacityMicromap.vkGetMicromapBuildSizesEXT
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkAccelerationStructureGeometryTrianglesDataKHR
 import org.lwjgl.vulkan.VkAccelerationStructureTrianglesOpacityMicromapEXT
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -137,14 +136,14 @@ internal class OpacityMicromap private constructor(
 internal fun VkCommandBuffer.buildOpacityMicromaps(builds: List<OpacityMicromap.Build>) {
     if (builds.isEmpty()) return
     MemoryStack.stackPush().use { stack ->
-        val barrier = VkMemoryBarrier2.calloc(1, stack).sType(VK13.VK_STRUCTURE_TYPE_MEMORY_BARRIER_2)
-        val dependency = VkDependencyInfo.calloc(stack).sType(VK13.VK_STRUCTURE_TYPE_DEPENDENCY_INFO)
+        val barrier = VkMemoryBarrier2.calloc(1, stack).sType(KHRSynchronization2.VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR)
+        val dependency = VkDependencyInfo.calloc(stack).sType(KHRSynchronization2.VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR)
             .pMemoryBarriers(barrier)
-        barrier.srcStageMask(VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
-            .srcAccessMask(VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
+        barrier.srcStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR)
+            .srcAccessMask(KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR)
             .dstStageMask(VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT)
-            .dstAccessMask(VK13.VK_ACCESS_2_SHADER_READ_BIT)
-        micromapBarrier(dependency)
+            .dstAccessMask(KHRSynchronization2.VK_ACCESS_2_SHADER_READ_BIT_KHR)
+        KHRSynchronization2.vkCmdPipelineBarrier2KHR(this, dependency)
 
         val infos = VkMicromapBuildInfoEXT.calloc(builds.size, stack)
         for (index in builds.indices) builds[index].fill(stack, infos[index])
@@ -156,11 +155,6 @@ internal fun VkCommandBuffer.buildOpacityMicromaps(builds: List<OpacityMicromap.
             .dstAccessMask(VK_ACCESS_2_MICROMAP_READ_BIT_EXT or
                 KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR or
                 KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
-        micromapBarrier(dependency)
+        KHRSynchronization2.vkCmdPipelineBarrier2KHR(this, dependency)
     }
-}
-
-private fun VkCommandBuffer.micromapBarrier(dependency: VkDependencyInfo) {
-    if (device.capabilities.Vulkan13) VK13.vkCmdPipelineBarrier2(this, dependency)
-    else KHRSynchronization2.vkCmdPipelineBarrier2KHR(this, dependency)
 }

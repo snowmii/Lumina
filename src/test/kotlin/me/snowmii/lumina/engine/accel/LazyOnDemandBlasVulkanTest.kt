@@ -25,6 +25,7 @@ import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.EXTValidationFeatures
 import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
 import org.lwjgl.vulkan.KHRRayQuery
+import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.VK_ACCESS_HOST_READ_BIT
 import org.lwjgl.vulkan.VK10.VK_ACCESS_SHADER_WRITE_BIT
 import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
@@ -62,7 +63,6 @@ import org.lwjgl.vulkan.VK10.vkQueueSubmit
 import org.lwjgl.vulkan.VK10.vkQueueWaitIdle
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkApplicationInfo
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkCommandBufferAllocateInfo
@@ -82,8 +82,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features
 import org.lwjgl.vulkan.VkQueue
 import org.lwjgl.vulkan.VkQueueFamilyProperties
 import org.lwjgl.vulkan.VkSubmitInfo
@@ -477,7 +477,7 @@ class LazyOnDemandBlasVulkanTest {
                         EXTValidationFeatures.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT))
                     .pNext(debug.address())
                 val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-                    .apiVersion(VK13.VK_API_VERSION_1_3)
+                    .apiVersion(VK12.VK_API_VERSION_1_2)
                 val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
                     .pApplicationInfo(app).pNext(validation.address())
                     .ppEnabledLayerNames(stack.pointers(stack.UTF8("VK_LAYER_KHRONOS_validation")))
@@ -514,10 +514,10 @@ class LazyOnDemandBlasVulkanTest {
                     .runtimeDescriptorArray(true).shaderSampledImageArrayNonUniformIndexing(true)
                     .descriptorBindingPartiallyBound(true).descriptorBindingSampledImageUpdateAfterBind(true)
                     .descriptorBindingVariableDescriptorCount(true)
-                val features13 = VkPhysicalDeviceVulkan13Features.calloc(stack)
-                    .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
-                    .synchronization2(true).maintenance4(true).pNext(features12.address())
-                rayQuery.pNext(features13.address())
+                val synchronization2 = VkPhysicalDeviceSynchronization2FeaturesKHR.calloc(stack)
+                    .sType(KHRSynchronization2.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR)
+                    .synchronization2(true).pNext(features12.address())
+                rayQuery.pNext(synchronization2.address())
                 val queues = VkDeviceQueueCreateInfo.calloc(1, stack)
                 queues[0].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family)
                     .pQueuePriorities(stack.floats(1f))
@@ -526,7 +526,7 @@ class LazyOnDemandBlasVulkanTest {
                     .pNext(acceleration.address()).pQueueCreateInfos(queues)
                     .ppEnabledExtensionNames(stack.pointers(stack.UTF8("VK_KHR_acceleration_structure"),
                         stack.UTF8("VK_KHR_deferred_host_operations"), stack.UTF8("VK_KHR_ray_query"),
-                        stack.UTF8("VK_KHR_push_descriptor")))
+                        stack.UTF8("VK_KHR_push_descriptor"), stack.UTF8("VK_KHR_synchronization2")))
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }

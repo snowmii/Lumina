@@ -45,8 +45,8 @@ fun registerShader(
 
     val argsList = buildList {
         add(resolveGlslc().path)
-        add("--target-env=vulkan1.3")
-        add("--target-spv=spv1.6")
+        add("--target-env=vulkan1.2")
+        add("--target-spv=spv1.5")
         add("-O")
         add("-fshader-stage=$stage")
         if (withIncludes) {
@@ -138,8 +138,8 @@ val compileLazyOnDemandBlasTestShader = tasks.register<Exec>("compileLazyOnDeman
     outputs.file(output)
     commandLine(
         resolveGlslc(),
-        "--target-env=vulkan1.3",
-        "--target-spv=spv1.6",
+        "--target-env=vulkan1.2",
+        "--target-spv=spv1.5",
         "-O",
         "-I",
         shaderDir.asFile,

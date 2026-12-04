@@ -39,10 +39,10 @@ import org.lwjgl.vulkan.EXTValidationFeatures
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRRayQuery
 import org.lwjgl.vulkan.KHRRayTracingPipeline
+import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.*
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkApplicationInfo
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -70,8 +70,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
+import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features
 import org.lwjgl.vulkan.VkQueue
 import org.lwjgl.vulkan.VkQueueFamilyProperties
 import org.lwjgl.vulkan.VkSubmitInfo
@@ -471,7 +471,7 @@ class PathIndirectVulkanTest {
                     )
                     .pNext(debug.address())
                 val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-                    .apiVersion(VK13.VK_API_VERSION_1_3)
+                    .apiVersion(VK12.VK_API_VERSION_1_2)
                 val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
                     .pApplicationInfo(app).pNext(validation.address())
                     .ppEnabledLayerNames(stack.pointers(stack.UTF8("VK_LAYER_KHRONOS_validation")))
@@ -522,10 +522,10 @@ class PathIndirectVulkanTest {
                     .runtimeDescriptorArray(true).shaderSampledImageArrayNonUniformIndexing(true)
                     .descriptorBindingPartiallyBound(true).descriptorBindingSampledImageUpdateAfterBind(true)
                     .descriptorBindingVariableDescriptorCount(true).pNext(atomicFloat.address())
-                val features13 = VkPhysicalDeviceVulkan13Features.calloc(stack)
-                    .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
-                    .synchronization2(true).maintenance4(true).pNext(features12.address())
-                var nextChain = features13.address()
+                val synchronization2 = VkPhysicalDeviceSynchronization2FeaturesKHR.calloc(stack)
+                    .sType(KHRSynchronization2.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR)
+                    .synchronization2(true).pNext(features12.address())
+                var nextChain = synchronization2.address()
                 if (hasRtPipeline) {
                     val rtPipeFeat = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack)
                         .sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR)
@@ -548,6 +548,7 @@ class PathIndirectVulkanTest {
                     "VK_KHR_deferred_host_operations",
                     "VK_KHR_ray_query",
                     "VK_KHR_push_descriptor",
+                    "VK_KHR_synchronization2",
                     "VK_EXT_shader_atomic_float",
                 )
                 if (hasRtPipeline) exts += "VK_KHR_ray_tracing_pipeline"

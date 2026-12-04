@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
 import org.lwjgl.vulkan.KHRRayQuery
+import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_SAMPLER
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
@@ -45,7 +46,6 @@ import org.lwjgl.vulkan.VK10.vkGetDeviceQueue
 import org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceQueueFamilyProperties
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkApplicationInfo
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
@@ -62,8 +62,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features
 import org.lwjgl.vulkan.VkPipelineExecutableInfoKHR
 import org.lwjgl.vulkan.VkPipelineExecutableStatisticKHR
 import org.lwjgl.vulkan.VkPipelineInfoKHR
@@ -91,7 +91,7 @@ class PathWavePipelineStatsTest {
         try {
             MemoryStack.stackPush().use { stack ->
                 val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-                    .apiVersion(VK13.VK_API_VERSION_1_3)
+                    .apiVersion(VK12.VK_API_VERSION_1_2)
                 val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
                     .pApplicationInfo(app)
                 val pointer = stack.mallocPointer(1)
@@ -122,12 +122,12 @@ class PathWavePipelineStatsTest {
                     .descriptorBindingPartiallyBound(true).descriptorBindingSampledImageUpdateAfterBind(true)
                     .descriptorBindingVariableDescriptorCount(true)
                     .pNext(execProps.address())
-                val features13 = VkPhysicalDeviceVulkan13Features.calloc(stack)
-                    .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+                val synchronization2 = VkPhysicalDeviceSynchronization2FeaturesKHR.calloc(stack)
+                    .sType(KHRSynchronization2.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR)
                     .synchronization2(true).pNext(features12.address())
                 val accelerationFeature = VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR)
-                    .accelerationStructure(true).pNext(features13.address())
+                    .accelerationStructure(true).pNext(synchronization2.address())
                 val rayFeature = VkPhysicalDeviceRayQueryFeaturesKHR.calloc(stack)
                     .sType(KHRRayQuery.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR)
                     .rayQuery(true).pNext(accelerationFeature.address())
@@ -144,6 +144,7 @@ class PathWavePipelineStatsTest {
                         stack.UTF8("VK_KHR_acceleration_structure"),
                         stack.UTF8("VK_KHR_deferred_host_operations"),
                         stack.UTF8("VK_KHR_ray_query"),
+                        stack.UTF8("VK_KHR_synchronization2"),
                         stack.UTF8("VK_EXT_opacity_micromap"),
                         stack.UTF8("VK_KHR_pipeline_executable_properties"),
                     ))

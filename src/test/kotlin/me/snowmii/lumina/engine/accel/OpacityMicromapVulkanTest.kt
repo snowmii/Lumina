@@ -36,6 +36,7 @@ import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVI
 import org.lwjgl.vulkan.KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR
 import org.lwjgl.vulkan.KHRAccelerationStructure.vkGetAccelerationStructureBuildSizesKHR
 import org.lwjgl.vulkan.KHRRayQuery
+import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.VK_ACCESS_HOST_READ_BIT
 import org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_READ_BIT
 import org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_WRITE_BIT
@@ -91,7 +92,6 @@ import org.lwjgl.vulkan.VK10.vkQueueSubmit
 import org.lwjgl.vulkan.VK10.vkQueueWaitIdle
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR
 import org.lwjgl.vulkan.VkAccelerationStructureBuildRangeInfoKHR
 import org.lwjgl.vulkan.VkAccelerationStructureBuildSizesInfoKHR
@@ -117,8 +117,8 @@ import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkQueue
@@ -163,7 +163,7 @@ class OpacityMicromapVulkanTest {
                     .pEnabledValidationFeatures(stack.ints(EXTValidationFeatures.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT))
                     .pNext(debugInfo.address())
                 val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-                    .apiVersion(VK13.VK_API_VERSION_1_3)
+                    .apiVersion(VK12.VK_API_VERSION_1_2)
                 val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
                     .pApplicationInfo(app).pNext(validation.address())
                     .ppEnabledLayerNames(stack.pointers(stack.UTF8("VK_LAYER_KHRONOS_validation")))
@@ -193,12 +193,12 @@ class OpacityMicromapVulkanTest {
                 val family = (0 until count[0]).first { families[it].queueFlags() and VK_QUEUE_COMPUTE_BIT != 0 }
                 val features12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
                     .sType(VK12.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES).bufferDeviceAddress(true)
-                val features13 = VkPhysicalDeviceVulkan13Features.calloc(stack)
-                    .sType(VK13.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+                val synchronization2 = VkPhysicalDeviceSynchronization2FeaturesKHR.calloc(stack)
+                    .sType(KHRSynchronization2.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR)
                     .synchronization2(true).pNext(features12.address())
                 val accelerationFeature = VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR)
-                    .accelerationStructure(true).pNext(features13.address())
+                    .accelerationStructure(true).pNext(synchronization2.address())
                 val rayFeature = VkPhysicalDeviceRayQueryFeaturesKHR.calloc(stack)
                     .sType(KHRRayQuery.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR)
                     .rayQuery(true).pNext(accelerationFeature.address())
@@ -212,7 +212,7 @@ class OpacityMicromapVulkanTest {
                     .pNext(micromapFeature.address()).pQueueCreateInfos(queues)
                     .ppEnabledExtensionNames(stack.pointers(stack.UTF8("VK_KHR_acceleration_structure"),
                         stack.UTF8("VK_KHR_deferred_host_operations"), stack.UTF8("VK_KHR_ray_query"),
-                        stack.UTF8("VK_EXT_opacity_micromap")))
+                        stack.UTF8("VK_EXT_opacity_micromap"), stack.UTF8("VK_KHR_synchronization2")))
                 assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
                 val device = VkDevice(pointer[0], physical, deviceInfo)
                 cleanup.addFirst { vkDestroyDevice(device, null) }

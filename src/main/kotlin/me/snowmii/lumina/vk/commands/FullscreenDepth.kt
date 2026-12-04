@@ -9,7 +9,6 @@ import me.snowmii.lumina.vk.pipeline.uniformBuffer
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRDynamicRendering
 import org.lwjgl.vulkan.KHRPushDescriptor
-import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkRect2D
 import org.lwjgl.vulkan.VkRenderingAttachmentInfo
@@ -59,10 +58,10 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
     MemoryStack.stackPush().use { stack ->
         val settings = uploadSettings(stack)
         val attachment = VkRenderingAttachmentInfo.calloc(stack)
-            .sType(VK13.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO)
+            .sType(KHRDynamicRendering.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR)
             .imageView(depthView).imageLayout(VK.VK_IMAGE_LAYOUT_GENERAL)
             .loadOp(VK.VK_ATTACHMENT_LOAD_OP_DONT_CARE).storeOp(VK.VK_ATTACHMENT_STORE_OP_STORE)
-        val rendering = VkRenderingInfo.calloc(stack).sType(VK13.VK_STRUCTURE_TYPE_RENDERING_INFO)
+        val rendering = VkRenderingInfo.calloc(stack).sType(KHRDynamicRendering.VK_STRUCTURE_TYPE_RENDERING_INFO_KHR)
             .layerCount(1).pDepthAttachment(attachment)
         rendering.renderArea().extent().set(width, height)
         KHRDynamicRendering.vkCmdBeginRenderingKHR(this, rendering)
