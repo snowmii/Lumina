@@ -94,7 +94,7 @@ internal class PathWave(
                 sharcUpdate.pipeline.specialization = wave.spec and sharcUpdate.specializationMask
                 sharcUpdate.pipeline.dispatch(commandBuffer, (wave.width + 7) / 8, (wave.height + 7) / 8, phase = 0)
             }
-            if (wave.spec and MULTI_SAMPLE_MODE != 0) barrier(commandBuffer)
+            if (subsurface || wave.spec and MULTI_SAMPLE_MODE != 0) barrier(commandBuffer)
         }
         val primaryBarrier = if (bounceLimit > 0) indirectBarrier else barrier
         dispatchWithBarrier(commandBuffer, primary, wave, sample, primaryBarrier)
@@ -109,7 +109,7 @@ internal class PathWave(
             LuminaFrameProfiler.gpu(commandBuffer, "g-wave-indirect").use {
                 rtPipeline.traceIndirect(commandBuffer, indirectVariant, wave.spec, queues.indirectTraceArgsAddress, sample)
             }
-            if (sample == 0 && wave.spec and GUIDE_RAYS_MODE != 0) {
+            if (sample == 0 && wave.spec and GUIDE_RAYS_MODE == GUIDE_RAYS_MODE) {
                 LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection_guide").use {
                     rtPipeline.traceIndirect(commandBuffer, RayGen.REFLECTION_GUIDE, wave.spec, queues.guideTraceArgsAddress, sample)
                 }

@@ -1,9 +1,11 @@
 package me.snowmii.lumina.debug
 
+import me.snowmii.lumina.setting.id
+import me.snowmii.lumina.setting.enumById
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.ReflectionGuideMode
-import me.snowmii.lumina.SelfMode
+import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.ReflectionGuideMode
+import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.minecraft.client.CameraType
@@ -29,6 +31,7 @@ internal object ReferenceScenario {
     private val saveMovingRawFlag = java.lang.Boolean.getBoolean("lumina.reference.saveMovingRaw")
     private val dayTime = System.getProperty("lumina.reference.time")
     private val freezeTicks = System.getProperty("lumina.reference.freeze", "true").toBoolean()
+    private val advanceTime = java.lang.Boolean.getBoolean("lumina.reference.advanceTime")
     private val viewSpec = System.getProperty("lumina.reference.views").orEmpty()
     private val namedViews = mapOf(
         "lantern" to "103.9469,-57.9375,-135.1685,-74.4355,7.2349",
@@ -47,7 +50,7 @@ internal object ReferenceScenario {
         private set
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
         "features" to ({ worldFeaturesVisible } to { v -> worldFeaturesVisible = v.flag() }),
-        "self" to ({ LuminaConfig.selfMode.id } to { v -> LuminaConfig.selfMode = SelfMode.byId(v) }),
+        "self" to ({ LuminaConfig.selfMode.id } to { v -> LuminaConfig.selfMode = enumById<SelfMode>(v) }),
         "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
@@ -57,7 +60,7 @@ internal object ReferenceScenario {
         "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
-        "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v -> LuminaConfig.reflectionGuides = ReflectionGuideMode.byId(v) }),
+        "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v -> LuminaConfig.reflectionGuides = enumById<ReflectionGuideMode>(v) }),
         "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
         "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "shaderDir" to ({ "classpath" } to { v -> HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) }) }),
@@ -178,7 +181,7 @@ internal object ReferenceScenario {
                         commandBlocksDisabledOn = server
                     }
                     val gameMode = if (capturesSelf) "creative" else "spectator"
-                    for (command in listOfNotNull("gamemode $gameMode @a", "gamerule advance_time false",
+                    for (command in listOfNotNull("gamemode $gameMode @a", "gamerule advance_time $advanceTime",
                         "gamerule advance_weather false", "weather clear", dayTime?.let { "time set $it" }, "tick freeze".takeIf { freezeTicks })) {
                         server.commands.performPrefixedCommand(server.createCommandSourceStack(), command)
                     }
@@ -250,7 +253,9 @@ internal object ReferenceScenario {
                     if (saveMovingRawFlag) saveMovingRaw = true
                 }
                 if (count >= MOTION_FRAMES) {
+                    val movingShot = shots[-1]
                     shots.clear()
+                    if (movingShot != null) shots[-1] = movingShot
                     begin(Phase.MOTION_AFTER, now)
                 }
             }

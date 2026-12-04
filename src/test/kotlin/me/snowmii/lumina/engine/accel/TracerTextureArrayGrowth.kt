@@ -80,8 +80,8 @@ internal class TracerTextureArrayGrowth(
         override fun texture(): GpuTexture = error("The Vulkan binding is supplied by the test fixture")
         override fun baseMipLevel(): Int = 0
         override fun mipLevels(): Int = 1
-        override fun getWidth(mipLevel: Int): Int = error("The registry does not query texture dimensions")
-        override fun getHeight(mipLevel: Int): Int = error("The registry does not query texture dimensions")
+        override fun getWidth(mipLevel: Int): Int = 1
+        override fun getHeight(mipLevel: Int): Int = 1
 
         override fun close() {
             if (closed) return

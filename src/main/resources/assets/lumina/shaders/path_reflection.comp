@@ -2,6 +2,8 @@
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_ray_tracing : require
 #extension GL_EXT_shader_atomic_float : require
+#define LUMINA_NEE_AT_WRITE_FEEDBACK
+#define LUMINA_MAX_NEE_CANDIDATES 2
 #define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
 #define LUMINA_SINGLE_MIP_FILTER
 #include "include/path_wave.glsl"
@@ -32,6 +34,7 @@ void main() {
 
     bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
     bool lightListMis = (flags & PATH_LIGHT_LIST_MIS) != 0u;
+    bool primaryMis = (flags & PATH_PRIMARY_MIS) != 0u;
     bool dielectricRefl = (flags & PATH_REFL_DIELECTRIC) != 0u;
     bool mirrorGuides = (flags & PATH_MIRROR_GUIDES) != 0u;
 
@@ -83,7 +86,7 @@ void main() {
                 vec3 camDir = luminaCameraRayDirection((vec2(pixel) + 0.5) / vec2(size));
                 writeReflectedSkyGuide(pixel, camDir, true, imageLoad(outputDepth, pixel).r);
             }
-            radiance += throughput * pathEvaluateSkyMis(dir, lightListMis, misPdf);
+            radiance += throughput * pathEvaluateSkyMis(dir, pixel, lightListMis, primaryMis, misPdf);
             break;
         }
 
@@ -95,7 +98,7 @@ void main() {
         bool shaded = hasNext || canNee || recordMirror;
 
         vec3 fastExitant;
-        if (sharcMode && hasNext && diffuseEvents < diffuseLimit && !recordMirror && remaining > nearest.t
+        if (sharcMode && !recordMirror && remaining > nearest.t
                 && pathTrySharcFastNearest(nearest, origin, dir, footprint, diffuseEvents > 0, fastExitant)) {
             radiance += throughput * fastExitant;
             break;
@@ -119,7 +122,7 @@ void main() {
             writeReflectedRrGuides(pixel, camDir, unfolded, vertex, worldToVirtual, imageLoad(outputDepth, pixel).r);
         }
 
-        vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf);
+        vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, pixel, lightListMis, primaryMis, misPdf);
         radiance += throughput * emitted;
 
         remaining -= hit.distance;
@@ -127,9 +130,14 @@ void main() {
 
         bool runNee = canNee && !luminaExactDelta(vertex.material);
         if (runNee) {
-            vec3 direct = pathEvaluateInlineNee(vertex, remaining, hasNext,
-                diffuseEvents < diffuseLimit, seed);
+            uint feedbackLight;
+            float feedbackScore;
+            vec3 direct = pathEvaluateInlineNeeScored(pixel, vertex, remaining, hasNext,
+                diffuseEvents < diffuseLimit, seed, feedbackLight, feedbackScore);
             if (luminaFinite(direct)) radiance += throughput * direct;
+            if (!dielectricRefl && hop == 1 && feedbackScore > 0.0) {
+                pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, 0x9EF1u + stepSample());
+            }
         }
         if (!hasNext) break;
 
@@ -148,6 +156,7 @@ void main() {
         previousPos = origin;
         dir = s.direction;
         lightListMis = runNee && s.misPdf > 0.0;
+        primaryMis = false;
         misPdf = s.misPdf;
         recordMirror = recordMirror && s.exactDelta && hop < SPECULAR_GUIDE_HOPS;
         if (recordMirror) worldToVirtual = luminaAppendMirror(worldToVirtual, vertex.shadingNormal);

@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.fillTriangleGeometry
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import me.snowmii.lumina.vk.AccelerationStructure
 import me.snowmii.lumina.vk.DeviceBuffer
@@ -305,7 +306,7 @@ class OpacityMicromapVulkanTest {
                 }
                 fun scene(micromap: OpacityMicromap.Build?, synchronize: Boolean = true): AccelerationStructure {
                     val geometries = VkAccelerationStructureGeometryKHR.calloc(1, stack)
-                    fillTriangleGeom(stack, geometries[0], vertices, 2, false)
+                    fillTriangleGeometry(stack, geometries[0], vertices, TerrainLayout.VERTEX_BYTES, 2, false)
                     if (micromap != null) attachOpacityMicromap(stack, geometries[0].geometry().triangles(), opacity, 0,
                         micromap.handle, micromap.indicesAddress)
                     val blas = build(geometries, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, synchronize)

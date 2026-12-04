@@ -14,7 +14,6 @@ import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.core.SectionPos
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
-import net.minecraft.world.phys.AABB
 import org.joml.Matrix3x2fc
 import org.joml.Matrix4fc
 import org.joml.Vector2f
@@ -49,12 +48,6 @@ internal class DirectFeatureStream {
         private set
     var triangleCount = 0
         private set
-    private var minX = Double.POSITIVE_INFINITY
-    private var minY = Double.POSITIVE_INFINITY
-    private var minZ = Double.POSITIVE_INFINITY
-    private var maxX = Double.NEGATIVE_INFINITY
-    private var maxY = Double.NEGATIVE_INFINITY
-    private var maxZ = Double.NEGATIVE_INFINITY
 
     fun begin(origin: Long) {
         clear()
@@ -67,31 +60,13 @@ internal class DirectFeatureStream {
         opaque.clear()
         nonOpaque.clear()
         triangleCount = 0
-        minX = Double.POSITIVE_INFINITY
-        minY = Double.POSITIVE_INFINITY
-        minZ = Double.POSITIVE_INFINITY
-        maxX = Double.NEGATIVE_INFINITY
-        maxY = Double.NEGATIVE_INFINITY
-        maxZ = Double.NEGATIVE_INFINITY
     }
 
     fun bucket(key: FeatureMaterial): DirectMaterialBucket = if (key.opaque) opaque else nonOpaque
 
-    fun finishOwner(
-        count: Int, x: Int, y: Int, z: Int,
-        localMinX: Float, localMinY: Float, localMinZ: Float, localMaxX: Float, localMaxY: Float, localMaxZ: Float,
-    ) {
-        if (count == 0) return
+    fun finishOwner(count: Int) {
         triangleCount += count
-        minX = minOf(minX, x + localMinX.toDouble())
-        minY = minOf(minY, y + localMinY.toDouble())
-        minZ = minOf(minZ, z + localMinZ.toDouble())
-        maxX = maxOf(maxX, x + localMaxX.toDouble())
-        maxY = maxOf(maxY, y + localMaxY.toDouble())
-        maxZ = maxOf(maxZ, z + localMaxZ.toDouble())
     }
-
-    fun bounds(): AABB = AABB(minX, minY, minZ, maxX, maxY, maxZ)
 }
 
 internal class DirectMaterialBucket {
@@ -221,12 +196,6 @@ internal class DirectFeatureSink : VertexConsumer {
     private var corners = 0
     private var hasVertex = false
     private var reverseStrip = false
-    private var minX = Float.POSITIVE_INFINITY
-    private var minY = Float.POSITIVE_INFINITY
-    private var minZ = Float.POSITIVE_INFINITY
-    private var maxX = Float.NEGATIVE_INFINITY
-    private var maxY = Float.NEGATIVE_INFINITY
-    private var maxZ = Float.NEGATIVE_INFINITY
     private var placementStream: GpuPoseStream? = null
     fun beginOwner(
         stream: DirectFeatureStream, x: Int, y: Int, z: Int,
@@ -261,16 +230,10 @@ internal class DirectFeatureSink : VertexConsumer {
         streamX = ownerX - stream.originX
         streamY = ownerY - stream.originY
         streamZ = ownerZ - stream.originZ
-        minX = Float.POSITIVE_INFINITY
-        minY = Float.POSITIVE_INFINITY
-        minZ = Float.POSITIVE_INFINITY
-        maxX = Float.NEGATIVE_INFINITY
-        maxY = Float.NEGATIVE_INFINITY
-        maxZ = Float.NEGATIVE_INFINITY
     }
 
     private fun finishTarget() {
-        checkNotNull(targetStream).finishOwner(ownerTriangles, streamX, streamY, streamZ, minX, minY, minZ, maxX, maxY, maxZ)
+        checkNotNull(targetStream).finishOwner(ownerTriangles)
         ownerTriangles = 0
     }
 
@@ -414,7 +377,6 @@ internal class DirectFeatureSink : VertexConsumer {
         checkNotNull(targetStream).bucket(key).appendQuad(positions, quadRecords, shared,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
         ownerTriangles += TRIANGLES_PER_QUAD
-        for (vertex in 0..<QUAD_CORNERS) addVertexBounds(vertex)
     }
 
     private fun hasUniformQuadColorAndEmission(): Boolean {
@@ -442,9 +404,6 @@ internal class DirectFeatureSink : VertexConsumer {
         checkNotNull(targetStream).bucket(key).appendTriangle(positions, a, b, c, quadRecords,
             streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
         ownerTriangles++
-        addVertexBounds(a)
-        addVertexBounds(b)
-        addVertexBounds(c)
     }
 
     private fun activeMaterial(sharedColorBits: Int): FeatureMaterial {
@@ -501,19 +460,6 @@ internal class DirectFeatureSink : VertexConsumer {
             normal[0], normal[1], normal[2],
             triangleTint(2, 3, 0), triangleEmission(2, 3, 0),
         )
-    }
-
-    private fun addVertexBounds(vertex: Int) {
-        val offset = vertex * POSITION_COMPONENTS
-        val x = positions[offset]
-        val y = positions[offset + 1]
-        val z = positions[offset + 2]
-        minX = minOf(minX, x)
-        minY = minOf(minY, y)
-        minZ = minOf(minZ, z)
-        maxX = maxOf(maxX, x)
-        maxY = maxOf(maxY, y)
-        maxZ = maxOf(maxZ, z)
     }
 
     override fun putBakedQuad(pose: PoseStack.Pose, quad: BakedQuad, instance: QuadInstance) {

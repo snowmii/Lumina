@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import com.mojang.blaze3d.vertex.VertexConsumer
-import me.snowmii.lumina.SelfMode
+import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray

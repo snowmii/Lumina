@@ -1,8 +1,8 @@
 package me.snowmii.lumina.mixin.level;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.LuminaConfig;
-import me.snowmii.lumina.SelfMode;
+import me.snowmii.lumina.setting.LuminaConfig;
+import me.snowmii.lumina.setting.SelfMode;
 import me.snowmii.lumina.engine.geometry.EntityCaptureRole;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
 import me.snowmii.lumina.engine.geometry.SelfEmissionProbe;

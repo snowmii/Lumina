@@ -4,15 +4,15 @@ import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.RayReconstruction
-import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.PanelRow
-import me.snowmii.lumina.cycleRow
-import me.snowmii.lumina.sectionRow
-import me.snowmii.lumina.toggleRow
+import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.PanelRow
+import me.snowmii.lumina.setting.cycleRow
+import me.snowmii.lumina.setting.sectionRow
+import me.snowmii.lumina.setting.toggleRow
 import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.vk.ImageBinding
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 
@@ -34,7 +34,7 @@ internal object DLSSIntegration {
             LuminaFrameProfiler.endWorld()
             Lumina.renderWorldIfNeeded()
         }
-        RayReconstruction.guides = { Lumina.guides as? RayReconstructionGuides }
+        RayReconstruction.guides = { HardwarePathTracer.lastDirectGuides.takeIf { Lumina.skipsWorldRaster() } }
     }
 
     fun upscalingOutputWidth(): Int? {

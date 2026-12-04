@@ -17,7 +17,6 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
     )
     private val samples = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     private val sampleValues = FloatArray(SAMPLE_COUNT)
-    private val scratchValues = FloatArray(SAMPLE_COUNT)
     private val scratchOrder = LongArray(SAMPLE_COUNT)
     private val sampleBindings = HashMap<Int, StorageBufferBinding>(1)
     private var boundSampleHandle = 0L
@@ -28,9 +27,7 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
         for (i in 0 until SAMPLE_COUNT) {
             sampleValues[i] = readback.getFloat(i * Float.SIZE_BYTES)
         }
-        val center = me.snowmii.lumina.LuminaConfig.centerWeight.toFloat()
-        val metered = if (center > 0f) centerWeightedLuminance(sampleValues, METER_WIDTH, center, scratchOrder)
-            else meteredLuminance(sampleValues, scratchValues)
+        val metered = centerWeightedLuminance(sampleValues, METER_WIDTH, CENTER_WEIGHT, scratchOrder)
         metered?.let { LuminaExposure.acceptMeteredLuminance(it, generation) }
     }
 
@@ -59,6 +56,7 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
 
     companion object {
         private const val SAMPLE_BINDING = 5
+        private const val CENTER_WEIGHT = 0.6f
         private const val METER_WIDTH = 64
         private const val METER_HEIGHT = 36
         private const val SAMPLE_COUNT = METER_WIDTH * METER_HEIGHT
@@ -70,38 +68,12 @@ private const val TRIM_FRACTION = 0.05f
 private const val MIN_LOG_LUMINANCE = -16f
 private const val MAX_LOG_LUMINANCE = 16f
 
-internal fun meteredLuminance(
-    logLuminance: FloatArray,
-    scratch: FloatArray = FloatArray(logLuminance.size),
-): Float? {
-    val buffer = if (scratch.size >= logLuminance.size) scratch else FloatArray(logLuminance.size)
-    var count = 0
-    for (i in logLuminance.indices) {
-        val v = logLuminance[i]
-        if (v.isFinite()) {
-            buffer[count++] = v
-        }
-    }
-    if (count == 0) return null
-    java.util.Arrays.sort(buffer, 0, count)
-    val trim = (count * TRIM_FRACTION).toInt()
-    val end = count - trim
-    val validCount = end - trim
-    if (validCount <= 0) return null
-    var total = 0.0
-    for (index in trim until end) {
-        total += buffer[index].coerceIn(MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE)
-    }
-    return 2.0.pow(total / validCount).toFloat()
-}
-
 private const val CENTER_SIGMA = 0.2f
 
 internal fun centerWeightedLuminance(
     logLuminance: FloatArray, width: Int, centerWeight: Float,
     order: LongArray = LongArray(logLuminance.size),
 ): Float? {
-    if (width <= 0) return meteredLuminance(logLuminance)
     val height = logLuminance.size / width
     val c = centerWeight.coerceIn(0f, 1f)
     var count = 0

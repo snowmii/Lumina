@@ -1,13 +1,12 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.GpuBarriers
+import me.snowmii.lumina.vk.copyBuffer
 import me.snowmii.lumina.vk.AsyncGpuReadback
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.VulkanContext
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VkBufferCopy
-import org.lwjgl.vulkan.VkBufferMemoryBarrier
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCloseable {
@@ -77,34 +76,21 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         fun clear(command: VkCommandBuffer) {
             check(live)
             VK10.vkCmdFillBuffer(command, bufferHandle, 0L, sizeBytes, 0)
-            bufferBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            GpuBarriers.buffer(command, bufferHandle, sizeBytes,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
         }
 
         fun recordReadback(command: VkCommandBuffer) {
             check(live && !copied)
             check(slot.readback.beginRecord(sizeBytes))
-            bufferBarrier(command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            GpuBarriers.buffer(command, bufferHandle, sizeBytes,
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK10.VK_ACCESS_TRANSFER_READ_BIT)
-            MemoryStack.stackPush().use { stack ->
-                val copy = VkBufferCopy.calloc(1, stack)
-                copy[0].srcOffset(0L).dstOffset(0L).size(sizeBytes)
-                VK10.vkCmdCopyBuffer(command, bufferHandle, slot.readback.handle, copy)
-            }
+            command.copyBuffer(bufferHandle, slot.readback.handle, sizeBytes)
             slot.readback.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
             copied = true
-        }
-
-        private fun bufferBarrier(command: VkCommandBuffer, srcStage: Int, dstStage: Int, srcAccess: Int, dstAccess: Int) {
-            MemoryStack.stackPush().use { stack ->
-                val barrier = VkBufferMemoryBarrier.calloc(1, stack)
-                barrier[0].sType(VK10.VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER)
-                    .srcAccessMask(srcAccess).dstAccessMask(dstAccess)
-                    .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
-                    .buffer(bufferHandle).offset(0L).size(sizeBytes)
-                VK10.vkCmdPipelineBarrier(command, srcStage, dstStage, 0, null, barrier, null)
-            }
         }
 
         fun markSubmitted(value: GpuCompletionToken) {

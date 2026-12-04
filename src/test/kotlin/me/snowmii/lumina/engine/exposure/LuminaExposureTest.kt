@@ -8,7 +8,9 @@ import kotlin.test.assertTrue
 
 class LuminaExposureTest {
     private fun target(luminance: Float, compensation: Float = 0f) =
-        LuminaExposure.computeTargetExposure(luminance, compensation, -8f, 14f)
+        LuminaExposure.computeTargetExposure(luminance, compensation)
+
+    private fun metered(values: FloatArray) = centerWeightedLuminance(values, values.size.coerceAtLeast(1), 0f)
 
     @Test
     fun dimRoomsGetBrighterWithoutMakingNightLookLikeDay() {
@@ -47,9 +49,9 @@ class LuminaExposureTest {
     }
 
     @Test
-    fun invalidAndReversedLimitsRemainFiniteAndBounded() {
+    fun invalidInputsRemainFiniteAndBounded() {
         for (luminance in listOf(-100f, 0f, Float.NaN, Float.POSITIVE_INFINITY, Float.MAX_VALUE)) {
-            val exposure = LuminaExposure.computeTargetExposure(luminance, Float.NaN, 14f, -8f)
+            val exposure = LuminaExposure.computeTargetExposure(luminance, Float.NaN)
             assertTrue(exposure.isFinite() && exposure > 0f)
         }
         assertEquals(1f, target(Float.NaN))
@@ -61,17 +63,17 @@ class LuminaExposureTest {
         val room = FloatArray(100) { log2(0.02f) }
         repeat(4) { room[it] = log2(10000f) }
         repeat(4) { room[it + 4] = -16f }
-        assertEquals(0.02f, meteredLuminance(room)!!, 1e-5f)
-        assertTrue(target(meteredLuminance(room)!!) > 1f)
+        assertEquals(0.02f, metered(room)!!, 1e-5f)
+        assertTrue(target(metered(room)!!) > 1f)
     }
 
     @Test
     fun meteringRespondsToLargeBrightAreasAndRetainsDarkPixels() {
         val values = FloatArray(100) { if (it < 50) log2(0.02f) else log2(2f) }
-        assertTrue(target(meteredLuminance(values)!!) < target(0.02f))
-        assertTrue(meteredLuminance(FloatArray(100) { -16f })!! < 0.0001f)
-        assertNull(meteredLuminance(floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY)))
-        assertNull(meteredLuminance(floatArrayOf()))
+        assertTrue(target(metered(values)!!) < target(0.02f))
+        assertTrue(metered(FloatArray(100) { -16f })!! < 0.0001f)
+        assertNull(metered(floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY)))
+        assertNull(metered(floatArrayOf()))
     }
 
     @Test
@@ -125,7 +127,7 @@ class LuminaExposureTest {
         assertEquals(2f, step(2f, 4f, -1f).exposure, 1e-5f)
         assertEquals(2f, step(2f, 4f, Float.NaN).exposure, 1e-5f)
         val result = LuminaExposure.computeAdaptationStep(Float.NaN, Float.POSITIVE_INFINITY,
-            Float.NaN, Float.NaN, 0.016f, Float.NaN, Float.NaN)
+            Float.NaN, Float.NaN, 0.016f)
         assertTrue(result.exposure.isFinite() && result.exposure > 0f)
         assertTrue(result.luminance.isFinite() && result.luminance > 0f)
     }
@@ -147,6 +149,6 @@ class LuminaExposureTest {
 
     private fun step(current: Float, target: Float, dt: Float) = LuminaExposure.computeAdaptationStep(
         current, target, sceneLuminance = 0.18f, previousLuminance = 0.18f,
-        dt = dt, tauBright = 0.2f, tauDark = 1.5f,
+        dt = dt,
     )
 }

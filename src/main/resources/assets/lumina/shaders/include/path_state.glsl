@@ -46,6 +46,7 @@ const uint PATH_CODE_PROXY = 0xFFFFFFFEu;
 const uint PATH_ALIVE = 1u;
 const uint PATH_IN_MEDIUM = 2u;
 const uint PATH_LIGHT_LIST_MIS = 64u;
+const uint PATH_PRIMARY_MIS = 128u;
 const uint PATH_MIRROR_GUIDES = 512u;
 const uint PATH_CAMERA_DIELECTRIC = 1024u;
 const uint PATH_REFL_DIELECTRIC = 2048u;

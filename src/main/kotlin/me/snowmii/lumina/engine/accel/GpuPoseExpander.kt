@@ -1,25 +1,21 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.copyBuffer
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
 import me.snowmii.lumina.engine.geometry.GpuParticleBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.vk.ComputePipeline
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.createPipelineLayout
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10 as VK
 import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkComputePipelineCreateInfo
-import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
-import org.lwjgl.vulkan.VkPushConstantRange
-import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import java.nio.ByteBuffer
 
 internal data class GpuPoseBucketPlan(
@@ -49,9 +45,9 @@ internal data class GpuPoseDispatch(
 internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
     private val maxGroups = context.maxComputeWorkGroupCountX
-    private val layout = createLayout()
+    private val layout = createPipelineLayout(device, VK.VK_SHADER_STAGE_COMPUTE_BIT, PUSH_BYTES)
     private val pipeline = try {
-        createPipeline()
+        ComputePipeline(context, SHADER, layout)
     } catch (failure: Throwable) {
         VK.vkDestroyPipelineLayout(device, layout, null)
         throw failure
@@ -232,11 +228,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
             val old = shapesBuffer
             if (old != null) {
                 if (shapesFaceCount > 0) {
-                    MemoryStack.stackPush().use { stack ->
-                        val copy = VkBufferCopy.calloc(1, stack)
-                        copy[0].srcOffset(0L).dstOffset(0L).size(shapesFaceCount.toLong() * FACE_BYTES)
-                        VK.vkCmdCopyBuffer(command, old.handle(), replacement.handle(), copy)
-                    }
+                    command.copyBuffer(old.handle(), replacement.handle(), shapesFaceCount.toLong() * FACE_BYTES)
                 }
                 retiredBuffers.add(old)
             }
@@ -260,7 +252,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
             .putLong(0, dispatch.placements)
             .putLong(8, dispatch.shapes)
             .putLong(16, dispatch.chunks)
-        VK.vkCmdBindPipeline(command, VK.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
+        pipeline.bind(command)
         fun dispatchAll(total: Long, mode: Int, itemsPerGroup: Int) {
             push.putInt(24, total.toInt()).putInt(32, mode)
             var first = 0L
@@ -290,44 +282,6 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
         AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK.VK_ACCESS_SHADER_WRITE_BIT, VK.VK_ACCESS_SHADER_READ_BIT)
 
-    private fun createLayout(): Long = MemoryStack.stackPush().use { stack ->
-        val range = VkPushConstantRange.calloc(1, stack)
-            .stageFlags(VK.VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(PUSH_BYTES)
-        val info = VkPipelineLayoutCreateInfo.calloc(stack).sType(VK.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-            .pPushConstantRanges(range)
-        val handle = stack.mallocLong(1)
-        VulkanMemory.checkVk(VK.vkCreatePipelineLayout(device, info, null, handle), "vkCreatePipelineLayout(gpu pose)")
-        handle[0]
-    }
-
-    private fun createPipeline(): Long = MemoryStack.stackPush().use { stack ->
-        val bytes = checkNotNull(javaClass.classLoader.getResourceAsStream(SHADER)) { "Missing $SHADER" }
-            .use { it.readAllBytes() }
-        val code = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
-        val shader = try {
-            val info = VkShaderModuleCreateInfo.calloc(stack).sType(VK.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)
-                .pCode(code)
-            val handle = stack.mallocLong(1)
-            VulkanMemory.checkVk(VK.vkCreateShaderModule(device, info, null, handle), "vkCreateShaderModule(gpu pose)")
-            handle[0]
-        } finally {
-            MemoryUtil.memFree(code)
-        }
-        try {
-            val info = VkComputePipelineCreateInfo.calloc(1, stack)
-            info[0].sType(VK.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
-                .layout(layout)
-            info[0].stage().sType(VK.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                .stage(VK.VK_SHADER_STAGE_COMPUTE_BIT).module(shader).pName(stack.UTF8("main"))
-            val handle = stack.mallocLong(1)
-            VulkanMemory.checkVk(VK.vkCreateComputePipelines(device, VK.VK_NULL_HANDLE, info, null, handle),
-                "vkCreateComputePipelines(gpu pose)")
-            handle[0]
-        } finally {
-            VK.vkDestroyShaderModule(device, shader, null)
-        }
-    }
-
     override fun close() {
         retiredBuffers.forEach(DeviceBuffer::close)
         retiredBuffers.clear()
@@ -336,7 +290,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
         shapeFirstFace.clear()
         shapesFaceCapacity = 0
         shapesFaceCount = 0
-        VK.vkDestroyPipeline(device, pipeline, null)
+        pipeline.close()
         VK.vkDestroyPipelineLayout(device, layout, null)
     }
 

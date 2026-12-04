@@ -1,6 +1,6 @@
 package me.snowmii.lumina.frame
 
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.LuminaConfig
 import org.joml.Vector3f
 import kotlin.math.cos
 import kotlin.math.sin

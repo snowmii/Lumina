@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.TriangleRange
 import me.snowmii.lumina.engine.geometry.PackedTriangles
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.gi.SectionLights
@@ -47,12 +48,12 @@ data class SectionAccelArrays(
 }
 
 internal data class BlasGeometry(
-    val triangleCount: Int,
-    val opaque: Boolean,
+    override val triangleCount: Int,
+    override val opaque: Boolean,
     val quadCount: Int = 0,
     val textureIndex: Int = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
     val flags: Int = 0,
-) {
+) : TriangleRange {
     val recordBytes: Long get() = (triangleCount - quadCount) * TriangleRecord.BYTES.toLong()
 }
 

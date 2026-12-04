@@ -12,11 +12,9 @@ import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.client.resources.model.geometry.ItemQuads
 import net.minecraft.core.Direction
-import net.minecraft.world.phys.AABB
 import org.joml.Matrix4fc
-import kotlin.math.abs
 
-internal class GpuPoseShape private constructor(val faces: IntArray, val bounds: AABB) {
+internal class GpuPoseShape private constructor(val faces: IntArray) {
     val faceCount = faces.size / FACE_WORDS
     val triangleCount = faceCount * 2
 
@@ -62,12 +60,6 @@ internal class GpuPoseShape private constructor(val faces: IntArray, val bounds:
 
     private class ShapeBuilder(faces: Int) {
         private val words = IntArray(faces * FACE_WORDS)
-        private var minX = Float.POSITIVE_INFINITY
-        private var minY = Float.POSITIVE_INFINITY
-        private var minZ = Float.POSITIVE_INFINITY
-        private var maxX = Float.NEGATIVE_INFINITY
-        private var maxY = Float.NEGATIVE_INFINITY
-        private var maxZ = Float.NEGATIVE_INFINITY
 
         fun put(face: Int, corner: Int, x: Float, y: Float, z: Float, u: Float, v: Float): Boolean {
             if (!x.isFinite() || !y.isFinite() || !z.isFinite() || !u.isFinite() || !v.isFinite()) return false
@@ -77,13 +69,10 @@ internal class GpuPoseShape private constructor(val faces: IntArray, val bounds:
             words[positionBase + 1] = y.toRawBits()
             words[positionBase + 2] = z.toRawBits()
             words[faceBase + POSITION_WORDS + corner] = TriangleRecord.packUv(u.coerceIn(0f, 1f), v.coerceIn(0f, 1f))
-            minX = minOf(minX, x); minY = minOf(minY, y); minZ = minOf(minZ, z)
-            maxX = maxOf(maxX, x); maxY = maxOf(maxY, y); maxZ = maxOf(maxZ, z)
             return true
         }
 
-        fun build() = GpuPoseShape(words,
-            AABB(minX.toDouble(), minY.toDouble(), minZ.toDouble(), maxX.toDouble(), maxY.toDouble(), maxZ.toDouble()))
+        fun build() = GpuPoseShape(words)
     }
 }
 
@@ -159,27 +148,6 @@ internal class GpuPoseBucket {
         if (shape.faceCount <= GpuPoseShape.MAX_CUBE_FACES) cubeCount++ else chunkedCount++
     }
 
-    fun includeBounds(
-        index: Int, originX: Int, originY: Int, originZ: Int,
-        extend: (Double, Double, Double, Double, Double, Double) -> Unit,
-    ) {
-        val local = checkNotNull(shapes[index]).bounds
-        val cx = (local.minX + local.maxX) * 0.5
-        val cy = (local.minY + local.maxY) * 0.5
-        val cz = (local.minZ + local.maxZ) * 0.5
-        val rx = local.maxX - cx
-        val ry = local.maxY - cy
-        val rz = local.maxZ - cz
-        val t = index * AFFINE_FLOATS
-        val x = originX + transforms[t] * cx + transforms[t + 1] * cy + transforms[t + 2] * cz + transforms[t + 3]
-        val y = originY + transforms[t + 4] * cx + transforms[t + 5] * cy + transforms[t + 6] * cz + transforms[t + 7]
-        val z = originZ + transforms[t + 8] * cx + transforms[t + 9] * cy + transforms[t + 10] * cz + transforms[t + 11]
-        val dx = abs(transforms[t]) * rx + abs(transforms[t + 1]) * ry + abs(transforms[t + 2]) * rz
-        val dy = abs(transforms[t + 4]) * rx + abs(transforms[t + 5]) * ry + abs(transforms[t + 6]) * rz
-        val dz = abs(transforms[t + 8]) * rx + abs(transforms[t + 9]) * ry + abs(transforms[t + 10]) * rz
-        extend(x - dx, y - dy, z - dz, x + dx, y + dy, z + dz)
-    }
-
     fun clear() {
         for (i in 0 until count) shapes[i] = null
         count = 0
@@ -251,18 +219,6 @@ internal class GpuParticleBucket {
         count = index + 1
     }
 
-    fun includeBounds(
-        index: Int, originX: Int, originY: Int, originZ: Int,
-        extend: (Double, Double, Double, Double, Double, Double) -> Unit,
-    ) {
-        val f = index * PARTICLE_FLOATS
-        val x = originX + floats[f].toDouble()
-        val y = originY + floats[f + 1].toDouble()
-        val z = originZ + floats[f + 2].toDouble()
-        val r = abs(floats[f + 3].toDouble()) * SQRT_2
-        extend(x - r, y - r, z - r, x + r, y + r, z + r)
-    }
-
     fun clear() {
         count = 0
     }
@@ -279,7 +235,6 @@ internal class GpuParticleBucket {
     companion object {
         const val PARTICLE_FLOATS = 12
         private const val INITIAL_CAPACITY = 128
-        private const val SQRT_2 = 1.4142135623730951
     }
 }
 

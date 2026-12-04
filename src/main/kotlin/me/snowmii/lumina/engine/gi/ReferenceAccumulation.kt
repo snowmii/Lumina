@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f

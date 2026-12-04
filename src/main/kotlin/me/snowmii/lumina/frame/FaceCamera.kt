@@ -1,8 +1,8 @@
 package me.snowmii.lumina.frame
 
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.LuminaConfig
-import me.snowmii.lumina.SelfMode
+import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.SelfMode
 import net.minecraft.client.Minecraft
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity

@@ -39,14 +39,11 @@ class FeatureGeometryGroupsTest {
             FeatureMaterial(2, cutout = false), -1, 0f))
         assertTrue(poses.addShape(shape, Matrix4f().translation(16f, 0f, 0f),
             FeatureMaterial(3, cutout = true), -1, 0f))
-        val groups = FeatureGeometryGroups().apply { includePoses(poses, computeBounds = true) }
+        val groups = FeatureGeometryGroups().apply { includePoses(poses) }
         val posed = assertNotNull(groups.pack(origin))
         assertEquals(origin, posed.origin)
         assertEquals(listOf(2, 2), posed.geometries.map { it.triangleCount })
         assertEquals(listOf(true, false), posed.geometries.map { it.opaque })
-        var expectedMaxX = Double.NEGATIVE_INFINITY
-        poses.nonOpaque.includeBounds(0, originX, 0, 0) { _, _, _, x1, _, _ -> expectedMaxX = x1 }
-        assertEquals(expectedMaxX, posed.bounds.geometryBounds.maxX)
         posed.writeCpuUploads(
             vertices = { _, _, _ -> error("Pose-only packet uploaded CPU vertices") },
             records = { _, _, _ -> error("Pose-only packet uploaded CPU records") },
@@ -162,8 +159,6 @@ class FeatureGeometryGroupsTest {
             nearCommon.tailRecords.copyOf(nearCommon.tailCount * TriangleRecord.UINTS) +
             farCommon.tailRecords.copyOf(farCommon.tailCount * TriangleRecord.UINTS)
         assertContentEquals(expectedRecords, IntArray(records.capacity()) { records.get(it) })
-        assertEquals(sectionSize + 1.0, packet.bounds.geometryBounds.minX)
-        assertEquals(2 * sectionSize + 5.0, packet.bounds.geometryBounds.maxX)
     }
 
     private fun capture(

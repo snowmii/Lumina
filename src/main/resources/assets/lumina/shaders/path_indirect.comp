@@ -2,6 +2,7 @@
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_ray_tracing : require
 #extension GL_EXT_shader_atomic_float : require
+#define LUMINA_MAX_NEE_CANDIDATES 2
 #define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
 #define LUMINA_SINGLE_MIP_FILTER
 #include "include/path_wave.glsl"
@@ -38,6 +39,7 @@ void main() {
 
     bool inMedium = (flags & PATH_IN_MEDIUM) != 0u;
     bool lightListMis = (flags & PATH_LIGHT_LIST_MIS) != 0u;
+    bool primaryMis = (flags & PATH_PRIMARY_MIS) != 0u;
     int diffuseEvents = int(pathCounter(flags, PATH_DIFFUSE_EVENTS_SHIFT));
 
     int totalLimit = totalBounceLimit();
@@ -67,7 +69,7 @@ void main() {
         if (terminated) break;
 
         if (kind != LUMINA_NEAREST_TRIANGLE) {
-            radiance += throughput * pathEvaluateSkyMis(dir, lightListMis, misPdf);
+            radiance += throughput * pathEvaluateSkyMis(dir, pixel, lightListMis, primaryMis, misPdf);
             break;
         }
 
@@ -76,7 +78,7 @@ void main() {
         bool hasNext = bounce < totalLimit;
         bool nextNee = atEnabled() && bounceNee && bounce <= neeMaxBounce;
         bool shaded = hasNext || nextNee;
-        if (sharcMode && hasNext && diffuseEvents < diffuseLimit && remaining > nearest.t) {
+        if (sharcMode && remaining > nearest.t) {
             vec3 fastExitant;
             if (pathTrySharcFastNearest(nearest, origin, dir, footprint, diffuseEvents > 0, fastExitant)) {
                 radiance += throughput * fastExitant;
@@ -96,7 +98,7 @@ void main() {
                 vertex.subsurface = 0.0;
             }
             if (hit.submerged) throughput *= luminaWaterBeerLambert(hit.distance);
-            vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf);
+            vec3 emitted = pathEvaluateEmissionMis(hit, vertex.emission, previousPos, pixel, lightListMis, primaryMis, misPdf);
             radiance += throughput * emitted;
         }
 
@@ -107,7 +109,7 @@ void main() {
         bool diffuseContinues = diffuseEvents < diffuseLimit;
         bool currentNee = nextNee && !luminaExactDelta(vertex.material);
         if (currentNee) {
-            vec3 direct = pathEvaluateInlineNee(vertex, remaining, hasNext, diffuseContinues, seed);
+            vec3 direct = pathEvaluateInlineNee(pixel, vertex, remaining, hasNext, diffuseContinues, seed);
             if (luminaFinite(direct)) radiance += throughput * direct;
         }
 
@@ -126,6 +128,7 @@ void main() {
         previousPos = origin;
         dir = s.direction;
         lightListMis = currentNee && s.misPdf > 0.0;
+        primaryMis = false;
         misPdf = s.misPdf;
     }
 

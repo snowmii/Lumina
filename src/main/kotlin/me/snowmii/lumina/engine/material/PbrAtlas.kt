@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.material
 
+import me.snowmii.lumina.vk.GpuBarriers
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
@@ -21,7 +22,6 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkImageCopy
-import org.lwjgl.vulkan.VkMemoryBarrier
 import kotlin.math.roundToInt
 
 internal data class PbrAnimationFrame(val index: Int, val time: Int)
@@ -251,12 +251,9 @@ internal data class PbrAtlasCopy(
 internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<PbrAtlasCopy>) {
     if (copies.isEmpty()) return
     MemoryStack.stackPush().use { stack ->
-        val memory = VkMemoryBarrier.calloc(1, stack)
-        memory[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-            .srcAccessMask(VK10.VK_ACCESS_MEMORY_WRITE_BIT)
-            .dstAccessMask(VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, memory, null, null)
+        GpuBarriers.memory(commandBuffer,
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
         val regions = VkImageCopy.calloc(copies.maxOf { it.mipLevels }, stack)
         for (copy in copies) {
             regions.limit(copy.mipLevels)
@@ -275,10 +272,9 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
             VK10.vkCmdCopyImage(commandBuffer, copy.source, VK10.VK_IMAGE_LAYOUT_GENERAL,
                 copy.destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
         }
-        memory[0].srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT or
+        GpuBarriers.memory(commandBuffer,
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or
                 VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, memory, null, null)
     }
 }

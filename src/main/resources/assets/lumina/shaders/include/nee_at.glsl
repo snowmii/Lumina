@@ -10,6 +10,7 @@ struct AtLightSample {
     float distance;
     float effectivePdf;
     float misBasePdf;
+    float globalPdf;
     vec3 emitted;
     float solidAnglePdf;
 };
@@ -18,67 +19,19 @@ struct AtPoint {
     vec3 direction;
     float distance;
     float radianceOverPdf;
-    vec3 emitted;
+    uint packedEmitted;
     float solidAnglePdf;
 };
 
-float atTotalCelestialPower() {
-    float total = 0.0;
-    for (uint light = AT_SUN; light < AT_FIRST_DYNAMIC; ++light) total += atCelestialPower(light);
-    return total;
-}
-
-float atCelestialShare(float total) {
-    bool surface = at[AT_PROXY_TOTAL] > 0u && cameraOffset.w > 0.0;
-    return total > 0.0 ? (surface ? 0.5 : 1.0) : 0.0;
-}
-
-uint atSelectLight(float u, float total, float celestial) {
-    if (u < celestial) {
-        float target = min((u / celestial) * total, uintBitsToFloat(floatBitsToUint(total) - 1u));
-        float sum = 0.0;
-        for (uint light = AT_SUN; light < AT_FIRST_DYNAMIC; ++light) {
-            sum += atCelestialPower(light);
-            if (target < sum) return light;
-        }
-        return AT_NONE;
-    }
-    uint count = at[AT_PROXY_TOTAL];
-    if (count == 0u || cameraOffset.w <= 0.0) return AT_NONE;
-    uint index = min(uint(((u - celestial) / (1.0 - celestial)) * float(count)), count - 1u);
-    return at[at[AT_PROXIES] + index];
-}
-
-float atLightPdf(uint light, float total, float celestial) {
-    if (light == AT_NONE) return 0.0;
-    if (light < AT_FIRST_DYNAMIC) return total > 0.0 ? celestial * atCelestialPower(light) / total : 0.0;
-    uint count = at[AT_PROXY_TOTAL];
-    return count > 0u && cameraOffset.w > 0.0
-        ? (1.0 - celestial) * float(at[at[AT_MULTIPLICITY] + light - AT_FIRST_DYNAMIC]) / float(count) : 0.0;
-}
-
-float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf) {
+float atEndpointWeight(uint light, float solidAnglePdf, float bsdfPdf, uint tile, float localShare) {
     if (!(bsdfPdf > 0.0) || !(solidAnglePdf > 0.0) || !atEnabled()) return 1.0;
     float total = atTotalCelestialPower();
-    float q = atLightPdf(light, total, atCelestialShare(total)) * solidAnglePdf;
-    return bsdfPdf / (bsdfPdf + q);
-}
-
-uint atChooseQuad(uint base, vec3 local, float target, inout uint seed) {
-    float cumulative = 0.0;
-    uint first = at[base + 3u];
-    uint remaining = at[base + 4u] >> 16u;
-    for (uint face = 0u; face < AT_CLASS_COUNT; ++face) {
-        uint count = face == AT_OTHER ? remaining : atClassCount(base, face);
-        cumulative += atVisibleClassFlux(base, face, local);
-        if (target < cumulative) {
-            if (count == 1u) return atQuadBase(first);
-            return atQuadBase(first + atAliasPick(atQuadBase(first) + 9u, AT_QUAD_WORDS, count, luminaNextFloat(seed)));
-        }
-        first += count;
-        remaining -= count;
-    }
-    return AT_NONE;
+    float pGlobal = atLightPdf(light, total, atCelestialShare(total));
+    float pMix = localShare > 0.0
+        ? mix(pGlobal, atLocalPdf(tile, light), localShare)
+        : pGlobal;
+    float q = pMix * solidAnglePdf;
+    return bsdfPdf / max(bsdfPdf + q, 1e-30);
 }
 
 bool atSampleBlockPoint(uint light, vec3 position, vec3 geometricNormal, bool backSide, float maxDist2,
@@ -86,12 +39,54 @@ bool atSampleBlockPoint(uint light, vec3 position, vec3 geometricNormal, bool ba
     uint lb = atLightBase(light);
     vec3 corner = atBlockCorner(lb);
     vec3 local = position - corner;
-    float front = atFrontWeight(lb, local);
-    if (!(front > 0.0)) return false;
+    uint w12 = at[lb + 12u];
+    uint w13 = at[lb + 13u];
+    uint w14 = at[lb + 14u];
+    uint visMask = 64u;
+    if (local.x > float(w12 & 0xffu) * (1.0 / 32.0)) visMask |= 1u;
+    if (local.x < float((w12 >> 8u) & 0xffu) * (1.0 / 32.0)) visMask |= 2u;
+    if (local.y > float((w12 >> 16u) & 0xffu) * (1.0 / 32.0)) visMask |= 4u;
+    if (local.y < float(w12 >> 24u) * (1.0 / 32.0)) visMask |= 8u;
+    if (local.z > float(w13 & 0xffu) * (1.0 / 32.0)) visMask |= 16u;
+    if (local.z < float((w13 >> 8u) & 0xffu) * (1.0 / 32.0)) visMask |= 32u;
 
+    uint first = at[lb + 3u];
+    uint remaining = at[lb + 4u] >> 16u;
+    float front = 0.0;
+    float classFluxes[AT_CLASS_COUNT];
+    uint classStarts[AT_CLASS_COUNT];
+    uint classCounts[AT_CLASS_COUNT];
+    for (uint face = 0u; face < AT_CLASS_COUNT; ++face) {
+        uint count;
+        if (face == AT_OTHER) count = remaining;
+        else if (face == 0u) count = (w13 >> 16u) & 0xffu;
+        else if (face == 1u) count = w13 >> 24u;
+        else count = (w14 >> ((face - 2u) * 8u)) & 0xffu;
+        float flux = ((visMask & (1u << face)) != 0u && count > 0u) ? atClassFlux(lb, face) : 0.0;
+        classFluxes[face] = flux;
+        classStarts[face] = first;
+        classCounts[face] = count;
+        front += flux;
+        first += count;
+        remaining -= count;
+    }
+    if (!(front > 0.0)) return false;
     float target = min(luminaNextFloat(seed) * front, uintBitsToFloat(floatBitsToUint(front) - 1u));
-    uint qb = atChooseQuad(lb, local, target, seed);
-    if (qb == AT_NONE) return false;
+    float cumulative = 0.0;
+    uint chosenFirst = 0u;
+    uint chosenCount = 0u;
+    for (uint face = 0u; face < AT_CLASS_COUNT; ++face) {
+        cumulative += classFluxes[face];
+        if (target < cumulative) {
+            chosenFirst = classStarts[face];
+            chosenCount = classCounts[face];
+            break;
+        }
+    }
+    if (chosenCount == 0u) return false;
+    uint qb = chosenCount == 1u
+        ? atQuadBase(chosenFirst)
+        : atQuadBase(chosenFirst + atAliasPick(atQuadBase(chosenFirst) + 9u, AT_QUAD_WORDS, chosenCount, luminaNextFloat(seed)));
     if (!atHasPixels(qb)) return false;
     uint pool = atPoolBase(qb);
     uint count = at[pool];
@@ -125,10 +120,10 @@ bool atSampleBlockPoint(uint light, vec3 position, vec3 geometricNormal, bool ba
     point.distance = distance2 * invDist;
     float cosLight = -dot(normalize(cross(e1, e2)), point.direction);
     if (!(cosLight > 0.0)) return false;
-    vec3 emitted = atUnpackRgb9e5(at[entries + entry * AT_PIXEL_WORDS + 2u]);
-    float luminance = luminaLuminance(emitted);
+    uint packedRgb = at[entries + entry * AT_PIXEL_WORDS + 2u];
+    float luminance = luminaLuminance(atUnpackRgb9e5(packedRgb));
     if (!(luminance > 0.0)) return false;
-    point.emitted = emitted * exposure;
+    point.packedEmitted = packedRgb;
     point.solidAnglePdf = luminance * distance2 / (front * cosLight);
     point.radianceOverPdf = exposure * front * cosLight / distance2;
     return point.radianceOverPdf > 0.0;
@@ -147,7 +142,7 @@ bool atSamplePoint(uint light, vec3 position, vec3 geometricNormal, bool backSid
     if (light >= AT_FIRST_DYNAMIC) {
         return atSampleBlockPoint(light, position, geometricNormal, backSide, maxDist2, exposure, point, seed);
     }
-    point.emitted = vec3(0.0);
+    point.packedEmitted = 0u;
     point.distance = 0.0;
     if (light == AT_SUN) {
         point.direction = luminaSampleSunDirection(sunDirection.xyz, celestialParams.z, seed);
@@ -167,12 +162,13 @@ bool atSamplePoint(uint light, vec3 position, vec3 geometricNormal, bool backSid
 }
 
 bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoing, LuminaSurface material,
-    float remaining, int count, out AtLightSample chosen, out float ratio, inout uint seed) {
+    uint tile, float remaining, int count, int localCount, out AtLightSample chosen, out float ratio, inout uint seed) {
     chosen.light = AT_NONE;
     chosen.direction = vec3(0.0);
     chosen.distance = 0.0;
     chosen.effectivePdf = 0.0;
     chosen.misBasePdf = 0.0;
+    chosen.globalPdf = 0.0;
     chosen.emitted = vec3(0.0);
     chosen.solidAnglePdf = 0.0;
     ratio = 0.0;
@@ -188,40 +184,54 @@ bool atChooseLight(vec3 position, vec3 normal, vec3 geometricNormal, vec3 outgoi
 
     float celestialPower = atTotalCelestialPower();
     float celestialShare = atCelestialShare(celestialPower);
-    float sum = 0.0, chosenWeight = 0.0;
+    int globalCount = count - localCount;
+    float nG = float(globalCount);
+    float nL = float(localCount);
+    float sum = 0.0, chosenWeight = 0.0, chosenQSum = 0.0, chosenGlobalPdf = 0.0;
     uint chosenLight = AT_NONE;
-    uint chosenSeed = 0u;
+    AtPoint chosenPoint;
     for (int i = 0; i < count; ++i) {
-        uint light = atSelectLight(luminaNextFloat(seed), celestialPower, celestialShare);
-        float selectionPdf = atLightPdf(light, celestialPower, celestialShare);
-        if (!(selectionPdf > 0.0)) continue;
-        uint candidateSeed = seed;
+        bool localSource = i >= globalCount;
+        uint light;
+        float globalPdf;
+        float localPdf;
+        if (localSource) {
+            light = atSampleLocal(tile, luminaNextFloat(seed), localPdf);
+            globalPdf = atLightPdf(light, celestialPower, celestialShare);
+        } else {
+            light = atSelectLight(luminaNextFloat(seed), celestialPower, celestialShare);
+            globalPdf = atLightPdf(light, celestialPower, celestialShare);
+            localPdf = localCount > 0 ? atLocalPdf(tile, light) : 0.0;
+        }
+        float qSum = nG * globalPdf + nL * localPdf;
+        if (light == AT_NONE || !(qSum > 0.0)) continue;
         AtPoint point;
         if (!atSamplePoint(light, position, geometricNormal, backSide, maxDist2, exposure, sunTarget, point, seed)) continue;
         float scatteringPdf = luminaBsdfPdfPrepared(bsdfVertex, normal, outgoing, point.direction);
         if (!(scatteringPdf > 0.0)) continue;
-        float weight = point.radianceOverPdf * scatteringPdf / (selectionPdf * float(count));
+        float weight = point.radianceOverPdf * scatteringPdf / qSum;
         if (isnan(weight) || isinf(weight) || !(weight > 0.0)) continue;
         sum += weight;
         if (luminaNextFloat(seed) < weight / sum) {
             chosenLight = light;
-            chosenSeed = candidateSeed;
             chosenWeight = weight;
+            chosenQSum = qSum;
+            chosenGlobalPdf = globalPdf;
+            chosenPoint = point;
         }
     }
     if (chosenLight == AT_NONE) return false;
 
-    AtPoint point;
-    if (!atSamplePoint(chosenLight, position, geometricNormal, backSide, maxDist2, exposure, sunTarget, point, chosenSeed)) {
-        return false;
-    }
     chosen.light = chosenLight;
-    chosen.direction = point.direction;
-    chosen.distance = chosenLight >= AT_FIRST_DYNAMIC ? point.distance : remaining;
-    chosen.misBasePdf = atLightPdf(chosenLight, celestialPower, celestialShare);
-    chosen.effectivePdf = chosen.misBasePdf * float(count);
-    chosen.emitted = chosenLight >= AT_FIRST_DYNAMIC ? point.emitted : atCelestialRadiance(chosenLight, point.direction, sunTarget);
-    chosen.solidAnglePdf = point.solidAnglePdf;
+    chosen.direction = chosenPoint.direction;
+    chosen.distance = chosenLight >= AT_FIRST_DYNAMIC ? chosenPoint.distance : remaining;
+    chosen.effectivePdf = chosenQSum;
+    chosen.misBasePdf = chosenQSum / float(count);
+    chosen.globalPdf = chosenGlobalPdf;
+    chosen.emitted = chosenLight >= AT_FIRST_DYNAMIC
+        ? atUnpackRgb9e5(chosenPoint.packedEmitted) * exposure
+        : atCelestialRadiance(chosenLight, chosenPoint.direction, sunTarget);
+    chosen.solidAnglePdf = chosenPoint.solidAnglePdf;
     ratio = sum / max(chosenWeight, 1e-30);
     return chosen.solidAnglePdf > 0.0;
 }

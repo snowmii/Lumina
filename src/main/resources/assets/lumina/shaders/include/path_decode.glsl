@@ -35,12 +35,35 @@ void pathDecodeNearest(LuminaNearest nearest, vec3 origin, vec3 direction, float
     }
 }
 
-vec3 pathEvaluateInlineNee(PathVertex vertex, float remaining, bool hasContinuation, bool diffuseContinues,
-    inout uint seed) {
+float pathMisLocalShare(bool primaryMis) {
+    if ((at[AT_HISTORY_VALID] & 1u) == 0u) return 0.0;
+    int count = primaryMis ? clamp(lightParams.y, 1, 32) : clamp(min(lightParams.y, 2), 1, 32);
+    return float(atLocalCount(count)) / float(count);
+}
+
+#ifdef LUMINA_NEE_AT_WRITE_FEEDBACK
+void pathRecordFeedback(ivec2 pixel, ivec2 size, uint packedLight, float score, uint salt) {
+    if ((packedLight & AT_LIGHT_ID_MASK) == AT_NONE || !(score > 0.0) || isnan(score) || isinf(score)) return;
+    score = min(score, 1e12);
+    uint slot = at[AT_FEEDBACK_CURR] + atPixel(pixel) * 3u;
+    float total = uintBitsToFloat(at[slot + 1u]) + score;
+    uint seed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), salt);
+    if (luminaNextFloat(seed) < score / total) at[slot] = packedLight;
+    at[slot + 1u] = floatBitsToUint(min(total, 1e12));
+}
+#endif
+
+vec3 pathEvaluateInlineNeeScored(ivec2 pixel, PathVertex vertex, float remaining, bool hasContinuation,
+    bool diffuseContinues, inout uint seed, out uint feedbackLight, out float feedbackScore) {
+    feedbackLight = AT_NONE;
+    feedbackScore = 0.0;
+    int count = atCandidateCount();
+    int localCount = atLocalCount(count);
+    uint tile = localCount > 0 ? atTile(pixel) : 0u;
     AtLightSample chosen;
     float ratio;
     if (!atChooseLight(vertex.position, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
-        vertex.material, remaining, atCandidateCount(), chosen, ratio, seed)) {
+        vertex.material, tile, remaining, count, localCount, chosen, ratio, seed)) {
         return vec3(0.0);
     }
     vec3 direct = atShadeChosen(chosen, ratio, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
@@ -49,26 +72,45 @@ vec3 pathEvaluateInlineNee(PathVertex vertex, float remaining, bool hasContinuat
     vec3 transmittance = atShadowTransmittance(vertex.position, vertex.geometricNormal, chosen, remaining);
     if (transmittance == vec3(0.0)) return vec3(0.0);
     vec3 contribution = direct * transmittance;
-    return luminaFinite(contribution) ? contribution : vec3(0.0);
+    if (!luminaFinite(contribution)) return vec3(0.0);
+    float lum = luminaLuminance(max(contribution, vec3(0.0)));
+    if (lum > 0.0) {
+        float minGlobalPdf = 1.0 / float(max(at[AT_PROXY_TOTAL], 12u));
+        feedbackLight = atPackFeedbackLight(chosen.light);
+        feedbackScore = lum / (float(samplesPerPixel()) * pow(max(chosen.globalPdf, minGlobalPdf), 0.65));
+    }
+    return contribution;
 }
 
-vec3 pathEvaluateSkyMis(vec3 direction, bool lightListMis, float misPdf) {
+vec3 pathEvaluateInlineNee(ivec2 pixel, PathVertex vertex, float remaining, bool hasContinuation, bool diffuseContinues,
+    inout uint seed) {
+    uint feedbackLight;
+    float feedbackScore;
+    return pathEvaluateInlineNeeScored(pixel, vertex, remaining, hasContinuation, diffuseContinues,
+        seed, feedbackLight, feedbackScore);
+}
+
+vec3 pathEvaluateSkyMis(vec3 direction, ivec2 pixel, bool lightListMis, bool primaryMis, float misPdf) {
     vec3 skyEnv, moon, sun;
     evaluateSkyComponents(direction, skyEnv, moon, sun);
     if (!lightListMis || !atEnabled()) return skyEnv + moon + sun;
-    vec3 radiance = skyEnv * atEndpointWeight(atSkyOctant(direction), atSkyDirectionPdf(direction), misPdf);
-    if (dot(moon, moon) > 0.0) radiance += moon * atEndpointWeight(AT_MOON, atDiscPdf(), misPdf);
-    if (dot(sun, sun) > 0.0) radiance += sun * atEndpointWeight(AT_SUN, atDiscPdf(), misPdf);
+    float localShare = pathMisLocalShare(primaryMis);
+    uint tile = localShare > 0.0 ? atTile(pixel) : 0u;
+    vec3 radiance = skyEnv * atEndpointWeight(atSkyOctant(direction), atSkyDirectionPdf(direction), misPdf, tile, localShare);
+    if (dot(moon, moon) > 0.0) radiance += moon * atEndpointWeight(AT_MOON, atDiscPdf(), misPdf, tile, localShare);
+    if (dot(sun, sun) > 0.0) radiance += sun * atEndpointWeight(AT_SUN, atDiscPdf(), misPdf, tile, localShare);
     return radiance;
 }
 
-vec3 pathEvaluateEmissionMis(LuminaBounceHit hit, vec3 emitted, vec3 previousPos,
-    bool lightListMis, float misPdf) {
+vec3 pathEvaluateEmissionMis(LuminaBounceHit hit, vec3 emitted, vec3 previousPos, ivec2 pixel,
+    bool lightListMis, bool primaryMis, float misPdf) {
     if (!(dot(emitted, emitted) > 0.0) || !atEnabled() || !lightListMis) return emitted;
     float solidAnglePdf;
     uint light = atHitLight(hit, previousPos, solidAnglePdf);
     if (light == AT_NONE) return emitted;
-    return emitted * atEndpointWeight(light, solidAnglePdf, misPdf);
+    float localShare = pathMisLocalShare(primaryMis);
+    uint tile = localShare > 0.0 ? atTile(pixel) : 0u;
+    return emitted * atEndpointWeight(light, solidAnglePdf, misPdf, tile, localShare);
 }
 
 bool sharcDiffuseSurface(LuminaBounceHit hit, PathVertex vertex) {
@@ -76,8 +118,8 @@ bool sharcDiffuseSurface(LuminaBounceHit hit, PathVertex vertex) {
 }
 
 vec3 pathSharcReflectance(PathVertex vertex) {
-    vec3 spec = directionalSpecularGuide(vertex.material, vertex.shadingNormal, vertex.outgoing);
-    return vertex.material.diffuseAlbedo * vertex.material.diffuseWeight * (vec3(1.0) - spec) + spec;
+    vec3 f0 = clamp(vertex.material.specularF0, vec3(0.0), vec3(1.0));
+    return vertex.material.diffuseAlbedo * vertex.material.diffuseWeight * (vec3(1.0) - f0);
 }
 
 bool pathTrySharcFastNearest(LuminaNearest nearest, vec3 origin, vec3 dir, float footprint,
@@ -114,20 +156,22 @@ bool pathTrySharcFastNearest(LuminaNearest nearest, vec3 origin, vec3 dir, float
     vec2 inset = min(vec2(0.5) * exp2(lod) / atlasSize, (uvMax - uvMin) * 0.5);
     vec2 uvClamped = clamp(uv, uvMin + inset, uvMax - inset);
 
-    vec4 materialProps = luminaSampleMaterialLod(luminaMaterialAtlas, uvClamped, 1, lod);
+    vec4 normalAo;
+    vec4 materialProps;
+    luminaSampleMaterialLayersLod(luminaMaterialAtlas, uvClamped, lod, normalAo, materialProps);
     uint packedProperties = uint(round(materialProps.a * 255.0));
     uint metalCode = uint(round(materialProps.b * 255.0));
     if ((packedProperties & 64u) != 0u || metalCode >= 230u || materialProps.r <= 0.0
+            || (!diffuseBounce && materialProps.r < 0.25)
             || (materialProps.g > 0.0 && materialProps.g <= 254.5 / 255.0)) {
         return false;
     }
     vec4 texel = textureLod(blockAtlas, uvClamped, lod);
     vec3 tint = unpackUnorm4x8(record.frame.z).rgb;
     vec3 baseColor = luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0)));
+    if (normalAo.a < 0.999) baseColor *= clamp(normalAo.a, 0.15, 1.0);
     vec3 f0 = clamp(luminaDecodeMetalF0(metalCode, baseColor), vec3(0.0), vec3(1.0));
-    LuminaSurface mat = luminaSurfaceFromPrimary(baseColor, f0, materialProps.r, 1.0);
-    vec3 spec = directionalSpecularGuide(mat, faceN, outgoing);
-    vec3 refl = baseColor * (vec3(1.0) - spec) + spec;
+    vec3 refl = baseColor * (vec3(1.0) - f0);
     exitant = refl * sharcRadiance(entry);
     return true;
 }

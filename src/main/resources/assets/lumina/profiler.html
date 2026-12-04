@@ -9,7 +9,6 @@
 <label>Load capture <input id="file" type="file" accept=".json,application/json"></label>
 <div id="status" role="status"></div><p id="notes"></p>
 <h2>Cost by stage</h2>
-<label><input id="instrumented" type="checkbox"> Include shader-instrumented frames in stage statistics</label>
 <p>Sorted by mean elapsed time. Mean and p95 include zero for frames where an optional stage did not run. Parent totals contain their children; intervals may overlap. Do not sum rows.</p>
 <table><thead><tr><th>Stage</th><th>Mean ms</th><th>p95 ms</th><th>Max ms</th><th>Active frames</th><th>Relative mean</th></tr></thead><tbody id="costs"></tbody></table>
 <h2>CPU work and frame pacing</h2>
@@ -28,10 +27,6 @@
 <h2>Selected frame CPU intervals</h2>
 <p>Nested CPU execution scopes and waits for the selected frame. Indentation shows parent-child hierarchy. Grey bars show time outside recorded child scopes (including uninstrumented work, waits and profiling overhead). Hover a bar for offset and nanoseconds.</p>
 <div id="cpuTimeline"></div>
-<h2>Inside Taker</h2>
-<p id="takerNote"></p>
-<p>One rotating pixel per 32×32 tile on every 31st eligible frame. Ticks measure sampled invocation elapsed intervals, including stalls and divergence; they are not additive GPU wall time. Clock units are unspecified, so no nanosecond conversion is applied. Probes alter code generation and add overhead. Query steps include dielectric boundaries and are not the same as scattering bounces.</p>
-<table><thead><tr><th>Internal stage</th><th>Total ticks</th><th>Calls</th><th>Ticks / call</th><th>Relative ticks within group</th></tr></thead><tbody id="takerCosts"></tbody></table>
 <script>
 const embedded = /*CAPTURE_DATA*/null;
 let data, values, names, cpuValues;
@@ -106,77 +101,41 @@ function load(capture){
   values=[];cpuValues=[];names=[];
   $('status').textContent=`Incomplete capture: 0 / ${data.requestedFrames ?? '?'} frames`;
   $('notes').textContent=(data.completionReason || 'No eligible GI frames were recorded.')+' Start another capture and wait for the F3 Capture line to show Saved.';
-  for(const id of ['costs','cpuCosts','stage','history','timeline','cpuTimeline','takerCosts'])$(id).replaceChildren();
+  for(const id of ['costs','cpuCosts','stage','history','timeline','cpuTimeline'])$(id).replaceChildren();
   const frameControl=$('frame');frameControl.max=0;frameControl.value=0;$('frameLabel').textContent='No captured frames';
-  taker();return;
+  return;
  }
  values=data.frames.map(f=>{const v={};for(const s of f.spans)v[s.name]=(v[s.name]||0)+s.durationNs;return v});
  cpuValues=data.frames.map(f=>{const v={};for(const s of f.cpu?.spans||[])v['cpu/'+s.name]=(v['cpu/'+s.name]||0)+s.durationNs;if(Number.isFinite(f.cpu?.frameIntervalNs))v['wall/frame-interval']=f.cpu.frameIntervalNs;return v});
  names=[...new Set(data.frames.flatMap(f=>f.spans.map(s=>s.name)))];
  $('status').textContent=`${data.frames.length} RT frames · ${data.capturedAt} · timestamp period ${data.timestampPeriodNs} ns/tick · dropped spans ${data.droppedSpans}`;
  const settings=[...new Set(data.frames.filter(f=>f.settings).map(f=>`${f.settings.width}×${f.settings.height}, ${f.settings.bounces} total / ${f.settings.diffuseBounces ?? '?'} diffuse bounces, ${f.settings.samplesPerPixel} spp, NEE-AT ${f.settings.neeAt ? 'on' : 'off'} (${f.settings.neeCandidates ?? '?'} candidates), reference ${f.settings.referenceMode ? 'on' : 'off'}, RR guides ${f.settings.rrGuides ? 'on' : 'off'}`))];
- $('notes').textContent=data.measurement+' Render settings: '+(settings.join(' / ')||[...new Set((data.taker||[]).map(s=>`${s.width}×${s.height}`))].join(' / ')||'not recorded')+(settings.length>1?' — mixed settings; capture a stable run for comparison.':'');
+ $('notes').textContent=data.measurement+' Render settings: '+(settings.join(' / ')||'not recorded')+(settings.length>1?' — mixed settings; capture a stable run for comparison.':'');
  if(data.complete === false){
   $('status').textContent+=` | INCOMPLETE: ${data.frames.length} / ${data.requestedFrames} frames`;
   $('notes').textContent+=' '+(data.completionReason || 'Capture ended early.');
  }
- const eligible=values.filter((v,i)=>$('instrumented').checked||!data.frames[i].takerInstrumented);
- const stats=names.map(name=>{const a=eligible.map(v=>v[name]||0).sort((a,b)=>a-b);return {name,mean:a.reduce((a,b)=>a+b,0)/(a.length||1),p95:a[Math.ceil(a.length*.95)-1]||0,max:a[a.length-1]||0,active:eligible.filter(v=>name in v).length}}).sort((a,b)=>b.mean-a.mean);
+ const stats=names.map(name=>{const a=values.map(v=>v[name]||0).sort((a,b)=>a-b);return {name,mean:a.reduce((a,b)=>a+b,0)/(a.length||1),p95:a[Math.ceil(a.length*.95)-1]||0,max:a[a.length-1]||0,active:values.filter(v=>name in v).length}}).sort((a,b)=>b.mean-a.mean);
  $('costs').replaceChildren();const largest=stats[0].mean||1;
- for(const s of stats){const tr=document.createElement('tr');cell(tr,label(s.name)).title=s.name;cell(tr,ms(s.mean));cell(tr,ms(s.p95));cell(tr,ms(s.max));cell(tr,`${s.active}/${eligible.length}`);const b=document.createElement('span');b.className='bar';b.style.width=`${s.mean/largest*100}%`;cell(tr,'').append(b);$('costs').append(tr)}
+ for(const s of stats){const tr=document.createElement('tr');cell(tr,label(s.name)).title=s.name;cell(tr,ms(s.mean));cell(tr,ms(s.p95));cell(tr,ms(s.max));cell(tr,`${s.active}/${values.length}`);const b=document.createElement('span');b.className='bar';b.style.width=`${s.mean/largest*100}%`;cell(tr,'').append(b);$('costs').append(tr)}
  const cpuNames=[...new Set(cpuValues.flatMap(v=>Object.keys(v)))];$('cpuCosts').replaceChildren();
- const cpuStats=cpuNames.map(name=>{const a=cpuValues.filter((v,i)=>name in v&&($('instrumented').checked||!data.frames[i].takerInstrumented)).map(v=>v[name]).sort((a,b)=>a-b);return {name,mean:a.length?a.reduce((a,b)=>a+b,0)/a.length:0,p95:a.length?a[Math.ceil(a.length*.95)-1]:0,max:a.length?a[a.length-1]:0,active:a.length}}).filter(s=>s.active>0).sort((a,b)=>b.mean-a.mean);
+ const cpuStats=cpuNames.map(name=>{const a=cpuValues.filter(v=>name in v).map(v=>v[name]).sort((a,b)=>a-b);return {name,mean:a.length?a.reduce((a,b)=>a+b,0)/a.length:0,p95:a.length?a[Math.ceil(a.length*.95)-1]:0,max:a.length?a[a.length-1]:0,active:a.length}}).filter(s=>s.active>0).sort((a,b)=>b.mean-a.mean);
  const largestCpu=cpuStats[0]?.mean||1;
- for(const s of cpuStats){const tr=document.createElement('tr');cell(tr,label(s.name)).title=s.name;cell(tr,ms(s.mean));cell(tr,ms(s.p95));cell(tr,ms(s.max));cell(tr,`${s.active}/${eligible.length}`);const b=document.createElement('span');b.className='bar';b.style.width=`${s.mean/largestCpu*100}%`;b.style.background='#479dce';cell(tr,'').append(b);$('cpuCosts').append(tr)}
+ for(const s of cpuStats){const tr=document.createElement('tr');cell(tr,label(s.name)).title=s.name;cell(tr,ms(s.mean));cell(tr,ms(s.p95));cell(tr,ms(s.max));cell(tr,`${s.active}/${values.length}`);const b=document.createElement('span');b.className='bar';b.style.width=`${s.mean/largestCpu*100}%`;b.style.background='#479dce';cell(tr,'').append(b);$('cpuCosts').append(tr)}
  names.push(...cpuNames);
  $('stage').replaceChildren();for(const n of names){const o=document.createElement('option');o.value=n;o.textContent=label(n);$('stage').append(o)}
- $('stage').value=names.includes('g-gi')?'g-gi':names[0];$('frame').max=data.frames.length-1;$('frame').value=0;history();timeline();taker();
-}
-function taker(){
- const samples=data.taker||[];$('takerCosts').replaceChildren();$('takerNote').textContent=`${samples.length} completed instrumented frames. Query-pool dispatch totals remain in the charts above; this table is a separate shader-clock breakdown.`;
- if(!samples.length){
-  $('takerNote').textContent+=' No internal samples were recorded. Capture again with .\\gradlew.bat profilePipeline "-Pprofile.taker=true" and allow sampling to finish. If enabled already, check the log for shader-clock or profile-pipeline errors.';
-  return;
- }
- const stages=samples[0].stages.map((s,i)=>({name:s.name,ticks:samples.reduce((n,f)=>n+f.stages[i].ticks,0),calls:samples.reduce((n,f)=>n+f.stages[i].calls,0)}));
- const depth=s=>(s.name.length-s.name.trimStart().length)>>1;
- const steps=stages.filter(s=>s.name.startsWith('Query step'));
- const groups=[['Path stages (inclusive rows include their children)',stages.filter(s=>depth(s)===0&&!s.name.startsWith('Query step')&&!s.name.startsWith('PROBE '))]];
- stages.forEach((parent,i)=>{
-  const kids=[];
-  for(let j=i+1;j<stages.length&&depth(stages[j])>depth(parent);j++)if(depth(stages[j])===depth(parent)+1)kids.push(stages[j]);
-  if(!kids.length)return;
-  const residual={name:'Unaccounted (clock boundaries, uninstrumented work)',ticks:Math.max(0,parent.ticks-kids.reduce((n,s)=>n+s.ticks,0)),calls:0};
-  groups.push([`Inside ${parent.name.trim()} (children of its total)`,kids.concat([residual])]);
- });
- if(steps.length)groups.push(['Nearest-material query by query step',steps]);
- for(const [title,group] of groups){
-  const header=document.createElement('tr');const c=cell(header,title);c.colSpan=5;$('takerCosts').append(header);
-  const total=group.reduce((n,s)=>n+s.ticks,0)||1;
-  for(const s of group){const r=document.createElement('tr');cell(r,s.name);cell(r,s.ticks.toLocaleString());cell(r,s.calls.toLocaleString());cell(r,s.calls?(s.ticks/s.calls).toFixed(1):'—');cell(r,(s.ticks/total*100).toFixed(1)+'%');$('takerCosts').append(r)}
- }
- const probes=stages.filter(s=>s.name.startsWith('PROBE '));
- if(probes.length){
-  const header=document.createElement('tr');
-  const heading=cell(header,'Subgroup counters (sum · samples · mean per sample)');heading.colSpan=5;
-  $('takerCosts').append(header);
-  for(const s of probes){
-   const row=document.createElement('tr');
-   cell(row,s.name.slice(6));cell(row,s.ticks.toLocaleString());cell(row,s.calls.toLocaleString());
-   cell(row,s.calls?(s.ticks/s.calls).toFixed(1):'—');cell(row,'');$('takerCosts').append(row);
-  }
- }
+ $('stage').value=names.includes('g-gi')?'g-gi':names[0];$('frame').max=data.frames.length-1;$('frame').value=0;history();timeline();
 }
 function history(){
  if(!data.frames.length)return;
  const svg=$('history'),n=$('stage').value,a=values.map((v,i)=>v[n]??cpuValues[i][n]??0),max=Math.max(...a,1);svg.replaceChildren();
  const tag=(name)=>document.createElementNS('http://www.w3.org/2000/svg',name);
  const text=tag('text');text.setAttribute('x',10);text.setAttribute('y',18);text.setAttribute('fill','#a8b8cc');text.textContent=`Peak ${ms(max)} ms`;svg.append(text);
- a.forEach((v,i)=>{const r=tag('rect'),height=v/max*150;r.setAttribute('x',i/a.length*1200);r.setAttribute('y',185-height);r.setAttribute('width',Math.max(.2,1200/a.length-.5));r.setAttribute('height',Math.max(1,height));if(data.frames[i].takerInstrumented)r.style.fill='#f4b860';const t=tag('title');t.textContent=`Frame ${data.frames[i].id}: ${v} ns (${ms(v)} ms)${data.frames[i].takerInstrumented?' · shader probes':''}`;r.append(t);r.onclick=()=>{$('frame').value=i;timeline()};svg.append(r)});
+ a.forEach((v,i)=>{const r=tag('rect'),height=v/max*150;r.setAttribute('x',i/a.length*1200);r.setAttribute('y',185-height);r.setAttribute('width',Math.max(.2,1200/a.length-.5));r.setAttribute('height',Math.max(1,height));const t=tag('title');t.textContent=`Frame ${data.frames[i].id}: ${v} ns (${ms(v)} ms)`;r.append(t);r.onclick=()=>{$('frame').value=i;timeline()};svg.append(r)});
 }
 function timeline(){
  if(!data.frames.length)return;
- const f=data.frames[+$('frame').value];$('frameLabel').textContent=`${+$('frame').value+1}/${data.frames.length} (ID ${f.id})${f.takerInstrumented?' · SHADER PROBES':''}`;$('timeline').replaceChildren();
+ const f=data.frames[+$('frame').value];$('frameLabel').textContent=`${+$('frame').value+1}/${data.frames.length} (ID ${f.id})`;$('timeline').replaceChildren();
  const accels=data.frames.filter(f=>f.accel).map(f=>f.accel);
  if(accels.length){
   const avg=fn=>accels.reduce((n,a)=>n+fn(a),0)/accels.length;
@@ -229,6 +188,5 @@ function uncoveredIntervals(parent,children){
 }
 $('file').onchange=async e=>{try{load(JSON.parse(await e.target.files[0].text()))}catch(error){$('status').textContent=error.message}};
 $('stage').onchange=history;$('frame').oninput=timeline;
-$('instrumented').onchange=()=>load(data);
 if(embedded)load(embedded);
 </script></html>

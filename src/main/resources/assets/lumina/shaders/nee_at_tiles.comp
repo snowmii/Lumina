@@ -1,0 +1,142 @@
+#version 460
+layout(local_size_x = 64) in;
+#define LUMINA_NEE_AT_WRITE_FEEDBACK
+#include "include/path_trace_interface.glsl"
+#include "include/nee_at_data.glsl"
+layout(constant_id = 0) const int tilePhase = 0;
+
+const int LOW_CELL_PIXELS = 2;
+const int BLEND_MARGIN = 1;
+const uint LOW_GROUP_CELLS = 8u;
+const uint LOW_GROUP_PIXELS = LOW_GROUP_CELLS * uint(LOW_CELL_PIXELS);
+const uint BLEND_WINDOW = LOW_GROUP_PIXELS + 2u * uint(BLEND_MARGIN);
+
+shared uint tileScan[64];
+shared uint windowLights[BLEND_WINDOW * BLEND_WINDOW];
+shared float windowWeights[BLEND_WINDOW * BLEND_WINDOW];
+shared float sharedCelPower;
+shared float sharedCelShare;
+
+uint insertOneBit(uint value, uint bit) {
+    uint mask = bit - 1u;
+    return ((value & ~mask) << 1u) | (value & mask) | bit;
+}
+
+void sortLights(uint size, uint lane) {
+    for (uint k = 2u; k <= size; k <<= 1u) {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+            if (lane < size / 2u) {
+                uint right = insertOneBit(lane, j);
+                uint left = right ^ (k == 2u * j ? k - 1u : j);
+                uint a = tileScan[left], b = tileScan[right];
+                tileScan[left] = min(a, b);
+                tileScan[right] = max(a, b);
+            }
+            barrier();
+        }
+    }
+}
+
+uint mirrorCoordinate(int p, uint size) {
+    int period = int(size * 2u);
+    int q = (p % period + period) % period;
+    return uint(q < int(size) ? q : period - 1 - q);
+}
+
+ivec2 mirrorPixel(ivec2 p) { return ivec2(mirrorCoordinate(p.x, at[AT_WIDTH]), mirrorCoordinate(p.y, at[AT_HEIGHT])); }
+
+AtFeedback readReprojectedPixel(ivec2 pixel) {
+    pixel = clamp(pixel, ivec2(0), ivec2(atSize()) - 1);
+    float depth = imageLoad(outputDepth, pixel).r;
+    uint previous;
+    if (!atReprojectFeedback(pixel, depth, previous)) return atEmptyFeedback();
+    return atReadFeedback(at[AT_FEEDBACK_PREV], previous, 3u, true);
+}
+
+void blendLowFeedback(uint lane) {
+    uvec2 lowSize = (atSize() + 1u) >> 1u;
+    ivec2 windowOrigin = ivec2(gl_WorkGroupID.xy * LOW_GROUP_PIXELS) - BLEND_MARGIN;
+    for (uint i = lane; i < BLEND_WINDOW * BLEND_WINDOW; i += gl_WorkGroupSize.x) {
+        AtFeedback history = readReprojectedPixel(windowOrigin + ivec2(i % BLEND_WINDOW, i / BLEND_WINDOW));
+        windowLights[i] = history.light;
+        windowWeights[i] = history.weight;
+    }
+    barrier();
+    ivec2 local = ivec2(lane % LOW_GROUP_CELLS, lane / LOW_GROUP_CELLS);
+    ivec2 lowPixel = ivec2(gl_WorkGroupID.xy * LOW_GROUP_CELLS) + local;
+    if (any(greaterThanEqual(uvec2(lowPixel), lowSize))) return;
+    AtFeedback blended = atEmptyFeedback();
+    uint seed = luminaPixelSeed(uvec2(lowPixel), lowSize.x, uint(samplingInfo.y), 0x1A6u);
+    for (int y = -BLEND_MARGIN; y < LOW_CELL_PIXELS + BLEND_MARGIN; ++y) {
+        for (int x = -BLEND_MARGIN; x < LOW_CELL_PIXELS + BLEND_MARGIN; ++x) {
+            bool core = x >= 0 && y >= 0 && x < LOW_CELL_PIXELS && y < LOW_CELL_PIXELS;
+            ivec2 c = local * LOW_CELL_PIXELS + BLEND_MARGIN + ivec2(x, y);
+            uint idx = uint(c.y) * BLEND_WINDOW + uint(c.x);
+            atFeedbackAdd(blended, windowLights[idx], windowWeights[idx] * (core ? 1.0 : AT_HISTORY_DROPOFF), seed);
+        }
+    }
+    atWriteFeedback(at[AT_LOW_FEEDBACK], uint(lowPixel.y) * lowSize.x + uint(lowPixel.x), 2u, blended);
+}
+
+void buildTileTable(uint lane) {
+    if (lane == 0u) {
+        float cel = atTotalCelestialPower();
+        sharedCelPower = cel;
+        sharedCelShare = atCelestialShare(cel);
+    }
+    barrier();
+    uvec2 tile = gl_WorkGroupID.xy;
+    uint tilesX = at[AT_TILES_X];
+    uint lowWidth = (at[AT_WIDTH] + 1u) >> 1u;
+    ivec2 topLeft = ivec2(tile * 8u) - atJitter();
+    uint light;
+    if (lane < 32u) {
+        uint row = lane >> 2u;
+        uint col = ((lane & 3u) << 1u) | ((row ^ uint(samplingInfo.y)) & 1u);
+        ivec2 p = mirrorPixel(topLeft + ivec2(int(col), int(row)));
+        uint seedA = luminaPixelSeed(uvec2(p), at[AT_WIDTH], uint(samplingInfo.y), 0x123u);
+        AtFeedback a = readReprojectedPixel(p);
+        AtFeedback lowA = atReadFeedback(at[AT_LOW_FEEDBACK], uint(p.y / 2) * lowWidth + uint(p.x / 2), 2u, false);
+        atFeedbackAdd(a, lowA.light, lowA.weight * AT_HISTORY_DROPOFF, seedA);
+        light = a.light & AT_LIGHT_ID_MASK;
+        if (light == AT_NONE) light = atSelectLight(luminaNextFloat(seedA), sharedCelPower, sharedCelShare);
+    } else {
+        uint seedB = luminaPcgHash((tile.x + tile.y * tilesX) ^ (lane * 747796405u) ^ (uint(samplingInfo.y) * 97u));
+        ivec2 q = mirrorPixel(ivec2(vec2(topLeft) + 4.0 + (vec2(luminaNextFloat(seedB), luminaNextFloat(seedB)) - 0.5) * 32.0 + 0.5));
+        AtFeedback b = atReadFeedback(at[AT_LOW_FEEDBACK], uint(q.y / 2) * lowWidth + uint(q.x / 2), 2u, false);
+        light = b.light & AT_LIGHT_ID_MASK;
+        if (light == AT_NONE) light = atSelectLight(luminaNextFloat(seedB), sharedCelPower, sharedCelShare);
+    }
+
+    tileScan[lane] = light;
+    barrier();
+    sortLights(64u, lane);
+
+    uint sortedLight = tileScan[lane];
+    uint first = lane;
+    if (lane > 0u && tileScan[lane - 1u] == sortedLight) {
+        uint lo = 0u, hi = lane;
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1u;
+            if (tileScan[mid] < sortedLight) lo = mid + 1u; else hi = mid;
+        }
+        first = lo;
+    }
+    uint upper = lane + 1u;
+    if (lane < 63u && tileScan[lane + 1u] == sortedLight) {
+        uint lo = lane + 1u, hi = 64u;
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1u;
+            if (tileScan[mid] <= sortedLight) lo = mid + 1u; else hi = mid;
+        }
+        upper = lo;
+    }
+    uint destination = at[AT_TILES] + (tile.y * tilesX + tile.x) * 64u;
+    at[destination + lane] = sortedLight | ((upper - first) << AT_TILE_COUNT_SHIFT);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (tilePhase == 0) blendLowFeedback(lane);
+    else buildTileTable(lane);
+}

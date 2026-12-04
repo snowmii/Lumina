@@ -17,8 +17,10 @@ public abstract class WindowMixin {
         index = 3
     )
     private long lumina$headlessBenchWindowFlags(final long flags) {
-        if (System.getProperty("lumina.reference.directory") == null) return flags;
-        if (Boolean.getBoolean("lumina.reference.showWindow")) return flags;
+        final boolean isRef = System.getProperty("lumina.reference.directory") != null;
+        final boolean isBench = System.getProperty("lumina.bench.port") != null;
+        if (!isRef && !isBench) return flags;
+        if (Boolean.getBoolean("lumina.reference.showWindow") || Boolean.getBoolean("lumina.bench.showWindow")) return flags;
         return flags | SDLVideo.SDL_WINDOW_HIDDEN | SDLVideo.SDL_WINDOW_NOT_FOCUSABLE;
     }
 }

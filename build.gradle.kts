@@ -84,6 +84,7 @@ loom {
     runs {
         create("profilePipeline") { client() }
         create("reference") { client() }
+        create("benchDaemon") { client() }
     }
 }
 
@@ -103,7 +104,7 @@ fun JavaExec.forwardProperty(gradleProp: String, sysProp: String = gradleProp) {
 }
 
 tasks.withType<JavaExec>()
-    .matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" || it.name == "runReference" }
+    .matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" || it.name == "runReference" || it.name == "runBenchDaemon" }
     .configureEach {
         workingDir = layout.projectDirectory.dir("run").asFile
         dependsOn(mcDlssBuild.task(":streamline:provisionStreamlineSdk"))
@@ -164,9 +165,16 @@ tasks.withType<JavaExec>()
             systemProperty("lumina.reference.directory", layout.buildDirectory.dir("reports/reference").get().asFile.absolutePath)
             for (refProp in listOf(
                 "frames", "measure", "warmup", "settleSeconds", "perf", "time", "views",
-                "configs", "motion", "strafe", "strafeFrames", "freeze", "showWindow", "saveMovingRaw",
+                "configs", "motion", "strafe", "strafeFrames", "freeze", "advanceTime", "showWindow", "saveMovingRaw",
             )) {
                 forwardProperty("reference.$refProp", "lumina.reference.$refProp")
             }
+        }
+
+        if (name == "runBenchDaemon") {
+            val world = providers.gradleProperty("bench.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
+            args("--quickPlaySingleplayer", world)
+            systemProperty("lumina.bench.port", providers.gradleProperty("bench.port").getOrElse("17945"))
+            forwardProperty("bench.showWindow", "lumina.bench.showWindow")
         }
     }

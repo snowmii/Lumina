@@ -169,6 +169,7 @@ object LuminaFrameProfiler {
     fun beginFrame() {
         val now = System.nanoTime()
         ReferenceScenario.tick(now)
+        BenchDaemon.tick(now)
         if (streamingScenario && StreamingProfileScenario.tick(now)) {
             capture?.finish("Timed streaming verification finished")
             net.minecraft.client.Minecraft.getInstance().stop()
@@ -186,7 +187,7 @@ object LuminaFrameProfiler {
         hud = activeHud
         hudThisFrame = activeHud != null
         observingThisFrame = capture?.isActive == true || hudThisFrame
-        measuringThisFrame = observingThisFrame || ReferenceScenario.active || jfrFrames
+        measuringThisFrame = observingThisFrame || ReferenceScenario.active || BenchDaemon.measuringGpu || jfrFrames
         val frameId = frame++
         if (!measuringThisFrame) return
         if (observingThisFrame) {
@@ -208,6 +209,11 @@ object LuminaFrameProfiler {
             if (ReferenceScenario.active) {
                 for (span in snapshot.spans) {
                     if (span.domain == ProfileSpan.Domain.GPU) ReferenceScenario.recordGpu(span.label.name, span.durationNanos)
+                }
+            }
+            if (BenchDaemon.measuringGpu) {
+                for (span in snapshot.spans) {
+                    if (span.domain == ProfileSpan.Domain.GPU) BenchDaemon.recordGpu(span.label.name, span.durationNanos)
                 }
             }
             activeHud?.record(now, frameId, interval, snapshot)

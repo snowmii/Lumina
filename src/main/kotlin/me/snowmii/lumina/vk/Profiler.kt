@@ -195,7 +195,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         stack.addLast(state)
         val firstQuery = slot * 2
         VK12.vkResetQueryPool(context.requireVkDevice(), queryPool, firstQuery, 2)
-        VK10.vkCmdWriteTimestamp(commandBuffer, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool, firstQuery)
+        VK10.vkCmdWriteTimestamp(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, firstQuery)
         return state
     }
 

@@ -1,13 +1,12 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.vk.copyImageToBuffer
 import me.snowmii.lumina.vk.AsyncGpuReadback
 import me.snowmii.lumina.vk.GpuBarriers
 import me.snowmii.lumina.vk.GpuCompletionToken
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
-import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
@@ -54,14 +53,8 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
             command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
         )
-        MemoryStack.stackPush().use { stack ->
-            val region = VkBufferImageCopy.calloc(1, stack)
-            region[0].imageSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)
-            region[0].imageExtent().set(width, height, 1)
-            for ((index, source) in sources.withIndex()) {
-                region[0].bufferOffset(index.toLong() * width * height * 8)
-                VK10.vkCmdCopyImageToBuffer(command, source.image, VK10.VK_IMAGE_LAYOUT_GENERAL, buffer.handle, region)
-            }
+        for ((index, source) in sources.withIndex()) {
+            command.copyImageToBuffer(source.image, buffer.handle, index.toLong() * width * height * 8, width, height)
         }
         recordedImages = sources.size
         buffer.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)

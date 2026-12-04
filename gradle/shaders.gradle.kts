@@ -79,6 +79,7 @@ val waveSteps = listOf(
 
 val productionShaderTasks = listOf(
     registerComputeShader("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
+    registerComputeShader("compileNeeAtTilesShader", "nee_at_tiles.comp"),
     registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
     registerComputeShader("compileSharcUpdateShader", "sharc_update.comp"),
     registerComputeShader("compileSharcResolveShader", "sharc_resolve.comp"),

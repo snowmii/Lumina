@@ -8,8 +8,8 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.LuminaConfig;
-import me.snowmii.lumina.SelfMode;
+import me.snowmii.lumina.setting.LuminaConfig;
+import me.snowmii.lumina.setting.SelfMode;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import net.minecraft.client.Camera;
@@ -126,8 +126,9 @@ public abstract class GameRendererMixin {
     @Inject(method = "renderLevel", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/GameRenderer;render3dHud(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
-        if (!Lumina.skipsWorldRaster()) return;
         var target = ((GameRenderer) (Object) this).mainRenderTarget();
+        me.snowmii.lumina.debug.BenchDaemon.capturePreHudOutput(target);
+        if (!Lumina.skipsWorldRaster()) return;
         ((WorldOverlayRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
     }
 

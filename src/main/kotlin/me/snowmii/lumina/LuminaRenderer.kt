@@ -10,7 +10,6 @@ import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.FeatureScene
-import me.snowmii.lumina.engine.accel.HardwareRaySupport
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.geometry.FeatureCapture
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
@@ -23,6 +22,8 @@ import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.Pipelines
 import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
+import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
@@ -56,6 +57,7 @@ class LuminaRenderer {
     private var targets: Target? = null
     var frameIndex = 0
         private set
+    var tracedLastFrame = false
     private val levelProjectionMatrix = Matrix4f()
     private val rainWetness = RainWetness()
     private var projectionCaptured = false
@@ -77,6 +79,7 @@ class LuminaRenderer {
         projectionCaptured = false
         overlayDepthRequested = false
         overlayDepthReady = false
+        HardwarePathTracer.discardGuides()
     }
 
     fun requestOverlayDepth() {
@@ -108,11 +111,10 @@ class LuminaRenderer {
     }
 
     private fun renderProfiled() {
-        Lumina.guides = null
         val target = mc.gameRenderer.mainRenderTarget()
         val color = target.colorTextureView ?: return
         val replaceRaster = Lumina.skipsWorldRaster()
-        val outputWidth = if (Lumina.mcDlssLoaded) DLSSIntegration.upscalingOutputWidth() else null
+        val outputWidth = if (Lumina.dlssLoaded) DLSSIntegration.upscalingOutputWidth() else null
         val sceneDepth = target.depthTextureView.takeIf { outputWidth != null && replaceRaster }
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
@@ -123,7 +125,7 @@ class LuminaRenderer {
         val skylight = if (hasSkyLight) Skylight.forFrame(currentFrameIndex, sunAngleRadians) else Skylight.NO_SKYLIGHT
         HardwarePathTracer.pollExposure()
         LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
-        if (Lumina.mcDlssLoaded) {
+        if (Lumina.dlssLoaded) {
             DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
             DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
         }
@@ -160,13 +162,12 @@ class LuminaRenderer {
         if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             val viewer = capture?.viewerEntity
             val selfMode = if (viewer != null && viewer === mc.player) LuminaConfig.selfMode else SelfMode.LIGHTING_ONLY
-            features.computePoseBounds = Lumina.accelDebugVisible()
             TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode)
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
             pendingHistoryReset.set(true)
-            HardwareRaySupport.lastGiverTakerHardware = false
+            tracedLastFrame = false
             if (replaceRaster) clearColor(color.texture())
             return
         }
@@ -220,14 +221,13 @@ class LuminaRenderer {
             }
         } else false
         overlayDepthReady = giUsed && overlayDepthRequested
-        HardwareRaySupport.lastGiverTakerHardware = giUsed
+        tracedLastFrame = giUsed
         if (!giUsed) {
             pendingHistoryReset.set(true)
             if (replaceRaster) clearColor(color.texture())
         } else if (replaceRaster) {
             if (sceneDepth != null) HardwarePathTracer.copyOverlayDepth(sceneDepth)
             if (outputWidth != null && consumeHistoryReset()) DLSSIntegration.requestHistoryReset()
-            Lumina.guides = HardwarePathTracer.lastDirectGuides
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use {
                 LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
                     compositeToMain(color, noisy)
@@ -268,11 +268,10 @@ class LuminaRenderer {
         TerrainAccel.invalidate(terrain)
     }
 
-    fun accelDebugSnapshot() = TerrainAccel.debugSnapshot(terrain)
-
     internal fun terrainQueuedPacketBytes(): Long = terrain.queuedPacketBytes()
 
     fun onLevelChange(newLevel: ClientLevel?) {
+        tracedLastFrame = false
         features.onLevelChange(newLevel)
         LuminaExposure.reset()
         requestHistoryReset()
@@ -333,7 +332,6 @@ class LuminaRenderer {
         width = newWidth
         height = newHeight
         val newTargets = Target("NoisyColor", GpuFormat.RGBA16_FLOAT, width, height)
-        Lumina.guides = null
         targets = newTargets
         return newTargets
     }

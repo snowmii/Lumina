@@ -11,7 +11,9 @@ import org.spongepowered.asm.mixin.injection.At;
 public abstract class FramerateLimitTrackerMixin {
     @Unique
     private static final boolean lumina$unattendedBench =
-        System.getProperty("lumina.reference.directory") != null || System.getProperty("lumina.profile.directory") != null;
+        System.getProperty("lumina.reference.directory") != null
+            || System.getProperty("lumina.profile.directory") != null
+            || System.getProperty("lumina.bench.port") != null;
 
     @ModifyReturnValue(method = "getThrottleReason", at = @At("RETURN"))
     private FramerateThrottleReason lumina$noIdleThrottleInBenches(FramerateThrottleReason reason) {

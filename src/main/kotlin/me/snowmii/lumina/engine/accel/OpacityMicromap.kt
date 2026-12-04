@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.vk.TriangleExtension
 import me.snowmii.lumina.vk.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanMemory
 import org.lwjgl.system.MemoryStack
@@ -56,6 +57,13 @@ internal fun attachOpacityMicromap(
     opacity.indexBuffer().deviceAddress(indexAddress)
     triangles.pNext(opacity.address())
 }
+
+internal fun opacityExtension(data: OpacityMicromapData, handle: Long, indicesAddress: Long) =
+    TriangleExtension { stack, triangles, geometry, firstTriangle ->
+        attachOpacityMicromap(
+            stack, triangles, data, geometry, handle, indicesAddress + firstTriangle * Int.SIZE_BYTES.toLong(),
+        )
+    }
 
 private fun fillMicromapBuildInfo(stack: MemoryStack, info: VkMicromapBuildInfoEXT, count: Int) {
     info.sType(VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT).type(VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT)

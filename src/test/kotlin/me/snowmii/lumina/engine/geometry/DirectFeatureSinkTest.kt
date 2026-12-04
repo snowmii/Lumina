@@ -270,7 +270,7 @@ class DirectFeatureSinkTest {
         val records = mesh.opaque.tailRecords
         val recordedTint = TriangleRecord.tint(records, 0)
         assertEquals(ARGB.red(tint), recordedTint and 0xFF)
-        assertTrue(mesh.bounds().minZ > 0.0)
+        assertTrue(mesh.opaque.tailVertices[2] > 0f)
         assertEquals(1f, TriangleRecord.emission(records, 0))
     }
 
@@ -334,7 +334,6 @@ class DirectFeatureSinkTest {
                 capture { submitVertices(it, bulk = true) },
             )) {
                 assertEquals(reference.opaque.isEmpty, captured.opaque.isEmpty)
-                assertEquals(reference.bounds(), captured.bounds())
                 val expected = reference.nonOpaque
                 val actual = captured.nonOpaque
                 assertEquals(0, actual.quadCount)

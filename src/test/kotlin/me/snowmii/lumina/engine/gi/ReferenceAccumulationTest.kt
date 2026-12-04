@@ -42,12 +42,14 @@ class ReferenceAccumulationTest {
     @Test
     fun cameraDeltaSurvivesAnAnchorChange() {
         val old = cameraFrame()
-        val history = CameraTranslationHistory()
-        history.submitted(old)
+        val reprojection = NeeAtReprojection()
+        reprojection.submitted(old)
         val shifted = old.copy(currentSectionX = 1_800_001, cameraOffset = Vector3f(0f, 0f, 0f), frameIndex = 2)
-        assertEquals(.25f, history.delta(shifted).x(), 0f)
-        history.invalidate()
-        assertEquals(0f, history.delta(shifted).x(), 0f)
+        reprojection.matrix(shifted)
+        assertEquals(.25f, reprojection.cameraDelta.x(), 0f)
+        reprojection.invalidate()
+        reprojection.matrix(shifted)
+        assertEquals(0f, reprojection.cameraDelta.x(), 0f)
     }
 
     private fun cameraFrame(): PathTraceFrame {

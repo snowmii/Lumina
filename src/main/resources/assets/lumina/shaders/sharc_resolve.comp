@@ -20,12 +20,8 @@ bool sharcChanged(uint k0, uint k1) {
     return false;
 }
 
-bool sharcTrusted(vec3 historyR, float historyN, float historySquares) {
-    if (historyN < 2.0) return false;
-    float mean = luminaLuminance(historyR) / historyN;
-    if (mean <= 1.0e-9) return historyN >= float(SHARC_ACCUMULATION_FRAMES);
-    float variance = max(historySquares / historyN - mean * mean, 0.0);
-    return variance <= mean * mean * (historyN - 1.0);
+bool sharcTrusted(float historyN) {
+    return historyN >= SHARC_MIN_SAMPLES;
 }
 
 void evictSharcCell(uint base) {
@@ -65,24 +61,23 @@ void main() {
         }
     }
     vec3 r = vec3(sharcFloat[b + 8u], sharcFloat[b + 9u], sharcFloat[b + 10u]);
-    float squares = sharcFloat[b + 7u];
     vec3 historyR = vec3(sharcFloat[b + 11u], sharcFloat[b + 12u], sharcFloat[b + 13u]);
     float historyN = sharcFloat[b + 14u];
-    float historySquares = sharcFloat[b + 15u];
     if (changed) {
         historyR = vec3(0.0);
         historyN = 0.0;
-        historySquares = 0.0;
     }
-    if (count > 0u && !any(isnan(r)) && !any(isinf(r)) && !isnan(squares) && !isinf(squares)) {
-        float keep = 1.0 - 1.0 / float(SHARC_ACCUMULATION_FRAMES);
-        historyR = historyR * keep + r;
-        historyN = historyN * keep + float(count);
-        historySquares = historySquares * keep + squares;
+    if (count > 0u && !any(isnan(r)) && !any(isinf(r))) {
+        historyR += r;
+        historyN += float(count);
+        if (historyN > SHARC_MAX_HISTORY_SAMPLES) {
+            float scale = SHARC_MAX_HISTORY_SAMPLES / historyN;
+            historyR *= scale;
+            historyN = SHARC_MAX_HISTORY_SAMPLES;
+        }
         idle = 0u;
     }
     sharc[b + 6u] = 0u;
-    sharc[b + 7u] = 0u;
     sharc[b + 8u] = 0u;
     sharc[b + 9u] = 0u;
     sharc[b + 10u] = 0u;
@@ -90,10 +85,9 @@ void main() {
     sharcFloat[b + 3u] = resolved.r;
     sharcFloat[b + 4u] = resolved.g;
     sharcFloat[b + 5u] = resolved.b;
-    sharc[b + 2u] = (idle << 16u) | (sharcTrusted(historyR, historyN, historySquares) ? SHARC_TRUSTED : 0u);
+    sharc[b + 2u] = (idle << 16u) | (sharcTrusted(historyN) ? SHARC_TRUSTED : 0u);
     sharcFloat[b + 11u] = historyR.r;
     sharcFloat[b + 12u] = historyR.g;
     sharcFloat[b + 13u] = historyR.b;
     sharcFloat[b + 14u] = historyN;
-    sharcFloat[b + 15u] = historySquares;
 }

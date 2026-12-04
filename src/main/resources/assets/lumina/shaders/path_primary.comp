@@ -4,6 +4,7 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 8, local_size_y = 8) in;
 #define LUMINA_FLAG_SHADOW_PROXIES
+#define LUMINA_NEE_AT_WRITE_FEEDBACK
 #include "include/path_wave.glsl"
 #include "include/path_dielectric.glsl"
 #include "include/path_decode.glsl"
@@ -12,6 +13,27 @@ PathVertex missVertex() {
     PathVertex vertex;
     vertex.valid = false;
     return vertex;
+}
+
+void writeEmptyFeedback(ivec2 pixel) {
+    if (!atEnabled() || stepSample() != 0u) return;
+    uint slot = at[AT_FEEDBACK_CURR] + atPixel(pixel) * 3u;
+    atWriteFeedback(at[AT_FEEDBACK_CURR], atPixel(pixel), 3u, atEmptyFeedback());
+    at[slot + 2u] = 0u;
+}
+
+void writePrimaryFeedback(ivec2 pixel, ivec2 size, float primaryDepth, uint feedbackLight, float feedbackScore) {
+    if (!atEnabled()) return;
+    if (stepSample() == 0u) {
+        uint fbSeed = luminaPixelSeed(uvec2(pixel), uint(size.x), uint(samplingInfo.y), 0xF3D0u);
+        AtFeedback fb = atReadReprojectedFeedback(pixel, primaryDepth, fbSeed);
+        if (feedbackScore > 0.0) atFeedbackAdd(fb, feedbackLight, feedbackScore, fbSeed);
+        uint idx = atPixel(pixel);
+        atWriteFeedback(at[AT_FEEDBACK_CURR], idx, 3u, fb);
+        at[at[AT_FEEDBACK_CURR] + idx * 3u + 2u] = floatBitsToUint(primaryDepth);
+    } else if (feedbackScore > 0.0) {
+        pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, 0xF3D0u + stepSample());
+    }
 }
 
 void writeMissGuides(ivec2 pixel, ivec2 size, vec3 throughput, bool hadTir, bool crossedDielectric, float aux) {
@@ -122,9 +144,13 @@ void main() {
 
         if (!surfaceValid) {
             writeMissGuides(pixel, size, throughput, hadTir, crossedDielectric, aux);
+            writeEmptyFeedback(pixel);
             pathStoreVec3(PATH_RADIANCE, throughput * evaluateSky(direction));
         } else {
             writeSurfaceGuides(pixel, size, vertex, throughput, hadTir, crossedDielectric, aux);
+            float feedbackDepth = crossedDielectric && !hadTir
+                ? imageLoad(outputDepth, pixel).r
+                : primaryFeedbackDepth(vertex);
 
             uint seed = storedCamera
                 ? pathLoad(PATH_SEED)
@@ -163,6 +189,7 @@ void main() {
                     pathStore(PATH_CONE, packHalf2x16(vec2(max(coneSpread, 0.25), coneWidth)));
                     pathStore(PATH_FLAGS, inMedium ? PATH_IN_MEDIUM : 0u);
                     walkPending = true;
+                    writePrimaryFeedback(pixel, size, feedbackDepth, AT_NONE, 0.0);
                 } else {
                     neeScale = pWalk >= 1.0 - 1.0e-6 ? 0.0 : 1.0 / (1.0 - pWalk);
                 }
@@ -170,11 +197,14 @@ void main() {
 
             if (!walkPending) {
                 bool currentNee = atEnabled() && !luminaExactDelta(vertex.material);
+                uint feedbackLight = AT_NONE;
+                float feedbackScore = 0.0;
                 if (currentNee && neeScale > 0.0) {
-                    vec3 direct = pathEvaluateInlineNee(vertex, max(traceParams.x, 0.001),
-                        hasContinuation, diffuseContinues, seed);
+                    vec3 direct = pathEvaluateInlineNeeScored(pixel, vertex, max(traceParams.x, 0.001),
+                        hasContinuation, diffuseContinues, seed, feedbackLight, feedbackScore);
                     if (luminaFinite(direct)) radiance += throughput * neeScale * direct;
                 }
+                writePrimaryFeedback(pixel, size, feedbackDepth, feedbackLight, feedbackScore);
                 pathStoreVec3(PATH_RADIANCE, radiance);
 
                 if (hasContinuation) {
@@ -182,7 +212,8 @@ void main() {
                     if (s.pdf > 0.0) {
                         throughput *= s.f * abs(dot(vertex.shadingNormal, s.direction)) / s.pdf;
                         if (luminaFinite(throughput) && max(max(throughput.r, throughput.g), throughput.b) > 0.0) {
-                            uint misFlags = currentNee && neeScale > 0.0 && s.misPdf > 0.0 ? PATH_LIGHT_LIST_MIS : 0u;
+                            uint misFlags = currentNee && neeScale > 0.0 && s.misPdf > 0.0
+                                ? (PATH_LIGHT_LIST_MIS | PATH_PRIMARY_MIS) : 0u;
                             nextOrigin = luminaOffsetRayOrigin(vertex.position, vertex.geometricNormal, s.direction);
                             nextDir = s.direction;
                             nextCone = vec2(s.specular ? coneSpread : max(coneSpread, 0.25), coneWidth);
@@ -215,6 +246,8 @@ void main() {
                 guideUnfolded = vertex.distance;
             }
         }
+    } else if (inBounds) {
+        writeEmptyFeedback(pixel);
     }
 
     pathAppendRefl(emitRefl, pixel, nextFlags, nextSeed, nextOrigin, nextDir,

@@ -7,20 +7,18 @@ import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import net.minecraft.core.SectionPos
-import net.minecraft.world.phys.AABB
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 
 /** Views the grouped owner data until the source is cleared. */
 internal class FeatureBuildPacket(
     val geometries: List<BlasGeometry>,
-    val bounds: AccelDebugBlas,
+    val triangleCount: Int,
     val posePlans: List<GpuPoseBucketPlan>,
     val particlePlan: GpuParticlePlan?,
     private val source: FeatureGeometryGroups,
     val origin: Long,
 ) {
-    val triangleCount = bounds.triangleCount
     val vertexBytes = TerrainLayout.VERTEX_BYTES * TerrainLayout.VERTICES_PER_TRIANGLE * triangleCount
     val recordBytes = geometries.sumOf(BlasGeometry::recordBytes)
 
@@ -64,38 +62,16 @@ internal class FeatureGeometryGroups {
     private val opaqueGroup = MaterialParts(opaque = true)
     private val nonOpaqueGroup = MaterialParts(opaque = false)
     private val activeGroups = listOf(opaqueGroup, nonOpaqueGroup)
-    private var minX = Double.POSITIVE_INFINITY
-    private var minY = Double.POSITIVE_INFINITY
-    private var minZ = Double.POSITIVE_INFINITY
-    private var maxX = Double.NEGATIVE_INFINITY
-    private var maxY = Double.NEGATIVE_INFINITY
-    private var maxZ = Double.NEGATIVE_INFINITY
-    private var computePoseBounds = false
-
     fun clear() {
         if (opaqueGroup.isEmpty && nonOpaqueGroup.isEmpty) return
         opaqueGroup.clear()
         nonOpaqueGroup.clear()
-        minX = Double.POSITIVE_INFINITY
-        minY = Double.POSITIVE_INFINITY
-        minZ = Double.POSITIVE_INFINITY
-        maxX = Double.NEGATIVE_INFINITY
-        maxY = Double.NEGATIVE_INFINITY
-        maxZ = Double.NEGATIVE_INFINITY
-        computePoseBounds = false
     }
 
     fun addStream(stream: DirectFeatureStream) {
         if (stream.triangleCount == 0) return
         addBucket(opaqueGroup, stream, stream.opaque)
         addBucket(nonOpaqueGroup, stream, stream.nonOpaque)
-        val bounds = stream.bounds()
-        minX = minOf(minX, stream.originX + bounds.minX)
-        minY = minOf(minY, stream.originY + bounds.minY)
-        minZ = minOf(minZ, stream.originZ + bounds.minZ)
-        maxX = maxOf(maxX, stream.originX + bounds.maxX)
-        maxY = maxOf(maxY, stream.originY + bounds.maxY)
-        maxZ = maxOf(maxZ, stream.originZ + bounds.maxZ)
     }
 
     private fun addBucket(group: MaterialParts, stream: DirectFeatureStream, bucket: DirectMaterialBucket) {
@@ -105,8 +81,7 @@ internal class FeatureGeometryGroups {
         group.tailCount += bucket.tailCount
     }
 
-    fun includePoses(stream: GpuPoseStream, computeBounds: Boolean = false) {
-        computePoseBounds = computeBounds
+    fun includePoses(stream: GpuPoseStream) {
         if (stream.opaque.count > 0) opaqueGroup.poseBucket = stream.opaque
         if (stream.nonOpaque.count > 0) nonOpaqueGroup.poseBucket = stream.nonOpaque
         if (stream.particles.count > 0) nonOpaqueGroup.particleBucket = stream.particles
@@ -140,31 +115,7 @@ internal class FeatureGeometryGroups {
             triangles += group.triangleCount
             recordBase += group.recordBytes
         }
-        val x = blockCoord(SectionPos.x(origin))
-        val y = blockCoord(SectionPos.y(origin))
-        val z = blockCoord(SectionPos.z(origin))
-        var bMinX = minX
-        var bMinY = minY
-        var bMinZ = minZ
-        var bMaxX = maxX
-        var bMaxY = maxY
-        var bMaxZ = maxZ
-        if (computePoseBounds) {
-            val extend = { x0: Double, y0: Double, z0: Double, x1: Double, y1: Double, z1: Double ->
-                bMinX = minOf(bMinX, x0); bMinY = minOf(bMinY, y0); bMinZ = minOf(bMinZ, z0)
-                bMaxX = maxOf(bMaxX, x1); bMaxY = maxOf(bMaxY, y1); bMaxZ = maxOf(bMaxZ, z1)
-            }
-            for (group in activeGroups) {
-                group.poseBucket?.let { for (i in 0 until it.count) it.includeBounds(i, x, y, z, extend) }
-                group.particleBucket?.let { for (i in 0 until it.count) it.includeBounds(i, x, y, z, extend) }
-            }
-        }
-        val geometryBounds = if (bMinX <= bMaxX) AABB(bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ)
-            else AABB(x.toDouble(), y.toDouble(), z.toDouble(),
-                (x + SECTION_BLOCK_SIZE).toDouble(), (y + SECTION_BLOCK_SIZE).toDouble(), (z + SECTION_BLOCK_SIZE).toDouble())
-        val bounds = AccelDebugBlas(x, y, z, x + SECTION_BLOCK_SIZE, y + SECTION_BLOCK_SIZE, z + SECTION_BLOCK_SIZE,
-            triangles, geometryBounds = geometryBounds)
-        return FeatureBuildPacket(geometries, bounds, posePlans, particlePlan, this, origin)
+        return FeatureBuildPacket(geometries, triangles, posePlans, particlePlan, this, origin)
     }
 
     private fun writeGroupVertices(target: FloatBuffer, group: MaterialParts, origin: Long) {

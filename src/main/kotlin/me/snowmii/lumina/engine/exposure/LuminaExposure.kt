@@ -3,7 +3,7 @@ package me.snowmii.lumina.engine.exposure
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.buffers.GpuBuffer
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.LuminaConfig
 import org.lwjgl.system.MemoryStack
 import kotlin.math.exp
 import kotlin.math.log2
@@ -16,15 +16,14 @@ object LuminaExposure : AutoCloseable {
     private const val MIN_LUMINANCE = 1e-5f
     private const val MAX_LUMINANCE = 1e4f
     private const val EV100_LUMINANCE_SCALE = 8f
-    private const val MIN_METER_EV = -16f
-    private const val MAX_METER_EV = 16f
-    private const val DEFAULT_MIN_EV = -8f
-    private const val DEFAULT_MAX_EV = 14f
+    private const val MIN_METER_EV = -8f
+    private const val MAX_METER_EV = 14f
+    private const val BRIGHT_ADAPTATION_SECONDS = 0.2f
+    private const val DARK_ADAPTATION_SECONDS = 1.5f
     private const val ADAPTATION_STRENGTH = 0.85f
     private const val DARK_ADAPTATION_STRENGTH = 0.5f
     private const val MIN_CORRECTION_STOPS = -3f
     private const val MAX_CORRECTION_STOPS = 3f
-    private const val MIN_ADAPTATION_SECONDS = 0.01f
     private var buffer: GpuBuffer? = null
 
     var currentExposure: Float = 1.0f
@@ -103,7 +102,7 @@ object LuminaExposure : AutoCloseable {
 
     fun computeManualExposure(exposureCompensation: Float): Float {
         val compensation = if (exposureCompensation.isFinite()) exposureCompensation.coerceIn(
-            LuminaConfig.MIN_EXPOSURE_COMPENSATION.toFloat(), LuminaConfig.MAX_EXPOSURE_COMPENSATION.toFloat(),
+            LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).start.toFloat(), LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).endInclusive.toFloat(),
         ) else 0f
         return 2f.pow(compensation)
     }
@@ -118,15 +117,11 @@ object LuminaExposure : AutoCloseable {
     fun computeTargetExposure(
         sceneLuminance: Float,
         exposureCompensation: Float = LuminaConfig.exposureCompensation.toFloat(),
-        minEv: Float = LuminaConfig.minEv.toFloat(),
-        maxEv: Float = LuminaConfig.maxEv.toFloat(),
     ): Float {
         val safeLum = if (sceneLuminance.isFinite()) {
             sceneLuminance.coerceIn(MIN_LUMINANCE, MAX_LUMINANCE)
         } else MIDDLE_GREY
-        val safeMinEv = if (minEv.isFinite()) minEv.coerceIn(MIN_METER_EV, MAX_METER_EV) else DEFAULT_MIN_EV
-        val safeMaxEv = if (maxEv.isFinite()) maxEv.coerceIn(MIN_METER_EV, MAX_METER_EV) else DEFAULT_MAX_EV
-        val meteredEv = log2(safeLum).coerceIn(minOf(safeMinEv, safeMaxEv), maxOf(safeMinEv, safeMaxEv))
+        val meteredEv = log2(safeLum).coerceIn(MIN_METER_EV, MAX_METER_EV)
         val differenceStops = log2(MIDDLE_GREY) - meteredEv
         val strength = if (differenceStops > 0f) DARK_ADAPTATION_STRENGTH else ADAPTATION_STRENGTH
         val correctionStops = (differenceStops * strength)
@@ -140,16 +135,10 @@ object LuminaExposure : AutoCloseable {
         sceneLuminance: Float,
         previousLuminance: Float,
         dt: Float,
-        tauBright: Float = LuminaConfig.adaptationSpeedBright.toFloat(),
-        tauDark: Float = LuminaConfig.adaptationSpeedDark.toFloat(),
     ): AdaptationResult {
         val safeCurrent = if (currentExposure.isFinite() && currentExposure > 0f) currentExposure else 1f
         val safeTarget = if (targetExposure.isFinite() && targetExposure > 0f) targetExposure else safeCurrent
-        val safeTauBright = if (tauBright.isFinite()) max(tauBright, MIN_ADAPTATION_SECONDS)
-            else LuminaConfig.DEFAULT_ADAPTATION_SPEED_BRIGHT.toFloat()
-        val safeTauDark = if (tauDark.isFinite()) max(tauDark, MIN_ADAPTATION_SECONDS)
-            else LuminaConfig.DEFAULT_ADAPTATION_SPEED_DARK.toFloat()
-        val effTau = if (safeTarget < safeCurrent) safeTauBright else safeTauDark
+        val effTau = if (safeTarget < safeCurrent) BRIGHT_ADAPTATION_SECONDS else DARK_ADAPTATION_SECONDS
         val safeDt = if (dt.isFinite()) max(dt, 0f) else 0f
         val alpha = 1.0f - exp(-safeDt / effTau)
         val newExposure = 2f.pow(log2(safeCurrent) + (log2(safeTarget) - log2(safeCurrent)) * alpha)

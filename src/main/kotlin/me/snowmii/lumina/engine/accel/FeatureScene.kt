@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.geometry.DirectFeatureStream
 import me.snowmii.lumina.engine.geometry.FeatureCapture
@@ -18,7 +18,6 @@ internal class FeatureScene {
     private var level: ClientLevel? = null
     var textureRevision = 0L
         private set
-    var computePoseBounds = false
     val posedTriangles: Int get() = poses.triangleCount
     val isEmpty: Boolean get() = stream.triangleCount == 0 && poses.triangleCount == 0 &&
         viewerBody.triangleCount == 0
@@ -123,7 +122,7 @@ internal class FeatureScene {
 
     fun appendWorld(groups: FeatureGeometryGroups) {
         groups.addStream(stream)
-        groups.includePoses(poses, computeBounds = computePoseBounds)
+        groups.includePoses(poses)
     }
 
     fun appendViewer(groups: FeatureGeometryGroups) {

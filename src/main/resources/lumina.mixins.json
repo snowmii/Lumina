@@ -13,7 +13,6 @@
     "terrain.ClientChunkCacheMixin",
     "terrain.ClientLevelTerrainMixin",
     "level.CameraFaceMixin",
-    "level.DebugRendererMixin",
     "terrain.FluidRendererEmissionMixin",
     "accessor.DebugScreenEntriesInvoker",
     "accessor.EntityRendererInvoker",

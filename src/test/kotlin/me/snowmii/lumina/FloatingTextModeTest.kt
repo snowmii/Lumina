@@ -1,30 +1,12 @@
 package me.snowmii.lumina
 
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import me.snowmii.lumina.engine.geometry.EntityCaptureRole
 import me.snowmii.lumina.engine.geometry.classifyFloatingEntity
+import me.snowmii.lumina.setting.FloatingTextMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class FloatingTextModeTest {
-    @Test
-    fun floatingTextModeRoundTripsThroughConfig() {
-        val config = JsonObject()
-        for (mode in FloatingTextMode.entries) {
-            config.floatingTextMode = mode
-            assertEquals(mode, JsonParser.parseString(config.toString()).asJsonObject.floatingTextMode)
-        }
-    }
-
-    @Test
-    fun invalidConfigValuesLoadLikeAMissingSetting() {
-        val missing = JsonObject().floatingTextMode
-        assertEquals(missing, parseMode("\"unknown\""))
-        assertEquals(missing, parseMode("null"))
-        assertEquals(missing, parseMode("{}"))
-    }
-
     @Test
     fun textDisplayRoutesByFloatingTextMode() {
         assertEquals(
@@ -62,7 +44,4 @@ class FloatingTextModeTest {
             )
         }
     }
-
-    private fun parseMode(value: String): FloatingTextMode =
-        JsonParser.parseString("""{"floatingTextMode": $value}""").asJsonObject.floatingTextMode
 }

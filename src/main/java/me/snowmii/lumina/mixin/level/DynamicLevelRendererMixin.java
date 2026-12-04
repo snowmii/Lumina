@@ -6,9 +6,9 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import me.snowmii.lumina.FloatingTextMode;
+import me.snowmii.lumina.setting.FloatingTextMode;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.LuminaConfig;
+import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
 import me.snowmii.lumina.frame.DLSSIntegration;
@@ -135,7 +135,7 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
             return;
         }
         lumina$overlayFrame = frame;
-        lumina$overlayProjection = Lumina.mcDlssLoaded ? DLSSIntegration.worldOverlayProjection() : null;
+        lumina$overlayProjection = Lumina.dlssLoaded ? DLSSIntegration.worldOverlayProjection() : null;
         Lumina.luminaRenderer.requestOverlayDepth();
     }
 
@@ -174,7 +174,7 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
                     frame.executeTranslucent(pass);
                     frame.executeTranslucentAfterTerrain(pass);
                 }
-                if (frame.hasAnySeeThrough() && (!Lumina.mcDlssLoaded || !DLSSIntegration.renderNativeSeeThrough(target, frame))) {
+                if (frame.hasAnySeeThrough() && (!Lumina.dlssLoaded || !DLSSIntegration.renderNativeSeeThrough(target, frame))) {
                     executeSeeThrough(frame, target);
                 }
                 if (lumina$hasOnTopGizmos) {

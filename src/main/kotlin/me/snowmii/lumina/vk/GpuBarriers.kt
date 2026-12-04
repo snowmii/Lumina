@@ -1,10 +1,15 @@
 package me.snowmii.lumina.vk
 
+import org.lwjgl.vulkan.VkImageMemoryBarrier
+import org.lwjgl.vulkan.VkBufferMemoryBarrier
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkMemoryBarrier
+
+/** One colour image's layout change and the writes and reads it orders. */
+class ImageTransition(val image: Long, val from: Int, val to: Int, val srcAccess: Int, val dstAccess: Int)
 
 object GpuBarriers {
     private const val BUILD_STAGE = KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR
@@ -19,6 +24,31 @@ object GpuBarriers {
             barrier[0].sType(VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER)
                 .srcAccessMask(srcAccess).dstAccessMask(dstAccess)
             VK10.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, barrier, null, null)
+        }
+    }
+
+    fun buffer(cmd: VkCommandBuffer, buffer: Long, size: Long, srcStage: Int, dstStage: Int, srcAccess: Int, dstAccess: Int) {
+        MemoryStack.stackPush().use { stack ->
+            val barrier = VkBufferMemoryBarrier.calloc(1, stack)
+            barrier[0].sType(VK10.VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER)
+                .srcAccessMask(srcAccess).dstAccessMask(dstAccess)
+                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .buffer(buffer).offset(0L).size(size)
+            VK10.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, null, barrier, null)
+        }
+    }
+
+    fun images(cmd: VkCommandBuffer, srcStage: Int, dstStage: Int, transitions: List<ImageTransition>) {
+        MemoryStack.stackPush().use { stack ->
+            val barriers = VkImageMemoryBarrier.calloc(transitions.size, stack)
+            for ((index, transition) in transitions.withIndex()) {
+                val barrier = barriers[index].sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                    .image(transition.image).oldLayout(transition.from).newLayout(transition.to)
+                    .srcAccessMask(transition.srcAccess).dstAccessMask(transition.dstAccess)
+                    .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                barrier.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+            }
+            VK10.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, null, null, barriers)
         }
     }
 

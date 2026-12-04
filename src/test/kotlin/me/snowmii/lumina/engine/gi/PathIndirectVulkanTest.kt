@@ -220,7 +220,7 @@ class PathIndirectVulkanTest {
             cleanup.addFirst { bindings.close() }
             val sharc = state.sharcForFrame(true)
 
-            val baseSpec = 2 or 4 or GUIDE_RAYS_MODE
+            val baseSpec = GUIDE_RAYS_MODE
             data class Case(val label: String, val preferSer: Boolean, val spec: Int, val view: Matrix4f, val frames: Int)
             val cases = listOf(
                 Case("floor-RQ", false, baseSpec, lookFloor, 1),
@@ -247,6 +247,7 @@ class PathIndirectVulkanTest {
                         .putVec4(1f, 0f, 0.01f, 0.02f)
                         .putMat4f(Matrix4f())
                         .putIVec4(0, 5, 3, 0)
+                        .putMat4f(Matrix4f())
                         .putMat4f(invProj)
                         .putVec4(0f, 0f, 0f, 0f)
                         .get()

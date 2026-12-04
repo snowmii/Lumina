@@ -10,6 +10,7 @@ layout(set = 0, binding = 0) uniform TakerGiSettings {
     vec4 celestialParams;
     mat4 specularReprojection;
     ivec4 lightParams;
+    mat4 feedbackReprojection;
     mat4 inverseProjection;
 #ifdef LUMINA_REFRACTION_MOTION
     vec4 cameraDelta;

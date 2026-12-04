@@ -1,6 +1,6 @@
 package me.snowmii.lumina.debug
 
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.LuminaConfig
 import net.minecraft.client.Minecraft
 import net.minecraft.server.MinecraftServer
 

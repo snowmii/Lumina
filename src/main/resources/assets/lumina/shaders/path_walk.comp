@@ -3,6 +3,8 @@
 #extension GL_EXT_shader_atomic_float : require
 #extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 64) in;
+#define LUMINA_NEE_AT_WRITE_FEEDBACK
+#define LUMINA_MAX_NEE_CANDIDATES 2
 #include "include/path_wave.glsl"
 #include "include/path_decode.glsl"
 
@@ -41,10 +43,15 @@ void main() {
         if (atEnabled()) {
             luminaInMedium = exitInMedium;
             PathVertex vertex = subsurfaceExitVertex(exitPos, exitNormal);
-            vec3 direct = pathEvaluateInlineNee(vertex, max(traceParams.x, 0.001),
-                diffuseLimit > 0, diffuseLimit > 0, seed);
+            uint feedbackLight;
+            float feedbackScore;
+            vec3 direct = pathEvaluateInlineNeeScored(pixel, vertex, max(traceParams.x, 0.001),
+                diffuseLimit > 0, diffuseLimit > 0, seed, feedbackLight, feedbackScore);
             if (direct != vec3(0.0) && luminaFinite(throughput * direct)) {
                 pathStoreVec3(PATH_RADIANCE, pathLoadVec3(PATH_RADIANCE) + throughput * direct);
+            }
+            if (feedbackScore > 0.0) {
+                pathRecordFeedback(pixel, size, feedbackLight, feedbackScore, 0x5551u + stepSample());
             }
         }
 

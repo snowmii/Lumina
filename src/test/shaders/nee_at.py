@@ -226,8 +226,9 @@ def nee_shader_prefix():
     path_interface = load("include/path_trace_interface.glsl", includes=False)
     return "\n".join((
         r'''
-uniform ivec4 sceneData, lightParams;
+uniform ivec4 sceneData, lightParams, samplingInfo;
 uniform vec4 cameraOffset, sunDirection, celestialParams, traceParams;
+uniform mat4 feedbackReprojection;
 const uint LUMINA_NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
 uniform sampler2D textures[1];
 const uint LUMINA_BLOCK_ATLAS_TEXTURE_INDEX = 0u;
@@ -291,7 +292,7 @@ void main() {
 ''')))
     at_point = nee_at[nee_at.index("struct AtPoint"):nee_at.index("float atEndpointWeight(")]
     probes = compute("\n".join(("#version 430", local_size, prefix, data, at_point,
-                                function(nee_at, "uint atChooseQuad("), function(nee_at, "bool atSampleBlockPoint("), '''
+                                function(nee_at, "bool atSampleBlockPoint("), '''
 uniform vec3 position;
 layout(std430, binding = 26) buffer Results { vec4 results[]; };
 void main() {
@@ -344,9 +345,10 @@ void main() {
     groups_base = region([0])
     alias_base = region([0])
     sky_base = region([0] * (first_dynamic + octants * patches_per_octant * 2))
-    words[:17] = [lights_base, quads_base, quads_base, pixels_base, bake_base, active_base, dirty_base,
+    words[:26] = [lights_base, quads_base, quads_base, pixels_base, bake_base, active_base, dirty_base,
                   multiplicity_base, prefix_base, proxies_base, groups_base, alias_base, sky_base,
-                  surface_count, 1, surface_count, 0]
+                  0, 0, 0, 0,
+                  surface_count, 1, surface_count, static_light + 1, 0, 0, 0, 0, 0]
 
     storage = ctx.buffer(struct.pack(f"{len(words)}I", *words))
     sample_count = 4096

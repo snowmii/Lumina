@@ -7,8 +7,8 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
-import me.snowmii.lumina.FloatingTextMode
-import me.snowmii.lumina.LuminaConfig
+import me.snowmii.lumina.setting.FloatingTextMode
+import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.material.EmissiveSprites

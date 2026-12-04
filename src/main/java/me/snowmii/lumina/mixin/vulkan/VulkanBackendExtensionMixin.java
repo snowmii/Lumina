@@ -6,7 +6,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.renderpearl.backend.vulkan.VulkanBackend;
 import com.mojang.renderpearl.backend.vulkan.VulkanPhysicalDevice;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
-import me.snowmii.lumina.LuminaVkBootstrap;
+import me.snowmii.lumina.vk.DeviceFeatures;
 import me.snowmii.lumina.vk.VulkanMemory;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.util.vma.VmaAllocatorCreateInfo;
@@ -28,7 +28,7 @@ public abstract class VulkanBackendExtensionMixin {
         final VulkanPhysicalDevice physicalDevice,
         final Operation<VkDevice> original
     ) {
-        final FeatureSet merged = featureSet.composite(LuminaVkBootstrap.deviceFeatureSet(physicalDevice.vkPhysicalDevice()));
+        final FeatureSet merged = featureSet.composite(DeviceFeatures.deviceFeatureSet(physicalDevice.vkPhysicalDevice()));
         return original.call(merged, physicalDevice);
     }
 

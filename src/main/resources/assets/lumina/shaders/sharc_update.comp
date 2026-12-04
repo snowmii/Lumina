@@ -3,6 +3,7 @@
 #extension GL_EXT_shader_atomic_float : require
 #extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 8, local_size_y = 8) in;
+#define LUMINA_MAX_NEE_CANDIDATES 2
 #define LUMINA_NO_GLOSSY_DIFFUSE_CEILING
 #define LUMINA_SINGLE_MIP_FILTER
 #include "include/path_wave.glsl"
@@ -107,7 +108,7 @@ void main() {
             if (chainDepth > 0) transToNext[chainDepth - 1] *= segTrans;
             if (kind != LUMINA_NEAREST_TRIANGLE) {
                 if (kind == LUMINA_NEAREST_PROXY) return;
-                vec3 sky = pathEvaluateSkyMis(dir, lightListMis, misPdf);
+                vec3 sky = pathEvaluateSkyMis(dir, pixel, lightListMis, false, misPdf);
                 if (chainDepth > 0) {
                     flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, sky);
                 }
@@ -129,7 +130,7 @@ void main() {
 
         vec3 hitEmitted = bounce == 0
             ? vertex.emission
-            : pathEvaluateEmissionMis(hit, vertex.emission, previousPos, lightListMis, misPdf);
+            : pathEvaluateEmissionMis(hit, vertex.emission, previousPos, pixel, lightListMis, false, misPdf);
 
         remaining -= vertex.distance;
         coneWidth = footprint;
@@ -143,25 +144,16 @@ void main() {
         bool pushCache = false;
         uint cacheEntry = SHARC_NONE;
         vec3 cacheRefl = vec3(0.0);
-        if (sharcDiffuseSurface(hit, vertex)) {
+        if (chainDepth < 3 && bounce < maxBounces && sharcDiffuseSurface(hit, vertex)) {
             cacheRefl = pathSharcReflectance(vertex);
             float camDist = distance(cameraOffset.xyz, vertex.position);
-            cacheEntry = sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, sharcLevel(camDist)),
-                chainDepth < 3 && bounce < maxBounces);
+            cacheEntry = sharcFind(sharcKey(vertex.position, vertex.geometricNormal, sceneData.xyz, sharcLevel(camDist)), true);
             if (cacheEntry != SHARC_NONE) {
                 uint rawEntry = cacheEntry & ~SHARC_NEW_ENTRY;
                 bool inChain = (chainDepth > 0 && (entries[0] & ~SHARC_NEW_ENTRY) == rawEntry)
                     || (chainDepth > 1 && (entries[1] & ~SHARC_NEW_ENTRY) == rawEntry)
                     || (chainDepth > 2 && (entries[2] & ~SHARC_NEW_ENTRY) == rawEntry);
-
-                if (bounce > 0 && !inChain && sharcWarm(cacheEntry) && sharcEligible(camDist, hit.distance, footprint, true)) {
-                    vec3 bootExitant = hitEmitted + cacheRefl * sharcRadiance(cacheEntry);
-                    if (chainDepth > 0) {
-                        flushIrradianceChain(chainDepth, entries, directIrr, emitted, reflectance, transToNext, bootExitant);
-                    }
-                    return;
-                }
-                pushCache = !inChain && chainDepth < 3 && bounce < maxBounces;
+                pushCache = !inChain;
             }
         }
 
@@ -175,7 +167,7 @@ void main() {
                 neeVertex.outgoing = vertex.geometricNormal;
                 neeVertex.material = luminaSurfaceFromPrimary(vec3(1.0), vec3(0.0), 1.0, 1.0);
             }
-            direct = pathEvaluateInlineNee(neeVertex, remaining, !isLeaf, !isLeaf, seed);
+            direct = pathEvaluateInlineNee(pixel, neeVertex, remaining, !isLeaf, !isLeaf, seed);
             if (!luminaFinite(direct)) direct = vec3(0.0);
         }
 

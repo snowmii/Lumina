@@ -27,7 +27,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private enum class Region(val words: Int, val persistent: Boolean = false) {
         STATIC(GPU_LIGHT_WORDS, true), DYNAMIC(GPU_LIGHT_WORDS), QUADS(GPU_QUAD_WORDS, true),
         PIXELS(GPU_PIXEL_WORDS, true), BAKES(GPU_BAKE_WORDS), ACTIVE(1, true), DIRTY(1),
-        MULTIPLICITY(1), PREFIX(1), PROXIES(1), GROUPS(1), ALIAS_LINKS(1), SKY(1, true),
+        MULTIPLICITY(1, true), PREFIX(1), PROXIES(1, true), GROUPS(1), ALIAS_LINKS(1), SKY(1, true),
+        FEEDBACK_A(FEEDBACK_WORDS, true), FEEDBACK_B(FEEDBACK_WORDS, true),
+        LOW_FEEDBACK(LOW_FEEDBACK_WORDS), TILES(TILE_WORDS),
     }
 
     private class Write(val region: Region, val index: Int, val words: IntArray)
@@ -56,12 +58,25 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var capacity = IntArray(Region.entries.size)
     private var offsets = IntArray(Region.entries.size)
     private var scratch: ByteBuffer? = null
+    private val frameHeader = MemoryUtil.memAllocInt(FRAME_HEADER_WORDS)
     private val retired = ArrayList<DeviceBuffer>()
+    private var feedbackParity = 0
+    private var hasPreviousFeedback = false
 
     var environmentUpdateRequired = true
         private set
     var surfaceUpdateRequired = true
         private set
+    var historyValid = false
+        private set
+    var width = 0
+        private set
+    var height = 0
+        private set
+    val tilesX: Int get() = (width + TILE_SIZE - 1) / TILE_SIZE
+    val tilesY: Int get() = (height + TILE_SIZE - 1) / TILE_SIZE
+    val lowWidth: Int get() = (width + 1) / 2
+    val lowHeight: Int get() = (height + 1) / 2
     var lightCount = 0
         private set
     var tableCount = 0
@@ -73,10 +88,13 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     fun invalidate() {
         needsFullSync = true
         environmentReady = false
+        hasPreviousFeedback = false
     }
 
     fun submitted(token: GpuCompletionToken) {
         environmentReady = true
+        hasPreviousFeedback = width > 0 && height > 0
+        feedbackParity = 1 - feedbackParity
         retired.forEach { context.retire(token, it::close) }
         retired.clear()
     }
@@ -88,6 +106,13 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val writes = ArrayList<Write>()
         val dirty = IntArrayList()
         val fullSync = needsFullSync || size != atlasSize || reloadRevision != atlasRevision
+        val resized = frame.width != width || frame.height != height
+        if (fullSync || resized) {
+            hasPreviousFeedback = false
+            width = frame.width
+            height = frame.height
+        }
+        historyValid = hasPreviousFeedback
         val staticChanged = fullSync || !arena.changed.isEmpty()
         val tick = PbrMaterialAtlases.animationTick
         val tickChanged = tick != animationTick
@@ -160,17 +185,58 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val dynamicEnd = (dynamic.maxOfOrNull { it.id } ?: (FIRST_DYNAMIC_LIGHT - 1)) + 1
         val idEnd = if (staticEnd == 0) dynamicEnd else FIRST_STATIC_LIGHT + staticEnd
         val groupCount = neeAtGroups(lightCount)
+        val pixels = width * height
+        val lowPixels = lowWidth * lowHeight
+        val tileCount = tilesX * tilesY
         val needed = intArrayOf(staticEnd, dynamicEnd - FIRST_DYNAMIC_LIGHT, quadBlocks.end,
             pool.allocator.end, tableCount, lightCount, dirtyLightCount, idEnd - FIRST_DYNAMIC_LIGHT, lightCount,
-            proxyBudget, groupCount, quadBlocks.end, SKY_WORDS)
+            proxyBudget, groupCount, quadBlocks.end, SKY_WORDS, pixels, pixels, lowPixels, tileCount)
+        val previous = buffer
         val target = grow(command, needed)
+        if (target !== previous) surfaceUpdateRequired = true
+        val prevFeedback = if (feedbackParity == 0) Region.FEEDBACK_A else Region.FEEDBACK_B
+        val currFeedback = if (feedbackParity == 0) Region.FEEDBACK_B else Region.FEEDBACK_A
         if (surfaceUpdateRequired) {
             val header = IntArray(HEADER_WORDS)
-            offsets.copyInto(header)
-            header[Region.entries.size] = lightCount
-            header[Region.entries.size + 1] = tableCount
-            header[Region.entries.size + 2] = dirtyLightCount
+            for (i in 0 until FRAME_HEADER_START) header[i] = offsets[i]
+            header[FRAME_HEADER_START] = offsets[prevFeedback.ordinal]
+            header[FRAME_HEADER_START + 1] = offsets[currFeedback.ordinal]
+            header[FRAME_HEADER_START + 2] = offsets[Region.LOW_FEEDBACK.ordinal]
+            header[FRAME_HEADER_START + 3] = offsets[Region.TILES.ordinal]
+            header[FRAME_HEADER_START + 4] = lightCount
+            header[FRAME_HEADER_START + 5] = tableCount
+            header[FRAME_HEADER_START + 6] = dirtyLightCount
+            header[FRAME_HEADER_START + 7] = idEnd
+            header[FRAME_HEADER_START + 8] = width
+            header[FRAME_HEADER_START + 9] = height
+            header[FRAME_HEADER_START + 10] = tilesX
+            header[FRAME_HEADER_START + 11] = (if (historyValid) 1 else 0) or 2
+            header[FRAME_HEADER_START + 12] = 0
             upload(command, target, header, writes)
+        } else {
+            frameHeader
+                .put(0, offsets[prevFeedback.ordinal])
+                .put(1, offsets[currFeedback.ordinal])
+                .put(2, offsets[Region.LOW_FEEDBACK.ordinal])
+                .put(3, offsets[Region.TILES.ordinal])
+                .put(4, lightCount)
+                .put(5, tableCount)
+                .put(6, dirtyLightCount)
+                .put(7, idEnd)
+                .put(8, width)
+                .put(9, height)
+                .put(10, tilesX)
+                .put(11, if (historyValid) 1 else 0)
+            beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            VK10.nvkCmdUpdateBuffer(
+                command,
+                target.handle(),
+                FRAME_HEADER_START.toLong() * Int.SIZE_BYTES,
+                FRAME_HEADER_WORDS.toLong() * Int.SIZE_BYTES,
+                MemoryUtil.memAddress(frameHeader),
+            )
+            GpuBarriers.memory(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
         }
         needsFullSync = false
         return target.handle()
@@ -318,6 +384,16 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         writes.forEach { ints.put(it.words) }
         val upload = context.uploadTransient(data, Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
         beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+        val multiplicityCapacity = capacity[Region.MULTIPLICITY.ordinal]
+        if (multiplicityCapacity > 0) {
+            VK10.vkCmdFillBuffer(
+                command,
+                target.handle(),
+                offsets[Region.MULTIPLICITY.ordinal].toLong() * Int.SIZE_BYTES,
+                multiplicityCapacity.toLong() * Int.SIZE_BYTES,
+                0,
+            )
+        }
         VkBufferCopy.calloc(writes.size + 1).use { copies ->
             var source = upload.offset
             fun copy(index: Int, destination: Int, words: Int) {
@@ -353,10 +429,17 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         buffer?.close()
         retired.forEach(DeviceBuffer::close)
         scratch?.let(MemoryUtil::memFree)
+        MemoryUtil.memFree(frameHeader)
     }
 
     private companion object {
-        val HEADER_WORDS = Region.entries.size + 4
+        const val TILE_SIZE = 8
+        const val FEEDBACK_WORDS = 3
+        const val LOW_FEEDBACK_WORDS = 2
+        const val TILE_WORDS = 64
+        val FRAME_HEADER_START = Region.FEEDBACK_A.ordinal
+        const val FRAME_HEADER_WORDS = 12
+        val HEADER_WORDS = FRAME_HEADER_START + FRAME_HEADER_WORDS + 1
         const val MAX_PROXIES_PER_LIGHT = 1 + EXTRA_PROXIES_PER_LIGHT
         const val SKY_PATCH_WORDS = 2
         const val SKY_WORDS = FIRST_DYNAMIC_LIGHT + SKY_OCTANTS * SKY_PATCHES_PER_OCTANT * SKY_PATCH_WORDS

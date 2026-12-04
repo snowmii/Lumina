@@ -13,7 +13,9 @@ const float SHARC_TILE_PIXELS = 8.0;
 const uint SHARC_SECTION_LEVEL = 4u;
 const uint SHARC_PROBES = 8u;
 const uint SHARC_NONE = 0xFFFFFFFFu;
-const uint SHARC_ACCUMULATION_FRAMES = 64u;
+const float SHARC_MIN_SAMPLES = 64.0;
+const float SHARC_MAX_HISTORY_SAMPLES = 1024.0;
+const float SHARC_MAX_SAMPLE_RADIANCE = 16.0;
 const int SHARC_CHANGE_REACH = 15;
 const uint SHARC_CELL_WORDS = 16u;
 const uint SHARC_TRUSTED = 0x80000000u;
@@ -100,11 +102,13 @@ void sharcAddSample(uint entry, vec3 radiance) {
     atomicAdd(sharc[b + 6u], 1u);
     vec3 safeRadiance = max(radiance, vec3(0.0));
     if (safeRadiance == vec3(0.0)) return;
+    float radianceLuminance = luminaLuminance(safeRadiance);
+    if (radianceLuminance > SHARC_MAX_SAMPLE_RADIANCE) {
+        safeRadiance *= SHARC_MAX_SAMPLE_RADIANCE / radianceLuminance;
+    }
     atomicAdd(sharcFloat[b + 8u], safeRadiance.r);
     atomicAdd(sharcFloat[b + 9u], safeRadiance.g);
     atomicAdd(sharcFloat[b + 10u], safeRadiance.b);
-    float radianceLuminance = luminaLuminance(safeRadiance);
-    atomicAdd(sharcFloat[b + 7u], radianceLuminance * radianceLuminance);
 }
 
 #endif
