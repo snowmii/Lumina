@@ -1,10 +1,10 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.updateBuffer
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.commands.updateBuffer
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10

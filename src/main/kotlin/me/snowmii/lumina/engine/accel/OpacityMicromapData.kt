@@ -2,8 +2,8 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
-import me.snowmii.lumina.vk.MICROMAP_TRIANGLE_BYTES
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.accel.MICROMAP_TRIANGLE_BYTES
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.floor

@@ -1,11 +1,11 @@
 package me.snowmii.lumina.engine
 
-import me.snowmii.lumina.vk.copyImage
-import me.snowmii.lumina.vk.ImageTransition
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.GpuImage
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.copyImage
+import me.snowmii.lumina.vk.commands.ImageTransition
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.commands.GpuImage
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer

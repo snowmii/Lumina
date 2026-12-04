@@ -6,9 +6,9 @@ import me.snowmii.lumina.engine.gi.NEE_AT_MODE
 import me.snowmii.lumina.engine.gi.NO_BOUNCES_MODE
 import me.snowmii.lumina.engine.gi.RR_GUIDES_MODE
 import me.snowmii.lumina.engine.gi.SHARC_MODE
-import me.snowmii.lumina.vk.RayGenPipeline
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.readShader
+import me.snowmii.lumina.vk.pipeline.RayGenPipeline
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.pipeline.readShader
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.util.concurrent.ConcurrentHashMap
 

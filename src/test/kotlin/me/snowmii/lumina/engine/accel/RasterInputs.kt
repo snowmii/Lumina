@@ -2,10 +2,10 @@ package me.snowmii.lumina.engine.accel
 
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.Vma
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10.*

@@ -1,13 +1,13 @@
 package me.snowmii.lumina.debug
 
-import me.snowmii.lumina.vk.copyImageToBuffer
+import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.GpuCompletionToken
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.imageBindingOf
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.device.imageBindingOf
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer

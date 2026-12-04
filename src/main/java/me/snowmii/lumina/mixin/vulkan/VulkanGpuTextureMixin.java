@@ -3,7 +3,7 @@ package me.snowmii.lumina.mixin.vulkan;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
-import me.snowmii.lumina.vk.GpuMemoryLedger;
+import me.snowmii.lumina.vk.memory.GpuMemoryLedger;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

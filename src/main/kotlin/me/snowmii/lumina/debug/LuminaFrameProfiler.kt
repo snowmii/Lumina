@@ -4,11 +4,11 @@ import com.sun.management.ThreadMXBean
 import it.unimi.dsi.fastutil.objects.Object2LongMap
 import it.unimi.dsi.fastutil.objects.Object2LongMaps
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
-import me.snowmii.lumina.vk.GpuBreadcrumbs
-import me.snowmii.lumina.vk.Profiler
-import me.snowmii.lumina.vk.Profiler.ProfileLabel
-import me.snowmii.lumina.vk.Profiler.ProfileSpan
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.debug.GpuBreadcrumbs
+import me.snowmii.lumina.vk.debug.Profiler
+import me.snowmii.lumina.vk.debug.Profiler.ProfileLabel
+import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
+import me.snowmii.lumina.vk.device.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
@@ -747,7 +747,7 @@ object LuminaFrameProfiler {
     private fun ms(nanos: Long): String = profilerMilliseconds(nanos)
 
     private data class State(
-        val context: me.snowmii.lumina.vk.VulkanContext,
+        val context: me.snowmii.lumina.vk.device.VulkanContext,
         val profiler: Profiler,
         val labels: Map<Zone, ProfileLabel>,
     ) {

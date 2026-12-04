@@ -13,7 +13,7 @@ import me.snowmii.lumina.setting.sectionRow
 import me.snowmii.lumina.setting.toggleRow
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.device.ImageBinding
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 
 internal object DLSSIntegration {

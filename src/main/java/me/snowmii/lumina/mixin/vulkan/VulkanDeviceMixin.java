@@ -2,8 +2,8 @@ package me.snowmii.lumina.mixin.vulkan;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.vk.VulkanContext;
-import me.snowmii.lumina.vk.VulkanMemory;
+import me.snowmii.lumina.vk.device.VulkanContext;
+import me.snowmii.lumina.vk.memory.VulkanMemory;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;

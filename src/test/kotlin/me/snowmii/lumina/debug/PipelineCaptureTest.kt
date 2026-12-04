@@ -1,9 +1,9 @@
 package me.snowmii.lumina.debug
 
 import com.google.gson.JsonParser
-import me.snowmii.lumina.vk.Profiler.ProfileLabel
-import me.snowmii.lumina.vk.Profiler.ProfileSnapshot
-import me.snowmii.lumina.vk.Profiler.ProfileSpan
+import me.snowmii.lumina.vk.debug.Profiler.ProfileLabel
+import me.snowmii.lumina.vk.debug.Profiler.ProfileSnapshot
+import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference

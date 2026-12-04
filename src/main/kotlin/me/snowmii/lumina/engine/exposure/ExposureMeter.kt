@@ -2,10 +2,10 @@ package me.snowmii.lumina.engine.exposure
 
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.vk.AsyncGpuReadback
-import me.snowmii.lumina.vk.GpuCompletionToken
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.AsyncGpuReadback
+import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.pow

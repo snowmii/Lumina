@@ -14,9 +14,9 @@ import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.vk.GpuCompletionToken
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.minecraft.client.CameraType
 import net.minecraft.client.Minecraft

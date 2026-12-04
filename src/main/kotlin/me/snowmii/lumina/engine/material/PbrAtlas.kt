@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.material
 
-import me.snowmii.lumina.vk.GpuBarriers
+import me.snowmii.lumina.vk.commands.GpuBarriers
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.GpuFormat
@@ -13,8 +13,8 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.copyMipChain
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.commands.copyMipChain
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection

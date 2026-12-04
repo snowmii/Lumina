@@ -6,9 +6,9 @@ import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.geometry.ownerStream
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.VulkanContext
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos

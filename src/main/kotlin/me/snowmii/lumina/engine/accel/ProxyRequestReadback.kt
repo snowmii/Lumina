@@ -1,12 +1,12 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.copyBuffer
-import me.snowmii.lumina.vk.AsyncGpuReadback
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuCompletionToken
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.fillBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.commands.copyBuffer
+import me.snowmii.lumina.vk.commands.AsyncGpuReadback
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.commands.fillBuffer
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 

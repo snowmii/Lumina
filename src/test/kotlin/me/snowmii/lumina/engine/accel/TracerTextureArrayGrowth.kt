@@ -3,9 +3,9 @@ package me.snowmii.lumina.engine.accel
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory.checkVk
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.memory.VulkanMemory.checkVk
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkImageViewCreateInfo

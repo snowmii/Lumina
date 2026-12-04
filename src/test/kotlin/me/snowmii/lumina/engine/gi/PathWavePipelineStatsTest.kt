@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil

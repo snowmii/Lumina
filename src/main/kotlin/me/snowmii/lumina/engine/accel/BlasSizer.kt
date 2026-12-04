@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.queryMicromapSizing
-import me.snowmii.lumina.vk.triangleBlasSizes
+import me.snowmii.lumina.vk.accel.queryMicromapSizing
+import me.snowmii.lumina.vk.accel.triangleBlasSizes
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VkDevice

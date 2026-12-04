@@ -1,11 +1,11 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.BoxBlas
-import me.snowmii.lumina.vk.AccelerationStructure
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.accel.BoxBlas
+import me.snowmii.lumina.vk.accel.AccelerationStructure
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer

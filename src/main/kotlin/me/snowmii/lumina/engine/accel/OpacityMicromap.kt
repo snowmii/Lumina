@@ -1,10 +1,10 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.MICROMAP_TRIANGLE_BYTES
-import me.snowmii.lumina.vk.OpacityMicromap
-import me.snowmii.lumina.vk.TriangleExtension
-import me.snowmii.lumina.vk.VulkanMemory
-import me.snowmii.lumina.vk.attachOpacityMicromap
+import me.snowmii.lumina.vk.accel.MICROMAP_TRIANGLE_BYTES
+import me.snowmii.lumina.vk.accel.OpacityMicromap
+import me.snowmii.lumina.vk.accel.TriangleExtension
+import me.snowmii.lumina.vk.memory.VulkanMemory
+import me.snowmii.lumina.vk.accel.attachOpacityMicromap
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT
 import org.lwjgl.vulkan.VK10
 import java.nio.ByteBuffer

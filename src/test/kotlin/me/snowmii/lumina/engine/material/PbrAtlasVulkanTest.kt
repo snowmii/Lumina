@@ -4,8 +4,8 @@ import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil

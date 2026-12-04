@@ -1,16 +1,16 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.fillTriangleGeometry
+import me.snowmii.lumina.vk.accel.fillTriangleGeometry
 import me.snowmii.lumina.engine.material.AtlasAlphaMask
-import me.snowmii.lumina.vk.AccelerationStructure
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.GpuBufferPool
-import me.snowmii.lumina.vk.OpacityMicromap
-import me.snowmii.lumina.vk.VulkanMemory
-import me.snowmii.lumina.vk.attachOpacityMicromap
-import me.snowmii.lumina.vk.buildOpacityMicromaps
-import me.snowmii.lumina.vk.queryMicromapSizing
+import me.snowmii.lumina.vk.accel.AccelerationStructure
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.memory.GpuBufferPool
+import me.snowmii.lumina.vk.accel.OpacityMicromap
+import me.snowmii.lumina.vk.memory.VulkanMemory
+import me.snowmii.lumina.vk.accel.attachOpacityMicromap
+import me.snowmii.lumina.vk.accel.buildOpacityMicromaps
+import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil

@@ -11,7 +11,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanQueue;
 import com.mojang.renderpearl.backend.vulkan.VulkanTransientMemory;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
-import me.snowmii.lumina.vk.GpuBreadcrumbs;
+import me.snowmii.lumina.vk.debug.GpuBreadcrumbs;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

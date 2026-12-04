@@ -24,7 +24,7 @@ import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.device.VulkanContext
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel

@@ -10,10 +10,10 @@ import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.geometry.appendChestModel
 import me.snowmii.lumina.engine.gi.PathTraceLayout
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuMemoryExhaustedException
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.VulkanMemory
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos

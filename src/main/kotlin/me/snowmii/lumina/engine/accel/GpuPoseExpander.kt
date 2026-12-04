@@ -5,15 +5,15 @@ import me.snowmii.lumina.engine.geometry.GpuParticleBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.vk.ComputePipeline
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.copyBuffer
-import me.snowmii.lumina.vk.createPipelineLayout
-import me.snowmii.lumina.vk.destroyPipelineLayout
-import me.snowmii.lumina.vk.dispatchGroups
-import me.snowmii.lumina.vk.pushComputeConstants
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.commands.copyBuffer
+import me.snowmii.lumina.vk.pipeline.createPipelineLayout
+import me.snowmii.lumina.vk.pipeline.destroyPipelineLayout
+import me.snowmii.lumina.vk.pipeline.dispatchGroups
+import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -64,7 +64,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
     private val retiredBuffers = ArrayList<DeviceBuffer>()
     private var placementFirstFace = IntArray(0)
 
-    fun retireSubmitted(token: me.snowmii.lumina.vk.GpuCompletionToken) {
+    fun retireSubmitted(token: me.snowmii.lumina.vk.device.GpuCompletionToken) {
         if (retiredBuffers.isEmpty()) return
         for (old in retiredBuffers) context.retire(token, old::close)
         retiredBuffers.clear()

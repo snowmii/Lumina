@@ -8,10 +8,10 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuSampler
 import com.mojang.renderpearl.backend.vulkan.VulkanRenderPipeline
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.drawFullscreenDepth
-import me.snowmii.lumina.vk.imageBindingOf
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.commands.drawFullscreenDepth
+import me.snowmii.lumina.vk.device.imageBindingOf
 import org.lwjgl.vulkan.VK10
 
 private const val SETTINGS_BYTES = 4 * Float.SIZE_BYTES

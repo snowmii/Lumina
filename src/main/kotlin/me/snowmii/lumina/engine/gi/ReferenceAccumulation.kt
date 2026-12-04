@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.vk.DeviceBuffer
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.device.VulkanContext
 import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.lwjgl.vulkan.VK10

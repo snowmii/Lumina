@@ -17,9 +17,9 @@ import me.snowmii.lumina.engine.exposure.ExposureMeter
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.requireBinding
 import me.snowmii.lumina.frame.toDlss
-import me.snowmii.lumina.vk.GpuBarriers
-import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.GpuBarriers
+import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.device.VulkanContext
 import net.minecraft.client.resources.model.sprite.AtlasManager
 import org.joml.Matrix4f
 import org.lwjgl.system.MemoryUtil
@@ -315,7 +315,7 @@ object HardwarePathTracer : AutoCloseable {
                 if (LuminaFrameProfiler.isCapturing()) recordCaptureSettings(frame, rrGuides, lights != null, referenceTarget != null)
 
                 var guides: me.snowmii.dlss.api.RayReconstructionGuides? = null
-                var benchReadbackSubmit: ((me.snowmii.lumina.vk.GpuCompletionToken) -> Unit)? = null
+                var benchReadbackSubmit: ((me.snowmii.lumina.vk.device.GpuCompletionToken) -> Unit)? = null
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_DISPATCH_RECORD).use {
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI).use {
                     extraStorageMap[PathTraceLayout.ACCUMULATION_BINDING] = StorageBufferBinding(accumulation)

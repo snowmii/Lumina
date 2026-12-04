@@ -1,7 +1,7 @@
 package me.snowmii.lumina.debug
 
-import me.snowmii.lumina.vk.Profiler.ProfileSnapshot
-import me.snowmii.lumina.vk.Profiler.ProfileSpan
+import me.snowmii.lumina.vk.debug.Profiler.ProfileSnapshot
+import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
