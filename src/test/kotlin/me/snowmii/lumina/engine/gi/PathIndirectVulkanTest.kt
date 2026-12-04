@@ -1,12 +1,12 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.vk.withTestGpu
 import com.mojang.blaze3d.buffers.Std140Builder
 import me.snowmii.lumina.engine.HardwareRayOutput
 import me.snowmii.lumina.engine.HardwareRayPipeline
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.FeatureScene
 import me.snowmii.lumina.engine.accel.MeshResult
 import me.snowmii.lumina.engine.accel.RasterInputs
@@ -17,7 +17,6 @@ import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.accel.packSectionBuild
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.vk.commands.memoryBarrier
-import me.snowmii.lumina.vk.device.BufferSlice
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.device.ImageBinding
 import me.snowmii.lumina.vk.device.VulkanContext
@@ -32,52 +31,15 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
-import org.lwjgl.vulkan.EXTDebugUtils
-import org.lwjgl.vulkan.EXTRayTracingInvocationReorder
-import org.lwjgl.vulkan.EXTShaderAtomicFloat
-import org.lwjgl.vulkan.EXTValidationFeatures
-import org.lwjgl.vulkan.KHRAccelerationStructure
-import org.lwjgl.vulkan.KHRRayQuery
 import org.lwjgl.vulkan.KHRRayTracingPipeline
-import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.*
-import org.lwjgl.vulkan.VK11
-import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VkApplicationInfo
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkCommandBufferAllocateInfo
-import org.lwjgl.vulkan.VkCommandBufferBeginInfo
-import org.lwjgl.vulkan.VkCommandPoolCreateInfo
-import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackDataEXT
-import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackEXT
-import org.lwjgl.vulkan.VkDebugUtilsMessengerCreateInfoEXT
-import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkDeviceCreateInfo
-import org.lwjgl.vulkan.VkDeviceQueueCreateInfo
-import org.lwjgl.vulkan.VkExtensionProperties
 import org.lwjgl.vulkan.VkImageCreateInfo
 import org.lwjgl.vulkan.VkImageMemoryBarrier
 import org.lwjgl.vulkan.VkImageViewCreateInfo
-import org.lwjgl.vulkan.VkInstance
-import org.lwjgl.vulkan.VkInstanceCreateInfo
 import org.lwjgl.vulkan.VkMemoryBarrier
-import org.lwjgl.vulkan.VkPhysicalDevice
-import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructureFeaturesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceFeatures
-import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
-import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT
-import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
-import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
-import org.lwjgl.vulkan.VkQueue
-import org.lwjgl.vulkan.VkQueueFamilyProperties
-import org.lwjgl.vulkan.VkSubmitInfo
-import org.lwjgl.vulkan.VkValidationFeaturesEXT
 import java.nio.ByteOrder
-import java.util.Collections
 import kotlin.math.PI
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,8 +48,9 @@ import kotlin.test.assertTrue
 class PathIndirectVulkanTest {
     @Test
     fun indirectBounceLightsDiffuseSurfaceWithoutNeeAcrossAllRtModes() {
-        assumeTrue(System.getenv("LUMINA_TEST_VULKAN") == "1")
-        withVulkan { context, cleanup ->
+        withTestGpu { gpu ->
+            val context = gpu.context
+            val cleanup = gpu.cleanup
             SharedConstants.tryDetectVersion()
             Bootstrap.bootStrap()
             val device = context.requireVkDevice()
@@ -443,202 +406,5 @@ class PathIndirectVulkanTest {
             31 -> java.lang.Float.intBitsToFloat(sign or 0x7F800000 or (mant shl 13))
             else -> java.lang.Float.intBitsToFloat(sign or ((exp + 112) shl 23) or (mant shl 13))
         }
-    }
-
-    private fun withVulkan(verify: (VulkanContext, ArrayDeque<() -> Unit>) -> Unit) {
-        val errors = Collections.synchronizedList(ArrayList<String>())
-        val cleanup = ArrayDeque<() -> Unit>()
-        val callback = VkDebugUtilsMessengerCallbackEXT.create { _, _, data, _ ->
-            val message = VkDebugUtilsMessengerCallbackDataEXT.create(data).pMessageString()
-            errors += message
-            System.err.println(message)
-            VK_FALSE
-        }
-        MemoryStack.stackPush().use { stack ->
-            try {
-                val debug = VkDebugUtilsMessengerCreateInfoEXT.calloc(stack)
-                    .sType(EXTDebugUtils.VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT)
-                    .messageSeverity(EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
-                    .messageType(
-                        EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT or
-                            EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT,
-                    )
-                    .pfnUserCallback(callback)
-                val validation = VkValidationFeaturesEXT.calloc(stack)
-                    .sType(EXTValidationFeatures.VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT)
-                    .pEnabledValidationFeatures(
-                        stack.ints(EXTValidationFeatures.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT),
-                    )
-                    .pNext(debug.address())
-                val app = VkApplicationInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_APPLICATION_INFO)
-                    .apiVersion(VK12.VK_API_VERSION_1_2)
-                val instanceInfo = VkInstanceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO)
-                    .pApplicationInfo(app).pNext(validation.address())
-                    .ppEnabledLayerNames(stack.pointers(stack.UTF8("VK_LAYER_KHRONOS_validation")))
-                    .ppEnabledExtensionNames(stack.pointers(stack.UTF8("VK_EXT_debug_utils")))
-                val pointer = stack.mallocPointer(1)
-                val handle = stack.mallocLong(1)
-                assertEquals(VK_SUCCESS, vkCreateInstance(instanceInfo, null, pointer))
-                val instance = VkInstance(pointer[0], instanceInfo)
-                cleanup.addFirst { vkDestroyInstance(instance, null) }
-                assertEquals(VK_SUCCESS, EXTDebugUtils.vkCreateDebugUtilsMessengerEXT(instance, debug, null, handle))
-                val messenger = handle[0]
-                cleanup.addFirst { EXTDebugUtils.vkDestroyDebugUtilsMessengerEXT(instance, messenger, null) }
-
-                val count = stack.mallocInt(1)
-                assertEquals(VK_SUCCESS, vkEnumeratePhysicalDevices(instance, count, null))
-                val physicals = stack.mallocPointer(count[0])
-                assertEquals(VK_SUCCESS, vkEnumeratePhysicalDevices(instance, count, physicals))
-                val rayQuery = VkPhysicalDeviceRayQueryFeaturesKHR.calloc(stack)
-                    .sType(KHRRayQuery.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR)
-                val acceleration = VkPhysicalDeviceAccelerationStructureFeaturesKHR.calloc(stack)
-                    .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR)
-                    .pNext(rayQuery.address())
-                val features = VkPhysicalDeviceFeatures2.calloc(stack)
-                    .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2).pNext(acceleration.address())
-                val physical = (0 until count[0]).map { VkPhysicalDevice(physicals[it], instance) }.first {
-                    VK11.vkGetPhysicalDeviceFeatures2(it, features)
-                    rayQuery.rayQuery() && acceleration.accelerationStructure()
-                }
-
-                vkEnumerateDeviceExtensionProperties(physical, null as String?, count, null)
-                val supportedExts = VkExtensionProperties.calloc(count[0]).use { extProps ->
-                    vkEnumerateDeviceExtensionProperties(physical, null as String?, count, extProps)
-                    (0 until count[0]).map { extProps[it].extensionNameString() }.toSet()
-                }
-                val hasRtPipeline = "VK_KHR_ray_tracing_pipeline" in supportedExts
-                val hasSer = hasRtPipeline && "VK_EXT_ray_tracing_invocation_reorder" in supportedExts
-
-                vkGetPhysicalDeviceQueueFamilyProperties(physical, count, null)
-                val families = VkQueueFamilyProperties.calloc(count[0], stack)
-                vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families)
-                val family = (0 until count[0]).first { families[it].queueFlags() and VK_QUEUE_COMPUTE_BIT != 0 }
-
-                val atomicFloat = VkPhysicalDeviceShaderAtomicFloatFeaturesEXT.calloc(stack)
-                    .sType(EXTShaderAtomicFloat.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT)
-                    .shaderBufferFloat32AtomicAdd(true)
-                val features12 = VkPhysicalDeviceVulkan12Features.calloc(stack)
-                    .sType(VK12.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES).bufferDeviceAddress(true)
-                    .runtimeDescriptorArray(true).shaderSampledImageArrayNonUniformIndexing(true)
-                    .descriptorBindingPartiallyBound(true).descriptorBindingSampledImageUpdateAfterBind(true)
-                    .descriptorBindingVariableDescriptorCount(true).pNext(atomicFloat.address())
-                val synchronization2 = VkPhysicalDeviceSynchronization2FeaturesKHR.calloc(stack)
-                    .sType(KHRSynchronization2.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR)
-                    .synchronization2(true).pNext(features12.address())
-                var nextChain = synchronization2.address()
-                if (hasRtPipeline) {
-                    val rtPipeFeat = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack)
-                        .sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR)
-                        .rayTracingPipeline(true)
-                        .rayTracingPipelineTraceRaysIndirect(true)
-                        .pNext(nextChain)
-                    nextChain = rtPipeFeat.address()
-                }
-                if (hasSer) {
-                    val serFeat = VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT.calloc(stack)
-                        .sType(EXTRayTracingInvocationReorder.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_EXT)
-                        .rayTracingInvocationReorder(true)
-                        .pNext(nextChain)
-                    nextChain = serFeat.address()
-                }
-                rayQuery.pNext(nextChain)
-
-                val exts = mutableListOf(
-                    "VK_KHR_acceleration_structure",
-                    "VK_KHR_deferred_host_operations",
-                    "VK_KHR_ray_query",
-                    "VK_KHR_push_descriptor",
-                    "VK_KHR_synchronization2",
-                    "VK_EXT_shader_atomic_float",
-                )
-                if (hasRtPipeline) exts += "VK_KHR_ray_tracing_pipeline"
-                if (hasSer) exts += "VK_EXT_ray_tracing_invocation_reorder"
-                val extPtrs = stack.mallocPointer(exts.size)
-                exts.forEachIndexed { i, name -> extPtrs.put(i, stack.UTF8(name)) }
-
-                val queues = VkDeviceQueueCreateInfo.calloc(1, stack)
-                queues[0].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family)
-                    .pQueuePriorities(stack.floats(1f))
-                val deviceInfo = VkDeviceCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
-                    .pEnabledFeatures(VkPhysicalDeviceFeatures.calloc(stack).shaderInt64(true))
-                    .pNext(acceleration.address()).pQueueCreateInfos(queues)
-                    .ppEnabledExtensionNames(extPtrs)
-                assertEquals(VK_SUCCESS, vkCreateDevice(physical, deviceInfo, null, pointer))
-                val device = VkDevice(pointer[0], physical, deviceInfo)
-                cleanup.addFirst { vkDestroyDevice(device, null) }
-                VulkanMemory.createAllocator(device)
-                cleanup.addFirst { VulkanMemory.destroyAllocator(device) }
-                vkGetDeviceQueue(device, family, 0, pointer)
-                val queue = VkQueue(pointer[0], device)
-                BlasSizer.setContext(device)
-                cleanup.addFirst { BlasSizer.clear() }
-                val poolInfo = VkCommandPoolCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
-                    .queueFamilyIndex(family).flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
-                assertEquals(VK_SUCCESS, vkCreateCommandPool(device, poolInfo, null, handle))
-                val pool = handle[0]
-                cleanup.addFirst { vkDestroyCommandPool(device, pool, null) }
-                val allocate = VkCommandBufferAllocateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
-                    .commandPool(pool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1)
-                val commands = ArrayList<VkCommandBuffer>()
-                val completions = ArrayDeque<Runnable>()
-                val transientBuffers = ArrayList<DeviceBuffer>()
-                cleanup.addFirst { transientBuffers.forEach { it.close() } }
-                fun finish() {
-                    assertEquals(VK_SUCCESS, vkQueueWaitIdle(queue))
-                    while (completions.isNotEmpty()) completions.removeFirst().run()
-                    for (command in commands) vkFreeCommandBuffers(device, pool, command)
-                    commands.clear()
-                }
-                cleanup.addFirst(::finish)
-                val context = VulkanContext.fromCapturedDevice(
-                    physical, device, queue.address(), family,
-                    {
-                        MemoryStack.stackPush().use { frame ->
-                            assertEquals(VK_SUCCESS, vkAllocateCommandBuffers(device, allocate, pointer))
-                            val command = VkCommandBuffer(pointer[0], device)
-                            assertEquals(
-                                VK_SUCCESS,
-                                vkBeginCommandBuffer(
-                                    command,
-                                    VkCommandBufferBeginInfo.calloc(frame).sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO),
-                                ),
-                            )
-                            command
-                        }
-                    },
-                    { command ->
-                        assertEquals(VK_SUCCESS, vkEndCommandBuffer(command))
-                        MemoryStack.stackPush().use { frame ->
-                            val submit = VkSubmitInfo.calloc(1, frame)
-                            submit[0].sType(VK_STRUCTURE_TYPE_SUBMIT_INFO).pCommandBuffers(frame.pointers(command.address()))
-                            assertEquals(VK_SUCCESS, vkQueueSubmit(queue, submit, 0L))
-                        }
-                        commands += command
-                    },
-                    {
-                        completions.addLast(it)
-                        finish()
-                    },
-                    transientUploader = { data, _, _ ->
-                        val size = data.remaining().toLong()
-                        val buf = DeviceBuffer.createHostVisible(
-                            device, size,
-                            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT or VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                        )
-                        buf.write(data)
-                        transientBuffers += buf
-                        BufferSlice(buf.handle(), 0L, size)
-                    },
-                )
-                verify(context, cleanup)
-            } finally {
-                try {
-                    cleanup.forEach { it() }
-                } finally {
-                    callback.free()
-                }
-            }
-        }
-        assertTrue(errors.isEmpty(), errors.joinToString("\n"))
     }
 }
