@@ -56,8 +56,8 @@ internal object ReferenceScenario {
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
         "candidates" to ({ LuminaConfig.neeAtCandidates } to { v -> LuminaConfig.neeAtCandidates = v.toInt() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
-        "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
-        "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
+        "bounces" to ({ LuminaConfig.maxBounces } to { v -> LuminaConfig.maxBounces = v.toInt() }),
+        "spp" to ({ LuminaConfig.samplesPerPixel } to { v -> LuminaConfig.samplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v -> LuminaConfig.reflectionGuides = enumById<ReflectionGuideMode>(v) }),
@@ -472,7 +472,7 @@ internal object ReferenceScenario {
         val gi = gpuMs.getValue(GPU_GI)
         val row = listOf(view, name, errors.mean(), brightness.mean(), frame.mean(), frame.p95(), gi.mean(), gi.p95(),
             gpuMs.getValue(GPU_NEE_AT).mean().let { if (it.isNaN()) 0.0 else it }, if (perfOnly) count else measureSamples,
-            if (LuminaConfig.referenceMode) 1 else LuminaConfig.takerSamplesPerPixel, LuminaConfig.takerMaxBounces,
+            if (LuminaConfig.referenceMode) 1 else LuminaConfig.samplesPerPixel, LuminaConfig.maxBounces,
             renderWidth, renderHeight).joinToString(",") +
             (if (motion) ",$motionColumns" else "") + ",$invalidFrames," + invalid.joinToString(",")
         rows += row

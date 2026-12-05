@@ -5,7 +5,7 @@ import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10

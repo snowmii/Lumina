@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.lwjgl.vulkan.VK10
@@ -36,7 +36,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         val revision = frame.neeAtScene?.sceneRevision ?: 0L
         var key = 1
         fun add(value: Int) { key = 31 * key + value }
-        add(frame.takerMaxBounces); add(LuminaConfig.diffuseMaxBounces); add(frame.accelMaxDistance.toRawBits())
+        add(frame.maxBounces); add(LuminaConfig.diffuseMaxBounces); add(frame.accelMaxDistance.toRawBits())
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode());add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())

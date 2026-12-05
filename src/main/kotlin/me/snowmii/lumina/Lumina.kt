@@ -1,7 +1,7 @@
 package me.snowmii.lumina
 
 import me.snowmii.lumina.debug.BenchDaemon
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.debug.ReferenceWorld
@@ -108,7 +108,7 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun closeGpu() {
-        runCatching { me.snowmii.lumina.debug.BenchDaemon.close() }
+        runCatching { BenchDaemon.close() }
         runCatching { HardwarePathTracer.close() }
         runCatching { TerrainAccel.close() }
         runCatching { LuminaFrameProfiler.close() }

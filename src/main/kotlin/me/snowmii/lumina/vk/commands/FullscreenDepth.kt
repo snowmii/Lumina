@@ -2,8 +2,8 @@ package me.snowmii.lumina.vk.commands
 
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuSampler
 import com.mojang.renderpearl.backend.vulkan.VulkanRenderPipeline
-import me.snowmii.lumina.vk.device.BufferSlice
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.BufferSlice
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.uniformBuffer
 import org.lwjgl.system.MemoryStack
@@ -33,8 +33,10 @@ internal inline fun VulkanContext.drawFullscreenDepth(
     uploadSettings: (MemoryStack) -> BufferSlice,
 ) {
     val command = allocateRecordingCommandBuffer()
-    command.drawFullscreenDepth(depthView, sampledView, width, height, pipeline, sampler,
-        textureBinding, settingsBinding, uploadSettings)
+    command.drawFullscreenDepth(
+        depthView, sampledView, width, height, pipeline, sampler,
+        textureBinding, settingsBinding, uploadSettings,
+    )
     enqueueOnEngineEncoder(command)
 }
 
@@ -54,7 +56,8 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
             VK.VK_PIPELINE_STAGE_TRANSFER_BIT or DEPTH_STAGES,
         VK.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or DEPTH_STAGES,
         VK.VK_ACCESS_SHADER_WRITE_BIT or VK.VK_ACCESS_TRANSFER_WRITE_BIT or DEPTH_WRITE,
-        VK.VK_ACCESS_SHADER_READ_BIT or DEPTH_WRITE)
+        VK.VK_ACCESS_SHADER_READ_BIT or DEPTH_WRITE,
+    )
     MemoryStack.stackPush().use { stack ->
         val settings = uploadSettings(stack)
         val attachment = VkRenderingAttachmentInfo.calloc(stack)
@@ -74,8 +77,10 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
         val bindings = VkWriteDescriptorSet.calloc(2, stack)
         bindings[0].combinedImage(stack, textureBinding, sampledView, sampler.vkSampler())
         bindings[1].uniformBuffer(stack, settingsBinding, settings.buffer, settings.offset, settings.size)
-        KHRPushDescriptor.vkCmdPushDescriptorSetKHR(this, VK.VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipeline.pipelineLayout(), 0, bindings)
+        KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
+            this, VK.VK_PIPELINE_BIND_POINT_GRAPHICS,
+            pipeline.pipelineLayout(), 0, bindings,
+        )
         VK.vkCmdDraw(this, FULLSCREEN_TRIANGLE_VERTICES, 1, 0, 0)
         KHRDynamicRendering.vkCmdEndRenderingKHR(this)
     }
@@ -83,6 +88,8 @@ private inline fun VkCommandBuffer.drawFullscreenDepth(
         DEPTH_STAGES,
         DEPTH_STAGES or VK.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             VK.VK_PIPELINE_STAGE_TRANSFER_BIT,
-        DEPTH_WRITE, VK.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT or DEPTH_WRITE or
-            VK.VK_ACCESS_SHADER_READ_BIT or VK.VK_ACCESS_TRANSFER_READ_BIT or VK.VK_ACCESS_TRANSFER_WRITE_BIT)
+        DEPTH_WRITE,
+        VK.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT or DEPTH_WRITE or
+            VK.VK_ACCESS_SHADER_READ_BIT or VK.VK_ACCESS_TRANSFER_READ_BIT or VK.VK_ACCESS_TRANSFER_WRITE_BIT,
+    )
 }

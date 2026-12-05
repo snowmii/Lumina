@@ -6,7 +6,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.mixin.accessor.DynamicTextureAtlasAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.mixin.accessor.TextureAtlasSpriteInvoker
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.SpriteContents
 import net.minecraft.client.renderer.texture.SpriteLoader

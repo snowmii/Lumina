@@ -71,8 +71,10 @@ internal fun queryMicromapSizing(device: VkDevice, count: Int, subdivisionLevel:
         val info = VkMicromapBuildInfoEXT.calloc(stack)
         fillMicromapBuildInfo(stack, info, count, subdivisionLevel)
         val sizes = VkMicromapBuildSizesInfoEXT.calloc(stack).sType(VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT)
-        vkGetMicromapBuildSizesEXT(device, KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-            info, sizes)
+        vkGetMicromapBuildSizesEXT(
+            device, KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+            info, sizes,
+        )
         MicromapSizes(sizes.buildScratchSize(), sizes.micromapSize())
     }
 }
@@ -152,9 +154,11 @@ internal fun VkCommandBuffer.buildOpacityMicromaps(builds: List<OpacityMicromap.
         barrier.srcStageMask(VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT)
             .srcAccessMask(VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT)
             .dstStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR)
-            .dstAccessMask(VK_ACCESS_2_MICROMAP_READ_BIT_EXT or
-                KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR or
-                KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
+            .dstAccessMask(
+                VK_ACCESS_2_MICROMAP_READ_BIT_EXT or
+                    KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR or
+                    KHRSynchronization2.VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+            )
         KHRSynchronization2.vkCmdPipelineBarrier2KHR(this, dependency)
     }
 }

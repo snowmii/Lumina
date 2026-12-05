@@ -16,6 +16,8 @@ import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
 sealed class PanelRow(val label: Component, val hint: Component?) {
+    var visible: () -> Boolean = { true }
+
     class Section(label: Component) : PanelRow(label, null)
     class Toggle(label: Component, hint: Component?, val get: () -> Boolean, val set: (Boolean) -> Unit) : PanelRow(label, hint)
     class Cycle(label: Component, hint: Component?, val value: () -> String, val step: (Int) -> Unit) : PanelRow(label, hint)
@@ -58,8 +60,9 @@ abstract class Settings {
         layout += { sectionRow("options.lumina.section.$name") }
     }
 
-    protected fun setting(default: Boolean, onChange: () -> Unit = {}) = declare(
+    protected fun setting(default: Boolean, visible: () -> Boolean = { true }, onChange: () -> Unit = {}) = declare(
         Setting(default, { it }, { if (it.isBoolean) it.asBoolean else null }, ::JsonPrimitive, onChange),
+        visible,
     ) { key, setting -> toggleRow(key, { setting.value }, { setting.value = it }) }
 
     protected fun setting(
@@ -67,6 +70,7 @@ abstract class Settings {
         range: IntRange,
         unit: String = "",
         powersOfTwo: Boolean = false,
+        visible: () -> Boolean = { true },
         onChange: () -> Unit = {},
     ) = declare(
         Setting(
@@ -77,6 +81,7 @@ abstract class Settings {
             onChange,
             range,
         ),
+        visible,
     ) { key, setting ->
         val toTrack: (Int) -> Double = if (powersOfTwo) { value -> log2(value.toDouble()) } else Int::toDouble
         val start = toTrack(range.first)
@@ -96,6 +101,7 @@ abstract class Settings {
         default: Double,
         range: ClosedFloatingPointRange<Double>,
         unit: String = "",
+        visible: () -> Boolean = { true },
         onChange: () -> Unit = {},
     ): PropertyDelegateProvider<Settings, Setting<Double>> {
         val span = range.endInclusive - range.start
@@ -109,7 +115,7 @@ abstract class Settings {
             onChange,
             range,
         )
-        return declare(setting) { key, _ ->
+        return declare(setting, visible) { key, _ ->
             sliderRow(
                 key,
                 { (setting.value - range.start) / span },
@@ -119,7 +125,7 @@ abstract class Settings {
         }
     }
 
-    protected fun <E : Enum<E>> setting(default: E, onChange: () -> Unit = {}): PropertyDelegateProvider<Settings, Setting<E>> {
+    protected fun <E : Enum<E>> setting(default: E, visible: () -> Boolean = { true }, onChange: () -> Unit = {}): PropertyDelegateProvider<Settings, Setting<E>> {
         val values = default.declaringJavaClass.enumConstants
         val setting = Setting(
             default,
@@ -128,7 +134,7 @@ abstract class Settings {
             { JsonPrimitive(it.id) },
             onChange,
         )
-        return declare(setting) { key, _ ->
+        return declare(setting, visible) { key, _ ->
             cycleRow(key, { Component.translatable("$key.${setting.value.id}").string }) { direction ->
                 setting.value = values[Math.floorMod(setting.value.ordinal + direction, values.size)]
             }
@@ -148,10 +154,10 @@ abstract class Settings {
         declared.forEach { (name, setting) -> json.add(name, setting.store()) }
     }
 
-    private fun <T : Any> declare(setting: Setting<T>, row: (String, Setting<T>) -> PanelRow) =
+    private fun <T : Any> declare(setting: Setting<T>, visible: () -> Boolean, row: (String, Setting<T>) -> PanelRow) =
         PropertyDelegateProvider<Settings, Setting<T>> { _, property ->
             declared[property.name] = setting
-            layout += { row("options.lumina.${property.name}", setting) }
+            layout += { row("options.lumina.${property.name}", setting).also { it.visible = visible } }
             setting
         }
 

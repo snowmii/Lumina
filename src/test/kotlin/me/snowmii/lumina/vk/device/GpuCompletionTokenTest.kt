@@ -1,5 +1,6 @@
 package me.snowmii.lumina.vk.device
 
+import me.snowmii.lumina.vk.VulkanContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

@@ -1,6 +1,6 @@
 package me.snowmii.lumina.vk.debug
 
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
@@ -47,7 +47,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         @get:JvmName("droppedGpuSpans") val droppedGpuSpans: Long,
     ) {
         @get:JvmName("spans")
-        val spans: List<ProfileSpan> = java.util.List.copyOf(spans)
+        val spans: List<ProfileSpan> = spans.toList()
 
         override fun equals(other: Any?): Boolean =
             other is ProfileSnapshot && sequence == other.sequence &&
@@ -73,7 +73,8 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         }
 
         companion object {
-            @JvmField val DEFAULT = Config(1024)
+            @JvmField
+            val DEFAULT = Config(1024)
         }
     }
 
@@ -114,11 +115,14 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         if (validBits == Long.SIZE_BITS) -1L else (1L shl validBits) - 1L
     }
     private val queryPool = createQueryPool(config.gpuSpanCapacity)
-    @Volatile private var snapshot = ProfileSnapshot(0L, timestampPeriod, emptyList(), 0, 0L)
-    @Volatile private var frame = 0L
+    @Volatile
+    private var snapshot = ProfileSnapshot(0L, timestampPeriod, emptyList(), 0, 0L)
+    @Volatile
+    private var frame = 0L
     private var sequence = 0L
     private var droppedGpuSpans = 0L
-    @Volatile private var closed = false
+    @Volatile
+    private var closed = false
 
     private fun createQueryPool(gpuSpanCapacity: Int): Long = MemoryStack.stackPush().use { stack ->
         val info = VkQueryPoolCreateInfo.calloc(stack)
@@ -233,10 +237,12 @@ class Profiler private constructor(private val context: VulkanContext, config: C
                     val end = results.getLong(offset + 16)
                     val state = checkNotNull(gpuStates[readySlot])
                     val gpuFrame = gpuFrames.getValue(state.frame)
-                    gpuFrame.spans.add(ProfileSpan(
-                        state.id, state.frame, state.label, ProfileSpan.Domain.GPU,
-                        context.graphicsQueueHandle, state.parent, start, gpuElapsedNanos(start, end),
-                    ))
+                    gpuFrame.spans.add(
+                        ProfileSpan(
+                            state.id, state.frame, state.label, ProfileSpan.Domain.GPU,
+                            context.graphicsQueueHandle, state.parent, start, gpuElapsedNanos(start, end),
+                        ),
+                    )
                     gpuFrame.pending--
                     gpuStates[readySlot] = null
                     queryState[readySlot] = QUERY_FREE
@@ -273,9 +279,11 @@ class Profiler private constructor(private val context: VulkanContext, config: C
             check(stack.peekLast() === this) { "CPU profile scopes must close in LIFO order" }
             ended = true
             stack.removeLast()
-            completedCpu.add(ProfileSpan(
-                id, frame, label, ProfileSpan.Domain.CPU, lane, parent, start, System.nanoTime() - start,
-            ))
+            completedCpu.add(
+                ProfileSpan(
+                    id, frame, label, ProfileSpan.Domain.CPU, lane, parent, start, System.nanoTime() - start,
+                ),
+            )
         }
     }
 

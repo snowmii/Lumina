@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
@@ -85,7 +85,7 @@ class PathWavePipelineStatsTest {
     }
 
     @Test
-    fun takerPipelineRegisterPressure() {
+    fun pathPipelineRegisterPressure() {
         assumeTrue(System.getenv("LUMINA_TEST_VULKAN") == "1")
         val cleanup = ArrayDeque<() -> Unit>()
         try {
@@ -198,10 +198,10 @@ class PathWavePipelineStatsTest {
                         .map { it.trim().toInt() }.ifEmpty { listOf(0) }
                     listOf(Triple("probe", java.io.File(probe).readBytes(), specs))
                 } else {
-                    val takerSpecs = listOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
+                    val pathSpecs = listOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
                     PATH_WAVE_STEPS.map { name ->
                         val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
-                        Triple(name, bytes, if (name.startsWith("path_") || name == "sharc_update") takerSpecs else listOf(0))
+                        Triple(name, bytes, if (name.startsWith("path_") || name == "sharc_update") pathSpecs else listOf(0))
                     }
                 }
                 for ((name, bytes, testSpecs) in shaders) {

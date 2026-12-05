@@ -5,7 +5,7 @@ import me.snowmii.lumina.vk.TestGpu
 import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import com.mojang.blaze3d.vertex.VertexConsumer
 import me.snowmii.lumina.setting.SelfMode
-import me.snowmii.lumina.engine.HardwareRayPipeline
+import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.geometry.DirectFeatureSink
@@ -70,7 +70,7 @@ class LazyOnDemandBlasVulkanTest {
             val distance = DeviceBuffer.createHostVisible(device, resultBytes.toLong(),
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
             cleanup.addFirst { distance.close() }
-            HardwareRayPipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
+            HardwareComputePipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
                 storageBindings, emptySet(), omittedBindings, textureArray = textures).use { pipeline ->
                 var failNextTlas = false
                 TerrainGpu(context) {
@@ -100,7 +100,7 @@ class LazyOnDemandBlasVulkanTest {
                         requireNotNull(gpu.bindings(anchor)).use { bindings ->
                         val command = context.allocateRecordingCommandBuffer()
                         bindings.clearProxyRequests(command)
-                        pipeline.updateFrameBindings(inputs.diffuse, inputs.diffuse, inputs.depth,
+                        pipeline.updateFrameBindings(inputs.depth,
                             tlas = bindings.tlasHandle,
                             geometryTable = bindings.geometryTableHandle,
                             geometryTableOffset = bindings.geometryTableOffset,

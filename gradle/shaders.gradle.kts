@@ -86,6 +86,7 @@ val productionShaderTasks = listOf(
     registerComputeShader("compilePrimaryDepthShader", "primary_depth.comp"),
     registerComputeShader("compileSkyCacheShader", "sky_cache_build.comp"),
     registerComputeShader("compileExposureMeterShader", "exposure_meter.comp", withIncludes = false),
+    registerComputeShader("compileTonemapShader", "tonemap.comp"),
     registerComputeShader("compileGpuPoseShader", "gpu_pose.comp"),
 ) + waveSteps.map { step ->
     registerComputeShader(

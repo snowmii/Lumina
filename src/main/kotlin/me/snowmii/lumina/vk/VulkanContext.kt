@@ -1,4 +1,4 @@
-package me.snowmii.lumina.vk.device
+package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.api.buffers.TransientMemory
 import com.mojang.renderpearl.api.textures.GpuTextureView
@@ -24,13 +24,13 @@ import java.util.function.Consumer
 import java.util.function.Supplier
 
 @JvmRecord
-data class GpuCompletionToken(val contextId: Long, val value: Long) : Comparable<GpuCompletionToken> {
+data class CompletionToken(val contextId: Long, val value: Long) : Comparable<CompletionToken> {
     init {
         require(contextId > 0L) { "contextId must be positive" }
         require(value >= 0L) { "value must not be negative" }
     }
 
-    override fun compareTo(other: GpuCompletionToken): Int {
+    override fun compareTo(other: CompletionToken): Int {
         require(contextId == other.contextId) { "Cannot compare completion tokens from different Vulkan contexts" }
         return value.compareTo(other.value)
     }
@@ -122,28 +122,28 @@ class VulkanContext private constructor(
     fun allocateRecordingCommandBuffer(): VkCommandBuffer =
         checkNotNull(recordingCommandBufferSource.get()) { "VulkanContext did not supply a command buffer" }
 
-    fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): GpuCompletionToken {
+    fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): CompletionToken {
         submittedCommandBufferSink.accept(commandBuffer)
         val value = submittedToken.incrementAndGet()
         completedSubmitRetirementSink?.accept { complete(value) }
-        return GpuCompletionToken(contextId, value)
+        return CompletionToken(contextId, value)
     }
 
-    fun lastSubmittedToken(): GpuCompletionToken = GpuCompletionToken(contextId, submittedToken.get())
+    fun lastSubmittedToken(): CompletionToken = CompletionToken(contextId, submittedToken.get())
 
-    fun completedToken(): GpuCompletionToken = GpuCompletionToken(contextId, completedToken.get())
+    fun completedToken(): CompletionToken = CompletionToken(contextId, completedToken.get())
 
-    fun isComplete(token: GpuCompletionToken): Boolean {
+    fun isComplete(token: CompletionToken): Boolean {
         requireOwnToken(token)
         return completedToken.get() >= token.value
     }
 
-    private fun requireOwnToken(token: GpuCompletionToken) {
+    private fun requireOwnToken(token: CompletionToken) {
         require(token.contextId == contextId) { "Completion token belongs to another Vulkan context" }
         require(token.value <= submittedToken.get()) { "Completion token has not been submitted" }
     }
 
-    fun retire(token: GpuCompletionToken, destroy: Runnable) {
+    fun retire(token: CompletionToken, destroy: Runnable) {
         requireOwnToken(token)
         check(completedSubmitRetirementSink != null || isComplete(token)) {
             "VulkanContext has no engine completion source"

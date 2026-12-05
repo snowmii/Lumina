@@ -5,10 +5,11 @@ import me.snowmii.lumina.engine.geometry.GpuParticleBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
@@ -56,7 +57,7 @@ internal class GpuPoseExpander(private val context: VulkanContext) : AutoCloseab
     private val retiredBuffers = ArrayList<DeviceBuffer>()
     private var placementFirstFace = IntArray(0)
 
-    fun retireSubmitted(token: me.snowmii.lumina.vk.device.GpuCompletionToken) {
+    fun retireSubmitted(token: CompletionToken) {
         if (retiredBuffers.isEmpty()) return
         for (old in retiredBuffers) context.retire(token, old::close)
         retiredBuffers.clear()

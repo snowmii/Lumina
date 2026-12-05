@@ -5,11 +5,11 @@ import it.unimi.dsi.fastutil.ints.IntArrayList
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases.FeatureMaterialImages
-import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.commands.GpuImage
-import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.pipeline.TextureTable
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.createSampledRgba8Texture
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
 import net.minecraft.client.resources.model.sprite.AtlasManager
@@ -22,7 +22,7 @@ internal class TracerTextureArray(
     private val context: VulkanContext,
     pushedDescriptors: Int,
 ) : AutoCloseable {
-    private class RetiredIndices(val token: GpuCompletionToken, val indices: IntArray)
+    private class RetiredIndices(val token: CompletionToken, val indices: IntArray)
     private class CachedComposite(val index: Int, val texture: GpuImage, var lastCapture: Long)
     private class MaterialTextures(val normalAo: GpuImage, val material: GpuImage)
 
@@ -155,7 +155,7 @@ internal class TracerTextureArray(
         viewClosed.set(true)
     }
 
-    fun retireClosedViews(retireToken: GpuCompletionToken? = null): IntArray {
+    fun retireClosedViews(retireToken: CompletionToken? = null): IntArray {
         if (!viewClosed.get()) return NO_CLOSED_INDICES
         viewClosed.getAndSet(false)
         val lastSubmission = context.lastSubmittedToken()

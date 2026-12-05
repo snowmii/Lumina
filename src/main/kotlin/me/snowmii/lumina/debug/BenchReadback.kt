@@ -4,10 +4,10 @@ import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
-import me.snowmii.lumina.vk.device.imageBindingOf
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.imageBindingOf
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -41,7 +41,7 @@ internal data class BenchRawStats(
 
 internal class BenchReadback(private val context: VulkanContext) : AutoCloseable {
     private class Slot(val buffer: DeviceBuffer, val mapped: ByteBuffer) {
-        var token: GpuCompletionToken? = null
+        var token: CompletionToken? = null
         var onComplete: ((ByteBuffer) -> Unit)? = null
         var byteLength: Int = 0
     }
@@ -102,7 +102,7 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
         prefix: String,
         stats: BenchRawStats,
         onFiles: (List<BenchFrameMeta>) -> Unit,
-    ): ((GpuCompletionToken) -> Unit)? {
+    ): ((CompletionToken) -> Unit)? {
         if (width <= 0 || height <= 0 || sources.isEmpty()) return null
         val specs = ArrayList<Triple<String, ImageBinding, Int>>(sources.size)
         var totalBytes = 0L
@@ -172,7 +172,7 @@ internal class BenchReadback(private val context: VulkanContext) : AutoCloseable
         height: Int,
         source: ImageBinding,
         onRgb: (FloatArray, Int, Int) -> Unit,
-    ): ((GpuCompletionToken) -> Unit)? {
+    ): ((CompletionToken) -> Unit)? {
         if (width <= 0 || height <= 0 || source.format != VK10.VK_FORMAT_R16G16B16A16_SFLOAT) return null
         val bytes = width.toLong() * height * 8L
         val slot = acquireSlot(rawSlots, rawCursor, bytes) ?: return null

@@ -2,9 +2,6 @@ package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.backend.vulkan.VulkanFeatureSets
 import me.snowmii.lumina.engine.accel.BlasSizer
-import me.snowmii.lumina.vk.device.BufferSlice
-import me.snowmii.lumina.vk.device.VulkanContext
-import me.snowmii.lumina.vk.device.deviceFeatureSet
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue

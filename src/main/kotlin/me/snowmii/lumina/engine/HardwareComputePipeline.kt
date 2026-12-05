@@ -4,16 +4,16 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import me.snowmii.lumina.engine.gi.PathTraceLayout
-import me.snowmii.lumina.vk.device.BufferSlice
+import me.snowmii.lumina.vk.BufferSlice
 import me.snowmii.lumina.vk.pipeline.ComputeBindings
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.pipeline.accelerationStructure
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.dispatchIndirect
-import me.snowmii.lumina.vk.device.imageBindingOf
+import me.snowmii.lumina.vk.imageBindingOf
 import me.snowmii.lumina.vk.pipeline.pushComputeInt
 import me.snowmii.lumina.vk.pipeline.pushDescriptors
 import me.snowmii.lumina.vk.pipeline.sampler
@@ -27,7 +27,7 @@ import java.nio.ByteBuffer
 
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
 
-internal class HardwareRayPipeline(
+internal class HardwareComputePipeline(
     private val context: VulkanContext,
     val shaderResource: String,
     private val descriptorCount: Int,
@@ -36,7 +36,7 @@ internal class HardwareRayPipeline(
     private val extraStorageBufferBindings: Set<Int>,
     private val extraStorageImageBindings: Set<Int> = PathTraceLayout.STORAGE_IMAGE_BINDINGS,
     private val omittedBindings: Set<Int> = emptySet(),
-    private val bindingSource: HardwareRayPipeline? = null,
+    private val bindingSource: HardwareComputePipeline? = null,
     private val textureArray: TracerTextureArray? = null,
 ) : AutoCloseable {
     private val gpuBindings: ComputeBindings
@@ -67,7 +67,7 @@ internal class HardwareRayPipeline(
         }
     }
     private val textureSlotCount = presentBindings.indices.count {
-        presentBindings[it] >= 5 && bindingTypes[it] == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+        bindingTypes[it] == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
     }
 
     init {
@@ -100,13 +100,11 @@ internal class HardwareRayPipeline(
         lastBoundCommandBuffer = 0L
     }
 
-    fun useSettingsOf(source: HardwareRayPipeline) {
+    fun useSettingsOf(source: HardwareComputePipeline) {
         settings = checkNotNull(source.settings) { "source settings must be uploaded before sharing" }
     }
 
     fun updateFrameBindings(
-        albedo: ImageBinding?,
-        normal: ImageBinding?,
         output: ImageBinding,
         tlas: Long = 0L,
         geometryTable: Long = 0L,
@@ -123,7 +121,7 @@ internal class HardwareRayPipeline(
         }
         check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
         reusableBindings.update(
-            albedo, normal, output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
+            output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
             extraTextures, extraStorageBuffers, extraStorageImages,
         )
         frameBindings = reusableBindings
@@ -133,8 +131,6 @@ internal class HardwareRayPipeline(
     }
 
     private class FrameBindings {
-        var albedo: ImageBinding? = null
-        var normal: ImageBinding? = null
         lateinit var output: ImageBinding
         var tlas: Long = 0L
         var geometryTable: Long = 0L
@@ -145,8 +141,6 @@ internal class HardwareRayPipeline(
         val extraStorageImages = Int2ObjectOpenHashMap<ImageBinding>()
 
         fun update(
-            albedo: ImageBinding?,
-            normal: ImageBinding?,
             output: ImageBinding,
             tlas: Long,
             geometryTable: Long,
@@ -156,8 +150,6 @@ internal class HardwareRayPipeline(
             storageBuffers: Map<Int, StorageBufferBinding>,
             storageImages: Map<Int, ImageBinding>,
         ) {
-            this.albedo = albedo
-            this.normal = normal
             this.output = output
             this.tlas = tlas
             this.geometryTable = geometryTable
@@ -207,7 +199,7 @@ internal class HardwareRayPipeline(
 
     private fun pushFrameDescriptors(
         commandBuffer: VkCommandBuffer,
-        owner: HardwareRayPipeline,
+        owner: HardwareComputePipeline,
         bindPoint: Int = VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
         targetPipelineLayout: Long = gpuBindings.pipelineLayout,
     ) {
@@ -217,13 +209,11 @@ internal class HardwareRayPipeline(
             bindPoint, targetPipelineLayout, presentBindings.size, textureArray?.set,
         ) { stack, writes ->
             settings?.let { writes.get().uniformBuffer(stack, 0, it.buffer, it.offset, it.size) }
-            if (1 !in omittedBindings) writes.get().combinedImage(stack, 1, requireNotNull(bindings.albedo).view, sampler)
-            if (2 !in omittedBindings) writes.get().combinedImage(stack, 2, requireNotNull(bindings.normal).view, sampler)
             writes.get().storageImage(stack, 4, bindings.output.view)
             var texIndex = 0
-            for (binding in 5..<descriptorCount) {
+            for (binding in 1..<descriptorCount) {
                 when (binding) {
-                    in omittedBindings -> Unit
+                    in omittedBindings, 4 -> Unit
                     textureSamplerBinding -> writes.get().sampler(stack, binding, sampler)
                     tlasBinding -> writes.get().accelerationStructure(stack, binding, bindings.tlas)
                     geometryTableBinding -> writes.get().storageBuffer(stack, binding,

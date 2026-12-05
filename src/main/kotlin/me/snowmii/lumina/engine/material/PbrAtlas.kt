@@ -13,7 +13,7 @@ import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.commands.memoryBarrier
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.copyMipChain
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite

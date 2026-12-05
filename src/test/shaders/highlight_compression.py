@@ -2,12 +2,12 @@
 import math
 import struct
 
-from glsl import NATIVE, SHADERS, load, moderngl
+from glsl import SHADERS, load, moderngl
 
-common = load("include/highlight_compression.glsl")
+common = load("include/tonemap.glsl")
 ctx = moderngl.create_standalone_context(require=450)
-native = load("mc_dlss_tonemap.comp", NATIVE).replace("layout(push_constant)", "layout(std140, binding = 1)")
-tonemap = ctx.compute_shader(native)
+compute = load("tonemap.comp").replace("layout(push_constant)", "layout(std140, binding = 1)")
+tonemap = ctx.compute_shader(compute)
 vertex = """#version 330
 out vec2 texCoord;
 void main() {
@@ -16,7 +16,7 @@ void main() {
 }
 """
 fragment = (SHADERS / "pt_preview.fsh").read_text(encoding="utf-8")
-fragment = fragment.replace("#include <lumina:highlight_compression.glsl>", common)
+fragment = fragment.replace("#include <lumina:tonemap.glsl>", common)
 preview = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
 preview["ColorTexture"] = 0
 preview["LuminaExposureSettings"].binding = 0
@@ -31,23 +31,24 @@ def render(pixels, width, height, exposure=24.0, op=0):
     source = ctx.texture((width, height), 4, struct.pack(f"{len(pixels)}e", *pixels), dtype="f2")
     source.filter = (moderngl.NEAREST, moderngl.NEAREST)
     source.use(0)
+    source.bind_to_image(0, read=True, write=False)
     output = ctx.texture((width, height), 4, dtype="f1")
     output.bind_to_image(1, read=False, write=True)
-    constants.write(struct.pack("iifii12x", width, height, exposure, 0, op))
+    constants.write(struct.pack("fi24x", exposure, op))
     exposure_uniform.write(struct.pack("4f4i", exposure, exposure, 0.18, 0.18, op, 0, 0, 0))
     tonemap.run((width + 7) // 8, (height + 7) // 8)
     ctx.memory_barrier()
-    native_pixels = output.read()
+    compute_pixels = output.read()
     preview_output = ctx.texture((width, height), 4, dtype="f1")
     framebuffer = ctx.framebuffer([preview_output])
     framebuffer.use()
     preview_vao.render(vertices=3)
     ctx.memory_barrier()
     preview_pixels = preview_output.read()
-    assert max(abs(a - b) for a, b in zip(native_pixels, preview_pixels)) <= 1
+    assert max(abs(a - b) for a, b in zip(compute_pixels, preview_pixels)) <= 1
     for resource in (framebuffer, preview_output, output, source):
         resource.release()
-    return [tuple(native_pixels[i:i + 3]) for i in range(0, len(native_pixels), 4)]
+    return [tuple(compute_pixels[i:i + 3]) for i in range(0, len(compute_pixels), 4)]
 
 
 for width, height in ((1, 1), (17, 11), (256, 144)):
@@ -123,4 +124,4 @@ assert abs(raw[-1][1] / raw[-1][0] - 2.0) < 1e-6
 assert abs(raw[-1][2] / raw[-1][0] - 4.0) < 1e-6, "Compression changed RGB ratios"
 print(f"Highlight compression GPU checks passed on {ctx.info['GL_RENDERER']}")
 print(f"Forest RGB: {shadow}; sky RGB: {highlight}; maximum neighbor-induced halo: {maximum_halo} levels")
-print("Preview/DLSS parity, silhouettes, motion, small highlights, detail, black, monotonicity and color checks passed")
+print("Preview/Ray Reconstruction parity, silhouettes, motion, small highlights, detail, black, monotonicity and color checks passed")

@@ -1,13 +1,13 @@
 package me.snowmii.lumina.vk.memory
 
-import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.CompletionToken
 
 class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (DeviceBuffer) -> Long) : AutoCloseable {
     class Range(val buffer: DeviceBuffer, val offset: Long, val size: Long, val address: Long)
 
     private class Block(val buffer: DeviceBuffer, val base: Long) {
         var head = 0L
-        var token: GpuCompletionToken? = null
+        var token: CompletionToken? = null
     }
 
     private val open = ArrayList<Block>()
@@ -25,14 +25,14 @@ class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (
         return Range(block.buffer, offset, size, address)
     }
 
-    fun seal(token: GpuCompletionToken) {
+    fun seal(token: CompletionToken) {
         for (block in open) block.token = token
         sealed.addAll(open)
         open.clear()
         footprint = 0L
     }
 
-    fun reclaim(completed: GpuCompletionToken) {
+    fun reclaim(completed: CompletionToken) {
         while (sealed.firstOrNull()?.token?.let { it <= completed } == true) {
             free += sealed.removeFirst().apply { head = 0L; token = null }
         }

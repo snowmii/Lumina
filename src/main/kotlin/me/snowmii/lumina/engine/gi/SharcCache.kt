@@ -4,7 +4,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.updateBuffer
 import net.minecraft.core.SectionPos

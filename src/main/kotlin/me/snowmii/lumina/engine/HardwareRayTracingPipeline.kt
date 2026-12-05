@@ -7,7 +7,7 @@ import me.snowmii.lumina.engine.gi.NO_BOUNCES_MODE
 import me.snowmii.lumina.engine.gi.RR_GUIDES_MODE
 import me.snowmii.lumina.engine.gi.SHARC_MODE
 import me.snowmii.lumina.vk.pipeline.RayGenPipeline
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.pipeline.ShaderModule
 import me.snowmii.lumina.vk.pipeline.readShader
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class HardwareRayTracingPipeline(
     private val context: VulkanContext,
-    private val bindingSource: HardwareRayPipeline,
+    private val bindingSource: HardwareComputePipeline,
     textureArray: TracerTextureArray,
 ) : AutoCloseable {
     enum class RayGen(val resource: String, val ser: Boolean, val specializationMask: Int) {

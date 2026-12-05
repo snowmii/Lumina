@@ -1,6 +1,6 @@
 package me.snowmii.lumina.vk.pipeline
 
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil

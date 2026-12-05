@@ -1,6 +1,6 @@
 package me.snowmii.lumina.vk.pipeline
 
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory.checkVk
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRRayTracingPipeline
@@ -107,9 +107,13 @@ internal class TextureTable(
             .descriptorCount(maxCapacity).stageFlags(stages)
         val flags = VkDescriptorSetLayoutBindingFlagsCreateInfo.calloc(stack)
             .sType(VK12.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
-            .pBindingFlags(stack.ints(VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT or
-                VK12.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT or
-                VK12.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT))
+            .pBindingFlags(
+                stack.ints(
+                    VK12.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT or
+                        VK12.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT or
+                        VK12.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT,
+                ),
+            )
         val create = VkDescriptorSetLayoutCreateInfo.calloc(stack)
             .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
             .flags(VK12.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT)

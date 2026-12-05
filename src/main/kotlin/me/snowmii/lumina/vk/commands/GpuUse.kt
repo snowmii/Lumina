@@ -1,14 +1,14 @@
 package me.snowmii.lumina.vk.commands
 
-import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.CompletionToken
 
 /** The latest submission that touches a reusable GPU resource. */
 class GpuUse {
-    private var last: GpuCompletionToken? = null
+    private var last: CompletionToken? = null
 
-    fun mark(token: GpuCompletionToken) {
+    fun mark(token: CompletionToken) {
         if (last?.let { it < token } != false) last = token
     }
 
-    fun isBusy(completed: GpuCompletionToken): Boolean = last?.let { it > completed } == true
+    fun isBusy(completed: CompletionToken): Boolean = last?.let { it > completed } == true
 }

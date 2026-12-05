@@ -1,22 +1,22 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.HardwareRayPipeline
+import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline.RayGen
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class PathWave(
-    private val createPipeline: (String, HardwareRayPipeline?) -> HardwareRayPipeline,
-    createRtPipeline: (HardwareRayPipeline) -> HardwareRayTracingPipeline,
+    private val createPipeline: (String, HardwareComputePipeline?) -> HardwareComputePipeline,
+    createRtPipeline: (HardwareComputePipeline) -> HardwareRayTracingPipeline,
     private val barrier: (VkCommandBuffer) -> Unit,
     private val indirectBarrier: (VkCommandBuffer) -> Unit,
 ) : AutoCloseable {
-    private class Step(val pipeline: HardwareRayPipeline, val zone: String, val specializationMask: Int)
+    private class Step(val pipeline: HardwareComputePipeline, val zone: String, val specializationMask: Int)
 
     private val steps = mutableListOf<Step>()
     private val camera = step("camera", bindingSource = null)
-    val bindingOwner: HardwareRayPipeline get() = camera.pipeline
+    val bindingOwner: HardwareComputePipeline get() = camera.pipeline
     private val primary = step("primary")
     private val walk = step("walk")
     private val sharcUpdate = Step(createPipeline("sharc_update", camera.pipeline), "g-sharc-update", -1)
@@ -33,14 +33,14 @@ internal class PathWave(
 
     private fun step(
         name: String,
-        bindingSource: HardwareRayPipeline? = camera.pipeline,
+        bindingSource: HardwareComputePipeline? = camera.pipeline,
     ) = Step(
         createPipeline("path_$name", bindingSource),
         "g-wave-$name",
         SHARC_MODE.inv(),
     ).also { steps += it }
 
-    fun useSettingsOf(settings: HardwareRayPipeline) = steps.forEach {
+    fun useSettingsOf(settings: HardwareComputePipeline) = steps.forEach {
         if (it.pipeline !== settings) it.pipeline.useSettingsOf(settings)
     }
 
@@ -72,7 +72,7 @@ internal class PathWave(
     )
 
     fun reloadShaders(
-        swap: (HardwareRayPipeline) -> String?,
+        swap: (HardwareComputePipeline) -> String?,
         swapRt: (HardwareRayTracingPipeline, HardwareRayTracingPipeline.RayGen) -> String? = { _, _ -> null },
     ): List<String> = steps.mapNotNull { swap(it.pipeline) } +
         rtPipeline.rayGenVariants.mapNotNull { swapRt(rtPipeline, it) }

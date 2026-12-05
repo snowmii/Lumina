@@ -14,9 +14,9 @@ import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.minecraft.client.CameraType
 import net.minecraft.client.Minecraft
@@ -84,8 +84,8 @@ internal object BenchDaemon {
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
         "candidates" to ({ LuminaConfig.neeAtCandidates } to { v -> LuminaConfig.neeAtCandidates = v.toInt() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
-        "bounces" to ({ LuminaConfig.takerMaxBounces } to { v -> LuminaConfig.takerMaxBounces = v.toInt() }),
-        "spp" to ({ LuminaConfig.takerSamplesPerPixel } to { v -> LuminaConfig.takerSamplesPerPixel = v.toInt() }),
+        "bounces" to ({ LuminaConfig.maxBounces } to { v -> LuminaConfig.maxBounces = v.toInt() }),
+        "spp" to ({ LuminaConfig.samplesPerPixel } to { v -> LuminaConfig.samplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
         "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v -> LuminaConfig.reflectionGuides = enumById<ReflectionGuideMode>(v) }),
@@ -168,7 +168,7 @@ internal object BenchDaemon {
         height: Int,
         storageOutput: ImageBinding,
         storageGuides: Map<Int, ImageBinding>,
-    ): ((GpuCompletionToken) -> Unit)? {
+    ): ((CompletionToken) -> Unit)? {
         if (!enabled) return null
         val rb = readback ?: return null
         val accumCb = pendingRawAccum

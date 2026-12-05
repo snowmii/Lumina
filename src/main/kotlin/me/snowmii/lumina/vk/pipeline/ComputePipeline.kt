@@ -1,6 +1,6 @@
 package me.snowmii.lumina.vk.pipeline
 
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
@@ -81,11 +81,16 @@ class ComputePipeline private constructor(
             .stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
             .module(shader.handle)
             .pName(stack.UTF8("main"))
-            .pSpecializationInfo(VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
-                .pData(stack.malloc(4).putInt(0, specValue)))
+            .pSpecializationInfo(
+                VkSpecializationInfo.calloc(stack).pMapEntries(specEntry)
+                    .pData(stack.malloc(4).putInt(0, specValue)),
+            )
         if (PIPELINE_STATS) info[0].flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
         val handle = stack.mallocLong(1)
-        VulkanMemory.checkVk(VK10.vkCreateComputePipelines(device, cache, info, null, handle), "vkCreateComputePipelines($name)")
+        VulkanMemory.checkVk(
+            VK10.vkCreateComputePipelines(device, cache, info, null, handle),
+            "vkCreateComputePipelines($name)",
+        )
         if (PIPELINE_STATS) logPipelineStatistics(handle[0], specValue)
         handle[0]
     }
@@ -106,14 +111,21 @@ class ComputePipeline private constructor(
             KHRPipelineExecutableProperties.vkGetPipelineExecutableStatisticsKHR(device, exec, statCount, stats)
             val text = stats.joinToString(", ") { s ->
                 val value = when (s.format()) {
-                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR -> s.value().b32().toString()
-                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR -> s.value().i64().toString()
-                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR -> s.value().u64().toString()
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR -> s.value().b32()
+                        .toString()
+
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR -> s.value().i64()
+                        .toString()
+
+                    KHRPipelineExecutableProperties.VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR -> s.value().u64()
+                        .toString()
+
                     else -> s.value().f64().toString()
                 }
                 "${s.nameString()}=$value"
             }
-            org.slf4j.LoggerFactory.getLogger("lumina-pipeline").info("{} spec {} executable {}: {}", name, specValue, executable, text)
+            org.slf4j.LoggerFactory.getLogger("lumina-pipeline")
+                .info("{} spec {} executable {}: {}", name, specValue, executable, text)
         }
     }
 

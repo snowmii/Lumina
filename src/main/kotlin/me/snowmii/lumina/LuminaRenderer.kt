@@ -24,7 +24,7 @@ import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -38,6 +38,7 @@ import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
 import java.util.*
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.log2
 
 internal fun effectiveEyeInView(
@@ -66,7 +67,7 @@ class LuminaRenderer {
     private var overlayDepthJitterX = 0f
     private var overlayDepthJitterY = 0f
 
-    private val pendingHistoryReset = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingHistoryReset = AtomicBoolean(false)
 
     private val scratchViewToWorld = Matrix4f()
     private val scratchBaseProjection = Matrix4f()
@@ -127,7 +128,6 @@ class LuminaRenderer {
         LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
         if (Lumina.dlssLoaded) {
             DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
-            DLSSIntegration.updateTonemapOperator(LuminaConfig.tonemapOperator.ordinal)
         }
 
         val cameraPosition = mc.gameRenderer.mainCamera().position()
@@ -197,11 +197,11 @@ class LuminaRenderer {
                         viewEyeOffset = scratchViewEyeOffset,
                         skylight = skylight,
                         frameIndex = currentFrameIndex,
-                        takerMaxBounces = LuminaConfig.takerMaxBounces,
+                        maxBounces = LuminaConfig.maxBounces,
                         blockLightIntensity = LuminaConfig.blockLightIntensityMultiplier.toFloat(),
                         accelMaxDistance = renderDistanceBlocks.toFloat(),
                         transparentIor = LuminaConfig.transparentIor.toFloat(),
-                        takerSamplesPerPixel = LuminaConfig.takerSamplesPerPixel,
+                        samplesPerPixel = LuminaConfig.samplesPerPixel,
                         russianRoulette = LuminaConfig.russianRoulette,
                         specularReprojection = if (outputWidth != null) {
                             DLSSIntegration.specularReprojection()

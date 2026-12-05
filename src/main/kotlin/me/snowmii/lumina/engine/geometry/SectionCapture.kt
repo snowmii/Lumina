@@ -74,7 +74,7 @@ interface RainProbe {
     }
 }
 
-// Sideways drift cap of the slanted-rain model, docs/material-design.md "rain reach".
+// Sideways drift cap of the slanted-rain model, docs/design/material-design.md "rain reach".
 private const val RAIN_DRIFT_BLOCKS = 8f
 private const val RAIN_CORNER_MAX = (1 shl PackedTriangles.CORNER_REACH_BITS) - 1
 private const val HEIGHT_CACHE_RADIUS = 1

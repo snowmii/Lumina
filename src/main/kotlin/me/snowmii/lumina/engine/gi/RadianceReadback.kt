@@ -3,9 +3,9 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.commands.memoryBarrier
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
@@ -60,7 +60,7 @@ internal class RadianceReadback(context: VulkanContext) : AutoCloseable {
         buffer.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
     }
 
-    fun submitted(token: GpuCompletionToken) = buffer.onSubmitted(token)
+    fun submitted(token: CompletionToken) = buffer.onSubmitted(token)
 
     override fun close() = buffer.close()
 }

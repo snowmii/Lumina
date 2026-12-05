@@ -4,8 +4,8 @@ import me.snowmii.lumina.vk.commands.copyImage
 import me.snowmii.lumina.vk.commands.ImageTransition
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.imageBarriers
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer

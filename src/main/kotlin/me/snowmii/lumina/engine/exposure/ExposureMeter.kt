@@ -1,17 +1,17 @@
 package me.snowmii.lumina.engine.exposure
 
-import me.snowmii.lumina.engine.HardwareRayPipeline
+import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.pow
 
 internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable {
-    private val pipeline = HardwareRayPipeline(
+    private val pipeline = HardwareComputePipeline(
         context, "assets/lumina/shaders/exposure_meter.spv", SAMPLE_BINDING + 1, -1, -1,
         setOf(SAMPLE_BINDING), emptySet(), setOf(1, 2, 3),
     )
@@ -42,12 +42,12 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
             sampleBindings[SAMPLE_BINDING] = StorageBufferBinding(handle)
             boundSampleHandle = handle
         }
-        pipeline.updateFrameBindings(null, null, radiance, extraStorageBuffers = sampleBindings)
+        pipeline.updateFrameBindings(radiance, extraStorageBuffers = sampleBindings)
         pipeline.dispatch(command, METER_WIDTH, METER_HEIGHT)
         samples.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT)
     }
 
-    fun submitted(token: GpuCompletionToken) = samples.onSubmitted(token)
+    fun submitted(token: CompletionToken) = samples.onSubmitted(token)
 
     override fun close() {
         pipeline.close()

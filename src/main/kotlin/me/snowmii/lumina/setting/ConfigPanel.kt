@@ -16,7 +16,8 @@ import net.minecraft.network.chat.Component
 import kotlin.math.roundToInt
 
 class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
-    private val rows = LuminaConfig.rows() + if (Lumina.dlssLoaded) DLSSIntegration.panelRows() else emptyList()
+    private val allRows = LuminaConfig.rows() + if (Lumina.dlssLoaded) DLSSIntegration.panelRows() else emptyList()
+    private val rows: List<PanelRow> get() = allRows.filter { it.visible() }
     private val closeHint = Component.translatable("options.lumina.panel.close", OPEN_KEY.translatedKeyMessage)
     private var scroll = 0
     private var dragging: PanelRow.Slider? = null
@@ -28,6 +29,8 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     private val trackLeft get() = left + PAD
     private val trackRight get() = right - PAD
     private val contentHeight get() = rows.sumOf(::heightOf)
+
+    private val maxScroll: Int get() = maxOf(0, contentHeight - (listBottom - listTop))
 
     private fun heightOf(row: PanelRow) = when (row) {
         is PanelRow.Section -> SECTION_HEIGHT
@@ -55,6 +58,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
         graphics.text(font, title, left + PAD, MARGIN + PAD, TEXT, false)
         graphics.text(font, closeHint, right - PAD - font.width(closeHint), MARGIN + PAD, TEXT_DIM, false)
 
+        scroll = scroll.coerceAtMost(maxScroll)
         val hovered = rowAt(mouseX.toDouble(), mouseY.toDouble())
         graphics.enableScissor(left, listTop, right, listBottom)
         var top = listTop - scroll
@@ -175,7 +179,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
-        scroll = (scroll - (scrollY * ROW_HEIGHT).roundToInt()).coerceIn(0, maxOf(0, contentHeight - (listBottom - listTop)))
+        scroll = (scroll - (scrollY * ROW_HEIGHT).roundToInt()).coerceIn(0, maxScroll)
         return true
     }
 

@@ -138,7 +138,7 @@ tasks.withType<JavaExec>()
         for (dlssProp in listOf(
             "enabled", "mode", "preset", "rr-preset",
             "output-width", "output-height", "debug-log",
-            "legacy-present", "profile-present-alternate",
+            "profile-present-alternate",
         )) {
             forwardProperty("mc.dlss.$dlssProp")
         }

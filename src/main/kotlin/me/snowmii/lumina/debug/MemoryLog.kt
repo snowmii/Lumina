@@ -7,7 +7,7 @@ import me.snowmii.lumina.engine.accel.RequestedSectionMesher
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import org.slf4j.LoggerFactory
 import java.lang.management.BufferPoolMXBean

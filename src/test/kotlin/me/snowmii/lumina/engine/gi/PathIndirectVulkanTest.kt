@@ -3,7 +3,7 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.vk.withTestGpu
 import com.mojang.blaze3d.buffers.Std140Builder
 import me.snowmii.lumina.engine.HardwareRayOutput
-import me.snowmii.lumina.engine.HardwareRayPipeline
+import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
@@ -18,8 +18,8 @@ import me.snowmii.lumina.engine.accel.packSectionBuild
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.ImageBinding
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.SharedConstants
 import net.minecraft.core.SectionPos
@@ -80,7 +80,7 @@ class PathIndirectVulkanTest {
             val state = PathTraceState(context)
             cleanup.addFirst { state.close() }
 
-            fun createPipeline(shader: String, source: HardwareRayPipeline?) = HardwareRayPipeline(
+            fun createPipeline(shader: String, source: HardwareComputePipeline?) = HardwareComputePipeline(
                 context = context,
                 shaderResource = "assets/lumina/shaders/$shader.spv",
                 descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT,
@@ -176,7 +176,7 @@ class PathIndirectVulkanTest {
             val lookCeiling = Matrix4f().lookAt(0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f).invert()
             val projection = Matrix4f().perspective((PI / 2.0).toFloat(), 1f, 0.05f, 256f, true)
             val invProj = Matrix4f(projection).invert()
-            val settingsBuf = MemoryUtil.memAlloc(HardwareRayPipeline.SETTINGS_SIZE)
+            val settingsBuf = MemoryUtil.memAlloc(HardwareComputePipeline.SETTINGS_SIZE)
             cleanup.addFirst { MemoryUtil.memFree(settingsBuf) }
 
             val bindings = requireNotNull(gpu.bindings(anchor))
@@ -226,7 +226,7 @@ class PathIndirectVulkanTest {
                     val owner = wave.bindingOwner
                     owner.writeSettings(settingsBuf)
                     owner.updateFrameBindings(
-                        null, null, outImg,
+                        outImg,
                         tlas = bindings.tlasHandle,
                         geometryTable = bindings.geometryTableHandle,
                         geometryTableOffset = bindings.geometryTableOffset,

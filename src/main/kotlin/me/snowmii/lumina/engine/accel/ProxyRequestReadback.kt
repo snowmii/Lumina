@@ -4,8 +4,8 @@ import me.snowmii.lumina.vk.commands.bufferBarrier
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.fillBuffer
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -70,7 +70,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     internal inner class Lease internal constructor(private val slot: Slot) : AutoCloseable {
         private var live = true
         private var copied = false
-        private var token: GpuCompletionToken? = null
+        private var token: CompletionToken? = null
         val bufferHandle: Long get() = slot.deviceBuffer.handle()
         val sizeBytes: Long get() = slot.size
 
@@ -96,7 +96,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
             copied = true
         }
 
-        fun markSubmitted(value: GpuCompletionToken) {
+        fun markSubmitted(value: CompletionToken) {
             check(live)
             if (token == null || value > token!!) token = value
         }
@@ -118,7 +118,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
         val readback = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         var leased = false
-        var token: GpuCompletionToken? = null
+        var token: CompletionToken? = null
         var slotCount = 0
         var generation = 0L
         var sceneRevision = 0L

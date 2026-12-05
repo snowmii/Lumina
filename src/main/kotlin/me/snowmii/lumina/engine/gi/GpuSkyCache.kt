@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.VK10
 
 internal class GpuSkyCache(context: VulkanContext) : AutoCloseable {

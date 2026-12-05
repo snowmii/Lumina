@@ -10,8 +10,8 @@ import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.material.PbrMaterialAtlases
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.fillBuffer
@@ -94,7 +94,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         hasPreviousFeedback = false
     }
 
-    fun submitted(token: GpuCompletionToken) {
+    fun submitted(token: CompletionToken) {
         environmentReady = true
         hasPreviousFeedback = width > 0 && height > 0
         feedbackParity = 1 - feedbackParity

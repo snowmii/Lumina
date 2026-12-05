@@ -1,7 +1,7 @@
 package me.snowmii.lumina.vk.commands
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
@@ -99,8 +99,10 @@ internal fun VkCommandBuffer.copyMipChain(
         region.dstOffset().set(x shr level, y shr level, 0)
         region.extent().set(maxOf(1, width shr level), maxOf(1, height shr level), 1)
     }
-    VK10.vkCmdCopyImage(this, source, VK10.VK_IMAGE_LAYOUT_GENERAL,
-        destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
+    VK10.vkCmdCopyImage(
+        this, source, VK10.VK_IMAGE_LAYOUT_GENERAL,
+        destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions,
+    )
 }
 
 fun VkCommandBuffer.copyBufferToImage(

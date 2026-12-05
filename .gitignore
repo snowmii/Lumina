@@ -45,3 +45,4 @@ __pycache__/
 /.agents/
 /.codegraph/
 AGENTS.md
+.env

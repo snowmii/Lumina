@@ -3,6 +3,7 @@ package me.snowmii.lumina.frame
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import me.snowmii.dlss.api.BeforeDlssEvaluation
+import me.snowmii.dlss.api.GpuProfiling
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
@@ -13,13 +14,13 @@ import me.snowmii.lumina.setting.sectionRow
 import me.snowmii.lumina.setting.toggleRow
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.vk.device.ImageBinding
+import me.snowmii.lumina.vk.ImageBinding
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 
 internal object DLSSIntegration {
     fun install() {
         updateReferenceMode()
-        me.snowmii.dlss.api.GpuProfiling.begin = { buffer, label ->
+        GpuProfiling.begin = { buffer, label ->
             if (label == "g-dlss-total") {
                 val cpu = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS)
                 val gpu = LuminaFrameProfiler.gpu(buffer, label)
@@ -50,21 +51,27 @@ internal object DLSSIntegration {
 
     fun panelRows(): List<PanelRow> {
         val controls = ClientRuntime.active().activeControls() ?: return emptyList()
+        val upscaling = controls::enabled
+        val reconstructing = { controls.enabled && controls.rayReconstructionEnabled && LuminaConfig.enabled }
+        val generating = { controls.enabled && controls.frameGenerationEnabled }
+        fun PanelRow.shownWhen(condition: () -> Boolean) = also { visible = condition }
         return listOf(
             sectionRow("options.lumina.section.dlss"),
             toggleRow("options.lumina.dlss.enabled", controls::enabled, controls::setEnabled),
-            cycleRow("options.lumina.dlss.mode", { controls.qualityMode.displayName }) { controls.cycleQualityMode() },
-            cycleRow("options.lumina.dlss.preset", { controls.renderPreset.displayName }) { controls.cyclePreset() },
-            toggleRow("options.lumina.dlss.ray_reconstruction", controls::rayReconstructionEnabled, controls::setRayReconstructionEnabled),
-            cycleRow("options.lumina.dlss.rr_preset", { controls.rrModelPreset.displayName }) { controls.cycleRrPreset() },
-            toggleRow("options.lumina.dlss.frame_generation", controls::frameGenerationEnabled, controls::setFrameGenerationEnabled),
-            cycleRow("options.lumina.dlss.fg_multiplier", { "${controls.frameGenerationMultiplier}×" }) { controls.cycleFgMultiplier() },
+            toggleRow("options.lumina.dlss.ray_reconstruction", controls::rayReconstructionEnabled, controls::setRayReconstructionEnabled)
+                .shownWhen(upscaling),
+            cycleRow("options.lumina.dlss.mode", { controls.qualityMode.displayName }) { controls.cycleQualityMode() }
+                .shownWhen(upscaling),
+            cycleRow("options.lumina.dlss.preset", { controls.renderPreset.displayName }) { controls.cyclePreset() }
+                .shownWhen { upscaling() && !reconstructing() },
+            cycleRow("options.lumina.dlss.rr_preset", { controls.rrModelPreset.displayName }) { controls.cycleRrPreset() }
+                .shownWhen(reconstructing),
+            toggleRow("options.lumina.dlss.frame_generation", controls::frameGenerationEnabled, controls::setFrameGenerationEnabled)
+                .shownWhen(upscaling),
+            cycleRow("options.lumina.dlss.fg_multiplier", { "${controls.frameGenerationMultiplier}×" }) { controls.cycleFgMultiplier() }
+                .shownWhen(generating),
             cycleRow("options.lumina.dlss.reflex", { controls.effectiveReflexMode.displayName }) { controls.cycleReflexMode() },
         )
-    }
-
-    fun updateTonemapOperator(op: Int) {
-        RayReconstruction.tonemapOperator = op
     }
 
     fun updateReferenceMode() {

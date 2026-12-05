@@ -25,11 +25,11 @@ import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.FrameArena
 import me.snowmii.lumina.vk.memory.GpuBufferPool
-import me.snowmii.lumina.vk.device.GpuCompletionToken
+import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.commands.GpuUse
 import me.snowmii.lumina.vk.accel.OpacityMicromap
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.core.SectionPos
 import net.minecraft.util.Mth
@@ -46,19 +46,6 @@ import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.BitSet
-import kotlin.collections.ArrayDeque
-import kotlin.collections.ArrayList
-import kotlin.collections.HashSet
-import kotlin.collections.List
-import kotlin.collections.asReversed
-import kotlin.collections.count
-import kotlin.collections.emptyList
-import kotlin.collections.forEach
-import kotlin.collections.isEmpty
-import kotlin.collections.map
-import kotlin.collections.sumOf
-import kotlin.collections.toList
-import kotlin.collections.withIndex
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 
 private val logger = LoggerFactory.getLogger("lumina-hwrt")
@@ -150,7 +137,7 @@ object TerrainAccel : AutoCloseable {
         val proxyRequestSizeBytes: Long get() = requests.sizeBytes
         fun clearProxyRequests(commandBuffer: VkCommandBuffer) = requests.clear(commandBuffer)
         fun recordProxyReadback(commandBuffer: VkCommandBuffer) = requests.recordReadback(commandBuffer)
-        fun markSubmitted(token: GpuCompletionToken) {
+        fun markSubmitted(token: CompletionToken) {
             slot.markUsed(token)
             requests.markSubmitted(token)
         }
@@ -288,7 +275,7 @@ object TerrainAccel : AutoCloseable {
         internal var features: List<FeatureInstance> = emptyList()
         internal val use = GpuUse()
 
-        internal fun markUsed(token: GpuCompletionToken) {
+        internal fun markUsed(token: CompletionToken) {
             use.mark(token)
             for (feature in features) feature.slot.use.mark(token)
         }
@@ -304,7 +291,7 @@ object TerrainAccel : AutoCloseable {
 }
 
 private class CompactionBatch(val queries: CompactedSizeQueries.Batch, val builds: List<Pair<TerrainSections.Section, TerrainBlas>>) {
-    lateinit var token: GpuCompletionToken
+    lateinit var token: CompletionToken
 }
 
 private class BlasBuild(val input: TriangleBlasBuild, val opacity: OpacityMicromap.Build? = null, val pose: GpuPoseDispatch? = null)
@@ -374,7 +361,7 @@ internal class TerrainGpu(
     private val blases = HashSet<TerrainBlas>()
     private var proxyBlas: ProxyAabbBlas? = null
     private val buildStack = GrowableStack()
-    private var lastBlasBatch: GpuCompletionToken? = null
+    private var lastBlasBatch: CompletionToken? = null
     private val compactionQueries = CompactedSizeQueries(device)
     private val compactions = ArrayDeque<CompactionBatch>()
     private var recordedCompaction: CompactionBatch? = null
@@ -974,8 +961,8 @@ internal class TerrainGpu(
         }
     }
 
-    private fun commit(sections: TerrainSections, slot: TerrainAccel.TlasSlot, origin: Long, token: GpuCompletionToken,
-        retryingPublication: Boolean) {
+    private fun commit(sections: TerrainSections, slot: TerrainAccel.TlasSlot, origin: Long, token: CompletionToken,
+                       retryingPublication: Boolean) {
         val previous = committed
         if (retryingPublication || previous?.sceneRevision != sections.sceneRevision || frameFeatureBlases > 0 ||
             previous.features.size != slot.features.size || previous.worldFeaturesVisible != slot.worldFeaturesVisible ||
@@ -1007,7 +994,7 @@ internal class TerrainGpu(
         HardwarePathTracer.sectionsChanged(sections.takeLandedEdits())
     }
 
-    private fun retire(sections: TerrainSections, token: GpuCompletionToken) {
+    private fun retire(sections: TerrainSections, token: CompletionToken) {
         for (blas in sections.retired) context.retire(token) { blas.close() }
         sections.retired.clear()
     }
@@ -1137,7 +1124,5 @@ internal class TerrainGpu(
         const val AXES = 3
         const val TRANSFORM_COLUMNS = AXES + 1
         const val FEATURE_INSTANCES = 2
-
-        // The LWJGL stack overflow in docs/dynamic-objects.md §1 was measured with hundreds of builds in one call.
     }
 }

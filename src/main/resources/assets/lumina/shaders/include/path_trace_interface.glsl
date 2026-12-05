@@ -1,4 +1,4 @@
-layout(set = 0, binding = 0) uniform TakerGiSettings {
+layout(set = 0, binding = 0) uniform PathSettings {
     vec4 traceParams;
     mat4 viewToWorld;
     mat4 projection;

@@ -1,7 +1,7 @@
 package me.snowmii.lumina.vk.commands
 
-import me.snowmii.lumina.vk.device.GpuCompletionToken
-import me.snowmii.lumina.vk.device.VulkanContext
+import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
@@ -12,7 +12,7 @@ import java.nio.ByteOrder
 internal class AsyncGpuReadback(private val context: VulkanContext, private val usage: Int) : AutoCloseable {
     private var buffer: DeviceBuffer? = null
     private var mapped: ByteBuffer? = null
-    private var pending: GpuCompletionToken? = null
+    private var pending: CompletionToken? = null
     private var recording = false
 
     val busy: Boolean get() = pending != null
@@ -41,7 +41,7 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
         recording = true
     }
 
-    fun onSubmitted(token: GpuCompletionToken) {
+    fun onSubmitted(token: CompletionToken) {
         if (recording) {
             pending = token
             recording = false
@@ -51,7 +51,8 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
     private fun replace(size: Long) {
         require(size in 1..Int.MAX_VALUE) { "readback size $size exceeds a mapped ByteBuffer" }
         val replacement = DeviceBuffer.createHostVisible(context.requireVkDevice(), size, usage, preferCached = true)
-        val replacementBytes = MemoryUtil.memByteBuffer(replacement.mappedAddress(), size.toInt()).order(ByteOrder.nativeOrder())
+        val replacementBytes =
+            MemoryUtil.memByteBuffer(replacement.mappedAddress(), size.toInt()).order(ByteOrder.nativeOrder())
         val previous = buffer
         buffer = replacement
         mapped = replacementBytes

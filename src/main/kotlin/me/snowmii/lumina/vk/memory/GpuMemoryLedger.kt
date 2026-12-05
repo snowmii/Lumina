@@ -89,7 +89,9 @@ object GpuMemoryLedger {
             val vmaUsed = budget.allocationBytes
             "heap $heap usage ${mib(budget.usage)}/${mib(budget.budget)} MiB; " +
                 "vma ${budget.blockCount} blocks ${mib(vmaBlocks)} used ${mib(vmaUsed)} (${budget.allocationCount} allocs): " +
-                "lumina ${mib(luminaTotal)} (${luminaOwners.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${mib(it.value)}" }}), " +
+                "lumina ${mib(luminaTotal)} (${
+                    luminaOwners.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${mib(it.value)}" }
+                }), " +
                 "minecraft textures $textureSummary, minecraft other ${mib(vmaUsed - luminaTotal - textureBytes)}" +
                 "; outside vma ${mib(budget.usage - vmaBlocks)}"
         }

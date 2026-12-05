@@ -1,7 +1,7 @@
-/** blessingly touched by human **/
+/** blessed by human **/
 @file:JvmName("DeviceFeatures")
 
-package me.snowmii.lumina.vk.device
+package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet
 import com.mojang.renderpearl.backend.vulkan.init.VulkanFeature
@@ -18,6 +18,9 @@ import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
+import java.lang.Boolean
+import kotlin.String
+import kotlin.to
 
 // 64-bit integers in shaders, which hold GPU memory addresses.
 private val int64 = FeatureSet(
@@ -119,7 +122,7 @@ private val developer = mapOf(
 
 fun deviceFeatureSet(physicalDevice: VkPhysicalDevice): FeatureSet {
     val wanted = required.toMutableList()
-    wanted += developer.filterKeys { java.lang.Boolean.getBoolean(it) }.values
+    wanted += developer.filterKeys { Boolean.getBoolean(it) }.values
     if (rayPipeline.isSupported(physicalDevice)) {
         wanted += rayPipeline
         if (invocationReorder.isSupported(physicalDevice)) wanted += invocationReorder

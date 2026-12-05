@@ -51,7 +51,9 @@ class AccelerationStructure private constructor(
                         .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR)
                         .accelerationStructure(handle)
                     AccelerationStructure(
-                        device, handle, KHRAccelerationStructure.vkGetAccelerationStructureDeviceAddressKHR(device, addressInfo),
+                        device,
+                        handle,
+                        KHRAccelerationStructure.vkGetAccelerationStructureDeviceAddressKHR(device, addressInfo),
                     )
                 }
             } catch (failure: Throwable) {

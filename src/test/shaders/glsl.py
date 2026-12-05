@@ -8,7 +8,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
-NATIVE = ROOT.parent / "mc-dlss/streamline/native"
 
 try:
     import moderngl

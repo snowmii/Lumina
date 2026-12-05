@@ -19,9 +19,12 @@ object GpuBreadcrumbs {
     private val logger = LoggerFactory.getLogger("lumina-breadcrumbs")
     internal val enabled = java.lang.Boolean.getBoolean("lumina.debug.gpuMarkers") ||
         java.lang.Boolean.getBoolean("lumina.debug.deviceFault")
-    @Volatile private var device: VkDevice? = null
-    @Volatile private var debug: VulkanDebug? = null
-    @Volatile private var checkpoints: CheckpointExtension.CheckpointStorage? = null
+    @Volatile
+    private var device: VkDevice? = null
+    @Volatile
+    private var debug: VulkanDebug? = null
+    @Volatile
+    private var checkpoints: CheckpointExtension.CheckpointStorage? = null
 
     @JvmStatic
     fun install(vulkanDevice: VulkanDevice, storage: CheckpointExtension.CheckpointStorage) {
@@ -68,9 +71,11 @@ object GpuBreadcrumbs {
             counts.vendorInfoCount(0).vendorBinarySize(0L)
             val result = EXTDeviceFault.vkGetDeviceFaultInfoEXT(activeDevice, counts, info)
             logger.error("Device fault ({}): {}", result, info.descriptionString())
-            for (a in addresses) logger.error("  fault address type {} at 0x{} (precision {}): {}",
+            for (a in addresses) logger.error(
+                "  fault address type {} at 0x{} (precision {}): {}",
                 a.addressType(), java.lang.Long.toHexString(a.reportedAddress()), a.addressPrecision(),
-                DeviceBuffer.describeAddress(a.reportedAddress()))
+                DeviceBuffer.describeAddress(a.reportedAddress()),
+            )
         }
     }
 }
