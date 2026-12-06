@@ -5,7 +5,7 @@ import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.material.EmissiveSprites
+import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -31,10 +31,12 @@ internal data class FeatureMaterial(
 ) {
     val triangleLayer = TriangleRecord.layerOf(translucent = translucent, cutout = cutout)
     val opaque = triangleLayer == TriangleRecord.LAYER_SOLID && flags and TerrainLayout.VERTEX_ALPHA_FLAG == 0
-    val packed = TriangleRecord.featureMaterialBits(textureIndex,
+    val packed = TriangleRecord.featureMaterialBits(
+        textureIndex,
         flags or (if (grayscale) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0) or
             (if (materialTextures) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0) or
-            if (directRadiance) TerrainLayout.DIRECT_RADIANCE_FLAG else 0)
+            if (directRadiance) TerrainLayout.DIRECT_RADIANCE_FLAG else 0,
+    )
 }
 
 internal class DirectFeatureStream {
@@ -265,13 +267,16 @@ internal class DirectFeatureSink : VertexConsumer {
         val current = material ?: return false
         if (cube.javaClass != ModelPart.Cube::class.java || topology != PrimitiveTopology.QUADS ||
             surfaceOffset || wrapV || current.grayscale ||
-            current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0) return false
+            current.flags and TerrainLayout.VERTEX_ALPHA_FLAG.inv() != 0
+        ) return false
         finishPrimitive()
         val shape = GpuPoseStream.shapeForCube(cube, mapping) ?: return false
         val activeMat = activeMaterial(color)
         val abgr = ARGB.toABGR(color)
-        return placements.addShape(shape, transform, activeMat, abgr, vertexLight(light),
-            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
+        return placements.addShape(
+            shape, transform, activeMat, abgr, vertexLight(light),
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(),
+        )
     }
 
     val hasPlacementStream: Boolean
@@ -284,8 +289,10 @@ internal class DirectFeatureSink : VertexConsumer {
         val placements = placementStream ?: return false
         finishPrimitive()
         val abgr = ARGB.toABGR(color)
-        return placements.addShape(shape, transform, material, abgr, emission,
-            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(), validateTransform)
+        return placements.addShape(
+            shape, transform, material, abgr, emission,
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(), validateTransform,
+        )
     }
 
     fun select(
@@ -334,17 +341,20 @@ internal class DirectFeatureSink : VertexConsumer {
                 offsetSurface(QUAD_CORNERS)
                 emitQuad()
             }
+
             PrimitiveTopology.TRIANGLES -> if (corners == TRIANGLE_CORNERS) {
                 corners = 0
                 offsetSurface(TRIANGLE_CORNERS)
                 emitTriangle(0, 1, 2)
             }
+
             PrimitiveTopology.TRIANGLE_STRIP -> if (corners == TRIANGLE_CORNERS) {
                 if (reverseStrip) emitTriangle(1, 0, 2) else emitTriangle(0, 1, 2)
                 advanceStrip()
                 corners = 2
                 reverseStrip = !reverseStrip
             }
+
             else -> corners = 0
         }
     }
@@ -374,8 +384,10 @@ internal class DirectFeatureSink : VertexConsumer {
         val shared = (TriangleRecord.canShareFourthUv(quadRecords, 0, fourthUv) &&
             hasUniformQuadColorAndEmission() && hasOppositePositionEdges()) ||
             shareOrWriteQuadSecond(fourthUv)
-        checkNotNull(targetStream).bucket(key).appendQuad(positions, quadRecords, shared,
-            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
+        checkNotNull(targetStream).bucket(key).appendQuad(
+            positions, quadRecords, shared,
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(),
+        )
         ownerTriangles += TRIANGLES_PER_QUAD
     }
 
@@ -390,7 +402,8 @@ internal class DirectFeatureSink : VertexConsumer {
     private fun hasOppositePositionEdges(): Boolean {
         for (axis in 0..<POSITION_COMPONENTS) {
             if (positions[POSITION_COMPONENTS + axis] - positions[axis] !=
-                positions[2 * POSITION_COMPONENTS + axis] - positions[3 * POSITION_COMPONENTS + axis]) return false
+                positions[2 * POSITION_COMPONENTS + axis] - positions[3 * POSITION_COMPONENTS + axis]
+            ) return false
         }
         return true
     }
@@ -401,8 +414,10 @@ internal class DirectFeatureSink : VertexConsumer {
         val particle = key.flags and TerrainLayout.PARTICLE_FLAG != 0
         if (particle && ARGB.alpha(colors[a] or colors[b] or colors[c]) == 0) return
         writeTriangle(key.triangleLayer, a, b, c, key.packed, particle)
-        checkNotNull(targetStream).bucket(key).appendTriangle(positions, a, b, c, quadRecords,
-            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat())
+        checkNotNull(targetStream).bucket(key).appendTriangle(
+            positions, a, b, c, quadRecords,
+            streamX.toFloat(), streamY.toFloat(), streamZ.toFloat(),
+        )
         ownerTriangles++
     }
 
@@ -448,8 +463,10 @@ internal class DirectFeatureSink : VertexConsumer {
             triangleTint(a, b, c), triangleEmission(a, b, c),
         )
         if (!skipTangent) {
-            TriangleRecord.writeTangent(quadRecords, 0,
-                positions, a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS, uvs, uvA, uvB, uvC)
+            TriangleRecord.writeTangent(
+                quadRecords, 0,
+                positions, a * POSITION_COMPONENTS, b * POSITION_COMPONENTS, c * POSITION_COMPONENTS, uvs, uvA, uvB, uvC,
+            )
         }
     }
 
@@ -468,18 +485,20 @@ internal class DirectFeatureSink : VertexConsumer {
         if (completeQuad) finishPrimitive()
         val matrix = pose.pose()
         val info = quad.materialInfo()
-        val quadEmission = maxOf(info.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(info.sprite())) / MAX_LIGHT_LEVEL
+        val quadEmission = Emission.normalizeBlockLight(Emission.bakedQuadEmission(info))
         val lightEmission = if (emissiveOnFullBright) info.lightEmission() else 0
         for (corner in 0..<BakedQuad.VERTEX_COUNT) {
             matrix.transformPosition(quad.position(corner), transformedPosition)
             val uv = quad.packedUV(corner)
             val baseEmitted = if (emissiveOnFullBright) vertexLight(instance.getLightCoordsWithEmission(corner, lightEmission))
-                else emissionLevel
+            else emissionLevel
             val emitted = maxOf(baseEmitted, quadEmission)
             if (!completeQuad) finishVertex()
             val destination = if (completeQuad) corner else corners
-            storeVertex(destination, transformedPosition.x, transformedPosition.y, transformedPosition.z,
-                instance.getColor(corner), UVPair.unpackU(uv), UVPair.unpackV(uv), emitted)
+            storeVertex(
+                destination, transformedPosition.x, transformedPosition.y, transformedPosition.z,
+                instance.getColor(corner), UVPair.unpackU(uv), UVPair.unpackV(uv), emitted,
+            )
             if (!completeQuad) hasVertex = true
         }
         if (completeQuad) {
@@ -574,10 +593,10 @@ internal class DirectFeatureSink : VertexConsumer {
 
     companion object {
         private const val WHITE_TINT = -1
-        private const val MAX_LIGHT_LEVEL = 15f
         private const val CHANNEL_MAX = (1 shl Byte.SIZE_BITS) - 1
         private const val TRIANGLE_CHANNEL_MAX = TRIANGLE_CORNERS * CHANNEL_MAX.toFloat()
         private const val GLOW_MAP_LIGHT = LightCoordsUtil.FULL_BRIGHT - ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT
+
         // Clears LUMINA_RAY_ORIGIN_MAX (0.001) in rt_query.glsl so wall-mounted polygon-offset surfaces
         // stay cleanly in front of coplanar block faces behind them.
         private const val SURFACE_DEPTH_OFFSET = 0.002f

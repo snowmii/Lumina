@@ -442,16 +442,6 @@ LuminaSurface luminaSurfaceFromPrimary(
     return surface;
 }
 
-#ifndef LUMINA_SRGB_TO_LINEAR_DEFINED
-#define LUMINA_SRGB_TO_LINEAR_DEFINED
-vec3 luminaSrgbToLinear(vec3 color) {
-    bvec3 cutoff = lessThanEqual(color, vec3(0.04045));
-    vec3 low = color / 12.92;
-    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
-    return mix(high, low, cutoff);
-}
-#endif
-
 #ifndef LUMINA_DECODE_METAL_F0_DEFINED
 #define LUMINA_DECODE_METAL_F0_DEFINED
 vec3 luminaDecodeMetalF0(uint code, vec3 baseColor) {

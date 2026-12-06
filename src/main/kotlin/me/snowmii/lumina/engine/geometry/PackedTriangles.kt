@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.geometry
 
-import java.util.BitSet
+import java.util.*
 
 class PackedTriangles(
     val count: Int,
@@ -46,9 +46,10 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private val overlayNormal = FloatArray(3)
     var count = 0
         private set
-    internal val retainedBytes: Int get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES +
-        rainCorners.size * Short.SIZE_BYTES + pairedStarts.size() / Byte.SIZE_BITS +
-        keyScratch.size * Int.SIZE_BYTES + trianglePositions.retainedBytes + solidPositions.retainedBytes
+    internal val retainedBytes: Int
+        get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES +
+            rainCorners.size * Short.SIZE_BYTES + pairedStarts.size() / Byte.SIZE_BITS +
+            keyScratch.size * Int.SIZE_BYTES + trianglePositions.retainedBytes + solidPositions.retainedBytes
 
     fun appendQuad(
         vertices: FloatArray,
@@ -64,10 +65,14 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         cornerRainReach: Int,
     ) {
         val first = count
-        appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex,
-            cutout, thin, faceFlags, cornerRainReach)
-        appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex,
-            cutout, thin, faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, cornerRainReach)
+        appendTri(
+            vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex,
+            cutout, thin, faceFlags, cornerRainReach,
+        )
+        appendTri(
+            vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex,
+            cutout, thin, faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, cornerRainReach,
+        )
         if (count == first + 2) pairedStarts.set(first)
     }
 
@@ -178,10 +183,14 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         var first = a
         var second = b
         var third = c
-        if (compareOffset(vertices, first * 3, second * 3) > 0) { val swap = first; first = second; second = swap }
+        if (compareOffset(vertices, first * 3, second * 3) > 0) {
+            val swap = first; first = second; second = swap
+        }
         if (compareOffset(vertices, second * 3, third * 3) > 0) {
             val swap = second; second = third; third = swap
-            if (compareOffset(vertices, first * 3, second * 3) > 0) { val next = first; first = second; second = next }
+            if (compareOffset(vertices, first * 3, second * 3) > 0) {
+                val next = first; first = second; second = next
+            }
         }
         for (axis in 0..2) {
             keyScratch[axis] = coordBits(vertices[first * 3 + axis])
@@ -199,10 +208,14 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         var first = a
         var second = b
         var third = c
-        if (compareOffset(values, first, second) > 0) { val swap = first; first = second; second = swap }
+        if (compareOffset(values, first, second) > 0) {
+            val swap = first; first = second; second = swap
+        }
         if (compareOffset(values, second, third) > 0) {
             val swap = second; second = third; third = swap
-            if (compareOffset(values, first, second) > 0) { val next = first; first = second; second = next }
+            if (compareOffset(values, first, second) > 0) {
+                val next = first; first = second; second = next
+            }
         }
         for (axis in 0..2) {
             keyScratch[axis] = coordBits(values[first + axis])

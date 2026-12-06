@@ -2,6 +2,17 @@ package me.snowmii.lumina.engine.material
 
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
+import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
+import me.snowmii.lumina.engine.material.labpbr.MaterialMips
+import me.snowmii.lumina.engine.material.labpbr.argb
+import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
+import me.snowmii.lumina.engine.material.labpbr.inferDiffEmissionMask
+import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
+import me.snowmii.lumina.engine.material.labpbr.mergeMetalCodes
+import me.snowmii.lumina.engine.material.labpbr.neutralizeTransparentTexels
+import me.snowmii.lumina.engine.material.labpbr.unmappedEmissionPixel
 import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.PackResources
@@ -12,13 +23,10 @@ import java.nio.file.Files
 import java.util.Optional
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MaterialTranslationTest {
-    private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
-
     @Test
     fun metalCodesMergeByMajorityNotAverage() {
         assertEquals(10, mergeMetalCodes(intArrayOf(231, 10, 10, 10)))
@@ -29,7 +37,7 @@ class MaterialTranslationTest {
     fun linearMipKeepsMetalCodeAsLookupKey() {
         val mip = materialMipPixel(
             intArrayOf(argb(0, 0, 0, 231), argb(0, 0, 0, 10), argb(0, 0, 0, 10), argb(0, 0, 0, 10)),
-            MaterialMip.LINEAR,
+            MaterialMips.LINEAR,
         )
         assertEquals(10, mip and 255)
     }
@@ -47,9 +55,12 @@ class MaterialTranslationTest {
     @Test
     fun atlasEncodingPreservesAllLabPbrRoughnessBytes() {
         for (red in 0..255) {
-            val source = LabPbr13Sample(Rgb(1f, 1f, 1f), null, Rgba8(red, 10, 0, 255))
-            val material = LabPbr13Adapter.translate(source)
-            val atlasPixel = PbrMaterialAtlases.materialPixel(material, 10, false)
+            val atlasPixel = LabPbr13Adapter.packMaterialArgb(
+                argb(255, red, 10, 0),
+                hasSpec = true,
+                isWater = false,
+                emissionMax = EMISSION_AUTHORED_MAX,
+            )
             assertEquals(255 - red, atlasPixel ushr 16 and 255, "LabPBR red $red")
         }
     }
@@ -59,7 +70,7 @@ class MaterialTranslationTest {
         val mirror = argb(255, 255, 10, 0)
         val rough = argb(255, 0, 10, 0)
         val fitted = downsampleSpecularPixel(intArrayOf(mirror, rough, mirror, rough))
-        val mip = materialMipPixel(intArrayOf(0, 255 shl 16, 0, 255 shl 16), MaterialMip.LINEAR)
+        val mip = materialMipPixel(intArrayOf(0, 255 shl 16, 0, 255 shl 16), MaterialMips.LINEAR)
         assertEquals(mip ushr 16 and 255, 255 - (fitted ushr 16 and 255))
     }
 
@@ -67,8 +78,8 @@ class MaterialTranslationTest {
     fun filteringRetainsNonzeroRoughnessNearAMirror() {
         val pixels = IntArray(9)
         pixels[0] = 1 shl 16
-        assertEquals(1, materialMipPixel(pixels, MaterialMip.LINEAR) ushr 16 and 255)
-        assertEquals(0, materialMipPixel(IntArray(4), MaterialMip.LINEAR) ushr 16 and 255)
+        assertEquals(1, materialMipPixel(pixels, MaterialMips.LINEAR) ushr 16 and 255)
+        assertEquals(0, materialMipPixel(IntArray(4), MaterialMips.LINEAR) ushr 16 and 255)
     }
 
     @Test
@@ -140,10 +151,10 @@ class MaterialTranslationTest {
             Identifier.withDefaultNamespace("textures/entity/zombie/zombie_n.png") to png(tiltedTowardPlusU),
             plain to png(argb(255, 240, 160, 160)),
         )
-        val images = assertNotNull(PbrMaterialAtlases.featureMaterialImages(resources, zombie, pixelTexture()))
+        val images = PbrMaterialAtlases.translateFeatureMaterials(resources, zombie, pixelTexture())!!
         val flat = 128
-        assertTrue((images.normalAo[0] shr 16 and 255) > flat)
-        assertNull(PbrMaterialAtlases.featureMaterialImages(resources, plain, pixelTexture()))
+        assertTrue((images.normalAoPixel(0) shr 16 and 255) > flat)
+        assertNull(PbrMaterialAtlases.translateFeatureMaterials(resources, plain, pixelTexture()))
     }
 
     private fun png(vararg pixels: Int): ByteArray {
@@ -209,10 +220,18 @@ class MaterialTranslationTest {
             mob to png(argb(255, 80, 80, 80), argb(255, 255, 180, 40)),
             mobSpec to png(argb(255, 0, 10, 0), argb(254, 0, 10, 0)),
         )
-        val images = assertNotNull(PbrMaterialAtlases.featureMaterialImages(resources, mob, pixelTexture(2, 1)))
-        assertEquals(0, images.material[0] shr 8 and 255)
-        assertEquals(EMISSION_AUTHORED_MAX, images.material[1] shr 8 and 255)
-        val mip = materialMipPixel(intArrayOf(images.material[1], images.material[1], images.material[1], images.material[1]), MaterialMip.LINEAR)
+        val images = PbrMaterialAtlases.translateFeatureMaterials(resources, mob, pixelTexture(2, 1))!!
+        assertEquals(0, images.materialPixel(0) shr 8 and 255)
+        assertEquals(EMISSION_AUTHORED_MAX, images.materialPixel(1) shr 8 and 255)
+        val pixel = images.materialPixel(1)
+        val mip = materialMipPixel(intArrayOf(pixel, pixel, pixel, pixel), MaterialMips.LINEAR)
         assertEquals(EMISSION_AUTHORED_MAX, mip shr 8 and 255)
+    }
+
+    @Test
+    fun featureMaterialRequestSkipsNonFileTextures() {
+        val nonResource = Identifier.withDefaultNamespace("dynamic/skin")
+        val resources = packOf()
+        assertNull(PbrMaterialAtlases.prepareFeatureMaterialTask(resources, nonResource, pixelTexture()))
     }
 }

@@ -12,11 +12,13 @@ import java.util.Map;
 
 @Mixin(QuadParticleRenderState.class)
 public abstract class QuadParticleRenderStateAccessor implements ParticleLayerReader {
-    @Shadow @Final private Map<SingleQuadParticle.Layer, ?> particles;
+    @Shadow
+    @Final
+    private Map<SingleQuadParticle.Layer, ?> particles;
 
     @Override
     public void lumina$forEachParticle(
-            SingleQuadParticle.Layer layer, QuadParticleRenderState.ParticleConsumer consumer
+        SingleQuadParticle.Layer layer, QuadParticleRenderState.ParticleConsumer consumer
     ) {
         Object storage = this.particles.get(layer);
         if (storage instanceof ParticleStorageReader reader) {

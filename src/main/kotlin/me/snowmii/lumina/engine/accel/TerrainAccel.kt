@@ -1,5 +1,8 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.engine.material.opacity.opacityExtension
+import me.snowmii.lumina.engine.material.opacity.stage
 import me.snowmii.lumina.vk.accel.compactAccelerationStructure
 import me.snowmii.lumina.vk.accel.CompactedSizeQueries
 import me.snowmii.lumina.vk.accel.tlasSizes

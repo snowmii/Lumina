@@ -1,12 +1,12 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.commands.bufferBarrier
-import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.commands.AsyncGpuReadback
-import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.AsyncGpuReadback
+import me.snowmii.lumina.vk.commands.bufferBarrier
+import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.fillBuffer
+import me.snowmii.lumina.vk.memory.DeviceBuffer
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
@@ -80,7 +80,8 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
             command.bufferBarrier(
                 bufferHandle, sizeBytes,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
         }
 
         fun recordReadback(command: VkCommandBuffer) {
@@ -90,7 +91,8 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
                 bufferHandle, sizeBytes,
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK10.VK_ACCESS_TRANSFER_READ_BIT)
+                VK10.VK_ACCESS_TRANSFER_READ_BIT,
+            )
             command.copyBuffer(bufferHandle, slot.readback.handle, sizeBytes)
             slot.readback.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
             copied = true
@@ -113,9 +115,12 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
     }
 
     internal inner class Slot(val size: Long) {
-        val deviceBuffer = DeviceBuffer.createDeviceLocal(device, size,
+        val deviceBuffer = DeviceBuffer.createDeviceLocal(
+            device, size,
             VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
-                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            false,
+        )
         val readback = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         var leased = false
         var token: CompletionToken? = null

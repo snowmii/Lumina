@@ -19,7 +19,8 @@ internal data class StationaryWorldAnchor(
         require(renderDistanceBlocks > 0)
         if (abs(cameraX - blockX) <= renderDistanceBlocks &&
             abs(cameraY - blockY) <= renderDistanceBlocks &&
-            abs(cameraZ - blockZ) <= renderDistanceBlocks) return this
+            abs(cameraZ - blockZ) <= renderDistanceBlocks
+        ) return this
         return at(cameraX, cameraY, cameraZ, Math.incrementExact(version))
     }
 

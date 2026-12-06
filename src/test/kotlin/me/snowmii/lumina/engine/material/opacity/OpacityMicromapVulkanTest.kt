@@ -1,8 +1,12 @@
-package me.snowmii.lumina.engine.accel
+package me.snowmii.lumina.engine.material.opacity
 
+import me.snowmii.lumina.engine.accel.BlasGeometry
+import me.snowmii.lumina.engine.accel.BlasSizer
+import me.snowmii.lumina.engine.accel.SectionAccelArrays
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.prepareBlas
 import me.snowmii.lumina.vk.withTestGpu
 import me.snowmii.lumina.vk.accel.fillTriangleGeometry
-import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer

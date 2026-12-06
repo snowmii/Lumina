@@ -1,18 +1,16 @@
 package me.snowmii.lumina
 
 import com.mojang.blaze3d.systems.RenderSystem
-import me.snowmii.lumina.engine.material.EmissiveSprites
+import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.world.level.block.state.BlockState
 
 object LuminaRenderState {
-    private const val EMISSION_MASK = 0xF
-
     private class State {
         var buildingForRays: Boolean = false
         var blockState: BlockState? = null
         var lightEmission: Int = 0
-        var quadEmits: Boolean = true
+        var quadEmission: Int = 0
     }
 
     private val state = ThreadLocal.withInitial(::State)
@@ -37,6 +35,7 @@ object LuminaRenderState {
         val current = state.get()
         current.blockState = blockState
         current.lightEmission = blockState.lightEmission
+        current.quadEmission = current.lightEmission
     }
 
     @JvmStatic
@@ -47,32 +46,22 @@ object LuminaRenderState {
         val current = state.get()
         current.blockState = null
         current.lightEmission = 0
+        current.quadEmission = 0
     }
 
     @JvmStatic
-    fun quadEmission(emissionLevel: Int): Int {
-        val current = state.get()
-        val blockEmission = if (current.quadEmits) current.lightEmission else 0
-        return maxOf(emissionLevel, blockEmission)
-    }
+    fun quadEmission(emissionLevel: Int): Int = maxOf(emissionLevel, state.get().quadEmission)
 
     @JvmStatic
     fun setQuad(quad: BakedQuad?) {
         val current = state.get()
-        val block = current.blockState
-        current.quadEmits = when {
-            block == null || quad == null -> true
-            current.lightEmission == 0 -> !EmissiveSprites.isInitialized
-            else -> EmissiveSprites.isEmissive(block, quad.materialInfo().sprite())
-        }
+        current.quadEmission = if (quad == null) current.lightEmission
+        else Emission.blockSpriteEmission(current.blockState, quad.materialInfo().sprite())
     }
 
     @JvmStatic
     fun clearQuad() {
-        state.get().quadEmits = true
+        val current = state.get()
+        current.quadEmission = current.lightEmission
     }
-
-    @JvmStatic
-    fun packEmission(packedLight: Int, emission: Int): Int =
-        (packedLight and EMISSION_MASK.inv()) or emission.coerceIn(0, EMISSION_MASK)
 }

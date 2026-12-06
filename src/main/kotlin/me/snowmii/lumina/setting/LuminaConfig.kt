@@ -86,8 +86,15 @@ object LuminaConfig : Settings() {
     var wetSurfaces by setting(true, onChange = ::resetHistory)
     var rainSoakMinutes by setting(5, 1..30, " min", visible = { wetSurfaces })
     var rainDryMinutes by setting(10, 1..60, " min", visible = { wetSurfaces })
-    var subsurface by setting(false, onChange = ::resetHistory)
-    var subsurfaceMeanFreePath by setting(0.10, 0.01..0.50, " m", { subsurface }, ::resetHistory)
+    var subsurface by setting(SubsurfaceMode.THIN_SHEET, onChange = ::resetHistory)
+    var subsurfaceMeanFreePath by setting(0.10, 0.01..0.50, " m", { subsurface == SubsurfaceMode.FULL }, ::resetHistory)
+
+    init {
+        section("debug")
+    }
+
+    var vramOverlay by setting(false)
+    var timingOverlay by setting(false)
 
     private fun resetHistory() = Lumina.luminaRenderer.requestHistoryReset()
 
@@ -109,6 +116,11 @@ inline fun <reified E : Enum<E>> enumById(id: String): E = enumValues<E>().first
 
 enum class FloatingTextMode {
     RASTERIZED, RAYTRACED
+}
+
+/** How far light is allowed to travel inside a surface: nowhere, through thin sheets only, or through solid blocks too. */
+enum class SubsurfaceMode {
+    OFF, THIN_SHEET, FULL
 }
 
 enum class SelfMode {

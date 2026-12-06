@@ -6,15 +6,14 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
-import me.snowmii.lumina.setting.FloatingTextMode;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
 import me.snowmii.lumina.frame.DLSSIntegration;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker;
-import net.minecraft.util.Util;
+import me.snowmii.lumina.setting.FloatingTextMode;
+import me.snowmii.lumina.setting.LuminaConfig;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -23,9 +22,10 @@ import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
-import net.minecraft.gizmos.SimpleGizmoCollector;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.gizmos.SimpleGizmoCollector;
+import net.minecraft.util.Util;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -37,24 +37,67 @@ import java.util.OptionalDouble;
 
 @Mixin(LevelRenderer.class)
 public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer {
-    @Shadow @Final private GameRenderer gameRenderer;
-    @Shadow @Final private FeatureRenderDispatcher featureRenderDispatcher;
-    @Shadow @Final private SubmitNodeStorage submitNodeStorage;
-    @Shadow @Final private LevelRenderState levelRenderState;
-    @Shadow private boolean currentFrameRendersEntityOutline;
+    /**
+     * Reversed-Z far plane; vanilla clears the always-on-top depth to this.
+     */
+    @Unique
+    private static final double LUMINA$FAR_DEPTH = 0.0;
+    @Shadow
+    @Final
+    private GameRenderer gameRenderer;
+    @Shadow
+    @Final
+    private FeatureRenderDispatcher featureRenderDispatcher;
+    @Shadow
+    @Final
+    private SubmitNodeStorage submitNodeStorage;
+    @Shadow
+    @Final
+    private LevelRenderState levelRenderState;
+    @Shadow
+    private boolean currentFrameRendersEntityOutline;
+    @Shadow
+    @Final
+    private SimpleGizmoCollector renderThreadGizmos;
+    @Unique
+    private FeatureRenderDispatcher.@Nullable PreparedFrame lumina$overlayFrame;
+    @Unique
+    private @Nullable GpuBufferSlice lumina$overlayProjection;
+    @Unique
+    private boolean lumina$hasOnTopGizmos;
 
-    @Shadow @Final private SimpleGizmoCollector renderThreadGizmos;
-
-    @Shadow private void executeSeeThrough(FeatureRenderDispatcher.PreparedFrame frame, RenderTarget target) {
-        throw new AssertionError();
+    @Unique
+    private static void lumina$submitFloatingText(
+        LevelRenderer levelRenderer, PoseStack pose, LevelRenderState state, SubmitNodeCollector collector
+    ) {
+        var camera = state.cameraRenderState;
+        var dispatch = levelRenderer.entityRenderDispatcher();
+        for (EntityRenderState entity : state.entityRenderStates) {
+            boolean textDisplay = entity instanceof TextDisplayEntityRenderState;
+            if (!textDisplay && (entity.nameTagAttachment == null ||
+                (entity.nameTag == null && entity.scoreText == null))) continue;
+            if (FeatureCapture.isViewerState(entity)) continue;
+            var renderer = dispatch.getRenderer(entity);
+            var offset = renderer.getRenderOffset(entity);
+            pose.pushPose();
+            try {
+                pose.translate(entity.x - camera.pos.x + offset.x, entity.y - camera.pos.y + offset.y,
+                    entity.z - camera.pos.z + offset.z);
+                if (textDisplay) {
+                    renderer.submit(entity, pose, collector, camera);
+                } else {
+                    ((EntityRendererInvoker) renderer).lumina$submitNameDisplay(entity, pose, collector, camera);
+                }
+            } finally {
+                pose.popPose();
+            }
+        }
     }
 
-    @Unique private FeatureRenderDispatcher.@Nullable PreparedFrame lumina$overlayFrame;
-    @Unique private @Nullable GpuBufferSlice lumina$overlayProjection;
-    @Unique private boolean lumina$hasOnTopGizmos;
-
-    /** Reversed-Z far plane; vanilla clears the always-on-top depth to this. */
-    @Unique private static final double LUMINA$FAR_DEPTH = 0.0;
+    @Shadow
+    private void executeSeeThrough(FeatureRenderDispatcher.PreparedFrame frame, RenderTarget target) {
+        throw new AssertionError();
+    }
 
     @Override
     public void lumina$renderTracedWorld() {
@@ -90,34 +133,6 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         standard.submit(submitNodeStorage, levelRenderState.cameraRenderState, false);
         onTop.submit(submitNodeStorage, levelRenderState.cameraRenderState, true);
         lumina$hasOnTopGizmos = !onTop.isEmpty();
-    }
-
-    @Unique
-    private static void lumina$submitFloatingText(
-        LevelRenderer levelRenderer, PoseStack pose, LevelRenderState state, SubmitNodeCollector collector
-    ) {
-        var camera = state.cameraRenderState;
-        var dispatch = levelRenderer.entityRenderDispatcher();
-        for (EntityRenderState entity : state.entityRenderStates) {
-            boolean textDisplay = entity instanceof TextDisplayEntityRenderState;
-            if (!textDisplay && (entity.nameTagAttachment == null ||
-                (entity.nameTag == null && entity.scoreText == null))) continue;
-            if (FeatureCapture.isViewerState(entity)) continue;
-            var renderer = dispatch.getRenderer(entity);
-            var offset = renderer.getRenderOffset(entity);
-            pose.pushPose();
-            try {
-                pose.translate(entity.x - camera.pos.x + offset.x, entity.y - camera.pos.y + offset.y,
-                    entity.z - camera.pos.z + offset.z);
-                if (textDisplay) {
-                    renderer.submit(entity, pose, collector, camera);
-                } else {
-                    ((EntityRendererInvoker) renderer).lumina$submitNameDisplay(entity, pose, collector, camera);
-                }
-            } finally {
-                pose.popPose();
-            }
-        }
     }
 
     @Unique

@@ -12,7 +12,7 @@ import me.snowmii.lumina.engine.geometry.GpuPoseBucket
 import me.snowmii.lumina.engine.geometry.GpuPoseShape
 import me.snowmii.lumina.engine.geometry.GpuPoseStream
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos

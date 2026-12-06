@@ -1,10 +1,10 @@
 #version 460
-#extension GL_EXT_ray_query : require
-layout(local_size_x = 64) in;
+#extension GL_EXT_ray_query: require
+layout (local_size_x = 64) in;
 #define LUMINA_NEE_AT_PREP
 #include "include/path_trace_interface.glsl"
 #include "include/nee_at_data.glsl"
-layout(constant_id = 0) const int atPhase = 0;
+layout (constant_id = 0) const int atPhase = 0;
 
 #define ALIAS_BUILD_CAPACITY AT_ALIAS_CAPACITY
 #include "include/alias_build.glsl"
@@ -64,7 +64,7 @@ void bakePixels(uint table, uint lane) {
         if ((textureInfo & AT_TEX_GRAYSCALE) != 0u) texel = vec4(vec3(1.0), texel.r);
         if ((textureInfo & AT_TEX_PARTICLE) != 0u) texel.a *= tint.a;
         vec3 radiance = cutout && !luminaCutoutCovered(texel.a) ? vec3(0.0)
-            : atTexelEmission(texel, tint.rgb, atTableMaterialTexture(textureInfo), uv, level);
+        : atTexelEmission(texel, tint.rgb, atTableMaterialTexture(textureInfo), uv, level);
         uint rgb = atPackRgb9e5(radiance);
         float luminance = luminaLuminance(atUnpackRgb9e5(rgb));
         uint pixel = first + i * AT_PIXEL_WORDS;

@@ -11,18 +11,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(VulkanDevice.class)
 public class VulkanDeviceMixin {
-	@Inject(at = @At("TAIL"), method = "<init>")
-	private void luminaCaptureVulkanContext(CallbackInfo info) {
-		VulkanDevice device = (VulkanDevice) (Object) this;
-		VulkanMemory.registerAllocator(device.vkDevice(), device.vma());
-		VulkanContext context = VulkanContext.capture(device);
-		if (context != null) {
-			VulkanContext.register(context);
-		}
-	}
+    @Inject(at = @At("TAIL"), method = "<init>")
+    private void luminaCaptureVulkanContext(CallbackInfo info) {
+        VulkanDevice device = (VulkanDevice) (Object) this;
+        VulkanMemory.registerAllocator(device.vkDevice(), device.vma());
+        VulkanContext context = VulkanContext.capture(device);
+        if (context != null) {
+            VulkanContext.register(context);
+        }
+    }
 
-	@Inject(at = @At("HEAD"), method = "close")
-	private void luminaCloseGpu(CallbackInfo info) {
-		Lumina.closeGpu();
-	}
+    @Inject(at = @At("HEAD"), method = "close")
+    private void luminaCloseGpu(CallbackInfo info) {
+        Lumina.closeGpu();
+    }
 }

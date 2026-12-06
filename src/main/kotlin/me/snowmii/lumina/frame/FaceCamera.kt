@@ -17,8 +17,10 @@ import org.joml.Vector3fc
 object FaceCamera {
     // AvatarRenderer.scale draws players at 0.9375; one model pixel is 1/16 block.
     private const val PLAYER_PIXEL = 0.9375f / 16f
+
     // PlayerModel's head is an 8 px cube pivoting at the neck, 24 px above the feet.
     private const val NECK_HEIGHT = 24f * PLAYER_PIXEL
+
     // Half the head's depth plus LayerDefinitions.OUTER_ARMOR_DEFORMATION (1 px), the deepest head gear:
     // CustomHeadLayer's 1.1875 skull reaches 4.75 px.
     private const val FACE_DEPTH = (4f + 1f) * PLAYER_PIXEL

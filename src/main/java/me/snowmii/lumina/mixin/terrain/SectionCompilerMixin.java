@@ -7,8 +7,8 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import me.snowmii.lumina.engine.accel.RayOnlySectionCompiler;
+import me.snowmii.lumina.engine.material.TerrainBlockRules;
 import me.snowmii.lumina.engine.material.TerrainLayerOutput;
-import me.snowmii.lumina.engine.material.TerrainLayerRule;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
@@ -51,8 +51,8 @@ public abstract class SectionCompilerMixin {
     ) {
         boolean moveTranslucent = (Object) this instanceof RayOnlySectionCompiler
             && model.hasMaterialFlag(BakedQuad.FLAG_TRANSLUCENT)
-            && !TerrainLayerRule.keepsTranslucent(state);
-        return moveTranslucent ? new TerrainLayerOutput(output, state) : output;
+            && !TerrainBlockRules.keepsTranslucent(state);
+        return moveTranslucent ? new TerrainLayerOutput(output) : output;
     }
 
     @WrapOperation(

@@ -23,7 +23,7 @@ public abstract class VulkanGpuTextureViewMixin {
     public abstract VulkanGpuTexture texture();
 
     @ModifyArg(method = "<init>", at = @At(value = "INVOKE",
-            target = "Lorg/lwjgl/vulkan/VK12;vkCreateImageView(Lorg/lwjgl/vulkan/VkDevice;Lorg/lwjgl/vulkan/VkImageViewCreateInfo;Lorg/lwjgl/vulkan/VkAllocationCallbacks;Ljava/nio/LongBuffer;)I"), index = 1)
+        target = "Lorg/lwjgl/vulkan/VK12;vkCreateImageView(Lorg/lwjgl/vulkan/VkDevice;Lorg/lwjgl/vulkan/VkImageViewCreateInfo;Lorg/lwjgl/vulkan/VkAllocationCallbacks;Ljava/nio/LongBuffer;)I"), index = 1)
     @SuppressWarnings("resource")
     private VkImageViewCreateInfo lumina$arrayView(VkImageViewCreateInfo info) {
         if (info.viewType() == VK10.VK_IMAGE_VIEW_TYPE_2D && texture().getDepthOrLayers() > 1) {

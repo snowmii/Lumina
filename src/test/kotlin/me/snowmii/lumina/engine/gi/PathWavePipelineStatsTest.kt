@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory

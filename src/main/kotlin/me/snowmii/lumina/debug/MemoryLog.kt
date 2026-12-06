@@ -6,8 +6,8 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.engine.accel.RequestedSectionMesher
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import org.slf4j.LoggerFactory
 import java.lang.management.BufferPoolMXBean
@@ -44,12 +44,15 @@ internal object MemoryLog {
         }
         val seconds = Integer.getInteger("lumina.memoryLog", 0)
         if (seconds <= 0) return
-        Thread({
-            while (true) {
-                Thread.sleep(seconds * 1000L)
-                runCatching { logger.info(sample() + nmt()) }
-            }
-        }, "Lumina memory log").apply { isDaemon = true }.start()
+        Thread(
+            {
+                while (true) {
+                    Thread.sleep(seconds * 1000L)
+                    runCatching { logger.info(sample() + nmt()) }
+                }
+            },
+            "Lumina memory log",
+        ).apply { isDaemon = true }.start()
     }
 
     @JvmStatic
@@ -79,8 +82,10 @@ internal object MemoryLog {
                     val description = if (renderThread) {
                         "${sample()} terrain-capture-scratch=$scratch B terrain-queued-packets=$packets B"
                     } else sample()
-                    logger.info("phase={} utc={} {} vulkan heaps (usage/budget MiB)={} sample-utc={}",
-                        phase, timestamp, description, gpu, sampleTime)
+                    logger.info(
+                        "phase={} utc={} {} vulkan heaps (usage/budget MiB)={} sample-utc={}",
+                        phase, timestamp, description, gpu, sampleTime,
+                    )
                 } catch (failure: Exception) {
                     logger.warn("Unable to sample memory at {}", phase, failure)
                 } finally {
@@ -108,8 +113,10 @@ internal object MemoryLog {
 
     private fun nmt(): String {
         val text = runCatching {
-            ManagementFactory.getPlatformMBeanServer().invoke(ObjectName("com.sun.management:type=DiagnosticCommand"),
-                "vmNativeMemory", arrayOf<Any>(arrayOf("summary")), arrayOf(Array<String>::class.java.name)) as String
+            ManagementFactory.getPlatformMBeanServer().invoke(
+                ObjectName("com.sun.management:type=DiagnosticCommand"),
+                "vmNativeMemory", arrayOf<Any>(arrayOf("summary")), arrayOf(Array<String>::class.java.name),
+            ) as String
         }.getOrNull() ?: return ""
         val total = nmtTotal.find(text)?.groupValues?.get(1)?.toLong() ?: return ""
         val top = nmtCategory.findAll(text).map { it.groupValues[1].trim() to it.groupValues[2].toLong() }

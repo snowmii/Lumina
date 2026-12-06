@@ -88,7 +88,7 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
                     rayQueryConfirmIntersectionEXT(query);
                     continue;
                 }
-                vec3 linearColor = luminaAtlasSrgbToLinear(clamp(texel.rgb * tint.rgb, vec3(0.0), vec3(1.0)));
+                vec3 linearColor = luminaSrgbToLinear(clamp(texel.rgb * tint.rgb, vec3(0.0), vec3(1.0)));
                 transmittance *= mix(vec3(1.0), linearColor, alpha);
                 continue;
             }

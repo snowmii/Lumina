@@ -12,16 +12,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ProjectionMatrixBuffer.class)
 public abstract class ProjectionMatrixBufferMixin {
-	@Unique
-	private boolean lumina$levelBuffer;
+    @Unique
+    private boolean lumina$levelBuffer;
 
-	@Inject(method = "<init>", at = @At("TAIL"))
-	private void lumina$markLevelBuffer(String name, CallbackInfo ci) {
-		lumina$levelBuffer = "level".equals(name);
-	}
+    @Inject(method = "<init>", at = @At("TAIL"))
+    private void lumina$markLevelBuffer(String name, CallbackInfo ci) {
+        lumina$levelBuffer = "level".equals(name);
+    }
 
-	@Inject(method = "getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;", at = @At("HEAD"))
-	private void lumina$captureLevelProjection(Matrix4f projectionMatrix, CallbackInfoReturnable<?> cir) {
-		if (lumina$levelBuffer) Lumina.luminaRenderer.captureProjection(projectionMatrix);
-	}
+    @Inject(method = "getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;", at = @At("HEAD"))
+    private void lumina$captureLevelProjection(Matrix4f projectionMatrix, CallbackInfoReturnable<?> cir) {
+        if (lumina$levelBuffer) Lumina.luminaRenderer.captureProjection(projectionMatrix);
+    }
 }

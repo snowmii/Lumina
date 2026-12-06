@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.engine.material.atlas
 
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.systems.RenderSystem
@@ -12,9 +12,9 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
-import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.copyMipChain
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -60,10 +60,13 @@ internal fun paddedPbrFrame(
     val frameY = index / (source.width / width) * height
     return NativeImage(width + padding * 2, rowCount, true).also { output ->
         for (y in 0..<output.height) for (x in 0..<output.width) {
-            output.setPixel(x, y, source.getPixel(
-                frameX + (x - padding).coerceIn(0, width - 1),
-                frameY + (firstRow + y - padding).coerceIn(0, height - 1),
-            ))
+            output.setPixel(
+                x, y,
+                source.getPixel(
+                    frameX + (x - padding).coerceIn(0, width - 1),
+                    frameY + (firstRow + y - padding).coerceIn(0, height - 1),
+                ),
+            )
         }
     }
 }
@@ -93,9 +96,11 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         try {
             // Only the frontend rejects arrays; the Vulkan backend already allocates all layers.
             val backend = (device as FrontendGpuDeviceAccessor).`lumina$getBackend`() as VulkanDevice
-            val destination = backend.createTexture(id.toString(),
+            val destination = backend.createTexture(
+                id.toString(),
                 GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC or GpuTexture.USAGE_TEXTURE_BINDING,
-                GpuFormat.RGBA8_UNORM, width, height, 2, mipLevels)
+                GpuFormat.RGBA8_UNORM, width, height, 2, mipLevels,
+            )
             texture = destination
             val upload = Upload(device.createCommandEncoder(), width)
             val lookup = (packing?.lookup() ?: NativeImage(1, 1, true)).use { pixels ->
@@ -150,8 +155,10 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                 uploadFrame(sprite, 0, padding, null, layer)
                 return
             }
-            val animation = PbrAnimation.create(metadata,
-                levels[0].width / contents.width() * (levels[0].height / contents.height()))
+            val animation = PbrAnimation.create(
+                metadata,
+                levels[0].width / contents.width() * (levels[0].height / contents.height()),
+            )
             if (animation == null) {
                 uploadFrame(sprite, 0, padding, null, layer)
                 return
@@ -199,7 +206,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                         )
                     }
                 }
-        }
+            }
         }
     }
 
@@ -227,8 +234,10 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             if (!sprite.animation.tick()) continue
             val source = sprite.frames.getValue(sprite.animation.currentIndex)
             check(source is VulkanGpuTexture && destination is VulkanGpuTexture)
-            copies += PbrAtlasCopy(source.vkImage(), destination.vkImage(), sprite.x, sprite.y,
-                source.getWidth(0), source.getHeight(0), source.mipLevels, sprite.layer)
+            copies += PbrAtlasCopy(
+                source.vkImage(), destination.vkImage(), sprite.x, sprite.y,
+                source.getWidth(0), source.getHeight(0), source.mipLevels, sprite.layer,
+            )
         }
         if (copies.isEmpty()) return
         val context = checkNotNull(VulkanContext.getCurrent()) {
@@ -254,15 +263,20 @@ internal fun copyPbrAtlasFrames(commandBuffer: VkCommandBuffer, copies: List<Pbr
     MemoryStack.stackPush().use { stack ->
         commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+        )
         val regions = VkImageCopy.calloc(copies.maxOf { it.mipLevels }, stack)
         for (copy in copies) {
-            commandBuffer.copyMipChain(copy.source, copy.destination, copy.x, copy.y, copy.width, copy.height,
-                copy.mipLevels, copy.layer, regions)
+            commandBuffer.copyMipChain(
+                copy.source, copy.destination, copy.x, copy.y, copy.width, copy.height,
+                copy.mipLevels, copy.layer, regions,
+            )
         }
         commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or
-                VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK10.VK_ACCESS_SHADER_READ_BIT or
+                VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+        )
     }
 }

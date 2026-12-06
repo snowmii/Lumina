@@ -2,10 +2,10 @@ package me.snowmii.lumina.engine.exposure
 
 import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.pow
@@ -89,6 +89,7 @@ internal fun centerWeightedLuminance(
         val d = (it + 0.5f) / cells - 0.5f
         kotlin.math.exp(-d * d / (2f * CENTER_SIGMA * CENTER_SIGMA))
     }
+
     val columns = gaussian(width)
     val rows = gaussian(height)
     fun weight(i: Int): Float = (1f - c) + c * columns[i % width] * rows[i / width]

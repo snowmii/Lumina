@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.material;
 
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases;
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.data.AtlasIds;

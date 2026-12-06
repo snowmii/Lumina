@@ -1,11 +1,10 @@
 package me.snowmii.lumina.mixin.terrain;
 
 import me.snowmii.lumina.LuminaRenderState;
+import me.snowmii.lumina.engine.material.TerrainBlockRules;
 import net.minecraft.core.Direction;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.IronBarsBlock;
-import net.minecraft.world.level.block.StainedGlassPaneBlock;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -24,7 +23,7 @@ public abstract class IronBarsBlockMixin extends CrossCollisionBlock {
         BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
     ) {
         if (!LuminaRenderState.buildingForRays()) return;
-        boolean isPane = state.is(Blocks.GLASS_PANE) || state.getBlock() instanceof StainedGlassPaneBlock;
+        boolean isPane = TerrainBlockRules.isGlassPane(state);
         if (!isPane || !neighborState.is(state.getBlock())) return;
         if (!direction.getAxis().isHorizontal()) {
             boolean coversAllArms = (!state.getValue(NORTH) || neighborState.getValue(NORTH))

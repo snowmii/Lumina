@@ -1,12 +1,12 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.dlss.api.RayReconstructionGuides
-import me.snowmii.lumina.debug.BenchDaemon
 import me.snowmii.lumina.debug.ReferenceScenario
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
+import me.snowmii.lumina.setting.SubsurfaceMode
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.HardwareRayOutput
@@ -322,7 +322,6 @@ object HardwarePathTracer : AutoCloseable {
                 if (LuminaFrameProfiler.isCapturing()) recordCaptureSettings(frame, rrGuides, lights != null, referenceTarget != null)
 
                 var guides: RayReconstructionGuides? = null
-                var benchReadbackSubmit: ((CompletionToken) -> Unit)? = null
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_DISPATCH_RECORD).use {
                     LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI).use {
                         extraStorageMap[PathTraceLayout.ACCUMULATION_BINDING] = StorageBufferBinding(accumulation)
@@ -407,10 +406,6 @@ object HardwarePathTracer : AutoCloseable {
                             ) else emptyList()
                             radianceReadback?.record(commandBuffer, listOf(storageOutput) + guides, frame.width, frame.height)
                         }
-                        benchReadbackSubmit = BenchDaemon.recordRawAndGuidesIfWanted(
-                            commandBuffer, frame.width, frame.height, storageOutput,
-                            if (rrGuides) storageGuides else emptyMap(),
-                        )
 
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_EXPOSURE).use {
                             exposureMeter?.record(commandBuffer, storageOutput)
@@ -431,7 +426,6 @@ object HardwarePathTracer : AutoCloseable {
                 if (refreshReferenceDepth) renderedDepth = depthImage
                 if (overlayDepth) overlayDepthImage = renderedDepth
                 ReferenceScenario.rendered(frame.width, frame.height)
-                BenchDaemon.rendered(frame.width, frame.height)
                 accelerationBindings.markSubmitted(token)
                 lights?.submitted(token)
                 val prevSky = activeState.skySettings
@@ -441,7 +435,6 @@ object HardwarePathTracer : AutoCloseable {
                 if (!referenceComplete) neeAtReprojection.submitted(frame)
                 exposureMeter?.submitted(token)
                 radianceReadback?.submitted(token)
-                benchReadbackSubmit?.invoke(token)
                 true
             }.onFailure { error ->
                 neeAtReprojection.invalidate()
@@ -517,7 +510,7 @@ object HardwarePathTracer : AutoCloseable {
     ) {
         for (sample in 0 until samples) {
             if (sample > 0) wave.traceCamera(commandBuffer, frame, sample)
-            wave.tracePaths(commandBuffer, frame, sample, bounceLimit, LuminaConfig.subsurface, queues)
+            wave.tracePaths(commandBuffer, frame, sample, bounceLimit, LuminaConfig.subsurface == SubsurfaceMode.FULL, queues)
             wave.resolve(commandBuffer, frame, sample)
         }
     }
@@ -632,7 +625,8 @@ object HardwarePathTracer : AutoCloseable {
             .putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
             .putIVec4(
                 (if (frame.specularReprojection != null) 1 else 0) or
-                    (if (LuminaConfig.subsurface) 2 else 0) or
+                    (if (LuminaConfig.subsurface == SubsurfaceMode.FULL) 2 else 0) or
+                    (if (LuminaConfig.subsurface != SubsurfaceMode.OFF) 4 else 0) or
                     ((frame.rainWetness.coerceIn(0f, 1f) * 255f).roundToInt() shl 16),
                 when {
                     priorSamples >= 0 -> priorSamples

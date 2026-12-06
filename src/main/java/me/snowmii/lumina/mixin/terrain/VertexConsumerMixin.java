@@ -3,6 +3,7 @@ package me.snowmii.lumina.mixin.terrain;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import me.snowmii.lumina.LuminaRenderState;
+import me.snowmii.lumina.engine.material.Emission;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -22,7 +23,7 @@ public interface VertexConsumerMixin {
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packedLight = instance.getLightCoordsWithEmission(vertex, emissionLevel);
         if (!LuminaRenderState.buildingForRays()) return packedLight;
-        return LuminaRenderState.packEmission(packedLight, LuminaRenderState.quadEmission(emissionLevel));
+        return Emission.packVertexLight(packedLight, LuminaRenderState.quadEmission(emissionLevel));
     }
 
     @Inject(method = "putBlockBakedQuad", at = @At("HEAD"))

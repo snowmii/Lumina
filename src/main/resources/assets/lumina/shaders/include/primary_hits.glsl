@@ -1,5 +1,5 @@
-layout(std430, set = 0, binding = 28) buffer PrimaryHits { uint primaryHits[]; };
-layout(std430, set = 0, binding = 28) buffer PrimaryHitsFloat { float primaryHitsFloat[]; };
+layout (std430, set = 0, binding = 28) buffer PrimaryHits { uint primaryHits[]; };
+layout (std430, set = 0, binding = 28) buffer PrimaryHitsFloat { float primaryHitsFloat[]; };
 
 vec3 luminaCameraRayDirection(vec2 uv) {
     vec2 ndc = uv * 2.0 - 1.0;

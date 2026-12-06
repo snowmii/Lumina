@@ -366,8 +366,8 @@ uint atTableMaterialTexture(uint texInfo) {
 }
 
 vec3 atTexelEmission(vec4 texel, vec3 tint, uint materialTexture, vec2 uv, float rawLevel) {
-    float level = luminaCombineEmission(rawLevel, luminaSampleHitAtlasEmission(materialTexture, uv, 0.0));
-    return luminaHasBrightness(level) ? luminaBlockEmission(texel, tint, level) : vec3(0.0);
+    return luminaEvalEmission(
+        texel, tint, luminaCombineEmission(rawLevel, luminaSampleHitAtlasEmission(materialTexture, uv, 0.0)));
 }
 
 vec2 atPixelCentreUv(uvec2 pixel, vec2 size) { return (vec2(pixel) + 0.5) / size; }

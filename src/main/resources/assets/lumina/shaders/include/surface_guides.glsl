@@ -1,8 +1,6 @@
 #ifndef LUMINA_SURFACE_GUIDES_GLSL
 #define LUMINA_SURFACE_GUIDES_GLSL
 
-const float EMISSIVE_GUIDE_ALPHA = 0.75;
-
 float luminaClampRoughness(float linearRoughness) {
     return clamp(linearRoughness, 1.0 / (255.0 * 255.0), 1.0);
 }

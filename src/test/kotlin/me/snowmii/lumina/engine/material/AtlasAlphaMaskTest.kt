@@ -1,4 +1,7 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.engine.material
+
+import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
+import me.snowmii.lumina.engine.material.opacity.frameOpacity
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -115,12 +115,15 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         if (validBits == Long.SIZE_BITS) -1L else (1L shl validBits) - 1L
     }
     private val queryPool = createQueryPool(config.gpuSpanCapacity)
+
     @Volatile
     private var snapshot = ProfileSnapshot(0L, timestampPeriod, emptyList(), 0, 0L)
+
     @Volatile
     private var frame = 0L
     private var sequence = 0L
     private var droppedGpuSpans = 0L
+
     @Volatile
     private var closed = false
 

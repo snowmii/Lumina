@@ -6,10 +6,13 @@ import net.minecraft.server.MinecraftServer
 
 internal object ReferenceWorld {
     private class Hold(val server: MinecraftServer, var wasFrozen: Boolean = false)
-    @Volatile private var held: Hold? = null
+
+    @Volatile
+    private var held: Hold? = null
 
     fun update() {
-        val wanted = if (LuminaConfig.enabled && LuminaConfig.referenceMode) Minecraft.getInstance().singleplayerServer else null
+        val wanted =
+            if (LuminaConfig.enabled && LuminaConfig.referenceMode) Minecraft.getInstance().singleplayerServer else null
         if (wanted === held?.server) return
         release()
         if (wanted != null) {

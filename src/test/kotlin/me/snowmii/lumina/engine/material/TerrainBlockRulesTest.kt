@@ -13,7 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class TerrainLayerRuleTest {
+class TerrainBlockRulesTest {
     companion object {
         /** Block states need Minecraft's version and registries bootstrapped first. */
         init {
@@ -28,28 +28,31 @@ class TerrainLayerRuleTest {
     }
 
     @Test
+    fun thinSheetsAreOnlyPlants() {
+        for (plant in listOf(Blocks.OAK_LEAVES, Blocks.SHORT_GRASS, Blocks.FERN, Blocks.DANDELION, Blocks.KELP,
+            Blocks.VINE, Blocks.SUGAR_CANE, Blocks.COBWEB)) {
+            assertTrue(TerrainBlockRules.isThinSheet(plant.defaultBlockState()), plant.toString())
+        }
+        for (other in listOf(Blocks.TORCH, Blocks.OAK_DOOR, Blocks.LADDER, Blocks.IRON_BARS, Blocks.STONE,
+            Blocks.BAMBOO_PLANKS, Blocks.BAMBOO)) {
+            assertFalse(TerrainBlockRules.isThinSheet(other.defaultBlockState()), other.toString())
+        }
+    }
+
+    @Test
     fun nonDielectricTranslucentBecomesCutout() {
         for (block in listOf(Blocks.OAK_LEAVES, Blocks.FLOWER_POT, Blocks.OAK_DOOR)) {
             val state = block.defaultBlockState()
-            assertFalse(TerrainLayerRule.keepsTranslucent(state), "$block is not a dielectric")
-            assertEquals(ChunkSectionLayer.CUTOUT, TerrainLayerRule.layer(state, ChunkSectionLayer.TRANSLUCENT), "$block")
+            assertFalse(TerrainBlockRules.keepsTranslucent(state), "$block is not a dielectric")
         }
     }
 
     @Test
-    fun dielectricsAndLiquidsKeepTranslucent() {
-        for (block in listOf<Block>(Blocks.STAINED_GLASS.red(), Blocks.GLASS, Blocks.ICE, Blocks.GLASS_PANE, Blocks.WATER)) {
+    fun dielectricsKeepTranslucent() {
+        for (block in listOf<Block>(Blocks.STAINED_GLASS.red(), Blocks.GLASS, Blocks.ICE, Blocks.GLASS_PANE, Blocks.SLIME_BLOCK)) {
             val state = block.defaultBlockState()
-            assertTrue(TerrainLayerRule.keepsTranslucent(state), "$block keeps TRANSLUCENT")
-            assertEquals(ChunkSectionLayer.TRANSLUCENT, TerrainLayerRule.layer(state, ChunkSectionLayer.TRANSLUCENT), "$block")
+            assertTrue(TerrainBlockRules.keepsTranslucent(state), "$block keeps TRANSLUCENT")
         }
-    }
-
-    @Test
-    fun otherLayersAreUnchanged() {
-        val stone = Blocks.STONE.defaultBlockState()
-        assertEquals(ChunkSectionLayer.SOLID, TerrainLayerRule.layer(stone, ChunkSectionLayer.SOLID))
-        assertEquals(ChunkSectionLayer.CUTOUT, TerrainLayerRule.layer(stone, ChunkSectionLayer.CUTOUT))
     }
 
     @Test
@@ -59,7 +62,7 @@ class TerrainLayerRuleTest {
         val translucent = quad(ChunkSectionLayer.TRANSLUCENT)
         val solid = quad(ChunkSectionLayer.SOLID)
 
-        val leaves = TerrainLayerOutput(sink, Blocks.OAK_LEAVES.defaultBlockState())
+        val leaves = TerrainLayerOutput(sink)
         leaves.put(0f, 0f, 0f, translucent, QuadInstance())
         leaves.put(0f, 0f, 0f, solid, QuadInstance())
         assertEquals(ChunkSectionLayer.CUTOUT, seen[0].materialInfo().layer())
@@ -67,10 +70,6 @@ class TerrainLayerRuleTest {
         assertEquals(translucent.packedUV2(), seen[0].packedUV2())
         assertEquals(ChunkSectionLayer.SOLID, seen[1].materialInfo().layer())
 
-        seen.clear()
-        val glass = TerrainLayerOutput(sink, Blocks.STAINED_GLASS.red().defaultBlockState())
-        glass.put(0f, 0f, 0f, translucent, QuadInstance())
-        assertEquals(ChunkSectionLayer.TRANSLUCENT, seen[0].materialInfo().layer())
     }
 
     private inline fun <reified T : Any> unread(): T =

@@ -96,14 +96,20 @@ internal class FeatureGeometryGroups {
         var recordBase = 0L
         for (group in activeGroups) {
             if (group.isEmpty) continue
-            geometries.add(BlasGeometry(group.triangleCount, group.opaque, group.quadCount,
-                TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, TerrainLayout.INDEXED_TEXTURE_FLAG))
+            geometries.add(
+                BlasGeometry(
+                    group.triangleCount, group.opaque, group.quadCount,
+                    TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, TerrainLayout.INDEXED_TEXTURE_FLAG,
+                ),
+            )
             group.poseBucket?.let { bucket ->
-                posePlans.add(GpuPoseBucketPlan(
-                    bucket = bucket,
-                    baseVertexOffset = (triangles + group.cpuTriangles).toLong() * TRIANGLE_VERTEX_BYTES,
-                    baseRecordOffset = recordBase + group.cpuRecordBytes,
-                ))
+                posePlans.add(
+                    GpuPoseBucketPlan(
+                        bucket = bucket,
+                        baseVertexOffset = (triangles + group.cpuTriangles).toLong() * TRIANGLE_VERTEX_BYTES,
+                        baseRecordOffset = recordBase + group.cpuRecordBytes,
+                    ),
+                )
             }
             group.particleBucket?.let { bucket ->
                 particlePlan = GpuParticlePlan(
@@ -145,7 +151,13 @@ internal class FeatureGeometryGroups {
         var recordBase = 0L
         for (group in activeGroups) {
             if (group.cpuTriangles > 0) {
-                vertices(vertexBase, group.cpuTriangles * TRIANGLE_VERTEX_BYTES) { writeGroupVertices(it, group, packet.origin) }
+                vertices(vertexBase, group.cpuTriangles * TRIANGLE_VERTEX_BYTES) {
+                    writeGroupVertices(
+                        it,
+                        group,
+                        packet.origin,
+                    )
+                }
                 records(recordBase, group.cpuRecordBytes) { writeGroupRecords(it, group) }
             }
             vertexBase += group.triangleCount * TRIANGLE_VERTEX_BYTES

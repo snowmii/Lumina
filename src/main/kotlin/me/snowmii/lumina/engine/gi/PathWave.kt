@@ -73,7 +73,7 @@ internal class PathWave(
 
     fun reloadShaders(
         swap: (HardwareComputePipeline) -> String?,
-        swapRt: (HardwareRayTracingPipeline, HardwareRayTracingPipeline.RayGen) -> String? = { _, _ -> null },
+        swapRt: (HardwareRayTracingPipeline, RayGen) -> String? = { _, _ -> null },
     ): List<String> = steps.mapNotNull { swap(it.pipeline) } +
         rtPipeline.rayGenVariants.mapNotNull { swapRt(rtPipeline, it) }
 
@@ -111,7 +111,13 @@ internal class PathWave(
             }
             if (sample == 0 && wave.spec and GUIDE_RAYS_MODE == GUIDE_RAYS_MODE) {
                 LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection_guide").use {
-                    rtPipeline.traceIndirect(commandBuffer, RayGen.REFLECTION_GUIDE, wave.spec, queues.guideTraceArgsAddress, sample)
+                    rtPipeline.traceIndirect(
+                        commandBuffer,
+                        RayGen.REFLECTION_GUIDE,
+                        wave.spec,
+                        queues.guideTraceArgsAddress,
+                        sample,
+                    )
                 }
             }
             barrier(commandBuffer)

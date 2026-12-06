@@ -1,9 +1,9 @@
 #ifndef LUMINA_SHARC_GLSL
 #define LUMINA_SHARC_GLSL
-#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_memory_scope_semantics: require
 
-layout(std430, set = 0, binding = 26) buffer SharcStorage { uint sharc[]; };
-layout(std430, set = 0, binding = 26) buffer SharcFloatStorage { float sharcFloat[]; };
+layout (std430, set = 0, binding = 26) buffer SharcStorage { uint sharc[]; };
+layout (std430, set = 0, binding = 26) buffer SharcFloatStorage { float sharcFloat[]; };
 
 const uint SHARC_CAPACITY = 1u << 18u;
 const uint SHARC_NEW_ENTRY = SHARC_CAPACITY;
@@ -35,7 +35,7 @@ uvec2 sharcKey(vec3 position, vec3 geometricNormal, ivec3 section, uint level) {
     uint face = axis * 2u + (geometricNormal[axis] > 0.0 ? 1u : 0u);
     ivec3 cell = (section * 16 + ivec3(floor(position + geometricNormal * 0.01))) >> int(level);
     return uvec2((uint(cell.x) & 0x3FFFFFu) | (face << 22u) | (level << 25u) | SHARC_OCCUPIED_KEY,
-        (uint(cell.z) & 0x3FFFFFu) | ((uint(cell.y) & 0x3FFu) << 22u));
+    (uint(cell.z) & 0x3FFFFFu) | ((uint(cell.y) & 0x3FFu) << 22u));
 }
 
 void sharcMarkLeastRecent(uint hash) {

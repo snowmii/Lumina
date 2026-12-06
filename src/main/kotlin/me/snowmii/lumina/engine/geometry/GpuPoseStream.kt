@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.geometry
 
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.material.EmissiveSprites
+import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
@@ -196,7 +196,8 @@ internal class GpuParticleBucket {
     ) {
         if (!x.isFinite() || !y.isFinite() || !z.isFinite() || !scale.isFinite() ||
             !qx.isFinite() || !qy.isFinite() || !qz.isFinite() || !qw.isFinite() ||
-            !u0.isFinite() || !u1.isFinite() || !v0.isFinite() || !v1.isFinite() || !emission.isFinite()) return
+            !u0.isFinite() || !u1.isFinite() || !v0.isFinite() || !v1.isFinite() || !emission.isFinite()
+        ) return
         val index = count
         if (index == packedMaterials.size) grow()
         val f = index * PARTICLE_FLOATS
@@ -271,11 +272,13 @@ internal class GpuPoseStream {
                 m.m00().isFinite() && m.m10().isFinite() && m.m20().isFinite() && m.m30().isFinite() &&
                 m.m01().isFinite() && m.m11().isFinite() && m.m21().isFinite() && m.m31().isFinite() &&
                 m.m02().isFinite() && m.m12().isFinite() && m.m22().isFinite() && m.m32().isFinite()
+
         private val DIRECTIONS = Direction.values()
         private val UNCACHEABLE_ITEM: List<CachedItemGroup> = emptyList()
         private val UNCACHEABLE_BLOCK_PART: List<CachedBlockPartGroup> = emptyList()
         private val cubeShapes = Reference2ObjectOpenHashMap<ModelPart.Cube, GpuPoseShape?>()
-        private val mappedCubeShapes = Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping, GpuPoseShape?>>()
+        private val mappedCubeShapes =
+            Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping, GpuPoseShape?>>()
         private val itemShapes = Reference2ObjectOpenHashMap<ItemQuads, List<CachedItemGroup>>()
         private val blockPartShapes = Reference2ObjectOpenHashMap<BlockStateModelPart, List<CachedBlockPartGroup>>()
 
@@ -322,11 +325,6 @@ internal class GpuPoseStream {
 
         private data class BlockPartKey(val tintIndex: Int, val lightEmission: Int)
 
-        private fun quadEmission(quad: BakedQuad): Int {
-            val info = quad.materialInfo()
-            return maxOf(info.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(info.sprite()))
-        }
-
         private fun buildItemGroups(itemQuads: ItemQuads): List<CachedItemGroup>? {
             val all = itemQuads.all()
             if (all.isEmpty()) return emptyList()
@@ -337,7 +335,7 @@ internal class GpuPoseStream {
                 val key = ItemKey(
                     info.itemRenderType(), info.itemGlintRenderType(), info.itemGlintSpecialRenderType(),
                     if (info.isTinted) info.tintIndex() else -1,
-                    quadEmission(quad),
+                    Emission.bakedQuadEmission(info),
                 )
                 byKey.getOrPut(key) { ArrayList() }.add(quad)
             }
@@ -354,7 +352,8 @@ internal class GpuPoseStream {
             fun collect(quads: List<BakedQuad>) {
                 for (i in 0 until quads.size) {
                     val quad = quads[i]
-                    val key = BlockPartKey(quad.materialInfo().tintIndex(), quadEmission(quad))
+                    val info = quad.materialInfo()
+                    val key = BlockPartKey(info.tintIndex(), Emission.bakedQuadEmission(info))
                     byKey.getOrPut(key) { ArrayList() }.add(quad)
                 }
             }

@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.engine.material.opacity
 
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import net.minecraft.client.renderer.texture.SpriteLoader
@@ -21,7 +21,6 @@ internal class SparseAtlasTexels(val width: Int, val height: Int, private val em
         page[((y and PAGE_MASK) shl PAGE_SHIFT) or (x and PAGE_MASK)] = value.toShort()
     }
 
-
     private companion object {
         const val PAGE_SHIFT = 6
         const val PAGE_SIZE = 1 shl PAGE_SHIFT
@@ -41,7 +40,6 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
     })
 
     fun opacity(x: Int, y: Int): Int = texels[x, y]
-
 
     companion object {
         const val DYNAMIC_ALPHA = 256
@@ -64,12 +62,12 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
                 val frameHeight = contents.height()
                 if (frameWidth <= 0 || frameHeight <= 0) continue
 
-                val pixelAt: (Int, Int) -> Int = image::getPixel
                 val x0 = (baseSprite.u0 * width).roundToInt()
                 val y0 = (baseSprite.v0 * height).roundToInt()
-
                 for (y in 0..<frameHeight) for (x in 0..<frameWidth) {
-                    texels[x0 + x, y0 + y] = frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height, pixelAt)
+                    texels[x0 + x, y0 + y] = frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height) { px, py ->
+                        image.getPixel(px, py)
+                    }
                 }
             }
             return AtlasAlphaMask(texels)
@@ -77,7 +75,7 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
     }
 }
 
-internal fun frameOpacity(
+internal inline fun frameOpacity(
     x: Int, y: Int,
     frameWidth: Int, frameHeight: Int,
     imageWidth: Int, imageHeight: Int,

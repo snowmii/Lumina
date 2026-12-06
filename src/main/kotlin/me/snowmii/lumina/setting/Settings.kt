@@ -125,7 +125,11 @@ abstract class Settings {
         }
     }
 
-    protected fun <E : Enum<E>> setting(default: E, visible: () -> Boolean = { true }, onChange: () -> Unit = {}): PropertyDelegateProvider<Settings, Setting<E>> {
+    protected fun <E : Enum<E>> setting(
+        default: E,
+        visible: () -> Boolean = { true },
+        onChange: () -> Unit = {},
+    ): PropertyDelegateProvider<Settings, Setting<E>> {
         val values = default.declaringJavaClass.enumConstants
         val setting = Setting(
             default,

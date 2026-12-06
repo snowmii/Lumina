@@ -12,7 +12,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientChunkCache.class)
 public abstract class ClientChunkCacheMixin {
-    @Shadow @Final private ClientLevel level;
+    @Shadow
+    @Final
+    private ClientLevel level;
 
     @Inject(method = "updateViewRadius", at = @At("TAIL"))
     private void lumina$dropOutOfRangeColumns(int viewRange, CallbackInfo ci) {

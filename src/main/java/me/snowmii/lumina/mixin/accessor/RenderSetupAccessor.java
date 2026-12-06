@@ -8,5 +8,6 @@ import java.util.Map;
 
 @Mixin(RenderSetup.class)
 public interface RenderSetupAccessor {
-    @Accessor("textures") Map<String, ?> lumina$getTextures();
+    @Accessor("textures")
+    Map<String, ?> lumina$getTextures();
 }

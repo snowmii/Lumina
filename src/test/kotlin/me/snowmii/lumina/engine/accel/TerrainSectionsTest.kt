@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import me.snowmii.lumina.engine.gi.SectionLights
 
 import it.unimi.dsi.fastutil.longs.LongArrayList

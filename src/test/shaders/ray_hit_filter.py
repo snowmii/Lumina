@@ -28,7 +28,6 @@ def reference_functions(source):
 
 def production_functions(source):
     return "\n".join((
-        function(source, "float luminaCombineEmission("),
         struct_text(source, "LuminaBounceHit"),
         function(source, "LuminaBounceHit luminaEmptyBounceHit("),
         function(source, "vec2 luminaTriangleHitUv("),

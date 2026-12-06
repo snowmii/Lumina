@@ -183,8 +183,10 @@ internal class FeaturePatternCapture(
         @Suppress("UNCHECKED_CAST")
         model.setupAnim(state as S)
         if (!composited) {
-            model.renderToBuffer(pose, requireNotNull(surface.uvMapping).wrap(consumer),
-                surface.lightCoords, surface.overlayCoords, surface.tintedColor)
+            model.renderToBuffer(
+                pose, requireNotNull(surface.uvMapping).wrap(consumer),
+                surface.lightCoords, surface.overlayCoords, surface.tintedColor,
+            )
         } else {
             model.renderToBuffer(pose, consumer, surface.lightCoords, surface.overlayCoords, -1)
         }

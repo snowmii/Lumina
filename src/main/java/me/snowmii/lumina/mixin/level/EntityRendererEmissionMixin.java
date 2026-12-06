@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.level;
 
-import me.snowmii.lumina.engine.geometry.SelfEmissionProbe;
+import me.snowmii.lumina.engine.material.Emission;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class EntityRendererEmissionMixin {
     @Inject(method = "getBlockLightLevel", at = @At("HEAD"), cancellable = true)
     private void lumina$zeroAmbientDuringProbe(Entity entity, BlockPos pos, CallbackInfoReturnable<Integer> cir) {
-        if (SelfEmissionProbe.probingZeroAmbient) {
+        if (Emission.probingZeroAmbient) {
             cir.setReturnValue(0);
         }
     }

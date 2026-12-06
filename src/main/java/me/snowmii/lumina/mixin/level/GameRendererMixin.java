@@ -8,10 +8,10 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.setting.LuminaConfig;
-import me.snowmii.lumina.setting.SelfMode;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
+import me.snowmii.lumina.setting.LuminaConfig;
+import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -33,7 +33,7 @@ public abstract class GameRendererMixin {
     @WrapWithCondition(method = "render3dHud", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"))
     private boolean lumina$drawFirstPersonHands(GameRenderer instance, CameraRenderState camera,
-            PlayerRenderState player, GpuTextureView depthView) {
+                                                PlayerRenderState player, GpuTextureView depthView) {
         return !Lumina.skipsWorldRaster() || LuminaConfig.INSTANCE.getSelfMode() != SelfMode.FULL;
     }
 
@@ -107,8 +107,8 @@ public abstract class GameRendererMixin {
         )
     )
     private void lumina$renderWorld(LevelRenderer renderer, GraphicsResourceAllocator allocator,
-        boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky,
-        boolean keepGizmoDepth, Operation<Void> original
+                                    boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky,
+                                    boolean keepGizmoDepth, Operation<Void> original
     ) {
         LuminaFrameProfiler.beginWorld();
         try {
@@ -127,7 +127,6 @@ public abstract class GameRendererMixin {
         target = "Lnet/minecraft/client/renderer/GameRenderer;render3dHud(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
         var target = ((GameRenderer) (Object) this).mainRenderTarget();
-        me.snowmii.lumina.debug.BenchDaemon.capturePreHudOutput(target);
         if (!Lumina.skipsWorldRaster()) return;
         ((WorldOverlayRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
     }

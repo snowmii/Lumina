@@ -1,30 +1,42 @@
 package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases.FeatureMaterialImages
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases.FeatureMaterialImages
 import me.snowmii.lumina.vk.CompletionToken
-import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.ImageBinding
-import me.snowmii.lumina.vk.pipeline.TextureTable
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.GpuImage
+import me.snowmii.lumina.vk.commands.createPatchedRgba8Texture
 import me.snowmii.lumina.vk.commands.createSampledRgba8Texture
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
+import me.snowmii.lumina.vk.pipeline.TextureTable
 import net.minecraft.client.resources.model.sprite.AtlasManager
+import net.minecraft.util.Util
 import org.lwjgl.vulkan.VK10
-import java.nio.ByteBuffer
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class TracerTextureArray(
     private val context: VulkanContext,
     pushedDescriptors: Int,
+    private val backgroundExecutor: Executor = Util.backgroundExecutor(),
 ) : AutoCloseable {
     private class RetiredIndices(val token: CompletionToken, val indices: IntArray)
     private class CachedComposite(val index: Int, val texture: GpuImage, var lastCapture: Long)
     private class MaterialTextures(val normalAo: GpuImage, val material: GpuImage)
+    private class ReadyMaterial(
+        val view: GpuTextureView,
+        val index: Int,
+        val clearEpoch: Long,
+        val images: FeatureMaterialImages?,
+    )
 
     private val table = TextureTable(
         context, pushedDescriptors, TriangleRecord.FEATURE_TEXTURE_CAPACITY, RESERVED_TEXTURE_COUNT,
@@ -32,17 +44,23 @@ internal class TracerTextureArray(
     val layout: Long get() = table.layout
     val set: Long get() = table.set
     val capacity: Int get() = table.capacity
-    val usedCount: Int get() = (nextIndex - freeIndices.size).coerceAtLeast(0)
+    val usedCount: Int
+        get() = (nextIndex - freeIndices.size - freeMaterialRuns.size * MATERIAL_TEXTURE_RUN).coerceAtLeast(0)
     private var whiteTexture: GpuImage? = null
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
-    private val sizes = it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap()
+    private val sizes = Int2IntOpenHashMap()
     private val composites = HashMap<Any, CachedComposite>()
     private val materialTextures = HashMap<Int, MaterialTextures>()
+    private val loadingMaterialIndices = IntOpenHashSet()
+    private val readyMaterials = ConcurrentLinkedQueue<ReadyMaterial>()
     private var capture = 0L
+    private var clearEpoch = 0L
     private val viewClosed = AtomicBoolean()
     private val retiredIndices = ArrayDeque<RetiredIndices>()
+    private val retiredRuns = ArrayDeque<RetiredIndices>()
     private val freeIndices = IntArrayList()
+    private val freeMaterialRuns = IntArrayList()
     private var nextIndex = RESERVED_TEXTURE_COUNT
     var invalidationEpoch = 0L
         private set
@@ -64,14 +82,16 @@ internal class TracerTextureArray(
         blockAtlasView = atlas.view
     }
 
-    /**
-     * Registers [view]; when [materials] gives LabPBR images, they occupy the two indices after the
-     * returned one (normal/AO, then material) and [hasMaterialTextures] reports it.
-     */
-    fun register(view: GpuTextureView, materials: () -> FeatureMaterialImages? = { null }): Int =
-        registerView(view, materials) { requireBinding(view) }
+    fun register(
+        view: GpuTextureView,
+        materials: () -> (() -> FeatureMaterialImages?)? = { null },
+    ): Int = registerView(view, materials) { requireBinding(view) }
 
-    fun register(view: GpuTextureView, image: ImageBinding): Int = registerView(view, { null }) { image }
+    fun register(
+        view: GpuTextureView,
+        image: ImageBinding,
+        materials: () -> (() -> FeatureMaterialImages?)? = { null },
+    ): Int = registerView(view, materials) { image }
 
     fun hasMaterialTextures(index: Int): Boolean = index in materialTextures
 
@@ -97,13 +117,19 @@ internal class TracerTextureArray(
     private fun allocateIndex(): Int =
         if (freeIndices.isEmpty) allocateRun(1) else freeIndices.removeInt(freeIndices.size - 1)
 
+    private fun allocateMaterialRun(): Int =
+        if (freeMaterialRuns.isEmpty) allocateRun(MATERIAL_TEXTURE_RUN)
+        else freeMaterialRuns.removeInt(freeMaterialRuns.size - 1)
+
     private fun allocateRun(count: Int): Int {
         while (nextIndex + count > capacity) growDescriptors()
         return nextIndex.also { nextIndex += count }
     }
 
     private inline fun registerView(
-        view: GpuTextureView, materials: () -> FeatureMaterialImages?, imageBinding: () -> ImageBinding,
+        view: GpuTextureView,
+        materials: () -> (() -> FeatureMaterialImages?)?,
+        imageBinding: () -> ImageBinding,
     ): Int {
         check(!view.isClosed) { "Cannot register a closed tracer texture view" }
         indices[view]?.let { return it }
@@ -111,19 +137,19 @@ internal class TracerTextureArray(
         if (image.view == blockAtlasView) return TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         ensureDescriptors()
         reclaimIndices()
-        val images = materials()
-        val ownedMaterials = if (images != null) createMaterialTextures(images) else null
-        val index = try {
-            if (ownedMaterials == null) allocateIndex() else allocateRun(MATERIAL_TEXTURE_RUN)
-        } catch (failure: Throwable) {
-            ownedMaterials?.let(::destroy)
-            throw failure
-        }
+        val materialTask = materials()
+        val index = if (materialTask != null) allocateMaterialRun() else allocateIndex()
         table.writeImage(index, image.view)
-        if (ownedMaterials != null) {
-            table.writeImage(index + 1, ownedMaterials.normalAo.view)
-            table.writeImage(index + 2, ownedMaterials.material.view)
-            materialTextures[index] = ownedMaterials
+        if (materialTask != null) {
+            val placeholder = whiteTexture!!.view
+            table.writeImage(index + 1, placeholder)
+            table.writeImage(index + 2, placeholder)
+            loadingMaterialIndices.add(index)
+            val epoch = clearEpoch
+            backgroundExecutor.execute {
+                val images = runCatching(materialTask).getOrNull()
+                readyMaterials.add(ReadyMaterial(view, index, epoch, images))
+            }
         }
         indices[view] = index
         sizes.put(index, packSize(view.getWidth(0), view.getHeight(0)))
@@ -131,9 +157,13 @@ internal class TracerTextureArray(
     }
 
     private fun createMaterialTextures(images: FeatureMaterialImages): MaterialTextures {
-        val normalAo = context.createSampledRgba8Texture(images.width, images.height, rgba(images.normalAo))
+        val normalAo = context.createPatchedRgba8Texture(
+            images.width, images.height, images.normalAoClearArgb, images.normalAoPatches,
+        )
         val material = try {
-            context.createSampledRgba8Texture(images.width, images.height, rgba(images.material))
+            context.createPatchedRgba8Texture(
+                images.width, images.height, images.materialClearArgb, images.materialPatches,
+            )
         } catch (failure: Throwable) {
             normalAo.close()
             throw failure
@@ -141,10 +171,34 @@ internal class TracerTextureArray(
         return MaterialTextures(normalAo, material)
     }
 
-    private fun rgba(argb: IntArray): ByteArray = ByteBuffer.allocate(argb.size * Int.SIZE_BYTES).also { bytes ->
-        val words = bytes.asIntBuffer()
-        for (pixel in argb) words.put(Integer.rotateLeft(pixel, Byte.SIZE_BITS))
-    }.array()
+    fun pollPendingMaterials(): IntArray {
+        if (readyMaterials.isEmpty()) return NO_CLOSED_INDICES
+        val updated = IntArrayList()
+        val retiredSlots = IntArrayList()
+        while (true) {
+            val ready = readyMaterials.poll() ?: break
+            if (ready.clearEpoch != clearEpoch) continue
+            if (!loadingMaterialIndices.remove(ready.index)) continue
+            if (ready.view.isClosed || indices[ready.view] != ready.index) continue
+            val images = ready.images
+            if (images == null) {
+                retiredSlots.add(ready.index + 1)
+                retiredSlots.add(ready.index + 2)
+                continue
+            }
+            val owned = createMaterialTextures(images)
+            table.writeImage(ready.index + 1, owned.normalAo.view)
+            table.writeImage(ready.index + 2, owned.material.view)
+            materialTextures[ready.index] = owned
+            updated.add(ready.index)
+        }
+        if (retiredSlots.size > 0) {
+            retiredIndices.addLast(RetiredIndices(context.lastSubmittedToken(), retiredSlots.toIntArray()))
+        }
+        if (updated.size == 0) return NO_CLOSED_INDICES
+        invalidationEpoch++
+        return updated.toIntArray()
+    }
 
     private fun destroy(textures: MaterialTextures) {
         textures.normalAo.close()
@@ -161,25 +215,31 @@ internal class TracerTextureArray(
         val lastSubmission = context.lastSubmittedToken()
         val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
         val iterator = indices.entries.iterator()
-        val retired = IntArrayList()
+        val closed = IntArrayList()
+        val retiredSingle = IntArrayList()
+        val retiredRunStarts = IntArrayList()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (!entry.key.isClosed) continue
             val index = entry.value
-            retired.add(index)
+            closed.add(index)
             val textures = materialTextures.remove(index)
-            if (textures != null) {
-                retired.add(index + 1)
-                retired.add(index + 2)
-                context.retire(lastUse) { destroy(textures) }
+            val loading = loadingMaterialIndices.remove(index)
+            if (textures != null || loading) {
+                closed.add(index + 1)
+                closed.add(index + 2)
+                retiredRunStarts.add(index)
+                if (textures != null) context.retire(lastUse) { destroy(textures) }
+            } else {
+                retiredSingle.add(index)
             }
             iterator.remove()
         }
-        if (retired.size == 0) return NO_CLOSED_INDICES
-        val closedIndices = retired.toIntArray()
+        if (closed.size == 0) return NO_CLOSED_INDICES
         invalidationEpoch++
-        retiredIndices.addLast(RetiredIndices(lastUse, closedIndices))
-        return closedIndices
+        if (retiredSingle.size > 0) retiredIndices.addLast(RetiredIndices(lastUse, retiredSingle.toIntArray()))
+        if (retiredRunStarts.size > 0) retiredRuns.addLast(RetiredIndices(lastUse, retiredRunStarts.toIntArray()))
+        return closed.toIntArray()
     }
 
     /** Frees the composites the capture that just finished did not use; returns their indices. */
@@ -202,22 +262,30 @@ internal class TracerTextureArray(
     }
 
     private fun reclaimIndices() {
-        if (retiredIndices.isEmpty()) return
+        if (retiredIndices.isEmpty() && retiredRuns.isEmpty()) return
         val completed = context.completedToken()
         while (retiredIndices.firstOrNull()?.let { it.token <= completed } == true) {
             for (index in retiredIndices.removeFirst().indices) freeIndices.add(index)
+        }
+        while (retiredRuns.firstOrNull()?.let { it.token <= completed } == true) {
+            for (index in retiredRuns.removeFirst().indices) freeMaterialRuns.add(index)
         }
     }
 
     fun clearAfterCompletion() {
         check(context.isComplete(context.lastSubmittedToken())) { "Tracer work is in flight during atlas reload" }
+        clearEpoch++
         indices.clear()
         for (entry in composites.values) entry.texture.close()
         composites.clear()
         materialTextures.values.forEach(::destroy)
         materialTextures.clear()
+        loadingMaterialIndices.clear()
+        readyMaterials.clear()
         retiredIndices.clear()
+        retiredRuns.clear()
         freeIndices.clear()
+        freeMaterialRuns.clear()
         nextIndex = RESERVED_TEXTURE_COUNT
         blockAtlasView = VK10.VK_NULL_HANDLE
         invalidationEpoch++
@@ -249,11 +317,14 @@ internal class TracerTextureArray(
     }
 
     override fun close() {
+        clearEpoch++
         val white = whiteTexture
         val ownedComposites = composites.values.map { it.texture }
         composites.clear()
         val ownedMaterials = materialTextures.values.toList()
         materialTextures.clear()
+        loadingMaterialIndices.clear()
+        readyMaterials.clear()
         context.retire(context.lastSubmittedToken()) {
             table.close()
             if (white != null) white.close()

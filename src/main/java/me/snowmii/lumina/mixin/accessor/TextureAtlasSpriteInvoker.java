@@ -10,13 +10,13 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface TextureAtlasSpriteInvoker {
     @Invoker("<init>")
     static TextureAtlasSprite lumina$create(
-            Identifier atlasLocation,
-            SpriteContents contents,
-            int atlasWidth,
-            int atlasHeight,
-            int x,
-            int y,
-            int padding
+        Identifier atlasLocation,
+        SpriteContents contents,
+        int atlasWidth,
+        int atlasHeight,
+        int x,
+        int y,
+        int padding
     ) {
         throw new AssertionError();
     }

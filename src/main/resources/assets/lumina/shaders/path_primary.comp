@@ -44,7 +44,7 @@ void writeMissGuides(ivec2 pixel, ivec2 size, vec3 throughput, bool hadTir, bool
             writeReflectedSkyGuide(pixel, camDir, true, 0.0);
         } else if (crossedDielectric) {
             storeRrGuides(pixel, 0.0, normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0)), 0.0,
-                throughput, vec3(aux), 0.0);
+                throughput, vec3(aux), 0.0, false);
         } else {
             writePrimaryRrGuides(pixel, missVertex(), 0.0, true);
             clearSpecularGuide(pixel);
@@ -72,7 +72,7 @@ void writeSurfaceGuides(ivec2 pixel, ivec2 size, PathVertex vertex, vec3 through
             : vec3(0.0));
         bool dielectricGuide = aux > 0.0;
         storeRrSurfaceGuides(pixel, vertex.shadingNormal, dielectricGuide ? 0.0 : rrMaterialRoughness(vertex),
-            diffuse, specular, dot(vertex.emission, vertex.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0);
+            diffuse, specular, 1.0, dot(vertex.emission, vertex.emission) > 0.0);
     } else {
         writePrimaryRrGuides(pixel, vertex, primaryDepth, false);
         clearSpecularGuide(pixel);

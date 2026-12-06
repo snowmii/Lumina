@@ -1,5 +1,13 @@
 package me.snowmii.lumina.engine.material
 
+import me.snowmii.lumina.engine.material.atlas.PbrAnimation
+import me.snowmii.lumina.engine.material.atlas.PbrAtlasPacking
+import me.snowmii.lumina.engine.material.atlas.PbrSpriteFootprint
+import me.snowmii.lumina.engine.material.atlas.paddedPbrFrame
+import me.snowmii.lumina.engine.material.labpbr.MaterialMips
+import me.snowmii.lumina.engine.material.labpbr.centerWaterNormalFrames
+import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
+
 import com.mojang.blaze3d.platform.NativeImage
 import net.minecraft.client.resources.metadata.animation.AnimationFrame
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -136,7 +144,7 @@ class PbrAtlasTest {
                 for (y in 0..<next.height) for (x in 0..<next.width) {
                     next.setPixel(x, y, materialMipPixel(IntArray(4) {
                         sheet.getPixel(x * 2 + it.and(1), y * 2 + it.shr(1))
-                    }, MaterialMip.NORMAL_AO))
+                    }, MaterialMips.NORMAL_AO))
                 }
                 sheet.close()
                 sheet = next

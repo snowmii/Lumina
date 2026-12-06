@@ -1,6 +1,6 @@
 #version 460
-#extension GL_EXT_ray_query : require
-layout(local_size_x = 8, local_size_y = 8) in;
+#extension GL_EXT_ray_query: require
+layout (local_size_x = 8, local_size_y = 8) in;
 #define LUMINA_TRACE_PROXIES
 #include "include/path_trace_interface.glsl"
 #include "include/primary_hits.glsl"
@@ -14,7 +14,7 @@ void main() {
     LuminaBounceHit hit;
     float depth = 0.0;
     if (luminaRayQueryNearestMaterial(eye, luminaCameraRayDirection(uv), traceParams.x,
-        1e-5, luminaPixelConeSpread(projection, vec2(size)), true, hit)) {
+                                      1e-5, luminaPixelConeSpread(projection, vec2(size)), true, hit)) {
         vec3 viewPos = transpose(mat3(viewToWorld)) * (hit.position - cameraOffset.xyz);
         vec4 clip = projection * vec4(viewPos, 1.0);
         depth = clip.w > 0.0 ? clip.z / clip.w : 0.0;

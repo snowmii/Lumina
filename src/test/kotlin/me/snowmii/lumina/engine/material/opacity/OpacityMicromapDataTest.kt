@@ -1,7 +1,11 @@
-package me.snowmii.lumina.engine.accel
+package me.snowmii.lumina.engine.material.opacity
 
+import me.snowmii.lumina.engine.accel.BlasGeometry
+import me.snowmii.lumina.engine.accel.BlasSizer
+import me.snowmii.lumina.engine.accel.SectionAccelArrays
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.prepareBlas
 import me.snowmii.lumina.engine.geometry.TriangleRecord
-import me.snowmii.lumina.engine.material.AtlasAlphaMask
 import kotlin.random.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -88,20 +92,17 @@ class OpacityMicromapDataTest {
     }
 
     @Test
-    fun glassAndTiledTrianglesStayUnknown() {
-        val attrs = IntArray(TriangleRecord.UINTS * 4)
-        for (i in 0..3) {
+    fun glassTrianglesStayUnknown() {
+        val attrs = IntArray(TriangleRecord.UINTS * 3)
+        for (i in 0..2) {
             val layer = if (i == 2) TriangleRecord.LAYER_TRANSLUCENT else TriangleRecord.LAYER_CUTOUT
             writeRecord(attrs, i * TriangleRecord.UINTS, layer)
         }
-        val tiledFlags = 3 * TriangleRecord.UINTS + TriangleRecord.FLAGS_WORD
-        attrs[tiledFlags] = TriangleRecord.LAYER_CUTOUT or TriangleRecord.FLAG_TILED
-        val fallback = SectionAccelArrays(FloatArray(36), attrs, 0, 4)
+        val fallback = SectionAccelArrays(FloatArray(27), attrs, 0, 3)
         val prepared = prepareBlas(fallback)
         val opacity = OpacityMicromapData.bake(prepared, fallback,
             mask { x, _ -> if (x < 8) 255 else 0 })
         assertEquals(OpacityMicromapData.UNKNOWN, opacity.indices[2], "translucent glass")
-        assertEquals(OpacityMicromapData.UNKNOWN, opacity.indices[3], "tiled cutout")
     }
 
     @Test

@@ -35,14 +35,6 @@ layout(set = 0, binding = 30, r8) uniform writeonly image2D outputBiasCurrentCol
 #include "rt_query.glsl"
 
 bool luminaFinite(vec3 value) { return !any(isnan(value)) && !any(isinf(value)); }
-vec3 luminaBlockEmission(vec4 texel, vec3 tint, float level) {
-    return luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0))) * texel.a * level;
-}
-vec3 evaluateHitEmission(LuminaBounceHit hit, vec3 rayDirection, float blockLightIntensity) {
-    if (!luminaHasBrightness(hit.emissionLevel)) return vec3(0.0);
-    vec3 emitted = luminaBlockEmission(hit.texel, hit.tint, hit.emissionLevel);
-    return hit.directRadiance ? emitted : emitted * blockLightIntensity;
-}
 
 float luminaPixelConeSpread(mat4 proj, vec2 size) {
     return max(2.0 / (abs(proj[0][0]) * size.x), 2.0 / (abs(proj[1][1]) * size.y));

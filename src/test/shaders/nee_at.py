@@ -220,10 +220,9 @@ void main() {
 
 
 def nee_shader_prefix():
-    hit_policy = load("include/lumina_atlas_hit.glsl", includes=False)
+    emission = load("include/emission.glsl", includes=False)
     bsdf = load("include/bsdf.glsl", includes=False)
-    radiance = load("include/rt_query.glsl", includes=False)
-    path_interface = load("include/path_trace_interface.glsl", includes=False)
+    hit_policy = load("include/lumina_atlas_hit.glsl", includes=False)
     return "\n".join((
         r'''
 uniform ivec4 sceneData, lightParams, samplingInfo;
@@ -243,10 +242,7 @@ vec3 luminaCachedCelestialTransmittance(bool moon) { return vec3(1.0); }
 struct LuminaBounceHit { bool blockMaterial; vec3 position; vec3 geometricNormal; };
 ''',
         function(hit_policy, "bool luminaCutoutCovered("),
-        function(hit_policy, "bool luminaHasBrightness("),
-        function(radiance, "float luminaCombineEmission("),
-        function(bsdf, "vec3 luminaSrgbToLinear("),
-        function(path_interface, "vec3 luminaBlockEmission("),
+        emission,
         *(function(bsdf, signature) for signature in (
             "float luminaLuminance(", "int luminaSignExtend(", "uint luminaPcgHash(", "uint luminaPcg32(", "float luminaNextFloat(",
             "void luminaOrthonormalBasis(", "vec3 luminaToWorld(", "vec3 luminaSampleSunDirection("

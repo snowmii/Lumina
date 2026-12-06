@@ -7,7 +7,8 @@ import org.spongepowered.asm.mixin.Shadow;
 
 @Mixin(targets = "net.minecraft.client.renderer.state.level.QuadParticleRenderState$Storage")
 public abstract class QuadParticleStorageAccessor implements ParticleStorageReader {
-    @Shadow public abstract void forEachParticle(QuadParticleRenderState.ParticleConsumer consumer);
+    @Shadow
+    public abstract void forEachParticle(QuadParticleRenderState.ParticleConsumer consumer);
 
     @Override
     public void lumina$forEachParticle(QuadParticleRenderState.ParticleConsumer consumer) {

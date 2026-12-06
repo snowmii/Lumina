@@ -22,12 +22,10 @@ object GpuMemoryLedger {
         val allocationBytes: Long, val blockCount: Int, val allocationCount: Int,
     )
 
-    private val enabled = java.lang.Boolean.getBoolean("lumina.memoryCapture")
     private val lumina = ConcurrentHashMap<Long, Entry>()
     private val minecraftTextures = ConcurrentHashMap<Long, Texture>()
 
     fun record(vma: Long, allocation: Long, bytes: Long, memoryTypeIndex: Int) {
-        if (!enabled) return
         lumina[allocation] = Entry(
             callerOwner(), bytes,
             MemoryStack.stackPush().use { memoryProperties(vma, it).memoryTypes(memoryTypeIndex).heapIndex() },
@@ -35,13 +33,12 @@ object GpuMemoryLedger {
     }
 
     fun release(memory: Long) {
-        if (!enabled) return
         lumina.remove(memory)
     }
 
     @JvmStatic
     fun recordMinecraftTexture(vma: Long, allocation: Long, label: String?) {
-        if (!enabled || allocation == 0L) return
+        if (allocation == 0L) return
         MemoryStack.stackPush().use { stack ->
             val info = VmaAllocationInfo.calloc(stack)
             Vma.vmaGetAllocationInfo(vma, allocation, info)
@@ -51,7 +48,6 @@ object GpuMemoryLedger {
 
     @JvmStatic
     fun releaseMinecraftTexture(allocation: Long) {
-        if (!enabled) return
         minecraftTextures.remove(allocation)
     }
 
@@ -70,6 +66,47 @@ object GpuMemoryLedger {
             )
         }
     }
+
+    class Slice(val name: String, val bytes: Long)
+    class Group(val name: String, val bytes: Long, val parts: List<Slice>)
+    class Breakdown(val usage: Long, val budget: Long, val groups: List<Group>)
+
+    @Volatile
+    private var cachedBreakdown: Breakdown? = null
+    private var cachedAtNanos = 0L
+
+    fun breakdown(device: VkDevice): Breakdown? {
+        val now = System.nanoTime()
+        if (now - cachedAtNanos >= BREAKDOWN_REFRESH_NANOS) {
+            cachedBreakdown = deviceLocalBreakdown(sampleHeaps(device))
+            cachedAtNanos = now
+        }
+        return cachedBreakdown
+    }
+
+    private fun deviceLocalBreakdown(heaps: List<HeapSample>): Breakdown? {
+        val heap = heaps.indices.filter { heaps[it].local }.maxByOrNull { heaps[it].budget } ?: return null
+        val sample = heaps[heap]
+        val owners = lumina.values.filter { it.heap == heap }.groupingBy { it.owner }
+            .fold(0L) { total, entry -> total + entry.bytes }
+        val textures = minecraftTextures.values.groupingBy(Texture::owner)
+            .fold(0L) { total, entry -> total + entry.bytes }
+        val luminaBytes = owners.values.sum()
+        val textureBytes = textures.values.sum()
+        return Breakdown(
+            sample.usage, sample.budget,
+            listOf(
+                Group("Lumina", luminaBytes, topSlices(owners)),
+                Group("MC textures", textureBytes, topSlices(textures)),
+                Group("MC other", sample.allocationBytes - luminaBytes - textureBytes, emptyList()),
+                Group("Outside VMA", sample.usage - sample.blockBytes, emptyList()),
+                Group("VMA free", sample.blockBytes - sample.allocationBytes, emptyList()),
+            ),
+        )
+    }
+
+    private fun topSlices(byOwner: Map<String, Long>): List<Slice> =
+        byOwner.entries.sortedByDescending { it.value }.take(BREAKDOWN_SLICES_SHOWN).map { Slice(it.key, it.value) }
 
     internal fun describe(heaps: List<HeapSample>): String {
         val usage = heaps.indices.joinToString(" ") {
@@ -127,4 +164,6 @@ object GpuMemoryLedger {
     private val stackWalker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
     private val vulkanLayerPackage = GpuMemoryLedger::class.java.packageName.substringBeforeLast('.')
     private const val TEXTURE_LABELS_SHOWN = 8
+    private const val BREAKDOWN_SLICES_SHOWN = 4
+    private const val BREAKDOWN_REFRESH_NANOS = 200_000_000L
 }

@@ -3,6 +3,7 @@ package me.snowmii.lumina.setting
 
 import com.mojang.blaze3d.platform.InputConstants
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.debug.overlay.DebugOverlay
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.frame.DLSSIntegration
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -152,6 +153,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
         row.setPosition(((x - trackLeft) / (trackRight - trackLeft)).coerceIn(0.0, 1.0))
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && DebugOverlay.mouseClicked(event.x(), event.y())) return true
         val row = rowAt(event.x(), event.y())?.first ?: return super.mouseClicked(event, doubleClick)
         val direction = if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) -1 else 1
         when (row) {
@@ -168,12 +170,14 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     }
 
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
+        if (DebugOverlay.mouseDragged(event.x(), event.y())) return true
         val row = dragging ?: return super.mouseDragged(event, dragX, dragY)
         slideTo(row, event.x())
         return true
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
+        DebugOverlay.mouseReleased()
         dragging = null
         return super.mouseReleased(event)
     }
@@ -218,16 +222,18 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
         private const val SWITCH_HEIGHT = 8
         private const val TRACK_THICKNESS = 2
 
-        private const val PANEL = 0xD8202024.toInt()
+        internal const val PANEL = 0xD8202024.toInt()
         private const val HOVER = 0x14FFFFFF
-        private const val TRACK = 0x40FFFFFF
-        private const val TEXT = 0xFFF2F2F2.toInt()
-        private const val TEXT_DIM = 0xFFA0A4AA.toInt()
-        private const val ACCENT = 0xFF60CDFF.toInt()
+        internal const val TRACK = 0x40FFFFFF
+        internal const val TEXT = 0xFFF2F2F2.toInt()
+        internal const val TEXT_DIM = 0xFFA0A4AA.toInt()
+        internal const val ACCENT = 0xFF60CDFF.toInt()
         private const val KNOB_ON = 0xFF101418.toInt()
 
+        internal val KEY_CATEGORY = KeyMapping.Category.register(Lumina.id("main"))
+
         private val OPEN_KEY = KeyMapping(
-            "key.lumina.panel", InputConstants.KEY_DELETE, KeyMapping.Category.register(Lumina.id("main")),
+            "key.lumina.panel", InputConstants.KEY_DELETE, KEY_CATEGORY,
         )
 
         fun install() {
@@ -241,7 +247,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     }
 }
 
-private fun GuiGraphicsExtractor.roundedRect(x0: Int, y0: Int, x1: Int, y1: Int, color: Int) {
+internal fun GuiGraphicsExtractor.roundedRect(x0: Int, y0: Int, x1: Int, y1: Int, color: Int) {
     fill(x0 + 1, y0, x1 - 1, y1, color)
     fill(x0, y0 + 1, x0 + 1, y1 - 1, color)
     fill(x1 - 1, y0 + 1, x1, y1 - 1, color)

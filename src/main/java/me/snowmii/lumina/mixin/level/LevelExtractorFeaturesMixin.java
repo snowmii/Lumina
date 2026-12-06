@@ -1,11 +1,11 @@
 package me.snowmii.lumina.mixin.level;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.setting.LuminaConfig;
-import me.snowmii.lumina.setting.SelfMode;
 import me.snowmii.lumina.engine.geometry.EntityCaptureRole;
 import me.snowmii.lumina.engine.geometry.FeatureCapture;
-import me.snowmii.lumina.engine.geometry.SelfEmissionProbe;
+import me.snowmii.lumina.engine.material.Emission;
+import me.snowmii.lumina.setting.LuminaConfig;
+import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -34,30 +34,49 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelExtractor.class)
 public abstract class LevelExtractorFeaturesMixin {
-    @Shadow @Final private Minecraft minecraft;
-    @Shadow @Final private LevelRenderer levelRenderer;
-    @Shadow @Final private LevelRenderState levelRenderState;
-    @Shadow @Final public DebugRenderer debugRenderer;
-    @Shadow @Final public GameTestBlockHighlightRenderer gameTestBlockHighlightRenderer;
-    @Shadow private ClientLevel level;
-    @Shadow private int lastViewDistance;
-    @Shadow private boolean shouldResetLevelRenderData;
-    @Shadow private boolean shouldResetChunkLayerSampler;
-    @Shadow private boolean shouldResetSkyRenderer;
+    @Shadow
+    @Final
+    public DebugRenderer debugRenderer;
+    @Shadow
+    @Final
+    public GameTestBlockHighlightRenderer gameTestBlockHighlightRenderer;
+    @Shadow
+    @Final
+    private Minecraft minecraft;
+    @Shadow
+    @Final
+    private LevelRenderer levelRenderer;
+    @Shadow
+    @Final
+    private LevelRenderState levelRenderState;
+    @Shadow
+    private ClientLevel level;
+    @Shadow
+    private int lastViewDistance;
+    @Shadow
+    private boolean shouldResetLevelRenderData;
+    @Shadow
+    private boolean shouldResetChunkLayerSampler;
+    @Shadow
+    private boolean shouldResetSkyRenderer;
 
-    @Shadow public abstract void allChanged();
+    @Shadow
+    public abstract void allChanged();
 
-    @Shadow private void extractPlayerState(
+    @Shadow
+    private void extractPlayerState(
         Camera camera, DeltaTracker deltaTracker, float partialTicks, PlayerRenderState state
     ) {
         throw new AssertionError();
     }
 
-    @Shadow private void extractGizmos() {
+    @Shadow
+    private void extractGizmos() {
         throw new AssertionError();
     }
 
-    @Shadow private void drainTransientBlockQueue() {
+    @Shadow
+    private void drainTransientBlockQueue() {
         throw new AssertionError();
     }
 
@@ -83,14 +102,9 @@ public abstract class LevelExtractorFeaturesMixin {
         levelRenderer.entityRenderDispatcher().prepare(camera, minecraft.crosshairPickEntity);
         drainTransientBlockQueue();
         lumina$extractTracedEntities(camera, frustum, deltaTracker);
-        SelfEmissionProbe.probingZeroAmbient = true;
-        try {
-            minecraft.particleEngine.extract(
-                levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
-            );
-        } finally {
-            SelfEmissionProbe.probingZeroAmbient = false;
-        }
+        Emission.withZeroAmbient(() -> minecraft.particleEngine.extract(
+            levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
+        ));
         debugRenderer.emitGizmos(frustum, pos.x, pos.y, pos.z, deltaTracker.getGameTimeDeltaPartialTick(false));
         gameTestBlockHighlightRenderer.emitGizmos();
         levelRenderState.render3dCrosshair =
@@ -131,7 +145,7 @@ public abstract class LevelExtractorFeaturesMixin {
             EntityRenderState state = (entity == viewer && entity == minecraft.player && entity.tickCount != 0)
                 ? levelRenderState.playerRenderState.avatarRenderState : null;
             if (state == null) state = dispatcher.extractEntity(entity, partialTicks);
-            float selfEmission = SelfEmissionProbe.entitySelfEmission(dispatcher, entity, partialTicks);
+            float selfEmission = Emission.entitySelfEmission(dispatcher, entity, partialTicks);
             FeatureCapture.rememberEntity(state, entity, role, selfEmission);
             levelRenderState.entityRenderStates.add(state);
         }

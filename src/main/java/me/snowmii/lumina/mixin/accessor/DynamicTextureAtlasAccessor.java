@@ -9,5 +9,6 @@ import java.util.List;
 
 @Mixin(TextureAtlas.class)
 public interface DynamicTextureAtlasAccessor {
-    @Accessor("sprites") List<TextureAtlasSprite> lumina$getSprites();
+    @Accessor("sprites")
+    List<TextureAtlasSprite> lumina$getSprites();
 }

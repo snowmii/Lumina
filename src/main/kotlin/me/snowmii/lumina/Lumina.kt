@@ -1,15 +1,14 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.debug.BenchDaemon
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.debug.overlay.DebugOverlay
+import me.snowmii.lumina.debug.CaptureKey
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.debug.ReferenceWorld
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.mixin.accessor.DebugScreenEntriesInvoker
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ConfigPanel
 import net.fabricmc.api.ClientModInitializer
@@ -19,14 +18,10 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.components.debug.DebugScreenDisplayer
-import net.minecraft.client.gui.components.debug.DebugScreenEntry
 import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
-import net.minecraft.world.level.Level
-import net.minecraft.world.level.chunk.LevelChunk
 
 
 object Lumina : ClientModInitializer {
@@ -59,11 +54,11 @@ object Lumina : ClientModInitializer {
         TerrainAccel.install()
         HardwarePathTracer.install()
         LuminaFrameProfiler.install()
-        BenchDaemon.install()
         MemoryLog.install()
-        DebugScreenEntriesInvoker.luminaRegister(id("hw_rt"), LuminaDebugEntry)
+        DebugOverlay.install()
         if (dlssLoaded) DLSSIntegration.install()
         ConfigPanel.install()
+        CaptureKey.install()
 
         ServerLifecycleEvents.SERVER_STOPPING.register(ReferenceWorld::stopping)
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
@@ -108,31 +103,8 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun closeGpu() {
-        runCatching { BenchDaemon.close() }
         runCatching { HardwarePathTracer.close() }
         runCatching { TerrainAccel.close() }
         runCatching { LuminaFrameProfiler.close() }
-    }
-}
-
-private object LuminaDebugEntry : DebugScreenEntry {
-    override fun display(
-        displayer: DebugScreenDisplayer,
-        serverOrClientLevel: Level?,
-        clientChunk: LevelChunk?,
-        serverChunk: LevelChunk?,
-    ) {
-        displayer.addLine("Lumina RT: ${rayTracingStatus()}")
-        if (LuminaConfig.referenceMode) displayer.addLine(
-            "Reference: ${HardwarePathTracer.referenceSamples()} / ${LuminaConfig.referenceSamples} spp")
-        LuminaFrameProfiler.debugLines().forEach(displayer::addLine)
-    }
-
-    private fun rayTracingStatus(): String = when {
-        !LuminaConfig.enabled -> "disabled"
-        VulkanContext.getCurrent() == null -> "waiting for Vulkan"
-        TerrainAccel.failure != null -> "disabled (${TerrainAccel.failure})"
-        Lumina.luminaRenderer.tracedLastFrame -> "HW"
-        else -> "unavailable"
     }
 }

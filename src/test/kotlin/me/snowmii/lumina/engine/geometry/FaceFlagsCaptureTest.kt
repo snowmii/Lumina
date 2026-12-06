@@ -267,8 +267,6 @@ class FaceFlagsCaptureTest {
 
         assertEquals(2, wallPacked.count)
         assertEquals(2, groundPacked.count)
-        assertTrue(PackedTriangles.thin(wallPacked.meta[0]))
-        assertTrue(PackedTriangles.thin(groundPacked.meta[0]))
         assertEquals(PackedTriangles.cellIndex(wallPacked.meta[0]), PackedTriangles.cellIndex(groundPacked.meta[0]))
         assertEquals(wallPacked.posUvLight[15], groundPacked.posUvLight[15])
         assertEquals(frontUvs[0], groundPacked.posUvLight[9])

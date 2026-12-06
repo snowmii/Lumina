@@ -19,10 +19,13 @@ object GpuBreadcrumbs {
     private val logger = LoggerFactory.getLogger("lumina-breadcrumbs")
     internal val enabled = java.lang.Boolean.getBoolean("lumina.debug.gpuMarkers") ||
         java.lang.Boolean.getBoolean("lumina.debug.deviceFault")
+
     @Volatile
     private var device: VkDevice? = null
+
     @Volatile
     private var debug: VulkanDebug? = null
+
     @Volatile
     private var checkpoints: CheckpointExtension.CheckpointStorage? = null
 

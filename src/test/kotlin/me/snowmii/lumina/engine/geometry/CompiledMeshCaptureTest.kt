@@ -3,7 +3,7 @@ package me.snowmii.lumina.engine.geometry
 import com.mojang.blaze3d.vertex.BufferBuilder
 import com.mojang.blaze3d.vertex.ByteBufferBuilder
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
-import me.snowmii.lumina.LuminaRenderState
+import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import kotlin.test.Test
@@ -21,7 +21,7 @@ class CompiledMeshCaptureTest {
                 for (corner in 0..<4) {
                     builder.addVertex(vertices[corner * 3], vertices[corner * 3 + 1], vertices[corner * 3 + 2])
                         .setColor(64, 128, 192, 255).setUv(uvs[corner * 2], uvs[corner * 2 + 1])
-                        .setLight(LuminaRenderState.packEmission(0xF000F0, 7))
+                        .setLight(Emission.packVertexLight(0xF000F0, 7))
                         .setNormal(0f, 0f, 1f)
                 }
                 builder.buildOrThrow().use { mesh ->

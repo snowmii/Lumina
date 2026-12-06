@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.gi.SectionLights
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import net.minecraft.client.renderer.chunk.VisibilitySet
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
@@ -29,7 +30,9 @@ internal fun hasAnyVisibilityTo(mask: Long, face: Direction): Boolean {
 }
 
 internal data class BlasSizing(val scratchBytes: Long, val storageBytes: Long, val micromapStorageBytes: Long = 0L) {
-    companion object { val EMPTY = BlasSizing(0L, 0L) }
+    companion object {
+        val EMPTY = BlasSizing(0L, 0L)
+    }
 }
 
 internal class SectionBuildPacket(

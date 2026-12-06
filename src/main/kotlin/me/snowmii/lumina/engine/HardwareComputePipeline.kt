@@ -5,15 +5,15 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import me.snowmii.lumina.engine.gi.PathTraceLayout
 import me.snowmii.lumina.vk.BufferSlice
-import me.snowmii.lumina.vk.pipeline.ComputeBindings
-import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.imageBindingOf
+import me.snowmii.lumina.vk.pipeline.ComputeBindings
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.accelerationStructure
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.dispatchIndirect
-import me.snowmii.lumina.vk.imageBindingOf
 import me.snowmii.lumina.vk.pipeline.pushComputeInt
 import me.snowmii.lumina.vk.pipeline.pushDescriptors
 import me.snowmii.lumina.vk.pipeline.sampler
@@ -216,13 +216,18 @@ internal class HardwareComputePipeline(
                     in omittedBindings, 4 -> Unit
                     textureSamplerBinding -> writes.get().sampler(stack, binding, sampler)
                     tlasBinding -> writes.get().accelerationStructure(stack, binding, bindings.tlas)
-                    geometryTableBinding -> writes.get().storageBuffer(stack, binding,
-                        bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize)
+                    geometryTableBinding -> writes.get().storageBuffer(
+                        stack, binding,
+                        bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize,
+                    )
+
                     in extraStorageBufferBindings -> bindings.extraStorageBuffers.getValue(binding).let { buffer ->
                         writes.get().storageBuffer(stack, binding, buffer.handle, buffer.offset, buffer.size)
                     }
+
                     in extraStorageImageBindings ->
                         writes.get().storageImage(stack, binding, bindings.extraStorageImages.getValue(binding).view)
+
                     else -> writes.get().combinedImage(stack, binding, bindings.extraTextures[texIndex++].view, sampler)
                 }
             }

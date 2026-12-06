@@ -1,9 +1,10 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import me.snowmii.lumina.engine.geometry.TriangleRecord
 import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.gi.SectionLights
-import me.snowmii.lumina.engine.material.AtlasAlphaMask
+import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

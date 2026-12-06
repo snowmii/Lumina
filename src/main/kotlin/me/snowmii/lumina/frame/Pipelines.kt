@@ -23,7 +23,7 @@ object Pipelines {
             .withBindGroupLayout(inputs)
             .withColorTargetState(0, ColorTargetState.DEFAULT)
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-            .build()
+            .build(),
     )
     private val overlayDepthInputs = BindGroupLayout.builder()
         .withUniform("DepthTexture", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -38,6 +38,6 @@ object Pipelines {
             .withDepthStencilState(DepthStencilState(CompareOp.ALWAYS_PASS, true))
             .withCull(false)
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-            .build()
+            .build(),
     )
 }

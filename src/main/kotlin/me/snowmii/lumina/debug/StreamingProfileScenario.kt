@@ -47,8 +47,8 @@ internal object StreamingProfileScenario {
             player.yRot = flightYaw + turned.toFloat()
             player.xRot = if (loopSeconds > 0.0) (20.0 + 10.0 * kotlin.math.sin(Math.toRadians(turned * 3.0))).toFloat() else 0f
         }
-        mc.options.keyUp.setDown(phase == "streaming")
-        mc.options.keySprint.setDown(phase == "streaming")
+        mc.options.keyUp.isDown = phase == "streaming"
+        mc.options.keySprint.isDown = phase == "streaming"
         return elapsedSeconds >= 15.0 + flightSeconds + settledSeconds
     }
 }

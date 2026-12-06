@@ -1,10 +1,9 @@
 #version 460
-#extension GL_EXT_ray_query : require
-layout(local_size_x = 8, local_size_y = 8) in;
+#extension GL_EXT_ray_query: require
+layout (local_size_x = 8, local_size_y = 8) in;
 #include "include/path_trace_interface.glsl"
 #include "include/primary_hits.glsl"
 #include "include/specular_motion.glsl"
-#include "include/surface_guides.glsl"
 
 void main() {
     ivec2 size = imageSize(outputColor);
@@ -13,10 +12,8 @@ void main() {
     vec4 guide = imageLoad(specularHitDistance, pixel);
     vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
     vec4 clip = guide.x > 0.0
-        ? luminaSpecularClip(cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz,
-            luminaCameraRayDirection(uv), guide.x, cameraOffset.xyz, mat3(viewToWorld), projection)
-        : vec4(uv * 2.0 - 1.0, guide.z > 0.0 ? guide.z : imageLoad(outputDepth, pixel).r, 1.0);
+    ? luminaSpecularClip(cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz,
+                         luminaCameraRayDirection(uv), guide.x, cameraOffset.xyz, mat3(viewToWorld), projection)
+    : vec4(uv * 2.0 - 1.0, guide.z > 0.0 ? guide.z : imageLoad(outputDepth, pixel).r, 1.0);
     imageStore(outputSpecularMotion, pixel, vec4(luminaSpecularMotion(clip, specularReprojection), 0.0, 0.0));
-    bool emissive = abs(imageLoad(outputDiffuse, pixel).a - EMISSIVE_GUIDE_ALPHA) < 0.1;
-    imageStore(outputBiasCurrentColor, pixel, vec4(emissive ? 1.0 : 0.0));
 }

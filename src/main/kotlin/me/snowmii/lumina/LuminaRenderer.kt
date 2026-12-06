@@ -17,7 +17,7 @@ import me.snowmii.lumina.engine.accel.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.Pipelines
 import me.snowmii.lumina.frame.RainWetness
@@ -138,6 +138,7 @@ class LuminaRenderer {
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val textures = if (terrainReady) HardwarePathTracer.prepareTextureArray(blockAtlas, mc.atlasManager) else null
         textures?.retireClosedViews()?.let(features::retireTextures)
+        textures?.pollPendingMaterials()?.let(features::retireTextures)
         val capture = textures?.let { featureCapture.frame(mc, cameraPosition, it) }
         if (terrainReady) {
             TerrainAccel.readRequests(terrain)

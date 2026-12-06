@@ -1,14 +1,14 @@
 #version 460
-#extension GL_EXT_buffer_reference : require
-#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_buffer_reference: require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64: require
 #include "include/triangle_record.glsl"
 
-layout(local_size_x = 64) in;
+layout (local_size_x = 64) in;
 
-layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Positions {
+layout (buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Positions {
     float words[];
 };
-layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Records {
+layout (buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Records {
     LuminaTriangleRecord records[];
 };
 
@@ -44,23 +44,23 @@ struct Chunk {
     uint firstFace;
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Placements {
+layout (buffer_reference, std430, buffer_reference_align = 8) readonly buffer Placements {
     Placement placements[];
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Particles {
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer Particles {
     Particle particles[];
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Shapes {
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer Shapes {
     Face faces[];
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Chunks {
+layout (buffer_reference, std430, buffer_reference_align = 8) readonly buffer Chunks {
     Chunk chunks[];
 };
 
-layout(push_constant) uniform PoseDispatch {
+layout (push_constant) uniform PoseDispatch {
     Placements inputPlacements;
     Shapes inputShapes;
     Chunks inputChunks;
@@ -125,14 +125,14 @@ void main() {
         float scale = p.posScale.w;
         vec4 q = p.quat;
         vec3 right = vec3(
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-            2.0 * (q.x * q.y + q.w * q.z),
-            2.0 * (q.x * q.z - q.w * q.y)
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        2.0 * (q.x * q.y + q.w * q.z),
+        2.0 * (q.x * q.z - q.w * q.y)
         ) * scale;
         vec3 up = vec3(
-            2.0 * (q.x * q.y - q.w * q.z),
-            1.0 - 2.0 * (q.x * q.x + q.z * q.z),
-            2.0 * (q.y * q.z + q.w * q.x)
+        2.0 * (q.x * q.y - q.w * q.z),
+        1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+        2.0 * (q.y * q.z + q.w * q.x)
         ) * scale;
         vec3 posed[4];
         posed[0] = pos + right - up;
@@ -147,10 +147,10 @@ void main() {
             outPos.words[firstWord + 2u] = corner.z;
         }
         uvec4 uvs = uvec4(
-            packUv(p.uv.y, p.uv.w),
-            packUv(p.uv.y, p.uv.z),
-            packUv(p.uv.x, p.uv.z),
-            packUv(p.uv.x, p.uv.w)
+        packUv(p.uv.y, p.uv.w),
+        packUv(p.uv.y, p.uv.z),
+        packUv(p.uv.x, p.uv.z),
+        packUv(p.uv.x, p.uv.w)
         );
         uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), 0u, p.tint, p.emission);
         uint flags = PARTICLE_LAYER | p.material;

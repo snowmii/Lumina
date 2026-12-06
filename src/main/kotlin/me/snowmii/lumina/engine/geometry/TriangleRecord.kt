@@ -21,7 +21,6 @@ object TriangleRecord {
     const val LAYER_TRANSLUCENT = 1
     const val LAYER_CUTOUT = 2
     const val LAYER_MASK = 3
-    const val FLAG_TILED = 4
     const val FLAG_LEFT_HANDED = 8
     const val FLAG_GLASS_SEAM = 16
     const val FLAG_THIN = 32
@@ -57,7 +56,9 @@ object TriangleRecord {
 
     internal fun flags(words: IntArray, base: Int): Int = words[base + FLAGS_WORD]
     internal fun tint(words: IntArray, base: Int): Int = words[base + TINT_WORD]
-    internal fun emission(words: IntArray, base: Int): Float = java.lang.Float.float16ToFloat(words[base + EMISSION_WORD].toShort())
+    internal fun emission(words: IntArray, base: Int): Float =
+        java.lang.Float.float16ToFloat(words[base + EMISSION_WORD].toShort())
+
     internal fun packEmission(level: Float, ordinal: Int = 0): Int =
         (java.lang.Float.floatToFloat16(level).toInt() and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
 
@@ -89,7 +90,8 @@ object TriangleRecord {
         val normal = packDirection(nx, ny, nz)
         val packedEmission = packEmission(emission)
         if (canShareFourthUv(words, 0, uv) && words[NORMAL_WORD] == normal &&
-            words[TINT_WORD] == tint && words[EMISSION_WORD] == packedEmission) return true
+            words[TINT_WORD] == tint && words[EMISSION_WORD] == packedEmission
+        ) return true
         words[UINTS] = words[2]
         words[UINTS + 1] = uv
         words[UINTS + 2] = words[0]
@@ -106,6 +108,7 @@ object TriangleRecord {
             words[second + 2] == words[first] &&
             (flags(words, first) xor flags(words, second)) == FLAG_QUAD_SECOND_TRI &&
             (NORMAL_WORD until UINTS).all { words[first + it] == words[second + it] }
+
     internal fun u(uv: Int): Float = (uv and HALF_WORD_MASK).toFloat() / UV_SCALE
     internal fun v(uv: Int): Float = (uv ushr Short.SIZE_BITS).toFloat() / UV_SCALE
 
@@ -135,8 +138,10 @@ object TriangleRecord {
             (rainReach shl Short.SIZE_BITS)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
-        writePackedTint(out, base, flags, u0, v0, u1, v1, u2, v2, nx, ny, nz,
-            packUnorm4x8(tintR, tintG, tintB, tintA), emissionLevel)
+        writePackedTint(
+            out, base, flags, u0, v0, u1, v1, u2, v2, nx, ny, nz,
+            packUnorm4x8(tintR, tintG, tintB, tintA), emissionLevel,
+        )
     }
 
     internal fun writePackedTint(

@@ -1,5 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import com.mojang.blaze3d.vertex.PoseStack
 import me.snowmii.lumina.engine.geometry.DirectFeatureSink
 import me.snowmii.lumina.engine.geometry.FeatureMaterial

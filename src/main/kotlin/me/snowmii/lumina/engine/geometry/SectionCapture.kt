@@ -2,7 +2,9 @@ package me.snowmii.lumina.engine.geometry
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.SectionPackScratch
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.TerrainBlockRules
 import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
@@ -16,14 +18,9 @@ import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.CrossCollisionBlock
-import net.minecraft.world.level.block.IceBlock
-import net.minecraft.world.level.block.StainedGlassPaneBlock
-import net.minecraft.world.level.block.TransparentBlock
-import net.minecraft.world.level.block.WaterloggedTransparentBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.lighting.LightEngine
-import net.minecraft.world.level.material.Fluids
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.floor
@@ -166,7 +163,7 @@ private fun captureSectionQuads(
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
         val cells = scratch.cells.of(vertices)
         val cell = cells.emitterCell
-        val coverage = PbrMaterialAtlases.quadEmissiveCoverage(uvs, meshEmission)
+        val coverage = Emission.quadEmissiveCoverage(uvs, meshEmission)
         val emits = coverage >= 0f
         val emission = if (emits) 1f else 0f
         val water = translucent &&
@@ -175,11 +172,12 @@ private fun captureSectionQuads(
         if (water) colors.fill(1f)
         val cutout = layer == ChunkSectionLayer.CUTOUT
         if (cutout && isWallBackedInsetQuad(region, origin, vertices, cells, scratch.pos)) return@SectionQuadConsumer
-        val thin = isThinSheet(region, origin, cells, scratch.pos)
+        val quadState = quadBlock(region, origin, cells, scratch.pos)
+        val thin = quadState != null && TerrainBlockRules.isThinSheet(quadState)
         val faceFlags = faceFlags(region, origin, vertices, cells, translucent, water, scratch.pos)
         val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos, cells)
         builder.appendQuad(vertices, uvs, colors, opaque, translucent, emission, cell, cutout, thin, faceFlags, rainReach)
-        if (emits) emitters.add(cell, meshEmission / 15f, quadArea(vertices),
+        if (emits) emitters.add(cell, Emission.normalizeBlockLight(meshEmission), quadArea(vertices),
             coverage, quadOnCellBoundary(vertices))
     })
     builder.offsetCoplanarOverlays()
@@ -187,17 +185,14 @@ private fun captureSectionQuads(
     publish(builder.borrowHw())
 }
 
-private fun isThinSheet(
+private fun quadBlock(
     region: BlockAndTintGetter,
     origin: BlockPos,
     cells: QuadCells,
     pos: BlockPos.MutableBlockPos,
-): Boolean {
-    val x = cells.bx
-    val y = cells.by
-    val z = cells.bz
-    if (x !in -1..SECTION_SIZE || y !in -1..SECTION_SIZE || z !in -1..SECTION_SIZE) return false
-    return !region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)).canOcclude()
+): BlockState? {
+    if (cells.bx !in -1..SECTION_SIZE || cells.by !in -1..SECTION_SIZE || cells.bz !in -1..SECTION_SIZE) return null
+    return region.getBlockState(pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
 }
 
 private const val MAX_GLASS_RUN = 14
@@ -246,20 +241,13 @@ private fun isWallBackedInsetQuad(
 private fun inCaptureRegion(x: Int, y: Int, z: Int) =
     x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
 
-private fun isWaterCell(state: BlockState) = state.fluidState.type.isSame(Fluids.WATER)
-
-private fun isGlassPane(state: BlockState) = state.block == Blocks.GLASS_PANE || state.block is StainedGlassPaneBlock
-
-private fun isGlassCube(state: BlockState) =
-    (state.block is TransparentBlock && state.block !is WaterloggedTransparentBlock) || state.block is IceBlock
-
 private fun isTranslucentGlassCube(state: BlockState): Boolean {
-    if (!isGlassCube(state)) return false
+    if (!TerrainBlockRules.isGlassCube(state)) return false
     if (state.block == Blocks.GLASS) return PbrMaterialAtlases.clearGlassTranslucent ?: true
     return true
 }
 
-private fun isReflectiveSlab(state: BlockState) = isGlassCube(state) || isGlassPane(state)
+private fun isReflectiveSlab(state: BlockState) = TerrainBlockRules.isGlassCube(state) || TerrainBlockRules.isGlassPane(state)
 
 private fun directionFromStep(dx: Int, dy: Int, dz: Int): Direction? = when {
     dx == 1 && dy == 0 && dz == 0 -> Direction.EAST
@@ -284,8 +272,8 @@ private fun isOccupiedGlassFace(
     if (!inCaptureRegion(bx, by, bz) || !inCaptureRegion(fx, fy, fz)) return false
     val dir = directionFromStep(fx - bx, fy - by, fz - bz) ?: return false
     val own = region.getBlockState(pos.set(origin.x + bx, origin.y + by, origin.z + bz))
-    val ownGlass = isGlassCube(own)
-    val ownPane = isGlassPane(own)
+    val ownGlass = TerrainBlockRules.isGlassCube(own)
+    val ownPane = TerrainBlockRules.isGlassPane(own)
     if (!ownGlass && !ownPane) return false
     val front = region.getBlockState(pos.set(origin.x + fx, origin.y + fy, origin.z + fz))
     if (front.canOcclude() && Block.isFaceFull(front.getFaceOcclusionShape(dir.opposite), dir.opposite)) return true
@@ -293,7 +281,7 @@ private fun isOccupiedGlassFace(
         return front.block == own.block
     }
     if (isTranslucentGlassCube(front)) return true
-    if (!isGlassPane(front) || front.block != own.block) return false
+    if (!TerrainBlockRules.isGlassPane(front) || front.block != own.block) return false
     if (dir.axis.isHorizontal) {
         val ownProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir] ?: return false
         val frontProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir.opposite] ?: return false
@@ -331,7 +319,7 @@ private fun faceFlags(
     if (!inCaptureRegion(fx, fy, fz)) return flags
     pos.set(origin.x + fx, origin.y + fy, origin.z + fz)
     val front = region.getBlockState(pos)
-    val frontWater = isWaterCell(front)
+    val frontWater = TerrainBlockRules.isWater(front)
     if (frontWater) flags = flags or TriangleRecord.FLAG_SUBMERGED
     if (!translucent || water) return flags
     return flags or glassFlags(region, origin, cells, front, frontWater, pos)
@@ -450,7 +438,7 @@ private fun glassFlags(
     if (!inCaptureRegion(x, y, z)) return 0
     val own = region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z))
     if (!isReflectiveSlab(own)) return 0
-    if (isGlassPane(own)) return TriangleRecord.FLAG_REFLECTIVE or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
+    if (TerrainBlockRules.isGlassPane(own)) return TriangleRecord.FLAG_REFLECTIVE or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
     val seam = if (isTranslucentGlassCube(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
     val step = directionFromStep(cells.bx - cells.fx, cells.by - cells.fy, cells.bz - cells.fz) ?: return TriangleRecord.FLAG_REFLECTIVE or seam
     var run = 0
@@ -462,7 +450,7 @@ private fun glassFlags(
     }
     if (beyond == null) return TriangleRecord.FLAG_REFLECTIVE or seam
     val thickness = (minOf(run, MAX_GLASS_RUN) + 1) shl TriangleRecord.THICKNESS_SHIFT
-    val mediaDiffer = if (isWaterCell(beyond) != frontWater) TriangleRecord.FLAG_MEDIA_DIFFER else 0
+    val mediaDiffer = if (TerrainBlockRules.isWater(beyond) != frontWater) TriangleRecord.FLAG_MEDIA_DIFFER else 0
     return TriangleRecord.FLAG_REFLECTIVE or thickness or mediaDiffer or seam
 }
 
@@ -519,7 +507,7 @@ internal fun walkMeshQuads(
             for (vertex in 0..<4) {
                 val vertexOffset = (quad * 4 + vertex) * stride
                 if (light != null) {
-                    emission = maxOf(emission, buffer.getShort(buffer.position() + light.offset() + vertexOffset).toInt() and 0xF)
+                    emission = maxOf(emission, Emission.unpackVertexLight(buffer.getShort(buffer.position() + light.offset() + vertexOffset)))
                 }
                 val positionOffset = buffer.position() + position.offset() + vertexOffset
                 vertices[vertex * 3] = buffer.getFloat(positionOffset)

@@ -18,9 +18,9 @@ void evaluateSkyComponents(vec3 direction, out vec3 skyEnv, out vec3 moon, out v
     moon = atMoonRadiance(direction);
     float sunTarget = atSunTarget();
     sun = sunTarget > 0.0
-        ? luminaSunDiskRadiance(direction, sunDirection.xyz, sunTarget, celestialParams.z)
-            * luminaCachedCelestialTransmittance(false)
-        : vec3(0.0);
+    ? luminaSunDiskRadiance(direction, sunDirection.xyz, sunTarget, celestialParams.z)
+    * luminaCachedCelestialTransmittance(false)
+    : vec3(0.0);
 }
 
 vec3 evaluateSky(vec3 direction) {
@@ -36,8 +36,22 @@ float primaryFeedbackDepth(PathVertex primary) {
     return clip.w > 0.0 ? clip.z / clip.w : 0.0;
 }
 
-bool subsurfaceEnabled() {
+const float LUMINA_THIN_SHEET_TRANSMISSION = 0.4;
+
+bool subsurfaceFullEnabled() {
     return (samplingInfo.x & 2) != 0;
+}
+
+bool subsurfaceThinEnabled() {
+    return (samplingInfo.x & 4) != 0;
+}
+
+vec3 resolveHitEmission(inout LuminaBounceHit hit, float atlasEmission, float blockLightIntensity) {
+    if (!hit.directRadiance && (hit.emissionLevel > 0.0 || !hit.blockMaterial)) {
+        hit.emissionLevel = luminaCombineEmission(hit.emissionLevel, atlasEmission);
+    }
+    vec3 emitted = luminaEvalEmission(hit.texel, hit.tint, hit.emissionLevel);
+    return hit.directRadiance ? emitted : emitted * blockLightIntensity;
 }
 
 PathVertex vertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIntensity) {
@@ -62,17 +76,15 @@ PathVertex vertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIn
     }
     v.material = hitSurface.material;
     v.subsurface = 0.0;
-    if (hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE && (!hit.thin || !subsurfaceEnabled())) {
-        if (hit.blockMaterial && !hit.thin && subsurfaceEnabled()) {
+    if (hit.thin && v.material.transmissionWeight <= 0.0) v.material.transmissionWeight = LUMINA_THIN_SHEET_TRANSMISSION;
+    if (hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE && (!hit.thin || !subsurfaceThinEnabled())) {
+        if (hit.blockMaterial && !hit.thin && subsurfaceFullEnabled()) {
             v.subsurface = clamp(v.material.diffuseWeight, 0.0, 1.0) * clamp(v.material.transmissionWeight, 0.0, 1.0);
             v.material.diffuseWeight = clamp(v.material.diffuseWeight, 0.0, 1.0) - v.subsurface;
         }
         v.material.transmissionWeight = 0.0;
     }
-    if (!hit.directRadiance && (hit.emissionLevel > 0.0 || !hit.blockMaterial)) {
-        hit.emissionLevel = luminaCombineEmission(hit.emissionLevel, hitSurface.atlasEmission);
-    }
-    v.emission = evaluateHitEmission(hit, direction, blockLightIntensity);
+    v.emission = resolveHitEmission(hit, hitSurface.atlasEmission, blockLightIntensity);
     v.distance = hit.distance;
     v.valid = luminaFinite(v.position) && luminaFinite(v.shadingNormal) && luminaFinite(v.geometricNormal);
     return v;
@@ -95,11 +107,8 @@ PathVertex subsurfaceExitVertex(vec3 exitPos, vec3 exitNormal) {
 PathVertex terminalVertexFromHit(LuminaBounceHit hit, vec3 direction, float blockLightIntensity) {
     PathVertex v;
     v.position = hit.position;
-    if (!hit.directRadiance && (hit.emissionLevel > 0.0 || (!hit.blockMaterial && hit.materialTexture != LUMINA_NO_MATERIAL_TEXTURE))) {
-        hit.emissionLevel = luminaCombineEmission(
-            hit.emissionLevel, luminaSampleHitAtlasEmission(hit.materialTexture, hit.uv, hit.lod));
-    }
-    v.emission = evaluateHitEmission(hit, direction, blockLightIntensity);
+    v.emission = resolveHitEmission(
+        hit, luminaSampleHitAtlasEmission(hit.materialTexture, hit.uv, hit.lod), blockLightIntensity);
     v.distance = hit.distance;
     v.valid = luminaFinite(v.position) && luminaFinite(normalize(hit.geometricNormal));
     return v;
@@ -125,17 +134,18 @@ bool sharcEligible(float cameraDistance, float hitDistance, float footprint, boo
 }
 
 void storeRrSurfaceGuides(ivec2 pixel, vec3 guideNormal, float guideRoughness,
-    vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha) {
+                          vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha, bool emissiveBias) {
     // DLSS-RR's roughness guide is perceptual roughness (GGX alpha = r^2), as RTXPT's u_RRNormalsAndRoughness writes it.
     imageStore(outputNormal, pixel, vec4(guideNormal, sqrt(clamp(guideRoughness, 0.0, 1.0))));
     imageStore(outputDiffuse, pixel, vec4(clamp(guideDiffuse, 0.0, 1.0), diffuseAlpha));
     imageStore(outputSpecular, pixel, vec4(clamp(guideSpecular, 0.0, 1.0), 0.0));
+    imageStore(outputBiasCurrentColor, pixel, vec4(emissiveBias ? 1.0 : 0.0));
 }
 
 void storeRrGuides(ivec2 pixel, float depth, vec3 guideNormal, float guideRoughness,
-    vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha) {
+                   vec3 guideDiffuse, vec3 guideSpecular, float diffuseAlpha, bool emissiveBias) {
     imageStore(outputDepth, pixel, vec4(depth));
-    storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+    storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha, emissiveBias);
 }
 
 bool specularGuideMirror(PathVertex vertex) {
@@ -151,15 +161,14 @@ void writePrimaryRrGuides(ivec2 pixel, PathVertex primary, float depth, bool wri
     float guideRoughness = primary.valid ? rrMaterialRoughness(primary) : 1.0;
     vec3 guideDiffuse = primary.valid ? primary.material.diffuseAlbedo * (primary.material.diffuseWeight + primary.subsurface) : vec3(1.0);
     vec3 guideSpecular = primary.valid && dot(primary.shadingNormal, primary.outgoing) > 0.0
-        ? directionalSpecularGuide(primary.material, primary.shadingNormal, primary.outgoing)
-        : vec3(0.0);
-    float diffuseAlpha = primary.valid
-        ? (dot(primary.emission, primary.emission) > 0.0 ? EMISSIVE_GUIDE_ALPHA : 1.0)
-        : 0.0;
+    ? directionalSpecularGuide(primary.material, primary.shadingNormal, primary.outgoing)
+    : vec3(0.0);
+    float diffuseAlpha = primary.valid ? 1.0 : 0.0;
+    bool emissiveBias = primary.valid && dot(primary.emission, primary.emission) > 0.0;
     if (writeDepth) {
-        storeRrGuides(pixel, depth, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+        storeRrGuides(pixel, depth, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha, emissiveBias);
     } else {
-        storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha);
+        storeRrSurfaceGuides(pixel, guideNormal, guideRoughness, guideDiffuse, guideSpecular, diffuseAlpha, emissiveBias);
     }
 }
 
@@ -175,50 +184,50 @@ float writeSpecularHop(ivec2 pixel, vec3 viewDirection, float unfolded, bool mir
     if (!mirrorGuides) return primaryDepth;
     if (unfolded >= LUMINA_SPECULAR_SKY) return 0.0;
     vec4 clip = luminaSpecularClip(specularGuideEye(), viewDirection, unfolded, cameraOffset.xyz,
-        mat3(viewToWorld), projection);
+                                   mat3(viewToWorld), projection);
     return clip.w > 1.0e-6 && clip.z >= 0.0 && clip.z <= clip.w ? clip.z / clip.w : primaryDepth;
 }
 
 void writeReflectedSkyGuide(ivec2 pixel, vec3 viewDirection, bool mirrorGuides, float primaryDepth) {
     float depth = writeSpecularHop(pixel, viewDirection, LUMINA_SPECULAR_SKY, mirrorGuides, primaryDepth);
     if (!mirrorGuides) return;
-    storeRrGuides(pixel, depth, normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0)), 1.0, vec3(1.0), vec3(0.0), 0.0);
+    storeRrGuides(pixel, depth, normalize(mat3(viewToWorld) * vec3(0.0, 0.0, 1.0)), 1.0, vec3(1.0), vec3(0.0), 0.0, false);
 }
 
 void writeReflectedRrGuides(ivec2 pixel, vec3 viewDirection, float unfolded, PathVertex reflected,
-    mat3 worldToVirtual, float primaryDepth) {
+                            mat3 worldToVirtual, float primaryDepth) {
     float depth = writeSpecularHop(pixel, viewDirection, unfolded, true, primaryDepth);
     vec3 diffuse = reflected.material.diffuseAlbedo * (reflected.material.diffuseWeight + reflected.subsurface);
     vec3 specular = dot(reflected.shadingNormal, reflected.outgoing) > 0.0
-        ? directionalSpecularGuide(reflected.material, reflected.shadingNormal, reflected.outgoing)
-        : vec3(0.0);
+    ? directionalSpecularGuide(reflected.material, reflected.shadingNormal, reflected.outgoing)
+    : vec3(0.0);
     storeRrGuides(pixel, depth, normalize(worldToVirtual * reflected.shadingNormal),
-        rrMaterialRoughness(reflected), diffuse, specular, 0.0);
+                  rrMaterialRoughness(reflected), diffuse, specular, 0.0, false);
 }
 
 float subsurfaceDiffuseProb(PathVertex vertex, float totalDiff, float nDotV) {
     float specProbWeight = (nDotV > 0.0 && luminaLuminance(vertex.material.specularF0) > 1.0e-8)
-        ? luminaLuminance(luminaSchlickFresnel(vertex.material.specularF0, nDotV))
-        : 0.0;
+    ? luminaLuminance(luminaSchlickFresnel(vertex.material.specularF0, nDotV))
+    : 0.0;
     float diffProbWeight = clamp(totalDiff, 0.0, 1.0)
-        * luminaLuminance(vertex.material.diffuseAlbedo) * (1.0 - specProbWeight);
+    * luminaLuminance(vertex.material.diffuseAlbedo) * (1.0 - specProbWeight);
     float probSum = diffProbWeight + specProbWeight;
     return (probSum > 1.0e-8 && specProbWeight > 1.0e-8)
-        ? min(clamp(diffProbWeight / probSum, 0.10, 0.90), luminaSmoothDiffuseCeiling(vertex.material))
-        : 1.0;
+    ? min(clamp(diffProbWeight / probSum, 0.10, 0.90), luminaSmoothDiffuseCeiling(vertex.material))
+    : 1.0;
 }
 
 LuminaBsdfSample pathSampleContinuation(PathVertex vertex, int diffuseRemaining, int bouncesRemaining, inout uint seed) {
     if (vertex.subsurface <= 0.0) {
         return luminaSampleBsdf(vertex.material, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
-            diffuseRemaining, bouncesRemaining, seed);
+                                diffuseRemaining, bouncesRemaining, seed);
     }
     float diffuseReflection = vertex.material.diffuseWeight;
     float totalDiffuse = diffuseReflection + vertex.subsurface;
     float pDiffuse = subsurfaceDiffuseProb(vertex, totalDiffuse, dot(vertex.shadingNormal, vertex.outgoing));
     vec2 probabilities = vec2(pDiffuse * diffuseReflection / totalDiffuse, 1.0 - pDiffuse);
     LuminaBsdfSample s = luminaSampleBsdf(vertex.material, vertex.shadingNormal, vertex.geometricNormal, vertex.outgoing,
-        probabilities, diffuseRemaining < bouncesRemaining, false, seed);
+                                          probabilities, diffuseRemaining < bouncesRemaining, false, seed);
     if (s.pdf > 0.0 && atEnabled()) {
         s.misPdf = luminaBsdfPdf(vertex.material, vertex.shadingNormal, vertex.outgoing, s.direction);
     }

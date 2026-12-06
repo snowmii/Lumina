@@ -13,8 +13,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ModelManager.class)
 public abstract class ModelManagerMixin {
-    @Shadow private BlockStateModelSet blockStateModelSet;
-    @Shadow private FluidStateModelSet fluidStateModelSet;
+    @Shadow
+    private BlockStateModelSet blockStateModelSet;
+    @Shadow
+    private FluidStateModelSet fluidStateModelSet;
 
     @Inject(method = "apply", at = @At("RETURN"))
     private void lumina$indexEmissiveSprites(CallbackInfo ci) {

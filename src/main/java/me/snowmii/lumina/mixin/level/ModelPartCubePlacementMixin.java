@@ -15,12 +15,14 @@ public class ModelPartCubePlacementMixin {
     @WrapWithCondition(method = "compile", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/model/geom/ModelPart$Cube;compile(Lcom/mojang/blaze3d/vertex/PoseStack$Pose;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"))
     private boolean lumina$emitLegacyCube(ModelPart.Cube cube, PoseStack.Pose pose, VertexConsumer consumer,
-                                         int light, int overlay, int color) {
+                                          int light, int overlay, int color) {
         if (consumer instanceof DirectFeatureSink sink) {
             return !FeatureCapture.captureModelCube(cube, pose, sink, null, light, color);
         }
-        if (consumer instanceof SpriteCoordinateExpander expander && expander.delegate() instanceof DirectFeatureSink sink) {
-            return !FeatureCapture.captureModelCube(cube, pose, sink, expander.mapping(), light, color);
+        if (consumer instanceof SpriteCoordinateExpander(
+            VertexConsumer delegate, net.minecraft.client.renderer.texture.UvMapping mapping
+        ) && delegate instanceof DirectFeatureSink sink) {
+            return !FeatureCapture.captureModelCube(cube, pose, sink, mapping, light, color);
         }
         return true;
     }

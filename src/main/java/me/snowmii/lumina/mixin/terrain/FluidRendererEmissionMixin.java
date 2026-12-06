@@ -1,6 +1,7 @@
 package me.snowmii.lumina.mixin.terrain;
 
 import me.snowmii.lumina.LuminaRenderState;
+import me.snowmii.lumina.engine.material.Emission;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidRenderer;
 import net.minecraft.core.BlockPos;
@@ -35,6 +36,6 @@ public abstract class FluidRendererEmissionMixin {
     )
     private int lumina$packFluidEmission(int lightCoords) {
         if (!LuminaRenderState.buildingForRays()) return lightCoords;
-        return LuminaRenderState.packEmission(lightCoords, LuminaRenderState.lightEmission());
+        return Emission.packVertexLight(lightCoords, LuminaRenderState.lightEmission());
     }
 }

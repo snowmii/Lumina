@@ -7,7 +7,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainSections
-import me.snowmii.lumina.engine.material.PbrMaterialAtlases
+import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.CompletionToken
@@ -41,6 +41,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val tables: List<SpritePixelTablePool.Table>,
         val hasAnimated: Boolean,
     )
+
     private data class DynamicAllocation(
         val quads: BlockAllocator.Block,
         val tables: List<SpritePixelTablePool.Table>,
@@ -191,9 +192,11 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val pixels = width * height
         val lowPixels = lowWidth * lowHeight
         val tileCount = tilesX * tilesY
-        val needed = intArrayOf(staticEnd, dynamicEnd - FIRST_DYNAMIC_LIGHT, quadBlocks.end,
+        val needed = intArrayOf(
+            staticEnd, dynamicEnd - FIRST_DYNAMIC_LIGHT, quadBlocks.end,
             pool.allocator.end, tableCount, lightCount, dirtyLightCount, idEnd - FIRST_DYNAMIC_LIGHT, lightCount,
-            proxyBudget, groupCount, quadBlocks.end, SKY_WORDS, pixels, pixels, lowPixels, tileCount)
+            proxyBudget, groupCount, quadBlocks.end, SKY_WORDS, pixels, pixels, lowPixels, tileCount,
+        )
         val previous = buffer
         val target = grow(command, needed)
         if (target !== previous) surfaceUpdateRequired = true
@@ -239,7 +242,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             )
             command.memoryBarrier(
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
         }
         needsFullSync = false
         return target.handle()
@@ -351,8 +355,12 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         require(bytes <= context.maxStorageBufferRange) {
             "NEE light storage needs $bytes bytes, maxStorageBufferRange is ${context.maxStorageBufferRange}"
         }
-        val target = DeviceBuffer.createDeviceLocal(device, bytes, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
-            VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
+        val target = DeviceBuffer.createDeviceLocal(
+            device, bytes,
+            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
+                VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            false,
+        )
         if (previous != null) {
             val persistent = Region.entries.filter { it.persistent && capacity[it.ordinal] > 0 }
             if (persistent.isNotEmpty()) {
@@ -368,7 +376,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 }
                 command.memoryBarrier(
                     VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                )
             }
             retired += previous
         }
@@ -414,7 +423,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
     }
 
     private fun ensureScratch(bytes: Int): ByteBuffer {
@@ -423,12 +433,14 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         return MemoryUtil.memAlloc(VulkanMemory.nextPowerOfTwo(bytes.toLong()).toInt()).also { scratch = it }
     }
 
-    private val shaderStages: Int get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-        if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
+    private val shaderStages: Int
+        get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
 
     private fun beforeTransfer(command: VkCommandBuffer, access: Int) = command.memoryBarrier(
         shaderStages,
-        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, access)
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, access,
+    )
 
     override fun close() {
         buffer?.close()

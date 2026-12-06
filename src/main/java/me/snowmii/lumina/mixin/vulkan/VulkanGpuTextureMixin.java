@@ -13,7 +13,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(VulkanGpuTexture.class)
 public abstract class VulkanGpuTextureMixin {
-    @Shadow @Final private long vmaAllocation;
+    @Shadow
+    @Final
+    private long vmaAllocation;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void lumina$recordAllocation(VulkanDevice device, int usage, String label, GpuFormat format,

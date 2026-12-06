@@ -1,4 +1,7 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.engine.material
+
+import me.snowmii.lumina.engine.material.atlas.PbrAtlasCopy
+import me.snowmii.lumina.engine.material.atlas.copyPbrAtlasFrames
 
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.util.vma.VmaAllocationCreateInfo

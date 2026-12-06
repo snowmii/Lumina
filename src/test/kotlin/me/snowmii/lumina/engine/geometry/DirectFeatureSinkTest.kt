@@ -8,6 +8,7 @@ import com.mojang.math.Axis
 import com.mojang.math.Transformation
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
@@ -358,13 +359,13 @@ class DirectFeatureSinkTest {
             )
         }
 
-        assertEquals(0f, displayBrightnessEmission(EntityRenderState()))
-        assertEquals(0f, displayBrightnessEmission(TextDisplayEntityRenderState()))
-        assertEquals(0f, displayBrightnessEmission(stateWithOverride(-1)))
-        assertEquals(0f, displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(0, 0))))
-        val full = displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(15, 0)))
-        val partial = displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(6, 12)))
-        assertEquals(full, displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(0, 15))))
+        assertEquals(0f, Emission.displayBrightnessEmission(EntityRenderState()))
+        assertEquals(0f, Emission.displayBrightnessEmission(TextDisplayEntityRenderState()))
+        assertEquals(0f, Emission.displayBrightnessEmission(stateWithOverride(-1)))
+        assertEquals(0f, Emission.displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(0, 0))))
+        val full = Emission.displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(15, 0)))
+        val partial = Emission.displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(6, 12)))
+        assertEquals(full, Emission.displayBrightnessEmission(stateWithOverride(LightCoordsUtil.pack(0, 15))))
         assertTrue(full > partial && partial > 0f)
     }
 

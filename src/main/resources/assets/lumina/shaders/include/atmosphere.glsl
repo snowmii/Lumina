@@ -1,25 +1,25 @@
 #ifndef LUMINA_ATMOSPHERE_GLSL
 #define LUMINA_ATMOSPHERE_GLSL
 
-const float LUMINA_PLANET_RADIUS   = 6371000.0;
-const float LUMINA_ATMOS_RADIUS    = 6471000.0;
-const float LUMINA_HR              = 8000.0;
-const float LUMINA_HM              = 1200.0;
-const float LUMINA_HO_PEAK         = 25000.0;
-const float LUMINA_HO_WIDTH        = 15000.0;
+const float LUMINA_PLANET_RADIUS = 6371000.0;
+const float LUMINA_ATMOS_RADIUS = 6471000.0;
+const float LUMINA_HR = 8000.0;
+const float LUMINA_HM = 1200.0;
+const float LUMINA_HO_PEAK = 25000.0;
+const float LUMINA_HO_WIDTH = 15000.0;
 
-const vec3 LUMINA_BETA_R           = vec3(5.802e-6, 13.558e-6, 33.100e-6);
-const vec3 LUMINA_BETA_M_SCAT      = vec3(3.996e-6);
-const vec3 LUMINA_BETA_M_EXT       = vec3(4.440e-6);
-const vec3 LUMINA_BETA_O_ABS       = vec3(0.650e-6, 1.881e-6, 0.085e-6);
-const float LUMINA_MIE_G           = 0.76;
+const vec3 LUMINA_BETA_R = vec3(5.802e-6, 13.558e-6, 33.100e-6);
+const vec3 LUMINA_BETA_M_SCAT = vec3(3.996e-6);
+const vec3 LUMINA_BETA_M_EXT = vec3(4.440e-6);
+const vec3 LUMINA_BETA_O_ABS = vec3(0.650e-6, 1.881e-6, 0.085e-6);
+const float LUMINA_MIE_G = 0.76;
 
-const float LUMINA_PI              = 3.141592653589793;
+const float LUMINA_PI = 3.141592653589793;
 const float LUMINA_ISOTROPIC_PHASE = 1.0 / (4.0 * LUMINA_PI);
-const float LUMINA_MS_FACTOR       = 0.65;
-const vec3 LUMINA_GROUND_ALBEDO    = vec3(0.15, 0.20, 0.10);
+const float LUMINA_MS_FACTOR = 0.65;
+const vec3 LUMINA_GROUND_ALBEDO = vec3(0.15, 0.20, 0.10);
 
-const float LUMINA_HORIZON_OFFSET  = -0.07;
+const float LUMINA_HORIZON_OFFSET = -0.07;
 
 vec3 luminaToAtmosphereDir(vec3 dir) {
     float lenXZ = length(dir.xz);
@@ -29,8 +29,8 @@ vec3 luminaToAtmosphereDir(vec3 dir) {
     float elevation = asin(clamp(dir.y, -1.0, 1.0));
     const float HALF_PI = 0.5 * LUMINA_PI;
     float effElevation = (elevation >= LUMINA_HORIZON_OFFSET)
-        ? (HALF_PI / (HALF_PI - LUMINA_HORIZON_OFFSET)) * (elevation - LUMINA_HORIZON_OFFSET)
-        : (HALF_PI / (HALF_PI + LUMINA_HORIZON_OFFSET)) * (elevation - LUMINA_HORIZON_OFFSET);
+    ? (HALF_PI / (HALF_PI - LUMINA_HORIZON_OFFSET)) * (elevation - LUMINA_HORIZON_OFFSET)
+    : (HALF_PI / (HALF_PI + LUMINA_HORIZON_OFFSET)) * (elevation - LUMINA_HORIZON_OFFSET);
     float cosEff = cos(effElevation);
     float sinEff = sin(effElevation);
     return vec3(dir.x * (cosEff / lenXZ), sinEff, dir.z * (cosEff / lenXZ));
@@ -50,7 +50,7 @@ float luminaCornetteShanksPhase(float cosTheta, float g) {
     float g2 = g * g;
     float denom = 1.0 + g2 - 2.0 * g * cosTheta;
     return (3.0 / (8.0 * LUMINA_PI)) * ((1.0 - g2) * (1.0 + cosTheta * cosTheta))
-        / max((2.0 + g2) * denom * sqrt(max(denom, 1.0e-5)), 1.0e-6);
+    / max((2.0 + g2) * denom * sqrt(max(denom, 1.0e-5)), 1.0e-6);
 }
 
 bool luminaIntersectAtmosphere(vec3 ro, vec3 rd, float rad, out float t0, out float t1) {
@@ -101,7 +101,7 @@ vec3 luminaCelestialTransmittance(vec3 dir) {
     vec3 ro = vec3(0.0, LUMINA_PLANET_RADIUS + 100.0, 0.0);
     vec3 atDir = luminaToAtmosphereDir(normalize(dir));
     vec3 safeDir = atDir.y >= 0.0 ? atDir
-        : (length(atDir.xz) > 1.0e-6 ? normalize(vec3(atDir.x, 0.0, atDir.z)) : vec3(1.0, 0.0, 0.0));
+    : (length(atDir.xz) > 1.0e-6 ? normalize(vec3(atDir.x, 0.0, atDir.z)) : vec3(1.0, 0.0, 0.0));
     return exp(-luminaOpticalDepthToSun(ro, safeDir));
 }
 
@@ -123,7 +123,7 @@ float luminaDiskHorizonFade(float directionY) {
 }
 
 vec3 luminaAtmosphereDisks(vec3 viewDir, vec3 sunDir, float sunIntensity,
-    vec3 moonDir, float moonIntensity, float diskRadius) {
+                           vec3 moonDir, float moonIntensity, float diskRadius) {
     vec3 rd = normalize(viewDir);
     vec3 ro = vec3(0.0, LUMINA_PLANET_RADIUS + 100.0, 0.0);
     float horizonFade = luminaDiskHorizonFade(rd.y);
@@ -193,8 +193,8 @@ vec3 luminaAtmosphereScatteringRaw(
     vec2 horiz = atRd.xz;
     float horizLen = length(horiz);
     vec3 scatRd = horizLen < 1.0e-5
-        ? vec3(0.0, 1.0, 0.0)
-        : normalize(vec3(atRd.x, effY, atRd.z));
+    ? vec3(0.0, 1.0, 0.0)
+    : normalize(vec3(atRd.x, effY, atRd.z));
 
     float t0, t1;
     if (!luminaIntersectAtmosphere(ro, scatRd, LUMINA_ATMOS_RADIUS, t0, t1) || t1 <= 0.0) {
@@ -212,11 +212,11 @@ vec3 luminaAtmosphereScatteringRaw(
     float moonPhaseM = luminaCornetteShanksPhase(cosThetaMoon, LUMINA_MIE_G);
 
     float sunMultiScatFactor = (sunIntensity > 1.0e-5)
-        ? (LUMINA_ISOTROPIC_PHASE * (LUMINA_MS_FACTOR + max(atSun.y, 0.0) * 0.15))
-        : 0.0;
+    ? (LUMINA_ISOTROPIC_PHASE * (LUMINA_MS_FACTOR + max(atSun.y, 0.0) * 0.15))
+    : 0.0;
     float moonMultiScatFactor = (moonIntensity > 1.0e-5)
-        ? (LUMINA_ISOTROPIC_PHASE * (LUMINA_MS_FACTOR + max(atMoon.y, 0.0) * 0.15))
-        : 0.0;
+    ? (LUMINA_ISOTROPIC_PHASE * (LUMINA_MS_FACTOR + max(atMoon.y, 0.0) * 0.15))
+    : 0.0;
 
     for (int i = 0; i < STEPS; i++) {
         float start = float(i) * 0.125;
@@ -266,11 +266,11 @@ vec3 luminaAtmosphereScattering(
     float horizontal = length(nRd.xz);
     if (horizontal < 1.0e-5) nRd = nRd.y >= 0.0 ? nRd : vec3(0.0, 1.0, 0.0);
     else if (nRd.y < sin(LUMINA_HORIZON_OFFSET))
-        nRd = vec3(nRd.xz * (cos(LUMINA_HORIZON_OFFSET) / horizontal), sin(LUMINA_HORIZON_OFFSET)).xzy;
+    nRd = vec3(nRd.xz * (cos(LUMINA_HORIZON_OFFSET) / horizontal), sin(LUMINA_HORIZON_OFFSET)).xzy;
     vec3 nSun = normalize(sunDir);
     vec3 nMoon = normalize(moonDir);
     return luminaAtmosphereScatteringRaw(luminaToAtmosphereDir(nRd), luminaToAtmosphereDir(nSun), sunIntensity,
-        luminaToAtmosphereDir(nMoon), moonIntensity, dot(nRd, nSun), dot(nRd, nMoon));
+                                         luminaToAtmosphereDir(nMoon), moonIntensity, dot(nRd, nSun), dot(nRd, nMoon));
 }
 
 #endif

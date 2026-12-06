@@ -46,7 +46,7 @@ object LuminaExposure : AutoCloseable {
         val buf = buffer ?: RenderSystem.getDevice().createBuffer(
             { "Lumina exposure settings" },
             GpuBuffer.USAGE_UNIFORM or GpuBuffer.USAGE_COPY_DST,
-            BUFFER_SIZE
+            BUFFER_SIZE,
         ).also {
             buffer = it
             gpuDirty = true
@@ -102,7 +102,8 @@ object LuminaExposure : AutoCloseable {
 
     fun computeManualExposure(exposureCompensation: Float): Float {
         val compensation = if (exposureCompensation.isFinite()) exposureCompensation.coerceIn(
-            LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).start.toFloat(), LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).endInclusive.toFloat(),
+            LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).start.toFloat(),
+            LuminaConfig.doubleRange(LuminaConfig::exposureCompensation).endInclusive.toFloat(),
         ) else 0f
         return 2f.pow(compensation)
     }

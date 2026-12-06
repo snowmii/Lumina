@@ -9,9 +9,9 @@ mat3 luminaAppendMirror(mat3 worldToVirtual, vec3 normal) {
 }
 
 vec4 luminaSpecularClip(vec3 eye, vec3 direction, float unfoldedDistance,
-    vec3 camera, mat3 viewToWorld, mat4 projection) {
+                        vec3 camera, mat3 viewToWorld, mat4 projection) {
     vec4 point = unfoldedDistance >= LUMINA_SPECULAR_SKY ? vec4(direction, 0.0)
-        : vec4(eye + direction * max(unfoldedDistance, 0.0), 1.0);
+    : vec4(eye + direction * max(unfoldedDistance, 0.0), 1.0);
     return projection * vec4(transpose(viewToWorld) * (point.xyz - camera * point.w), point.w);
 }
 
@@ -20,7 +20,7 @@ vec2 luminaSpecularMotion(vec4 clip, mat4 reprojection) {
     if (clip.w <= 1.0e-6 || previous.w <= 1.0e-6) return vec2(0.0);
     vec2 motion = previous.xy / previous.w - clip.xy / clip.w;
     return any(isnan(motion)) || any(isinf(motion)) ? vec2(0.0)
-        : clamp(motion, vec2(-65504.0), vec2(65504.0));
+    : clamp(motion, vec2(-65504.0), vec2(65504.0));
 }
 
 float luminaMeridionalScale(vec3 cameraRay, vec3 refracted, vec3 normal) {

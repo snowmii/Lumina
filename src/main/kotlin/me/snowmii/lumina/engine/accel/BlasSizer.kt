@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
+import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.engine.material.opacity.opacityExtension
 import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import me.snowmii.lumina.vk.accel.triangleBlasSizes
 import org.lwjgl.system.MemoryStack

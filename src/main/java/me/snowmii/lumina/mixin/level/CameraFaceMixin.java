@@ -14,13 +14,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Camera.class)
 public abstract class CameraFaceMixin {
-    @Shadow private boolean detached;
-    @Shadow private Entity entity;
-    @Shadow private Vec3 position;
-    @Shadow @Final private Vector3f forwards;
-    @Shadow @Final private Vector3f up;
+    @Shadow
+    private boolean detached;
+    @Shadow
+    private Entity entity;
+    @Shadow
+    private Vec3 position;
+    @Shadow
+    @Final
+    private Vector3f forwards;
+    @Shadow
+    @Final
+    private Vector3f up;
 
-    @Shadow protected abstract void setPosition(Vec3 position);
+    @Shadow
+    protected abstract void setPosition(Vec3 position);
 
     @Inject(method = "alignWithEntity", at = @At("TAIL"))
     private void lumina$lookFromFace(float partialTicks, CallbackInfo ci) {

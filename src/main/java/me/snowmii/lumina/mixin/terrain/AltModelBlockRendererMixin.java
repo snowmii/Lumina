@@ -3,8 +3,8 @@ package me.snowmii.lumina.mixin.terrain;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import me.snowmii.lumina.LuminaRenderState;
-import me.snowmii.lumina.engine.material.EmissiveSprites;
-import me.snowmii.lumina.engine.material.TerrainLayerRule;
+import me.snowmii.lumina.engine.material.Emission;
+import me.snowmii.lumina.engine.material.TerrainBlockRules;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView;
 import net.fabricmc.fabric.impl.client.indigo.renderer.mesh.MutableQuadViewImpl;
 import net.fabricmc.fabric.impl.client.indigo.renderer.render.AltModelBlockRendererImpl;
@@ -37,23 +37,13 @@ public class AltModelBlockRendererMixin {
         if (!kept || !LuminaRenderState.buildingForRays()) {
             return kept;
         }
-
-        if (quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT && !TerrainLayerRule.keepsTranslucent(blockState)) {
+        // Apparently labpbr does NOT tell us what things are translucent.
+        // so this is here to make sure that we don't put random shit into translucent layer
+        if (quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT && !TerrainBlockRules.keepsTranslucent(blockState)) {
             quad.chunkLayer(ChunkSectionLayer.CUTOUT);
         }
 
-        int emission = quad.emissive() ? 15 : 0;
-        int blockEmission = blockState.getLightEmission();
-        if (blockEmission > emission) {
-            float u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f;
-            float v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f;
-            if (EmissiveSprites.isEmissive(blockState, u, v)) {
-                emission = blockEmission;
-            }
-        }
-        for (int i = 0; i < 4; i++) {
-            quad.lightmap(i, LuminaRenderState.packEmission(quad.lightmap(i), emission));
-        }
+        Emission.packIndigoQuadEmission(quad, blockState);
         return true;
     }
 }

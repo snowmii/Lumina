@@ -7,5 +7,6 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(RenderSectionRegion.class)
 public interface RenderSectionRegionAccessor {
-    @Accessor("level") ClientLevel lumina$getLevel();
+    @Accessor("level")
+    ClientLevel lumina$getLevel();
 }

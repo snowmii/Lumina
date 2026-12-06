@@ -11,6 +11,9 @@ import java.util.concurrent.TimeUnit
 private const val DEFAULT_CAPTURE_DELAY_SECONDS = 5L
 private const val MAX_CAPTURE_DELAY_SECONDS = 3600L
 private const val CAPTURE_PROGRESS_SECONDS = 5L
+internal const val MAX_CAPTURE_FRAMES = 100_000
+internal val CAPTURE_DIRECTORY_FORMAT: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 private val CAPTURE_FRAME_STAGES = setOf("g-world", "g-gi")
 
 internal class PipelineCapture(
@@ -19,7 +22,8 @@ internal class PipelineCapture(
     private val warmup: Int,
     private val delayNanos: Long = TimeUnit.SECONDS.toNanos(
         java.lang.Long.getLong("lumina.profile.delaySeconds", DEFAULT_CAPTURE_DELAY_SECONDS)
-            .coerceIn(0L, MAX_CAPTURE_DELAY_SECONDS)),
+            .coerceIn(0L, MAX_CAPTURE_DELAY_SECONDS),
+    ),
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val logger = LoggerFactory.getLogger("lumina-profiler")
@@ -29,7 +33,9 @@ internal class PipelineCapture(
     private var firstRtNanos: Long? = null
     private var timestampPeriodNs = 0.0
     private var droppedSpans = 0L
-    @Volatile private var exportStatus: String? = null
+
+    @Volatile
+    private var exportStatus: String? = null
     private var exportThread: Thread? = null
     private var lastProgressNanos: Long? = null
     private val settings = LinkedHashMap<Long, GpuCaptureSettings>()
@@ -47,8 +53,10 @@ internal class PipelineCapture(
     }
 
     init {
-        logger.info("GPU capture armed: {} frames after {}s delay and {} warmup frames; output: {}",
-            frameCount, TimeUnit.NANOSECONDS.toSeconds(delayNanos), warmup, directory.toAbsolutePath())
+        logger.info(
+            "GPU capture armed: {} frames after {}s delay and {} warmup frames; output: {}",
+            frameCount, TimeUnit.NANOSECONDS.toSeconds(delayNanos), warmup, directory.toAbsolutePath(),
+        )
     }
 
     fun status(): String {
@@ -86,9 +94,11 @@ internal class PipelineCapture(
         logger.info("GPU capture: {}", exportStatus)
         return Thread.ofPlatform().daemon(false).name("lumina-profile-export").start {
             runCatching {
-                val report = GpuCaptureReport(capturedAt, timestampPeriodNs, droppedSpans, warmup,
+                val report = GpuCaptureReport(
+                    capturedAt, timestampPeriodNs, droppedSpans, warmup,
                     frames.map { it.export() },
-                    complete = complete, requestedFrames = frameCount, completionReason = completionReason)
+                    complete = complete, requestedFrames = frameCount, completionReason = completionReason,
+                )
                 writeGpuCapture(directory, report)
             }
                 .onSuccess {
@@ -101,22 +111,28 @@ internal class PipelineCapture(
                 }
         }.also { exportThread = it }
     }
+
     fun recordFrameInterval(frame: Long, nanos: Long) {
         if (!finished) timings.recordInterval(frame, nanos)
     }
+
     fun recordSettings(frame: Long, value: GpuCaptureSettings) {
         if (!finished) settings.putPending(frame, value)
     }
+
     fun recordAccel(frame: Long, value: AccelCaptureStats) {
         if (!finished) accel.putPending(frame, value)
     }
+
     fun recordFrameAlloc(frame: Long, bytes: Long) {
         if (!finished) frameAllocs.putPending(frame, bytes)
     }
+
     private fun <T> LinkedHashMap<Long, T>.putPending(frame: Long, value: T) {
         this[frame] = value
         while (size > 256) remove(keys.first())
     }
+
     val isActive: Boolean get() = !finished
     val isRecording: Boolean
         get() {
@@ -163,14 +179,23 @@ internal class PipelineCapture(
     }
 }
 
-internal data class GpuCaptureSpan(val id: Long, val parent: Long, val name: String, val startTick: String,
-    val offsetNs: Long, val durationNs: Long)
-internal data class GpuCaptureSettings(val width: Int, val height: Int, val bounces: Int, val samplesPerPixel: Int,
+internal data class GpuCaptureSpan(
+    val id: Long, val parent: Long, val name: String, val startTick: String,
+    val offsetNs: Long, val durationNs: Long,
+)
+
+internal data class GpuCaptureSettings(
+    val width: Int, val height: Int, val bounces: Int, val samplesPerPixel: Int,
     val maxDistance: Float, val rrGuides: Boolean = false,
     val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
-    val referenceMode: Boolean = false, val fixedSeed: Int? = null)
-internal data class GpuCaptureFrame(val id: Long, val spans: List<GpuCaptureSpan>,
-    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val accel: AccelCaptureStats? = null)
+    val referenceMode: Boolean = false, val fixedSeed: Int? = null,
+)
+
+internal data class GpuCaptureFrame(
+    val id: Long, val spans: List<GpuCaptureSpan>,
+    val settings: GpuCaptureSettings? = null, val cpu: CaptureCpuFrame? = null, val accel: AccelCaptureStats? = null,
+)
+
 internal data class AccelCaptureStats(
     val blases: Int = 0, val stagedBytes: Long = 0L, val grownBytes: Long = 0L,
     val tlasMetadataBytes: Long = 0L,
@@ -186,16 +211,22 @@ internal data class AccelCaptureStats(
     val rtAllocFeaturePackBytes: Long = 0L,
     val rtAllocAccelBlasBytes: Long = 0L,
 )
+
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)
 
 internal class RecordedCpuFrame(val spans: List<ProfileSpan>, val frameIntervalNs: Long?) {
     fun export(): CaptureCpuFrame {
         val origin = spans.firstOrNull { it.label.name == "frame" }?.startTick
             ?: spans.minOfOrNull { it.startTick } ?: 0L
-        return CaptureCpuFrame(spans.map {
-            GpuCaptureSpan(it.id, it.parent, it.label.name, it.startTick.toString(),
-                it.startTick - origin, it.durationNanos)
-        }, frameIntervalNs)
+        return CaptureCpuFrame(
+            spans.map {
+                GpuCaptureSpan(
+                    it.id, it.parent, it.label.name, it.startTick.toString(),
+                    it.startTick - origin, it.durationNanos,
+                )
+            },
+            frameIntervalNs,
+        )
     }
 }
 
@@ -218,7 +249,9 @@ internal class CaptureFrameTimings {
 
     fun take(frame: Long): RecordedCpuFrame = RecordedCpuFrame(cpu.remove(frame).orEmpty(), intervals.remove(frame))
 }
-internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriodNs: Double,
+
+internal data class GpuCaptureReport(
+    val capturedAt: String, val timestampPeriodNs: Double,
     val droppedSpans: Long, val warmupFrames: Int, val frames: List<GpuCaptureFrame>,
     val measurement: String = "Vulkan TOP_OF_PIPE to BOTTOM_OF_PIPE; elapsed intervals include waits and overlap. " +
         "Nanoseconds are units, not guaranteed 1 ns precision. World frames include startup before GI is ready.",
@@ -230,8 +263,10 @@ internal data class GpuCaptureReport(val capturedAt: String, val timestampPeriod
 internal fun captureGpuSpans(spans: List<ProfileSpan>, elapsedNanos: (Long, Long) -> Long): List<GpuCaptureSpan> {
     val origin = spans.firstOrNull { it.label.name == "g-frame" }?.startTick ?: spans.minOf { it.startTick }
     return spans.map {
-        GpuCaptureSpan(it.id, it.parent, it.label.name, java.lang.Long.toUnsignedString(it.startTick),
-            elapsedNanos(origin, it.startTick), it.durationNanos)
+        GpuCaptureSpan(
+            it.id, it.parent, it.label.name, java.lang.Long.toUnsignedString(it.startTick),
+            elapsedNanos(origin, it.startTick), it.durationNanos,
+        )
     }
 }
 

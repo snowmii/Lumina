@@ -147,29 +147,29 @@ bool pathTrySharcFastNearest(LuminaNearest nearest, vec3 origin, vec3 dir, float
     vec2 atlasSize = vec2(textureSize(blockAtlas, 0));
     vec2 uvMin = min(uv0, min(uv1, uv2));
     vec2 uvMax = max(uv0, max(uv1, uv2));
-    vec2 regionTexels = (uvMax - uvMin) * atlasSize;
-    float density = max(max(regionTexels.x, regionTexels.y), 16.0);
-    float facing = max(abs(dot(geoN, dir)), 0.05);
-    float texels = footprint * density / sqrt(facing);
-    float maxLod = max(float(min(textureQueryLevels(blockAtlas), textureQueryLevels(luminaMaterialAtlas)) - 1), 0.0);
-    float lod = min(floor(clamp(log2(max(texels, 1.0)) + viewEyeOffset.w, 0.0, maxLod) + 0.5), maxLod);
-    vec2 inset = min(vec2(0.5) * exp2(lod) / atlasSize, (uvMax - uvMin) * 0.5);
-    vec2 uvClamped = clamp(uv, uvMin + inset, uvMax - inset);
+    float maxLod;
+    float exactLod = luminaTriangleExactLod(uvMin, uvMax, atlasSize, geoN, dir, footprint, maxLod);
+    float lod = min(floor(exactLod + 0.5), maxLod);
+    vec2 uvClamped = luminaClampUvToTriangle(uv, uvMin, uvMax, atlasSize, lod);
 
     vec4 normalAo;
     vec4 materialProps;
     luminaSampleMaterialLayersLod(luminaMaterialAtlas, uvClamped, lod, normalAo, materialProps);
     uint packedProperties = uint(round(materialProps.a * 255.0));
     uint metalCode = uint(round(materialProps.b * 255.0));
-    if ((packedProperties & 64u) != 0u || metalCode >= 230u || materialProps.r <= 0.0
-            || (!diffuseBounce && materialProps.r < 0.25)
-            || (materialProps.g > 0.0 && materialProps.g <= 254.5 / 255.0)) {
+    const float SHARC_MIN_GLOSSY_ROUGHNESS = 0.25;
+    const float SHARC_AO_MIN_FACTOR = 0.15;
+    if ((packedProperties & LUMINA_MATERIAL_WATER_FLAG) != 0u
+            || metalCode >= LUMINA_MATERIAL_METAL_CODE_MIN
+            || materialProps.r <= 0.0
+            || (!diffuseBounce && materialProps.r < SHARC_MIN_GLOSSY_ROUGHNESS)
+            || luminaIsAuthoredEmission(materialProps.g)) {
         return false;
     }
     vec4 texel = textureLod(blockAtlas, uvClamped, lod);
     vec3 tint = unpackUnorm4x8(record.frame.z).rgb;
     vec3 baseColor = luminaSrgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0)));
-    if (normalAo.a < 0.999) baseColor *= clamp(normalAo.a, 0.15, 1.0);
+    if (normalAo.a < 0.999) baseColor *= clamp(normalAo.a, SHARC_AO_MIN_FACTOR, 1.0);
     vec3 f0 = clamp(luminaDecodeMetalF0(metalCode, baseColor), vec3(0.0), vec3(1.0));
     vec3 refl = baseColor * (vec3(1.0) - f0);
     exitant = refl * sharcRadiance(entry);
