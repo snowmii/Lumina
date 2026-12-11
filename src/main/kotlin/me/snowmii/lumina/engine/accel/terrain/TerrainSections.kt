@@ -109,6 +109,7 @@ class TerrainSections {
         var request = 0L
         var blas: TerrainBlas? = null
         var meshed = false
+        var edited = false
         var visibilityMask = ALL_FACES_VISIBLE
         var ready: SectionBuildPacket? = null
         var rayHitSeen = false
@@ -146,6 +147,8 @@ class TerrainSections {
     internal val hasLoadedColumns: Boolean get() = columns.isNotEmpty()
     internal val changed = BitSet()
     internal val retired = ArrayList<TerrainBlas>()
+    /** Sections whose meshed geometry an edit replaced or removed since the world grid last consumed them. */
+    internal val editedSections = LongOpenHashSet()
     var sceneRevision = 0L
         private set
 
@@ -222,7 +225,9 @@ class TerrainSections {
     }
 
     internal fun markSectionEdited(key: Long, onlyAir: Boolean) {
+        if (onlyAir && sections[key]?.meshed == true) editedSections.add(key)
         refresh(key, onlyAir)
+        if (!onlyAir) sections[key]?.edited = true
         rerequest(key)
     }
 
@@ -381,6 +386,8 @@ class TerrainSections {
     internal fun land(section: Section, blas: TerrainBlas?, packet: SectionBuildPacket = requireNotNull(section.ready)) {
         section.blas?.let(retired::add)
         section.blas = blas
+        if (section.meshed || section.edited) editedSections.add(section.key)
+        section.edited = false
         section.meshed = true
         section.visibilityMask = packet.visibilityMask
         if (hasRayVisibility) {
@@ -608,6 +615,7 @@ class TerrainSections {
         ready.clear()
         lightArena.clear()
         frontierChanges.clear()
+        editedSections.clear()
         reachableColumns.clear()
         cameraSection = null
         hasRayVisibility = false

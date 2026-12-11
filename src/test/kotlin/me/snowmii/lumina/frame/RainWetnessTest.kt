@@ -5,13 +5,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class RainWetnessTest {
-    private fun RainWetness.runFor(rainLevel: Float, seconds: Int, startSecond: Int): Float {
-        var result = value
-        for (second in startSecond..startSecond + seconds) {
-            result = update(rainLevel, second.toLong() * SharedConstants.TICKS_PER_SECOND, 300f, 600f)
-        }
-        return result
-    }
+    private fun RainWetness.runFor(rainLevel: Float, seconds: Int, startSecond: Int): Float =
+        (startSecond..startSecond + seconds).map {
+            update(rainLevel, it.toLong() * SharedConstants.TICKS_PER_SECOND, 300f, 600f)
+        }.last()
 
     @Test
     fun reachesFullWetnessWithinWetTimeAndDriesWithinDryTime() {
@@ -23,8 +20,6 @@ class RainWetnessTest {
     @Test
     fun pausedGameTimeDoesNotChangeWetness() {
         val wetness = RainWetness()
-        wetness.update(1f, 100L, 300f, 600f)
-        repeat(1000) { wetness.update(1f, 100L, 300f, 600f) }
-        assertEquals(0f, wetness.value)
+        repeat(1000) { assertEquals(0f, wetness.update(1f, 100L, 300f, 600f)) }
     }
 }

@@ -1,11 +1,14 @@
 package me.snowmii.lumina.engine.gi
 
+import it.unimi.dsi.fastutil.longs.LongSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.fillBuffer
-import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.transferBetweenShaders
+import me.snowmii.lumina.vk.commands.updateBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import org.lwjgl.vulkan.KHRRayTracingPipeline
+import net.minecraft.core.SectionPos
+import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
@@ -16,6 +19,7 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
     )
     private var needsClear = true
+    private var editsOnGpu = false
 
     var frame = 0
         private set
@@ -26,24 +30,37 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         needsClear = true
     }
 
-    fun prepare(command: VkCommandBuffer) {
+    /** Clears the grid when invalidated, else hands the resolve pass the [edits] whose cells must relearn. */
+    fun prepare(command: VkCommandBuffer, edits: LongSet) {
         frame++
-        if (!needsClear) return
-        LuminaFrameProfiler.captureGpu(command, "g-world-grid-clear") {
-            val shaderStages = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-                if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-            command.memoryBarrier(
-                shaderStages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-            )
-            command.fillBuffer(buffer.handle(), 0L, BYTE_SIZE, 0)
-            command.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            )
+        if (needsClear || edits.size > EDIT_CAPACITY) {
+            transfer(command, "g-world-grid-clear") { command.fillBuffer(buffer.handle(), 0L, BYTE_SIZE, 0) }
+            editsOnGpu = false
+        } else if (edits.isNotEmpty() || editsOnGpu) {
+            transfer(command, "g-world-grid-edits") { uploadEdits(command, edits) }
+            editsOnGpu = edits.isNotEmpty()
         }
         needsClear = false
+        edits.clear()
     }
+
+    private fun uploadEdits(command: VkCommandBuffer, edits: LongSet) {
+        val words = MemoryUtil.memAllocInt((edits.size + 1) * EDIT_WORDS)
+        try {
+            words.put(edits.size).put(0).put(0).put(0)
+            val iterator = edits.iterator()
+            while (iterator.hasNext()) {
+                val key = iterator.nextLong()
+                words.put(SectionPos.x(key)).put(SectionPos.y(key)).put(SectionPos.z(key)).put(0)
+            }
+            command.updateBuffer(buffer.handle(), EDITS_OFFSET, words.flip())
+        } finally {
+            MemoryUtil.memFree(words)
+        }
+    }
+
+    private inline fun transfer(command: VkCommandBuffer, zone: String, record: () -> Unit) =
+        LuminaFrameProfiler.captureGpu(command, zone) { command.transferBetweenShaders(context.shaderStages, record) }
 
     override fun close() = buffer.close()
 
@@ -57,14 +74,23 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         private const val CELL_LIGHTS = 16
         private const val CELL_STAGE_LIGHTS = 24
         private const val CELL_READ_BYTES = CELL_LIGHTS * Int.SIZE_BYTES
-        private const val SCALAR_WORDS_PER_CELL = 7
+        private const val SCALAR_WORDS_PER_CELL = 6
         private const val STAGE_WORDS_PER_LIGHT = 2
         private const val HISTORY_WORDS_PER_LIGHT = 1
-        private const val CELL_NON_VISITED_BYTES = KEY_BYTES + CELL_READ_BYTES + Int.SIZE_BYTES * (
+        private const val IRRADIANCE_READ_BYTES = Long.SIZE_BYTES
+        private const val IRRADIANCE_SUM_WORDS = 4
+        private const val IRRADIANCE_COPIES = 2
+        private const val CELL_READ_TOTAL_BYTES = CELL_READ_BYTES + IRRADIANCE_READ_BYTES
+        private const val CELL_NON_VISITED_BYTES = KEY_BYTES + CELL_READ_TOTAL_BYTES + Int.SIZE_BYTES * (
             SCALAR_WORDS_PER_CELL +
                 CELL_LIGHTS * HISTORY_WORDS_PER_LIGHT +
-                CELL_STAGE_LIGHTS * STAGE_WORDS_PER_LIGHT
+                CELL_STAGE_LIGHTS * STAGE_WORDS_PER_LIGHT +
+                IRRADIANCE_COPIES * IRRADIANCE_SUM_WORDS
         )
-        const val BYTE_SIZE = 2L * BITSET_BYTES + CELLS.toLong() * CELL_NON_VISITED_BYTES
+        private const val EDITS_OFFSET = 2L * BITSET_BYTES + CELLS.toLong() * CELL_NON_VISITED_BYTES
+        private const val EDIT_WORDS = 4
+        private const val UPDATE_BUFFER_MAX_BYTES = 65536
+        private const val EDIT_CAPACITY = UPDATE_BUFFER_MAX_BYTES / (EDIT_WORDS * Int.SIZE_BYTES) - 1
+        const val BYTE_SIZE = EDITS_OFFSET + (EDIT_CAPACITY + 1L) * EDIT_WORDS * Int.SIZE_BYTES
     }
 }

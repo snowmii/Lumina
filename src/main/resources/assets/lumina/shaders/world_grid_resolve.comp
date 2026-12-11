@@ -6,285 +6,161 @@ layout(local_size_x = 64) in;
 #include "light/world_grid.glsl"
 
 layout(constant_id = 0) const int resolvePhase = 0;
+layout(push_constant) uniform Frame { uint frame; };
 
-layout(push_constant) uniform Frame {
-    uint frame;
-};
+const float CELL_RELATIVE_ERROR = 0.1;
+const float CELL_ZERO_RUN = log(CELL_RELATIVE_ERROR) / log(1.0 - CELL_RELATIVE_ERROR);
 
-const float CELL_HISTORY_WINDOW = 16.0;
-const float CELL_STEP_WINDOW = 1.25;
-const uint CELL_NEIGHBOR_PROBE_Q = 128u;
+float sanitizePos(float x) {
+    return x > 0.0 && !isinf(x) ? x : 0.0;
+}
+
+float takeStaged(inout float staged) {
+    float v = sanitizePos(staged);
+    staged = 0.0;
+    return v;
+}
+
+uint lightOf(uint packedId) {
+    return (packedId & CELL_ID_MASK) - 1u;
+}
 
 bool lightAlive(uint packedId) {
     if (packedId == 0u || (lightParams.x & 1) == 0) return false;
-    uint light = (packedId & CELL_ID_MASK) - 1u;
+    uint light = lightOf(packedId);
     if (light < AT_FIRST_DYNAMIC) return atCelestialPower(light) > 0.0;
-    if (light < AT_FIRST_STATIC || light >= at[AT_ID_END]) return false;
+    if (!atLightInRange(light)) return false;
     uint base = atLightBase(light);
     return atLightGeneration(base) == packedId >> CELL_GEN_SHIFT && atLightFlux(base) > 0.0;
 }
 
-void clearCellLights(uint cell) {
-    for (uint v = 0u; v < CELL_READ_VECS; ++v) {
-        cellLightRead[cell * CELL_READ_VECS + v] = uvec4(0u);
-    }
-    cellShare[cell] = 0.0;
-    for (uint i = 0u; i < CELL_LIGHTS; ++i) {
-        cellHistSum[cell * CELL_LIGHTS + i] = 0.0;
-    }
-    for (uint i = 0u; i < CELL_STAGE_LIGHTS; ++i) {
-        uint slot = cell * CELL_STAGE_LIGHTS + i;
-        stageLightIds[slot] = 0u;
-        stageLightSum[slot] = 0.0;
-    }
-    stageVisits[cell] = 0u;
-    stageTotalSum[cell] = 0.0;
-    cellHistTotalSum[cell] = 0.0;
-    cellHistW[cell] = 0.0;
+void forgetCell(uint cell) {
+    for (uint i = 0u; i < CELL_READ_VECS; ++i) cellLightRead[cell * CELL_READ_VECS + i] = uvec4(0u);
+    for (uint i = 0u; i < CELL_LIGHTS; ++i) cellHistSum[cell * CELL_LIGHTS + i] = 0.0;
+    cellHistDirect[cell] = 0.0;
+    for (uint i = 0u; i < IRR_WORDS; ++i) histIrrSum[cell * IRR_WORDS + i] = 0.0;
     cellHistN[cell] = 0.0;
-    worldGridLastHit[cell] = 0u;
+    cellIrrRead[cell] = uvec2(0u);
+    cellShare[cell] = 0.0;
 }
 
-void mergeCellLights(uint cell) {
-    uint rawN = stageVisits[cell];
-    float rawTotal = stageTotalSum[cell];
-    stageVisits[cell] = 0u;
-    stageTotalSum[cell] = 0.0;
-    if (isnan(rawTotal) || isinf(rawTotal) || rawTotal < 0.0) rawTotal = 0.0;
-
-    float hTotal = cellHistTotalSum[cell];
-    float hW = cellHistW[cell];
-    float hN = cellHistN[cell];
-    if (isnan(hTotal) || isinf(hTotal) || hTotal < 0.0) hTotal = 0.0;
-    if (isnan(hW) || isinf(hW) || hW < 0.0) hW = 0.0;
-    if (isnan(hN) || isinf(hN) || hN < 0.0) hN = 0.0;
-
-    float decay = 1.0;
-    float effScale = 0.0;
-    if (rawN > 0u) {
-        float avgN = (hW > 1.0e-4 && hN > 0.0) ? (hN / hW) : float(rawN);
-        float effDenom = max(float(rawN), max(avgN, 1.0));
-        float alphaFrame = clamp(float(rawN) / effDenom, 0.0, 1.0);
-        effScale = 1.0 / effDenom;
-
-        float lPrev = hW > 1.0e-4 ? (hTotal / hW) : 0.0;
-        float lFrame = rawTotal / float(rawN);
-        float refMax = max(lFrame, lPrev);
-        float effMaxW = CELL_HISTORY_WINDOW;
-        if (hW > 1.5 && refMax > 1.0e-5) {
-            float confN = clamp((float(rawN) - 3.0) * (1.0 / 21.0), 0.0, 1.0);
-            float relDiff = abs(lFrame - lPrev) / refMax;
-            float stepSignal = confN * clamp((relDiff - 0.75) * (1.0 / 0.20), 0.0, 1.0);
-            effMaxW = mix(CELL_HISTORY_WINDOW, CELL_STEP_WINDOW, stepSignal * stepSignal);
-        }
-
-        float targetPastW = min(hW, max(0.0, effMaxW - alphaFrame));
-        decay = hW > 1.0e-6 ? clamp(targetPastW / hW, 0.0, 1.0) : 0.0;
-        hTotal = hTotal * decay + rawTotal * effScale;
-        hW = hW * decay + alphaFrame;
-        hN = hN * decay + float(rawN);
+void evictCell(uint cell) {
+    forgetCell(cell);
+    for (uint i = 0u; i < CELL_STAGE_LIGHTS; ++i) {
+        stageLightIds[cell * CELL_STAGE_LIGHTS + i] = 0u;
+        stageLightSum[cell * CELL_STAGE_LIGHTS + i] = 0.0;
     }
+    stageDirectSum[cell] = 0.0;
+    for (uint i = 0u; i < IRR_WORDS; ++i) stageIrrSum[cell * IRR_WORDS + i] = 0.0;
+    stageSamples[cell] = 0u;
+    worldGridLastHit[cell] = 0u;
+    worldGridKeys[cell] = WORLD_GRID_EMPTY;
+}
 
-    float fallbackScale = 1.0 / max((hW > 1.0e-4 && hN > 0.0) ? (hN / hW) : 4.0, 4.0);
-    float addScale = rawN > 0u ? effScale : fallbackScale;
+bool insideEditedSection(uint cell, uint editCount) {
+    ivec3 c;
+    uint level, face;
+    unpackCellKey(worldGridKeys[cell], c, level, face);
+    for (uint i = 1u; i <= editCount; ++i) {
+        ivec3 lo = (editedSections[i].xyz * SECTION_CELL_UNITS) >> int(level);
+        ivec3 hi = ((editedSections[i].xyz + 1) * SECTION_CELL_UNITS - 1) >> int(level);
+        ivec3 d = wrapCellCoord(c - lo);
+        if (all(greaterThanEqual(d, ivec3(0))) && all(lessThanEqual(d, hi - lo))) return true;
+    }
+    return false;
+}
+
+float historyScale(float n, vec4 irr, float keep) {
+    float meanY = n > 0.0 ? luminance(irr.rgb) / n : 0.0;
+    float relVar = meanY > 0.0 ? max(irr.a / n - meanY * meanY, 0.0) / (meanY * meanY) : 0.0;
+    float window = max(CELL_ZERO_RUN, relVar / (CELL_RELATIVE_ERROR * CELL_RELATIVE_ERROR));
+    float kept = n * keep;
+    return kept > window ? window / n : keep;
+}
+
+void mergeCell(uint cell) {
+    float n = sanitizePos(cellHistN[cell]) + float(stageSamples[cell]);
+    stageSamples[cell] = 0u;
+    vec4 irr;
+    for (uint i = 0u; i < IRR_WORDS; ++i) {
+        irr[i] = sanitizePos(histIrrSum[cell * IRR_WORDS + i]) + takeStaged(stageIrrSum[cell * IRR_WORDS + i]);
+    }
+    float direct = sanitizePos(cellHistDirect[cell]) + takeStaged(stageDirectSum[cell]);
 
     uint ids[CELL_STAGE_LIGHTS];
     float vals[CELL_STAGE_LIGHTS];
-    float vanishedHist = 0.0;
-    float activeTotal = 0.0;
-    uint activeCount = 0u;
+    float vanished = 0.0;
     for (uint s = 0u; s < CELL_STAGE_LIGHTS; ++s) {
         uint slot = cell * CELL_STAGE_LIGHTS + s;
-        uint packedId = stageLightIds[slot];
-        float rawSum = stageLightSum[slot];
-        stageLightSum[slot] = 0.0;
-        if (isnan(rawSum) || isinf(rawSum) || rawSum < 0.0) rawSum = 0.0;
-
-        float prev = (s < CELL_LIGHTS && packedId != 0u) ? cellHistSum[cell * CELL_LIGHTS + s] : 0.0;
-        if (isnan(prev) || isinf(prev) || prev < 0.0) prev = 0.0;
-
-        if (!lightAlive(packedId)) {
-            if (s < CELL_LIGHTS) vanishedHist += prev * decay;
-            ids[s] = 0u;
-            vals[s] = 0.0;
-            continue;
-        }
-
-        float val = prev * decay + rawSum * addScale;
-        if (val > 1.0e-12 && !isnan(val) && !isinf(val)) {
-            ids[s] = packedId;
-            vals[s] = val;
-            activeTotal += val;
-            activeCount++;
-        } else {
-            ids[s] = 0u;
-            vals[s] = 0.0;
-        }
+        uint pid = stageLightIds[slot];
+        float val = (s < CELL_LIGHTS ? sanitizePos(cellHistSum[cell * CELL_LIGHTS + s]) : 0.0) + takeStaged(stageLightSum[slot]);
+        bool alive = lightAlive(pid);
+        if (pid != 0u && !alive) vanished += val;
+        ids[s] = alive && val > 0.0 ? pid : 0u;
+        vals[s] = val;
     }
 
-    if (rawN == 0u && rawTotal > 0.0) {
-        hTotal += rawTotal * fallbackScale;
-    }
+    float keep = direct > 0.0 ? clamp(1.0 - vanished / direct, 0.0, 1.0) : 1.0;
+    float scale = historyScale(n, irr, keep);
+    irr *= scale;
+    direct = max(direct - vanished, 0.0) * scale;
+    n *= scale;
+    for (uint i = 0u; i < IRR_WORDS; ++i) histIrrSum[cell * IRR_WORDS + i] = irr[i];
+    cellHistDirect[cell] = direct;
+    cellHistN[cell] = n;
 
-    if (vanishedHist > 0.0 && hW > 1.0e-4) {
-        float prevTotal = hTotal;
-        hTotal = max(0.0, hTotal - vanishedHist);
-        if (vanishedHist > 0.5 * prevTotal && hW > 2.0) {
-            float shrink = 2.0 / hW;
-            hTotal *= shrink;
-            hW *= shrink;
-            hN *= shrink;
-            activeTotal *= shrink;
-            for (uint s = 0u; s < CELL_STAGE_LIGHTS; ++s) vals[s] *= shrink;
-        }
-    }
-
-    if (hW > 6.0 && activeCount > 8u && activeTotal > 0.0) {
-        float pruneThreshold = 1.0e-3 * activeTotal;
-        for (uint s = 0u; s < CELL_STAGE_LIGHTS; ++s) {
-            if (ids[s] != 0u && vals[s] < pruneThreshold) {
-                ids[s] = 0u;
-                vals[s] = 0.0;
-            }
-        }
-    }
-
-    uint winIds[CELL_LIGHTS];
-    uint winCount = 0u;
-    for (uint i = 0u; i < CELL_LIGHTS; ++i) {
+    uint win = 0u;
+    for (; win < CELL_LIGHTS; ++win) {
         uint best = CELL_STAGE_LIGHTS;
         for (uint s = 0u; s < CELL_STAGE_LIGHTS; ++s) {
             if (ids[s] != 0u && (best == CELL_STAGE_LIGHTS || vals[s] > vals[best])) best = s;
         }
         if (best == CELL_STAGE_LIGHTS) break;
-        winIds[winCount] = ids[best];
-        cellHistSum[cell * CELL_LIGHTS + winCount] = vals[best];
+        stageLightIds[cell * CELL_STAGE_LIGHTS + win] = ids[best];
+        cellHistSum[cell * CELL_LIGHTS + win] = vals[best] * scale;
         ids[best] = 0u;
-        winCount++;
     }
-    for (uint i = winCount; i < CELL_LIGHTS; ++i) {
-        winIds[i] = 0u;
-        cellHistSum[cell * CELL_LIGHTS + i] = 0.0;
+    for (uint s = win; s < CELL_STAGE_LIGHTS; ++s) {
+        if (s < CELL_LIGHTS) cellHistSum[cell * CELL_LIGHTS + s] = 0.0;
+        stageLightIds[cell * CELL_STAGE_LIGHTS + s] = 0u;
     }
 
-    for (uint s = 0u; s < CELL_STAGE_LIGHTS; ++s) {
-        stageLightIds[cell * CELL_STAGE_LIGHTS + s] = s < CELL_LIGHTS ? winIds[s] : 0u;
-    }
-    cellHistTotalSum[cell] = hTotal;
-    cellHistW[cell] = hW;
-    cellHistN[cell] = hN;
-}
-
-uint findNeighborProbe(uint cell, uint ownIds[CELL_LIGHTS], uint listed, float weakestE, out uint probeLightId) {
-    probeLightId = 0u;
-    ivec3 coord;
-    uint level;
-    uint face;
-    unpackCellKey(worldGridKeys[cell], coord, level, face);
-    uint axis = min(face >> 1u, 2u);
-    uint t0 = (axis + 1u) % 3u;
-    uint t1 = (axis + 2u) % 3u;
-    uint pick = (frame + cell) & 3u;
-    if (pick == 0u) coord[t0] += 1;
-    else if (pick == 1u) coord[t0] -= 1;
-    else if (pick == 2u) coord[t1] += 1;
-    else coord[t1] -= 1;
-
-    uint neighbor = findCellReadOnly(packCellKey(coord, level, face));
-    if (neighbor == WORLD_GRID_NONE) return 0u;
-    float neighborW = cellHistW[neighbor];
-    if (!(neighborW > 0.5)) return 0u;
-
-    uint bestId = 0u;
-    float bestE = weakestE;
-    uint scanLimit = min(CELL_LIGHTS, 8u);
-    for (uint j = 0u; j < scanLimit; ++j) {
-        uint nPacked = stageLightIds[neighbor * CELL_STAGE_LIGHTS + j];
-        uint nId = nPacked & CELL_ID_MASK;
-        if (nId == 0u) break;
-        float nE = cellHistSum[neighbor * CELL_LIGHTS + j] / neighborW;
-        if (!(nE > bestE)) continue;
-        bool already = false;
-        for (uint k = 0u; k < listed; ++k) {
-            if ((ownIds[k] & CELL_ID_MASK) == nId) {
-                already = true;
-                break;
-            }
-        }
-        if (!already) {
-            bestId = nId;
-            bestE = nE;
-        }
-    }
-    probeLightId = bestId;
-    return bestId != 0u ? 1u : 0u;
+    vec3 e = n > 0.0 ? min(irr.rgb / n, vec3(HALF_MAX)) : vec3(0.0);
+    cellIrrRead[cell] = uvec2(packHalf2x16(e.rg), packHalf2x16(vec2(e.b, min(n, HALF_MAX))));
 }
 
 void publishCellLights(uint cell) {
-    uint ownIds[CELL_LIGHTS];
-    float ownVals[CELL_LIGHTS];
+    uint ids[CELL_LIGHTS];
+    float vals[CELL_LIGHTS];
     uint listed = 0u;
     float listedSum = 0.0;
-    for (uint i = 0u; i < CELL_LIGHTS; ++i) {
-        uint id = stageLightIds[cell * CELL_STAGE_LIGHTS + i] & CELL_ID_MASK;
-        float val = cellHistSum[cell * CELL_LIGHTS + i];
+    for (; listed < CELL_LIGHTS; ++listed) {
+        uint id = stageLightIds[cell * CELL_STAGE_LIGHTS + listed];
+        float val = cellHistSum[cell * CELL_LIGHTS + listed];
         if (id == 0u || !(val > 0.0)) break;
-        ownIds[listed] = id;
-        ownVals[listed] = val;
+        ids[listed] = id;
+        vals[listed] = val;
         listedSum += val;
-        listed++;
     }
-
-    float hW = cellHistW[cell];
-    float hTotal = cellHistTotalSum[cell];
-    float weakestE = (listed == CELL_LIGHTS && hW > 1.0e-4) ? (ownVals[CELL_LIGHTS - 1u] / hW) : 0.0;
-
-    uint probeLightId;
-    bool hasProbe = (lightParams.x & 1) != 0 && findNeighborProbe(cell, ownIds, listed, weakestE, probeLightId) != 0u;
 
     uint packed[CELL_LIGHTS];
     for (uint i = 0u; i < CELL_LIGHTS; ++i) packed[i] = 0u;
-
-    float maxShare = clamp(intBitsToFloat(lightParams.y), 0.0, 1.0);
-    float share = 0.0;
-
-    if (listed == 0u) {
-        if (hasProbe) {
-            packed[0] = probeLightId | (CELL_PROB_SCALE << CELL_PROB_SHIFT);
-            share = min(0.25, maxShare);
-        }
-    } else {
-        uint keep = (hasProbe && listed == CELL_LIGHTS) ? (CELL_LIGHTS - 1u) : listed;
-        float keepSum = 0.0;
-        for (uint i = 0u; i < keep; ++i) keepSum += ownVals[i];
-
-        uint probeQ = hasProbe ? CELL_NEIGHBOR_PROBE_Q : 0u;
-        uint budget = CELL_PROB_SCALE - probeQ - keep;
-        uint used = 0u;
-        uint q[CELL_LIGHTS];
-        for (uint i = 0u; i < keep; ++i) {
-            uint slice = keepSum > 0.0
-                ? min(uint(floor((ownVals[i] / keepSum) * float(budget))), budget - used)
-                : 0u;
-            q[i] = 1u + slice;
-            used += slice;
-        }
-        q[0] += budget - used;
-        for (uint i = 0u; i < keep; ++i) {
-            packed[i] = (ownIds[i] & CELL_ID_MASK) | (q[i] << CELL_PROB_SHIFT);
-        }
-        if (hasProbe) {
-            packed[keep] = (probeLightId & CELL_ID_MASK) | (probeQ << CELL_PROB_SHIFT);
-        }
-        float explained = hTotal > 1.0e-12 ? clamp(listedSum / max(hTotal, listedSum), 0.0, 1.0) : 1.0;
-        share = explained * maxShare;
+    uint budget = CELL_PROB_SCALE - listed;
+    uint used = 0u;
+    for (uint i = 0u; i < listed; ++i) {
+        uint slice = min(uint(floor(vals[i] / listedSum * float(budget))), budget - used);
+        packed[i] = (ids[i] & CELL_ID_MASK) | ((1u + slice) << CELL_PROB_SHIFT);
+        used += slice;
     }
-
+    if (listed > 0u) packed[0] += (budget - used) << CELL_PROB_SHIFT;
     for (uint v = 0u; v < CELL_READ_VECS; ++v) {
-        uint b = v * 4u;
-        cellLightRead[cell * CELL_READ_VECS + v] = uvec4(packed[b], packed[b + 1u], packed[b + 2u], packed[b + 3u]);
+        cellLightRead[cell * CELL_READ_VECS + v] = uvec4(
+            packed[v * 4u], packed[v * 4u + 1u], packed[v * 4u + 2u], packed[v * 4u + 3u]
+        );
     }
-    cellShare[cell] = share;
+
+    float direct = cellHistDirect[cell];
+    cellShare[cell] = direct > 0.0 ? min(listedSum / direct, 1.0 - CELL_RELATIVE_ERROR) : 0.0;
 }
 
 void main() {
@@ -294,40 +170,31 @@ void main() {
         uint base = id * WORLD_GRID_BUCKET_SLOTS;
         uint word = id >> 1u;
         uint shift = (id & 1u) * 16u;
-        uint visitedMask = (atomicAnd(worldGridVisited[word], ~(0xFFFFu << shift)) >> shift) & 0xFFFFu;
-        uint occMask = (worldGridOccupied[word] >> shift) & 0xFFFFu;
-        if (occMask == 0u) return;
-        uint scan = occMask;
+        uint visited = (atomicAnd(worldGridVisited[word], ~(0xFFFFu << shift)) >> shift) & 0xFFFFu;
+        uint occ = (worldGridOccupied[word] >> shift) & 0xFFFFu;
         uint victim = WORLD_GRID_NONE;
-        uint victimSlot = 0u;
-        uint victimAge = 0u;
-        while (scan != 0u) {
-            uint i = uint(findLSB(scan));
-            scan &= scan - 1u;
+        uint vSlot = 0u;
+        uint vAge = 0u;
+        uint editCount = uint(editedSections[0].x);
+        for (uint s = occ; s != 0u; s &= s - 1u) {
+            uint i = uint(findLSB(s));
             uint cell = base + i;
-            if ((visitedMask & (1u << i)) != 0u) {
-                worldGridLastHit[cell] = frame;
-            }
+            if (editCount > 0u && insideEditedSection(cell, editCount)) forgetCell(cell);
+            if ((visited & (1u << i)) != 0u) worldGridLastHit[cell] = frame;
             uint age = frame - worldGridLastHit[cell];
-            if (age > victimAge) {
+            if (age > vAge) {
                 victim = cell;
-                victimSlot = i;
-                victimAge = age;
+                vSlot = i;
+                vAge = age;
             }
         }
-        if (occMask == 0xFFFFu && victim != WORLD_GRID_NONE) {
-            clearCellLights(victim);
-            worldGridKeys[victim] = WORLD_GRID_EMPTY;
-            atomicAnd(worldGridOccupied[word], ~(1u << (shift + victimSlot)));
+        if (occ == 0xFFFFu && victim != WORLD_GRID_NONE) {
+            evictCell(victim);
+            atomicAnd(worldGridOccupied[word], ~(1u << (shift + vSlot)));
         }
         return;
     }
-
-    if (id >= WORLD_GRID_CELLS) return;
-    if (worldGridKeys[id] == WORLD_GRID_EMPTY || worldGridLastHit[id] != frame) return;
-    if (resolvePhase == 1) {
-        mergeCellLights(id);
-    } else {
-        publishCellLights(id);
-    }
+    if (id >= WORLD_GRID_CELLS || worldGridKeys[id] == WORLD_GRID_EMPTY || worldGridLastHit[id] != frame) return;
+    if (resolvePhase == 1) mergeCell(id);
+    else publishCellLights(id);
 }

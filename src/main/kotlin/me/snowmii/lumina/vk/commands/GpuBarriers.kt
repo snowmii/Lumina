@@ -25,6 +25,21 @@ fun VkCommandBuffer.memoryBarrier(srcStage: Int, dstStage: Int, srcAccess: Int, 
     }
 }
 
+/** Records [record]'s transfer between shader work on [shaderStages], indirect argument reads included. */
+inline fun VkCommandBuffer.transferBetweenShaders(shaderStages: Int, record: () -> Unit) {
+    val stages = shaderStages or VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+    val shaderAccess = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT
+    memoryBarrier(
+        stages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        shaderAccess, VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+    )
+    record()
+    memoryBarrier(
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, stages,
+        VK10.VK_ACCESS_TRANSFER_WRITE_BIT, shaderAccess or VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+    )
+}
+
 fun VkCommandBuffer.bufferBarrier(
     buffer: Long, size: Long, srcStage: Int, dstStage: Int, srcAccess: Int, dstAccess: Int,
 ) {

@@ -9,411 +9,267 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "scene/relief_march.glsl"
 #include "scene/transmission.glsl"
 
-const uint MODE_REFLECTION_ALWAYS = 1u << 2;
-const bool reflectionAlways = (atMode & MODE_REFLECTION_ALWAYS) != 0u;
-
-layout(set = 0, binding = 27) buffer ProxyRequests {
-    uint proxyRequests[];
-};
-
-float worldPosToClipDepth(vec3 pos) {
-    vec4 clip = projection * vec4(transpose(mat3(viewToWorld)) * (pos - cameraOffset.xyz), 1.0);
-    return clip.w > 0.0 ? clip.z / clip.w : 0.0;
-}
-
-float reliefDepth() {
-    return reliefEnabled ? float((uint(samplingInfo.x) >> 8u) & 0xFFu) * (MAX_RELIEF_DEPTH / 255.0) : 0.0;
-}
-
-uint workgroupStride() {
-    return (gl_NumWorkGroups.x * gl_NumWorkGroups.y) << 6u;
-}
-
-void flagProxySlot(uint slotId) {
-    uint word = slotId >> 5u;
-    uint bit = 1u << (slotId & 31u);
-    if ((proxyRequests[word] & bit) == 0u) atomicOr(proxyRequests[word], bit);
-}
-
-void flagProxySlotWarp(uint slotId) {
-    if (subgroupAllEqual(slotId)) {
-        if (subgroupElect()) flagProxySlot(slotId);
-    } else {
-        flagProxySlot(slotId);
-    }
-}
-
-void storePrimaryMiss(uint stride, uint pixelSlot, uint flags, uint code) {
-    primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (code & PRIMARY_HIT_CODE_MASK) | flags;
-}
-
-void storePrimaryHit(
-    uint stride, uint pixelSlot, uint flags, uint geomIndex, uint primIndex, vec2 bary, uint reliefNormal, float t
-) {
-    if (reliefNormal != NO_RELIEF_NORMAL) {
-        flags |= PATH_HAS_RELIEF_NORMAL;
-        primaryHits[PRIMARY_RELIEF_NORMAL * stride + pixelSlot] = reliefNormal;
-    }
-    primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (geomIndex & PRIMARY_HIT_CODE_MASK) | flags;
-    primaryHits[PRIMARY_PRIM * stride + pixelSlot] = primIndex;
-    primaryHits[PRIMARY_BARY * stride + pixelSlot] = packSnorm2x16(bary);
-    primaryHits[PRIMARY_T * stride + pixelSlot] = floatBitsToUint(t);
-}
-
 const uint DIEL_IN_MEDIUM = 1u;
 const uint DIEL_HAD_TIR = 2u;
 const uint DIEL_CROSSED = 4u;
-const uint DIEL_HAD_DIELECTRIC = 8u;
+const uint DIEL_HAD_DIEL = 8u;
 const uint DIEL_REFL_VALID = 16u;
-const uint DIEL_REFL_IN_MEDIUM = 32u;
+const uint DIEL_REFL_IN_MED = 32u;
 
 struct DielectricState {
-    vec3 origin;
-    vec3 dir;
+    vec3 origin, dir, reflOrigin;
     uvec3 colorHalf;
-    uint glassVolumeTintPacked;
-    uint iorReflLumHalf;
-    float maxDist;
-    float coneWidth;
-    float unfolded;
-    float apparent;
-    uint seed;
-    uint bits;
-    uint crossings;
-    vec3 reflOrigin;
-    uint reflDir;
-    uint reflConeUnfolded;
-    uint reflVertex;
-    float glassDepth;
+    uint glassTint, iorLum, reflDirOct, reflConeUnf, seed, bits;
+    float maxDist, coneWidth, unfolded, apparent, glassDepth;
 };
 
-vec3 unpackStateThroughput(uvec3 c) {
+vec3 unpackTp(uvec3 c) {
     return vec3(unpackHalf2x16(c.x), unpackHalf2x16(c.z).x);
 }
 
-vec3 unpackStateReflWeight(uvec3 c) {
+vec3 unpackRw(uvec3 c) {
     return vec3(unpackHalf2x16(c.y), unpackHalf2x16(c.z).y);
 }
 
-void packStateThroughput(inout uvec3 c, vec3 v) {
-    vec3 clamped = clamp(v, vec3(-65504.0), vec3(65504.0));
-    c.x = packHalf2x16(clamped.xy);
-    c.z = (c.z & 0xFFFF0000u) | (packHalf2x16(vec2(clamped.z, 0.0)) & 0xFFFFu);
+void packTp(inout uvec3 c, vec3 v) {
+    vec3 k = clamp(v, -HALF_MAX, HALF_MAX);
+    c.x = packHalf2x16(k.xy);
+    c.z = (c.z & 0xFFFF0000u) | (packHalf2x16(vec2(k.z, 0.0)) & 0xFFFFu);
 }
 
-void packStateReflWeight(inout uvec3 c, vec3 v) {
-    vec3 clamped = clamp(v, vec3(-65504.0), vec3(65504.0));
-    c.y = packHalf2x16(clamped.xy);
-    c.z = (c.z & 0xFFFFu) | (packHalf2x16(vec2(0.0, clamped.z)) & 0xFFFF0000u);
+void packRw(inout uvec3 c, vec3 v) {
+    vec3 k = clamp(v, -HALF_MAX, HALF_MAX);
+    c.y = packHalf2x16(k.xy);
+    c.z = (c.z & 0xFFFFu) | (packHalf2x16(vec2(0.0, k.z)) & 0xFFFF0000u);
 }
 
-DielectricState initDielectricState(vec3 eye, vec3 dir, float maxDist, bool startInWater, uint seed) {
-    DielectricState st;
-    st.origin = eye;
-    st.dir = dir;
-    st.colorHalf = uvec3(packHalf2x16(vec2(1.0)), 0u, packHalf2x16(vec2(1.0, 0.0)));
-    st.glassVolumeTintPacked = 0xFFFFFFFFu;
-    st.iorReflLumHalf = packHalf2x16(vec2(startInWater ? WATER_IOR : 1.0, 0.0));
-    st.maxDist = maxDist;
-    st.coneWidth = 1.0e-5;
-    st.unfolded = 0.0;
-    st.apparent = 0.0;
-    st.seed = seed;
-    st.bits = startInWater ? (DIEL_IN_MEDIUM | DIEL_REFL_IN_MEDIUM) : 0u;
-    st.crossings = 0u;
-    st.reflOrigin = vec3(0.0);
-    st.reflDir = 0u;
-    st.reflConeUnfolded = 0u;
-    st.reflVertex = 0u;
-    st.glassDepth = 0.0;
-    return st;
-}
-
-bool stepDielectric(SceneHit hit, float coneSpread, inout DielectricState st) {
-    vec2 iorReflLum = unpackHalf2x16(st.iorReflLumHalf);
-    float mediumIor = iorReflLum.x;
-    float reflSumLum = iorReflLum.y;
-    float cameraIor = cameraInWater() ? WATER_IOR : 1.0;
-    st.unfolded += hit.t;
-    st.apparent += hit.t * cameraIor / mediumIor;
-    st.maxDist -= hit.t;
-    st.bits |= DIEL_CROSSED;
-    st.crossings++;
-
-    bool prevInMedium = (st.bits & DIEL_IN_MEDIUM) != 0u;
-    bool inMedium = prevInMedium;
-    bool hadTir = (st.bits & DIEL_HAD_TIR) != 0u;
-    vec3 throughput = unpackStateThroughput(st.colorHalf);
-    vec3 glassVolumeTint = unpackUnorm4x8(st.glassVolumeTintPacked).rgb;
-    MaterialAtlasInfo unusedAtlas;
-    bool hitTerrainDielectric;
-    vec3 hitPos, candOrigin, candDir, candWeight;
-    bool reflected;
-    bool ok = stepInterfaceCommon(
-        hit, coneSpread, false, false, unusedAtlas, st.origin, st.dir, throughput, glassVolumeTint,
-        st.coneWidth, mediumIor, inMedium, hadTir, st.seed,
-        hitTerrainDielectric, hitPos, candOrigin, candDir, candWeight, reflected
-    );
-    packStateThroughput(st.colorHalf, throughput);
-    st.glassVolumeTintPacked = packUnorm4x8(vec4(clamp(glassVolumeTint, vec3(0.0), vec3(1.0)), 1.0));
-    if (inMedium) st.bits |= DIEL_IN_MEDIUM; else st.bits &= ~DIEL_IN_MEDIUM;
-    if (hadTir) st.bits |= DIEL_HAD_TIR;
-    if (hitTerrainDielectric && (st.bits & DIEL_HAD_DIELECTRIC) == 0u) {
-        st.glassDepth = worldPosToClipDepth(hitPos);
-        st.bits |= DIEL_HAD_DIELECTRIC;
-    }
-    float candLum = luminance(candWeight);
-    if (candLum > 0.0) {
-        float newSum = reflSumLum + candLum;
-        bool reflValid = (st.bits & DIEL_REFL_VALID) != 0u;
-        if (!reflValid || nextFloat(st.seed) * newSum < candLum) {
-            if (!noBounces) {
-                st.reflOrigin = candOrigin;
-                st.reflDir = encodeOctDirection(candDir);
-                st.reflConeUnfolded = packHalf2x16(vec2(st.coneWidth, min(st.unfolded, SPECULAR_SKY_DISTANCE)));
-                packStateReflWeight(st.colorHalf, candWeight * (newSum / candLum));
-            }
-            if (prevInMedium) st.bits |= DIEL_REFL_IN_MEDIUM; else st.bits &= ~DIEL_REFL_IN_MEDIUM;
-            st.reflVertex = st.crossings;
-        } else if (!noBounces) {
-            packStateReflWeight(st.colorHalf, unpackStateReflWeight(st.colorHalf) * (newSum / reflSumLum));
-        }
-        st.bits |= DIEL_REFL_VALID;
-        reflSumLum = newSum;
-    }
-    st.iorReflLumHalf = packHalf2x16(vec2(mediumIor, min(reflSumLum, 65504.0)));
-    return ok && st.maxDist > 0.0001;
-}
-
-// Decides whether a hit on a relief-mapped (parallax) face should be ignored because the ray passes through
-// the heightfield. Returns true to skip the lid and re-trace; otherwise may refine hit (t, bary, normal) to the
-// relief surface. Also returns false when the march ran out of budget (keep the flat lid).
 bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float coneSpread, float maxReliefD) {
-    // Early-outs: only front-facing block triangles with a relief mode and enough visible depth qualify.
     if (hit.kind != HIT_TRIANGLE || hit.isFeature || hit.dielectric) return false;
     GeometryInfo geom = geometry[hit.geomIndex];
     if (geom.recordsAddress == uvec2(0u)) return false;
+
     TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex);
-    uvec4 uvFlags = rec.uvFlags;
-    uint rMode = (uvFlags.w >> TRI_RELIEF_MODE_SHIFT) & TRI_RELIEF_MODE_MASK;
-    if ((uvFlags.w & 3u) != 0u || rMode == RELIEF_MODE_NONE) return false;
-    if (dot(decodeOctDirection(rec.frame.x), dir) >= 0.0) return false;
+    uint rMode = (rec.uvFlags.w >> TRI_RELIEF_MODE_SHIFT) & TRI_RELIEF_MODE_MASK;
+    if ((rec.uvFlags.w & 3u) != 0u || rMode == RELIEF_MODE_NONE || dot(decodeOctDirection(rec.frame.x), dir) >= 0.0) {
+        return false;
+    }
 
     float footprint = coneWidth + hit.t * coneSpread;
-    float effReliefD = reliefEffectiveDepth(maxReliefD, footprint);
-    if (effReliefD <= 0.0) return false;
+    float effD = reliefEffectiveDepth(maxReliefD, footprint);
+    if (effD <= 0.0) return false;
 
-    // Locate the sprite's material texels in the atlas and build the face's tangent frame.
-    vec2 uv0 = decodeRecordUv(uvFlags.x);
-    vec2 uv1 = decodeRecordUv(uvFlags.y);
-    vec2 uv2 = decodeRecordUv(uvFlags.z);
+    vec2 uv0 = decodeRecordUv(rec.uvFlags.x);
+    vec2 uv1 = decodeRecordUv(rec.uvFlags.y);
+    vec2 uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uvMin = min(uv0, min(uv1, uv2));
     vec2 uvMax = max(uv0, max(uv1, uv2));
-    vec2 blockAtlasSize = vec2(textureSize(sampler2D(textures[0], tracerTextureSampler), 0));
+    vec2 atlasSz = vec2(textureSize(sampler2D(textures[0], tracerTextureSampler), 0));
     MaterialAtlasInfo matAtlas = loadMaterialAtlasInfo();
     ivec2 matDelta;
-    if (!lookupMaterialDelta(matAtlas, uvMin + 0.5 / blockAtlasSize, matDelta)) return false;
+    if (!lookupMaterialDelta(matAtlas, uvMin + 0.5 / atlasSz, matDelta)) return false;
 
-    vec3 lidNormal, tangent, bitangent;
-    buildFaceFrame(rec.frame, uvFlags.w, -dir, lidNormal, tangent, bitangent);
-    float nDotIn = -dot(dir, lidNormal);
+    vec3 lidN, tangent, bitangent;
+    buildFaceFrame(rec.frame, rec.uvFlags.w, -dir, lidN, tangent, bitangent);
+    float nDotIn = -dot(dir, lidN);
     if (nDotIn <= 1.0e-5) return false;
 
-    // Ray in sprite-texel space: xy step per unit of lid-normal travel, z is depth step (1 / depth range).
-    ivec2 spriteSize = max(ivec2(round((uvMax - uvMin) * blockAtlasSize)), ivec2(1));
+    ivec2 spriteSz = max(ivec2(round((uvMax - uvMin) * atlasSz)), ivec2(1));
     ivec2 matOrigin = ivec2(round(uvMin * vec2(matAtlas.grid.xy))) + matDelta;
-    int mip = reliefMipLevel(matOrigin, spriteSize, footprint, nDotIn, int(matAtlas.maxLod));
+    int mip = reliefMipLevel(matOrigin, spriteSz, footprint, nDotIn, int(matAtlas.maxLod));
     ivec2 mipOrigin = matOrigin >> mip;
-    ivec2 mipSize = spriteSize >> mip;
-    vec2 uv = uv0 * (1.0 - hit.bary.x - hit.bary.y) + uv1 * hit.bary.x + uv2 * hit.bary.y;
-    vec2 localUv = clamp((uv - uvMin) / max(uvMax - uvMin, vec2(1.0e-6)), vec2(0.0), vec2(1.0));
+    ivec2 mipSz = spriteSz >> mip;
+
+    vec2 hitUv = uv0 * (1.0 - hit.bary.x - hit.bary.y) + uv1 * hit.bary.x + uv2 * hit.bary.y;
+    vec2 localUv = clamp((hitUv - uvMin) / max(uvMax - uvMin, vec2(1.0e-6)), 0.0, 1.0);
     vec3 vAxis = -bitangent;
-    vec3 rStep = vec3(
-        dot(dir, tangent) * float(mipSize.x),
-        dot(dir, vAxis) * float(mipSize.y),
-        nDotIn / effReliefD
-    );
-    uint openEdges = (uvFlags.w >> TRI_RELIEF_OPEN_SHIFT) & TRI_RELIEF_OPEN_MASK;
+    vec3 rStep = vec3(dot(dir, tangent) * float(mipSz.x), dot(dir, vAxis) * float(mipSz.y), nDotIn / effD);
+    uint openEdges = (rec.uvFlags.w >> TRI_RELIEF_OPEN_SHIFT) & TRI_RELIEF_OPEN_MASK;
     bool smoothMode = rMode == RELIEF_MODE_SMOOTH;
+
     ReliefHit rHit = reliefMarch(
-        materialAtlas, mipOrigin, mipSize, mip,
-        vec3(localUv * vec2(mipSize), 0.0), rStep, openEdges, smoothMode, (1.0 / rStep.z) + 1.0e-5
+        materialAtlas, mipOrigin, mipSz, mip,
+        vec3(localUv * vec2(mipSz), 0.0), rStep, openEdges, smoothMode, (1.0 / rStep.z) + 1.0e-5
     );
     if (rHit.budget) return false;
     if (!rHit.hit) return true;
 
-    // Hit: replace the lid hit with the relief hit, recomputing normal, barycentrics (from UV) and distance.
-    hit.reliefNormal = encodeOctDirection(smoothMode
-        ? reliefSmoothNormal(materialAtlas, mipOrigin, mipSize, mip, rHit.texel, openEdges, effReliefD, tangent, vAxis, lidNormal)
-        : reliefWallNormal(rHit.wallCode, tangent, vAxis, lidNormal));
-    vec2 hitUv = mix(uvMin, uvMax, rHit.texel / vec2(mipSize));
-    hit.bary = inverse(mat2(uv1 - uv0, uv2 - uv0)) * (hitUv - uv0);
-    // Past a closed edge the hit lies inside the neighbouring block, which at an inner corner is solid with culled
-    // faces: rays leaving from there would escape through it. Such hits move back onto this face's side of the edge.
-    float faceExit = reliefEdgeExit(localUv * vec2(mipSize), rStep.xy, vec2(mipSize), TRI_RELIEF_OPEN_MASK);
-    hit.t += rHit.dt <= faceExit
-        ? rHit.dt
-        : max(faceExit - RAY_ORIGIN_EPSILON / length(rStep.xy / vec2(mipSize)), 0.0);
+    vec3 hitNormal = smoothMode
+        ? reliefSmoothNormal(materialAtlas, mipOrigin, mipSz, mip, rHit.texel, openEdges, effD, tangent, vAxis, lidN)
+        : reliefWallNormal(rHit.wallCode, tangent, vAxis, lidN);
+    hit.reliefNormal = encodeOctDirection(hitNormal);
+    hit.bary = inverse(mat2(uv1 - uv0, uv2 - uv0)) * (mix(uvMin, uvMax, rHit.texel / vec2(mipSz)) - uv0);
+    float faceExit = reliefEdgeExit(localUv * vec2(mipSz), rStep.xy, vec2(mipSz), TRI_RELIEF_OPEN_MASK);
+    hit.t += rHit.dt <= faceExit ? rHit.dt : max(faceExit - RAY_ORIGIN_EPSILON / length(rStep.xy / vec2(mipSz)), 0.0);
     return false;
 }
 
-// Nearest hit with relief handling: when a ray passes through a relief lid, re-query just past it
-// (next representable float after t) until a real surface is found.
-SceneHit traceNearest(
-    vec3 origin,
-    vec3 dir,
-    float maxDist,
-    float coneWidth,
-    float coneSpread,
-    float maxReliefD,
-    bool inMedium,
-    uint instanceMask
-) {
-    SceneHit hit = queryNearest(origin, dir, 0.0, maxDist, inMedium, instanceMask);
-#ifdef PATH_CAMERA_PASS
-    if (!reliefEnabled || maxReliefD <= 0.0) return hit;
-    while (reliefPassesThrough(hit, dir, coneWidth, coneSpread, maxReliefD)) {
-        float pastLid = uintBitsToFloat(floatBitsToUint(hit.t) + 1u);
-        hit = queryNearest(origin, dir, pastLid, maxDist, inMedium, instanceMask);
-    }
-#endif
-    return hit;
-}
+bool stepDielectric(SceneHit hit, float coneSpread, inout DielectricState st) {
+    vec2 iorLum = unpackHalf2x16(st.iorLum);
+    st.unfolded += hit.t;
+    st.apparent += hit.t * (cameraInWater() ? WATER_IOR : 1.0) / iorLum.x;
+    st.maxDist -= hit.t;
 
-void traceDielectricChain(float coneSpread, inout DielectricState st, out SceneHit hit) {
-    for (;;) {
-        uint mask = (st.bits & DIEL_HAD_TIR) != 0u ? 0xFFu : INSTANCE_MASK_CAMERA;
-        hit = traceNearest(
-            st.origin, st.dir, st.maxDist, st.coneWidth, coneSpread,
-            reliefDepth(), (st.bits & DIEL_IN_MEDIUM) != 0u, mask
-        );
-#ifdef TRACE_PROXIES
-        if (hit.kind == HIT_PROXY || (hit.kind == HIT_TRIANGLE && !hit.isFeature)) {
-            flagProxySlotWarp(hit.instanceId);
+    bool prevInMed = (st.bits & DIEL_IN_MEDIUM) != 0u;
+    uint crossings = ((st.bits >> 8u) & 0xFFu) + 1u;
+    st.bits = (st.bits & ~0xFF00u) | (crossings << 8u) | DIEL_CROSSED;
+
+    InterfaceStep s = InterfaceStep(
+        st.origin, st.dir, unpackTp(st.colorHalf), unpackUnorm4x8(st.glassTint).rgb,
+        st.coneWidth, iorLum.x, prevInMed, (st.bits & DIEL_HAD_TIR) != 0u, st.seed
+    );
+    MaterialAtlasInfo unusedAtlas;
+    InterfaceOutcome ev;
+    bool ok = stepInterface(hit, coneSpread, false, false, unusedAtlas, s, ev);
+
+    st.origin = s.origin;
+    st.dir = s.dir;
+    st.coneWidth = s.coneWidth;
+    st.seed = s.seed;
+    packTp(st.colorHalf, s.throughput);
+    st.glassTint = packUnorm4x8(vec4(clamp(s.glassVolumeTint, 0.0, 1.0), 1.0));
+    st.bits = (st.bits & ~(DIEL_IN_MEDIUM | DIEL_HAD_TIR))
+        | (s.inMedium ? DIEL_IN_MEDIUM : 0u)
+        | (s.hadTir ? DIEL_HAD_TIR : 0u);
+
+    if (ev.hitTerrainDielectric && (st.bits & DIEL_HAD_DIEL) == 0u) {
+        vec4 clip = projection * vec4(transpose(mat3(viewToWorld)) * (ev.hitPos - cameraOffset.xyz), 1.0);
+        st.glassDepth = clip.w > 0.0 ? clip.z / clip.w : 0.0;
+        st.bits |= DIEL_HAD_DIEL;
+    }
+
+    float candLum = luminance(ev.candWeight);
+    if (candLum > 0.0) {
+        float newSum = iorLum.y + candLum;
+        if ((st.bits & DIEL_REFL_VALID) == 0u || nextFloat(st.seed) * newSum < candLum) {
+            if (!noBounces) {
+                st.reflOrigin = ev.candOrigin;
+                st.reflDirOct = encodeOctDirection(ev.candDir);
+                st.reflConeUnf = packHalf2x16(vec2(st.coneWidth, min(st.unfolded, SPECULAR_SKY_DISTANCE)));
+                packRw(st.colorHalf, ev.candWeight * (newSum / candLum));
+            }
+            st.bits = (st.bits & ~(DIEL_REFL_IN_MED | 0xFF0000u))
+                | (prevInMed ? DIEL_REFL_IN_MED : 0u)
+                | (crossings << 16u);
+        } else if (!noBounces) {
+            packRw(st.colorHalf, unpackRw(st.colorHalf) * (newSum / iorLum.y));
         }
-#endif
-        if (hit.kind != HIT_TRIANGLE || !hit.dielectric) return;
-        bool budgetLeft = int(st.crossings) < totalBounceLimit();
-        if (!budgetLeft || !stepDielectric(hit, coneSpread, st)) {
-            hit.kind = HIT_MISS;
-            packStateThroughput(st.colorHalf, vec3(0.0));
-            return;
-        }
-    }
-}
-
-void appendReflectionRay(bool emit, ContinuationRay ray, uint stride) {
-    if (noBounces) return;
-    uvec4 ballot = subgroupBallot(emit);
-    uint count = subgroupBallotBitCount(ballot);
-    if (count == 0u) return;
-    uint base = 0u;
-    if (subgroupElect()) base = atomicAdd(primaryHits[reflTraceCountWord(stride)], count);
-    uint entry = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
-    if (emit) storeContinuationRay(reflQueueVec4Base(stride), entry, ray);
-}
-
-float dielectricClipDepth(float viewDirZ, SceneHit hit, DielectricState st) {
-    if ((st.bits & DIEL_CROSSED) == 0u) {
-        if (hit.kind != HIT_TRIANGLE) return 0.0;
-        return viewZToClipDepth(viewEyeOffset.z + viewDirZ * hit.t);
-    }
-    if ((st.bits & DIEL_HAD_TIR) != 0u) {
-        float dist = hit.kind == HIT_TRIANGLE ? min(st.unfolded + hit.t, SPECULAR_SKY_DISTANCE) : SPECULAR_SKY_DISTANCE;
-        return viewZToClipDepth(viewEyeOffset.z + viewDirZ * dist);
-    }
-    if (hit.kind == HIT_TRIANGLE) {
-        float cameraIor = cameraInWater() ? WATER_IOR : 1.0;
-        float mediumIor = unpackHalf2x16(st.iorReflLumHalf).x;
-        float apparentDist = min(st.apparent + hit.t * cameraIor / mediumIor, SPECULAR_SKY_DISTANCE);
-        return viewZToClipDepth(viewEyeOffset.z + viewDirZ * apparentDist);
-    }
-    return 0.0;
-}
-
-void writeResolvedCameraHit(
-    uint stride,
-    uint pixelSlot,
-    ivec2 pixel,
-    float viewDirZ,
-    SceneHit hit,
-    DielectricState st,
-    out bool reflects,
-    out ContinuationRay reflRay
-) {
-    bool crossed = (st.bits & DIEL_CROSSED) != 0u;
-    uint flags = ((st.bits & DIEL_IN_MEDIUM) != 0u ? PATH_IN_MEDIUM : 0u)
-        | (crossed ? (PATH_CAMERA_DIELECTRIC | (((st.crossings - 1u) & PATH_CROSSINGS_MASK) << PATH_CAMERA_CROSSINGS_SHIFT)) : 0u);
-    float reflSumLum = unpackHalf2x16(st.iorReflLumHalf).y;
-
-    reflects = false;
-    if (!noBounces && (st.bits & DIEL_REFL_VALID) != 0u) {
-        vec3 reflWeight = unpackStateReflWeight(st.colorHalf);
-        float p = reflectionAlways ? 1.0 : clamp(reflSumLum, 0.0, 1.0);
-        int reflBounceLimit = totalBounceLimit() + 1 - int(st.reflVertex);
-        reflects = p > 0.0 && reflBounceLimit > 0 && finiteVec3(reflWeight) && nextFloat(st.seed) < p;
-        if (reflects) {
-            flags |= PATH_HAS_REFL_BRANCH;
-            vec2 coneUnfolded = unpackHalf2x16(st.reflConeUnfolded);
-            reflRay = packContinuationRay(
-                pixel,
-                st.reflOrigin,
-                decodeOctDirection(st.reflDir),
-                reflWeight / p,
-                coneUnfolded.x,
-                pcgHash(st.seed),
-                reflBounceLimit,
-                (st.bits & DIEL_REFL_IN_MEDIUM) != 0u,
-                false,
-                rrGuides && stepSample() == 0u,
-                0xFFFFFFFFu,
-                0.0,
-                coneUnfolded.y,
-                (st.bits & DIEL_HAD_DIELECTRIC) != 0u ? st.glassDepth : 0.0,
-                max(traceParams.x, 0.001)
-            );
-        }
+        st.bits |= DIEL_REFL_VALID;
+        iorLum.y = newSum;
     }
 
-    if (crossed) {
-        vec3 hitPos = hit.kind == HIT_TRIANGLE ? st.origin + st.dir * hit.t : st.origin;
-        storeDielectricSide(
-            stride, pixelSlot, hitPos, st.dir, unpackStateThroughput(st.colorHalf),
-            st.coneWidth, st.seed, reflSumLum,
-            (st.bits & DIEL_HAD_DIELECTRIC) != 0u ? st.glassDepth : 0.0
-        );
-    }
-
-    if (hit.kind == HIT_PROXY) {
-        storePrimaryMiss(stride, pixelSlot, flags, PATH_CODE_PROXY);
-    } else if (hit.kind == HIT_TRIANGLE) {
-        storePrimaryHit(stride, pixelSlot, flags, hit.geomIndex, hit.primIndex, hit.bary, hit.reliefNormal, hit.t);
-    } else {
-        storePrimaryMiss(stride, pixelSlot, flags, PATH_CODE_MISS);
-    }
-
-    if (stepSample() == 0u && (rrGuides || overlayDepthEnabled())) {
-        imageStore(outputDepth, pixel, vec4(dielectricClipDepth(viewDirZ, hit, st)));
-    }
+    st.iorLum = packHalf2x16(vec2(s.mediumIor, min(iorLum.y, HALF_MAX)));
+    return ok && st.maxDist > 0.0001;
 }
 
 void main() {
-    ivec2 size = imageSize(outputColor);
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    bool inBounds = all(lessThan(pixel, size));
+    if (depthOnly) {
+        ivec2 size = imageSize(outputDepth);
+        if (any(greaterThanEqual(pixel, size))) return;
+        vec3 vd = cameraViewDir((vec2(pixel) + 0.5) / vec2(size));
+        SceneHit h = queryNearest(cameraEye(), mat3(viewToWorld) * vd, 0.0, traceParams.x, false, INSTANCE_MASK_CAMERA);
+        imageStore(outputDepth, pixel, vec4(h.kind == HIT_MISS ? 0.0 : viewZToClipDepth(viewEyeOffset.z + vd.z * h.t)));
+        return;
+    }
+
+    ivec2 size = imageSize(outputColor);
+    uint stride = (gl_NumWorkGroups.x * gl_NumWorkGroups.y) << 6u;
     bool emitRefl = false;
     ContinuationRay reflRay;
-    uint stride = workgroupStride();
-    if (inBounds) {
+
+    if (all(lessThan(pixel, size))) {
         uint seed;
         vec3 eye, dir;
         float viewDirZ;
         initCameraRay(pixel, size, seed, eye, dir, viewDirZ);
         float coneSpread = cameraConeSpread(size);
-        DielectricState st = initDielectricState(eye, dir, max(traceParams.x, 0.001), cameraInWater(), seed);
+        float maxReliefD = reliefEnabled ? float((uint(samplingInfo.x) >> 8u) & 0xFFu) * (MAX_RELIEF_DEPTH / 255.0) : 0.0;
+        bool inWater = cameraInWater();
+
+        DielectricState st = DielectricState(
+            eye, dir, vec3(0.0),
+            uvec3(packHalf2x16(vec2(1.0)), 0u, packHalf2x16(vec2(1.0, 0.0))),
+            0xFFFFFFFFu, packHalf2x16(vec2(inWater ? WATER_IOR : 1.0, 0.0)), 0u, 0u, seed,
+            inWater ? DIEL_IN_MEDIUM : 0u,
+            max(traceParams.x, 0.001), 1.0e-5, 0.0, 0.0, 0.0
+        );
+
         SceneHit hit;
-        traceDielectricChain(coneSpread, st, hit);
-        writeResolvedCameraHit(stride, workgroupTilePixel(), pixel, viewDirZ, hit, st, emitRefl, reflRay);
+        for (;;) {
+            uint mask = (st.bits & DIEL_HAD_TIR) != 0u ? 0xFFu : INSTANCE_MASK_CAMERA;
+            bool inMed = (st.bits & DIEL_IN_MEDIUM) != 0u;
+            hit = queryNearest(st.origin, st.dir, 0.0, st.maxDist, inMed, mask);
+            if (reliefEnabled && maxReliefD > 0.0) {
+                while (reliefPassesThrough(hit, st.dir, st.coneWidth, coneSpread, maxReliefD)) {
+                    hit = queryNearest(st.origin, st.dir, uintBitsToFloat(floatBitsToUint(hit.t) + 1u), st.maxDist, inMed, mask);
+                }
+            }
+            if (hit.kind == HIT_PROXY || (hit.kind == HIT_TRIANGLE && !hit.isFeature)) requestSection(hit.instanceId);
+            if (hit.kind != HIT_TRIANGLE || !hit.dielectric) break;
+            if (int((st.bits >> 8u) & 0xFFu) >= totalBounceLimit() || !stepDielectric(hit, coneSpread, st)) {
+                hit.kind = HIT_MISS;
+                packTp(st.colorHalf, vec3(0.0));
+                break;
+            }
+        }
+
+        uint pixelSlot = workgroupTilePixel();
+        bool crossed = (st.bits & DIEL_CROSSED) != 0u;
+        uint crossings = (st.bits >> 8u) & 0xFFu;
+        uint flags = ((st.bits & DIEL_IN_MEDIUM) != 0u ? PATH_IN_MEDIUM : 0u)
+            | (crossed ? PATH_CAMERA_DIELECTRIC | (((crossings - 1u) & 0xFu) << PATH_CAMERA_CROSSINGS_SHIFT) : 0u);
+        vec2 iorLum = unpackHalf2x16(st.iorLum);
+        float glassDepth = (st.bits & DIEL_HAD_DIEL) != 0u ? st.glassDepth : 0.0;
+
+        if (!noBounces && (st.bits & DIEL_REFL_VALID) != 0u) {
+            float p = reflectionAlways ? 1.0 : clamp(iorLum.y, 0.0, 1.0);
+            vec3 rw = unpackRw(st.colorHalf);
+            int reflLimit = totalBounceLimit() + 1 - int((st.bits >> 16u) & 0xFFu);
+            emitRefl = p > 0.0 && reflLimit > 0 && finiteVec3(rw) && nextFloat(st.seed) < p;
+            if (emitRefl) {
+                flags |= PATH_HAS_REFL_BRANCH;
+                vec2 cu = unpackHalf2x16(st.reflConeUnf);
+                reflRay = packContinuationRay(
+                    pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, pcgHash(st.seed),
+                    reflLimit, (st.bits & DIEL_REFL_IN_MED) != 0u, false, rrGuides && stepSample() == 0u,
+                    0xFFFFFFFFu, false, false, 0.0, cu.y, glassDepth, 0.0, 0.0, max(traceParams.x, 0.001)
+                );
+            }
+        }
+
+        if (crossed) {
+            storeDielectricSide(
+                stride, pixelSlot, hit.kind == HIT_TRIANGLE ? st.origin + st.dir * hit.t : st.origin,
+                st.dir, unpackTp(st.colorHalf), st.coneWidth, st.seed, iorLum.y, glassDepth
+            );
+        }
+
+        if (hit.kind == HIT_TRIANGLE) {
+            if (hit.reliefNormal != NO_RELIEF_NORMAL) {
+                flags |= PATH_HAS_RELIEF_NORMAL;
+                primaryHits[PRIMARY_RELIEF_NORMAL * stride + pixelSlot] = hit.reliefNormal;
+            }
+            primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (hit.geomIndex & PRIMARY_HIT_CODE_MASK) | flags;
+            primaryHits[PRIMARY_PRIM * stride + pixelSlot] = hit.primIndex;
+            primaryHits[PRIMARY_BARY * stride + pixelSlot] = packSnorm2x16(hit.bary);
+            primaryHits[PRIMARY_T * stride + pixelSlot] = floatBitsToUint(hit.t);
+        } else {
+            uint code = hit.kind == HIT_PROXY ? PATH_CODE_PROXY : PATH_CODE_MISS;
+            primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (code & PRIMARY_HIT_CODE_MASK) | flags;
+        }
+
+        if (stepSample() == 0u && (rrGuides || overlayDepthEnabled())) {
+            float d = -1.0;
+            if (!crossed) {
+                d = hit.kind == HIT_TRIANGLE ? hit.t : -1.0;
+            } else if ((st.bits & DIEL_HAD_TIR) != 0u) {
+                d = hit.kind == HIT_TRIANGLE ? min(st.unfolded + hit.t, SPECULAR_SKY_DISTANCE) : SPECULAR_SKY_DISTANCE;
+            } else if (hit.kind == HIT_TRIANGLE) {
+                d = min(st.apparent + hit.t * (inWater ? WATER_IOR : 1.0) / iorLum.x, SPECULAR_SKY_DISTANCE);
+            }
+            imageStore(outputDepth, pixel, vec4(d >= 0.0 ? viewZToClipDepth(viewEyeOffset.z + viewDirZ * d) : 0.0));
+        }
     }
-    appendReflectionRay(emitRefl, reflRay, stride);
+
+    appendContinuationRay(emitRefl, reflRay, 37u * stride + 4u, (25u * stride) >> 2u);
 }

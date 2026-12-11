@@ -150,8 +150,9 @@ fun captureSectionQuads(
     rain: RainProbe = RainProbe.NEVER,
     reliefMode: ReliefMode = LuminaConfig.reliefMode,
     reliefSprites: ReliefSpriteTable = PbrMaterialAtlases.reliefSprites,
+    isWaterUv: (Float, Float) -> Boolean = PbrMaterialAtlases::isWater,
     walkQuads: (SectionQuadConsumer) -> Unit,
-) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, reliefMode, reliefSprites, walkQuads)
+) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, reliefMode, reliefSprites, isWaterUv, walkQuads)
 
 private fun captureSectionQuads(
     region: BlockAndTintGetter,
@@ -161,6 +162,7 @@ private fun captureSectionQuads(
     rain: RainProbe,
     reliefMode: ReliefMode,
     reliefSprites: ReliefSpriteTable,
+    isWaterUv: (Float, Float) -> Boolean,
     walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
     val builder = scratch.builder
@@ -177,7 +179,7 @@ private fun captureSectionQuads(
             val emits = coverage >= 0f
             val emission = if (emits) 1f else 0f
             val water = translucent &&
-                (PbrMaterialAtlases.isWater(uvs[0], uvs[1]) || PbrMaterialAtlases.isWater(uvs[4], uvs[5]))
+                (isWaterUv(uvs[0], uvs[1]) || isWaterUv(uvs[4], uvs[5]))
             if (translucent && !water && isOccupiedGlassFace(
                     region,
                     origin,
@@ -186,7 +188,13 @@ private fun captureSectionQuads(
                     scratch.pos,
                 )
             ) return@SectionQuadConsumer
-            if (water) colors.fill(1f)
+            if (water) {
+                val front = frontState(region, origin, vertices, cells, true, scratch.pos)
+                if (front != null && (TerrainBlockRules.isGlassCube(front) || TerrainBlockRules.isWater(front))) {
+                    return@SectionQuadConsumer
+                }
+                colors.fill(1f)
+            }
             val cutout = layer == ChunkSectionLayer.CUTOUT
             if (cutout && isInsetFacingOccluder(region, origin, vertices, cells, scratch.pos, checkOpposite = false)) {
                 return@SectionQuadConsumer
@@ -365,6 +373,41 @@ private fun isOccupiedGlassFace(
     }
 }
 
+private fun insetWaterFacesOutward(vertices: FloatArray, cells: QuadCells, dir: Direction): Boolean = when (dir) {
+    Direction.UP -> true
+    Direction.DOWN -> false
+    else -> {
+        val center = when (dir.axis) {
+            Direction.Axis.X -> (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
+            Direction.Axis.Z -> (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+            Direction.Axis.Y -> 0.5f
+        }
+        if (dir.axisDirection == Direction.AxisDirection.POSITIVE) center > 0.5f else center < 0.5f
+    }
+}
+
+private fun frontState(
+    region: BlockAndTintGetter,
+    origin: BlockPos,
+    vertices: FloatArray,
+    cells: QuadCells,
+    water: Boolean,
+    pos: BlockPos.MutableBlockPos,
+): BlockState? {
+    var fx = cells.fx
+    var fy = cells.fy
+    var fz = cells.fz
+    if (water && cells.flat) {
+        quadDominantDirection(vertices)?.let { dir ->
+            if (insetWaterFacesOutward(vertices, cells, dir)) {
+                fx += dir.stepX; fy += dir.stepY; fz += dir.stepZ
+            }
+        }
+    }
+    if (!inCaptureRegion(fx, fy, fz)) return null
+    return region.getBlockState(pos.set(origin.x + fx, origin.y + fy, origin.z + fz))
+}
+
 private fun faceFlags(
     region: BlockAndTintGetter,
     origin: BlockPos,
@@ -374,21 +417,11 @@ private fun faceFlags(
     water: Boolean,
     pos: BlockPos.MutableBlockPos,
 ): Int {
-    var flags = if (water) TriangleRecord.FLAG_WATER else 0
-    var fx = cells.fx
-    var fy = cells.fy
-    var fz = cells.fz
-    if (water && cells.flat) {
-        quadDominantDirection(vertices)?.let { dir ->
-            fx += dir.stepX; fy += dir.stepY; fz += dir.stepZ
-        }
-    }
-    if (!inCaptureRegion(fx, fy, fz)) return flags
-    pos.set(origin.x + fx, origin.y + fy, origin.z + fz)
-    val front = region.getBlockState(pos)
+    if (water) return TriangleRecord.FLAG_WATER
+    val front = frontState(region, origin, vertices, cells, false, pos) ?: return 0
     val frontWater = TerrainBlockRules.isWater(front)
-    if (frontWater) flags = flags or TriangleRecord.FLAG_SUBMERGED
-    if (!translucent || water) return flags
+    val flags = if (frontWater) TriangleRecord.FLAG_SUBMERGED else 0
+    if (!translucent) return flags
     return flags or glassFlags(region, origin, cells, front, frontWater, pos)
 }
 
@@ -540,6 +573,7 @@ internal fun captureSectionMeshes(
             rain,
             LuminaConfig.reliefMode,
             PbrMaterialAtlases.reliefSprites,
+            PbrMaterialAtlases::isWater,
         ) { consumer ->
             walkMeshQuads(results, scratch) { layer, _, _, vertices, uvs, colors, emission ->
                 consumer.accept(layer, vertices, uvs, colors, emission)

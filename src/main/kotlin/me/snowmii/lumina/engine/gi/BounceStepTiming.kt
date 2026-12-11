@@ -84,7 +84,7 @@ internal class BounceStepTiming(private val context: VulkanContext) : AutoClosea
         )
         private val PATH_ENDS = listOf(
             "sky", "glass-budget", "glass-stop", "no-geometry", "bounce-limit", "distance", "no-direction", "dark",
-            "roulette",
+            "roulette", "irradiance-cache",
         )
         private val PATH_EVENT_KINDS = listOf("diffuse", "rough-specular", "mirror", "glass")
         private const val PATH_END = 32

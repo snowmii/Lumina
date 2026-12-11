@@ -3,8 +3,7 @@ package me.snowmii.lumina.frame
 import net.minecraft.SharedConstants
 
 class RainWetness {
-    var value = 0f
-        private set
+    private var value = 0f
     private var lastGameTick = Long.MIN_VALUE
 
     fun update(rainLevel: Float, gameTick: Long, wettingSeconds: Float, dryingSeconds: Float): Float {

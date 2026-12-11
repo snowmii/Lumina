@@ -61,6 +61,7 @@ internal object ReferenceScenario {
         "spp" to ({ LuminaConfig.samplesPerPixel } to { v -> LuminaConfig.samplesPerPixel = v.toInt() }),
         "mipBias" to ({ LuminaConfig.mipBias } to { v -> LuminaConfig.mipBias = v.flag() }),
         "roulette" to ({ LuminaConfig.russianRoulette } to { v -> LuminaConfig.russianRoulette = v.flag() }),
+        "irradianceCache" to ({ LuminaConfig.irradianceCache } to { v -> LuminaConfig.irradianceCache = v.flag() }),
         "reflguides" to ({ LuminaConfig.reflectionGuides.id } to { v ->
             LuminaConfig.reflectionGuides = enumById<ReflectionGuideMode>(v)
         }),

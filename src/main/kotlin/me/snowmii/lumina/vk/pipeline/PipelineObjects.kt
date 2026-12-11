@@ -3,7 +3,6 @@ package me.snowmii.lumina.vk.pipeline
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRPushDescriptor
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
@@ -12,6 +11,7 @@ import org.lwjgl.vulkan.VkPipelineCacheCreateInfo
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
+import java.nio.ByteBuffer
 
 fun readShader(resource: String): ByteArray {
     val stream = VulkanContext::class.java.classLoader.getResourceAsStream(resource) ?: error("Missing $resource")
@@ -25,18 +25,14 @@ internal class ShaderModule(context: VulkanContext, spirv: ByteArray) : AutoClos
     override fun close() = VK10.vkDestroyShaderModule(device, handle, null)
 
     private fun create(spirv: ByteArray): Long {
-        val code = MemoryUtil.memAlloc(spirv.size).put(spirv).flip()
-        try {
-            MemoryStack.stackPush().use { stack ->
-                val info = VkShaderModuleCreateInfo.calloc(stack)
-                    .sType(VK10.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)
-                    .pCode(code)
-                val handle = stack.mallocLong(1)
-                VulkanMemory.checkVk(VK10.vkCreateShaderModule(device, info, null, handle), "vkCreateShaderModule")
-                return handle[0]
-            }
-        } finally {
-            MemoryUtil.memFree(code)
+        val code = ByteBuffer.allocateDirect(spirv.size).put(spirv).flip()
+        MemoryStack.stackPush().use { stack ->
+            val info = VkShaderModuleCreateInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)
+                .pCode(code)
+            val handle = stack.mallocLong(1)
+            VulkanMemory.checkVk(VK10.vkCreateShaderModule(device, info, null, handle), "vkCreateShaderModule")
+            return handle[0]
         }
     }
 }

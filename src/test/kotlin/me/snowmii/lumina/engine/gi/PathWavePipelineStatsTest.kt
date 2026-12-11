@@ -84,7 +84,7 @@ import kotlin.test.assertEquals
 class PathWavePipelineStatsTest {
     private companion object {
         val PATH_WAVE_STEPS = listOf(
-            "path_camera", "path_primary", "path_debug", "world_grid_resolve", "path_specular_motion",
+            "path_camera", "path_primary", "world_grid_resolve", "path_specular_motion",
         )
     }
 
@@ -209,16 +209,14 @@ class PathWavePipelineStatsTest {
                         .map { it.trim().toInt() }.ifEmpty { listOf(0) }
                     listOf(Triple("probe", java.io.File(probe).readBytes(), specs))
                 } else {
-                    val primarySpecs = listOf(0, 2, 3, 513, 515, 1025, 1027)
-                    val cameraSpecs = listOf(0, 2, 6, 16384, 16386, 16390)
+                    val primarySpecs = listOf(0, 2, 3, 513, 515, 1025, 1027, DEBUG_MODE, DEBUG_MODE or 2)
+                    val cameraSpecs = listOf(0, 2, 6, 16384, 16386, 16390, DEPTH_ONLY_MODE)
                     val bounceSpecs = listOf(0, 1, 1025, 1 or REFLECTION_PASS_MODE, 1025 or REFLECTION_PASS_MODE)
-                    val debugSpecs = listOf(0, 2)
                     PATH_WAVE_STEPS.map { name ->
                         val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
                         val specs = when (name) {
                             "path_camera" -> cameraSpecs
                             "path_primary" -> primarySpecs
-                            "path_debug" -> debugSpecs
                             else -> listOf(0)
                         }
                         Triple(name, bytes, specs)

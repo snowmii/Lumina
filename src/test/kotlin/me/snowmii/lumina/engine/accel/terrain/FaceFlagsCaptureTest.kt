@@ -290,6 +290,73 @@ class FaceFlagsCaptureTest {
         assertTrue(groundNormal[1] > 0f, "ground glow lichen normal should face upward (+Y)")
     }
 
+    @Test
+    fun shallowWaterDropsBackwardUndersideAndInwardSideQuads() {
+        val sand = Blocks.SAND.defaultBlockState()
+        val waterPos = BlockPos(4, 4, 4)
+        val states = mapOf(waterPos to water, BlockPos(4, 3, 4) to sand)
+        val topY = 4f + 8f / 9f
+        val upwardTop = floatArrayOf(
+            4f, topY, 4f,
+            4f, topY, 5f,
+            5f, topY, 5f,
+            5f, topY, 4f,
+        )
+        val backwardUnderside = floatArrayOf(
+            4f, topY, 4f,
+            5f, topY, 4f,
+            5f, topY, 5f,
+            4f, topY, 5f,
+        )
+        val outwardSide = floatArrayOf(
+            4f, 4f, 4f,
+            4f, topY, 4f,
+            4f, topY, 5f,
+            4f, 4f, 5f,
+        )
+        val inwardInsetSide = floatArrayOf(
+            4.001f, 4f, 5f,
+            4.001f, topY, 5f,
+            4.001f, topY, 4f,
+            4.001f, 4f, 4f,
+        )
+        val floatingBottom = floatArrayOf(
+            4f, 4f, 4f,
+            5f, 4f, 4f,
+            5f, 4f, 5f,
+            4f, 4f, 5f,
+        )
+
+        lateinit var shallowPacked: PackedTriangles
+        captureSectionQuads(
+            region(states),
+            BlockPos.ZERO,
+            publish = { shallowPacked = it.copyForTest() },
+            isWaterUv = { _, _ -> true },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, upwardTop.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, backwardUnderside.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, outwardSide.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, inwardInsetSide.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+        }
+        assertEquals(4, shallowPacked.count, "only outward top and outward side quads should remain")
+        val accel = packHwSectionAccel(shallowPacked)
+        for (tri in 0..<shallowPacked.count) {
+            assertEquals(TriangleRecord.FLAG_WATER, accel.flags(tri) and (TriangleRecord.FLAG_WATER or TriangleRecord.FLAG_SUBMERGED))
+        }
+
+        lateinit var floatingPacked: PackedTriangles
+        captureSectionQuads(
+            region(mapOf(waterPos to water)),
+            BlockPos.ZERO,
+            publish = { floatingPacked = it.copyForTest() },
+            isWaterUv = { _, _ -> true },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, floatingBottom.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+        }
+        assertEquals(2, floatingPacked.count, "boundary bottom face of floating water facing air must be kept")
+    }
+
     private fun PackedTriangles.copyForTest() = PackedTriangles(
         count,
         posUvLight.copyOf(count * PackedTriangles.FLOATS_PER_TRI),

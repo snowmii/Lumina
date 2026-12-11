@@ -83,14 +83,12 @@ object TerrainAccel : AutoCloseable {
     var failure: String? = null
         private set
 
-    init {
+    fun install() {
         VulkanContext.onRegistered { registered ->
             closeGpu()
             context = registered
         }
     }
-
-    fun install() = Unit
 
     internal fun worldAnchor(): StationaryWorldAnchor? = committedAnchor
 

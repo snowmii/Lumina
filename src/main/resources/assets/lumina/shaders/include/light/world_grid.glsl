@@ -5,25 +5,14 @@
 #extension GL_EXT_shader_atomic_float : require
 
 #include "core/math.glsl"
+#include "core/settings.glsl"
 
 const uint WORLD_GRID_BUCKETS = 4096u;
 const uint WORLD_GRID_BUCKET_SLOTS = 16u;
-const uint WORLD_GRID_CELLS = WORLD_GRID_BUCKETS * WORLD_GRID_BUCKET_SLOTS;
+const uint WORLD_GRID_CELLS = 65536u;
 const uint WORLD_GRID_NONE = 0xFFFFFFFFu;
+const uint WORLD_GRID_VISITED_WORDS = 2048u;
 const uint64_t WORLD_GRID_EMPTY = 0ul;
-
-const int CELL_QUARTERS_PER_BLOCK = 4;
-const int SECTION_BLOCKS = 16;
-const float CELL_SCREEN_PIXELS = 128.0;
-const float HALF_MODEL_PIXEL = 1.0 / 32.0;
-
-const uint KEY_XZ_BITS = 22u;
-const uint KEY_Y_BITS = 11u;
-const uint KEY_LEVEL_BITS = 5u;
-const uint KEY_FACE_BITS = 3u;
-const uint MAX_CELL_LEVEL = (1u << KEY_LEVEL_BITS) - 1u;
-
-const uint WORLD_GRID_VISITED_WORDS = WORLD_GRID_CELLS / 32u;
 const uint CELL_LIGHTS = 16u;
 const uint CELL_STAGE_LIGHTS = 24u;
 const uint CELL_READ_VECS = 4u;
@@ -31,36 +20,36 @@ const uint CELL_ID_MASK = 0xFFFFFu;
 const uint CELL_GEN_SHIFT = 20u;
 const uint CELL_PROB_SHIFT = 20u;
 const uint CELL_PROB_SCALE = 4095u;
-const uint CELL_TRAIN_MASK = 7u;
+const uint MAX_CELL_LEVEL = 31u;
+const uint MIN_CELL_LEVEL = 1u;
+const float CELL_SCREEN_PIXELS = 32.0;
+const float CELL_UNITS_PER_BLOCK = 4.0;
+const uint IRR_WORDS = 4u;
+const int SECTION_CELL_UNITS = 16 * int(CELL_UNITS_PER_BLOCK);
+const uint WORLD_GRID_EDITS = 4095u;
 
 layout(std430, set = 0, binding = 23) buffer WorldGrid {
     uint64_t worldGridKeys[WORLD_GRID_CELLS];
     uint worldGridVisited[WORLD_GRID_VISITED_WORDS];
     uint worldGridOccupied[WORLD_GRID_VISITED_WORDS];
     uvec4 cellLightRead[WORLD_GRID_CELLS * CELL_READ_VECS];
+    uvec2 cellIrrRead[WORLD_GRID_CELLS];
     float cellShare[WORLD_GRID_CELLS];
     uint stageLightIds[WORLD_GRID_CELLS * CELL_STAGE_LIGHTS];
     float stageLightSum[WORLD_GRID_CELLS * CELL_STAGE_LIGHTS];
-    uint stageVisits[WORLD_GRID_CELLS];
-    float stageTotalSum[WORLD_GRID_CELLS];
+    uint stageSamples[WORLD_GRID_CELLS];
+    float stageDirectSum[WORLD_GRID_CELLS];
     uint worldGridLastHit[WORLD_GRID_CELLS];
     float cellHistSum[WORLD_GRID_CELLS * CELL_LIGHTS];
-    float cellHistTotalSum[WORLD_GRID_CELLS];
-    float cellHistW[WORLD_GRID_CELLS];
+    float cellHistDirect[WORLD_GRID_CELLS];
     float cellHistN[WORLD_GRID_CELLS];
+    float stageIrrSum[WORLD_GRID_CELLS * IRR_WORDS];
+    float histIrrSum[WORLD_GRID_CELLS * IRR_WORDS];
+    ivec4 editedSections[WORLD_GRID_EDITS + 1u];
 };
-
-struct CellLookup {
-    uint readCell;
-    uint writeCell;
-};
-
-bool cellHasList(uint cell) {
-    return cell != WORLD_GRID_NONE && cellShare[cell] > 0.0;
-}
 
 bool cellTrainSlot(uint seed) {
-    return (pcgHash(seed) & CELL_TRAIN_MASK) == 0u;
+    return (pcgHash(seed) & uint(lightParams.y)) == 0u;
 }
 
 float cellListPdf(uint cell, uint light) {
@@ -68,12 +57,11 @@ float cellListPdf(uint cell, uint light) {
     uint target = light + 1u;
     uint base = cell * CELL_READ_VECS;
     for (uint v = 0u; v < CELL_READ_VECS; ++v) {
-        uvec4 word = cellLightRead[base + v];
+        uvec4 w = cellLightRead[base + v];
         for (uint i = 0u; i < 4u; ++i) {
-            uint entry = word[i];
-            uint id = entry & CELL_ID_MASK;
+            uint id = w[i] & CELL_ID_MASK;
             if (id == 0u) return 0.0;
-            if (id == target) return float(entry >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+            if (id == target) return float(w[i] >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
         }
     }
     return 0.0;
@@ -82,200 +70,170 @@ float cellListPdf(uint cell, uint light) {
 void cellListPick(uint cell, float u, out uint light, out float prob) {
     uint base = cell * CELL_READ_VECS;
     uint target = min(uint(clamp(u, 0.0, 1.0) * float(CELL_PROB_SCALE)), CELL_PROB_SCALE - 1u);
-    uint lastEntry = cellLightRead[base].x;
+    uint last = cellLightRead[base].x;
     for (uint v = 0u; v < CELL_READ_VECS; ++v) {
-        uvec4 word = cellLightRead[base + v];
+        uvec4 w = cellLightRead[base + v];
         for (uint i = 0u; i < 4u; ++i) {
-            uint entry = word[i];
-            uint id = entry & CELL_ID_MASK;
+            uint e = w[i];
+            uint id = e & CELL_ID_MASK;
             if (id == 0u) {
-                light = (lastEntry & CELL_ID_MASK) - 1u;
-                prob = float(lastEntry >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+                light = (last & CELL_ID_MASK) - 1u;
+                prob = float(last >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
                 return;
             }
-            lastEntry = entry;
-            uint probQ = entry >> CELL_PROB_SHIFT;
-            if (target < probQ) {
+            last = e;
+            uint pq = e >> CELL_PROB_SHIFT;
+            if (target < pq) {
                 light = id - 1u;
-                prob = float(probQ) * (1.0 / float(CELL_PROB_SCALE));
+                prob = float(pq) * (1.0 / float(CELL_PROB_SCALE));
                 return;
             }
-            target -= probQ;
+            target -= pq;
         }
     }
-    light = (lastEntry & CELL_ID_MASK) - 1u;
-    prob = float(lastEntry >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+    light = (last & CELL_ID_MASK) - 1u;
+    prob = float(last >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
 }
 
-void recordCellVisit(uint cell, bool trainSlot) {
-    if (cell == WORLD_GRID_NONE || !trainSlot) return;
+uint electedKeyCount(uint key) {
 #ifdef LUMINA_SUBGROUP_COALESCE
     for (;;) {
-        uint leaderCell = subgroupBroadcastFirst(cell);
-        if (leaderCell == cell) {
+        if (subgroupBroadcastFirst(key) == key) {
             uint count = subgroupBallotBitCount(subgroupBallot(true));
-            if (subgroupElect()) atomicAdd(stageVisits[leaderCell], count);
-            return;
+            return subgroupElect() ? count : 0u;
         }
     }
 #else
-    atomicAdd(stageVisits[cell], 1u);
+    return 1u;
 #endif
 }
 
-void stageCellSample(uint cell, uint packedId, float deltaE, bool trainSlot) {
-    if (!trainSlot || cell == WORLD_GRID_NONE || !(deltaE > 0.0) || isnan(deltaE) || isinf(deltaE)) return;
-    float weighted = min(deltaE, 1.0e12);
-    atomicAdd(stageTotalSum[cell], weighted);
-    if (packedId == 0u) return;
+void countCellSample(uint cell) {
+    if (cell == WORLD_GRID_NONE) return;
+    uint count = electedKeyCount(cell);
+    if (count != 0u) atomicAdd(stageSamples[cell], count);
+}
+
+void stageIrradiance(uint cell, vec3 e) {
+    if (cell == WORLD_GRID_NONE || !finiteVec3(e) || !(max(max(e.r, e.g), e.b) > 0.0)) return;
+    uint base = cell * IRR_WORDS;
+    atomicAdd(stageIrrSum[base], e.r);
+    atomicAdd(stageIrrSum[base + 1u], e.g);
+    atomicAdd(stageIrrSum[base + 2u], e.b);
+}
+
+void closeIrradianceSample(uint cell, float y) {
+    if (cell != WORLD_GRID_NONE && y > 0.0 && !isinf(y)) atomicAdd(stageIrrSum[cell * IRR_WORDS + 3u], y * y);
+}
+
+vec4 cellIrradiance(uint cell) {
+    if (cell == WORLD_GRID_NONE) return vec4(0.0);
+    uvec2 w = cellIrrRead[cell];
+    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+}
+
+bool irradianceKnown(vec4 cached) {
+    return cached.a > 0.0;
+}
+
+void stageCellSample(uint cell, uint packedId, float deltaE) {
+    if (cell == WORLD_GRID_NONE || packedId == 0u || !(deltaE > 0.0) || isinf(deltaE)) return;
+    atomicAdd(stageDirectSum[cell], deltaE);
     uint base = cell * CELL_STAGE_LIGHTS;
     for (uint i = 0u; i < CELL_STAGE_LIGHTS; ++i) {
-        uint current = stageLightIds[base + i];
-        if (current == 0u) current = atomicCompSwap(stageLightIds[base + i], 0u, packedId);
-        if (current == 0u || current == packedId) {
-            atomicAdd(stageLightSum[base + i], weighted);
+        uint cur = stageLightIds[base + i];
+        if (cur == 0u) cur = atomicCompSwap(stageLightIds[base + i], 0u, packedId);
+        if (cur == 0u || cur == packedId) {
+            atomicAdd(stageLightSum[base + i], deltaE);
             return;
         }
     }
 }
 
-uint64_t keyField(int value, uint bits) {
-    return uint64_t(uint(value) & ((1u << bits) - 1u));
+uint64_t packCellKey(ivec3 c, uint level, uint face) {
+    uint64_t k = (uint64_t(uint(c.x) & 0x3FFFFFu) << 22) | uint64_t(uint(c.z) & 0x3FFFFFu);
+    k = (((k << 11) | uint64_t(uint(c.y) & 0x7FFu)) << 5) | uint64_t(level);
+    return (((k << 3) | uint64_t(face)) << 1) | 1ul;
 }
 
-uint64_t packCellKey(ivec3 cell, uint level, uint face) {
-    uint64_t key = keyField(cell.x, KEY_XZ_BITS);
-    key = (key << KEY_XZ_BITS) | keyField(cell.z, KEY_XZ_BITS);
-    key = (key << KEY_Y_BITS) | keyField(cell.y, KEY_Y_BITS);
-    key = (key << KEY_LEVEL_BITS) | uint64_t(level);
-    key = (key << KEY_FACE_BITS) | uint64_t(face);
-    return (key << 1) | 1ul;
+ivec3 wrapCellCoord(ivec3 c) {
+    return ivec3(bitfieldExtract(c.x, 0, 22), bitfieldExtract(c.y, 0, 11), bitfieldExtract(c.z, 0, 22));
 }
 
-void unpackCellKey(uint64_t key, out ivec3 cell, out uint level, out uint face) {
-    face = uint((key >> 1) & ((1ul << KEY_FACE_BITS) - 1ul));
-    level = uint((key >> 4) & ((1ul << KEY_LEVEL_BITS) - 1ul));
-    cell.y = bitfieldExtract(int(key >> 9), 0, int(KEY_Y_BITS));
-    cell.z = bitfieldExtract(int(key >> 20), 0, int(KEY_XZ_BITS));
-    cell.x = bitfieldExtract(int(key >> 42), 0, int(KEY_XZ_BITS));
+void unpackCellKey(uint64_t k, out ivec3 c, out uint level, out uint face) {
+    face = uint((k >> 1) & 7ul);
+    level = uint((k >> 4) & 31ul);
+    c = wrapCellCoord(ivec3(int(k >> 42), int(k >> 9), int(k >> 20)));
+}
+
+float cellEdge(uint cell) {
+    return exp2(float(uint(worldGridKeys[cell] >> 4) & MAX_CELL_LEVEL)) / CELL_UNITS_PER_BLOCK;
 }
 
 float cellFaceCos(uint cell, vec3 dir) {
     uint face = uint((worldGridKeys[cell] >> 1) & 7ul);
-    uint axis = min(face >> 1u, 2u);
-    return abs(dir[axis]);
-}
-
-uint cellFace(vec3 normal) {
-    vec3 a = abs(normal);
-    uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
-    return axis * 2u + (normal[axis] < 0.0 ? 1u : 0u);
-}
-
-uint cellLevel(float cameraDistance, float pixelSpread, inout uint seed) {
-    float quarters = cameraDistance * pixelSpread * CELL_SCREEN_PIXELS * float(CELL_QUARTERS_PER_BLOCK);
-    return min(uint(floor(log2(max(quarters, 1.0)) + nextFloat(seed))), MAX_CELL_LEVEL);
-}
-
-float cellEdgeBlocks(uint level) {
-    return exp2(float(level)) / float(CELL_QUARTERS_PER_BLOCK);
-}
-
-ivec3 sectionQuarters(ivec3 section) {
-    return section * (SECTION_BLOCKS * CELL_QUARTERS_PER_BLOCK);
-}
-
-ivec3 cellAt(ivec3 section, vec3 position, uint level) {
-    return (sectionQuarters(section) + ivec3(floor(position * float(CELL_QUARTERS_PER_BLOCK)))) >> int(level);
-}
-
-uint cellBucketIndex(uint64_t key) {
-    uint hash = pcgHash(uint(key) ^ pcgHash(uint(key >> 32)));
-    return hash & (WORLD_GRID_BUCKETS - 1u);
+    float c = dir[min(face >> 1u, 2u)];
+    return max((face & 1u) != 0u ? -c : c, 0.0);
 }
 
 void touchCell(uint slot) {
-    uint word = slot >> 5u;
+    uint w = slot >> 5u;
     uint bit = 1u << (slot & 31u);
-    if ((worldGridVisited[word] & bit) == 0u) atomicOr(worldGridVisited[word], bit);
+    if ((worldGridVisited[w] & bit) == 0u) atomicOr(worldGridVisited[w], bit);
 }
 
-uint findCellReadOnly(uint64_t key) {
-    uint bucket = cellBucketIndex(key);
-    uint occMask = (worldGridOccupied[bucket >> 1u] >> ((bucket & 1u) * 16u)) & 0xFFFFu;
-    uint base = bucket * WORLD_GRID_BUCKET_SLOTS;
-    while (occMask != 0u) {
-        uint i = uint(findLSB(occMask));
-        occMask &= occMask - 1u;
-        if (worldGridKeys[base + i] == key) return base + i;
-    }
-    return WORLD_GRID_NONE;
-}
-
-uint findCell(uint64_t key) {
-    uint slot = findCellReadOnly(key);
-    if (slot != WORLD_GRID_NONE) touchCell(slot);
-    return slot;
-}
-
-uint findOrInsertCell(uint64_t key) {
-    uint bucket = cellBucketIndex(key);
+uint findCellSlot(uint64_t key, bool insert, bool touch) {
+    uint bucket = pcgHash(uint(key) ^ pcgHash(uint(key >> 32))) & (WORLD_GRID_BUCKETS - 1u);
     uint occWord = bucket >> 1u;
     uint occShift = (bucket & 1u) * 16u;
     uint occMask = (worldGridOccupied[occWord] >> occShift) & 0xFFFFu;
     uint base = bucket * WORLD_GRID_BUCKET_SLOTS;
-    uint scan = occMask;
-    while (scan != 0u) {
-        uint i = uint(findLSB(scan));
-        scan &= scan - 1u;
-        if (worldGridKeys[base + i] == key) {
-            touchCell(base + i);
-            return base + i;
+
+    for (uint s = occMask; s != 0u; s &= s - 1u) {
+        uint slot = base + uint(findLSB(s));
+        if (worldGridKeys[slot] == key) {
+            if (touch) touchCell(slot);
+            return slot;
         }
     }
-    uint freeMask = (~occMask) & 0xFFFFu;
-    while (freeMask != 0u) {
-        uint i = uint(findLSB(freeMask));
-        freeMask &= freeMask - 1u;
-        uint64_t previous = atomicCompSwap(worldGridKeys[base + i], WORLD_GRID_EMPTY, key);
-        if (previous == WORLD_GRID_EMPTY) {
-            atomicOr(worldGridOccupied[occWord], 1u << (occShift + i));
-            touchCell(base + i);
-            return base + i;
-        }
-        if (previous == key) {
-            touchCell(base + i);
-            return base + i;
+    if (!insert) return WORLD_GRID_NONE;
+
+    for (uint f = (~occMask) & 0xFFFFu; f != 0u; f &= f - 1u) {
+        uint i = uint(findLSB(f));
+        uint slot = base + i;
+        uint64_t prev = atomicCompSwap(worldGridKeys[slot], WORLD_GRID_EMPTY, key);
+        if (prev == WORLD_GRID_EMPTY || prev == key) {
+            if (prev == WORLD_GRID_EMPTY) atomicOr(worldGridOccupied[occWord], 1u << (occShift + i));
+            touchCell(slot);
+            return slot;
         }
     }
     return WORLD_GRID_NONE;
 }
 
-vec3 pointBehindFace(vec3 position, vec3 geometricNormal) {
-    return position - geometricNormal * HALF_MODEL_PIXEL;
+float cellUnitsAt(vec3 behind, vec3 eye, float pixelSpread) {
+    return distance(behind, eye) * pixelSpread * CELL_SCREEN_PIXELS * CELL_UNITS_PER_BLOCK;
 }
 
-CellLookup lookupCell(
-    ivec3 section, vec3 position, vec3 geometricNormal, vec3 eye, float pixelSpread,
-    bool allowInsert, inout uint seed
-) {
-    uint face = cellFace(geometricNormal);
-    vec3 behindFace = pointBehindFace(position, geometricNormal);
-    uint level = cellLevel(distance(behindFace, eye), pixelSpread, seed);
+float minCellEdgeAt(vec3 pos, vec3 geomN, vec3 eye, float pixelSpread) {
+    float units = cellUnitsAt(pos - geomN * (1.0 / 32.0), eye, pixelSpread);
+    return max(exp2(float(MIN_CELL_LEVEL)), 0.5 * units) / CELL_UNITS_PER_BLOCK;
+}
 
-    vec3 tangent, bitangent;
-    orthonormalBasis(geometricNormal, tangent, bitangent);
-    vec2 jitter = vec2(nextFloat(seed), nextFloat(seed)) - 0.5;
-    vec3 jittered = behindFace + (jitter.x * tangent + jitter.y * bitangent) * cellEdgeBlocks(level);
-    uint64_t ownKey = packCellKey(cellAt(section, jittered, level), level, face);
-    uint own = allowInsert ? findOrInsertCell(ownKey) : findCell(ownKey);
-    if (cellHasList(own) || level == MAX_CELL_LEVEL) return CellLookup(own, own);
+uint lookupCell(ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool allowInsert, inout uint seed) {
+    vec3 a = abs(geomN);
+    uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
+    uint face = axis * 2u + (geomN[axis] < 0.0 ? 1u : 0u);
+    vec3 behind = pos - geomN * (1.0 / 32.0);
+    float cellUnits = cellUnitsAt(behind, eye, pixelSpread);
+    uint level = min(uint(floor(log2(max(cellUnits, exp2(float(MIN_CELL_LEVEL)))) + nextFloat(seed))), MAX_CELL_LEVEL);
 
-    uint coarser = level + 1u;
-    uint coarse = findCell(packCellKey(cellAt(section, behindFace, coarser), coarser, face));
-    uint readCell = cellHasList(coarse) ? coarse : own;
-    uint writeCell = own != WORLD_GRID_NONE ? own : coarse;
-    return CellLookup(readCell, writeCell);
+    vec3 t, b;
+    orthonormalBasis(geomN, t, b);
+    vec2 j = vec2(nextFloat(seed), nextFloat(seed)) - 0.5;
+    vec3 jittered = behind + (j.x * t + j.y * b) * (exp2(float(level)) / CELL_UNITS_PER_BLOCK);
+    ivec3 c = (section * SECTION_CELL_UNITS + ivec3(floor(jittered * CELL_UNITS_PER_BLOCK))) >> int(level);
+    return findCellSlot(packCellKey(c, level, face), allowInsert, true);
 }
 
 #endif

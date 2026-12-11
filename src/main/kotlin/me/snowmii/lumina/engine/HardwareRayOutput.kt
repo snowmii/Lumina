@@ -6,7 +6,6 @@ import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
-import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
@@ -45,10 +44,8 @@ class HardwareRayOutput(
     fun transitionLayoutIfNeeded(commandBuffer: VkCommandBuffer) {
         if (!needsGeneralLayout) return
         needsGeneralLayout = false
-        val dstStages = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
         commandBuffer.imageBarriers(
-            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStages,
+            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, context.shaderStages,
             listOf(
                 ImageTransition(
                     checkNotNull(image).image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_GENERAL,
@@ -58,45 +55,40 @@ class HardwareRayOutput(
         )
     }
 
-    companion object {
-        fun copyAll(commandBuffer: VkCommandBuffer, copies: List<Pair<HardwareRayOutput, ImageBinding>>) {
-            if (copies.isEmpty()) return
-            val before = ArrayList<ImageTransition>(copies.size * 2)
-            val after = ArrayList<ImageTransition>(copies.size * 2)
-            val anyAccess = VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT
-            for ((output, destination) in copies) {
-                val source = checkNotNull(output.image).image
-                require(output.format == destination.format && source != destination.image)
-                before += ImageTransition(
+    fun copyTo(commandBuffer: VkCommandBuffer, destination: ImageBinding) {
+        val source = checkNotNull(image).image
+        require(format == destination.format && source != destination.image)
+        val anyAccess = VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT
+        commandBuffer.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            listOf(
+                ImageTransition(
                     source, VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
-                )
-                before += ImageTransition(
+                ),
+                ImageTransition(
                     destination.image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     anyAccess, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                )
-                after += ImageTransition(
+                ),
+            ),
+        )
+        commandBuffer.copyImage(
+            source, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            destination.image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, width, height,
+        )
+        commandBuffer.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            listOf(
+                ImageTransition(
                     source, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
                     VK10.VK_ACCESS_TRANSFER_READ_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT,
-                )
-                after += ImageTransition(
+                ),
+                ImageTransition(
                     destination.image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
                     VK10.VK_ACCESS_TRANSFER_WRITE_BIT, anyAccess,
-                )
-            }
-            commandBuffer.imageBarriers(
-                VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, before,
-            )
-            for ((output, destination) in copies) {
-                commandBuffer.copyImage(
-                    checkNotNull(output.image).image, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    destination.image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, output.width, output.height,
-                )
-            }
-            commandBuffer.imageBarriers(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, after,
-            )
-        }
+                ),
+            ),
+        )
     }
 
     private fun retireImage() {

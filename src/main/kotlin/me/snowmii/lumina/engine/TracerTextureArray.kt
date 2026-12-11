@@ -16,7 +16,6 @@ import me.snowmii.lumina.vk.commands.createPatchedRgba8Texture
 import me.snowmii.lumina.vk.commands.createSampledRgba8Texture
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
 import me.snowmii.lumina.vk.pipeline.TextureTable
-import net.minecraft.client.resources.model.sprite.AtlasManager
 import net.minecraft.util.Util
 import org.lwjgl.vulkan.VK10
 import java.util.IdentityHashMap
@@ -24,14 +23,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.collections.ArrayDeque
-import kotlin.collections.HashMap
-import kotlin.collections.any
-import kotlin.collections.contains
-import kotlin.collections.forEach
-import kotlin.collections.map
-import kotlin.collections.set
-import kotlin.collections.toList
 
 internal class TracerTextureArray(
     private val context: VulkanContext,
@@ -79,16 +70,16 @@ internal class TracerTextureArray(
     /** Mip-0 size of the texture at [index] as `width shl 16 or height`, or 0 when unknown. */
     fun packedSize(index: Int): Int = sizes.get(index)
 
-    fun setBlockAtlas(view: GpuTextureView, atlases: AtlasManager? = null) =
-        setBlockAtlas(requireBinding(view), view.getWidth(0), view.getHeight(0), atlases)
+    fun setBlockAtlas(view: GpuTextureView) =
+        setBlockAtlas(requireBinding(view), view.getWidth(0), view.getHeight(0))
 
-    fun setBlockAtlas(atlas: ImageBinding, width: Int, height: Int, atlases: AtlasManager? = null) {
+    fun setBlockAtlas(atlas: ImageBinding, width: Int, height: Int) {
         sizes.put(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, packSize(width, height))
         if (blockAtlasView == atlas.view) return
         check(blockAtlasView == VK10.VK_NULL_HANDLE || context.isComplete(context.lastSubmittedToken())) {
             "Cannot replace the block atlas while tracer work is in flight"
         }
-        ensureDescriptors(atlases)
+        ensureDescriptors()
         table.writeImage(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, atlas.view)
         blockAtlasView = atlas.view
     }
@@ -237,11 +228,9 @@ internal class TracerTextureArray(
         viewClosed.set(true)
     }
 
-    fun retireClosedViews(retireToken: CompletionToken? = null): IntArray {
-        if (!viewClosed.get()) return NO_CLOSED_INDICES
-        viewClosed.getAndSet(false)
-        val lastSubmission = context.lastSubmittedToken()
-        val lastUse = if (retireToken != null) maxOf(retireToken, lastSubmission) else lastSubmission
+    fun retireClosedViews(): IntArray {
+        if (!viewClosed.getAndSet(false)) return NO_CLOSED_INDICES
+        val lastUse = context.lastSubmittedToken()
         val iterator = indices.entries.iterator()
         val closed = IntArrayList()
         val retiredSingle = IntArrayList()
@@ -302,15 +291,8 @@ internal class TracerTextureArray(
 
     fun clearAfterCompletion() {
         check(context.isComplete(context.lastSubmittedToken())) { "Tracer work is in flight during atlas reload" }
-        clearEpoch++
+        releaseTextures().forEach(GpuImage::close)
         indices.clear()
-        for (entry in composites.values) entry.texture.close()
-        composites.clear()
-        pendingComposites.clear()
-        materialTextures.values.forEach(::destroy)
-        materialTextures.clear()
-        loadingMaterialIndices.clear()
-        readyMaterials.clear()
         retiredIndices.clear()
         retiredRuns.clear()
         freeIndices.clear()
@@ -320,15 +302,11 @@ internal class TracerTextureArray(
         invalidationEpoch++
     }
 
-    private fun ensureDescriptors(atlases: AtlasManager? = null) {
+    private fun ensureDescriptors() {
         if (capacity != 0) return
-        var atlasCount = 0
-        atlases?.forEach { _, _ -> atlasCount++ }
-        val required = maxOf(MIN_INITIAL_CAPACITY, atlasCount + RESERVED_TEXTURE_COUNT)
-        val initialCapacity = Integer.highestOneBit(required - 1) * 2L
         val white = context.createWhiteSampledTexture()
         try {
-            table.resize(minOf(initialCapacity, table.maxCapacity.toLong()).toInt(), 0)
+            table.resize(minOf(INITIAL_CAPACITY, table.maxCapacity), 0)
         } catch (failure: Throwable) {
             context.retire(context.lastSubmittedToken()) { white.close() }
             throw failure
@@ -345,21 +323,24 @@ internal class TracerTextureArray(
         table.resize(minOf(capacity * 2L, maxCapacity.toLong()).toInt(), nextIndex)
     }
 
-    override fun close() {
+    /** Forgets every composite and material texture, including ones still loading; returns the images to close. */
+    private fun releaseTextures(): List<GpuImage> {
         clearEpoch++
-        val white = whiteTexture
-        val ownedComposites = composites.values.map { it.texture }
+        val owned = composites.values.map { it.texture } +
+            materialTextures.values.flatMap { listOf(it.normalAo, it.material) }
         composites.clear()
         pendingComposites.clear()
-        val ownedMaterials = materialTextures.values.toList()
         materialTextures.clear()
         loadingMaterialIndices.clear()
         readyMaterials.clear()
+        return owned
+    }
+
+    override fun close() {
+        val owned = releaseTextures() + listOfNotNull(whiteTexture)
         context.retire(context.lastSubmittedToken()) {
             table.close()
-            if (white != null) white.close()
-            for (texture in ownedComposites) texture.close()
-            ownedMaterials.forEach(::destroy)
+            owned.forEach(GpuImage::close)
         }
     }
 
@@ -367,7 +348,7 @@ internal class TracerTextureArray(
         fun packSize(width: Int, height: Int): Int = width shl 16 or height
         const val WHITE_TEXTURE_INDEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX + 1
         private const val RESERVED_TEXTURE_COUNT = WHITE_TEXTURE_INDEX + 1
-        private const val MIN_INITIAL_CAPACITY = 64
+        private const val INITIAL_CAPACITY = 64
         private const val MATERIAL_TEXTURE_RUN = 3
         private val NO_CLOSED_INDICES = IntArray(0)
     }

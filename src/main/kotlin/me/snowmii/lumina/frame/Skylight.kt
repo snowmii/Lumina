@@ -6,9 +6,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 object Skylight {
-    private var cachedFrameIndex = Int.MIN_VALUE
-    private var cachedState: SkylightFrame? = null
-
     val NO_SKYLIGHT = SkylightFrame(
         sunDirection = Vector3f(0f, 1f, 0f),
         sunIntensity = 0f,
@@ -17,9 +14,7 @@ object Skylight {
         moonDirection = Vector3f(0f, -1f, 0f),
     )
 
-    fun forFrame(frameIndex: Int, minecraftSunAngle: Float): SkylightFrame {
-        cachedState?.takeIf { cachedFrameIndex == frameIndex }?.let { return it }
-
+    fun at(minecraftSunAngle: Float): SkylightFrame {
         val azimuth = Math.toRadians(LuminaConfig.sunAzimuthOffsetDegrees)
         val height = cos(minecraftSunAngle)
         val horizontal = -sin(minecraftSunAngle)
@@ -28,18 +23,14 @@ object Skylight {
             height,
             (horizontal * sin(azimuth)).toFloat(),
         )
-        val moonDir = Vector3f(-sunDir.x, -sunDir.y, -sunDir.z)
         val intensity = LuminaConfig.sunIntensityMultiplier.toFloat()
         return SkylightFrame(
             sunDirection = sunDir,
             sunIntensity = twilightVisibility(height) * intensity,
             moonIntensity = twilightVisibility(-height) * intensity * MOON_INTENSITY,
             diskAngularRadiusRadians = Math.toRadians(LuminaConfig.sunDiskSizeDegrees).toFloat(),
-            moonDirection = moonDir,
-        ).also {
-            cachedFrameIndex = frameIndex
-            cachedState = it
-        }
+            moonDirection = Vector3f(sunDir).negate(),
+        )
     }
 
     private fun twilightVisibility(height: Float): Float {
@@ -55,5 +46,5 @@ data class SkylightFrame(
     val sunIntensity: Float,
     val moonIntensity: Float,
     val diskAngularRadiusRadians: Float,
-    val moonDirection: Vector3f = Vector3f(-sunDirection.x, -sunDirection.y, -sunDirection.z),
+    val moonDirection: Vector3f,
 )

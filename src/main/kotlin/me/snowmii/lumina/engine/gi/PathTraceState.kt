@@ -1,14 +1,13 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.transferBetweenShaders
+import me.snowmii.lumina.frame.SkylightFrame
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.updateBuffer
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
-import java.nio.IntBuffer
 
 class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(),
@@ -16,7 +15,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal val skyCache = GpuSkyCache(context)
     internal val worldGrid = WorldGrid(context)
     internal val bounceSteps = if (BounceStepTiming.enabled) BounceStepTiming(context) else null
-    internal var skySettings: FloatArray? = null
+    internal var skylight: SkylightFrame? = null
     private var neeAtLights: NeeAtLights? = null
     internal val reference = ReferenceAccumulation(context)
     private var primaryHits: DeviceBuffer? = null
@@ -46,7 +45,9 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         val buffer = primaryHits ?: return
         val offset = Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
         MemoryStack.stackPush().use { stack ->
-            recordShaderVisibleUpdate(commandBuffer, buffer, offset, stack.ints(0, 1, 1, 0, 0, 1, 1, 0))
+            commandBuffer.transferBetweenShaders(context.shaderStages) {
+                commandBuffer.updateBuffer(buffer.handle(), offset, stack.ints(0, 1, 1, 0, 0, 1, 1, 0))
+            }
         }
     }
 
@@ -54,23 +55,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         primaryHitsAddress + Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
 
     internal fun reflectionTraceArgsAddress(): Long = bounceTraceArgsAddress() + TRACE_RAYS_SLOT_BYTES
-
-    private fun recordShaderVisibleUpdate(
-        commandBuffer: VkCommandBuffer, buffer: DeviceBuffer, offset: Long, words: IntBuffer,
-    ) {
-        val shaderStages = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-        commandBuffer.memoryBarrier(
-            shaderStages or VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-        )
-        commandBuffer.updateBuffer(buffer.handle(), offset, words)
-        commandBuffer.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages or VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-            VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-        )
-    }
 
     internal companion object {
         private const val TRACE_RAYS_SLOT_BYTES = 16L
@@ -95,7 +79,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun invalidate() {
-        skySettings = null
+        skylight = null
         reference.invalidate()
         worldGrid.invalidate()
         neeAtLights?.invalidate()

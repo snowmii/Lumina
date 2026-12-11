@@ -188,7 +188,7 @@ internal class SectionLights(val lights: List<SurfaceLight>) {
                 val first = triangle++
                 val record = accel.recordOffset(first)
                 val emission = TriangleRecord.emission(accel.attrs, record)
-                if (emission <= 0f || !emission.isFinite()) continue
+                if (!glows(emission)) continue
 
                 val tint = TriangleRecord.tint(accel.attrs, record)
                 val cutout = emitterCutout(accel.attrs, record)
@@ -227,6 +227,8 @@ internal class SectionLights(val lights: List<SurfaceLight>) {
 
 private fun emission(level: Float): Float = java.lang.Float.float16ToFloat(java.lang.Float.floatToFloat16(level))
 
+private fun glows(level: Float) = level > 0f && level.isFinite()
+
 private fun texInfo(packedMaterial: Int): Int {
     val texIndex = TriangleRecord.featureTextureIndex(packedMaterial)
     val flags = TriangleRecord.featureMaterialFlags(packedMaterial)
@@ -261,7 +263,7 @@ private fun forEachEmitter(
         val rb = q * TriangleRecord.UINTS
         val level = TriangleRecord.emission(records, rb)
         val material = records[rb + TriangleRecord.FLAGS_WORD]
-        if (!(level > 0f) || !level.isFinite() || directRadiance(material)) continue
+        if (!glows(level) || directRadiance(material)) continue
         val vb = q * DirectMaterialBucket.FLOATS_PER_QUAD
         for (corner in 0..5) {
             quads.recordCorner(corner, vertices, vb + corner * 3,
@@ -277,7 +279,7 @@ private fun forEachEmitter(
         val rb = t * TriangleRecord.UINTS
         val level = TriangleRecord.emission(tailRecords, rb)
         val material = tailRecords[rb + TriangleRecord.FLAGS_WORD]
-        if (!(level > 0f) || !level.isFinite() || directRadiance(material)) continue
+        if (!glows(level) || directRadiance(material)) continue
         val vb = t * DirectMaterialBucket.FLOATS_PER_TRIANGLE
         for (corner in 0..2) {
             quads.recordCorner(corner, tailVertices, vb + corner * 3,
@@ -292,7 +294,6 @@ private fun forEachEmitter(
 private const val SUN_AND_MOON = 2
 internal const val SKY_OCTANTS = 1 shl 3
 internal const val SKY_PATCHES_PER_OCTANT = 4 * 8
-internal const val EXTRA_PROXIES_PER_LIGHT = 8
 internal const val FIRST_DYNAMIC_LIGHT = SUN_AND_MOON + SKY_OCTANTS
 internal const val FIRST_STATIC_LIGHT = 1 shl 15
 internal const val LIGHT_ID_LIMIT = (1 shl 20) - 1
@@ -333,12 +334,6 @@ internal class LightSlots(private val firstId: Int, limit: Int) {
     val end: Int get() = firstId + allocator.end
 
     fun allocate(count: Int): BlockAllocator.Block {
-        val block = allocateBlock(count)
-        for (slot in block.first until block.first + count) activateSlot(slot)
-        return block
-    }
-
-    fun allocateBlock(count: Int): BlockAllocator.Block {
         val block = allocator.allocate(count)
         if (allocator.end > positions.size) {
             val previousSize = positions.size
@@ -347,6 +342,7 @@ internal class LightSlots(private val firstId: Int, limit: Int) {
             positions.fill(-1, previousSize, size)
             generations = generations.copyOf(size)
         }
+        for (slot in block.first until block.first + count) activateSlot(slot)
         return block
     }
 
@@ -370,12 +366,7 @@ internal class LightSlots(private val firstId: Int, limit: Int) {
         released.add(firstId + slot)
     }
 
-    fun free(block: BlockAllocator.Block, count: Int) {
-        for (slot in block.first until block.first + count) deactivateSlot(slot)
-        allocator.free(block)
-    }
-
-    fun freeBlock(block: BlockAllocator.Block) {
+    fun free(block: BlockAllocator.Block) {
         for (slot in block.first until block.first + block.size) deactivateSlot(slot)
         allocator.free(block)
     }
@@ -414,7 +405,7 @@ internal class StaticLightArena(val slots: LightSlots) {
         if (count == 0) {
             if (previous != null) {
                 sections.remove(key)
-                slots.freeBlock(previous.block)
+                slots.free(previous.block)
                 changed.add(key)
             }
             return 0
@@ -435,7 +426,7 @@ internal class StaticLightArena(val slots: LightSlots) {
         }
         if (previous != null) {
             sections.remove(key)
-            slots.freeBlock(previous.block)
+            slots.free(previous.block)
         }
         val block = slots.allocate(count)
         sections.put(key, Section(block, IntArray(count) { it }, lights))
@@ -476,7 +467,7 @@ internal class StaticLightArena(val slots: LightSlots) {
         val iterator = sections.long2ObjectEntrySet().fastIterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            slots.freeBlock(entry.value.block)
+            slots.free(entry.value.block)
             changed.add(entry.longKey)
         }
         sections.clear()
@@ -496,8 +487,6 @@ internal fun remapEmitterOrdinals(words: IntArray, recordCount: Int, ordinals: I
 internal const val TEX_INDEX_MASK = EmissiveQuads.GRAYSCALE_TEX - 1
 internal const val GPU_QUAD_WORDS = 16
 internal const val GPU_PIXEL_WORDS = 3
-internal const val GPU_ALIAS_CAPACITY = 256
-internal const val GPU_PIXEL_BLOCK = 64
 internal const val GPU_BAKE_WORDS = 9
 private const val HALF_MASK = 0xffff
 
@@ -506,11 +495,7 @@ internal data class SpritePixels(
     val tint: Int, val emission: Float, val cutout: Boolean,
 ) {
     val count: Int = Math.multiplyExact(width, height)
-    val entries: Int get() = count + 1 + pixelBlocks
-
-    private val pixelBlocks: Int
-        get() = if (count <= GPU_ALIAS_CAPACITY || count > GPU_ALIAS_CAPACITY * GPU_PIXEL_BLOCK) 0
-        else (count + GPU_PIXEL_BLOCK - 1) / GPU_PIXEL_BLOCK
+    val entries: Int get() = count + 1
 
     fun bakeAt(target: IntArray, offset: Int, pool: Int) {
         target[offset] = if (cutout) texture or EmissiveQuads.CUTOUT_TEX else texture
@@ -576,7 +561,6 @@ internal class SpritePixelTablePool {
         val pixels: SpritePixels,
         val block: BlockAllocator.Block,
         val animated: Boolean,
-        val blockAtlas: Boolean,
     ) {
         var references = 1
     }
@@ -595,7 +579,7 @@ internal class SpritePixelTablePool {
         }
         val blockAtlas = (pixels.texture and TEX_INDEX_MASK) == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         val isAnimated = !blockAtlas || PbrMaterialAtlases.animatesPixels(pixels.x, pixels.y, pixels.width, pixels.height)
-        val table = Table(pixels, allocator.allocate(pixels.entries), isAnimated, blockAtlas)
+        val table = Table(pixels, allocator.allocate(pixels.entries), isAnimated)
         tables[pixels] = table
         added.add(table)
         if (isAnimated) animated.add(table)
@@ -700,7 +684,7 @@ class DynamicEmitters {
         while (iterator.hasNext()) {
             val (key, slot) = iterator.next()
             if (key in captured) continue
-            slots.free(slot, 1)
+            slots.free(slot)
             iterator.remove()
         }
         lights = captured.map { (key, capture) ->
@@ -717,6 +701,8 @@ class DynamicEmitters {
         captured.clear()
         finish()
     }
+
+    internal fun drainReleased(): IntArray = slots.drainReleased()
 
     private fun append(moving: Boolean, viewer: Boolean = false, block: BlockPos? = null, assign: (Int) -> Unit) {
         if (quads.faces.isEmpty()) return
@@ -742,7 +728,7 @@ class DynamicEmitters {
         for (i in 0 until bucket.count) {
             val level = emission(bucket.emissions[i])
             val material = bucket.packedMaterials[i]
-            if (!(level > 0f) || !level.isFinite() || directRadiance(material)) continue
+            if (!glows(level) || directRadiance(material)) continue
             val shape = bucket.shapes[i] ?: continue
             val tex = texInfo(material)
             val cut = bucket.triangleLayers[i] and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
@@ -771,7 +757,7 @@ class DynamicEmitters {
         val f = bucket.floats
         for (i in 0 until bucket.count) {
             val level = emission(bucket.emissions[i])
-            if (!(level > 0f) || !level.isFinite()) continue
+            if (!glows(level)) continue
             val b = i * GpuParticleBucket.PARTICLE_FLOATS
             val px = f[b]; val py = f[b + 1]; val pz = f[b + 2]; val scale = f[b + 3]
             val qx = f[b + 4]; val qy = f[b + 5]; val qz = f[b + 6]; val qw = f[b + 7]

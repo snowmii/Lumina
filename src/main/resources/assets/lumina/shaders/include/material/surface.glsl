@@ -8,260 +8,143 @@
 
 const uint NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
 
-// Fully decoded hit surface used for shading and guide output.
 struct Surface {
-    vec3 position;
-    vec3 geometricNormal;
-    vec3 shadingNormal;
-    vec3 outgoing;
+    vec3 position, geometricNormal, shadingNormal, outgoing, emission;
     Material material;
-    vec3 emission;
     bool submerged;
 };
 
-// Snaps a carved relief position back onto the block face plane and offsets it so the ray leaves the relief volume.
-vec3 reliefExitOrigin(vec3 carvedPosition, vec3 faceNormal) {
-    float height = dot(carvedPosition, faceNormal);
-    float faceHeight = round(height + 0.5 * MAX_RELIEF_DEPTH);
-    return offsetRayOrigin(carvedPosition + faceNormal * (faceHeight - height), faceNormal, faceNormal);
+vec3 orientNormalToView(vec3 n, vec3 gn, vec3 wo) {
+    if (dot(n, gn) < -1.0e-5) return gn;
+    float nDotVg = dot(gn, wo), nDotV = dot(n, wo), minCos = min(0.02, 0.5 * nDotVg);
+    return (nDotVg <= 1.0e-4 || nDotV >= minCos) ? n : normalize(mix(n, gn, clamp((minCos - nDotV) / max(nDotVg - nDotV, 1.0e-5), 0.0, 1.0)));
 }
 
-// Keeps a perturbed normal facing the viewer: falls back or blends toward the geometric normal when the normal map points away from the eye.
-vec3 orientNormalToView(vec3 normal, vec3 geomNormal, vec3 outgoing) {
-    if (dot(normal, geomNormal) < -1.0e-5) return geomNormal;
-    float nDotVg = dot(geomNormal, outgoing);
-    if (nDotVg <= 1.0e-4) return normal;
-    float minCos = min(0.02, 0.5 * nDotVg);
-    float nDotV = dot(normal, outgoing);
-    if (nDotV >= minCos) return normal;
-    float blend = clamp((minCos - nDotV) / max(nDotVg - nDotV, 1.0e-5), 0.0, 1.0);
-    return normalize(mix(normal, geomNormal, blend));
-}
-
-// Picks which material texture pair applies: 0 = block atlas, NO_MATERIAL_TEXTURE = none, otherwise index of the per-feature material texture.
-uint resolveMaterialTexture(GeometryInfo geom, uint recordFlags) {
+uint resolveMaterialTexture(GeometryInfo geom, uint flags) {
     if ((geom.flags & GEOM_INDEXED_TEXTURE) == 0u) return 0u;
-    uint texIndex = recordFlags >> TRI_FEATURE_TEXTURE_SHIFT;
-    uint matFlags = featureMaterialFlags(geom, recordFlags);
-    if ((matFlags & GEOM_MATERIAL_TEXTURES) != 0u) return texIndex + 1u;
-    if (texIndex == 0u && (matFlags & (GEOM_PARTICLE | GEOM_GRAYSCALE)) == 0u) return 0u;
-    return NO_MATERIAL_TEXTURE;
+    uint texIdx = flags >> TRI_FEATURE_TEXTURE_SHIFT, matFlags = featureMaterialFlags(geom, flags);
+    if ((matFlags & GEOM_MATERIAL_TEXTURES) != 0u) return texIdx + 1u;
+    return (texIdx == 0u && (matFlags & (GEOM_PARTICLE | GEOM_GRAYSCALE)) == 0u) ? 0u : NO_MATERIAL_TEXTURE;
 }
 
-float blockMipLod(
-    vec2 uvMin, vec2 uvMax, vec2 blockAtlasSize, float maxBlockLod, vec3 normal, vec3 dir, float footprint, float bias
+void computeBlockUvLod(
+    vec2 uvMin, vec2 uvMax, vec2 atlasSz, float maxLod, vec3 n, vec3 dir, float footprint, float bias,
+    inout vec2 uv, out float lod
 ) {
-    vec2 regionTexels = (uvMax - uvMin) * blockAtlasSize;
-    float density = max(max(regionTexels.x, regionTexels.y), 16.0);
-    float texels = footprint * density / sqrt(max(abs(dot(normal, dir)), 0.05));
-    return clamp(log2(max(texels, 1.0)) + bias, 0.0, maxBlockLod);
+    vec2 rt = (uvMax - uvMin) * atlasSz;
+    lod = clamp(log2(max(footprint * max(max(rt.x, rt.y), 16.0) / sqrt(max(abs(dot(n, dir)), 0.05)), 1.0)) + bias, 0.0, maxLod);
+    vec2 inset = min(vec2(0.5 * exp2(floor(lod))) / atlasSz, (uvMax - uvMin) * 0.5);
+    uv = clamp(uv, uvMin + inset, uvMax - inset);
 }
 
-// Clamps UV inwards by half a texel of the chosen mip so filtering does not bleed from neighbouring atlas tiles.
-vec2 insetToMip(vec2 uv, vec2 uvMin, vec2 uvMax, float lod, vec2 invBlockAtlasSize) {
-    vec2 inset = min(vec2(0.5 * exp2(floor(lod))) * invBlockAtlasSize, (uvMax - uvMin) * 0.5);
-    return clamp(uv, uvMin + inset, uvMax - inset);
-}
-
-// Cheap decode of just the emitted radiance at a hit (used on the last bounce, where no scattering is needed).
 vec3 decodeEmissionOnly(
-    GeometryInfo geom,
-    uint prim,
-    vec2 bary,
-    vec3 dir,
-    float footprint,
-    vec2 blockAtlasSize,
-    float maxBlockLod,
-    MaterialAtlasInfo matAtlas,
-    bool texelCentre,
-    out bool submerged
+    GeometryInfo geom, uint prim, vec2 bary, vec3 dir, float footprint,
+    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool texelCentre, out bool submerged
 ) {
     TriangleRecord rec = loadTriangleRecord(geom, prim);
-    uint flags = rec.uvFlags.w;
+    uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
     bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u;
     submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
-    float blockLightScale = max(cameraOffset.w, 0.0);
-    if (blockLightScale <= 0.0) return vec3(0.0);
+    float lightScale = max(cameraOffset.w, 0.0), level = unpackHalf2x16(rec.frame.w).x;
+    if (lightScale <= 0.0 || (matTex == NO_MATERIAL_TEXTURE && level <= 0.0)) return vec3(0.0);
 
-    uint matTex = resolveMaterialTexture(geom, flags);
-    float emitterLevel = unpackHalf2x16(rec.frame.w).x;
-    if (matTex == NO_MATERIAL_TEXTURE && emitterLevel <= 0.0) return vec3(0.0);
-
-    vec2 uv0 = decodeRecordUv(rec.uvFlags.x);
-    vec2 uv1 = decodeRecordUv(rec.uvFlags.y);
-    vec2 uv2 = decodeRecordUv(rec.uvFlags.z);
+    vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
     if (texelCentre) {
-        vec2 size = isFeature
-            ? vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0))
-            : blockAtlasSize;
-        uv = (floor(uv * size) + 0.5) / size;
+        vec2 sz = isFeature ? vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0)) : blockAtlasSize;
+        uv = (floor(uv * sz) + 0.5) / sz;
     }
-
-    float atlasEmission = 1.0;
-    float lod = 0.0;
+    float atlasEm = 1.0, lod = 0.0;
     if (matTex == 0u) {
-        vec2 uvMin = min(uv0, min(uv1, uv2));
-        vec2 uvMax = max(uv0, max(uv1, uv2));
+        vec2 uvMin = min(uv0, min(uv1, uv2)), uvMax = max(uv0, max(uv1, uv2));
         ivec2 delta;
         bool mapped = lookupMaterialDelta(matAtlas, (uvMin + uvMax) * 0.5, delta);
-        if (!mapped && emitterLevel <= 0.0) return vec3(0.0);
-        if (!texelCentre) {
-            lod = blockMipLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, decodeOctDirection(rec.frame.x), dir, footprint, 0.0);
-            uv = insetToMip(uv, uvMin, uvMax, lod, 1.0 / blockAtlasSize);
-        }
-        if (mapped) atlasEmission = sampleBlockEmission(matAtlas, uv, lod, delta);
+        if (!mapped && level <= 0.0) return vec3(0.0);
+        if (!texelCentre) computeBlockUvLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, decodeOctDirection(rec.frame.x), dir, footprint, 0.0, uv, lod);
+        if (mapped) atlasEm = sampleBlockEmission(matAtlas, uv, lod, delta);
     } else if (matTex != NO_MATERIAL_TEXTURE) {
-        atlasEmission = textureLod(
-            nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex + 1u)], tracerTextureSampler)), uv, 0.0
-        ).g;
+        atlasEm = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex + 1u)], tracerTextureSampler)), uv, 0.0).g;
     }
-
-    float emissionStrength = emissionStrengthOf(atlasEmission, emitterLevel, blockLightScale);
-    if (emissionStrength <= EMISSION_MIN) return vec3(0.0);
-
-    vec4 texel = matTex == 0u
-        ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod)
-        : featureTexel(flags, featureMaterialFlags(geom, flags), uv);
-    return texelEmission(texel, unpackUnorm4x8(rec.frame.z).rgb, emissionStrength);
+    float strength = emissionStrengthOf(atlasEm, level, lightScale);
+    if (strength <= EMISSION_MIN) return vec3(0.0);
+    vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod) : featureTexel(flags, featureMaterialFlags(geom, flags), uv);
+    return texelEmission(texel, unpackUnorm4x8(rec.frame.z).rgb, strength);
 }
 
 Surface decodeSurface(
-    GeometryInfo geom,
-    uint prim,
-    vec2 bary,
-    uint reliefNormal,
-    vec3 position,
-    vec3 dir,
-    float footprint,
-    vec2 blockAtlasSize,
-    float maxBlockLod,
-    MaterialAtlasInfo matAtlas,
-    bool detailedSurface
+    GeometryInfo geom, uint prim, vec2 bary, uint reliefNormal, vec3 pos, vec3 dir, float footprint,
+    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool detailed
 ) {
     bool sharedSecond;
     TriangleRecord rec = loadTriangleRecord(geom, prim, sharedSecond);
-    vec2 uv0 = decodeRecordUv(rec.uvFlags.x);
-    vec2 uv1 = decodeRecordUv(rec.uvFlags.y);
-    vec2 uv2 = decodeRecordUv(rec.uvFlags.z);
-    vec2 uvMin = min(uv0, min(uv1, uv2));
-    vec2 uvMax = max(uv0, max(uv1, uv2));
+    vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
-
-    vec3 outgoing = -dir;
-    uint flags = rec.uvFlags.w;
-    bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u;
+    vec3 outgoing = -dir, rawN = decodeOctDirection(rec.frame.x);
+    bool frontFace = dot(rawN, outgoing) >= 0.0;
+    vec3 lidN = frontFace ? rawN : -rawN;
+    uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
+    bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u, submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
     uint matFlags = isFeature ? featureMaterialFlags(geom, flags) : geom.flags;
-    bool isParticle = isFeature && (matFlags & GEOM_PARTICLE) != 0u;
-    bool isThin = !isFeature && (flags & TRI_FLAG_THIN) != 0u;
-    bool submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
 
-    vec3 rawNormal = decodeOctDirection(rec.frame.x);
-    bool frontFace = dot(rawNormal, outgoing) >= 0.0;
-    vec3 lidNormal = frontFace ? rawNormal : -rawNormal;
-
-    uint matTex = resolveMaterialTexture(geom, flags);
     float lod = 0.0;
     vec4 texel;
     if (matTex == 0u) {
-        float mipBias = detailedSurface ? viewEyeOffset.w : 1.0;
-        lod = blockMipLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, lidNormal, dir, footprint, mipBias);
-        uv = insetToMip(uv, uvMin, uvMax, lod, 1.0 / blockAtlasSize);
+        computeBlockUvLod(min(uv0, min(uv1, uv2)), max(uv0, max(uv1, uv2)), blockAtlasSize, maxBlockLod, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
         texel = textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod);
-    } else {
-        texel = featureTexel(flags, matFlags, uv);
-    }
+    } else texel = featureTexel(flags, matFlags, uv);
 
-    vec4 normalAo = vec4(FLAT_NORMAL_BYTE, FLAT_NORMAL_BYTE, 1.0, 1.0);
-    vec4 props = vec4(1.0, 1.0, DEFAULT_DIELECTRIC, DEFAULT_POROSITY);
-    if (matTex == 0u) {
-        if (detailedSurface) sampleBlockMaterial(matAtlas, uv, lod, normalAo, props);
-        else sampleBlockProps(matAtlas, uv, lod, props);
-    } else if (matTex != NO_MATERIAL_TEXTURE) {
-        if (detailedSurface) {
-            normalAo = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex)], tracerTextureSampler)), uv, 0.0);
-        }
+    vec4 normalAo = vec4(FLAT_NORMAL_BYTE, FLAT_NORMAL_BYTE, 1.0, 1.0), props = vec4(1.0, 1.0, DEFAULT_DIELECTRIC, DEFAULT_POROSITY);
+    if (matTex == 0u) sampleBlockAtlas(matAtlas, uv, lod, detailed, normalAo, props);
+    else if (matTex != NO_MATERIAL_TEXTURE) {
+        if (detailed) normalAo = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex)], tracerTextureSampler)), uv, 0.0);
         props = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex + 1u)], tracerTextureSampler)), uv, 0.0);
         props.r *= props.r;
     }
 
-    vec2 normalXy = detailedSurface ? (normalAo.rg * 2.0 - 1.0) : vec2(0.0);
-    float normalXy2 = dot(normalXy, normalXy);
-    bool hasDetail = detailedSurface && normalXy2 > 1.0e-4;
-    vec3 authoredNormal = lidNormal;
+    vec2 nXy = detailed ? normalAo.rg * 2.0 - 1.0 : vec2(0.0);
+    bool hasDetail = detailed && dot(nXy, nXy) > 1.0e-4;
+    vec3 authoredN = lidN;
     if (hasDetail) {
-        vec3 tangent, bitangent;
-        buildTangentBasis(rec.frame.y, flags, lidNormal, frontFace, tangent, bitangent);
-        vec3 tangentNormal = normalize(vec3(normalXy, sqrt(max(1.0 - normalXy2, 0.0))));
-        authoredNormal = normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + lidNormal * tangentNormal.z);
+        vec3 tg, bt;
+        buildTangentBasis(rec.frame.y, flags, lidN, frontFace, tg, bt);
+        vec3 tn = normalize(vec3(nXy, sqrt(max(1.0 - dot(nXy, nXy), 0.0))));
+        authoredN = normalize(tg * tn.x + bt * tn.y + lidN * tn.z);
     }
 
-    vec3 geomNormal = lidNormal;
-    vec3 shadingNormal;
+    vec3 geomN = lidN, shadingN;
     if (reliefNormal != NO_RELIEF_NORMAL) {
-        geomNormal = decodeOctDirection(reliefNormal);
-        shadingNormal = hasDetail && dot(authoredNormal, geomNormal) > 1.0e-4 ? authoredNormal : geomNormal;
-        position = reliefExitOrigin(position, lidNormal);
-    } else {
-        shadingNormal = hasDetail ? orientNormalToView(authoredNormal, geomNormal, outgoing) : lidNormal;
+        geomN = decodeOctDirection(reliefNormal);
+        shadingN = hasDetail && dot(authoredN, geomN) > 1.0e-4 ? authoredN : geomN;
+        float h = dot(pos, lidN);
+        pos = offsetRayOrigin(pos + lidN * (round(h + 0.5 * MAX_RELIEF_DEPTH) - h), lidN, lidN);
+    } else shadingN = hasDetail ? orientNormalToView(authoredN, geomN, outgoing) : lidN;
+
+    vec3 tint = unpackUnorm4x8(rec.frame.z).rgb, baseColor = srgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0));
+    uint pProps = uint(round(props.a * 255.0)), metalCode = uint(round(props.b * 255.0));
+    bool porosityKind = (pProps & 128u) != 0u, isMetal = metalCode >= 230u;
+    float pAmt = float(pProps & 63u) / 63.0;
+    bool thin = !isFeature && (flags & TRI_FLAG_THIN) != 0u && (samplingInfo.x & 4) != 0;
+    Material mat = Material(
+        normalAo.a < 0.999 ? baseColor * clamp(normalAo.a, 0.15, 1.0) : baseColor,
+        matTex == NO_MATERIAL_TEXTURE ? vec3(0.04) : clamp(decodeMetalF0(metalCode, baseColor), 0.0, 1.0),
+        props.r, isMetal ? 0.0 : 1.0, thin ? (!porosityKind && pAmt > 0.0 ? pAmt : THIN_SHEET_TRANSMISSION) : 0.0
+    );
+
+    float rainW = float((uint(samplingInfo.x) >> 16u) & 255u) * (1.0 / 255.0);
+    if (matTex == 0u && !submerged && rainW > 0.0) {
+        float facing = geomN.y >= 0.0 ? mix(0.3, 1.0, geomN.y) : 0.3 * (1.0 + geomN.y);
+        float reach = isFeature ? 0.0 : quadRainReach(flags, sharedSecond || (flags & TRI_FLAG_QUAD_SECOND_TRI) != 0u, bary);
+        applyWetness(mat, shadingN, geomN, Wetness(rainW * facing, reach),
+            porosityKind ? pAmt : 0.0, isMetal, pos + vec3(sceneData.xyz & 63) * 16.0, normalAo.b, detailed && !isFeature);
+        if (hasDetail) shadingN = orientNormalToView(shadingN, geomN, outgoing);
     }
 
-    vec3 tint = unpackUnorm4x8(rec.frame.z).rgb;
-    vec3 baseColor = srgbToLinear(clamp(texel.rgb * tint, vec3(0.0), vec3(1.0)));
-
-    uint packedProps = uint(round(props.a * 255.0));
-    bool porosityKind = (packedProps & 128u) != 0u;
-    uint metalCode = uint(round(props.b * 255.0));
-    bool isMetal = metalCode >= 230u;
-
-    Material mat;
-    mat.diffuseAlbedo = normalAo.a < 0.999 ? baseColor * clamp(normalAo.a, 0.15, 1.0) : baseColor;
-    mat.specularF0 = matTex == NO_MATERIAL_TEXTURE ? vec3(0.04) : clamp(decodeMetalF0(metalCode, baseColor), vec3(0.0), vec3(1.0));
-    mat.roughness = props.r;
-    mat.diffuseWeight = isMetal ? 0.0 : 1.0;
-    float propsAmount = float(packedProps & 63u) / 63.0;
-    float porosity = porosityKind ? propsAmount : 0.0;
-    float authoredTransmission = porosityKind ? 0.0 : propsAmount;
-    bool thinSheet = isThin && (samplingInfo.x & 4) != 0;
-    mat.transmissionWeight = !thinSheet ? 0.0
-        : (authoredTransmission > 0.0 ? authoredTransmission : THIN_SHEET_TRANSMISSION);
-
-    float rainWetness = float((uint(samplingInfo.x) >> 16u) & 255u) * (1.0 / 255.0);
-    if (matTex == 0u && (submerged || rainWetness > 0.0)) {
-        Wetness wet;
-        if (submerged) {
-            wet = Wetness(1.0, 1.0, true);
-        } else {
-            float facing = geomNormal.y >= 0.0 ? mix(0.3, 1.0, geomNormal.y) : 0.3 * (1.0 + geomNormal.y);
-            bool secondTri = sharedSecond || (flags & TRI_FLAG_QUAD_SECOND_TRI) != 0u;
-            float rainReach = isFeature ? 0.0 : quadRainReach(flags, secondTri, bary);
-            wet = Wetness(rainWetness * facing, rainReach, false);
-        }
-        vec3 worldPos = position + vec3(sceneData.xyz & 63) * 16.0;
-        applyWetness(mat, shadingNormal, geomNormal, wet, porosity, isMetal, worldPos, normalAo.b, detailedSurface && !isFeature);
-        if (hasDetail) shadingNormal = orientNormalToView(shadingNormal, geomNormal, outgoing);
+    float emStr = emissionStrengthOf(props.g, unpackHalf2x16(rec.frame.w).x, max(cameraOffset.w, 0.0));
+    if (isFeature && (matFlags & GEOM_PARTICLE) != 0u) {
+        geomN = vec3(0.0, 1.0, 0.0); shadingN = vec3(0.0, 1.0, 0.0); outgoing.y = abs(outgoing.y);
+        if (emStr <= EMISSION_MIN) mat.transmissionWeight = 1.0;
     }
-
-    float emitterLevel = unpackHalf2x16(rec.frame.w).x;
-    float emissionStrength = emissionStrengthOf(props.g, emitterLevel, max(cameraOffset.w, 0.0));
-    vec3 emission = texelEmission(texel, tint, emissionStrength);
-
-    if (isParticle) {
-        geomNormal = vec3(0.0, 1.0, 0.0);
-        shadingNormal = vec3(0.0, 1.0, 0.0);
-        outgoing.y = abs(outgoing.y);
-        if (emissionStrength <= EMISSION_MIN) mat.transmissionWeight = 1.0;
-    }
-
-    Surface s;
-    s.position = position;
-    s.geometricNormal = geomNormal;
-    s.shadingNormal = shadingNormal;
-    s.outgoing = outgoing;
-    s.material = mat;
-    s.emission = emission;
-    s.submerged = submerged;
-    return s;
+    return Surface(pos, geomN, shadingN, outgoing, texelEmission(texel, tint, emStr), mat, submerged);
 }
 
 #endif

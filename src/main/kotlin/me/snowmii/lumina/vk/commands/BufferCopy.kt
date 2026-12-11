@@ -24,10 +24,6 @@ internal fun VkCommandBuffer.fillBuffer(buffer: Long, offset: Long, size: Long, 
     VK10.vkCmdFillBuffer(this, buffer, offset, size, value)
 }
 
-internal fun VkCommandBuffer.updateBuffer(buffer: Long, offset: Long, size: Long, address: Long) {
-    VK10.nvkCmdUpdateBuffer(this, buffer, offset, size, address)
-}
-
 internal fun VkCommandBuffer.updateBuffer(buffer: Long, offset: Long, data: IntBuffer) {
     VK10.vkCmdUpdateBuffer(this, buffer, offset, data)
 }

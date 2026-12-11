@@ -64,6 +64,7 @@ object LuminaConfig : Settings() {
     var diffuseMaxBounces by setting(3, 0..16)
     var samplesPerPixel by setting(1, 1..16, onChange = ::resetHistory)
     var russianRoulette by setting(true, onChange = ::resetHistory)
+    var irradianceCache by setting(true, onChange = ::resetHistory)
     var reflectionGuides by setting(ReflectionGuideMode.FRESNEL, onChange = ::resetHistory)
     var mipBias by setting(true, onChange = ::resetHistory)
 
@@ -73,7 +74,7 @@ object LuminaConfig : Settings() {
 
     var neeAt by setting(true, onChange = ::resetHistory)
     var neeMaxBounce by setting(1, 0..3, visible = { neeAt })
-    var neeCellShare by setting(0.75, 0.0..1.0, visible = { neeAt }, onChange = ::resetHistory)
+    var cellTrainingInterval by setting(8, 1..64, powersOfTwo = true, visible = { neeAt }, onChange = ::resetHistory)
 
     init {
         section("surfaces")
@@ -134,8 +135,9 @@ enum class ReflectionGuideMode {
     ALWAYS, FRESNEL
 }
 
-enum class DebugView {
-    OFF, SHADING_NORMAL, GEOMETRIC_NORMAL, ALBEDO, ROUGHNESS, WORLD_GRID
+enum class DebugView(val replacesShading: Boolean) {
+    OFF(false), SHADING_NORMAL(true), GEOMETRIC_NORMAL(true), ALBEDO(true), ROUGHNESS(true), WORLD_GRID(true),
+    IRRADIANCE_CACHE(false),
 }
 
 enum class ReliefMode {

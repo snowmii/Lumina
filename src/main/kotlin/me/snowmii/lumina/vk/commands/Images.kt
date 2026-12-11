@@ -7,11 +7,9 @@ import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.VmaAllocationInfo
-import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkClearColorValue
@@ -22,6 +20,7 @@ import org.lwjgl.vulkan.VkImageCreateInfo
 import org.lwjgl.vulkan.VkImageSubresourceLayers
 import org.lwjgl.vulkan.VkImageSubresourceRange
 import org.lwjgl.vulkan.VkImageViewCreateInfo
+import java.nio.ByteBuffer
 
 /** A single-mip, single-layer 2D colour image with its view and memory. */
 class GpuImage private constructor(
@@ -221,14 +220,9 @@ internal fun VulkanContext.createPatchedRgba8Texture(
                     srcBuffer = staging.handle()
                     baseOffset = 0L
                 } else {
-                    val temp = MemoryUtil.memAlloc(totalBytes.toInt())
-                    val upload = try {
-                        for (patch in patches) temp.put(patch.rgba)
-                        temp.flip()
-                        uploadTransient(temp, Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
-                    } finally {
-                        MemoryUtil.memFree(temp)
-                    }
+                    val temp = ByteBuffer.allocateDirect(totalBytes.toInt())
+                    for (patch in patches) temp.put(patch.rgba)
+                    val upload = uploadTransient(temp.flip(), Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
                     srcBuffer = upload.buffer
                     baseOffset = upload.offset
                 }
@@ -258,10 +252,8 @@ internal fun VulkanContext.createPatchedRgba8Texture(
 }
 
 private fun VulkanContext.makeSampled(command: VkCommandBuffer, image: Long, from: Int) {
-    val dstStage = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-        if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
     command.imageBarriers(
-        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage,
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
         listOf(
             ImageTransition(
                 image, from, VK10.VK_IMAGE_LAYOUT_GENERAL,

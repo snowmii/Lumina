@@ -7,22 +7,22 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.transferBetweenShaders
 import me.snowmii.lumina.vk.commands.updateBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
-import org.lwjgl.system.MemoryUtil
-import org.lwjgl.vulkan.KHRRayTracingPipeline
+import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal const val NEE_AT_PREPARE_LANES = 64
 internal fun neeAtGroups(threads: Int): Int = (threads + NEE_AT_PREPARE_LANES - 1) / NEE_AT_PREPARE_LANES
@@ -31,7 +31,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private enum class Region(val words: Int, val persistent: Boolean = false) {
         STATIC(GPU_LIGHT_WORDS, true), DYNAMIC(GPU_LIGHT_WORDS), QUADS(GPU_QUAD_WORDS, true),
         PIXELS(GPU_PIXEL_WORDS, true), BAKES(GPU_BAKE_WORDS), ACTIVE(1, true), DIRTY(1),
-        MULTIPLICITY(1, true), PREFIX(1), PROXIES(1, true), GROUPS(1), SKY(1, true),
+        PREFIX(1), GROUPS(1), SKY(1, true),
     }
 
     private class Write(val region: Region, val index: Int, val words: IntArray)
@@ -61,7 +61,6 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var capacity = IntArray(Region.entries.size)
     private var offsets = IntArray(Region.entries.size)
     private var scratch: ByteBuffer? = null
-    private val frameHeader = MemoryUtil.memAllocInt(FRAME_HEADER_WORDS)
     private val lastFrameWords = IntArray(FRAME_HEADER_WORDS)
     private var hasUploadedHeader = false
     private val retired = ArrayList<DeviceBuffer>()
@@ -76,7 +75,6 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         private set
     var dirtyLightCount = 0
         private set
-    val proxyBudget: Int get() = MAX_PROXIES_PER_LIGHT * lightCount
 
     fun invalidate() {
         needsFullSync = true
@@ -90,7 +88,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         retired.clear()
     }
 
-    fun prepare(command: VkCommandBuffer, frame: PathTraceFrame, scene: TerrainSections, skyChanged: Boolean): Long {
+    fun prepare(command: VkCommandBuffer, frame: PathTraceFrame, skyChanged: Boolean): Long {
+        val scene = frame.neeAtScene
         val size = TracerTextureArray.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
         val reloadRevision = PbrMaterialAtlases.reloadRevision
         val arenas = listOf(scene.lightArena, scene.featureLightArena)
@@ -118,7 +117,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
 
         val emitters = frame.dynamicEmitters
-        val featureSize = emitters?.textureSize ?: { 0 }
+        val featureSize = emitters.textureSize
         val textureSize = { texture: Int ->
             val index = texture and TEX_INDEX_MASK
             if (index == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX) atlasSize else featureSize(index)
@@ -142,12 +141,15 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         for (id in slots.drainReleased()) {
             writes += Write(Region.STATIC, id - FIRST_STATIC_LIGHT, IntArray(GPU_LIGHT_WORDS))
         }
+        for (id in emitters.drainReleased()) {
+            writes += Write(Region.DYNAMIC, id - FIRST_DYNAMIC_LIGHT, IntArray(GPU_LIGHT_WORDS))
+        }
 
-        val dynamic = emitters?.lights.orEmpty()
+        val dynamic = emitters.lights
         if (dynamic.isNotEmpty()) writeDynamic(dynamic, textureSize, writes, dirty)
         previousDynamic?.tables?.forEach(pool::release)
 
-        val featureTexRevision = emitters?.textureRevision ?: dynamicTextureRevision
+        val featureTexRevision = emitters.textureRevision
         if (featureTexRevision != dynamicTextureRevision) {
             if (dynamicTextureRevision >= 0L) pool.rebakeNonBlockAtlas()
             dynamicTextureRevision = featureTexRevision
@@ -182,8 +184,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val idEnd = if (staticEnd == 0) dynamicEnd else FIRST_STATIC_LIGHT + staticEnd
         val needed = intArrayOf(
             staticEnd, dynamicEnd - FIRST_DYNAMIC_LIGHT, quadBlocks.end,
-            pool.allocator.end, tableCount, lightCount, dirtyLightCount, idEnd - FIRST_DYNAMIC_LIGHT, lightCount,
-            proxyBudget, neeAtGroups(lightCount), SKY_WORDS,
+            pool.allocator.end, tableCount, lightCount, dirtyLightCount, lightCount,
+            neeAtGroups(lightCount), SKY_WORDS,
         )
         val previous = buffer
         val target = grow(command, needed)
@@ -194,18 +196,11 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             frameWords.copyInto(lastFrameWords)
             hasUploadedHeader = true
         } else if (!hasUploadedHeader || !frameWords.contentEquals(lastFrameWords)) {
-            frameHeader.put(0, frameWords)
-            beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-            command.updateBuffer(
-                target.handle(),
-                FRAME_HEADER_START.toLong() * Int.SIZE_BYTES,
-                FRAME_HEADER_WORDS.toLong() * Int.SIZE_BYTES,
-                MemoryUtil.memAddress(frameHeader),
-            )
-            command.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            )
+            MemoryStack.stackPush().use { stack ->
+                command.transferBetweenShaders(context.shaderStages) {
+                    command.updateBuffer(target.handle(), FRAME_HEADER_START.toLong() * Int.SIZE_BYTES, stack.ints(*frameWords))
+                }
+            }
             frameWords.copyInto(lastFrameWords)
             hasUploadedHeader = true
         }
@@ -320,10 +315,18 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             false,
         )
+        command.fillBuffer(target.handle(), 0L, bytes, 0)
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+        )
         if (previous != null) {
             val persistent = Region.entries.filter { it.persistent && capacity[it.ordinal] > 0 }
             if (persistent.isNotEmpty()) {
-                beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_READ_BIT)
+                command.memoryBarrier(
+                    context.shaderStages, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                )
                 VkBufferCopy.calloc(persistent.size).use { copies ->
                     persistent.forEachIndexed { copy, region ->
                         val i = region.ordinal
@@ -355,16 +358,6 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         ints.put(header)
         writes.forEach { ints.put(it.words) }
         val upload = context.uploadTransient(data, Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
-        beforeTransfer(command, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        val multiplicityCapacity = capacity[Region.MULTIPLICITY.ordinal]
-        if (multiplicityCapacity > 0) {
-            command.fillBuffer(
-                target.handle(),
-                offsets[Region.MULTIPLICITY.ordinal].toLong() * Int.SIZE_BYTES,
-                multiplicityCapacity.toLong() * Int.SIZE_BYTES,
-                0,
-            )
-        }
         VkBufferCopy.calloc(writes.size + 1).use { copies ->
             var source = upload.offset
             fun copy(index: Int, destination: Int, words: Int) {
@@ -377,42 +370,28 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 copy(index + 1, offsets[write.region.ordinal] + write.index * write.region.words, write.words.size)
             }
             LuminaFrameProfiler.captureGpu(command, "g-nee-light-upload") {
-                command.copyBuffer(upload.buffer, target.handle(), copies)
+                command.transferBetweenShaders(context.shaderStages) {
+                    command.copyBuffer(upload.buffer, target.handle(), copies)
+                }
             }
         }
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-        )
     }
 
     private fun ensureScratch(bytes: Int): ByteBuffer {
         scratch?.takeIf { it.capacity() >= bytes }?.let { return it }
-        scratch?.let(MemoryUtil::memFree)
-        return MemoryUtil.memAlloc(VulkanMemory.nextPowerOfTwo(bytes.toLong()).toInt()).also { scratch = it }
+        return ByteBuffer.allocateDirect(VulkanMemory.nextPowerOfTwo(bytes.toLong()).toInt())
+            .order(ByteOrder.nativeOrder()).also { scratch = it }
     }
-
-    private val shaderStages: Int
-        get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-
-    private fun beforeTransfer(command: VkCommandBuffer, access: Int) = command.memoryBarrier(
-        shaderStages,
-        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT, access,
-    )
 
     override fun close() {
         buffer?.close()
         retired.forEach(DeviceBuffer::close)
-        scratch?.let(MemoryUtil::memFree)
-        MemoryUtil.memFree(frameHeader)
     }
 
     private companion object {
         val FRAME_HEADER_START = Region.entries.size
         const val FRAME_HEADER_WORDS = 4
         val HEADER_WORDS = FRAME_HEADER_START + FRAME_HEADER_WORDS + 1
-        const val MAX_PROXIES_PER_LIGHT = 1 + EXTRA_PROXIES_PER_LIGHT
         const val SKY_PATCH_WORDS = 2
         const val SKY_TOTAL_WORDS = 1
         const val SKY_WORDS = FIRST_DYNAMIC_LIGHT + SKY_OCTANTS * SKY_PATCHES_PER_OCTANT * SKY_PATCH_WORDS + SKY_TOTAL_WORDS

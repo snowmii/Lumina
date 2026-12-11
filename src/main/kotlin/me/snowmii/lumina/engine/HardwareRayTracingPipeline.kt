@@ -17,13 +17,14 @@ internal class HardwareRayTracingPipeline(
     private val context: VulkanContext,
     private val bindingSource: HardwareComputePipeline,
     textureArray: TracerTextureArray,
-) : AutoCloseable {
+) : SpirvShader, AutoCloseable {
+    override val shaderResource: String get() = RESOURCE
     private val compiledPipelines = ConcurrentHashMap<Int, RayGenPipeline.Program>()
     private val rayGenPipeline = RayGenPipeline(
         context, bindingSource.presentBindings, bindingSource.bindingTypes, textureArray.layout,
     )
     private var module: ShaderModule = try {
-        ShaderModule(context, readShader(RESOURCE))
+        ShaderModule(context, readShader(shaderResource))
     } catch (failure: Throwable) {
         rayGenPipeline.close()
         throw failure
@@ -39,7 +40,7 @@ internal class HardwareRayTracingPipeline(
         compiledFor(spec)
     }
 
-    fun reloadSpirv(bytes: ByteArray) {
+    override fun reloadSpirv(bytes: ByteArray) {
         val replacement = ShaderModule(context, bytes)
         val specs = compiledPipelines.keys.toList()
         val rebuilt = HashMap<Int, RayGenPipeline.Program>(specs.size)
@@ -91,7 +92,7 @@ internal class HardwareRayTracingPipeline(
     }
 
     companion object {
-        val RESOURCE = if (BounceStepTiming.enabled) {
+        private val RESOURCE = if (BounceStepTiming.enabled) {
             "assets/lumina/shaders/path_bounce_profile_rgen.spv"
         } else {
             "assets/lumina/shaders/path_bounce_rgen.spv"

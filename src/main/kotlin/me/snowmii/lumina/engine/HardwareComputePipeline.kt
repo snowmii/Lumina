@@ -27,9 +27,14 @@ import java.nio.ByteBuffer
 
 data class StorageBufferBinding(val handle: Long, val offset: Long = 0L, val size: Long = VK10.VK_WHOLE_SIZE)
 
+internal interface SpirvShader {
+    val shaderResource: String
+    fun reloadSpirv(bytes: ByteArray)
+}
+
 internal class HardwareComputePipeline(
     private val context: VulkanContext,
-    val shaderResource: String,
+    override val shaderResource: String,
     private val descriptorCount: Int,
     private val tlasBinding: Int,
     private val geometryTableBinding: Int,
@@ -38,7 +43,7 @@ internal class HardwareComputePipeline(
     private val omittedBindings: Set<Int> = emptySet(),
     private val bindingSource: HardwareComputePipeline? = null,
     private val textureArray: TracerTextureArray? = null,
-) : AutoCloseable {
+) : SpirvShader, AutoCloseable {
     private val gpuBindings: ComputeBindings
     private val compute: ComputePipeline
     private var settings: BufferSlice? = null
@@ -244,7 +249,9 @@ internal class HardwareComputePipeline(
 
     fun compile(spec: Int): Long = compute.compile(spec)
 
-    fun reloadSpirv(bytes: ByteArray) = compute.reload(bytes)
+    override fun reloadSpirv(bytes: ByteArray) {
+        compute.reload(bytes)
+    }
 
     override fun close() {
         compute.close()

@@ -33,14 +33,14 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         val x = frame.currentSectionX * 16.0 + frame.cameraOffset.x
         val y = frame.currentSectionY * 16.0 + frame.cameraOffset.y
         val z = frame.currentSectionZ * 16.0 + frame.cameraOffset.z
-        val revision = frame.neeAtScene?.sceneRevision ?: 0L
+        val revision = frame.neeAtScene.sceneRevision
         var key = 1
         fun add(value: Int) { key = 31 * key + value }
         add(frame.maxBounces); add(LuminaConfig.diffuseMaxBounces); add(frame.accelMaxDistance.toRawBits())
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode());add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
-        add(LuminaConfig.neeCellShare.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
+        add(LuminaConfig.cellTrainingInterval); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
         add(frame.viewEyeOffset.hashCode())

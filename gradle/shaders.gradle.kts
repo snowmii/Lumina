@@ -72,12 +72,9 @@ fun registerTestShader(name: String) = registerShader(
 val productionShaderTasks = listOf(
     registerPass("compilePathCameraShader", "path_camera.comp"),
     registerPass("compilePathPrimaryShader", "path_primary.comp"),
-    registerPass("compilePathDebugShader", "path_debug.comp"),
     registerPass("compileWorldGridResolveShader", "world_grid_resolve.comp"),
     registerPass("compileSpecularMotionShader", "path_specular_motion.comp"),
     registerPass("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
-    registerPass("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
-    registerPass("compilePrimaryDepthShader", "primary_depth.comp"),
     registerPass("compileSkyCacheShader", "sky_cache_build.comp"),
     registerPass("compileExposureMeterShader", "exposure_meter.comp"),
     registerPass("compileTonemapShader", "tonemap.comp"),

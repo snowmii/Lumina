@@ -103,6 +103,32 @@ class TerrainSectionsTest {
     }
 
     @Test
+    fun onlyAnEditedMeshReportsTheSectionAsEdited() {
+        val sections = TerrainSections()
+        val section = requestedSection(sections)
+        sections.deliver(section.request, emptyMesh())
+        sections.land(section, null)
+        assertEquals(emptySet(), sections.editedSections)
+        sections.markSectionEdited(key, onlyAir = false)
+        sections.deliver(section.request, emptyMesh())
+        sections.land(section, null)
+        assertEquals(setOf(key), sections.editedSections)
+    }
+
+    @Test
+    fun editingAnAirOnlySectionReportsItAsEditedWhenBuilt() {
+        val sections = TerrainSections()
+        sections.refresh(key, onlyAir = true)
+        assertNull(sections.section(key))
+        sections.markSectionEdited(key, onlyAir = false)
+        val section = requireNotNull(sections.section(key))
+        sections.requestHit(section.slot, sections.sceneRevision)
+        sections.deliver(section.request, emptyMesh())
+        sections.land(section, null)
+        assertEquals(setOf(key), sections.editedSections)
+    }
+
+    @Test
     fun failedMeshReturnsToProxyUntilTheNextHit() {
         val sections = TerrainSections()
         val section = requestedSection(sections)

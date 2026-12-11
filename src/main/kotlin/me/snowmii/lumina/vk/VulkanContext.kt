@@ -9,6 +9,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRPushDescriptor
+import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
@@ -81,6 +82,9 @@ class VulkanContext private constructor(
     val rayTracingPipelineEnabled: Boolean
         get() = vkDevice?.capabilities?.VK_KHR_ray_tracing_pipeline == true
 
+    val shaderStages: Int
+        get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
 
     val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
     val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors

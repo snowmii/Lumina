@@ -5,18 +5,17 @@ layout(local_size_x = 16, local_size_y = 8) in;
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (all(equal(p, ivec2(0)))) {
+    if (p == ivec2(0)) {
         vec3 sunDir = normalize(sunDirection.xyz);
         skyCacheRadiance[SKY_CACHE_TRANSMITTANCE] = vec4(celestialTransmittance(sunDir), 0.0);
         skyCacheRadiance[SKY_CACHE_TRANSMITTANCE + 1] = vec4(celestialTransmittance(-sunDir), 0.0);
     }
     if (any(greaterThanEqual(p, SKY_CACHE_SIZE))) return;
     float v = float(p.y) / float(SKY_CACHE_SIZE.y - 1);
-    float elevation = HORIZON_OFFSET + v * v * (0.5 * PI - HORIZON_OFFSET);
-    float azimuth = float(p.x) / float(SKY_CACHE_SIZE.x - 1) * PI;
-    vec3 direction = vec3(cos(azimuth) * cos(elevation), sin(elevation), sin(azimuth) * cos(elevation));
+    float elev = HORIZON_OFFSET + v * v * (0.5 * PI - HORIZON_OFFSET);
+    float az = float(p.x) / float(SKY_CACHE_SIZE.x - 1) * PI;
+    vec3 dir = vec3(cos(az) * cos(elev), sin(elev), sin(az) * cos(elev));
     float sunY = clamp(sunDirection.y, -1.0, 1.0);
     vec3 sun = vec3(sqrt(max(1.0 - sunY * sunY, 0.0)), sunY, 0.0);
-    vec3 radiance = atmosphereScattering(direction, sun, celestialParams.x, -sun, celestialParams.y);
-    skyCacheRadiance[p.y * SKY_CACHE_SIZE.x + p.x] = vec4(radiance, 0.0);
+    skyCacheRadiance[p.y * SKY_CACHE_SIZE.x + p.x] = vec4(atmosphereScattering(dir, sun, celestialParams.x, -sun, celestialParams.y), 0.0);
 }
