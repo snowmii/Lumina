@@ -9,7 +9,7 @@ import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
-/** World-space hash grid of surface cells, shared by every path vertex; layout in `rewrites/world_grid.glsl`. */
+/** World-space hash grid of surface cells, shared by every path vertex; layout in `light/world_grid.glsl`. */
 internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
     private val buffer = DeviceBuffer.createDeviceLocal(
         context.requireVkDevice(), BYTE_SIZE,

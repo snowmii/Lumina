@@ -1,5 +1,4 @@
 #version 450
-#extension GL_GOOGLE_include_directive : require
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, rgba16f) uniform readonly image2D radianceImage;
@@ -9,7 +8,7 @@ layout(push_constant) uniform TonemapSettings {
     int tonemapOperator;
 };
 
-#include "include/tonemap.glsl"
+#include "post/tonemap.glsl"
 
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);

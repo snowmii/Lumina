@@ -642,7 +642,7 @@ internal class DirectFeatureSink : VertexConsumer {
         private const val TRIANGLE_CHANNEL_MAX = TRIANGLE_CORNERS * CHANNEL_MAX.toFloat()
         private const val GLOW_MAP_LIGHT = LightCoordsUtil.FULL_BRIGHT - ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT
 
-        // Clears LUMINA_RAY_ORIGIN_MAX (0.001) in rt_query.glsl so wall-mounted polygon-offset surfaces
+        // Clears the largest offsetRayOrigin step (0.001, core/math.glsl) so wall-mounted polygon-offset surfaces
         // stay cleanly in front of coplanar block faces behind them.
         private const val SURFACE_DEPTH_OFFSET = 0.002f
     }

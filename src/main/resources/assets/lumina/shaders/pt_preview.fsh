@@ -7,7 +7,7 @@ layout(std140) uniform LuminaExposureSettings {
     ivec4 luminaTonemapParams;
 };
 
-#include <lumina:tonemap.glsl>
+#include <lumina:post/tonemap.glsl>
 
 layout(location = 0) in vec2 texCoord;
 layout(location = 0) out vec4 fragColor;

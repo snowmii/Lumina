@@ -5,7 +5,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** Instance and geometry-table layout shared with `rt_query.glsl` (`LuminaGeometryInfo`, instance masks). */
+/** Instance and geometry-table layout shared with `scene/geometry.glsl` (`GeometryInfo`, instance masks). */
 internal object TerrainLayout {
     const val GEOMETRY_RECORD_BYTES = 24L
     const val TERRAIN_GEOMETRIES_PER_SLOT = 2

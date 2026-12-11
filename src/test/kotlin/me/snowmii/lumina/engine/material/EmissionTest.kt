@@ -30,9 +30,9 @@ class EmissionTest {
 
     @Test
     fun shaderAtlasByteContractMatchesKotlin() {
-        val glsl = checkNotNull(javaClass.getResource("/assets/lumina/shaders/include/emission.glsl")).readText()
+        val glsl = checkNotNull(javaClass.getResource("/assets/lumina/shaders/include/scene/material_atlas.glsl")).readText()
         fun constant(name: String) = Regex("const float $name = ([0-9.]+);").find(glsl)!!.groupValues[1].toFloat()
-        assertEquals(EMISSION_AUTHORED_MAX.toFloat(), constant("LUMINA_EMISSION_AUTHORED_MAX"))
-        assertEquals(EMISSION_UNMAPPED.toFloat(), constant("LUMINA_EMISSION_UNMAPPED"))
+        assertEquals(EMISSION_AUTHORED_MAX.toFloat(), constant("EMISSION_AUTHORED_MAX"))
+        assertEquals(EMISSION_UNMAPPED.toFloat(), constant("EMISSION_UNMAPPED"))
     }
 }

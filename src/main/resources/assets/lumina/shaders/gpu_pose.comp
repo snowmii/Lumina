@@ -1,7 +1,7 @@
 #version 460
 #extension GL_EXT_buffer_reference: require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64: require
-#include "include/triangle_record.glsl"
+#include "scene/triangle_record.glsl"
 
 layout (local_size_x = 64) in;
 
@@ -9,7 +9,7 @@ layout (buffer_reference, std430, buffer_reference_align = 4) writeonly buffer P
     float words[];
 };
 layout (buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Records {
-    LuminaTriangleRecord records[];
+    TriangleRecord records[];
 };
 
 struct Placement {
@@ -101,15 +101,15 @@ uint encodeNormal(vec3 first, vec3 second, vec3 third) {
 }
 
 uint encodeTangent(vec3 p0, vec3 p1, vec3 p2, uvec3 packedUvs, inout uint flags) {
-    vec2 uv0 = luminaDecodeRecordUv(packedUvs.x);
-    vec2 d1 = luminaDecodeRecordUv(packedUvs.y) - uv0;
-    vec2 d2 = luminaDecodeRecordUv(packedUvs.z) - uv0;
+    vec2 uv0 = decodeRecordUv(packedUvs.x);
+    vec2 d1 = decodeRecordUv(packedUvs.y) - uv0;
+    vec2 d2 = decodeRecordUv(packedUvs.z) - uv0;
     float determinant = d1.x * d2.y - d1.y * d2.x;
     if (determinant == 0.0) return 0u;
     float handedness = determinant < 0.0 ? -1.0 : 1.0;
     vec3 tangent = ((p1 - p0) * d2.y - (p2 - p0) * d1.y) * handedness;
     if (!(dot(abs(tangent), vec3(1.0)) > 0.0)) return 0u;
-    flags |= LUMINA_TRI_FLAG_TANGENT | (handedness < 0.0 ? LUMINA_TRI_FLAG_LEFT_HANDED : 0u);
+    flags |= TRI_FLAG_TANGENT | (handedness < 0.0 ? TRI_FLAG_LEFT_HANDED : 0u);
     return encodeDirection(tangent);
 }
 
@@ -155,9 +155,9 @@ void main() {
         uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), 0u, p.tint, p.emission);
         uint flags = PARTICLE_LAYER | p.material;
         uint primitive = index * 2u;
-        outRecs.records[primitive] = LuminaTriangleRecord(uvec4(uvs.xyz, flags), frame);
-        outRecs.records[primitive + 1u] = LuminaTriangleRecord(
-            uvec4(uvs.zwx, flags | LUMINA_TRI_FLAG_QUAD_SECOND_TRI), frame);
+        outRecs.records[primitive] = TriangleRecord(uvec4(uvs.xyz, flags), frame);
+        outRecs.records[primitive + 1u] = TriangleRecord(
+            uvec4(uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI), frame);
         return;
     }
     uint placementIndex;
@@ -198,8 +198,8 @@ void main() {
     uint tangent = encodeTangent(posed[0], posed[1], posed[2], face.uvs.xyz, flags);
     uint primitive = faceIndex * 2u;
     uvec4 frame = uvec4(encodeNormal(posed[0], posed[1], posed[2]), tangent, placement.tint, placement.emission);
-    placement.records.records[primitive] = LuminaTriangleRecord(uvec4(face.uvs.xyz, flags), frame);
+    placement.records.records[primitive] = TriangleRecord(uvec4(face.uvs.xyz, flags), frame);
     frame.x = encodeNormal(posed[2], posed[3], posed[0]);
-    placement.records.records[primitive + 1u] = LuminaTriangleRecord(
-        uvec4(face.uvs.zwx, flags | LUMINA_TRI_FLAG_QUAD_SECOND_TRI), frame);
+    placement.records.records[primitive + 1u] = TriangleRecord(
+        uvec4(face.uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI), frame);
 }

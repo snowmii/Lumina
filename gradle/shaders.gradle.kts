@@ -2,8 +2,8 @@ import java.io.File
 
 val shaderDir = layout.projectDirectory.dir("src/main/resources/assets/lumina/shaders")
 val shaderOutputDir = layout.buildDirectory.dir("generated/shaders/assets/lumina/shaders")
-val shaderIncludes = fileTree(shaderDir.dir("include")) { include("*.glsl") } +
-    fileTree(shaderDir.dir("rewrites")) { include("*.glsl") }
+val shaderIncludeDir = shaderDir.dir("include")
+val shaderIncludes = fileTree(shaderIncludeDir) { include("**/*.glsl") }
 
 fun resolveGlslc(): File {
     providers.gradleProperty("glslc").orNull?.takeIf(String::isNotBlank)?.let { return file(it) }
@@ -29,128 +29,67 @@ fun resolveGlslc(): File {
 
 fun registerShader(
     taskName: String,
-    sourceName: String,
-    stage: String,
-    outputName: String,
+    input: File,
+    output: Provider<RegularFile>,
+    stage: String = "compute",
     defines: List<String> = emptyList(),
-    withIncludes: Boolean = true,
 ): TaskProvider<Exec> = tasks.register<Exec>(taskName) {
-    val input = shaderDir.file(sourceName).asFile
-    val output = shaderOutputDir.map { it.file(outputName) }
     inputs.file(input)
-    if (withIncludes) inputs.files(shaderIncludes)
+    inputs.files(shaderIncludes)
     inputs.property("stage", stage)
-    if (defines.isNotEmpty()) inputs.property("defines", defines.joinToString(","))
+    inputs.property("defines", defines.joinToString(","))
     outputs.file(output)
     doFirst { output.get().asFile.parentFile.mkdirs() }
-
-    val argsList = buildList {
+    commandLine(buildList {
         add(resolveGlslc().path)
         add("--target-env=vulkan1.2")
         add("--target-spv=spv1.5")
         add("-O")
         add("-fshader-stage=$stage")
-        if (withIncludes) {
-            add("-I")
-            add(shaderDir.asFile.path)
-        }
+        add("-I")
+        add(shaderIncludeDir.asFile.path)
         defines.forEach { add("-D$it") }
         add(input.path)
         add("-o")
         add(output.get().asFile.path)
-    }
-    commandLine(argsList)
+    })
 }
 
-fun registerComputeShader(
+fun registerPass(
     taskName: String,
     sourceName: String,
-    outputName: String = sourceName.removeSuffix(".comp") + ".spv",
+    outputName: String = sourceName.substringBeforeLast('.') + ".spv",
+    stage: String = "compute",
     defines: List<String> = emptyList(),
-    withIncludes: Boolean = true,
-): TaskProvider<Exec> = registerShader(taskName, sourceName, "compute", outputName, defines, withIncludes)
+) = registerShader(taskName, shaderDir.file(sourceName).asFile, shaderOutputDir.map { it.file(outputName) }, stage, defines)
+
+fun registerTestShader(name: String) = registerShader(
+    "compile" + name.split('_').joinToString("") { it.replaceFirstChar(Char::uppercase) } + "Shader",
+    layout.projectDirectory.file("src/test/shaders/$name.comp").asFile,
+    layout.buildDirectory.file("$name.spv"),
+)
 
 val productionShaderTasks = listOf(
-    registerComputeShader("compilePathCameraShader", "rewrites/path_camera.comp", "path_camera.spv"),
-    registerComputeShader("compilePathPrimaryShader", "rewrites/path_primary.comp", "path_primary.spv"),
-    registerComputeShader("compilePathDebugShader", "rewrites/path_debug.comp", "path_debug.spv"),
-    registerComputeShader("compileWorldGridResolveShader", "rewrites/world_grid_resolve.comp", "world_grid_resolve.spv"),
-    registerComputeShader("compileSpecularMotionShader", "path_specular_motion.comp"),
-    registerComputeShader("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
-    registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
-    registerComputeShader("compilePrimaryDepthShader", "primary_depth.comp"),
-    registerComputeShader("compileSkyCacheShader", "sky_cache_build.comp"),
-    registerComputeShader("compileExposureMeterShader", "exposure_meter.comp", withIncludes = false),
-    registerComputeShader("compileTonemapShader", "tonemap.comp"),
-    registerComputeShader("compileGpuPoseShader", "gpu_pose.comp"),
-    registerShader(
-        taskName = "compilePathBounceRayGenShader",
-        sourceName = "rewrites/path_bounce.rgen",
-        stage = "rgen",
-        outputName = "path_bounce_rgen.spv",
-    ),
-    registerShader(
-        taskName = "compilePathBounceProfileRayGenShader",
-        sourceName = "rewrites/path_bounce.rgen",
-        stage = "rgen",
-        outputName = "path_bounce_profile_rgen.spv",
-        defines = listOf("LUMINA_PROFILE_BOUNCE"),
+    registerPass("compilePathCameraShader", "path_camera.comp"),
+    registerPass("compilePathPrimaryShader", "path_primary.comp"),
+    registerPass("compilePathDebugShader", "path_debug.comp"),
+    registerPass("compileWorldGridResolveShader", "world_grid_resolve.comp"),
+    registerPass("compileSpecularMotionShader", "path_specular_motion.comp"),
+    registerPass("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
+    registerPass("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
+    registerPass("compilePrimaryDepthShader", "primary_depth.comp"),
+    registerPass("compileSkyCacheShader", "sky_cache_build.comp"),
+    registerPass("compileExposureMeterShader", "exposure_meter.comp"),
+    registerPass("compileTonemapShader", "tonemap.comp"),
+    registerPass("compileGpuPoseShader", "gpu_pose.comp"),
+    registerPass("compilePathBounceRayGenShader", "path_bounce.rgen", "path_bounce_rgen.spv", stage = "rgen"),
+    registerPass(
+        "compilePathBounceProfileRayGenShader", "path_bounce.rgen", "path_bounce_profile_rgen.spv",
+        stage = "rgen", defines = listOf("LUMINA_PROFILE_BOUNCE"),
     ),
 )
 
-val compileReliefMarchTestShader = tasks.register<Exec>("compileReliefMarchTestShader") {
-    val input = layout.projectDirectory.file("src/test/shaders/relief_march_test.comp").asFile
-    val output = layout.buildDirectory.file("relief_march_test.spv")
-    inputs.files(input, shaderIncludes)
-    outputs.file(output)
-    commandLine(
-        resolveGlslc(),
-        "--target-env=vulkan1.2",
-        "--target-spv=spv1.5",
-        "-O",
-        "-I",
-        shaderDir.asFile,
-        input,
-        "-o",
-        output.get().asFile,
-    )
-}
-
-val compileDielectricMathTestShader = tasks.register<Exec>("compileDielectricMathTestShader") {
-    val input = layout.projectDirectory.file("src/test/shaders/dielectric_math_test.comp").asFile
-    val output = layout.buildDirectory.file("dielectric_math_test.spv")
-    inputs.files(input, shaderIncludes)
-    outputs.file(output)
-    commandLine(
-        resolveGlslc(),
-        "--target-env=vulkan1.2",
-        "--target-spv=spv1.5",
-        "-O",
-        "-I",
-        shaderDir.asFile,
-        input,
-        "-o",
-        output.get().asFile,
-    )
-}
-
-val compileBsdfSamplingTestShader = tasks.register<Exec>("compileBsdfSamplingTestShader") {
-    val input = layout.projectDirectory.file("src/test/shaders/bsdf_sampling_test.comp").asFile
-    val output = layout.buildDirectory.file("bsdf_sampling_test.spv")
-    inputs.files(input, shaderIncludes)
-    outputs.file(output)
-    commandLine(
-        resolveGlslc(),
-        "--target-env=vulkan1.2",
-        "--target-spv=spv1.5",
-        "-O",
-        "-I",
-        shaderDir.asFile,
-        input,
-        "-o",
-        output.get().asFile,
-    )
-}
+val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test").map(::registerTestShader)
 
 tasks.named<Copy>("processResources") {
     from(productionShaderTasks) {
@@ -159,7 +98,5 @@ tasks.named<Copy>("processResources") {
 }
 
 tasks.named<Copy>("processTestResources") {
-    from(compileReliefMarchTestShader)
-    from(compileDielectricMathTestShader)
-    from(compileBsdfSamplingTestShader)
+    from(testShaderTasks)
 }

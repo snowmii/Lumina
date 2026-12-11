@@ -17,11 +17,8 @@ internal class GpuSkyCache(context: VulkanContext) : AutoCloseable {
     companion object {
         const val WIDTH = 256
         const val HEIGHT = 129
-        const val HEADER_BYTES = 16
-        const val SUN_TRANSMITTANCE_ENTRIES = 1
-        const val MOON_TRANSMITTANCE_ENTRIES = 1
-        const val TRANSMITTANCE_ENTRIES = SUN_TRANSMITTANCE_ENTRIES + MOON_TRANSMITTANCE_ENTRIES
-        const val BYTE_SIZE = HEADER_BYTES + (WIDTH * HEIGHT + TRANSMITTANCE_ENTRIES) * 16
+        private const val CELESTIAL_TRANSMITTANCES = 2
+        private const val BYTE_SIZE = (WIDTH * HEIGHT + CELESTIAL_TRANSMITTANCES) * 16
         const val GROUP_X = 16
         const val GROUP_Y = 8
     }

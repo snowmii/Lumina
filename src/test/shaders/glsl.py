@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 SHADERS = ROOT / "src/main/resources/assets/lumina/shaders"
+INCLUDE = SHADERS / "include"
 
 try:
     import moderngl
@@ -18,8 +19,9 @@ except ImportError:
 BINDLESS = r"sampler2D\(textures\[nonuniformEXT\((\w+)\)\], tracerTextureSampler\)"
 GL_PORT = (
     (r"set\s*=\s*\d+,\s*", ""),
+    (r"layout\(binding = (\d+)\) uniform (\w+) \{", r"layout(std140, binding = \1) uniform \2 {"),
     (r"#version 4\d0", "#version 430"),
-    (r"#extension GL_(?:EXT_ray_query|GOOGLE_include_directive) : require\n", ""),
+    (r"#extension GL_EXT_ray_query : require\n", ""),
     (r"\b0ul\b", "0u"),
     (r"nonuniformEXT\(" + BINDLESS + r"\)", r"textures[\1]"),
     (BINDLESS, r"textures[\1]"),
@@ -32,8 +34,17 @@ def port(source):
     return source
 
 
-def expand(path):
-    return re.sub(r'#include "([^"]+)"', lambda m: expand(path.parent / m[1]), path.read_text(encoding="utf-8"))
+def expand(path, seen=None):
+    seen = set() if seen is None else seen
+    if path in seen:
+        return ""
+    seen.add(path)
+
+    def include(match):
+        local = path.parent / match[1]
+        return expand(local if local.exists() else INCLUDE / match[1], seen)
+
+    return re.sub(r'#include "([^"]+)"', include, path.read_text(encoding="utf-8"))
 
 
 def load(name, root=SHADERS, includes=True):

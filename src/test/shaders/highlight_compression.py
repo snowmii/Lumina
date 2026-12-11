@@ -4,7 +4,7 @@ import struct
 
 from glsl import SHADERS, load, moderngl
 
-common = load("include/tonemap.glsl")
+common = load("include/post/tonemap.glsl")
 ctx = moderngl.create_standalone_context(require=450)
 compute = load("tonemap.comp").replace("layout(push_constant)", "layout(std140, binding = 1)")
 tonemap = ctx.compute_shader(compute)
@@ -16,7 +16,7 @@ void main() {
 }
 """
 fragment = (SHADERS / "pt_preview.fsh").read_text(encoding="utf-8")
-fragment = fragment.replace("#include <lumina:tonemap.glsl>", common)
+fragment = fragment.replace("#include <lumina:post/tonemap.glsl>", common)
 preview = ctx.program(vertex_shader=vertex, fragment_shader=fragment)
 preview["ColorTexture"] = 0
 preview["LuminaExposureSettings"].binding = 0

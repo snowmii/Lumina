@@ -1,4 +1,4 @@
-{
+claude{
   "required": true,
   "package": "me.snowmii.lumina.mixin",
   "compatibilityLevel": "JAVA_25",

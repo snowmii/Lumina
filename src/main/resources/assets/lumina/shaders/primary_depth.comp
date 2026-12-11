@@ -1,23 +1,18 @@
 #version 460
-#extension GL_EXT_ray_query: require
-layout (local_size_x = 8, local_size_y = 8) in;
-#define LUMINA_TRACE_PROXIES
-#include "include/path_trace_interface.glsl"
-#include "include/primary_hits.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+#define TRACE_PROXIES
+#include "core/settings.glsl"
+#include "scene/query.glsl"
+
+layout(set = 0, binding = 20, r32f) uniform writeonly image2D outputDepth;
 
 void main() {
-    ivec2 size = imageSize(outputColor);
+    ivec2 size = imageSize(outputDepth);
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, size))) return;
-    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
-    vec3 eye = cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz;
-    LuminaBounceHit hit;
-    float depth = 0.0;
-    if (luminaRayQueryNearestMaterial(eye, luminaCameraRayDirection(uv), traceParams.x,
-                                      1e-5, luminaPixelConeSpread(projection, vec2(size)), true, hit)) {
-        vec3 viewPos = transpose(mat3(viewToWorld)) * (hit.position - cameraOffset.xyz);
-        vec4 clip = projection * vec4(viewPos, 1.0);
-        depth = clip.w > 0.0 ? clip.z / clip.w : 0.0;
-    }
+    vec3 eye = cameraEye();
+    vec3 viewDir = cameraViewDir((vec2(pixel) + 0.5) / vec2(size));
+    SceneHit hit = queryNearest(eye, mat3(viewToWorld) * viewDir, 0.0, traceParams.x, false, INSTANCE_MASK_CAMERA);
+    float depth = hit.kind == HIT_MISS ? 0.0 : viewZToClipDepth(viewEyeOffset.z + viewDir.z * hit.t);
     imageStore(outputDepth, pixel, vec4(depth));
 }

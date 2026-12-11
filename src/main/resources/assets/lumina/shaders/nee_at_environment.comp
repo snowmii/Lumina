@@ -1,14 +1,21 @@
 #version 460
-#extension GL_EXT_ray_query : require
 layout(local_size_x = 64) in;
-#define LUMINA_NEE_AT_PREP
-#include "include/path_trace_interface.glsl"
-#include "include/nee_at_data.glsl"
+#define AT_STORAGE_ACCESS coherent
+#include "light/catalog.glsl"
+#include "light/sky.glsl"
 
 #define ALIAS_BUILD_CAPACITY AT_PATCHES_PER_OCTANT
-#include "include/alias_build.glsl"
+#include "light/alias_build.glsl"
 
 const uint SAMPLE_SIDE = 4u;
+
+// Visible fraction of a celestial disc of the given angular radius centred at elevation, cut by the horizon.
+float horizonOverlap(float elevation, float diskRadius) {
+    float d = (elevation - HORIZON_OFFSET) / max(diskRadius, 1.0e-5);
+    if (d >= 1.0) return 1.0;
+    if (d <= -1.0) return 0.0;
+    return clamp((acos(-d) + d * sqrt(max(0.0, 1.0 - d * d))) * INV_PI, 0.0, 1.0);
+}
 
 // One workgroup measures every sky octant in turn, so it can also store the summed power of all celestial lights.
 void measureOctant(uint light, uint lane) {
@@ -17,7 +24,7 @@ void measureOctant(uint light, uint lane) {
         float sum = 0.0;
         for (uint sampleIndex = 0u; sampleIndex < SAMPLE_SIDE * SAMPLE_SIDE; ++sampleIndex) {
             vec2 offset = (vec2(sampleIndex % SAMPLE_SIDE, sampleIndex / SAMPLE_SIDE) + 0.5) / float(SAMPLE_SIDE);
-            sum += max(luminaLuminance(atSky(atSkyPatchDirection(light, lane, offset))), 0.0);
+            sum += max(luminance(skyEnvironment(atSkyPatchDirection(light, lane, offset))), 0.0);
         }
         float luminance = sum / float(SAMPLE_SIDE * SAMPLE_SIDE);
         aliasScale[lane] = luminance;
@@ -43,8 +50,12 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     for (uint light = AT_SKY_FIRST; light < AT_FIRST_DYNAMIC; ++light) measureOctant(light, lane);
     if (lane == 0u) {
-        at[at[AT_SKY] + AT_SUN] = floatBitsToUint(atSunTarget() * luminaLuminance(luminaCachedCelestialTransmittance(false)));
-        at[at[AT_SKY] + AT_MOON] = floatBitsToUint(luminaLuminance(atMoonRadiance(-sunDirection.xyz)) / atDiscPdf());
+        vec3 sunDir = normalize(sunDirection.xyz);
+        float sunVisible = horizonOverlap(asin(sunDir.y), celestialParams.z);
+        float moonVisible = horizonOverlap(asin(-sunDir.y), celestialParams.z);
+        vec3 sunTransmittance = skyCacheRadiance[SKY_CACHE_TRANSMITTANCE].rgb;
+        at[at[AT_SKY] + AT_SUN] = floatBitsToUint(celestialParams.x * sunVisible * luminance(sunTransmittance));
+        at[at[AT_SKY] + AT_MOON] = floatBitsToUint(luminance(moonRadiance(-sunDir)) * moonVisible * sunDiskSolidAngle());
         float total = 0.0;
         for (uint light = AT_SUN; light < AT_FIRST_DYNAMIC; ++light) total += atF(at[AT_SKY] + light);
         at[at[AT_SKY] + AT_SKY_TOTAL] = floatBitsToUint(total);

@@ -1,16 +1,22 @@
 package me.snowmii.lumina.debug
 
+import com.mojang.blaze3d.platform.InputConstants
 import com.sun.management.ThreadMXBean
 import it.unimi.dsi.fastutil.objects.Object2LongMap
 import it.unimi.dsi.fastutil.objects.Object2LongMaps
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
+import me.snowmii.lumina.setting.ConfigPanel
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.debug.GpuBreadcrumbs
 import me.snowmii.lumina.vk.debug.Profiler
 import me.snowmii.lumina.vk.debug.Profiler.ProfileLabel
 import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
-import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
+import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
+import net.minecraft.network.chat.Component
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 import java.lang.management.ManagementFactory
@@ -986,4 +992,44 @@ internal fun summarizeGpuValues(
     }
     whole.add(gi)
     return whole.summary() to gi.summary()
+}
+
+internal object CaptureKey {
+    private val key = KeyMapping(
+        "key.lumina.capture", InputConstants.KEY_F8, ConfigPanel.KEY_CATEGORY,
+    )
+
+    fun install() {
+        KeyMappingHelper.registerKeyMapping(key)
+        ClientTickEvents.END_CLIENT_TICK.register { minecraft ->
+            while (key.consumeClick()) {
+                minecraft.player?.sendSystemMessage(Component.literal(LuminaFrameProfiler.toggleCapture()))
+            }
+        }
+    }
+}
+
+internal class TimingNode(
+    val id: String,
+    val label: String,
+    val meanNanos: Long = 0L,
+    val maxNanos: Long? = null,
+    val text: String? = null,
+    val children: List<TimingNode> = emptyList(),
+)
+
+internal class TimingReport(
+    val frameMeanNanos: Long,
+    val frameMaxNanos: Long,
+    val gpuBound: Boolean,
+    val cpu: TimingNode,
+    val sync: TimingNode,
+    val gpu: TimingNode,
+    val details: TimingNode,
+) {
+    val fps: Double get() = if (frameMeanNanos > 0L) NANOS_PER_SECOND / frameMeanNanos else 0.0
+
+    private companion object {
+        const val NANOS_PER_SECOND = 1_000_000_000.0
+    }
 }

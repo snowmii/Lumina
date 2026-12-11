@@ -1,4 +1,3 @@
-/** human blessed **/
 package me.snowmii.lumina.setting
 
 import com.google.gson.GsonBuilder
@@ -7,7 +6,6 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.TonemapOperator
 import net.fabricmc.loader.api.FabricLoader
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -142,4 +140,8 @@ enum class DebugView {
 
 enum class ReliefMode {
     OFF, AUTO, SHARP, SMOOTH
+}
+
+enum class TonemapOperator {
+    ACES, REINHARD, REINHARD_MODIFIED, HABLE_UC2, HEJI_HABLE_ALU, KHRONOS_NEUTRAL, AGX, LINEAR
 }

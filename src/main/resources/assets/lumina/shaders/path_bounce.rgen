@@ -1,0 +1,235 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#ifdef LUMINA_PROFILE_BOUNCE
+#extension GL_EXT_shader_realtime_clock : require
+#extension GL_EXT_shader_atomic_int64 : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
+
+#define LUMINA_RT_RAYGEN
+#define OUTPUT_COLOR_RW
+#include "path/shading.glsl"
+
+void addOutputColor(ivec2 pixel, vec3 radiance) {
+    if (!finiteVec3(radiance) || dot(radiance, radiance) <= 0.0) return;
+    int spp = samplesPerPixel();
+    vec3 share = radiance / float(spp);
+    if (stepSample() + 1u >= uint(spp) && samplingInfo.w >= 0) {
+        uint linearPixel = linearPixelIndex(pixel, imageSize(outputColor));
+        share /= float(samplingInfo.w + 1);
+        referenceMean[linearPixel].rgb += share;
+    }
+    storeOutputColor(pixel, imageLoad(outputColor, pixel).rgb + share);
+}
+
+vec3 weightedSky(uint cell, vec3 direction, float bsdfPdf, bool trainSlot) {
+    vec3 env = skyEnvironment(direction);
+    vec3 sun = sunRadiance(direction);
+    vec3 moon = moonRadiance(direction);
+    if (!neeEnabled || !(bsdfPdf > 0.0)) return env + sun + moon;
+    float celestialPower = atTotalCelestialPower();
+    float celestialShare = atCelestialShare(celestialPower);
+    float listShare = cellListShare(cell);
+    float cosSurf = cell != WORLD_GRID_NONE ? cellFaceCos(cell, direction) : 0.0;
+    bool hasSun = any(greaterThan(sun, vec3(0.0)));
+    bool hasMoon = !hasSun && any(greaterThan(moon, vec3(0.0)));
+    uint count = (hasSun || hasMoon) ? 2u : 1u;
+    vec3 result = vec3(0.0);
+    for (uint i = 0u; i < count; ++i) {
+        uint light = i == 0u ? atSkyOctant(direction) : (hasSun ? AT_SUN : AT_MOON);
+        vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
+        float dirPdf = i == 0u ? atSkyDirectionPdf(direction) : atDiscPdf();
+        float lightPdf = dirPdf
+            * pickLightPdf(cell, listShare, light, atLightPdf(light, celestialPower, celestialShare));
+        if (cell != WORLD_GRID_NONE) {
+            stageCellSample(
+                cell, packCellLightId(light), luminance(emitted) * cosSurf / max(lightPdf + bsdfPdf, 1.0e-30),
+                trainSlot
+            );
+        }
+        result += emitted * (bsdfPdf / (bsdfPdf + lightPdf));
+    }
+    return result;
+}
+
+float emissionMisWeight(PathRay r, ShadingContext ctx, GeometryInfo geom, SceneHit hit, vec3 emission, vec3 attenuation) {
+    if (!neeEnabled || !(r.bsdfPdf > 0.0)) return 1.0;
+    uint light;
+    float lightPdf = hitLightPdf(
+        r.lightCell, geom, hit.primIndex, hit.bary, r.origin + r.dir * hit.t, r.origin,
+        ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, light
+    );
+    if (r.lightCell != WORLD_GRID_NONE && light != AT_NONE) {
+        float deltaE = luminance(emission * attenuation) * cellFaceCos(r.lightCell, r.dir)
+            / max(lightPdf + r.bsdfPdf, 1.0e-30);
+        stageCellSample(r.lightCell, packCellLightId(light), deltaE, cellTrainSlot(r.seed));
+    }
+    return r.bsdfPdf / (r.bsdfPdf + lightPdf);
+}
+
+// Secondary-bounce wrapper: stochastic reflection, no reflection candidates.
+bool stepSecondaryInterface(
+    SceneHit hit,
+    float coneSpread,
+    MaterialAtlasInfo matAtlas,
+    inout vec3 origin,
+    inout vec3 dir,
+    inout vec3 throughput,
+    inout float coneWidth,
+    inout bool inMedium,
+    inout uint seed,
+    out bool tookReflection
+) {
+    vec3 glassVolumeTint = vec3(1.0);
+    float mediumIor = 1.0;
+    bool hadTir = false;
+    bool hitTerrainDielectric;
+    vec3 hitPosition, candOrigin, candDir, candWeight;
+    return stepInterfaceCommon(
+        hit, coneSpread, true, true, matAtlas, origin, dir, throughput, glassVolumeTint,
+        coneWidth, mediumIor, inMedium, hadTir, seed,
+        hitTerrainDielectric, hitPosition, candOrigin, candDir, candWeight, tookReflection
+    );
+}
+
+void main() {
+    STEP_BEGIN(launchStart);
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
+    uint queueBase = reflectionPass ? reflQueueVec4Base(stride) : bounceQueueVec4Base(stride);
+    ContinuationRay ray = loadContinuationRay(queueBase, gl_LaunchIDEXT.x);
+
+    uint packedPixel = ray.w0.x;
+    uint stateBits = ray.w2.x;
+    int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
+    bool trackSpecular = (stateBits & CONT_TRACK_SPECULAR) != 0u;
+    uint packedSpecGlass = ray.w2.z;
+    vec2 tpZCone = unpackHalf2x16(ray.w1.z);
+
+    PathRay r;
+    r.origin = uintBitsToFloat(ray.w0.yzw);
+    r.dir = decodeOctDirection(ray.w1.x);
+    r.throughput = vec3(unpackHalf2x16(ray.w1.y), tpZCone.x);
+    r.coneWidth = tpZCone.y;
+    r.remaining = uintBitsToFloat(ray.w2.w);
+    r.inMedium = (stateBits & CONT_IN_MEDIUM) != 0u;
+    r.seed = ray.w1.w;
+    r.hop = 1;
+    r.diffuseEvents = (stateBits & CONT_DIFFUSE_EVENT) != 0u ? 1 : 0;
+    r.bsdfPdf = uintBitsToFloat(ray.w2.y);
+    r.lightCell = (stateBits & CONT_HAS_LIGHT_CELL) != 0u ? (stateBits >> CONT_CELL_SHIFT) : WORLD_GRID_NONE;
+
+    vec3 radiance = vec3(0.0);
+    PATH_NOTE(uint pathEnd = PATH_END_BOUNCE_LIMIT);
+    PATH_NOTE(uvec4 pathEvents = uvec4(0u));
+    STEP_LAP(STEP_LOAD);
+    for (;;) {
+        SceneHit hit = queryNearest(r.origin, r.dir, 0.0, r.remaining, r.inMedium, INSTANCE_MASK_BOUNCE);
+        STEP_LAP(STEP_TRACE);
+        if (trackSpecular) {
+            vec2 specGlass = unpackHalf2x16(packedSpecGlass);
+            float dist = hit.kind == HIT_TRIANGLE
+                ? min(specGlass.x + hit.t, SPECULAR_SKY_DISTANCE)
+                : SPECULAR_SKY_DISTANCE;
+            storeSpecularDistance(unpackPixel(packedPixel), dist, specGlass.y);
+            trackSpecular = false;
+        }
+        STEP_LAP(STEP_SPECULAR_DISTANCE);
+        if (hit.kind != HIT_TRIANGLE) {
+            radiance += r.throughput * weightedSky(r.lightCell, r.dir, r.bsdfPdf, cellTrainSlot(r.seed));
+            STEP_LAP(STEP_SKY);
+            PATH_NOTE(pathEnd = PATH_END_SKY);
+            break;
+        }
+
+        ShadingContext ctx = loadShadingContext(imageSize(outputColor));
+        float coneSpread = r.diffuseEvents > 0 ? max(ctx.baseConeSpread, 0.25) : ctx.baseConeSpread;
+        STEP_LAP(STEP_CONTEXT);
+
+        if (hit.dielectric) {
+            float nextRemaining = r.remaining - hit.t;
+            if (r.hop >= bounceLimit || !(nextRemaining > 0.0001 && nextRemaining < r.remaining)) {
+                PATH_NOTE(pathEnd = PATH_END_GLASS_BUDGET);
+                break;
+            }
+            r.remaining = nextRemaining;
+            bool reflected;
+            bool crossed = stepSecondaryInterface(
+                hit, coneSpread, ctx.matAtlas, r.origin, r.dir, r.throughput, r.coneWidth, r.inMedium, r.seed,
+                reflected
+            );
+            STEP_LAP(STEP_GLASS);
+            if (!crossed) {
+                PATH_NOTE(pathEnd = PATH_END_GLASS_STOP);
+                break;
+            }
+            PATH_NOTE(pathEvents[PATH_EVENT_GLASS]++);
+            r.hop++;
+            if (reflected) r.bsdfPdf = 0.0;
+            continue;
+        }
+
+        GeometryInfo geom = geometry[hit.geomIndex];
+        if (geom.recordsAddress == uvec2(0u)) {
+            PATH_NOTE(pathEnd = PATH_END_NO_GEOMETRY);
+            break;
+        }
+        float footprint = r.coneWidth + hit.t * coneSpread;
+        bool lastHop = r.hop == bounceLimit;
+        bool primarySurface = reflectionPass && r.hop == 1;
+        Surface s;
+        vec3 emission;
+        bool submerged;
+        if (lastHop) {
+            emission = decodeEmissionOnly(
+                geom, hit.primIndex, hit.bary, r.dir, footprint, ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas,
+                false, submerged
+            );
+        } else {
+            bool detailedSurface = primarySurface || r.diffuseEvents == 0;
+            s = decodeSurface(
+                geom, hit.primIndex, hit.bary, NO_RELIEF_NORMAL, r.origin + r.dir * hit.t, r.dir, footprint,
+                ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, detailedSurface
+            );
+            emission = s.emission;
+            submerged = s.submerged;
+        }
+        STEP_LAP(STEP_DECODE);
+        vec3 attenuation = submerged ? waterBeerLambert(hit.t) : vec3(1.0);
+        if (submerged) r.throughput *= attenuation;
+        if (dot(emission, emission) > 0.0) emission *= emissionMisWeight(r, ctx, geom, hit, emission, attenuation);
+        radiance += r.throughput * emission;
+        STEP_LAP(STEP_HIT_WEIGHT);
+        if (lastHop || r.remaining - hit.t <= 0.0001) {
+            PATH_NOTE(pathEnd = lastHop ? PATH_END_BOUNCE_LIMIT : PATH_END_DISTANCE);
+            break;
+        }
+        bool sampledLights = vertexSamplesLights(s, r.hop, primarySurface);
+        CellLookup cells = sampledLights
+            ? recordWorldGridVisit(ctx.baseConeSpread, s, r)
+            : CellLookup(WORLD_GRID_NONE, WORLD_GRID_NONE);
+        STEP_LAP(STEP_GRID);
+        ShadowRay shadow;
+        bool hasShadowRay = sampledLights && prepareShadowRay(s, cells, bounceLimit, primarySurface, r, shadow);
+        STEP_LAP(STEP_PREPARE_RETURN);
+        bool specular;
+        bool scattered = scatter(s, cells.readCell, false, sampledLights, footprint, bounceLimit, primarySurface, r, specular);
+        STEP_LAP(STEP_SCATTER);
+        if (hasShadowRay) radiance += traceShadowRay(shadow);
+        STEP_LAP(STEP_SHADOW_RETURN);
+        if (!scattered) {
+            PATH_NOTE(pathEnd = pathScatterEnd);
+            break;
+        }
+        PATH_NOTE(pathEvents[pathScatterKind]++);
+        r.remaining -= hit.t;
+        STEP_LAP(STEP_HOP_END);
+    }
+    STEP_LAP(STEP_IDLE);
+    PATH_NOTE(pathRecord(uint(r.hop), pathEnd, pathEvents));
+    PATH_NOTE(stepLap = clockRealtimeEXT());
+    addOutputColor(unpackPixel(packedPixel), radiance);
+    STEP_LAP(STEP_OUTPUT);
+    STEP_END(STEP_TOTAL, launchStart);
+}
