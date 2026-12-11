@@ -187,7 +187,7 @@ internal data class GpuCaptureSpan(
 internal data class GpuCaptureSettings(
     val width: Int, val height: Int, val bounces: Int, val samplesPerPixel: Int,
     val maxDistance: Float, val rrGuides: Boolean = false,
-    val diffuseBounces: Int = 2, val neeAt: Boolean = true, val neeCandidates: Int = 5,
+    val diffuseBounces: Int = 2, val neeAt: Boolean = true,
     val referenceMode: Boolean = false, val fixedSeed: Int? = null,
 )
 
@@ -281,7 +281,7 @@ internal fun pruneOldCaptures(directory: Path, retainCount: Int = MAX_RETAINED_C
         }
         val groups = existing.groupBy {
             val name = it.fileName.toString()
-            name.substringBefore(".").substringBefore("-cpu").substringBefore("-taker")
+            name.substringBefore(".").substringBefore("-cpu")
         }
         if (groups.size > retainCount) {
             val sortedKeys = groups.keys.sorted()

@@ -440,7 +440,7 @@ out LuminaNearest nearest) {
             continue;
         }
         #endif
-        uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
+        uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0x7FFFFFu;
         uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
         uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
         LuminaGeometryInfo g = geometry[geometrySlot + geom];
@@ -587,7 +587,7 @@ out bool hitHasSss
     }
     if (boundaryProbe) return true;
     hitT = rayQueryGetIntersectionTEXT(query, true);
-    uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
+    uint geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0x7FFFFFu;
     uint geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
     uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
     LuminaGeometryInfo committedGeom = geometry[geometrySlot + geom];
@@ -703,11 +703,11 @@ uvec2 luminaTriangleAttrIndex(rayQueryEXT query, bool committed) {
     uint geom;
     uint prim;
     if (committed) {
-        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu;
+        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0x7FFFFFu;
         geom = rayQueryGetIntersectionGeometryIndexEXT(query, true);
         prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
     } else {
-        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xFFFFFFu;
+        geometrySlot = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0x7FFFFFu;
         geom = rayQueryGetIntersectionGeometryIndexEXT(query, false);
         prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
     }

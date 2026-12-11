@@ -13,6 +13,7 @@
     "terrain.ClientChunkCacheMixin",
     "terrain.ClientLevelTerrainMixin",
     "level.CameraFaceMixin",
+    "level.ClientPacketListenerMixin",
     "terrain.FluidRendererEmissionMixin",
     "accessor.EntityRendererInvoker",
     "level.DynamicLevelRendererMixin",

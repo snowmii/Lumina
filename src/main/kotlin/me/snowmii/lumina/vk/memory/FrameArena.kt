@@ -1,9 +1,12 @@
 package me.snowmii.lumina.vk.memory
 
 import me.snowmii.lumina.vk.CompletionToken
+import java.nio.ByteBuffer
 
 class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (DeviceBuffer) -> Long) : AutoCloseable {
-    class Range(val buffer: DeviceBuffer, val offset: Long, val size: Long, val address: Long)
+    class Range(val buffer: DeviceBuffer, val offset: Long, val size: Long, val address: Long) {
+        fun mapped(): ByteBuffer = buffer.mapped(offset, size)
+    }
 
     private class Block(val buffer: DeviceBuffer, val base: Long) {
         var head = 0L

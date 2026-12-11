@@ -3,14 +3,21 @@ package me.snowmii.lumina.engine.material.atlas
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.ATLAS_EMISSION_AUTHORED
 import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
 import me.snowmii.lumina.engine.material.ATLAS_EMISSION_VALUE_MASK
 import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.labpbr.DEFAULT_FALLBACK_RELIEF_DEPTH
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
 import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
+import me.snowmii.lumina.engine.material.labpbr.ReliefAnalysis
+import me.snowmii.lumina.engine.material.labpbr.ReliefSprite
+import me.snowmii.lumina.engine.material.labpbr.ReliefSpriteTable
+import me.snowmii.lumina.engine.material.labpbr.analyzeReliefSurface
 import me.snowmii.lumina.engine.material.labpbr.argb
+import me.snowmii.lumina.engine.material.labpbr.calibratePackReliefDepth
 import me.snowmii.lumina.engine.material.labpbr.centerWaterNormalFrames
 import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
 import me.snowmii.lumina.engine.material.labpbr.emissionCounterparts
@@ -58,6 +65,12 @@ object PbrMaterialAtlases {
     private var companionSpriteIds: Set<Identifier>? = null
     private val waterBounds = ArrayList<FloatArray>()
     private var animatedBounds = emptyList<AnimatedBounds>()
+    @Volatile
+    internal var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY
+        private set
+    @Volatile
+    internal var reliefDepth: Float = DEFAULT_FALLBACK_RELIEF_DEPTH
+        private set
     internal var animationTick = 0L
         private set
     internal var reloadRevision = 0L
@@ -98,6 +111,8 @@ object PbrMaterialAtlases {
         var normalAnimated = 0
         var materialAnimated = 0
         val animated = LinkedHashSet<AnimatedBounds>()
+        val reliefEntries = ArrayList<ReliefSprite>()
+        val reliefDepths = ArrayList<Float>()
         fun addAnimated(sprite: TextureAtlasSprite) {
             val x0 = (sprite.u0 * blocks.width()).roundToInt()
             val y0 = (sprite.v0 * blocks.height()).roundToInt()
@@ -120,6 +135,14 @@ object PbrMaterialAtlases {
                 val translated = runCatching { translateSprite(resources, id, baseSprite.contents(), scratch, regionKeys) }
                     .onFailure { logger.warn("Unable to translate PBR sprite {}; using unmaterialled defaults", id, it) }
                     .getOrElse { defaultSprite(id, baseSprite.contents().width(), baseSprite.contents().height()) }
+                if (translated.relief.mode != TriangleRecord.RELIEF_MODE_NONE) {
+                    val rx = (baseSprite.u0 * blocks.width()).roundToInt()
+                    val ry = (baseSprite.v0 * blocks.height()).roundToInt()
+                    reliefEntries.add(
+                        ReliefSprite(rx, ry, baseSprite.contents().width(), baseSprite.contents().height(), translated.relief.mode),
+                    )
+                    if (translated.relief.authoredDepth > 0f) reliefDepths.add(translated.relief.authoredDepth)
+                }
                 translated.normalAo.use { normal ->
                     translated.material.use { material ->
                         copyEmission(translated, baseSprite, emissionPixels)
@@ -154,6 +177,8 @@ object PbrMaterialAtlases {
             }
         }
         animatedBounds = animated.toList()
+        reliefSprites = ReliefSpriteTable.of(blocks.width(), blocks.height(), reliefEntries)
+        reliefDepth = calibratePackReliefDepth(reliefDepths)
         reloadRevision++
         Emission.setAtlas(emissionPixels)
         clearGlassTranslucent = hasTranslucentAlpha(blocks.regions()[clearGlassId])
@@ -165,11 +190,14 @@ object PbrMaterialAtlases {
             )
         }
         val uploadedSprites = packing?.positions?.size ?: blocks.regions().size
+        val sharpCount = reliefEntries.count { it.mode == TriangleRecord.RELIEF_MODE_SHARP }
+        val smoothCount = reliefEntries.size - sharpCount
         logger.info(
-            "Translated {} block sprites into Lumina material atlases: normalAo ({} static, {} animated), material ({} static, {} animated)",
+            "Translated {} block sprites into Lumina material atlases: normalAo ({} static, {} animated), material ({} static, {} animated), relief ({} sharp, {} smooth, depth {} m)",
             uploadedSprites,
             uploadedSprites - normalAnimated, normalAnimated,
             uploadedSprites - materialAnimated, materialAnimated,
+            sharpCount, smoothCount, String.format("%.3f", reliefDepth),
         )
     }
 
@@ -187,6 +215,8 @@ object PbrMaterialAtlases {
         materials.close()
         Emission.clearAtlas()
         animatedBounds = emptyList()
+        reliefSprites = ReliefSpriteTable.EMPTY
+        reliefDepth = DEFAULT_FALLBACK_RELIEF_DEPTH
         reloadRevision++
         clearGlassTranslucent = null
         AtlasAlphaMask.current = AtlasAlphaMask.EMPTY
@@ -233,7 +263,7 @@ object PbrMaterialAtlases {
         val frameHeight = base.height()
         val normalOut = buildSpriteContents(id, translated.normalAo, frameWidth, frameHeight, translated.animation)
         val materialOut = buildSpriteContents(id, translated.material, frameWidth, frameHeight, translated.animation)
-        return TranslatedSprite(normalOut, materialOut, translated.emission, translated.animation)
+        return TranslatedSprite(normalOut, materialOut, translated.emission, translated.animation, translated.relief)
     }
 
     private fun buildSpriteContents(
@@ -265,6 +295,7 @@ object PbrMaterialAtlases {
         val material: NativeImage,
         val emission: ByteArray,
         val animation: AnimationMetadataSection?,
+        val relief: ReliefAnalysis,
     ) : AutoCloseable {
         override fun close() {
             normalAo.close()
@@ -359,7 +390,12 @@ object PbrMaterialAtlases {
                 val weight = if (masked) pbrWeights[source] else 1f
                 ((weight * (basePixels[source] ushr 24) / 255f * ATLAS_EMISSION_VALUE_MASK).roundToInt() or flags).toByte()
             }
-            TranslatedImages(normalImage, materialImage, emission, nonInterpolatedAnim)
+            val relief = if (normalSource != null && !isWaterSprite(id)) {
+                analyzeReliefSurface(normalPixels, width, frameWidth, frameHeight)
+            } else {
+                ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+            }
+            TranslatedImages(normalImage, materialImage, emission, nonInterpolatedAnim, relief)
         }
     }
 
@@ -886,6 +922,7 @@ object PbrMaterialAtlases {
         val material: SpriteContents,
         val emission: ByteArray,
         val animation: AnimationMetadataSection? = null,
+        val relief: ReliefAnalysis = ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f),
     )
 
     private class TranslationScratch {

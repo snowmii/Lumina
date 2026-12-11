@@ -4,7 +4,6 @@ import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
@@ -180,9 +179,8 @@ internal class RayGenPipeline(
                 )
                 val rawAddress = table.deviceAddress(device)
                 val alignedAddress = alignUp(rawAddress, baseAlignment.toLong())
-                val dst = table.mappedAddress() + (alignedAddress - rawAddress)
-                MemoryUtil.memSet(dst, 0, rayGenBlock)
-                MemoryUtil.memCopy(MemoryUtil.memAddress(handles), dst, handleSize.toLong())
+                val block = table.mapped(alignedAddress - rawAddress, rayGenBlock)
+                block.put(ByteArray(Math.toIntExact(rayGenBlock))).put(0, handles, 0, handleSize)
                 return Program(device, pipeline, table, alignedAddress, rayGenBlock)
             }
         } catch (failure: Throwable) {

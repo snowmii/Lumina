@@ -35,7 +35,6 @@ const titles = {
   'dlss':'DLSS recording (CPU)',
   'g-accel-upload':'BLAS geometry uploads & micromap builds',
   'world-prepare':'Overlay preparation',
-  'dynamic-pack':'Dynamic ray geometry packing',
   'accel-reclaim':'Retired acceleration resource cleanup',
   'accel-features':'Feature BLAS pack & reserve (CPU)',
   'accel-grow':'Acceleration arena growth (CPU)',
@@ -48,22 +47,18 @@ const titles = {
   'g-frame':'Whole frame (GPU)','g-world':'World raster / G-buffer','g-lumina':'Lumina total (GPU)','g-scene-copy':'Scene color copy',
   'g-accel':'Acceleration total (GPU)','g-accel-blas':'BLAS builds','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
   'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-primary-depth':'Primary depth prepass (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
-  'g-specular-motion':'Specular motion vectors (GPU)','g-sharc-resolve':'SHARC cache resolve (GPU)',
-  'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-walk':'Wave: subsurface walk',
-  'g-wave-reflection':'Wave: specular reflections','g-wave-indirect':'Wave: indirect bounces','g-wave-resolve':'Wave: resolve',
-  'g-taker':'Taker total','g-taker-path':'Taker path trace','g-taker-guides':'Ray Reconstruction guides',
-  'g-taker-nee-evaluate':'NEE requests and first shadow query','g-taker-nee-glass':'Glass and water shadow walks',
-  'g-taker-nee-splats':'Light-line splat resolve','g-nee-at':'NEE-AT prepare total (GPU)',
-  'g-nee-environment':'NEE-AT sky environment build','g-nee-histogram':'NEE-AT light power histogram',
-  'g-nee-proxies':'NEE-AT global proxies build','g-nee-feedback':'NEE-AT feedback compaction',
-  'g-nee-tiles':'NEE-AT screen tiles bitonic sort',
+  'g-specular-motion':'Specular motion vectors (GPU)','g-world-grid-resolve':'World light grid resolve (GPU)',
+  'g-gi-prep':'GI bindings and grid prepare (GPU)','g-proxy-clear':'Proxy request clear (GPU)',
+  'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-bounce':'Wave: bounces',
+  'g-wave-reflection':'Wave: specular reflections',
+  'g-paths':'Path tracing total (primary, bounces, reflections)','g-nee-at':'Light tables total (GPU)',
+  'g-nee-environment':'Light tables: sky environment','g-nee-bake':'Light tables: bake and power sums',
   'g-exposure':'Exposure meter dispatch + barrier',
   'g-copy':'Guides / radiance copies + barriers','g-composite':'Preview composite (GPU)','g-dlss-total':'DLSS total','g-dlss-motion':'DLSS motion preparation',
   'g-dlss-rr':'DLSS RR (includes SR fallback if needed)','g-dlss-sr':'DLSS SR','g-dlss-output-copy':'DLSS output copy','g-dlss-fg-start':'FG setup / tagging',
   'g-dlss-fg-end':'FG tagging / handoff',
   'cpu/frame':'Whole frame (CPU)','frame':'Whole frame (CPU)',
   'cpu/swapchain-acquire':'Swapchain acquire','swapchain-acquire':'Swapchain acquire',
-  'cpu/acquire':'Swapchain acquire','acquire':'Swapchain acquire',
   'cpu/update':'Game & level tick / update','update':'Game & level tick / update',
   'cpu/extract':'Render extraction','extract':'Render extraction',
   'cpu/tasks':'Pending GPU & async tasks','tasks':'Pending GPU & async tasks',
@@ -86,8 +81,6 @@ const titles = {
   'cpu/gi-command':'GI command buffer recording','gi-command':'GI command buffer recording',
   'cpu/gi-submit':'GI command buffer submit','gi-submit':'GI command buffer submit',
   'cpu/composite':'Preview composite (CPU)','composite':'Preview composite (CPU)',
-  'render-setup':'Render & camera setup (CPU)','cpu/render-setup':'Render & camera setup (CPU)',
-  'render-post-level':'Post-world & UI setup (CPU)','cpu/render-post-level':'Post-world & UI setup (CPU)',
   'gi-dispatch-record':'GI dispatch command recording','cpu/gi-dispatch-record':'GI dispatch command recording',
   'wall/frame-interval':'Start-to-start frame interval',
 };
@@ -109,7 +102,7 @@ function load(capture){
  cpuValues=data.frames.map(f=>{const v={};for(const s of f.cpu?.spans||[])v['cpu/'+s.name]=(v['cpu/'+s.name]||0)+s.durationNs;if(Number.isFinite(f.cpu?.frameIntervalNs))v['wall/frame-interval']=f.cpu.frameIntervalNs;return v});
  names=[...new Set(data.frames.flatMap(f=>f.spans.map(s=>s.name)))];
  $('status').textContent=`${data.frames.length} RT frames · ${data.capturedAt} · timestamp period ${data.timestampPeriodNs} ns/tick · dropped spans ${data.droppedSpans}`;
- const settings=[...new Set(data.frames.filter(f=>f.settings).map(f=>`${f.settings.width}×${f.settings.height}, ${f.settings.bounces} total / ${f.settings.diffuseBounces ?? '?'} diffuse bounces, ${f.settings.samplesPerPixel} spp, NEE-AT ${f.settings.neeAt ? 'on' : 'off'} (${f.settings.neeCandidates ?? '?'} candidates), reference ${f.settings.referenceMode ? 'on' : 'off'}, RR guides ${f.settings.rrGuides ? 'on' : 'off'}`))];
+ const settings=[...new Set(data.frames.filter(f=>f.settings).map(f=>`${f.settings.width}×${f.settings.height}, ${f.settings.bounces} total / ${f.settings.diffuseBounces ?? '?'} diffuse bounces, ${f.settings.samplesPerPixel} spp, NEE-AT ${f.settings.neeAt ? 'on' : 'off'}, reference ${f.settings.referenceMode ? 'on' : 'off'}, RR guides ${f.settings.rrGuides ? 'on' : 'off'}`))];
  $('notes').textContent=data.measurement+' Render settings: '+(settings.join(' / ')||'not recorded')+(settings.length>1?' — mixed settings; capture a stable run for comparison.':'');
  if(data.complete === false){
   $('status').textContent+=` | INCOMPLETE: ${data.frames.length} / ${data.requestedFrames} frames`;

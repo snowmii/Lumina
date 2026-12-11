@@ -1,7 +1,7 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.geometry.EntityCaptureRole
-import me.snowmii.lumina.engine.geometry.classifyFloatingEntity
+import me.snowmii.lumina.engine.accel.features.EntityCaptureRole
+import me.snowmii.lumina.engine.accel.features.classifyFloatingEntity
 import me.snowmii.lumina.setting.FloatingTextMode
 import kotlin.test.Test
 import kotlin.test.assertEquals

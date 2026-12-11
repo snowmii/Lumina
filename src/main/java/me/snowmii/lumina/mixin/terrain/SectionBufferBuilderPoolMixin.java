@@ -1,6 +1,6 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.engine.accel.SectionMeshingPool;
+import me.snowmii.lumina.engine.accel.terrain.SectionMeshingPool;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.SectionBufferBuilderPool;
 import org.spongepowered.asm.mixin.Mixin;

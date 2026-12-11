@@ -5,7 +5,8 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.engine.accel.features.PatternImage
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases.FeatureMaterialImages
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.ImageBinding
@@ -19,9 +20,18 @@ import net.minecraft.client.resources.model.sprite.AtlasManager
 import net.minecraft.util.Util
 import org.lwjgl.vulkan.VK10
 import java.util.IdentityHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.collections.ArrayDeque
+import kotlin.collections.HashMap
+import kotlin.collections.any
+import kotlin.collections.contains
+import kotlin.collections.forEach
+import kotlin.collections.map
+import kotlin.collections.set
+import kotlin.collections.toList
 
 internal class TracerTextureArray(
     private val context: VulkanContext,
@@ -51,6 +61,7 @@ internal class TracerTextureArray(
     private val indices = IdentityHashMap<GpuTextureView, Int>()
     private val sizes = Int2IntOpenHashMap()
     private val composites = HashMap<Any, CachedComposite>()
+    private val pendingComposites = HashMap<Any, CompletableFuture<PatternImage>>()
     private val materialTextures = HashMap<Int, MaterialTextures>()
     private val loadingMaterialIndices = IntOpenHashSet()
     private val readyMaterials = ConcurrentLinkedQueue<ReadyMaterial>()
@@ -95,13 +106,30 @@ internal class TracerTextureArray(
 
     fun hasMaterialTextures(index: Int): Boolean = index in materialTextures
 
-    fun registerComposite(key: Any, build: () -> Pair<Pair<Int, Int>, ByteArray>?): Int? {
+    /** Composites blended since the last capture asked for them; a capture that missed one should run again. */
+    val hasReadyComposite: Boolean get() = pendingComposites.values.any { it.isDone }
+
+    /** Composites asked for while still blending; each such caller got null and drew a fallback. */
+    var compositeMisses = 0L
+        private set
+
+    /** The composite's index, or null while [snapshot]'s blend still runs on the background executor. */
+    fun registerComposite(key: Any, snapshot: () -> (() -> PatternImage)?): Int? {
         composites[key]?.let { cached ->
             cached.lastCapture = capture
             return cached.index
         }
-        val built = build() ?: return null
-        val (dimensions, rgba) = built
+        val pending = pendingComposites[key]
+        if (pending == null) {
+            val blend = snapshot() ?: return null
+            pendingComposites[key] = CompletableFuture.supplyAsync({ blend() }, backgroundExecutor)
+        }
+        if (pending == null || !pending.isDone) {
+            compositeMisses++
+            return null
+        }
+        pendingComposites.remove(key)
+        val (dimensions, rgba) = pending.join()
         val (width, height) = dimensions
         if (width <= 0 || height <= 0) return null
         ensureDescriptors()
@@ -243,14 +271,14 @@ internal class TracerTextureArray(
     }
 
     /** Frees the composites the capture that just finished did not use; returns their indices. */
-    fun retireUnusedComposites(): IntArray {
+    fun retireUnusedComposites(pinnedIndices: IntOpenHashSet? = null): IntArray {
         val finished = capture++
         val retired = IntArrayList()
         val lastUse = context.lastSubmittedToken()
         val iterator = composites.values.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.lastCapture == finished) continue
+            if (entry.lastCapture == finished || (pinnedIndices != null && pinnedIndices.contains(entry.index))) continue
             iterator.remove()
             retired.add(entry.index)
             context.retire(lastUse) { entry.texture.close() }
@@ -278,6 +306,7 @@ internal class TracerTextureArray(
         indices.clear()
         for (entry in composites.values) entry.texture.close()
         composites.clear()
+        pendingComposites.clear()
         materialTextures.values.forEach(::destroy)
         materialTextures.clear()
         loadingMaterialIndices.clear()
@@ -321,6 +350,7 @@ internal class TracerTextureArray(
         val white = whiteTexture
         val ownedComposites = composites.values.map { it.texture }
         composites.clear()
+        pendingComposites.clear()
         val ownedMaterials = materialTextures.values.toList()
         materialTextures.clear()
         loadingMaterialIndices.clear()

@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.material.opacity
 
-import me.snowmii.lumina.engine.accel.PreparedBlas
-import me.snowmii.lumina.engine.accel.SectionAccelArrays
-import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.engine.accel.terrain.PreparedBlas
+import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
 import me.snowmii.lumina.vk.accel.MICROMAP_TRIANGLE_BYTES
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleExtension

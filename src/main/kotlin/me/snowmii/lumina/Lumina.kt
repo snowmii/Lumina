@@ -4,7 +4,6 @@ import me.snowmii.lumina.debug.overlay.DebugOverlay
 import me.snowmii.lumina.debug.CaptureKey
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
-import me.snowmii.lumina.debug.ReferenceWorld
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
@@ -14,7 +13,6 @@ import me.snowmii.lumina.setting.ConfigPanel
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.Button
@@ -60,7 +58,6 @@ object Lumina : ClientModInitializer {
         ConfigPanel.install()
         CaptureKey.install()
 
-        ServerLifecycleEvents.SERVER_STOPPING.register(ReferenceWorld::stopping)
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
             if (screen is PauseScreen && screen.showsPauseMenu()) {
                 Screens.getWidgets(screen) += Button.builder(Component.translatable("options.lumina.title")) {
@@ -78,7 +75,6 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun resetWorldRender() {
-        ReferenceWorld.update()
         worldRendered = false
         luminaRenderer.beginWorldFrame()
     }
@@ -86,8 +82,11 @@ object Lumina : ClientModInitializer {
     @JvmStatic
     fun onLevelChange(newLevel: ClientLevel?) {
         MemoryLog.mark(if (newLevel == null) "world.leave" else "world.enter")
-        if (newLevel == null) ReferenceWorld.release()
         if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
+        if (newLevel != null && LuminaConfig.referenceMode) {
+            LuminaConfig.referenceMode = false
+            LuminaConfig.saveConfig()
+        }
         worldRasterSkipped = false
         worldRendered = false
         luminaRenderer.onLevelChange(newLevel)

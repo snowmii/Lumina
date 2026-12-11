@@ -1,0 +1,47 @@
+#version 460
+layout(local_size_x = 1, local_size_y = 1) in;
+
+#include "rewrites/dielectric.glsl"
+
+struct DielectricCase {
+    vec4 dirAndGlassIor;
+    vec4 normal;
+    vec4 tintAndAlpha;
+    vec4 distAndFlags;
+};
+
+struct DielectricResult {
+    vec4 refractedAndReflectance;
+    vec4 iorAndScaleAndTir;
+    vec4 beerAndStepZ;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer CaseBuffer {
+    DielectricCase cases[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer ResultBuffer {
+    DielectricResult results[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    DielectricCase c = cases[i];
+    uint flags = floatBitsToUint(c.distAndFlags.y);
+    bool water = (flags & 1u) != 0u;
+    bool back = (flags & 2u) != 0u;
+    bool submerged = (flags & 4u) != 0u;
+    bool pane = (flags & 8u) != 0u;
+    bool exitedToAir = (flags & 16u) != 0u;
+
+    vec3 dir = normalize(c.dirAndGlassIor.xyz);
+    vec3 normal = normalize(c.normal.xyz);
+    InterfaceEvent ev = computeInterfaceEvent(
+        dir, normal, water, back, submerged, pane, c.dirAndGlassIor.w
+    );
+    vec3 beer = glassBeerLambert(c.tintAndAlpha.rgb, c.tintAndAlpha.a, c.distAndFlags.x);
+    vec3 stepPos = dielectricStepOrigin(vec3(0.0), normal, ev.totalInternal ? reflect(dir, normal) : ev.refracted, exitedToAir);
+
+    results[i].refractedAndReflectance = vec4(ev.refracted, ev.reflectance);
+    results[i].iorAndScaleAndTir = vec4(ev.ior, ev.radianceScale, ev.totalInternal ? 1.0 : 0.0);
+    results[i].beerAndStepZ = vec4(beer, stepPos.z);
+}

@@ -42,37 +42,120 @@ uint scanCounts(uint value, uint lane) {
     return countScan[gl_WorkGroupSize.x - 1u];
 }
 
+struct PixelBake {
+    uint textureInfo;
+    vec2 size;
+    uvec2 origin;
+    uint width;
+    vec4 tint;
+    float level;
+};
+
+// Writes the pixel's position and packed emission and returns the luminance it is picked by.
+float bakePixel(PixelBake bake, uint first, uint i) {
+    uvec2 delta = uvec2(i % bake.width, i / bake.width);
+    vec2 uv = atPixelCentreUv(bake.origin + delta, bake.size);
+    vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(bake.textureInfo & AT_TEX_INDEX_MASK)], tracerTextureSampler), uv, 0.0);
+    if ((bake.textureInfo & AT_TEX_GRAYSCALE) != 0u) texel = vec4(vec3(1.0), texel.r);
+    if ((bake.textureInfo & AT_TEX_PARTICLE) != 0u) texel.a *= bake.tint.a;
+    vec3 radiance = (bake.textureInfo & AT_TEX_CUTOUT) != 0u && !luminaCutoutCovered(texel.a) ? vec3(0.0)
+        : atTexelEmission(texel, bake.tint.rgb, atTableMaterialTexture(bake.textureInfo), uv, bake.level);
+    uint rgb = atPackRgb9e5(radiance);
+    uint pixel = first + i * AT_PIXEL_WORDS;
+    at[pixel] = delta.x | (delta.y << 16u);
+    at[pixel + 2u] = rgb;
+    return luminaLuminance(atUnpackRgb9e5(rgb));
+}
+
+// One lane's scratch for the alias table of one block of pixels, interleaved so lanes hit separate banks.
+shared float blockScale[AT_PIXEL_BLOCK * gl_WorkGroupSize.x];
+shared uint blockStack[AT_PIXEL_BLOCK * gl_WorkGroupSize.x];
+
+uint blockSlot(uint k, uint lane) { return k * gl_WorkGroupSize.x + lane; }
+
+// Vose's alias table over one block, built by a single lane: small entries stack up from the bottom of the lane's
+// stack, large ones down from the top.
+void buildBlockAlias(uint blockFirst, uint n, float blockFlux, uint lane) {
+    uint smallTop = 0u;
+    uint largeBottom = n;
+    float scale = blockFlux > 0.0 ? float(n) / blockFlux : 0.0;
+    for (uint k = 0u; k < n; ++k) {
+        float s = blockFlux > 0.0 ? blockScale[blockSlot(k, lane)] * scale : 1.0;
+        blockScale[blockSlot(k, lane)] = s;
+        if (s < 1.0) blockStack[blockSlot(smallTop++, lane)] = k;
+        else blockStack[blockSlot(--largeBottom, lane)] = k;
+    }
+    while (smallTop > 0u && largeBottom < n) {
+        uint s = blockStack[blockSlot(--smallTop, lane)];
+        uint l = blockStack[blockSlot(largeBottom++, lane)];
+        at[blockFirst + s * AT_PIXEL_WORDS + 1u] = atPackAlias(blockScale[blockSlot(s, lane)], l);
+        float rem = (blockScale[blockSlot(l, lane)] + blockScale[blockSlot(s, lane)]) - 1.0;
+        blockScale[blockSlot(l, lane)] = rem;
+        if (rem < 1.0) blockStack[blockSlot(smallTop++, lane)] = l;
+        else blockStack[blockSlot(--largeBottom, lane)] = l;
+    }
+    for (uint k = 0u; k < smallTop; ++k) {
+        uint s = blockStack[blockSlot(k, lane)];
+        at[blockFirst + s * AT_PIXEL_WORDS + 1u] = atPackAlias(1.0, s);
+    }
+    for (uint k = largeBottom; k < n; ++k) {
+        uint l = blockStack[blockSlot(k, lane)];
+        at[blockFirst + l * AT_PIXEL_WORDS + 1u] = atPackAlias(1.0, l);
+    }
+}
+
+// A sprite over AT_ALIAS_CAPACITY pixels gets an alias table per AT_PIXEL_BLOCK pixels and one over the blocks after
+// its pixels, so a pick is two lookups with the same probabilities as one table.
+float bakeBlockedPixels(PixelBake bake, uint first, uint count, uint lane) {
+    uint blocks = (count + AT_PIXEL_BLOCK - 1u) / AT_PIXEL_BLOCK;
+    float flux = 0.0;
+    for (uint block = lane; block < blocks; block += gl_WorkGroupSize.x) {
+        uint blockStart = block * AT_PIXEL_BLOCK;
+        uint n = min(AT_PIXEL_BLOCK, count - blockStart);
+        float blockFlux = 0.0;
+        for (uint k = 0u; k < n; ++k) {
+            float luminance = bakePixel(bake, first, blockStart + k);
+            blockScale[blockSlot(k, lane)] = luminance;
+            blockFlux += luminance;
+        }
+        buildBlockAlias(first + blockStart * AT_PIXEL_WORDS, n, blockFlux, lane);
+        aliasScale[block] = blockFlux;
+        flux += blockFlux;
+    }
+    float total = scanFlux(flux, lane);
+    buildVoseAlias(blocks, total, lane);
+    uint blockTable = first + count * AT_PIXEL_WORDS;
+    for (uint block = lane; block < blocks; block += gl_WorkGroupSize.x) {
+        at[blockTable + block * AT_PIXEL_WORDS] = atPackAlias(aliasProb[block], aliasTarget[block]);
+    }
+    return total;
+}
+
 void bakePixels(uint table, uint lane) {
-    uint bake = at[AT_BAKES] + table * AT_BAKE_WORDS;
-    uint textureInfo = at[bake];
-    uint packedSize = at[bake + 1u];
-    vec2 size = vec2(packedSize >> 16u, packedSize & 0xffffu);
-    uvec2 origin = uvec2(at[bake + 2u], at[bake + 3u]);
-    uint width = at[bake + 4u];
-    vec4 tint = unpackUnorm4x8(at[bake + 5u]);
-    float level = atF(bake + 6u);
-    uint count = at[bake + 7u];
-    bool cutout = (textureInfo & AT_TEX_CUTOUT) != 0u;
-    uint header = at[AT_PIXELS] + at[bake + 8u] * AT_PIXEL_WORDS;
+    uint bakeBase = at[AT_BAKES] + table * AT_BAKE_WORDS;
+    uint packedSize = at[bakeBase + 1u];
+    PixelBake bake = PixelBake(
+        at[bakeBase], vec2(packedSize >> 16u, packedSize & 0xffffu), uvec2(at[bakeBase + 2u], at[bakeBase + 3u]),
+        at[bakeBase + 4u], unpackUnorm4x8(at[bakeBase + 5u]), atF(bakeBase + 6u)
+    );
+    uint count = at[bakeBase + 7u];
+    uint header = at[AT_PIXELS] + at[bakeBase + 8u] * AT_PIXEL_WORDS;
     uint first = header + AT_PIXEL_WORDS;
+    if (count > ALIAS_BUILD_CAPACITY && count <= AT_BLOCKED_PIXELS) {
+        float total = bakeBlockedPixels(bake, first, count, lane);
+        if (lane == 0u) {
+            at[header] = count;
+            at[header + 1u] = floatBitsToUint(total);
+        }
+        return;
+    }
     uvec2 range = atChunk(count, lane);
     float flux = 0.0;
     for (uint i = range.x; i < range.y; ++i) {
-        uvec2 delta = uvec2(i % width, i / width);
-        vec2 uv = atPixelCentreUv(origin + delta, size);
-        vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(textureInfo & AT_TEX_INDEX_MASK)], tracerTextureSampler), uv, 0.0);
-        if ((textureInfo & AT_TEX_GRAYSCALE) != 0u) texel = vec4(vec3(1.0), texel.r);
-        if ((textureInfo & AT_TEX_PARTICLE) != 0u) texel.a *= tint.a;
-        vec3 radiance = cutout && !luminaCutoutCovered(texel.a) ? vec3(0.0)
-        : atTexelEmission(texel, tint.rgb, atTableMaterialTexture(textureInfo), uv, level);
-        uint rgb = atPackRgb9e5(radiance);
-        float luminance = luminaLuminance(atUnpackRgb9e5(rgb));
-        uint pixel = first + i * AT_PIXEL_WORDS;
-        at[pixel] = delta.x | (delta.y << 16u);
-        at[pixel + 2u] = rgb;
+        float luminance = bakePixel(bake, first, i);
         flux += luminance;
         if (count <= ALIAS_BUILD_CAPACITY) aliasScale[i] = luminance;
-        else at[pixel + 1u] = floatBitsToUint(luminance);
+        else at[first + i * AT_PIXEL_WORDS + 1u] = floatBitsToUint(luminance);
     }
     float total = scanFlux(flux, lane);
     if (lane == 0u) {
@@ -105,84 +188,44 @@ float quadFlux(uint quad) {
     return flux > 0.0 && !isinf(flux) ? flux : 0.0;
 }
 
-void pushAlias(uint index, uint links, inout uint head) {
-    at[links + index] = head;
-    head = index;
-}
-
-void buildLargeClassAlias(uint first, uint count, float total) {
-    uint links = at[AT_ALIAS_LINKS] + first;
-    uint small = AT_NONE, large = AT_NONE;
-    float normalizer = float(count) / total;
-    for (uint i = 0u; i < count; ++i) {
-        uint word = atQuadBase(first + i) + 9u;
-        float weight = atF(word) * normalizer;
-        at[word] = floatBitsToUint(weight);
-        if (weight < 1.0) pushAlias(i, links, small);
-        else pushAlias(i, links, large);
-    }
-    while (small != AT_NONE && large != AT_NONE) {
-        uint s = small, l = large;
-        small = at[links + s];
-        large = at[links + l];
-        uint sw = atQuadBase(first + s) + 9u;
-        uint lw = atQuadBase(first + l) + 9u;
-        float probability = atF(sw);
-        float remainder = atF(lw) + probability - 1.0;
-        at[sw] = atPackAlias(probability, l);
-        at[lw] = floatBitsToUint(remainder);
-        if (remainder < 1.0) pushAlias(l, links, small);
-        else pushAlias(l, links, large);
-    }
-    for (uint i = small; i != AT_NONE; i = at[links + i]) at[atQuadBase(first + i) + 9u] = atPackAlias(1.0, i);
-    for (uint i = large; i != AT_NONE; i = at[links + i]) at[atQuadBase(first + i) + 9u] = atPackAlias(1.0, i);
-}
-
-void buildClasses(uint light, uint lane) {
+// Stores the light's flux and, in each quad's word 9, its share for picking: an alias entry when the light has at most
+// AT_ALIAS_CAPACITY quads, else the running flux to search.
+void measureLight(uint light, uint lane) {
     uint base = atLightBase(light);
     uint first = at[base + 3u];
-    uint remaining = at[base + 4u] >> 16u;
-    for (uint face = 0u; face < AT_CLASS_COUNT; ++face) {
-        uint count = face == AT_OTHER ? remaining : atClassCount(base, face);
-        if (count <= 1u) {
-            if (lane == 0u) at[base + 5u + face] = floatBitsToUint(count == 1u ? quadFlux(first) : 0.0);
-        } else {
-            float flux = 0.0;
-            for (uint i = lane; i < count; i += gl_WorkGroupSize.x) {
-                float weight = quadFlux(first + i);
-                flux += weight;
-                if (count <= ALIAS_BUILD_CAPACITY) aliasScale[i] = weight;
-                else at[atQuadBase(first + i) + 9u] = floatBitsToUint(weight);
-            }
-            memoryBarrierBuffer();
-            float total = scanFlux(flux, lane);
-            if (lane == 0u) at[base + 5u + face] = floatBitsToUint(total);
-            if (count <= ALIAS_BUILD_CAPACITY) {
-                buildVoseAlias(count, total, lane);
-                for (uint i = lane; i < count; i += gl_WorkGroupSize.x) {
-                    at[atQuadBase(first + i) + 9u] = atPackAlias(aliasProb[i], aliasTarget[i]);
-                }
-            } else if (lane == 0u && total > 0.0) {
-                buildLargeClassAlias(first, count, total);
-            }
-            barrier();
+    uint count = at[base + 4u] >> 16u;
+    bool alias = count <= ALIAS_BUILD_CAPACITY;
+    float running = 0.0;
+    for (uint chunk = 0u; chunk < count; chunk += gl_WorkGroupSize.x) {
+        uint quad = chunk + lane;
+        float flux = quad < count ? quadFlux(first + quad) : 0.0;
+        float chunkTotal = scanFlux(flux, lane);
+        if (quad < count) {
+            if (alias) aliasScale[quad] = flux;
+            else at[atQuadBase(first + quad) + 9u] = floatBitsToUint(running + fluxScan[lane]);
         }
-        first += count;
-        remaining -= count;
+        running += chunkTotal;
+        barrier();
+    }
+    if (lane == 0u) at[base + 5u] = floatBitsToUint(running);
+    if (!alias) return;
+    buildVoseAlias(count, running, lane);
+    for (uint quad = lane; quad < count; quad += gl_WorkGroupSize.x) {
+        at[atQuadBase(first + quad) + 9u] = atPackAlias(aliasProb[quad], aliasTarget[quad]);
     }
 }
 
 uint activeLight(uint index) { return at[at[AT_ACTIVE] + index]; }
 
-float lightFlux(uint light) {
-    uint base = atLightBase(light);
-    float flux = 0.0;
-    for (uint face = 0u; face < AT_CLASS_COUNT; ++face) flux += atClassFlux(base, face);
-    return flux;
+float lightFlux(uint light) { return atF(atLightBase(light) + 5u); }
+
+float lightProxyWeight(uint light) {
+    float flux = lightFlux(light);
+    return flux > 0.0 ? pow(flux, 0.8) : 0.0;
 }
 
 void collectPower(uint group, uint index, uint lane) {
-    float total = scanFlux(index < at[AT_COUNT] ? lightFlux(activeLight(index)) : 0.0, lane);
+    float total = scanFlux(index < at[AT_COUNT] ? lightProxyWeight(activeLight(index)) : 0.0, lane);
     if (lane == 0u) at[at[AT_GROUPS] + group] = floatBitsToUint(total);
 }
 
@@ -200,7 +243,7 @@ void scanLocalProxies(uint group, uint index, uint lane) {
     uint proxies = 0u;
     if (index < count && total > 0.0) {
         uint light = activeLight(index);
-        proxies = 1u + uint(floor(float(AT_EXTRA_PROXIES * count) * (lightFlux(light) / total)));
+        proxies = 1u + uint(floor(float(AT_EXTRA_PROXIES * count) * (lightProxyWeight(light) / total)));
     }
     uint groupTotal = scanCounts(proxies, lane);
     if (index < count) at[at[AT_PREFIX] + index] = countScan[lane];
@@ -256,7 +299,7 @@ void main() {
     if (atPhase == 0) {
         if (group < at[AT_BAKE_COUNT]) bakePixels(group, lane);
     } else if (atPhase == 1) {
-        if (group < at[AT_DIRTY_COUNT]) buildClasses(at[at[AT_DIRTY] + group], lane);
+        if (group < at[AT_DIRTY_COUNT]) measureLight(at[at[AT_DIRTY] + group], lane);
     } else if (atPhase == 2) {
         if (group < groups) collectPower(group, index, lane);
     } else if (atPhase == 3) {

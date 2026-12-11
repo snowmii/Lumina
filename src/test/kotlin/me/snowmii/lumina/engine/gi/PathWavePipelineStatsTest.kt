@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
@@ -12,6 +11,7 @@ import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
 import org.lwjgl.vulkan.KHRRayQuery
+import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
 import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_SAMPLER
@@ -63,14 +63,18 @@ import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import org.lwjgl.vulkan.VkPipelineExecutableInfoKHR
 import org.lwjgl.vulkan.VkPipelineExecutableStatisticKHR
 import org.lwjgl.vulkan.VkPipelineInfoKHR
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
+import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkQueueFamilyProperties
+import org.lwjgl.vulkan.VkRayTracingPipelineCreateInfoKHR
+import org.lwjgl.vulkan.VkRayTracingShaderGroupCreateInfoKHR
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import org.lwjgl.vulkan.VkSpecializationInfo
 import org.lwjgl.vulkan.VkSpecializationMapEntry
@@ -80,8 +84,7 @@ import kotlin.test.assertEquals
 class PathWavePipelineStatsTest {
     private companion object {
         val PATH_WAVE_STEPS = listOf(
-            "path_camera", "path_primary", "path_walk", "path_resolve", "path_specular_motion",
-            "sharc_update", "sharc_resolve", "nee_at_tiles",
+            "path_camera", "path_primary", "path_debug", "world_grid_resolve", "path_specular_motion",
         )
     }
 
@@ -132,9 +135,12 @@ class PathWavePipelineStatsTest {
                 val rayFeature = VkPhysicalDeviceRayQueryFeaturesKHR.calloc(stack)
                     .sType(KHRRayQuery.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR)
                     .rayQuery(true).pNext(accelerationFeature.address())
+                val rayPipelineFeature = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack)
+                    .sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR)
+                    .rayTracingPipeline(true).pNext(rayFeature.address())
                 val micromapFeature = VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT)
-                    .micromap(true).pNext(rayFeature.address())
+                    .micromap(true).pNext(rayPipelineFeature.address())
                 val queues = VkDeviceQueueCreateInfo.calloc(1, stack)
                 queues[0].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family)
                     .pQueuePriorities(stack.floats(1f))
@@ -145,6 +151,7 @@ class PathWavePipelineStatsTest {
                         stack.UTF8("VK_KHR_acceleration_structure"),
                         stack.UTF8("VK_KHR_deferred_host_operations"),
                         stack.UTF8("VK_KHR_ray_query"),
+                        stack.UTF8("VK_KHR_ray_tracing_pipeline"),
                         stack.UTF8("VK_KHR_synchronization2"),
                         stack.UTF8("VK_EXT_opacity_micromap"),
                         stack.UTF8("VK_KHR_pipeline_executable_properties"),
@@ -175,7 +182,8 @@ class PathWavePipelineStatsTest {
                         else -> VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                     }
                     layoutBindings[index].binding(binding).descriptorType(type)
-                        .descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
+                        .descriptorCount(1)
+                        .stageFlags(VK_SHADER_STAGE_COMPUTE_BIT or KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR)
                 }
                 val handle = stack.mallocLong(1)
                 val setLayoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
@@ -185,7 +193,9 @@ class PathWavePipelineStatsTest {
                 cleanup.addFirst { vkDestroyDescriptorSetLayout(device, setLayout, null) }
 
                 val pushRange = VkPushConstantRange.calloc(1, stack)
-                pushRange[0].stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(4)
+                pushRange[0]
+                    .stageFlags(VK_SHADER_STAGE_COMPUTE_BIT or KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR)
+                    .offset(0).size(4)
                 val pipeLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
                     .pSetLayouts(stack.longs(setLayout, textureArray.layout)).pPushConstantRanges(pushRange)
@@ -199,13 +209,27 @@ class PathWavePipelineStatsTest {
                         .map { it.trim().toInt() }.ifEmpty { listOf(0) }
                     listOf(Triple("probe", java.io.File(probe).readBytes(), specs))
                 } else {
-                    val pathSpecs = listOf(0, 1, 2, 3, 513, 515, 1025, 1027, 3073, 3075)
+                    val primarySpecs = listOf(0, 2, 3, 513, 515, 1025, 1027)
+                    val cameraSpecs = listOf(0, 2, 6, 16384, 16386, 16390)
+                    val bounceSpecs = listOf(0, 1, 1025, 1 or REFLECTION_PASS_MODE, 1025 or REFLECTION_PASS_MODE)
+                    val debugSpecs = listOf(0, 2)
                     PATH_WAVE_STEPS.map { name ->
                         val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
-                        Triple(name, bytes, if (name.startsWith("path_") || name == "sharc_update") pathSpecs else listOf(0))
-                    }
+                        val specs = when (name) {
+                            "path_camera" -> cameraSpecs
+                            "path_primary" -> primarySpecs
+                            "path_debug" -> debugSpecs
+                            else -> listOf(0)
+                        }
+                        Triple(name, bytes, specs)
+                    } + Triple(
+                        "path_bounce_rgen",
+                        javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/path_bounce_rgen.spv")!!.readAllBytes(),
+                        bounceSpecs,
+                    )
                 }
                 for ((name, bytes, testSpecs) in shaders) {
+                    val isRayGen = name.endsWith("_rgen") || probe?.endsWith("_rgen.spv") == true
                     val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
                     cleanup.addFirst { MemoryUtil.memFree(spirv) }
                     val moduleInfo = VkShaderModuleCreateInfo.calloc(stack)
@@ -218,15 +242,38 @@ class PathWavePipelineStatsTest {
                         val specEntry = VkSpecializationMapEntry.calloc(1, specStack).constantID(0).offset(0).size(4)
                         val specInfo = VkSpecializationInfo.calloc(specStack).pMapEntries(specEntry)
                             .pData(specStack.malloc(4).putInt(0, spec))
-                        val createInfo = VkComputePipelineCreateInfo.calloc(1, specStack)
-                        createInfo[0].sType(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
-                            .layout(pipelineLayout)
-                            .flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
-                        createInfo[0].stage().sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                            .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(shaderModule)
-                            .pName(specStack.ASCII("main")).pSpecializationInfo(specInfo)
                         val pipeOut = LongArray(1)
-                        assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, 0L, createInfo, null, pipeOut))
+                        if (isRayGen) {
+                            val stages = VkPipelineShaderStageCreateInfo.calloc(1, specStack)
+                            stages[0].sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                                .stage(KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR)
+                                .module(shaderModule).pName(specStack.ASCII("main")).pSpecializationInfo(specInfo)
+                            val groups = VkRayTracingShaderGroupCreateInfoKHR.calloc(1, specStack)
+                            groups[0].sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR)
+                                .type(KHRRayTracingPipeline.VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR)
+                                .generalShader(0)
+                                .closestHitShader(KHRRayTracingPipeline.VK_SHADER_UNUSED_KHR)
+                                .anyHitShader(KHRRayTracingPipeline.VK_SHADER_UNUSED_KHR)
+                                .intersectionShader(KHRRayTracingPipeline.VK_SHADER_UNUSED_KHR)
+                            val rtInfo = VkRayTracingPipelineCreateInfoKHR.calloc(1, specStack)
+                            rtInfo[0].sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR)
+                                .pStages(stages).pGroups(groups).maxPipelineRayRecursionDepth(0)
+                                .layout(pipelineLayout)
+                                .flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
+                            assertEquals(
+                                VK_SUCCESS,
+                                KHRRayTracingPipeline.vkCreateRayTracingPipelinesKHR(device, 0L, 0L, rtInfo, null, pipeOut),
+                            )
+                        } else {
+                            val createInfo = VkComputePipelineCreateInfo.calloc(1, specStack)
+                            createInfo[0].sType(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO)
+                                .layout(pipelineLayout)
+                                .flags(KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR)
+                            createInfo[0].stage().sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                                .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(shaderModule)
+                                .pName(specStack.ASCII("main")).pSpecializationInfo(specInfo)
+                            assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, 0L, createInfo, null, pipeOut))
+                        }
                         val pipe = pipeOut[0]
                         cleanup.addFirst { vkDestroyPipeline(device, pipe, null) }
 

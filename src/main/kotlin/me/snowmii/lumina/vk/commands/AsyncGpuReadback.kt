@@ -3,7 +3,6 @@ package me.snowmii.lumina.vk.commands
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
@@ -51,8 +50,7 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
     private fun replace(size: Long) {
         require(size in 1..Int.MAX_VALUE) { "readback size $size exceeds a mapped ByteBuffer" }
         val replacement = DeviceBuffer.createHostVisible(context.requireVkDevice(), size, usage, preferCached = true)
-        val replacementBytes =
-            MemoryUtil.memByteBuffer(replacement.mappedAddress(), size.toInt()).order(ByteOrder.nativeOrder())
+        val replacementBytes = replacement.mapped().order(ByteOrder.nativeOrder())
         val previous = buffer
         buffer = replacement
         mapped = replacementBytes

@@ -1,0 +1,97 @@
+#version 460
+layout(local_size_x = 1, local_size_y = 1) in;
+
+#include "rewrites/material.glsl"
+
+struct BsdfCase {
+    vec4 albedoAndDiffWeight;
+    vec4 f0AndRoughness;
+    vec4 viewAndTrans;
+    uvec4 params;
+};
+
+struct BsdfResult {
+    vec4 furnaceAndMaxPdfErr;
+    vec4 backFracAndRrMean;
+    vec4 deltaAndInvalid;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer CaseBuffer {
+    BsdfCase cases[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer ResultBuffer {
+    BsdfResult results[];
+};
+
+float analyticalPdf(Material mat, vec3 n, vec3 wo, vec3 wi, bool allowDiffuse, bool primarySurface) {
+    if (isExactDelta(mat)) return 0.0;
+    float nDotV = dot(n, wo);
+    bool hasDiff = allowDiffuse && luminance(mat.diffuseAlbedo) * mat.diffuseWeight > 1.0e-8;
+    bool hasSpec = nDotV > 0.0 && luminance(mat.specularF0) > 1.0e-8;
+    if (!hasDiff && !hasSpec) return 0.0;
+    float pDiff = hasDiff ? (hasSpec ? diffuseSpecularMix(mat, nDotV, primarySurface) : 1.0) : 0.0;
+    float pSpec = hasSpec ? 1.0 - pDiff : 0.0;
+    BsdfLobes lobes = evalBsdfLobes(mat, n, wo, wi);
+    return pDiff * lobes.diffusePdf + pSpec * lobes.specularPdf;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    BsdfCase c = cases[i];
+
+    Material mat;
+    mat.diffuseAlbedo = c.albedoAndDiffWeight.rgb;
+    mat.diffuseWeight = c.albedoAndDiffWeight.w;
+    mat.specularF0 = c.f0AndRoughness.rgb;
+    mat.roughness = c.f0AndRoughness.w;
+    mat.transmissionWeight = c.viewAndTrans.w;
+
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    vec3 wo = normalize(c.viewAndTrans.xyz);
+    int diffRem = int(c.params.x);
+    int bounceRem = int(c.params.y);
+    uint samples = c.params.z;
+    bool primarySurface = (i & 1u) == 0u;
+    uint seed = pcgHash(c.params.w ^ (i * 0x9E3779B9u + 1u));
+
+    vec3 furnaceSum = vec3(0.0);
+    float maxPdfErr = 0.0;
+    uint backHits = 0u;
+    uint deltaHits = 0u;
+    uint invalidHits = 0u;
+
+    for (uint s = 0u; s < samples; ++s) {
+        BsdfSample bs = sampleBsdf(mat, n, n, wo, diffRem, bounceRem, primarySurface, seed);
+        if (bs.pdf > 0.0) {
+            vec3 weight = bs.f * abs(dot(n, bs.direction)) / bs.pdf;
+            if (any(isnan(weight)) || any(isinf(weight))) {
+                invalidHits++;
+            } else {
+                furnaceSum += weight;
+            }
+            if (dot(n, bs.direction) < 0.0) backHits++;
+            if (bs.exactDelta) {
+                deltaHits++;
+            } else if (diffRem >= bounceRem || diffRem == 0) {
+                float evalPdf = analyticalPdf(mat, n, wo, bs.direction, diffRem > 0, primarySurface);
+                float relErr = abs(bs.pdf - evalPdf) / max(max(bs.pdf, evalPdf), 1.0e-5);
+                maxPdfErr = max(maxPdfErr, relErr);
+            }
+        }
+    }
+
+    vec3 rrAccum = vec3(0.0);
+    bool rrEnabled = (c.params.w & 1u) != 0u;
+    uint rrTrials = 4096u;
+    for (uint t = 0u; t < rrTrials; ++t) {
+        vec3 tp = vec3(0.3, 0.2, 0.1);
+        if (survivesRussianRoulette(rrEnabled, tp, seed)) {
+            rrAccum += tp;
+        }
+    }
+
+    float invSamples = 1.0 / float(max(samples, 1u));
+    results[i].furnaceAndMaxPdfErr = vec4(furnaceSum * invSamples, maxPdfErr);
+    results[i].backFracAndRrMean = vec4(float(backHits) * invSamples, rrAccum / float(rrTrials));
+    results[i].deltaAndInvalid = vec4(float(deltaHits) * invSamples, float(invalidHits), 0.0, 0.0);
+}

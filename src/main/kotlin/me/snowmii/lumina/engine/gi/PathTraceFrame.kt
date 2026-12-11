@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.engine.accel.TerrainSections
+import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.frame.SkylightFrame
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -36,4 +36,5 @@ data class PathTraceFrame(
     val mipBias: Float = 0f,
     val rainWetness: Float = 0f,
     val visualRevision: Long = 0L,
+    val upscaling: Boolean = false,
 )

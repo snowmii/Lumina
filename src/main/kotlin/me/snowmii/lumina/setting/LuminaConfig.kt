@@ -75,8 +75,8 @@ object LuminaConfig : Settings() {
     }
 
     var neeAt by setting(true, onChange = ::resetHistory)
-    var neeAtCandidates by setting(5, 1..32, visible = { neeAt })
-    var neeMaxBounce by setting(3, 0..3, visible = { neeAt })
+    var neeMaxBounce by setting(1, 0..3, visible = { neeAt })
+    var neeCellShare by setting(0.75, 0.0..1.0, visible = { neeAt }, onChange = ::resetHistory)
 
     init {
         section("surfaces")
@@ -88,6 +88,10 @@ object LuminaConfig : Settings() {
     var rainDryMinutes by setting(10, 1..60, " min", visible = { wetSurfaces })
     var subsurface by setting(SubsurfaceMode.THIN_SHEET, onChange = ::resetHistory)
     var subsurfaceMeanFreePath by setting(0.10, 0.01..0.50, " m", { subsurface == SubsurfaceMode.FULL }, ::resetHistory)
+    var reliefMode by setting(ReliefMode.AUTO) {
+        Lumina.luminaRenderer.invalidateGeometryEpoch()
+    }
+    var reliefScale by setting(1.0, 0.25..2.0, "x", { reliefMode != ReliefMode.OFF }, ::resetHistory)
 
     init {
         section("debug")
@@ -95,6 +99,7 @@ object LuminaConfig : Settings() {
 
     var vramOverlay by setting(false)
     var timingOverlay by setting(false)
+    var debugView by setting(DebugView.OFF)
 
     private fun resetHistory() = Lumina.luminaRenderer.requestHistoryReset()
 
@@ -130,4 +135,12 @@ enum class SelfMode {
 /** How glass and water reflections are traced and guided for DLSS-RR. */
 enum class ReflectionGuideMode {
     ALWAYS, FRESNEL
+}
+
+enum class DebugView {
+    OFF, SHADING_NORMAL, GEOMETRIC_NORMAL, ALBEDO, ROUGHNESS, WORLD_GRID
+}
+
+enum class ReliefMode {
+    OFF, AUTO, SHARP, SMOOTH
 }

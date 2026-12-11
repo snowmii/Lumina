@@ -3,8 +3,8 @@ package me.snowmii.lumina.debug
 import com.mojang.blaze3d.systems.RenderSystem
 import com.sun.management.OperatingSystemMXBean
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.engine.accel.RequestedSectionMesher
 import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.engine.accel.terrain.RequestedSectionMesher
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger

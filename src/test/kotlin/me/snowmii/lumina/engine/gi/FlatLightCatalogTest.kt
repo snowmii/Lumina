@@ -2,13 +2,14 @@ package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.engine.TracerTextureArray
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.packHwSectionAccel
-import me.snowmii.lumina.engine.geometry.DirectFeatureSink
-import me.snowmii.lumina.engine.geometry.DirectFeatureStream
-import me.snowmii.lumina.engine.geometry.FeatureMaterial
-import me.snowmii.lumina.engine.geometry.GpuPoseStream
-import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.TriangleRecord
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
+import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
+import me.snowmii.lumina.engine.accel.features.FeatureMaterial
+import me.snowmii.lumina.engine.accel.features.GpuPoseStream
+import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
+import me.snowmii.lumina.engine.accel.terrain.cornerRainReach
+import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
 import net.minecraft.core.SectionPos
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -28,54 +29,57 @@ class FlatLightCatalogTest {
             cutout = false, thin = false, faceFlags = 0, cornerRainReach = 0)
     }
 
+    private fun arena() = StaticLightArena(LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT))
+
     @Test
-    fun adjacentFacesTileButClustersStopAtFourBlocks() {
+    fun eachGlowingBlockIsOneLightItsTrianglesPointAt() {
         val builder = PackedTrianglesBuilder()
-        for (x in 0..CLUSTER_SIDE) builder.face(x)
+        for (x in 0..2) builder.face(x)
+        builder.face(0, 0.5f)
         val accel = packHwSectionAccel(builder.borrowHw())
         val lights = SectionLights.collect(section, accel)
         val origin = SectionPos.of(section).origin()
-        assertEquals(listOf(origin, origin.offset(CLUSTER_SIDE, 0, 0)), lights.lights.map { it.origin })
-        val tile = lights.lights.first().classes.flatten().single()
-        assertEquals(CLUSTER_SIDE, tile.width * tile.height)
-        assertEquals(PLANE_STEPS_PER_BLOCK, lights.lights.first().planes[2])
+        assertEquals((0..2).map { origin.offset(it, 0, 0) }, lights.lights.map { it.origin })
+        assertEquals(listOf(2, 1, 1), lights.lights.map { it.quadCount })
 
-        val arena = StaticLightArena()
-        val base = arena.replace(section, lights)
+        val base = arena().replace(section, lights)
+        val expected = listOf(0, 0, 1, 1, 2, 2, 0, 0)
         for (triangle in 0 until accel.triangleCount) {
-            val record = accel.recordOffset(triangle)
-            val ordinal = TriangleRecord.emitterOrdinal(accel.attrs, record)
-            val expected = if (triangle < CLUSTER_SIDE * 2) base else base + 1
-            assertEquals(expected, base + ordinal - 1)
-            assertEquals(2f, TriangleRecord.emission(accel.attrs, record))
+            val ordinal = TriangleRecord.emitterOrdinal(accel.attrs, accel.recordOffset(triangle))
+            assertEquals(base + expected[triangle], base + ordinal - 1)
         }
     }
 
     @Test
-    fun faceClassOverflowAndOutOfRangePlanesStaySampleable() {
-        val builder = PackedTrianglesBuilder()
-        val faceCount = UByte.MAX_VALUE.toInt() + 1
-        repeat(faceCount) { i -> builder.face(0, 0.25f + i * (0.5f / faceCount)) }
-        val accel = packHwSectionAccel(builder.borrowHw())
-        val lights = SectionLights.collect(section, accel).lights
-        val first = lights.single()
-        assertEquals(SectionPos.of(section).origin(), first.origin)
-        assertEquals(UByte.MAX_VALUE.toInt(), first.classes[2].size)
-        assertEquals(1, first.classes[OTHER_CLASS].size)
+    fun arenasSharingSlotsNeverHandOutTheSameId() {
+        val slots = LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT)
+        val terrain = StaticLightArena(slots)
+        val features = StaticLightArena(slots)
+        val lights = SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { face(0) }.borrowHw()))
+        val a = terrain.replace(section, lights)
+        val b = features.replace(section, lights)
+        assertTrue(a != b)
+        assertContentEquals(intArrayOf(a, b), slots.active.toIntArray())
+    }
 
-        val second = PackedTrianglesBuilder().apply {
-            for (y in 1..CLUSTER_SIDE) face(0, y.toFloat())
-            face(0, CLUSTER_SIDE + 0.5f * HALF_BLOCK_STEP)
-        }
-        val stacked = SectionLights.collect(section, packHwSectionAccel(second.borrowHw())).lights.single()
-        assertEquals(CLUSTER_SIDE, stacked.classes[2].size)
-        assertEquals(PLANE_STEPS_PER_BLOCK, stacked.planes[2])
-        assertEquals(1, stacked.classes[OTHER_CLASS].size)
+    @Test
+    fun removedLightsAreReleasedUntilTheirIdIsReused() {
+        val arena = arena()
+        val lights = SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { face(0) }.borrowHw()))
+        val id = arena.replace(section, lights)
+        arena.replace(section, SectionLights.EMPTY)
+        assertContentEquals(intArrayOf(id), arena.slots.drainReleased())
+        assertContentEquals(intArrayOf(), arena.slots.drainReleased())
+
+        arena.replace(section, lights)
+        arena.replace(section, SectionLights.EMPTY)
+        assertEquals(id, arena.replace(section + 1, lights))
+        assertContentEquals(intArrayOf(), arena.slots.drainReleased())
     }
 
     @Test
     fun sectionBlocksReuseTheirSlotsWithNewGenerations() {
-        val arena = StaticLightArena()
+        val arena = arena()
         val builder = PackedTrianglesBuilder().apply {
             for (x in 0..2) face(2 * x)
         }
@@ -97,25 +101,33 @@ class FlatLightCatalogTest {
     }
 
     @Test
-    fun greedyTilingMergesSheetsRegardlessOfOrderAndPreservesLShapes() {
-        val sheet = PackedTrianglesBuilder().apply {
-            face(2, 1f, 2)
-            for (z in CLUSTER_SIDE - 1 downTo 0) for (x in CLUSTER_SIDE - 1 downTo 0) {
-                if (x != 2 || z != 2) face(x, 1f, z)
-            }
-        }
-        val tiled = SectionLights.collect(section, packHwSectionAccel(sheet.borrowHw())).lights.single()
-        val tile = tiled.classes.flatten().single()
-        assertEquals(CLUSTER_SIDE, tile.width)
-        assertEquals(CLUSTER_SIDE, tile.height)
+    fun sectionRebuildKeepsSurvivingBlockIdsAndGenerationsStable() {
+        val arena = arena()
+        val initialAccel = packHwSectionAccel(PackedTrianglesBuilder().apply {
+            face(0); face(2); face(4)
+        }.borrowHw())
+        val initial = SectionLights.collect(section, initialAccel)
+        val base = arena.replace(section, initial)
+        val initialIds = initial.lights.indices.map { base + it }
 
-        val lShape = PackedTrianglesBuilder().apply {
-            face(1, 1f, 1)
-            face(0, 1f, 0)
-            face(1, 1f, 0)
-        }
-        val lTiles = SectionLights.collect(section, packHwSectionAccel(lShape.borrowHw())).lights.single().classes.flatten()
-        assertEquals(3, lTiles.sumOf { it.width * it.height })
+        val editedAccel = packHwSectionAccel(PackedTrianglesBuilder().apply {
+            face(4); face(6)
+        }.borrowHw())
+        val edited = SectionLights.collect(section, editedAccel)
+        val ordinals = arena.planOrdinals(section, edited)
+        assertTrue(ordinals != null)
+        remapEmitterOrdinals(editedAccel.attrs, editedAccel.attrs.size / TriangleRecord.UINTS, ordinals)
+        val rebuiltBase = arena.replace(section, edited)
+
+        assertEquals(base, rebuiltBase)
+        val survivingSlot = arena.sections[section]!!.slotsByIndex[0]
+        val addedSlot = arena.sections[section]!!.slotsByIndex[1]
+        assertEquals(initialIds[2], rebuiltBase + survivingSlot)
+        assertEquals(0, arena.slots.generation(rebuiltBase + survivingSlot))
+        assertTrue(addedSlot != survivingSlot)
+        assertEquals(1, arena.slots.generation(rebuiltBase + addedSlot))
+        assertEquals(survivingSlot + 1, TriangleRecord.emitterOrdinal(editedAccel.attrs, editedAccel.recordOffset(0)))
+        assertEquals(addedSlot + 1, TriangleRecord.emitterOrdinal(editedAccel.attrs, editedAccel.recordOffset(2)))
     }
 
     @Test
@@ -189,9 +201,5 @@ class FlatLightCatalogTest {
 
         pool.release(b1)
         pool.release(p2)
-    }
-
-    private companion object {
-        const val HALF_BLOCK_STEP = 1f / PLANE_STEPS_PER_BLOCK
     }
 }

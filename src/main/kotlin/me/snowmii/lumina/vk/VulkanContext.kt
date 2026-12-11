@@ -81,8 +81,6 @@ class VulkanContext private constructor(
     val rayTracingPipelineEnabled: Boolean
         get() = vkDevice?.capabilities?.VK_KHR_ray_tracing_pipeline == true
 
-    val rayTracingSerEnabled: Boolean
-        get() = vkDevice?.capabilities?.VK_EXT_ray_tracing_invocation_reorder == true
 
     val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
     val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors

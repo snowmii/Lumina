@@ -1,14 +1,11 @@
 package me.snowmii.lumina.engine.material.opacity
 
-import me.snowmii.lumina.engine.accel.BlasGeometry
-import me.snowmii.lumina.engine.accel.BlasSizer
-import me.snowmii.lumina.engine.accel.SectionAccelArrays
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.prepareBlas
-import me.snowmii.lumina.engine.geometry.TriangleRecord
-import kotlin.random.Random
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.engine.accel.terrain.prepareBlas
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

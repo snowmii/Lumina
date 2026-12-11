@@ -2,7 +2,8 @@ import java.io.File
 
 val shaderDir = layout.projectDirectory.dir("src/main/resources/assets/lumina/shaders")
 val shaderOutputDir = layout.buildDirectory.dir("generated/shaders/assets/lumina/shaders")
-val shaderIncludes = fileTree(shaderDir.dir("include")) { include("*.glsl") }
+val shaderIncludes = fileTree(shaderDir.dir("include")) { include("*.glsl") } +
+    fileTree(shaderDir.dir("rewrites")) { include("*.glsl") }
 
 fun resolveGlslc(): File {
     providers.gradleProperty("glslc").orNull?.takeIf(String::isNotBlank)?.let { return file(it) }
@@ -69,72 +70,91 @@ fun registerComputeShader(
     withIncludes: Boolean = true,
 ): TaskProvider<Exec> = registerShader(taskName, sourceName, "compute", outputName, defines, withIncludes)
 
-val waveSteps = listOf(
-    "camera",
-    "primary",
-    "walk",
-    "resolve",
-    "specular_motion",
-)
-
 val productionShaderTasks = listOf(
+    registerComputeShader("compilePathCameraShader", "rewrites/path_camera.comp", "path_camera.spv"),
+    registerComputeShader("compilePathPrimaryShader", "rewrites/path_primary.comp", "path_primary.spv"),
+    registerComputeShader("compilePathDebugShader", "rewrites/path_debug.comp", "path_debug.spv"),
+    registerComputeShader("compileWorldGridResolveShader", "rewrites/world_grid_resolve.comp", "world_grid_resolve.spv"),
+    registerComputeShader("compileSpecularMotionShader", "path_specular_motion.comp"),
     registerComputeShader("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
-    registerComputeShader("compileNeeAtTilesShader", "nee_at_tiles.comp"),
     registerComputeShader("compileNeeAtEnvironmentShader", "nee_at_environment.comp"),
-    registerComputeShader("compileSharcUpdateShader", "sharc_update.comp"),
-    registerComputeShader("compileSharcResolveShader", "sharc_resolve.comp"),
     registerComputeShader("compilePrimaryDepthShader", "primary_depth.comp"),
     registerComputeShader("compileSkyCacheShader", "sky_cache_build.comp"),
     registerComputeShader("compileExposureMeterShader", "exposure_meter.comp", withIncludes = false),
     registerComputeShader("compileTonemapShader", "tonemap.comp"),
     registerComputeShader("compileGpuPoseShader", "gpu_pose.comp"),
-) + waveSteps.map { step ->
-    registerComputeShader(
-        taskName = "compilePath${step.replaceFirstChar(Char::uppercase)}Shader",
-        sourceName = "path_$step.comp",
-        outputName = "path_$step.spv",
-    )
-} + listOf(
     registerShader(
-        taskName = "compilePathIndirectRayGenShader",
-        sourceName = "path_indirect.comp",
+        taskName = "compilePathBounceRayGenShader",
+        sourceName = "rewrites/path_bounce.rgen",
         stage = "rgen",
-        outputName = "path_indirect_rgen.spv",
-        defines = listOf("LUMINA_RT_RAYGEN"),
+        outputName = "path_bounce_rgen.spv",
     ),
     registerShader(
-        taskName = "compilePathIndirectSerRayGenShader",
-        sourceName = "path_indirect.comp",
+        taskName = "compilePathBounceProfileRayGenShader",
+        sourceName = "rewrites/path_bounce.rgen",
         stage = "rgen",
-        outputName = "path_indirect_ser_rgen.spv",
-        defines = listOf("LUMINA_RT_RAYGEN", "LUMINA_RT_SER"),
-    ),
-    registerShader(
-        taskName = "compilePathReflectionRayGenShader",
-        sourceName = "path_reflection.comp",
-        stage = "rgen",
-        outputName = "path_reflection_rgen.spv",
-        defines = listOf("LUMINA_RT_RAYGEN"),
-    ),
-    registerShader(
-        taskName = "compilePathReflectionSerRayGenShader",
-        sourceName = "path_reflection.comp",
-        stage = "rgen",
-        outputName = "path_reflection_ser_rgen.spv",
-        defines = listOf("LUMINA_RT_RAYGEN", "LUMINA_RT_SER"),
-    ),
-    registerShader(
-        taskName = "compilePathReflectionGuideRayGenShader",
-        sourceName = "path_reflection_guide.comp",
-        stage = "rgen",
-        outputName = "path_reflection_guide_rgen.spv",
-        defines = listOf("LUMINA_RT_RAYGEN"),
+        outputName = "path_bounce_profile_rgen.spv",
+        defines = listOf("LUMINA_PROFILE_BOUNCE"),
     ),
 )
 
 val compileLazyOnDemandBlasTestShader = tasks.register<Exec>("compileLazyOnDemandBlasTestShader") {
     val input = layout.projectDirectory.file("src/test/shaders/lazy_on_demand_blas.comp").asFile
     val output = layout.buildDirectory.file("lazy_on_demand_blas_test.spv")
+    inputs.files(input, shaderIncludes)
+    outputs.file(output)
+    commandLine(
+        resolveGlslc(),
+        "--target-env=vulkan1.2",
+        "--target-spv=spv1.5",
+        "-O",
+        "-I",
+        shaderDir.asFile,
+        input,
+        "-o",
+        output.get().asFile,
+    )
+}
+
+val compileReliefMarchTestShader = tasks.register<Exec>("compileReliefMarchTestShader") {
+    val input = layout.projectDirectory.file("src/test/shaders/relief_march_test.comp").asFile
+    val output = layout.buildDirectory.file("relief_march_test.spv")
+    inputs.files(input, shaderIncludes)
+    outputs.file(output)
+    commandLine(
+        resolveGlslc(),
+        "--target-env=vulkan1.2",
+        "--target-spv=spv1.5",
+        "-O",
+        "-I",
+        shaderDir.asFile,
+        input,
+        "-o",
+        output.get().asFile,
+    )
+}
+
+val compileDielectricMathTestShader = tasks.register<Exec>("compileDielectricMathTestShader") {
+    val input = layout.projectDirectory.file("src/test/shaders/dielectric_math_test.comp").asFile
+    val output = layout.buildDirectory.file("dielectric_math_test.spv")
+    inputs.files(input, shaderIncludes)
+    outputs.file(output)
+    commandLine(
+        resolveGlslc(),
+        "--target-env=vulkan1.2",
+        "--target-spv=spv1.5",
+        "-O",
+        "-I",
+        shaderDir.asFile,
+        input,
+        "-o",
+        output.get().asFile,
+    )
+}
+
+val compileBsdfSamplingTestShader = tasks.register<Exec>("compileBsdfSamplingTestShader") {
+    val input = layout.projectDirectory.file("src/test/shaders/bsdf_sampling_test.comp").asFile
+    val output = layout.buildDirectory.file("bsdf_sampling_test.spv")
     inputs.files(input, shaderIncludes)
     outputs.file(output)
     commandLine(
@@ -158,4 +178,7 @@ tasks.named<Copy>("processResources") {
 
 tasks.named<Copy>("processTestResources") {
     from(compileLazyOnDemandBlasTestShader)
+    from(compileReliefMarchTestShader)
+    from(compileDielectricMathTestShader)
+    from(compileBsdfSamplingTestShader)
 }

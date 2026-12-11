@@ -1,0 +1,141 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define OUTPUT_COLOR_RW
+#define LUMINA_SUBGROUP_COALESCE
+#include "path_shading.glsl"
+#include "primary_guides.glsl"
+
+void appendBounceRay(bool emit, ContinuationRay ray, uint stride) {
+    if (noBounces) return;
+    uvec4 ballot = subgroupBallot(emit);
+    uint count = subgroupBallotBitCount(ballot);
+    if (count == 0u) return;
+    uint base = 0u;
+    if (subgroupElect()) base = atomicAdd(primaryHits[bounceTraceCountWord(stride)], count);
+    uint entry = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
+    if (emit) storeContinuationRay(bounceQueueVec4Base(stride), entry, ray);
+}
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    bool inBounds = all(lessThan(pixel, size));
+
+    if (samplingInfo.w >= 0 && sunDirection.w < 0.5) {
+        if (inBounds) storeOutputColor(pixel, referenceMean[linearPixelIndex(pixel, size)].rgb);
+        return;
+    }
+
+    uint stride = paddedPixelCount(size);
+    bool emitBounce = false;
+    ContinuationRay bounceRay;
+
+    if (inBounds) {
+        uint pixelSlot = workgroupTilePixel();
+        ShadingContext ctx = loadShadingContext(size);
+        bool writeGuides = rrGuides && stepSample() == 0u;
+
+        uint geomAndFlags = primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot];
+        bool crossed = (geomAndFlags & PATH_CAMERA_DIELECTRIC) != 0u;
+        uint crossings = crossed ? (((geomAndFlags >> PATH_CAMERA_CROSSINGS_SHIFT) & PATH_CROSSINGS_MASK) + 1u) : 0u;
+        bool staticSpecularDistance = writeGuides && (geomAndFlags & PATH_HAS_REFL_BRANCH) == 0u;
+
+        PathRay r;
+        vec3 dielPos = vec3(0.0);
+        float aux = 0.0;
+        float glassDepth = 0.0;
+        if (crossed) {
+            loadDielectricSide(stride, pixelSlot, dielPos, r.dir, r.throughput, r.coneWidth, r.seed, aux, glassDepth);
+            r.origin = dielPos;
+        } else {
+            float unusedViewDirZ;
+            initCameraRay(pixel, size, r.seed, r.origin, r.dir, unusedViewDirZ);
+            r.throughput = vec3(1.0);
+            r.coneWidth = 1.0e-5;
+        }
+        r.remaining = maxTraceDistance();
+        r.inMedium = (geomAndFlags & PATH_IN_MEDIUM) != 0u;
+        r.hop = 0;
+        r.diffuseEvents = 0;
+        r.bsdfPdf = 0.0;
+        r.lightCell = WORLD_GRID_NONE;
+
+        uint hitCode = geomAndFlags & PRIMARY_HIT_CODE_MASK;
+        GeometryInfo geom;
+        if (hitCode < PATH_CODE_PROXY) geom = geometry[hitCode];
+        if (hitCode >= PATH_CODE_PROXY || geom.recordsAddress == uvec2(0u)) {
+            bool sky = hitCode >= PATH_CODE_PROXY;
+            if (sky && r.inMedium && cameraInWater() && !crossed) r.throughput *= waterBeerLambert(r.remaining);
+            if (writeGuides) writeRrMissGuides(pixel, r.throughput, crossed, aux);
+            if (staticSpecularDistance) storeSpecularDistance(pixel, 0.0, glassDepth);
+            writeOutputColor(pixel, sky ? r.throughput * sampleSky(r.dir) : vec3(0.0));
+        } else {
+            uint hitPrim = primaryHits[PRIMARY_PRIM * stride + pixelSlot];
+            vec2 hitBary = unpackSnorm2x16(primaryHits[PRIMARY_BARY * stride + pixelSlot]);
+            uint hitReliefNormal = (geomAndFlags & PATH_HAS_RELIEF_NORMAL) != 0u
+                ? primaryHits[PRIMARY_RELIEF_NORMAL * stride + pixelSlot]
+                : NO_RELIEF_NORMAL;
+            float hitT = uintBitsToFloat(primaryHits[PRIMARY_T * stride + pixelSlot]);
+            float footprint = r.coneWidth + hitT * ctx.baseConeSpread;
+            vec3 hitPos = crossed ? dielPos : (r.origin + r.dir * hitT);
+
+            Surface s = decodeSurface(
+                geom, hitPrim, hitBary, hitReliefNormal, hitPos, r.dir, footprint,
+                ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, true
+            );
+            if (s.submerged) r.throughput *= waterBeerLambert(hitT);
+            if (writeGuides) writeRrSurfaceGuides(pixel, s, r.throughput, crossed, aux);
+
+            int bounceLimit = totalBounceLimit() - int(crossings);
+            bool aliveForBounce = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > 0.0001;
+            bool sampledLights = aliveForBounce && vertexSamplesLights(s, 0, true);
+            CellLookup cells = sampledLights
+                ? recordWorldGridVisit(ctx.baseConeSpread, s, r)
+                : CellLookup(WORLD_GRID_NONE, WORLD_GRID_NONE);
+
+            vec3 radiance = r.throughput * s.emission;
+            bool trackedSpecular = false;
+            if (aliveForBounce) {
+                ShadowRay shadow;
+                bool hasShadowRay = sampledLights && prepareShadowRay(s, cells, bounceLimit, true, r, shadow);
+                bool glossy = isGlossy(s.material);
+                bool specular;
+                if (scatter(
+                    s, cells.readCell, hitReliefNormal != NO_RELIEF_NORMAL, sampledLights, footprint,
+                    bounceLimit, true, r, specular
+                )) {
+                    trackedSpecular = staticSpecularDistance && !crossed && specular && glossy;
+                    bounceRay = packContinuationRay(
+                        pixel,
+                        r.origin,
+                        r.dir,
+                        r.throughput,
+                        r.coneWidth,
+                        r.seed,
+                        bounceLimit,
+                        r.inMedium,
+                        r.diffuseEvents > 0,
+                        trackedSpecular,
+                        r.lightCell,
+                        r.bsdfPdf,
+                        hitT,
+                        glassDepth,
+                        r.remaining - hitT
+                    );
+                    emitBounce = true;
+                }
+                if (hasShadowRay) radiance += traceShadowRay(shadow);
+            }
+            if (staticSpecularDistance && !trackedSpecular) storeSpecularDistance(pixel, 0.0, glassDepth);
+            writeOutputColor(pixel, radiance);
+        }
+    }
+    appendBounceRay(emitBounce, bounceRay, stride);
+}

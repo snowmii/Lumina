@@ -10,6 +10,7 @@ import me.snowmii.lumina.vk.debug.Profiler.ProfileLabel
 import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
 import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
+import net.minecraft.client.Minecraft
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 import java.lang.management.ManagementFactory
@@ -30,7 +31,7 @@ object LuminaFrameProfiler {
         SUBMIT("submit"), SUBMIT_WAIT("submit-wait"), PRESENT("present"), LIMITER("frame-limiter"),
         SUBMIT_QUEUE("submit-queue"), SUBMIT_POOL_RESET("submit-pool-reset"),
         SUBMIT_RETIRE("submit-retire"), SUBMIT_TRANSIENT("submit-transient"),
-        LUMINA("lumina"), BLIT("blit"), UPLOAD("upload"),
+        LUMINA("lumina"), UPLOAD("upload"),
         ACCEL("accel"), ACCEL_FEATURES("accel-features"), ACCEL_BLAS("accel-blas"), ACCEL_TLAS("accel-tlas"), ACCEL_GROW("accel-grow"),
         BLOCK_ENTITY_CAPTURE("blockentity-capture"),
         ENTITY_CAPTURE("entity-capture"),
@@ -43,10 +44,12 @@ object LuminaFrameProfiler {
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
         GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
         GPU_ACCEL_BLAS("g-accel-blas"), GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
-        GPU_ACCEL_UPLOAD("g-accel-upload"),
+        GPU_ACCEL_UPLOAD("g-accel-upload"), GPU_ACCEL_POSE("g-accel-pose"), GPU_ACCEL_MICROMAP("g-accel-micromap"),
+        GPU_ACCEL_BLAS_TERRAIN("g-accel-blas-terrain"), GPU_ACCEL_BLAS_STATIC("g-accel-blas-static"),
+        GPU_ACCEL_BLAS_DYNAMIC("g-accel-blas-dynamic"),
         GPU_SKY_CACHE("g-sky-cache"),
         GPU_GI_PREP("g-gi-prep"),
-        GPU_TAKER("g-taker"), GPU_TAKER_NEE("g-taker-nee"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
+        GPU_PATHS("g-paths"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
         GPU_COPY("g-copy"),
     }
 
@@ -152,7 +155,9 @@ object LuminaFrameProfiler {
             return "Profile capture stopped, saving"
         }
         if (state == null) return "Profiler unavailable"
-        val directory = java.nio.file.Path.of("run", "profiles", java.time.LocalDateTime.now().format(CAPTURE_DIRECTORY_FORMAT))
+        val directory = Minecraft.getInstance().gameDirectory.toPath()
+            .resolve("profiles")
+            .resolve(java.time.LocalDateTime.now().format(CAPTURE_DIRECTORY_FORMAT))
         capture = PipelineCapture(directory, MAX_CAPTURE_FRAMES, warmup = 0, delayNanos = 0L)
         return "Profile capture started"
     }
@@ -663,36 +668,43 @@ object LuminaFrameProfiler {
         fun gi(id: String, label: String, key: String, vararg children: TimingNode?) =
             zoneNode(id, label, giGpu[key], *children)
 
-        val wave = groupNode(
-            "gpu-gi-wave", "Wave",
-            gi("gpu-gi-wave-camera", "Camera", "g-wave-camera"),
-            gi("gpu-gi-wave-primary", "Primary", "g-wave-primary"),
-            gi("gpu-gi-wave-walk", "Walk", "g-wave-walk"),
-            gi("gpu-gi-wave-reflection", "Reflection", "g-wave-reflection"),
-            gi("gpu-gi-wave-indirect", "Indirect", "g-wave-indirect"),
-            gi("gpu-gi-wave-resolve", "Resolve", "g-wave-resolve"),
-        )
         val setup = groupNode(
             "gpu-gi-setup", "Setup and resolve",
             gi("gpu-gi-prep", "Prep", Zone.GPU_GI_PREP.text),
             gi("gpu-gi-depth", "Primary depth", "g-primary-depth"),
             gi("gpu-gi-sky", "Sky cache", Zone.GPU_SKY_CACHE.text),
             gi("gpu-gi-specular", "Specular motion", "g-specular-motion"),
+            gi("gpu-gi-world-grid", "World grid resolve", "g-world-grid-resolve"),
             gi("gpu-gi-exposure", "Exposure", Zone.GPU_EXPOSURE.text),
             gi("gpu-gi-copy", "Copy", Zone.GPU_COPY.text),
-            gi("gpu-gi-sharc", "SHARC resolve", "g-sharc-resolve"),
         )
         val globalIllumination = gi(
             "gpu-gi", "Global illumination", Zone.GPU_GI.text,
-            gi("gpu-gi-nee", "NEE-AT", Zone.GPU_NEE_AT.text),
-            gi("gpu-gi-rays", "Path rays", Zone.GPU_TAKER.text),
-            wave,
+            gi("gpu-gi-camera", "Camera rays", "g-wave-camera"),
+            gi(
+                "gpu-gi-lights", "Light tables", Zone.GPU_NEE_AT.text,
+                gi("gpu-gi-lights-sky", "Sky", "g-nee-environment"),
+                gi("gpu-gi-lights-bake", "Bake", "g-nee-bake"),
+            ),
+            gi(
+                "gpu-gi-paths", "Path tracing", Zone.GPU_PATHS.text,
+                gi("gpu-gi-paths-primary", "Primary", "g-wave-primary"),
+                gi("gpu-gi-paths-bounce", "Bounces", "g-wave-bounce"),
+                gi("gpu-gi-paths-reflection", "Reflections", "g-wave-reflection"),
+            ),
             setup,
         )
         val accel = frame(
             "gpu-as", "Acceleration build", Zone.GPU_ACCEL.text,
             frame("gpu-as-upload", "Upload", Zone.GPU_ACCEL_UPLOAD.text),
-            frame("gpu-as-blas", "BLAS", Zone.GPU_ACCEL_BLAS.text),
+            frame(
+                "gpu-as-blas", "BLAS", Zone.GPU_ACCEL_BLAS.text,
+                frame("gpu-as-pose", "Entity poses", Zone.GPU_ACCEL_POSE.text),
+                frame("gpu-as-micromap", "Opacity micromaps", Zone.GPU_ACCEL_MICROMAP.text),
+                frame("gpu-as-blas-terrain", "Terrain sections", Zone.GPU_ACCEL_BLAS_TERRAIN.text),
+                frame("gpu-as-blas-static", "Static entities", Zone.GPU_ACCEL_BLAS_STATIC.text),
+                frame("gpu-as-blas-dynamic", "Moving entities", Zone.GPU_ACCEL_BLAS_DYNAMIC.text),
+            ),
             frame("gpu-as-meta", "Metadata", Zone.GPU_ACCEL_METADATA.text),
             frame("gpu-as-tlas", "TLAS", Zone.GPU_ACCEL_TLAS.text),
         )

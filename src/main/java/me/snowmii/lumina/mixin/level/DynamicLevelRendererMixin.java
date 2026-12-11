@@ -8,7 +8,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
-import me.snowmii.lumina.engine.geometry.FeatureCapture;
+import me.snowmii.lumina.engine.accel.features.FeatureCapture;
 import me.snowmii.lumina.frame.DLSSIntegration;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker;

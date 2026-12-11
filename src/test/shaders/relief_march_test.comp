@@ -1,0 +1,61 @@
+#version 460
+layout(local_size_x = 1, local_size_y = 1) in;
+
+#include "rewrites/relief_march.glsl"
+
+struct ReliefCase {
+    ivec2 matOrigin;
+    ivec2 spriteSize;
+    vec4 originAndMaxDt;
+    vec4 stepAndDepth;
+    uvec4 flags;
+};
+
+struct ReliefResult {
+    uvec4 flags;
+    vec4 dtTexel;
+    vec4 normal;
+};
+
+layout(set = 0, binding = 0) uniform sampler2DArray heightAtlas;
+layout(std430, set = 0, binding = 1) readonly buffer CaseBuffer {
+    ReliefCase cases[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer ResultBuffer {
+    ReliefResult results[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    ReliefCase c = cases[i];
+    uint openEdges = c.flags.x;
+    bool smoothMode = c.flags.y != 0u;
+    int mipLevel = int(c.flags.z);
+    ReliefHit h = reliefMarch(
+        heightAtlas,
+        c.matOrigin,
+        c.spriteSize,
+        mipLevel,
+        c.originAndMaxDt.xyz,
+        c.stepAndDepth.xyz,
+        openEdges,
+        smoothMode,
+        c.originAndMaxDt.w
+    );
+    vec3 T = vec3(1.0, 0.0, 0.0);
+    vec3 V = vec3(0.0, 1.0, 0.0);
+    vec3 N = vec3(0.0, 0.0, 1.0);
+    vec3 geomN = N;
+    if (h.hit) {
+        if (h.wallCode == RELIEF_WALL_SMOOTH) {
+            geomN = reliefSmoothNormal(
+                heightAtlas, c.matOrigin, c.spriteSize, mipLevel, h.texel, openEdges, c.stepAndDepth.w, T, V, N
+            );
+        } else {
+            geomN = reliefWallNormal(h.wallCode, T, V, N);
+        }
+    }
+    results[i].flags = uvec4(h.hit ? 1u : 0u, h.budget ? 1u : 0u, h.wallCode, 0u);
+    results[i].dtTexel = vec4(h.dt, h.texel, reliefEffectiveDepth(c.stepAndDepth.w, uintBitsToFloat(c.flags.w)));
+    results[i].normal = vec4(geomN, float(reliefMipLevel(c.matOrigin, c.spriteSize, uintBitsToFloat(c.flags.w), 0.5, 4)));
+}

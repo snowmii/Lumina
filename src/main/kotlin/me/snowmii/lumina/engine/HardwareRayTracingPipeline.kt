@@ -1,11 +1,10 @@
 package me.snowmii.lumina.engine
 
 import me.snowmii.lumina.engine.gi.BOUNCE_NEE_MODE
+import me.snowmii.lumina.engine.gi.BounceStepTiming
 import me.snowmii.lumina.engine.gi.MULTI_SAMPLE_MODE
 import me.snowmii.lumina.engine.gi.NEE_AT_MODE
-import me.snowmii.lumina.engine.gi.NO_BOUNCES_MODE
-import me.snowmii.lumina.engine.gi.RR_GUIDES_MODE
-import me.snowmii.lumina.engine.gi.SHARC_MODE
+import me.snowmii.lumina.engine.gi.REFLECTION_PASS_MODE
 import me.snowmii.lumina.vk.pipeline.RayGenPipeline
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.pipeline.ShaderModule
@@ -13,66 +12,47 @@ import me.snowmii.lumina.vk.pipeline.readShader
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.util.concurrent.ConcurrentHashMap
 
+/** The bounce ray-generation shader, one pipeline per specialization. */
 internal class HardwareRayTracingPipeline(
     private val context: VulkanContext,
     private val bindingSource: HardwareComputePipeline,
     textureArray: TracerTextureArray,
 ) : AutoCloseable {
-    enum class RayGen(val resource: String, val ser: Boolean, val specializationMask: Int) {
-        INDIRECT("assets/lumina/shaders/path_indirect_rgen.spv", false, INDIRECT_SPEC_MASK),
-        INDIRECT_SER("assets/lumina/shaders/path_indirect_ser_rgen.spv", true, INDIRECT_SPEC_MASK),
-        REFLECTION("assets/lumina/shaders/path_reflection_rgen.spv", false, REFLECTION_SPEC_MASK),
-        REFLECTION_SER("assets/lumina/shaders/path_reflection_ser_rgen.spv", true, REFLECTION_SPEC_MASK),
-        REFLECTION_GUIDE("assets/lumina/shaders/path_reflection_guide_rgen.spv", false, 0),
-    }
-
-    val rayGenVariants: List<RayGen> = RayGen.entries.filter { !it.ser || context.rayTracingSerEnabled }
-
-    private data class Key(val stage: RayGen, val specValue: Int)
-
-    private val modules = HashMap<RayGen, ShaderModule>()
-    private val compiledPipelines = ConcurrentHashMap<Key, RayGenPipeline.Program>()
+    private val compiledPipelines = ConcurrentHashMap<Int, RayGenPipeline.Program>()
     private val rayGenPipeline = RayGenPipeline(
         context, bindingSource.presentBindings, bindingSource.bindingTypes, textureArray.layout,
     )
+    private var module: ShaderModule = try {
+        ShaderModule(context, readShader(RESOURCE))
+    } catch (failure: Throwable) {
+        rayGenPipeline.close()
+        throw failure
+    }
     internal val maxDispatchWidth: Long get() = rayGenPipeline.maxDispatchWidth
     private var lastBoundCommandBuffer = 0L
     private var lastBindingsVersion = -1L
 
-    init {
-        try {
-            rayGenVariants.forEach { stage ->
-                modules[stage] = ShaderModule(context, readShader(stage.resource))
-            }
-        } catch (failure: Throwable) {
-            close()
-            throw failure
-        }
+    fun isCompiled(spec: Int): Boolean = compiledPipelines.containsKey(spec and SPEC_MASK)
+
+    /** Thread-safe: concurrent callers for one spec wait for a single build. */
+    fun compile(spec: Int) {
+        compiledFor(spec)
     }
 
-    fun isCompiled(stage: RayGen, spec: Int): Boolean =
-        stage !in modules || compiledPipelines.containsKey(Key(stage, spec and stage.specializationMask))
-
-    /** Thread-safe: concurrent callers for one key wait for a single build. */
-    fun compile(stage: RayGen, spec: Int) {
-        compiledFor(stage, spec and stage.specializationMask)
-    }
-
-    fun reloadSpirv(stage: RayGen, bytes: ByteArray) {
-        val module = ShaderModule(context, bytes)
-        val keys = compiledPipelines.keys.filter { it.stage == stage }
-        val rebuilt = HashMap<Key, RayGenPipeline.Program>(keys.size)
-        val previousModule = modules.getValue(stage)
-        modules[stage] = module
+    fun reloadSpirv(bytes: ByteArray) {
+        val replacement = ShaderModule(context, bytes)
+        val specs = compiledPipelines.keys.toList()
+        val rebuilt = HashMap<Int, RayGenPipeline.Program>(specs.size)
         try {
-            for (key in keys) rebuilt[key] = buildPipeline(stage, key.specValue)
+            for (spec in specs) rebuilt[spec] = rayGenPipeline.build(replacement, spec)
         } catch (failure: Throwable) {
-            modules[stage] = previousModule
             rebuilt.values.forEach(RayGenPipeline.Program::close)
-            module.close()
+            replacement.close()
             throw failure
         }
-        val retiredPipelines = keys.mapNotNull { compiledPipelines.remove(it) }
+        val previousModule = module
+        module = replacement
+        val retiredPipelines = specs.mapNotNull { compiledPipelines.remove(it) }
         compiledPipelines.putAll(rebuilt)
         context.retire(context.lastSubmittedToken()) {
             retiredPipelines.forEach(RayGenPipeline.Program::close)
@@ -80,14 +60,13 @@ internal class HardwareRayTracingPipeline(
         }
     }
 
-    fun traceIndirect(
-        commandBuffer: VkCommandBuffer,
-        stage: RayGen,
-        specValue: Int,
-        indirectDeviceAddress: Long,
-        phase: Int,
-    ) {
-        val compiled = compiledFor(stage, specValue and stage.specializationMask)
+    fun traceIndirect(commandBuffer: VkCommandBuffer, spec: Int, indirectDeviceAddress: Long, phase: Int) {
+        val compiled = compiledFor(spec)
+        bindDescriptors(commandBuffer)
+        rayGenPipeline.traceIndirect(commandBuffer, compiled, indirectDeviceAddress, phase)
+    }
+
+    private fun bindDescriptors(commandBuffer: VkCommandBuffer) {
         val cmdAddress = commandBuffer.address()
         val version = bindingSource.bindingsVersion
         if (lastBoundCommandBuffer != cmdAddress || lastBindingsVersion != version) {
@@ -99,25 +78,24 @@ internal class HardwareRayTracingPipeline(
             lastBoundCommandBuffer = cmdAddress
             lastBindingsVersion = version
         }
-        rayGenPipeline.traceIndirect(commandBuffer, compiled, indirectDeviceAddress, phase)
     }
 
-    private fun compiledFor(stage: RayGen, specValue: Int): RayGenPipeline.Program =
-        compiledPipelines.computeIfAbsent(Key(stage, specValue)) { buildPipeline(stage, specValue) }
-
-    private fun buildPipeline(stage: RayGen, specValue: Int): RayGenPipeline.Program =
-        rayGenPipeline.build(modules.getValue(stage), specValue)
+    private fun compiledFor(spec: Int): RayGenPipeline.Program =
+        compiledPipelines.computeIfAbsent(spec and SPEC_MASK) { rayGenPipeline.build(module, it) }
 
     override fun close() {
         compiledPipelines.values.forEach(RayGenPipeline.Program::close)
         compiledPipelines.clear()
-        modules.values.forEach(ShaderModule::close)
-        modules.clear()
+        module.close()
         rayGenPipeline.close()
     }
 
-    private companion object {
-        const val INDIRECT_SPEC_MASK = NEE_AT_MODE or NO_BOUNCES_MODE or BOUNCE_NEE_MODE or SHARC_MODE
-        const val REFLECTION_SPEC_MASK = INDIRECT_SPEC_MASK or RR_GUIDES_MODE or MULTI_SAMPLE_MODE
+    companion object {
+        val RESOURCE = if (BounceStepTiming.enabled) {
+            "assets/lumina/shaders/path_bounce_profile_rgen.spv"
+        } else {
+            "assets/lumina/shaders/path_bounce_rgen.spv"
+        }
+        private const val SPEC_MASK = NEE_AT_MODE or BOUNCE_NEE_MODE or MULTI_SAMPLE_MODE or REFLECTION_PASS_MODE
     }
 }

@@ -132,6 +132,7 @@ tasks.withType<JavaExec>()
         forwardProperty("devauth.account")
         forwardProperty("devauth.microsoft.oauth2.grant-flow")
         forwardProperty("profile.pipelineStats", "lumina.profile.pipelineStats")
+        forwardProperty("profile.bounceSteps", "lumina.profile.bounceSteps")
         forwardProperty("lumina.memoryCapture")
 
         for (dlssProp in listOf(

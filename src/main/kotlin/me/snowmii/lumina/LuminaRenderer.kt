@@ -8,12 +8,14 @@ import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.accel.FeatureScene
+import me.snowmii.lumina.debug.ReferenceScenario
 import me.snowmii.lumina.engine.accel.TerrainAccel
-import me.snowmii.lumina.engine.geometry.FeatureCapture
-import me.snowmii.lumina.engine.geometry.GpuPoseStream
-import me.snowmii.lumina.engine.accel.TerrainSections
+import me.snowmii.lumina.engine.accel.features.FeatureCapture
+import me.snowmii.lumina.engine.accel.features.FeatureScene
+import me.snowmii.lumina.engine.accel.features.GpuPoseStream
+import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
@@ -32,6 +34,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
+import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.material.FogType
 import net.minecraft.world.phys.AABB
 import org.joml.Matrix4f
@@ -68,6 +71,9 @@ class LuminaRenderer {
     private var overlayDepthJitterY = 0f
 
     private val pendingHistoryReset = AtomicBoolean(false)
+    private var referenceSnapshot: ReferenceSnapshot? = null
+
+    fun isReferenceFrozen(): Boolean = referenceSnapshot?.settled == true
 
     private val scratchViewToWorld = Matrix4f()
     private val scratchBaseProjection = Matrix4f()
@@ -121,8 +127,12 @@ class LuminaRenderer {
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
         val currentFrameIndex = frameIndex
-        val sunAngleRadians = mc.gameRenderer.mainCamera().attributeProbe()
+        val liveSunAngleRadians = mc.gameRenderer.mainCamera().attributeProbe()
             .getValue(EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks) * (Math.PI / 180.0).toFloat()
+        val rainLevel = if (LuminaConfig.wetSurfaces) mc.level?.getRainLevel(1f) ?: 0f else 0f
+        val snapshot = syncReferenceSnapshot(liveSunAngleRadians, rainLevel)
+        val frozen = snapshot?.settled == true
+        val sunAngleRadians = snapshot?.sunAngleRadians ?: liveSunAngleRadians
         val skylight = if (hasSkyLight) Skylight.forFrame(currentFrameIndex, sunAngleRadians) else Skylight.NO_SKYLIGHT
         HardwarePathTracer.pollExposure()
         LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
@@ -136,14 +146,16 @@ class LuminaRenderer {
             TerrainAccel.beginFrame(terrain)
         }
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
-        val textures = if (terrainReady) HardwarePathTracer.prepareTextureArray(blockAtlas, mc.atlasManager) else null
-        textures?.retireClosedViews()?.let(features::retireTextures)
-        textures?.pollPendingMaterials()?.let(features::retireTextures)
-        val capture = textures?.let { featureCapture.frame(mc, cameraPosition, it) }
-        if (terrainReady) {
-            TerrainAccel.readRequests(terrain)
-            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
-        }
+        val capture = if (!frozen) {
+            val textures = if (terrainReady) HardwarePathTracer.prepareTextureArray(blockAtlas, mc.atlasManager) else null
+            textures?.retireClosedViews()?.let(features::retireTextures)
+            textures?.pollPendingMaterials()?.let(features::retireTextures)
+            if (terrainReady) {
+                TerrainAccel.readRequests(terrain)
+                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
+            }
+            textures?.let { featureCapture.frame(mc, cameraPosition, it) }
+        } else null
 
         mc.gameRenderer.mainCamera().getViewRotationMatrix(scratchViewToWorld).invert()
         scratchBaseProjection.set(mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.projectionMatrix)
@@ -160,10 +172,13 @@ class LuminaRenderer {
         val noisy = currentTargets.view
         val materialAtlas = PbrMaterialAtlases.textureView
         val materialLookup = PbrMaterialAtlases.lookupView
-        if (terrainReady) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
+        if (terrainReady && !frozen) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
             val viewer = capture?.viewerEntity
             val selfMode = if (viewer != null && viewer === mc.player) LuminaConfig.selfMode else SelfMode.LIGHTING_ONLY
-            TerrainAccel.frame(terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode)
+            TerrainAccel.frame(
+                terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode,
+                worldFeaturesVisible = ReferenceScenario.worldFeaturesVisible,
+            )
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
@@ -177,7 +192,10 @@ class LuminaRenderer {
             (cameraPosition.y - anchor.blockY).toFloat(),
             (cameraPosition.z - anchor.blockZ).toFloat(),
         )
-        val rainLevel = if (LuminaConfig.wetSurfaces) mc.level?.getRainLevel(1f) ?: 0f else 0f
+        val currentRainWetness = snapshot?.rainWetness ?: rainWetness.update(
+            rainLevel, mc.level?.levelData?.gameTime ?: 0L,
+            LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
+        )
         val giUsed = if (materialAtlas != null && materialLookup != null) {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI).use {
                 HardwarePathTracer.render(
@@ -212,15 +230,16 @@ class LuminaRenderer {
                         visualRevision = TerrainAccel.visualRevision(),
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = rasterMipBias(LuminaConfig.mipBias, outputWidth != null, width, outputWidth ?: width),
-                        rainWetness = rainWetness.update(
-                            rainLevel, mc.level?.levelData?.gameTime ?: 0L,
-                            LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
-                        ),
+                        rainWetness = currentRainWetness,
+                        upscaling = outputWidth != null,
                     ),
                     overlayDepth = overlayDepthRequested || sceneDepth != null,
+                    captureRadiance = ReferenceScenario.wantsRadiance(),
+                    onRendered = ReferenceScenario::rendered,
                 )
             }
         } else false
+        if (giUsed && snapshot != null) snapshot.settled = true
         overlayDepthReady = giUsed && overlayDepthRequested
         tracedLastFrame = giUsed
         if (!giUsed) {
@@ -245,14 +264,102 @@ class LuminaRenderer {
     internal fun consumeHistoryReset(): Boolean = pendingHistoryReset.getAndSet(false)
 
     fun markBlockChanged(level: ClientLevel, pos: BlockPos) {
-        if (LuminaConfig.enabled) terrain.markBlockChanged(level, pos)
+        val frozen = referenceSnapshot?.takeIf { it.settled }
+        if (frozen != null) frozen.editedBlocks.add(pos.immutable())
+        else {
+            if (LuminaConfig.enabled) terrain.markBlockChanged(level, pos)
+            features.onBlockChanged(pos)
+        }
     }
 
-    fun loadColumn(level: ClientLevel, x: Int, z: Int) = terrain.loadColumn(level, x, z)
+    fun markBlockEntityChanged(level: ClientLevel?, pos: BlockPos) {
+        if (level == null || mc.level !== level) return
+        val frozen = referenceSnapshot?.takeIf { it.settled }
+        if (frozen != null) frozen.editedBlockEntities.add(pos.immutable())
+        else features.onBlockChanged(pos)
+    }
 
-    fun unloadColumn(level: ClientLevel, x: Int, z: Int) = terrain.unloadColumn(level, x, z)
+    fun loadColumn(level: ClientLevel, x: Int, z: Int) {
+        val frozen = referenceSnapshot?.takeIf { it.settled }
+        if (frozen != null) {
+            val packed = ChunkPos.pack(x, z)
+            frozen.unloadedColumns.remove(packed)
+            frozen.loadedColumns.add(packed)
+        } else {
+            terrain.loadColumn(level, x, z)
+            features.onColumnLoad(x, z)
+        }
+    }
 
-    fun dropUnloadedColumns(level: ClientLevel) = terrain.dropUnloadedColumns(level)
+    fun unloadColumn(level: ClientLevel, x: Int, z: Int) {
+        val frozen = referenceSnapshot?.takeIf { it.settled }
+        if (frozen != null) {
+            val packed = ChunkPos.pack(x, z)
+            frozen.loadedColumns.remove(packed)
+            frozen.unloadedColumns.add(packed)
+        } else {
+            terrain.unloadColumn(level, x, z)
+            features.onColumnUnload(x, z)
+        }
+    }
+
+    fun dropUnloadedColumns(level: ClientLevel) {
+        val frozen = referenceSnapshot?.takeIf { it.settled }
+        if (frozen != null) frozen.dropUnloaded = true
+        else {
+            terrain.dropUnloadedColumns(level)
+            features.onDropUnloadedColumns(level)
+        }
+    }
+
+    private fun syncReferenceSnapshot(sunAngleRadians: Float, rainLevel: Float): ReferenceSnapshot? {
+        val wantFreeze = LuminaConfig.enabled && LuminaConfig.referenceMode
+        val existing = referenceSnapshot
+        if (wantFreeze) {
+            if (existing != null) return existing
+            val initialWetness = rainWetness.update(
+                rainLevel, mc.level?.levelData?.gameTime ?: 0L,
+                LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
+            )
+            return ReferenceSnapshot(sunAngleRadians, initialWetness).also { referenceSnapshot = it }
+        }
+        if (existing != null) {
+            referenceSnapshot = null
+            replayReferenceSnapshot(existing)
+        }
+        return null
+    }
+
+    private fun replayReferenceSnapshot(snapshot: ReferenceSnapshot) {
+        val level = mc.level ?: return
+        val unloaded = snapshot.unloadedColumns.iterator()
+        while (unloaded.hasNext()) {
+            val packed = unloaded.nextLong()
+            val cx = ChunkPos.getX(packed)
+            val cz = ChunkPos.getZ(packed)
+            terrain.unloadColumn(level, cx, cz)
+            features.onColumnUnload(cx, cz)
+        }
+        if (snapshot.dropUnloaded) {
+            terrain.dropUnloadedColumns(level)
+            features.onDropUnloadedColumns(level)
+        }
+        val loaded = snapshot.loadedColumns.iterator()
+        while (loaded.hasNext()) {
+            val packed = loaded.nextLong()
+            val cx = ChunkPos.getX(packed)
+            val cz = ChunkPos.getZ(packed)
+            terrain.loadColumn(level, cx, cz)
+            features.onColumnLoad(cx, cz)
+        }
+        for (pos in snapshot.editedBlocks) {
+            terrain.markBlockChanged(level, pos)
+            features.onBlockChanged(pos)
+        }
+        for (pos in snapshot.editedBlockEntities) {
+            features.onBlockChanged(pos)
+        }
+    }
 
     fun isSectionTraceable(pos: BlockPos): Boolean {
         val level = mc.level ?: return false
@@ -262,16 +369,19 @@ class LuminaRenderer {
     fun isFeatureReachable(box: AABB): Boolean = terrain.isFeatureReachable(box)
 
     fun invalidateGeometryEpoch() {
+        referenceSnapshot = null
         requestHistoryReset()
         HardwarePathTracer.invalidate()
         GpuPoseStream.clearCaches()
         terrain.rebuildAll()
+        features.invalidateStaticSections()
         TerrainAccel.invalidate(terrain)
     }
 
     internal fun terrainQueuedPacketBytes(): Long = terrain.queuedPacketBytes()
 
     fun onLevelChange(newLevel: ClientLevel?) {
+        referenceSnapshot = null
         tracedLastFrame = false
         features.onLevelChange(newLevel)
         LuminaExposure.reset()
@@ -342,6 +452,18 @@ class LuminaRenderer {
         targets = null
     }
 
+}
+
+private class ReferenceSnapshot(
+    val sunAngleRadians: Float,
+    val rainWetness: Float,
+    var settled: Boolean = false,
+) {
+    val editedBlocks = ArrayList<BlockPos>()
+    val editedBlockEntities = ArrayList<BlockPos>()
+    val loadedColumns = LongOpenHashSet()
+    val unloadedColumns = LongOpenHashSet()
+    var dropUnloaded = false
 }
 
 private class Target(label: String, format: GpuFormat, width: Int, height: Int) : AutoCloseable {

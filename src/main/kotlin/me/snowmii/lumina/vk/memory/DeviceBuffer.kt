@@ -1,7 +1,6 @@
 package me.snowmii.lumina.vk.memory
 
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocationCreateInfo
 import org.lwjgl.util.vma.VmaAllocationInfo
@@ -11,6 +10,7 @@ import org.lwjgl.vulkan.VkBufferCreateInfo
 import org.lwjgl.vulkan.VkBufferDeviceAddressInfo
 import org.lwjgl.vulkan.VkDevice
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 
@@ -20,15 +20,16 @@ class DeviceBuffer private constructor(
     private var allocation: Long,
     private val size: Long,
     private val deviceAddress: Boolean,
-    private var mappedAddress: Long,
+    private var mapped: ByteBuffer?,
 ) : AutoCloseable {
     fun handle(): Long = buffer
 
     fun size(): Long = size
 
-    fun mappedAddress(): Long {
-        check(mappedAddress != 0L) { "Buffer is not host-mapped" }
-        return mappedAddress
+    /** A little-endian view of [length] mapped bytes from [offset]; bounds are enforced by the buffer. */
+    fun mapped(offset: Long = 0L, length: Long = size - offset): ByteBuffer {
+        val whole = checkNotNull(mapped) { "Buffer is not host-mapped" }
+        return whole.slice(Math.toIntExact(offset), Math.toIntExact(length)).order(ByteOrder.LITTLE_ENDIAN)
     }
 
     fun deviceAddress(device: VkDevice): Long {
@@ -46,13 +47,13 @@ class DeviceBuffer private constructor(
     fun write(data: ByteBuffer, offset: Long = 0L) {
         val bytes = data.remaining().toLong()
         require(offset >= 0L && offset <= size - bytes) { "Upload exceeds buffer range" }
-        MemoryUtil.memCopy(MemoryUtil.memAddress(data), mappedAddress() + offset, bytes)
+        mapped(offset, bytes).put(data.duplicate())
     }
 
     fun read(destination: ByteBuffer) {
         val bytes = destination.remaining().toLong()
         require(bytes <= size) { "Read exceeds buffer range" }
-        MemoryUtil.memCopy(mappedAddress(), MemoryUtil.memAddress(destination), bytes)
+        destination.duplicate().put(mapped(0L, bytes))
     }
 
     override fun close() {
@@ -60,7 +61,8 @@ class DeviceBuffer private constructor(
         val allocationToFree = allocation
         buffer = 0L
         allocation = 0L
-        mappedAddress = 0L
+        if (mapped != null && allocationToFree != 0L) Vma.vmaUnmapMemory(vma, allocationToFree)
+        mapped = null
         if (bufferToDestroy != 0L && trackAddresses) {
             liveAddresses.remove(bufferToDestroy)?.let { range ->
                 destroyedAddresses.addFirst(range)
@@ -105,22 +107,6 @@ class DeviceBuffer private constructor(
         @JvmStatic
         fun createStaging(device: VkDevice, size: Long): DeviceBuffer =
             createHostVisible(device, size, VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-
-        internal fun createDevicePreferredStaging(device: VkDevice, size: Long): DeviceBuffer = try {
-            create(
-                device, size, VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, deviceAddress = false,
-                Placement(
-                    usage = Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
-                    flags = Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT or
-                        Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT or
-                        Vma.VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
-                    required = VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                    preferred = VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                ),
-            )
-        } catch (_: GpuMemoryExhaustedException) {
-            createStaging(device, size)
-        }
 
         @JvmStatic
         fun createHostVisible(
@@ -201,7 +187,14 @@ class DeviceBuffer private constructor(
                 "vmaCreateBuffer",
             )
             GpuMemoryLedger.record(vma, allocation[0], info.size(), info.memoryType())
-            DeviceBuffer(vma, buffer[0], allocation[0], size, deviceAddress, info.pMappedData())
+            val mapped = if (info.pMappedData() != 0L && size <= Int.MAX_VALUE) map(vma, allocation[0], size, stack) else null
+            DeviceBuffer(vma, buffer[0], allocation[0], size, deviceAddress, mapped)
+        }
+
+        private fun map(vma: Long, allocation: Long, size: Long, stack: MemoryStack): ByteBuffer {
+            val pointer = stack.mallocPointer(1)
+            VulkanMemory.checkVk(Vma.vmaMapMemory(vma, allocation, pointer), "vmaMapMemory")
+            return pointer.getByteBuffer(Math.toIntExact(size))
         }
     }
 }

@@ -187,7 +187,7 @@ internal fun VulkanContext.createPatchedRgba8Texture(
     }
     val staging = if (totalBytes > TRANSIENT_IMAGE_UPLOAD_BYTES) {
         DeviceBuffer.createStaging(requireVkDevice(), totalBytes).also { buffer ->
-            val target = MemoryUtil.memByteBuffer(buffer.mappedAddress(), Math.toIntExact(totalBytes))
+            val target = buffer.mapped()
             for (patch in patches) target.put(patch.rgba)
         }
     } else {

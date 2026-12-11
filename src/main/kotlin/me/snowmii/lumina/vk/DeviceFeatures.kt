@@ -14,9 +14,9 @@ import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
+import org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import java.lang.Boolean
 import kotlin.String
@@ -27,6 +27,13 @@ private val int64 = FeatureSet(
     "lumina-int64",
     emptySet(),
     features(VkPhysicalDeviceFeatures2::class.java, "shaderInt64"),
+)
+
+// One atomic swap claims a whole 64-bit world grid cell key.
+private val int64Atomics = FeatureSet(
+    "lumina-int64-atomics",
+    emptySet(),
+    features(VkPhysicalDeviceVulkan12Features::class.java, "shaderBufferInt64Atomics"),
 )
 
 // Bindless textures and raw pointers: any ray can read any block texture or geometry buffer.
@@ -85,13 +92,6 @@ private val rayPipeline = FeatureSet(
     ),
 )
 
-// The GPU regroups similar rays so they run faster together. Needs the ray pipeline.
-private val invocationReorder = FeatureSet(
-    "lumina-invocation-reorder",
-    setOf("VK_EXT_ray_tracing_invocation_reorder"),
-    features(VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT::class.java, "rayTracingInvocationReorder"),
-)
-
 // Precomputed see-through masks, so rays pass cut-out textures such as leaves faster.
 private val opacityMicromap = FeatureSet(
     "lumina-opacity-micromap",
@@ -113,20 +113,25 @@ private val pipelineStats = FeatureSet(
     features(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR::class.java, "pipelineExecutableInfo"),
 )
 
-private val required = listOf(int64, bindless, accelerationStructure, rayQuery, atomicFloat, memoryBudget)
+// A GPU clock shaders can read, for timing the steps of the bounce shader.
+private val shaderClock = FeatureSet(
+    "lumina-shader-clock",
+    setOf("VK_KHR_shader_clock"),
+    features(VkPhysicalDeviceShaderClockFeaturesKHR::class.java, "shaderDeviceClock"),
+)
+
+private val required = listOf(int64, int64Atomics, bindless, accelerationStructure, rayQuery, atomicFloat, memoryBudget)
 
 private val developer = mapOf(
     "lumina.debug.deviceFault" to deviceFault,
     "lumina.profile.pipelineStats" to pipelineStats,
+    "lumina.profile.bounceSteps" to shaderClock,
 )
 
 fun deviceFeatureSet(physicalDevice: VkPhysicalDevice): FeatureSet {
     val wanted = required.toMutableList()
     wanted += developer.filterKeys { Boolean.getBoolean(it) }.values
-    if (rayPipeline.isSupported(physicalDevice)) {
-        wanted += rayPipeline
-        if (invocationReorder.isSupported(physicalDevice)) wanted += invocationReorder
-    }
+    if (rayPipeline.isSupported(physicalDevice)) wanted += rayPipeline
     if (opacityMicromap.isSupported(physicalDevice)) wanted += opacityMicromap
     return wanted.fold(FeatureSet("lumina", emptySet(), emptySet()), FeatureSet::composite)
 }

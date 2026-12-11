@@ -61,7 +61,7 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
         }
 #endif
         if (rayQueryGetIntersectionTypeEXT(query, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-        uint tableIndex = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0xffffffu) +
+        uint tableIndex = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, false) & 0x7FFFFFu) +
             rayQueryGetIntersectionGeometryIndexEXT(query, false);
         LuminaGeometryInfo candidateGeometry = geometry[tableIndex];
         if (uint64_t(candidateGeometry.fallbackRecords) == 0ul) {
@@ -167,7 +167,7 @@ vec3 atTransmittance(vec3 origin, vec3 direction, float maxDistance) {
 #endif
     }
 #if defined(LUMINA_PROXY_REQUEST_BINDING) && defined(LUMINA_FLAG_SHADOW_PROXIES)
-    uint hitAttr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0xFFFFFFu) +
+    uint hitAttr = (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & 0x7FFFFFu) +
         rayQueryGetIntersectionGeometryIndexEXT(query, true);
     if ((geometry[hitAttr].flags & LUMINA_INDEXED_TEXTURE_FLAG) == 0u) {
         luminaFlagProxySlot(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)));

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.engine.gi.BounceStepTiming
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
@@ -55,7 +56,6 @@ internal object ReferenceScenario {
         "neeAt" to ({ LuminaConfig.neeAt } to { v -> LuminaConfig.neeAt = v.flag() }),
         "referenceMode" to ({ LuminaConfig.referenceMode } to { v -> LuminaConfig.referenceMode = v.flag() }),
         "referenceSamples" to ({ LuminaConfig.referenceSamples } to { v -> LuminaConfig.referenceSamples = v.toInt() }),
-        "candidates" to ({ LuminaConfig.neeAtCandidates } to { v -> LuminaConfig.neeAtCandidates = v.toInt() }),
         "diffuse" to ({ LuminaConfig.diffuseMaxBounces } to { v -> LuminaConfig.diffuseMaxBounces = v.toInt() }),
         "bounces" to ({ LuminaConfig.maxBounces } to { v -> LuminaConfig.maxBounces = v.toInt() }),
         "spp" to ({ LuminaConfig.samplesPerPixel } to { v -> LuminaConfig.samplesPerPixel = v.toInt() }),
@@ -123,6 +123,8 @@ internal object ReferenceScenario {
     private var lastTick = 0L
     private val rows = ArrayList<String>()
     private val zoneRows = ArrayList<String>()
+    private val stepRows = ArrayList<String>()
+    private var stepsAtMeasureStart: BounceStepTiming.Totals? = null
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
     @Volatile
@@ -432,6 +434,7 @@ internal object ReferenceScenario {
         phaseStart = now
         count = 0
         sum.fill(0.0)
+        if (next == Phase.MEASURE) stepsAtMeasureStart = HardwarePathTracer.bounceStepTotals()
         logger.info("Reference phase {} (view {}, config {})", next, view, configs.getOrNull(config)?.first)
     }
 
@@ -523,6 +526,22 @@ internal object ReferenceScenario {
         for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
             if (ms.isNotEmpty()) zoneRows += "$view,$name,$zone,${ms.mean()},${ms.p95()},${ms.size}"
         }
+        recordBounceSteps(view, name, gpuMs.getValue(GPU_FRAME).size)
+    }
+
+    /** Each bounce step's share of lane time, and the path counters, over the measured frames. */
+    private fun recordBounceSteps(view: Int, name: String, frames: Int) {
+        val start = stepsAtMeasureStart ?: return
+        val end = HardwarePathTracer.bounceStepTotals() ?: return
+        val laneNanos = end.nanos[0] - start.nanos[0]
+        if (laneNanos <= 0L || frames == 0) return
+        for ((step, label) in BounceStepTiming.STEPS) {
+            val nanos = end.nanos[step] - start.nanos[step]
+            val lanes = end.lanes[step] - start.lanes[step]
+            val share = nanos.toDouble() / laneNanos
+            stepRows += "$view,$name,$label,$share,${lanes.toDouble() / frames}," +
+                "${if (lanes > 0L) nanos.toDouble() / lanes else 0.0}"
+        }
     }
 
     private fun finish(mc: Minecraft) {
@@ -531,7 +550,6 @@ internal object ReferenceScenario {
         savedVsync?.let { mc.options.enableVsync().set(it) }
         savedFramerateLimit?.let { mc.options.framerateLimit().set(it) }
         savedPauseOnLostFocus?.let { mc.options.pauseOnLostFocus = it }
-        ReferenceWorld.release()
         mc.singleplayerServer?.let { server ->
             server.execute {
                 restoreCommandBlocks(server)
@@ -556,6 +574,10 @@ internal object ReferenceScenario {
             out.resolve("zones.csv"),
             "view,config,zone,mean_ms,p95_ms,samples\n" +
                 zoneRows.joinToString("") { it + "\n" },
+        )
+        if (stepRows.isNotEmpty()) Files.writeString(
+            out.resolve("bounce-steps.csv"),
+            "view,config,step,share,lanes_per_frame,ns_per_lane\n" + stepRows.joinToString("") { it + "\n" },
         )
         logger.info("Reference run saved to {}", out.toAbsolutePath())
         mc.stop()

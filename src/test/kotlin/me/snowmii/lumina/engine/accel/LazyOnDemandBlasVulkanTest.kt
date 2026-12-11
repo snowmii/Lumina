@@ -1,19 +1,25 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.vk.withTestGpu
-import me.snowmii.lumina.vk.TestGpu
-import me.snowmii.lumina.engine.geometry.FeatureMaterial
 import com.mojang.blaze3d.vertex.VertexConsumer
-import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
-import me.snowmii.lumina.engine.geometry.DirectFeatureSink
-import me.snowmii.lumina.engine.geometry.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.geometry.appendChestModel
+import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
+import me.snowmii.lumina.engine.accel.features.FeatureMaterial
+import me.snowmii.lumina.engine.accel.features.FeatureScene
+import me.snowmii.lumina.engine.accel.features.appendChestModel
+import me.snowmii.lumina.engine.accel.features.checkGpuPoseParity
+import me.snowmii.lumina.engine.accel.terrain.MeshResult
+import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
+import me.snowmii.lumina.engine.accel.terrain.SectionState
+import me.snowmii.lumina.engine.accel.terrain.TerrainSections
+import me.snowmii.lumina.engine.accel.terrain.packSectionBuild
 import me.snowmii.lumina.engine.gi.PathTraceLayout
+import me.snowmii.lumina.setting.SelfMode
+import me.snowmii.lumina.vk.TestGpu
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
+import me.snowmii.lumina.vk.withTestGpu
 import net.minecraft.SharedConstants
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
@@ -29,7 +35,6 @@ import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER
 import org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier
 import org.lwjgl.vulkan.VkMemoryBarrier
 import java.nio.ByteOrder
-import kotlin.collections.ArrayDeque
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -73,7 +78,7 @@ class LazyOnDemandBlasVulkanTest {
             HardwareComputePipeline(context, "lazy_on_demand_blas_test.spv", 29, 5, 7,
                 storageBindings, emptySet(), omittedBindings, textureArray = textures).use { pipeline ->
                 var failNextTlas = false
-                TerrainGpu(context) {
+                AccelBuilder(context) {
                     if (failNextTlas) {
                         failNextTlas = false
                         throw GpuMemoryExhaustedException("Injected before TLAS table allocation")

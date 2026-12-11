@@ -3,7 +3,6 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline
-import me.snowmii.lumina.engine.HardwareRayTracingPipeline.RayGen
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class PathWave(
@@ -14,14 +13,24 @@ internal class PathWave(
 ) : AutoCloseable {
     private class Step(val pipeline: HardwareComputePipeline, val zone: String, val specializationMask: Int)
 
-    private val steps = mutableListOf<Step>()
-    private val camera = step("camera", bindingSource = null)
+    private val camera = Step(
+        createPipeline("path_camera", null),
+        "g-wave-camera",
+        RR_GUIDES_MODE or REFLECTION_ALWAYS_MODE or NO_BOUNCES_MODE or MULTI_SAMPLE_MODE or RELIEF_MODE,
+    )
     val bindingOwner: HardwareComputePipeline get() = camera.pipeline
-    private val primary = step("primary")
-    private val walk = step("walk")
-    private val sharcUpdate = Step(createPipeline("sharc_update", camera.pipeline), "g-sharc-update", -1)
-        .also { steps += it }
-    private val resolve = step("resolve")
+    private val primary = Step(
+        createPipeline("path_primary", camera.pipeline),
+        "g-wave-primary",
+        NEE_AT_MODE or RR_GUIDES_MODE or NO_BOUNCES_MODE or MULTI_SAMPLE_MODE,
+    )
+    private val debug = Step(
+        createPipeline("path_debug", camera.pipeline),
+        "g-wave-primary",
+        RR_GUIDES_MODE or MULTI_SAMPLE_MODE,
+    )
+    private val activeSteps = listOf(camera, primary)
+    private val steps = listOf(camera, primary, debug)
     private val rtPipeline: HardwareRayTracingPipeline = try {
         createRtPipeline(camera.pipeline)
     } catch (failure: Throwable) {
@@ -31,101 +40,57 @@ internal class PathWave(
 
     val maxDispatchPixels: Long get() = rtPipeline.maxDispatchWidth
 
-    private fun step(
-        name: String,
-        bindingSource: HardwareComputePipeline? = camera.pipeline,
-    ) = Step(
-        createPipeline("path_$name", bindingSource),
-        "g-wave-$name",
-        SHARC_MODE.inv(),
-    ).also { steps += it }
-
     fun useSettingsOf(settings: HardwareComputePipeline) = steps.forEach {
         if (it.pipeline !== settings) it.pipeline.useSettingsOf(settings)
     }
 
     /** Builds every missing pipeline for [specs] across all cores and returns once they exist. Thread-safe. */
-    fun precompile(
-        specs: List<Int>,
-        cameraExtraSpecs: List<Int> = emptyList(),
-        preferSer: Boolean = true,
-    ) {
+    fun precompile(specs: List<Int>) {
         val builds = ArrayList<() -> Unit>()
-        steps.forEach { step ->
-            val stepSpecs = if (step === camera) specs + cameraExtraSpecs else specs
-            stepSpecs.map { it and step.specializationMask }.distinct()
+        activeSteps.forEach { step ->
+            specs.map { it and step.specializationMask }.distinct()
                 .filterNot(step.pipeline::isCompiled)
                 .mapTo(builds) { spec -> { step.pipeline.compile(spec) } }
         }
-        for (stage in rtStages(preferSer)) {
-            specs.map { it and stage.specializationMask }.distinct()
-                .filterNot { rtPipeline.isCompiled(stage, it) }
-                .mapTo(builds) { spec -> { rtPipeline.compile(stage, spec) } }
-        }
+        specs.flatMap { listOf(it, it or REFLECTION_PASS_MODE) }
+            .filterNot(rtPipeline::isCompiled)
+            .mapTo(builds) { spec -> { rtPipeline.compile(spec) } }
         if (builds.isNotEmpty()) builds.parallelStream().forEach { it() }
     }
 
-    private fun rtStages(preferSer: Boolean) = listOf(
-        if (preferSer && RayGen.REFLECTION_SER in rtPipeline.rayGenVariants) RayGen.REFLECTION_SER else RayGen.REFLECTION,
-        if (preferSer && RayGen.INDIRECT_SER in rtPipeline.rayGenVariants) RayGen.INDIRECT_SER else RayGen.INDIRECT,
-        RayGen.REFLECTION_GUIDE,
-    )
-
     fun reloadShaders(
         swap: (HardwareComputePipeline) -> String?,
-        swapRt: (HardwareRayTracingPipeline, RayGen) -> String? = { _, _ -> null },
-    ): List<String> = steps.mapNotNull { swap(it.pipeline) } +
-        rtPipeline.rayGenVariants.mapNotNull { swapRt(rtPipeline, it) }
+        swapRt: (HardwareRayTracingPipeline) -> String? = { null },
+    ): List<String> = steps.mapNotNull { swap(it.pipeline) } + listOfNotNull(swapRt(rtPipeline))
 
     fun traceCamera(commandBuffer: VkCommandBuffer, wave: PathWaveFrame, sample: Int) =
-        dispatchWithBarrier(commandBuffer, camera, wave, sample, barrier)
+        dispatchWithBarrier(commandBuffer, camera, wave, sample, indirectBarrier)
 
-    fun tracePaths(
+    fun tracePrimary(commandBuffer: VkCommandBuffer, wave: PathWaveFrame, sample: Int, hasBounces: Boolean) =
+        dispatchWithBarrier(commandBuffer, primary, wave, sample, if (hasBounces) indirectBarrier else barrier)
+
+    fun traceDebug(commandBuffer: VkCommandBuffer, wave: PathWaveFrame, sample: Int) =
+        dispatchWithBarrier(commandBuffer, debug, wave, sample, barrier)
+
+    fun traceBounces(
         commandBuffer: VkCommandBuffer,
         wave: PathWaveFrame,
         sample: Int,
-        bounceLimit: Int,
-        subsurface: Boolean,
-        queues: PathQueues,
-        preferSer: Boolean = true,
-    ) {
-        if (sample == 0 && bounceLimit > 0 && wave.spec and SHARC_MODE != 0) {
-            LuminaFrameProfiler.gpu(commandBuffer, sharcUpdate.zone).use {
-                sharcUpdate.pipeline.specialization = wave.spec and sharcUpdate.specializationMask
-                sharcUpdate.pipeline.dispatch(commandBuffer, (wave.width + 7) / 8, (wave.height + 7) / 8, phase = 0)
-            }
-            if (subsurface || wave.spec and MULTI_SAMPLE_MODE != 0) barrier(commandBuffer)
-        }
-        val primaryBarrier = if (bounceLimit > 0) indirectBarrier else barrier
-        dispatchWithBarrier(commandBuffer, primary, wave, sample, primaryBarrier)
-        if (subsurface && bounceLimit > 0) {
-            dispatchIndirect(commandBuffer, walk, wave, sample, queues.buffer, queues.walkArgs, indirectBarrier)
-        }
-        if (bounceLimit > 0) {
-            val (reflVariant, indirectVariant) = rtStages(preferSer)
-            LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection").use {
-                rtPipeline.traceIndirect(commandBuffer, reflVariant, wave.spec, queues.reflTraceArgsAddress, sample)
-            }
-            LuminaFrameProfiler.gpu(commandBuffer, "g-wave-indirect").use {
-                rtPipeline.traceIndirect(commandBuffer, indirectVariant, wave.spec, queues.indirectTraceArgsAddress, sample)
-            }
-            if (sample == 0 && wave.spec and GUIDE_RAYS_MODE == GUIDE_RAYS_MODE) {
-                LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection_guide").use {
-                    rtPipeline.traceIndirect(
-                        commandBuffer,
-                        RayGen.REFLECTION_GUIDE,
-                        wave.spec,
-                        queues.guideTraceArgsAddress,
-                        sample,
-                    )
-                }
-            }
-            barrier(commandBuffer)
-        }
+        traceArgsAddress: Long,
+    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-bounce").use {
+        rtPipeline.traceIndirect(commandBuffer, wave.spec, traceArgsAddress, sample)
+        barrier(commandBuffer)
     }
 
-    fun resolve(commandBuffer: VkCommandBuffer, wave: PathWaveFrame, sample: Int) =
-        dispatchWithBarrier(commandBuffer, resolve, wave, sample, barrier)
+    fun traceReflections(
+        commandBuffer: VkCommandBuffer,
+        wave: PathWaveFrame,
+        sample: Int,
+        traceArgsAddress: Long,
+    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection").use {
+        rtPipeline.traceIndirect(commandBuffer, wave.spec or REFLECTION_PASS_MODE, traceArgsAddress, sample)
+        barrier(commandBuffer)
+    }
 
     private fun dispatchWithBarrier(
         commandBuffer: VkCommandBuffer,
@@ -139,20 +104,6 @@ internal class PathWave(
         sync(commandBuffer)
     }
 
-    private fun dispatchIndirect(
-        commandBuffer: VkCommandBuffer,
-        step: Step,
-        wave: PathWaveFrame,
-        sample: Int,
-        buffer: Long,
-        offset: Long,
-        sync: (VkCommandBuffer) -> Unit = barrier,
-    ) = LuminaFrameProfiler.gpu(commandBuffer, step.zone).use {
-        step.pipeline.specialization = wave.spec and step.specializationMask
-        step.pipeline.dispatchIndirect(commandBuffer, buffer, offset, phase = sample)
-        sync(commandBuffer)
-    }
-
     override fun close() {
         rtPipeline.close()
         steps.asReversed().forEach { it.pipeline.close() }
@@ -160,15 +111,3 @@ internal class PathWave(
 }
 
 internal data class PathWaveFrame(val width: Int, val height: Int, val spec: Int)
-
-internal data class PathQueues(val buffer: Long, val bufferAddress: Long, val listHeaders: Long) {
-    val walkArgs get() = listHeaders
-    val reflTraceArgsAddress get() = bufferAddress + listHeaders + LIST_HEADER_BYTES + TRACE_RAYS_INDIRECT_OFFSET
-    val indirectTraceArgsAddress get() = bufferAddress + listHeaders + 2L * LIST_HEADER_BYTES + TRACE_RAYS_INDIRECT_OFFSET
-    val guideTraceArgsAddress get() = bufferAddress + listHeaders + 3L * LIST_HEADER_BYTES + TRACE_RAYS_INDIRECT_OFFSET
-
-    private companion object {
-        const val LIST_HEADER_BYTES = 32L
-        const val TRACE_RAYS_INDIRECT_OFFSET = 12L
-    }
-}
