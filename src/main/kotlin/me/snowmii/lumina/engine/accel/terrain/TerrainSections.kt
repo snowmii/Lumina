@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.accel.terrain
 
 import com.mojang.blaze3d.systems.RenderSystem
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongComparator
 import it.unimi.dsi.fastutil.longs.LongHeaps
 import it.unimi.dsi.fastutil.longs.LongIterator
@@ -132,7 +131,6 @@ class TerrainSections {
     private val meshing = LongOpenHashSet()
     private val ready = LongOpenHashSet()
     private val frontierChanges = LongOpenHashSet()
-    private val edits = LongOpenHashSet()
     private val reachableColumns = LongOpenHashSet()
     private val lightSlots = LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT)
     internal val lightArena = StaticLightArena(lightSlots)
@@ -226,7 +224,6 @@ class TerrainSections {
     internal fun markSectionEdited(key: Long, onlyAir: Boolean) {
         refresh(key, onlyAir)
         rerequest(key)
-        edits.add(key)
     }
 
     /** Stands in for vanilla's "player section compiled" check while raster meshing is off. */
@@ -437,21 +434,6 @@ class TerrainSections {
         frontierChanges.clear()
     }
 
-    /** Edited sections whose new geometry, or removal, has reached the committed TLAS. */
-    internal fun takeLandedEdits(): List<Long> {
-        if (edits.isEmpty()) return emptyList()
-        val landed = LongArrayList()
-        val iterator = edits.iterator()
-        while (iterator.hasNext()) {
-            val key = iterator.nextLong()
-            if ((sections[key]?.request ?: 0L) == 0L) {
-                landed.add(key)
-                iterator.remove()
-            }
-        }
-        return landed
-    }
-
     internal fun post(result: MeshResult) = inbox.add(result)
 
     internal fun acceptResults() {
@@ -624,7 +606,6 @@ class TerrainSections {
         acceptResults()
         toSubmit.clear()
         ready.clear()
-        edits.clear()
         lightArena.clear()
         frontierChanges.clear()
         reachableColumns.clear()

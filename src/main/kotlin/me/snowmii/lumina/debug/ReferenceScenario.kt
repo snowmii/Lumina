@@ -65,13 +65,12 @@ internal object ReferenceScenario {
             LuminaConfig.reflectionGuides = enumById<ReflectionGuideMode>(v)
         }),
         "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
-        "sharc" to ({ LuminaConfig.sharc } to { v -> LuminaConfig.sharc = v.flag() }),
         "shaderDir" to ({ "classpath" } to { v ->
             HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) })
         }),
         "subsurface" to ({ LuminaConfig.subsurface.id } to { v -> LuminaConfig.subsurface = enumById<SubsurfaceMode>(v) }),
     )
-    private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity")
+    private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity", "sharc")
     private fun String.flag() = this == "1" || this == "true"
 
     private val configs = (System.getProperty("lumina.reference.configs") ?: "bsdf:neeAt=0;nee-at:neeAt=1")

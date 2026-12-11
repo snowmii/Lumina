@@ -14,7 +14,6 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
     private var pending: CompletionToken? = null
     private var recording = false
 
-    val busy: Boolean get() = pending != null
     val handle: Long get() = requireNotNull(buffer) { "readback buffer was not prepared" }.handle()
 
     fun pollIfComplete(): ByteBuffer? {

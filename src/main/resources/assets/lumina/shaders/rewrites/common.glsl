@@ -38,9 +38,7 @@ layout(set = 0, binding = 0) uniform PathSettings {
     vec4 celestialParams;
     mat4 specularReprojection;
     ivec4 lightParams;
-    mat4 feedbackReprojection;
     mat4 inverseProjection;
-    vec4 cameraDelta;
 };
 
 // Output color image and top-level acceleration structure for the whole scene.

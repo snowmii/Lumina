@@ -66,7 +66,6 @@ object LuminaConfig : Settings() {
     var diffuseMaxBounces by setting(3, 0..16)
     var samplesPerPixel by setting(1, 1..16, onChange = ::resetHistory)
     var russianRoulette by setting(true, onChange = ::resetHistory)
-    var sharc by setting(true, onChange = ::resetHistory)
     var reflectionGuides by setting(ReflectionGuideMode.FRESNEL, onChange = ::resetHistory)
     var mipBias by setting(true, onChange = ::resetHistory)
 

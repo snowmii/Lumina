@@ -225,7 +225,6 @@ internal class AccelBuilder(
         publishedFeatureTextureRevision = featureTextureRevision
         publicationPending = false
         retire(sections, token)
-        HardwarePathTracer.sectionsChanged(sections.takeLandedEdits())
     }
 
     private fun dropCommitted(sections: TerrainSections) {
@@ -235,7 +234,6 @@ internal class AccelBuilder(
         tlasRing.invalidateAll()
         retire(sections, token)
         sections.changed.clear()
-        HardwarePathTracer.sectionsChanged(sections.takeLandedEdits())
     }
 
     private fun retire(sections: TerrainSections, token: CompletionToken) {

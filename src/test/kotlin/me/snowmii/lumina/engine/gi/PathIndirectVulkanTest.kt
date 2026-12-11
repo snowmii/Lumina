@@ -244,9 +244,7 @@ class PathIndirectVulkanTest {
                         .putVec4(1f, 0f, 0.01f, 0.02f)
                         .putMat4f(Matrix4f())
                         .putIVec4(0, 5, 3, 0)
-                        .putMat4f(Matrix4f())
                         .putMat4f(invProj)
-                        .putVec4(0f, 0f, 0f, 0f)
                         .get()
                     val cmd = context.allocateRecordingCommandBuffer()
                     val outImg = output.ensure(width, height)
@@ -270,7 +268,7 @@ class PathIndirectVulkanTest {
                             PathTraceLayout.SKY_CACHE_BINDING to StorageBufferBinding(state.skyCache.handle()),
                             PathTraceLayout.WORLD_GRID_BINDING to StorageBufferBinding(state.worldGrid.handle()),
                             PathTraceLayout.NEE_AT_STORAGE_BINDING to StorageBufferBinding(state.unusedStorage.handle()),
-                            PathTraceLayout.SHARC_STORAGE_BINDING to StorageBufferBinding(state.unusedStorage.handle()),
+                            PathTraceLayout.STEP_TIMING_BINDING to StorageBufferBinding(state.unusedStorage.handle()),
                             PathTraceLayout.PROXY_REQUEST_BINDING to StorageBufferBinding(
                                 bindings.proxyRequestBufferHandle, 0L, bindings.proxyRequestSizeBytes,
                             ),

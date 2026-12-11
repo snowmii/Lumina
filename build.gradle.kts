@@ -62,20 +62,6 @@ tasks.jar {
     }
 }
 
-tasks.register<Test>("testLazyOnDemandBlasVulkan") {
-    group = "verification"
-    description = "Checks proxy feedback and triangle BLAS realization with Vulkan synchronization validation"
-    dependsOn(tasks.testClasses)
-    testClassesDirs = sourceSets.test.get().output.classesDirs
-    classpath = sourceSets.test.get().runtimeClasspath
-    filter.includeTestsMatching("*LazyOnDemandBlasVulkanTest")
-    environment("LUMINA_TEST_VULKAN", "1")
-    val implicitLayers = layout.buildDirectory.dir("lazy-blas-empty-implicit-layers")
-    doFirst { implicitLayers.get().asFile.mkdirs() }
-    environment("VK_IMPLICIT_LAYER_PATH", implicitLayers.get().asFile.absolutePath)
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-}
-
 tasks.withType<Test>().configureEach {
     System.getenv("LUMINA_TEST_VULKAN")?.let { environment("LUMINA_TEST_VULKAN", it) }
 }

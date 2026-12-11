@@ -107,18 +107,6 @@ internal fun VkCommandBuffer.copyMipChain(
     )
 }
 
-fun VkCommandBuffer.copyBufferToImage(
-    buffer: Long, offset: Long, image: Long, imageLayout: Int, width: Int, height: Int,
-) {
-    MemoryStack.stackPush().use { stack ->
-        val region = VkBufferImageCopy.calloc(1, stack)
-        region[0].bufferOffset(offset)
-        region[0].imageSubresource().firstColorLevel()
-        region[0].imageExtent().set(width, height, 1)
-        VK10.vkCmdCopyBufferToImage(this, buffer, image, imageLayout, region)
-    }
-}
-
 /** For images in GENERAL layout, which RenderPearl and Lumina keep readable images in. */
 fun VkCommandBuffer.copyImageToBuffer(image: Long, buffer: Long, offset: Long, width: Int, height: Int) {
     MemoryStack.stackPush().use { stack ->

@@ -252,7 +252,7 @@ internal class HardwareComputePipeline(
     }
 
     companion object {
-        const val SETTINGS_SIZE = 464
+        const val SETTINGS_SIZE = 384
     }
 }
 

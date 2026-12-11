@@ -79,7 +79,6 @@ object HardwarePathTracer : AutoCloseable {
     private var materialTextures = emptyList<ImageBinding>()
     private val extraStorageMap = HashMap<Int, StorageBufferBinding>(8)
     private val storageGuidesMap = HashMap<Int, ImageBinding>(8)
-    private val neeAtReprojection = NeeAtReprojection()
     private val inverseProjection = Matrix4f()
     private val identityMatrix = Matrix4f()
 
@@ -185,8 +184,6 @@ object HardwarePathTracer : AutoCloseable {
 
     internal fun discardRadiance() { radianceReadback?.discardCompleted() }
 
-    internal fun sectionsChanged(@Suppress("UNUSED_PARAMETER") sectionKeys: List<Long>) = Unit
-
     internal fun discardGuides() {
         lastDirectGuides = null
     }
@@ -194,13 +191,11 @@ object HardwarePathTracer : AutoCloseable {
     fun invalidate() {
         discardGuides()
         dimensionEpoch.incrementAndGet()
-        neeAtReprojection.invalidate()
         state?.invalidate()
     }
 
     internal fun releaseWorldResources() {
         dimensionEpoch.incrementAndGet()
-        neeAtReprojection.invalidate()
         lastDirectGuides = null
         renderedDepth = null
         overlayDepthImage = null
@@ -332,7 +327,7 @@ object HardwarePathTracer : AutoCloseable {
                         extraStorageMap[PathTraceLayout.WORLD_GRID_BINDING] = StorageBufferBinding(worldGrid.handle())
                         val primaryHitsBuffer = activeState.primaryHits(frame.width, frame.height)
                         extraStorageMap[PathTraceLayout.PRIMARY_HIT_BINDING] = StorageBufferBinding(primaryHitsBuffer)
-                        extraStorageMap[PathTraceLayout.SHARC_STORAGE_BINDING] =
+                        extraStorageMap[PathTraceLayout.STEP_TIMING_BINDING] =
                             StorageBufferBinding(activeState.bounceSteps?.handle() ?: activeState.unusedStorage.handle())
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_GI_PREP).use {
                             if (!referenceComplete) LuminaFrameProfiler.captureGpu(commandBuffer, "g-proxy-clear") {
@@ -459,14 +454,12 @@ object HardwarePathTracer : AutoCloseable {
                 if (prevSky == null) activeState.skySettings = skySettings.copyOf()
                 else skySettings.copyInto(prevSky)
                 if (referenceTarget != null) activeState.reference.progress.submitted(referenceTarget)
-                if (!referenceComplete) neeAtReprojection.submitted(frame)
                 exposureMeter?.submitted(token)
                 radianceReadback?.submitted(token)
                 activeState.bounceSteps?.submitted(token)
                 true
             }.onFailure { error ->
-                neeAtReprojection.invalidate()
-                state?.invalidate()
+                        state?.invalidate()
                 renderedDepth = null
                 overlayDepthImage = null
                 logger.warn("Primary-surface path tracing failed", error)
@@ -620,8 +613,6 @@ object HardwarePathTracer : AutoCloseable {
         val buffer = settingsScratch?.clear()
             ?: MemoryUtil.memAlloc(HardwareComputePipeline.SETTINGS_SIZE).also { settingsScratch = it }
         val priorSamples = if (referenceTarget != null) referenceProgress.priorSamples else -1
-        val feedbackReprojection = neeAtReprojection.matrix(frame)
-        val cameraDelta = neeAtReprojection.cameraDelta
         val reliefDepthByte = if (LuminaConfig.reliefMode == ReliefMode.OFF) {
             0
         } else {
@@ -679,9 +670,7 @@ object HardwarePathTracer : AutoCloseable {
                 LuminaConfig.neeMaxBounce,
                 worldGridFrame,
             )
-            .putMat4f(feedbackReprojection)
             .putMat4f(inverseProjection.set(frame.projection).invert())
-            .putVec4(cameraDelta.x(), cameraDelta.y(), cameraDelta.z(), 0f)
             .get()
     }
 

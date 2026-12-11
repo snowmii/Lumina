@@ -98,24 +98,6 @@ val productionShaderTasks = listOf(
     ),
 )
 
-val compileLazyOnDemandBlasTestShader = tasks.register<Exec>("compileLazyOnDemandBlasTestShader") {
-    val input = layout.projectDirectory.file("src/test/shaders/lazy_on_demand_blas.comp").asFile
-    val output = layout.buildDirectory.file("lazy_on_demand_blas_test.spv")
-    inputs.files(input, shaderIncludes)
-    outputs.file(output)
-    commandLine(
-        resolveGlslc(),
-        "--target-env=vulkan1.2",
-        "--target-spv=spv1.5",
-        "-O",
-        "-I",
-        shaderDir.asFile,
-        input,
-        "-o",
-        output.get().asFile,
-    )
-}
-
 val compileReliefMarchTestShader = tasks.register<Exec>("compileReliefMarchTestShader") {
     val input = layout.projectDirectory.file("src/test/shaders/relief_march_test.comp").asFile
     val output = layout.buildDirectory.file("relief_march_test.spv")
@@ -177,7 +159,6 @@ tasks.named<Copy>("processResources") {
 }
 
 tasks.named<Copy>("processTestResources") {
-    from(compileLazyOnDemandBlasTestShader)
     from(compileReliefMarchTestShader)
     from(compileDielectricMathTestShader)
     from(compileBsdfSamplingTestShader)

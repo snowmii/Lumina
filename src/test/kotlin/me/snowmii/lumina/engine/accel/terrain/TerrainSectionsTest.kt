@@ -98,10 +98,8 @@ class TerrainSectionsTest {
         sections.deliver(stale, emptyMesh())
         assertEquals(SectionState.REQUESTED, section.state)
         assertEquals(emptyList(), sections.readySections(Vec3.ZERO))
-        assertEquals(emptyList(), sections.takeLandedEdits())
         sections.deliver(section.request, emptyMesh())
         sections.land(section, null)
-        assertEquals(listOf(key), sections.takeLandedEdits())
     }
 
     @Test
