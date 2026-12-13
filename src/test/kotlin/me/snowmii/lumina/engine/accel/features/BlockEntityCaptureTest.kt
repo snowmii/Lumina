@@ -82,7 +82,7 @@ class BlockEntityCaptureTest {
         assertEquals(3, poses.particles.count)
         assertEquals(6, poses.particles.triangleCount)
         assertEquals(12f, poses.particles.floats[2])
-        val packet = assertNotNull(FeatureGeometryGroups().apply { includePoses(poses) }.pack(0L))
+        val packet = assertNotNull(FeatureGeometryGroups().apply { includeParticles(poses.particles) }.pack(0L))
         assertEquals(6, packet.triangleCount)
         assertNotNull(packet.particlePlan)
     }

@@ -108,7 +108,8 @@ internal class AccelBuilder(
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
                         terrainBlases.compact(commandBuffer, sections)
                         built = buildBlases(commandBuffer, sections, packets, features.takeIf { featureChanges }, origin)
-                        if (features != null) tail = featureBlases.instances(features, origin, worldFeaturesVisible, selfMode)
+                        if (features != null) tail = featureBlases.instances(features, origin, worldFeaturesVisible, selfMode,
+                            proxy.address)
                     }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
                         val canUpdateTlas = ready.isEmpty() && !compactionReady &&
@@ -133,6 +134,7 @@ internal class AccelBuilder(
             if (recorded.isFailure) {
                 slot.needsFullInit = true
                 slot.features = emptyList()
+                featureBlases.discardBuckets()
             }
             recorded.getOrThrow()
             slot.features = tail

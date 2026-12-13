@@ -8,14 +8,22 @@ import java.nio.FloatBuffer
 import java.nio.IntBuffer
 
 /** Views the grouped owner data until the source is cleared. */
+/** What a refit keeps: the per-geometry triangle counts and the posed shape behind every posed triangle. */
+internal data class FeatureLayout(val geometries: List<BlasGeometry>, val posedShapes: List<GpuPoseShape?>) {
+    companion object {
+        val EMPTY = FeatureLayout(emptyList(), emptyList())
+    }
+}
+
 internal class FeatureBuildPacket(
-    val geometries: List<BlasGeometry>,
+    val layout: FeatureLayout,
     val triangleCount: Int,
     val posePlans: List<GpuPoseBucketPlan>,
     val particlePlan: GpuParticlePlan?,
     private val source: FeatureGeometryGroups,
     val origin: Long,
 ) {
+    val geometries: List<BlasGeometry> get() = layout.geometries
     val vertexBytes = TerrainLayout.TRIANGLE_VERTEX_BYTES * triangleCount
     val recordBytes = geometries.sumOf(BlasGeometry::recordBytes)
 
@@ -81,7 +89,10 @@ internal class FeatureGeometryGroups {
     fun includePoses(stream: GpuPoseStream) {
         if (stream.opaque.count > 0) opaqueGroup.poseBucket = stream.opaque
         if (stream.nonOpaque.count > 0) nonOpaqueGroup.poseBucket = stream.nonOpaque
-        if (stream.particles.count > 0) nonOpaqueGroup.particleBucket = stream.particles
+    }
+
+    fun includeParticles(particles: GpuParticleBucket) {
+        if (particles.count > 0) nonOpaqueGroup.particleBucket = particles
     }
 
     fun pack(origin: Long): FeatureBuildPacket? {
@@ -118,7 +129,8 @@ internal class FeatureGeometryGroups {
             triangles += group.triangleCount
             recordBase += group.recordBytes
         }
-        return FeatureBuildPacket(geometries, triangles, posePlans, particlePlan, this, origin)
+        val posedShapes = posePlans.flatMap { it.bucket.shapes.asList().subList(0, it.bucket.count) }
+        return FeatureBuildPacket(FeatureLayout(geometries, posedShapes), triangles, posePlans, particlePlan, this, origin)
     }
 
     private fun writeGroupVertices(target: FloatBuffer, group: MaterialParts, origin: Long) {

@@ -37,7 +37,8 @@ internal enum class BlasKind(val flags: Int, val zone: LuminaFrameProfiler.Zone)
         LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS_STATIC,
     ),
     DYNAMIC_FEATURE(
-        KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+        KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR or
+            KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR,
         LuminaFrameProfiler.Zone.GPU_ACCEL_BLAS_DYNAMIC,
     ),
 }
@@ -83,7 +84,7 @@ internal object BlasSizer {
             opacityExtension(opacity, micromapHandle, 0L),
         )
         val micromap = queryMicromapSizing(dev, opacity.levelUsage)
-        return BlasSizing(maxOf(sizes.buildScratch, micromap.scratchBytes), sizes.structure)
+        return BlasSizing(maxOf(sizes.buildScratch, sizes.updateScratch, micromap.scratchBytes), sizes.structure)
     }
 }
 

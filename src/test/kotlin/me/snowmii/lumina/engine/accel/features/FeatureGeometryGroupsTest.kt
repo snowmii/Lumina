@@ -28,6 +28,25 @@ import kotlin.test.assertTrue
 
 class FeatureGeometryGroupsTest {
     @Test
+    fun movingPosedShapesKeepTheLayoutButSwappingOrAddingOneChangesIt() {
+        fun cube(size: Float) = assertNotNull(GpuPoseStream.shapeForCube(ModelPart.Cube(0, 0, 0f, 0f, 0f,
+            size, size, size, 0f, 0f, 0f, false, 64f, 64f, EnumSet.of(Direction.SOUTH)), null))
+        val small = cube(2f)
+        val large = cube(4f)
+        val material = FeatureMaterial(2, cutout = false)
+        fun layout(vararg placed: Pair<GpuPoseShape, Float>): FeatureLayout {
+            val poses = GpuPoseStream()
+            for ((shape, x) in placed) assertTrue(poses.addShape(shape, Matrix4f().translation(x, 0f, 0f), material, -1, 0f))
+            return assertNotNull(FeatureGeometryGroups().apply { includePoses(poses) }.pack(0L)).layout
+        }
+
+        val walked = layout(small to 0f, large to 8f)
+        assertEquals(walked, layout(small to 3f, large to 11f))
+        assertFalse(walked == layout(large to 0f, small to 8f), "same counts, but each triangle now belongs to another shape")
+        assertFalse(walked == layout(small to 0f, large to 8f, small to 16f))
+    }
+
+    @Test
     fun posedTrianglesReserveTailRecordsForCpuAndPoseWrites() {
         val cube = ModelPart.Cube(0, 0, 0f, 0f, 0f, 4f, 6f, 8f,
             0f, 0f, 0f, false, 64f, 64f, EnumSet.of(Direction.SOUTH))
@@ -92,7 +111,7 @@ class FeatureGeometryGroupsTest {
         val origin = SectionPos.asLong(0, 0, 0)
         val groups = FeatureGeometryGroups()
         groups.addStream(tintedMesh)
-        groups.includePoses(poses)
+        groups.includeParticles(poses.particles)
         val packet = assertNotNull(groups.pack(origin))
         val nonOpaque = packet.geometries.single()
         assertEquals(TerrainLayout.INDEXED_TEXTURE_FLAG, nonOpaque.flags)

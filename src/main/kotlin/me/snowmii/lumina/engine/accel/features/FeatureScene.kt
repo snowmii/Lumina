@@ -45,6 +45,8 @@ internal class FeatureScene {
         private set
     var dynamicRevision = 0L
         private set
+    var particleRevision = 0L
+        private set
     var viewerRevision = 0L
         private set
     val posedTriangles: Int get() = poses.triangleCount
@@ -217,15 +219,18 @@ internal class FeatureScene {
         dynamicEmitters.finish()
 
         val dynamicChanged = ((stream.triangleCount > 0 || dynamicScratch.triangleCount > 0) &&
-            !dynamicScratch.contentEquals(stream)) || !posesScratch.contentEquals(poses)
-        if (dynamicChanged) {
+            !dynamicScratch.contentEquals(stream)) || !posesScratch.opaque.contentEquals(poses.opaque) ||
+            !posesScratch.nonOpaque.contentEquals(poses.nonOpaque)
+        val particlesChanged = !posesScratch.particles.contentEquals(poses.particles)
+        if (dynamicChanged || particlesChanged) {
             val prevStream = stream
             stream = dynamicScratch
             dynamicScratch = prevStream
             val prevPoses = poses
             poses = posesScratch
             posesScratch = prevPoses
-            dynamicRevision++
+            if (dynamicChanged) dynamicRevision++
+            if (particlesChanged) particleRevision++
         }
 
         val viewerChanged = (viewerBody.triangleCount > 0 || viewerScratch.triangleCount > 0) &&
@@ -378,26 +383,11 @@ internal class FeatureScene {
         return chunk.blockEntities.values
     }
 
-    fun record(origin: Long, fill: (DirectFeatureStream, GpuPoseStream) -> Unit) {
-        val hadDynamic = stream.triangleCount > 0 || poses.triangleCount > 0
-        val hadViewer = viewerBody.triangleCount > 0
-        clearGeometry(origin)
-        fill(stream, poses)
-        dynamicEmitters.finish()
-        if (hadDynamic || stream.triangleCount > 0 || poses.triangleCount > 0) dynamicRevision++
-        if (hadViewer || viewerBody.triangleCount > 0) viewerRevision++
-    }
-
     fun clear(origin: Long) {
-        val hadDynamic = stream.triangleCount > 0 || poses.triangleCount > 0
-        val hadViewer = viewerBody.triangleCount > 0
+        if (stream.triangleCount > 0 || poses.opaque.count > 0 || poses.nonOpaque.count > 0) dynamicRevision++
+        if (poses.particles.count > 0) particleRevision++
+        if (viewerBody.triangleCount > 0) viewerRevision++
         dynamicEmitters.clear()
-        clearGeometry(origin)
-        if (hadDynamic) dynamicRevision++
-        if (hadViewer) viewerRevision++
-    }
-
-    private fun clearGeometry(origin: Long) {
         stream.begin(origin)
         viewerBody.begin(origin)
         poses.clear()
@@ -419,6 +409,10 @@ internal class FeatureScene {
     fun appendDynamic(groups: FeatureGeometryGroups) {
         groups.addStream(stream)
         groups.includePoses(poses)
+    }
+
+    fun appendParticles(groups: FeatureGeometryGroups) {
+        groups.includeParticles(poses.particles)
     }
 
     fun appendViewer(groups: FeatureGeometryGroups) {

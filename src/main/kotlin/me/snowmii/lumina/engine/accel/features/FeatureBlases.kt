@@ -24,10 +24,12 @@ import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
+import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal enum class FeatureBucket {
     DYNAMIC,
+    PARTICLES,
     VIEWER,
 }
 
@@ -41,7 +43,8 @@ internal class DynamicBlasSlot(
 ) : AutoCloseable {
     val handle: Long get() = acceleration.handle()
     val address: Long get() = acceleration.deviceAddress()
-    var geometries: List<BlasGeometry> = emptyList()
+    var layout = FeatureLayout.EMPTY
+    val geometries: List<BlasGeometry> get() = layout.geometries
     val triangleCount: Int get() = geometries.sumOf { it.triangleCount }
     val use = GpuUse()
 
@@ -77,7 +80,8 @@ internal class FeatureInstance(
 
 /**
  * Builds the BLASes of entities, block entities and particles: one static BLAS per captured section, plus a
- * ring of reusable BLASes for the dynamic and viewer buckets that are rebuilt whenever their scene changes.
+ * ring of reusable BLASes for the dynamic, particle and viewer buckets. A bucket whose triangle layout is unchanged
+ * is refit from its previous BLAS; any other change rebuilds it.
  */
 internal class FeatureBlases(private val resources: AccelResources) : AutoCloseable {
     private class BucketState {
@@ -89,6 +93,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     private val geometry = FeatureGeometryGroups()
     private var poseExpander: GpuPoseExpander? = null
     private val ring = ArrayList<DynamicBlasSlot>()
+    private val refitSources = ArrayList<DynamicBlasSlot>(FeatureBucket.entries.size)
     private val buckets = Array(FeatureBucket.entries.size) { BucketState() }
     private val staticBlases = Long2ObjectOpenHashMap<StaticFeatureBlas>()
     private val retiredStatic = ArrayList<StaticFeatureBlas>()
@@ -98,7 +103,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         private set
 
     val dynamicTriangleCount: Int
-        get() = state(FeatureBucket.DYNAMIC).slot?.triangleCount ?: 0
+        get() = (state(FeatureBucket.DYNAMIC).slot?.triangleCount ?: 0) +
+            (state(FeatureBucket.PARTICLES).slot?.triangleCount ?: 0)
 
     val viewerTriangleCount: Int
         get() = state(FeatureBucket.VIEWER).slot?.triangleCount ?: 0
@@ -106,6 +112,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     fun hasChanges(scene: FeatureScene, origin: Long): Boolean =
         scene.staticRevision != syncedStaticRevision ||
             isBucketDirty(FeatureBucket.DYNAMIC, scene.dynamicRevision, origin) ||
+            isBucketDirty(FeatureBucket.PARTICLES, scene.particleRevision, origin) ||
             isBucketDirty(FeatureBucket.VIEWER, scene.viewerRevision, origin)
 
     /** Rebuilds what changed in [scene] into [batch]; true when GPU memory ran out before everything was built. */
@@ -113,10 +120,14 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         commandBuffer: VkCommandBuffer, scene: FeatureScene, origin: Long, batch: BlasBatch,
         committedFeatures: List<FeatureInstance>?,
     ): Boolean {
+        refitSources.clear()
         try {
             syncStatic(commandBuffer, scene, batch)
             updateBucket(commandBuffer, FeatureBucket.DYNAMIC, scene.dynamicRevision, origin, batch, committedFeatures) {
                 scene.appendDynamic(it)
+            }
+            updateBucket(commandBuffer, FeatureBucket.PARTICLES, scene.particleRevision, origin, batch, committedFeatures) {
+                scene.appendParticles(it)
             }
             updateBucket(commandBuffer, FeatureBucket.VIEWER, scene.viewerRevision, origin, batch, committedFeatures) {
                 scene.appendViewer(it)
@@ -128,8 +139,12 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         return false
     }
 
-    /** The TLAS entries for this frame: every static section, then the dynamic and viewer BLASes that are visible. */
-    fun instances(scene: FeatureScene, origin: Long, worldFeaturesVisible: Boolean, selfMode: SelfMode): List<FeatureInstance> {
+    /**
+     * The TLAS entries for this frame: every visible static section, then one entry per bucket. An empty or hidden
+     * bucket keeps its entry, pointing at [placeholderAddress] with no mask, so the TLAS can still be updated in place.
+     */
+    fun instances(scene: FeatureScene, origin: Long, worldFeaturesVisible: Boolean, selfMode: SelfMode,
+        placeholderAddress: Long): List<FeatureInstance> {
         val instances = ArrayList<FeatureInstance>(staticBlases.size + FeatureBucket.entries.size)
         if (worldFeaturesVisible) {
             val iter = staticBlases.long2ObjectEntrySet().fastIterator()
@@ -139,11 +154,18 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
                 instances += FeatureInstance(entry.longKey, TerrainLayout.TERRAIN_MASK, blas.address, blas.recordsAddress,
                     blas.geometries, lightBase = scene.staticLightBase(entry.longKey))
             }
-            state(FeatureBucket.DYNAMIC).slot?.let { instances += FeatureInstance(it, origin, TerrainLayout.TERRAIN_MASK) }
         }
-        if (selfMode != SelfMode.HIDDEN) {
-            val bodyMask = if (selfMode == SelfMode.FULL) TerrainLayout.TERRAIN_MASK else TerrainLayout.VIEWER_MASK
-            state(FeatureBucket.VIEWER).slot?.let { instances += FeatureInstance(it, origin, bodyMask) }
+        val worldMask = if (worldFeaturesVisible) TerrainLayout.TERRAIN_MASK else 0
+        val bodyMask = when (selfMode) {
+            SelfMode.HIDDEN -> 0
+            SelfMode.FULL -> TerrainLayout.TERRAIN_MASK
+            SelfMode.LIGHTING_ONLY -> TerrainLayout.VIEWER_MASK
+        }
+        for (bucket in FeatureBucket.entries) {
+            val mask = if (bucket == FeatureBucket.VIEWER) bodyMask else worldMask
+            val slot = state(bucket).slot
+            instances += if (slot != null && mask != 0) FeatureInstance(slot, origin, mask)
+                else FeatureInstance(origin, 0, placeholderAddress, 0L, emptyList())
         }
         return instances
     }
@@ -159,17 +181,22 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         retiredStatic.clear()
     }
 
+    /** Forgets every bucket BLAS after a failed frame, whose builds may never have been recorded, so none is refit from. */
+    fun discardBuckets() {
+        for (bucket in buckets) {
+            bucket.slot = null
+            bucket.revision = 0L
+            bucket.origin = Long.MIN_VALUE
+        }
+    }
+
     fun forgetShapes() {
         poseExpander?.forgetShapes()
     }
 
     override fun close() {
         poseExpander?.close()
-        for (bucket in buckets) {
-            bucket.slot = null
-            bucket.revision = 0L
-            bucket.origin = Long.MIN_VALUE
-        }
+        discardBuckets()
         ring.forEach(DynamicBlasSlot::close)
         ring.clear()
         staticBlases.clear()
@@ -223,10 +250,11 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         committedFeatures: List<FeatureInstance>?, append: (FeatureGeometryGroups) -> Unit,
     ) {
         if (!isBucketDirty(bucket, revision, origin)) return
+        val previous = state(bucket).slot
         setBucket(bucket, null, revision, origin)
         val built = try {
             append(geometry)
-            geometry.pack(origin)?.let { buildDynamic(commandBuffer, it, batch, committedFeatures) }
+            geometry.pack(origin)?.let { buildDynamic(commandBuffer, it, batch, committedFeatures, previous) }
         } finally {
             geometry.clear()
         }
@@ -248,7 +276,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     }
 
     private fun buildDynamic(commandBuffer: VkCommandBuffer, packet: FeatureBuildPacket, batch: BlasBatch,
-        committedFeatures: List<FeatureInstance>?): DynamicBlasSlot {
+        committedFeatures: List<FeatureInstance>?, previous: DynamicBlasSlot?): DynamicBlasSlot {
+        val refitFrom = previous?.takeIf { it.layout == packet.layout }?.also(refitSources::add)
         val sizing = querySizing(packet.geometries, BlasKind.DYNAMIC_FEATURE)
         val blasSlot = acquire(
             sizing.storageBytes,
@@ -256,8 +285,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
             committedFeatures,
         )
         stageUploads(commandBuffer, packet, blasSlot.records.handle(), blasSlot.recordsAddress,
-            BlasKind.DYNAMIC_FEATURE, sizing, blasSlot.handle, batch)
-        blasSlot.geometries = packet.geometries
+            BlasKind.DYNAMIC_FEATURE, sizing, blasSlot.handle, batch, refitFrom?.handle ?: VK10.VK_NULL_HANDLE)
+        blasSlot.layout = packet.layout
         return blasSlot
     }
 
@@ -269,7 +298,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     private fun stageUploads(
         commandBuffer: VkCommandBuffer, packet: FeatureBuildPacket,
         recordsHandle: Long, recordsAddress: Long, kind: BlasKind,
-        sizing: BlasSizing, targetHandle: Long, batch: BlasBatch,
+        sizing: BlasSizing, targetHandle: Long, batch: BlasBatch, refitSource: Long = VK10.VK_NULL_HANDLE,
     ) {
         val scratch = resources.transient.allocate(sizing.scratchBytes, resources.scratchAlignment).address
         val positions = resources.transient.allocate(packet.vertexBytes, Float.SIZE_BYTES.toLong())
@@ -300,7 +329,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
                 resources.upload(commandBuffer, recordsHandle, offset, size) { write(it.asIntBuffer()) }
             },
         )
-        batch += BlasBuild(kind, TriangleBlasBuild(targetHandle, packet.geometries, positions.address, scratch, kind.flags), pose = pose)
+        batch += BlasBuild(kind, TriangleBlasBuild(targetHandle, packet.geometries, positions.address, scratch, kind.flags,
+            refitSource = refitSource), pose = pose)
         resources.frame.featureBlases++
     }
 
@@ -310,7 +340,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         var replaceIndex = -1
         for (index in 0 until ring.size) {
             val candidate = ring[index]
-            if (buckets.any { it.slot === candidate }) continue
+            if (buckets.any { it.slot === candidate } || refitSources.any { it === candidate }) continue
             if (committedFeatures != null && committedFeatures.any { it.slot === candidate }) continue
             if (candidate.use.isBusy(completed)) continue
             if (candidate.storageCapacity >= storageBytes && candidate.recordsCapacity >= recordBytes) {
