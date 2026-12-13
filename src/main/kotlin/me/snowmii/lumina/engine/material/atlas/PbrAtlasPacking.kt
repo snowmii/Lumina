@@ -24,11 +24,12 @@ internal class PbrAtlasPacking private constructor(
     val width: Int,
     val height: Int,
     val positions: Map<Identifier, Position>,
-    private val baseWidth: Int,
-    private val baseHeight: Int,
-    private val mip: Int,
+    val baseWidth: Int,
+    val baseHeight: Int,
+    val mip: Int,
     private val sprites: List<PbrSpriteFootprint>,
 ) {
+    val lookupWidth: Int = minOf(width, (baseWidth shr mip) * (baseHeight shr mip) + 1)
     data class Position(val x: Int, val y: Int, val padding: Int)
 
     fun lookup(): NativeImage {

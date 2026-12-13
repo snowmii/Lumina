@@ -14,6 +14,7 @@ import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceShaderClockFeaturesKHR
@@ -92,6 +93,13 @@ private val rayPipeline = FeatureSet(
     ),
 )
 
+// Hardware thread reordering inside ray-generation shaders to reduce divergence.
+private val invocationReorder = FeatureSet(
+    "lumina-invocation-reorder",
+    setOf("VK_NV_ray_tracing_invocation_reorder"),
+    features(VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV::class.java, "rayTracingInvocationReorder"),
+)
+
 // Precomputed see-through masks, so rays pass cut-out textures such as leaves faster.
 private val opacityMicromap = FeatureSet(
     "lumina-opacity-micromap",
@@ -131,7 +139,10 @@ private val developer = mapOf(
 fun deviceFeatureSet(physicalDevice: VkPhysicalDevice): FeatureSet {
     val wanted = required.toMutableList()
     wanted += developer.filterKeys { Boolean.getBoolean(it) }.values
-    if (rayPipeline.isSupported(physicalDevice)) wanted += rayPipeline
+    if (rayPipeline.isSupported(physicalDevice)) {
+        wanted += rayPipeline
+        if (invocationReorder.isSupported(physicalDevice)) wanted += invocationReorder
+    }
     if (opacityMicromap.isSupported(physicalDevice)) wanted += opacityMicromap
     return wanted.fold(FeatureSet("lumina", emptySet(), emptySet()), FeatureSet::composite)
 }

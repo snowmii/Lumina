@@ -71,12 +71,24 @@ internal fun paddedPbrFrame(
     }
 }
 
+internal data class MaterialAtlasUniform(
+    val gridWidth: Int,
+    val gridHeight: Int,
+    val gridShift: Int,
+    val lookupWidth: Int,
+    val invAtlasWidth: Float,
+    val invAtlasHeight: Float,
+    val maxLod: Float,
+)
+
 internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
     private var texture: GpuTexture? = null
     var textureView: GpuTextureView? = null
         private set
     private var lookupTexture: GpuTexture? = null
     var lookupView: GpuTextureView? = null
+        private set
+    var atlasInfo: MaterialAtlasUniform? = null
         private set
     private val animations = ArrayList<AnimatedSprite>()
 
@@ -118,6 +130,27 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             MemoryLog.mark("atlas.material.wait_returned")
             lookupView = device.createTextureView(lookup)
             textureView = device.createTextureView(destination)
+            atlasInfo = if (packing != null) {
+                MaterialAtlasUniform(
+                    gridWidth = packing.baseWidth,
+                    gridHeight = packing.baseHeight,
+                    gridShift = packing.mip,
+                    lookupWidth = packing.lookupWidth,
+                    invAtlasWidth = 1f / width,
+                    invAtlasHeight = 1f / height,
+                    maxLod = (mipLevels - 1).coerceAtLeast(0).toFloat(),
+                )
+            } else {
+                MaterialAtlasUniform(
+                    gridWidth = width,
+                    gridHeight = height,
+                    gridShift = 32,
+                    lookupWidth = 1,
+                    invAtlasWidth = 1f / width,
+                    invAtlasHeight = 1f / height,
+                    maxLod = (mipLevels - 1).coerceAtLeast(0).toFloat(),
+                )
+            }
             uploaded = true
         } finally {
             if (!uploaded) close()
@@ -221,6 +254,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         lookupView = null
         lookupTexture?.close()
         lookupTexture = null
+        atlasInfo = null
     }
 
     private class AnimatedSprite(

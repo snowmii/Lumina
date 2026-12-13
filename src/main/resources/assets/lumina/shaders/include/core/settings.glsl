@@ -1,4 +1,4 @@
- #ifndef LUMINA_CORE_SETTINGS_GLSL
+#ifndef LUMINA_CORE_SETTINGS_GLSL
 #define LUMINA_CORE_SETTINGS_GLSL
 
 layout(set = 0, binding = 0) uniform PathSettings {
@@ -15,6 +15,8 @@ layout(set = 0, binding = 0) uniform PathSettings {
     ivec4 lightParams;
     mat4 inverseProjection;
     vec4 cacheParams;
+    uvec4 atlasGrid;
+    vec4 blockAtlasInfo;
 };
 
 bool russianRouletteEnabled() { return (samplingInfo.z & 8) != 0; }

@@ -21,7 +21,8 @@ const uint CUSTOM_INDEX_FEATURE_FLAG = 1u << 23, CUSTOM_INDEX_GEOM_MASK = CUSTOM
 const uint INSTANCE_MASK_PROXY = 0x20u, INSTANCE_MASK_BOUNCE = 0xFFu & ~INSTANCE_MASK_PROXY;
 const uint INSTANCE_MASK_VIEWER = 0x80u, INSTANCE_MASK_CAMERA = 0xFFu & ~INSTANCE_MASK_VIEWER;
 const float VISIBLE_ALPHA = 0.01, CUTOUT_ALPHA = 0.5, FEATURE_OPAQUE_ALPHA = 127.0 / 255.0, GLASS_OPAQUE_ALPHA = 0.99;
-const vec3 WATER_ABSORPTION = vec3(0.035, 0.005, 0.001);
+// Pure water absorption per metre (one block) at 650/550/450 nm, Pope & Fry 1997.
+const vec3 WATER_ABSORPTION = vec3(0.340, 0.0565, 0.00922);
 
 vec4 blockTexel(vec2 uv) { return textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0); }
 vec3 waterBeerLambert(float dist) { return exp(-WATER_ABSORPTION * max(dist, 0.0)); }

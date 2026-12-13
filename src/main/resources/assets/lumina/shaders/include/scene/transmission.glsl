@@ -35,10 +35,6 @@ vec3 glassTint(vec4 texel, TriangleRecord rec, float dist) {
     return glassBeerLambert(srgbToLinear(clamp(texel.rgb * unpackUnorm4x8(rec.frame.z).rgb, 0.0, 1.0)), texel.a, dist);
 }
 
-bool aliveThroughput(vec3 tp) {
-    return finiteVec3(tp) && max(max(tp.r, tp.g), tp.b) > 0.0;
-}
-
 bool stepInterface(
     SceneHit hit, float coneSpread, bool stochasticReflect, bool hasAtlas, MaterialAtlasInfo matAtlas,
     inout InterfaceStep st, out InterfaceOutcome outEv
@@ -66,7 +62,7 @@ bool stepInterface(
     bool pane = !water && ((flags >> TRI_THICKNESS_SHIFT) & TRI_THICKNESS_MASK) == TRI_THICKNESS_PANE;
     vec3 facing = dot(st.dir, rawN) < 0.0 ? rawN : -rawN;
 
-    if ((water && back) || (!back && submerged)) st.throughput *= waterBeerLambert(hit.t);
+    if ((water && back) || (!back && submerged && st.inMedium)) st.throughput *= waterBeerLambert(hit.t);
     if (pane && back) {
         st.origin = offsetRayOrigin(outEv.hitPos, rawN, st.dir);
         return true;

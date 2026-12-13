@@ -1,0 +1,56 @@
+#version 460
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x = 64) in;
+
+#define TRACE_PROXIES
+#define PATH_NO_QUEUE_APPEND
+#include "path/pass.glsl"
+#include "light/world_grid.glsl"
+#include "scene/transmission.glsl"
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= primaryHits[primaryShadowArgsCountWord(stride)]) return;
+
+    uint base = primaryShadowQueueBaseU4(stride) + idx * 4u;
+    uvec4 w0 = primaryHits4[base];
+    uvec4 w1 = primaryHits4[base + 1u];
+    uvec4 w2 = primaryHits4[base + 2u];
+    uint flags = w2.y;
+    vec3 trans = shadowTransmittance(
+        uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), uintBitsToFloat(w2.x),
+        (flags & SHADOW_IN_MEDIUM) != 0u, (flags & SHADOW_IN_WATER) != 0u, (flags & SHADOW_DISTANT) != 0u,
+        INSTANCE_MASK_BOUNCE | INSTANCE_MASK_PROXY
+    );
+    if (all(equal(trans, vec3(0.0)))) return;
+
+    vec3 direct = uintBitsToFloat(w1.yzw) * trans;
+    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
+        && finiteVec3(direct) && dot(direct, direct) > 0.0) {
+        ivec2 pixel = ivec2(w0.x & 0xFFFFu, w0.x >> 16u);
+        uint acc = accumBaseU32(stride) + (uint(pixel.y) * uint(size.x) + uint(pixel.x)) * 3u;
+        atomicAdd(primaryHitsF[acc], direct.r);
+        atomicAdd(primaryHitsF[acc + 1u], direct.g);
+        atomicAdd(primaryHitsF[acc + 2u], direct.b);
+    }
+
+    if ((flags & SHADOW_HAS_TEACH) != 0u) {
+        uvec4 w3 = primaryHits4[base + 3u];
+        vec3 taught = uintBitsToFloat(w3.xyz) * trans;
+        if (finiteVec3(taught)) {
+            uint teachCell = flags >> SHADOW_CELL_SHIFT;
+            float taughtY = luminance(taught);
+            stageIrradiance(teachCell, taught);
+            stageCellSample(teachCell, w2.z, taughtY);
+            if ((flags & SHADOW_HAS_CONT) != 0u) {
+                primaryHits4[w2.w].y = packHalf2x16(vec2(1.0, min(taughtY, HALF_MAX)));
+            } else {
+                closeIrradianceSample(teachCell, taughtY);
+            }
+        }
+    }
+}

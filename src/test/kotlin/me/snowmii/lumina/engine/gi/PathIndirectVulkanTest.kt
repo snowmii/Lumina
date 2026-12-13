@@ -220,7 +220,9 @@ class PathIndirectVulkanTest {
                 .putMat4f(Matrix4f())
                 .putIVec4(neeAt, 0, 1, state.worldGrid.frame + 1)
                 .putMat4f(invProj)
-                .putVec4(CELL_TOLERANCE, 0f, 0f, 0f)
+                .putVec4(CELL_TOLERANCE, 1f / RasterInputs.SIZE, 1f / RasterInputs.SIZE, 0f)
+                .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
+                .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, 0f)
                 .get()
             val outImg = output.ensure(width, height)
             output.transitionLayoutIfNeeded(cmd)
@@ -359,8 +361,9 @@ class PathIndirectVulkanTest {
                 h.state.recordQueueReset(cmd)
                 h.wave.traceCamera(cmd, waveFrame, sample = 0)
                 h.wave.tracePrimary(cmd, waveFrame, sample = 0, hasBounces = true)
-                h.wave.traceBounces(cmd, waveFrame, sample = 0, h.state.bounceTraceArgsAddress())
-                h.wave.traceReflections(cmd, waveFrame, sample = 0, h.state.reflectionTraceArgsAddress())
+                h.wave.tracePrimaryShadow(cmd, waveFrame, h.state.shadowDispatchArgsBuffer(), h.state.primaryShadowArgsOffset())
+                h.wave.traceBounceHops(cmd, waveFrame, sample = 0, bounceLimit = 4, h.state::hopTraceArgsAddress)
+                h.wave.resolve(cmd, waveFrame)
                 val depthImg = guides.getValue(PathTraceLayout.DEPTH_OUTPUT_BINDING)
                 h.recordImageReadback(cmd, outImg, depthImg)
                 bindings.markSubmitted(h.context.enqueueOnEngineEncoder(cmd))
@@ -396,6 +399,14 @@ class PathIndirectVulkanTest {
                 appendQuad(
                     floatArrayOf(0f, 1f, 0f, 0f, 1f, 16f, 16f, 1f, 16f, 16f, 1f, 0f),
                     uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                )
+                appendQuad(
+                    floatArrayOf(0f, 8f, 0f, 8f, 8f, 0f, 8f, 8f, 16f, 0f, 8f, 16f),
+                    uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                )
+                appendQuad(
+                    floatArrayOf(7f, 2f, 0f, 7f, 2f, 16f, 16f, 2f, 16f, 16f, 2f, 0f),
+                    uv, colors, false, true, 0f, 0, false, false, 0, 0,
                 )
             }
 
@@ -455,8 +466,9 @@ class PathIndirectVulkanTest {
                 h.wave.traceCamera(cmd, waveFrame, sample = 0)
                 h.wave.tracePrimary(cmd, waveFrame, sample = 0, hasBounces = traceBounces)
                 if (traceBounces) {
-                    h.wave.traceBounces(cmd, waveFrame, sample = 0, h.state.bounceTraceArgsAddress())
-                    h.wave.traceReflections(cmd, waveFrame, sample = 0, h.state.reflectionTraceArgsAddress())
+                    h.wave.tracePrimaryShadow(cmd, waveFrame, h.state.shadowDispatchArgsBuffer(), h.state.primaryShadowArgsOffset())
+                    h.wave.traceBounceHops(cmd, waveFrame, sample = 0, bounceLimit = 4, h.state::hopTraceArgsAddress)
+                    if (!debugIrradiance) h.wave.resolve(cmd, waveFrame)
                 }
                 h.barrier(cmd)
                 val bucketGroups = WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE

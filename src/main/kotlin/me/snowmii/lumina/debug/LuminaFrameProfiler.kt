@@ -5,6 +5,7 @@ import com.sun.management.ThreadMXBean
 import it.unimi.dsi.fastutil.objects.Object2LongMap
 import it.unimi.dsi.fastutil.objects.Object2LongMaps
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap
+import me.snowmii.lumina.engine.gi.PathWave
 import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.debug.GpuBreadcrumbs
@@ -425,7 +426,7 @@ object LuminaFrameProfiler {
     }
 
     internal inline fun <T> captureGpu(commandBuffer: VkCommandBuffer, label: String, record: () -> T): T =
-        if (isRecordingCapture()) gpu(commandBuffer, label).use { record() } else record()
+        if (isRecordingCapture() || GpuBreadcrumbs.enabled) gpu(commandBuffer, label).use { record() } else record()
 
     fun gpu(zone: Zone): Profiler.Scope {
         if (!measuringThisFrame) return noopScope
@@ -674,16 +675,24 @@ object LuminaFrameProfiler {
         fun gi(id: String, label: String, key: String, vararg children: TimingNode?) =
             zoneNode(id, label, giGpu[key], *children)
 
+        val worldGrid = groupNode(
+            "gpu-gi-world-grid", "World grid",
+            gi("gpu-gi-world-grid-resize", "Resize", "g-world-grid-resize"),
+            gi("gpu-gi-world-grid-resolve", "Resolve", "g-world-grid-resolve"),
+        )
         val setup = groupNode(
-            "gpu-gi-setup", "Setup and resolve",
+            "gpu-gi-setup", "Setup and output",
             gi("gpu-gi-prep", "Prep", Zone.GPU_GI_PREP.text),
             gi("gpu-gi-depth", "Primary depth", "g-primary-depth"),
             gi("gpu-gi-sky", "Sky cache", Zone.GPU_SKY_CACHE.text),
             gi("gpu-gi-specular", "Specular motion", "g-specular-motion"),
-            gi("gpu-gi-world-grid", "World grid resolve", "g-world-grid-resolve"),
             gi("gpu-gi-exposure", "Exposure", Zone.GPU_EXPOSURE.text),
             gi("gpu-gi-copy", "Copy", Zone.GPU_COPY.text),
         )
+        val bounceHops = Array(PathWave.HOP_ZONES.size) { index ->
+            val hop = index + 1
+            gi("gpu-gi-paths-hop-$hop", "Hop $hop", PathWave.HOP_ZONES[index])
+        }
         val globalIllumination = gi(
             "gpu-gi", "Global illumination", Zone.GPU_GI.text,
             gi("gpu-gi-camera", "Camera rays", "g-wave-camera"),
@@ -695,9 +704,11 @@ object LuminaFrameProfiler {
             gi(
                 "gpu-gi-paths", "Path tracing", Zone.GPU_PATHS.text,
                 gi("gpu-gi-paths-primary", "Primary", "g-wave-primary"),
-                gi("gpu-gi-paths-bounce", "Bounces", "g-wave-bounce"),
-                gi("gpu-gi-paths-reflection", "Reflections", "g-wave-reflection"),
+                gi("gpu-gi-paths-shadow-primary", "Primary shadows", "g-wave-shadow-primary"),
+                gi("gpu-gi-paths-bounce", "Bounces", "g-wave-bounce", *bounceHops),
+                gi("gpu-gi-paths-resolve", "Resolve", "g-wave-resolve"),
             ),
+            worldGrid,
             setup,
         )
         val accel = frame(
@@ -716,8 +727,12 @@ object LuminaFrameProfiler {
         )
         val dlss = frame(
             "gpu-dlss", "DLSS", "g-dlss-total",
+            frame("gpu-dlss-motion", "Motion", "g-dlss-motion"),
+            frame("gpu-dlss-fg-start", "FG start", "g-dlss-fg-start"),
             frame("gpu-dlss-rr", "Ray reconstruction", "g-dlss-rr"),
             frame("gpu-dlss-sr", "Super resolution", "g-dlss-sr"),
+            frame("gpu-dlss-output-copy", "Output copy", "g-dlss-output-copy"),
+            frame("gpu-dlss-fg-end", "FG end", "g-dlss-fg-end"),
         )
         val worst = peak?.let {
             fun metric(key: String) = it.metrics[key] ?: 0L

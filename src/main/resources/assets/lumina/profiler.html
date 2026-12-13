@@ -47,11 +47,12 @@ const titles = {
   'g-frame':'Whole frame (GPU)','g-world':'World raster / G-buffer','g-lumina':'Lumina total (GPU)','g-scene-copy':'Scene color copy',
   'g-accel':'Acceleration total (GPU)','g-accel-blas':'BLAS builds','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
   'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-primary-depth':'Primary depth prepass (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
-  'g-specular-motion':'Specular motion vectors (GPU)','g-world-grid-resolve':'World light grid resolve (GPU)',
+  'g-specular-motion':'Specular motion vectors (GPU)','g-world-grid-resize':'World light grid resize (GPU)','g-world-grid-resolve':'World light grid resolve (GPU)',
   'g-gi-prep':'GI bindings and grid prepare (GPU)','g-proxy-clear':'Proxy request clear (GPU)',
-  'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-bounce':'Wave: bounces',
-  'g-wave-reflection':'Wave: specular reflections',
-  'g-paths':'Path tracing total (primary, bounces, reflections)','g-nee-at':'Light tables total (GPU)',
+  'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-shadow-primary':'Wave: primary shadows','g-wave-bounce':'Wave: bounce hops',
+  'g-wave-resolve':'Wave: resolve accum',
+  'g-paths':'Path tracing total (primary, bounce hops, resolve)','g-nee-at':'Light tables total (GPU)',
+  'g-nee-light-upload':'Light tables: light upload (GPU)',
   'g-nee-environment':'Light tables: sky environment','g-nee-bake':'Light tables: bake and power sums',
   'g-exposure':'Exposure meter dispatch + barrier',
   'g-copy':'Guides / radiance copies + barriers','g-composite':'Preview composite (GPU)','g-dlss-total':'DLSS total','g-dlss-motion':'DLSS motion preparation',
@@ -84,7 +85,7 @@ const titles = {
   'gi-dispatch-record':'GI dispatch command recording','cpu/gi-dispatch-record':'GI dispatch command recording',
   'wall/frame-interval':'Start-to-start frame interval',
 };
-function label(name){return titles[name] || titles[name.replace(/^cpu\//,'')] || name}
+function label(name){const hop=name.match(/^g-wave-hop-(\d+)$/);if(hop)return `Wave: bounce hop ${hop[1]}`;return titles[name] || titles[name.replace(/^cpu\//,'')] || name}
 function cell(row,text){const td=document.createElement('td');td.textContent=text;row.append(td);return td}
 function load(capture){
  if(!capture || !Array.isArray(capture.frames))throw Error('Invalid capture');

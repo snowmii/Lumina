@@ -14,7 +14,7 @@ object PathTraceLayout {
     const val STEP_TIMING_BINDING = 26
     const val PROXY_REQUEST_BINDING = 27
     const val PRIMARY_HIT_BINDING = 28
-    const val PRIMARY_HIT_BYTES_PER_PIXEL = 148L
+    const val PRIMARY_HIT_BYTES_PER_PIXEL = 268L
     const val SPECULAR_HIT_DISTANCE_BINDING = 29
     const val BIAS_CURRENT_COLOR_OUTPUT_BINDING = 30
     const val DESCRIPTOR_COUNT = 31

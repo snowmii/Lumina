@@ -77,7 +77,7 @@ internal object TimingPanel {
         !LuminaConfig.enabled -> "disabled"
         VulkanContext.getCurrent() == null -> "waiting for Vulkan"
         TerrainAccel.failure != null -> "disabled (${TerrainAccel.failure})"
-        Lumina.luminaRenderer.tracedLastFrame -> "HW"
+        Lumina.luminaRenderer.tracedLastFrame -> if (HardwarePathTracer.serActive) "HW (SER)" else "HW"
         else -> "unavailable"
     }
 }

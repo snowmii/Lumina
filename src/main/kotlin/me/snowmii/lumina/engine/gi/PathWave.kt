@@ -25,7 +25,17 @@ internal class PathWave(
         "g-wave-primary",
         NEE_AT_MODE or RR_GUIDES_MODE or NO_BOUNCES_MODE or MULTI_SAMPLE_MODE or DEBUG_MODE,
     )
-    private val steps = listOf(camera, primary)
+    private val shadow = Step(
+        createPipeline("path_shadow", camera.pipeline),
+        "g-wave-shadow-primary",
+        0,
+    )
+    private val resolve = Step(
+        createPipeline("path_resolve", camera.pipeline),
+        "g-wave-resolve",
+        MULTI_SAMPLE_MODE,
+    )
+    private val steps = listOf(camera, primary, shadow, resolve)
     private val rtPipeline: HardwareRayTracingPipeline = try {
         createRtPipeline(camera.pipeline)
     } catch (failure: Throwable) {
@@ -34,6 +44,7 @@ internal class PathWave(
     }
 
     val maxDispatchPixels: Long get() = rtPipeline.maxDispatchWidth
+    val serActive: Boolean get() = rtPipeline.serActive
 
     fun useSettingsOf(settings: HardwareComputePipeline) = steps.forEach {
         if (it.pipeline !== settings) it.pipeline.useSettingsOf(settings)
@@ -47,8 +58,7 @@ internal class PathWave(
                 .filterNot(step.pipeline::isCompiled)
                 .mapTo(builds) { spec -> { step.pipeline.compile(spec) } }
         }
-        specs.flatMap { listOf(it, it or REFLECTION_PASS_MODE) }
-            .filterNot(rtPipeline::isCompiled)
+        specs.filterNot(rtPipeline::isCompiled)
             .mapTo(builds) { spec -> { rtPipeline.compile(spec) } }
         if (builds.isNotEmpty()) builds.parallelStream().forEach { it() }
     }
@@ -77,25 +87,37 @@ internal class PathWave(
             barrier,
         )
 
-    fun traceBounces(
+    fun tracePrimaryShadow(
         commandBuffer: VkCommandBuffer,
         wave: PathWaveFrame,
-        sample: Int,
-        traceArgsAddress: Long,
-    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-bounce").use {
-        rtPipeline.traceIndirect(commandBuffer, wave.spec, traceArgsAddress, sample)
-        barrier(commandBuffer)
+        argsBuffer: Long,
+        argsOffset: Long,
+    ) {
+        if (wave.spec and NEE_AT_MODE == 0) return
+        LuminaFrameProfiler.gpu(commandBuffer, "g-wave-shadow-primary").use {
+            shadow.pipeline.specialization = 0
+            shadow.pipeline.dispatchIndirect(commandBuffer, argsBuffer, argsOffset, phase = 0)
+            indirectBarrier(commandBuffer)
+        }
     }
 
-    fun traceReflections(
+    fun traceBounceHops(
         commandBuffer: VkCommandBuffer,
         wave: PathWaveFrame,
         sample: Int,
-        traceArgsAddress: Long,
-    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-reflection").use {
-        rtPipeline.traceIndirect(commandBuffer, wave.spec or REFLECTION_PASS_MODE, traceArgsAddress, sample)
-        barrier(commandBuffer)
+        bounceLimit: Int,
+        hopArgsAddress: (Int) -> Long,
+    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-bounce").use {
+        for (hop in 1..bounceLimit) {
+            LuminaFrameProfiler.gpu(commandBuffer, HOP_ZONES[hop - 1]).use {
+                rtPipeline.traceIndirect(commandBuffer, wave.spec, hopArgsAddress(hop), sample or (hop shl 16))
+                indirectBarrier(commandBuffer)
+            }
+        }
     }
+
+    fun resolve(commandBuffer: VkCommandBuffer, wave: PathWaveFrame) =
+        dispatchWithBarrier(commandBuffer, resolve, wave, sample = 0, barrier)
 
     private fun dispatchWithBarrier(
         commandBuffer: VkCommandBuffer,
@@ -112,6 +134,10 @@ internal class PathWave(
     override fun close() {
         rtPipeline.close()
         steps.asReversed().forEach { it.pipeline.close() }
+    }
+
+    internal companion object {
+        val HOP_ZONES: Array<String> = Array(PathTraceState.MAX_BOUNCE_HOPS) { "g-wave-hop-${it + 1}" }
     }
 }
 

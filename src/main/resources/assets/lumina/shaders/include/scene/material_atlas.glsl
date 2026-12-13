@@ -2,6 +2,7 @@
 #define LUMINA_SCENE_MATERIAL_ATLAS_GLSL
 
 #include "core/math.glsl"
+#include "core/settings.glsl"
 
 layout(set = 0, binding = 10) uniform sampler2DArray materialAtlas;
 layout(set = 0, binding = 11) uniform sampler2D materialLookup;
@@ -14,11 +15,7 @@ struct MaterialAtlasInfo { uvec4 grid; vec2 invAtlasSize; float maxLod; };
 uvec4 lookupBytes(ivec2 xy) { return uvec4(round(texelFetch(materialLookup, xy, 0) * 255.0)); }
 
 MaterialAtlasInfo loadMaterialAtlasInfo() {
-    vec2 atlasSz = vec2(textureSize(materialAtlas, 0).xy);
-    uvec4 h = lookupBytes(ivec2(0));
-    bool valid = h.w == 167u && all(lessThanEqual(h.xy, uvec2(14u))) && h.z <= min(h.x, h.y);
-    uvec4 grid = valid ? uvec4(uvec2(1u) << h.xy, h.z, uint(textureSize(materialLookup, 0).x)) : uvec4(uvec2(atlasSz), 32u, 1u);
-    return MaterialAtlasInfo(grid, 1.0 / atlasSz, max(float(textureQueryLevels(materialAtlas) - 1), 0.0));
+    return MaterialAtlasInfo(atlasGrid, cacheParams.yz, cacheParams.w);
 }
 
 bool lookupMaterialDelta(MaterialAtlasInfo info, vec2 uv, out ivec2 delta) {

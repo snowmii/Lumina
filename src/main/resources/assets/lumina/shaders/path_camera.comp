@@ -63,7 +63,7 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
     vec2 uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uvMin = min(uv0, min(uv1, uv2));
     vec2 uvMax = max(uv0, max(uv1, uv2));
-    vec2 atlasSz = vec2(textureSize(sampler2D(textures[0], tracerTextureSampler), 0));
+    vec2 atlasSz = blockAtlasInfo.xy;
     MaterialAtlasInfo matAtlas = loadMaterialAtlasInfo();
     ivec2 matDelta;
     if (!lookupMaterialDelta(matAtlas, uvMin + 0.5 / atlasSz, matDelta)) return false;
@@ -103,7 +103,7 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
     return false;
 }
 
-bool stepDielectric(SceneHit hit, float coneSpread, inout DielectricState st) {
+bool stepDielectric(SceneHit hit, float coneSpread, inout bool hasAtlas, inout MaterialAtlasInfo matAtlas, inout DielectricState st) {
     vec2 iorLum = unpackHalf2x16(st.iorLum);
     st.unfolded += hit.t;
     st.apparent += hit.t * (cameraInWater() ? WATER_IOR : 1.0) / iorLum.x;
@@ -117,9 +117,12 @@ bool stepDielectric(SceneHit hit, float coneSpread, inout DielectricState st) {
         st.origin, st.dir, unpackTp(st.colorHalf), unpackUnorm4x8(st.glassTint).rgb,
         st.coneWidth, iorLum.x, prevInMed, (st.bits & DIEL_HAD_TIR) != 0u, st.seed
     );
-    MaterialAtlasInfo unusedAtlas;
+    if (!hasAtlas) {
+        matAtlas = loadMaterialAtlasInfo();
+        hasAtlas = true;
+    }
     InterfaceOutcome ev;
-    bool ok = stepInterface(hit, coneSpread, false, false, unusedAtlas, s, ev);
+    bool ok = stepInterface(hit, coneSpread, false, true, matAtlas, s, ev);
 
     st.origin = s.origin;
     st.dir = s.dir;
@@ -195,6 +198,8 @@ void main() {
         );
 
         SceneHit hit;
+        bool hasAtlas = false;
+        MaterialAtlasInfo matAtlas;
         for (;;) {
             uint mask = (st.bits & DIEL_HAD_TIR) != 0u ? 0xFFu : INSTANCE_MASK_CAMERA;
             bool inMed = (st.bits & DIEL_IN_MEDIUM) != 0u;
@@ -206,7 +211,7 @@ void main() {
             }
             if (hit.kind == HIT_PROXY || (hit.kind == HIT_TRIANGLE && !hit.isFeature)) requestSection(hit.instanceId);
             if (hit.kind != HIT_TRIANGLE || !hit.dielectric) break;
-            if (int((st.bits >> 8u) & 0xFFu) >= totalBounceLimit() || !stepDielectric(hit, coneSpread, st)) {
+            if (int((st.bits >> 8u) & 0xFFu) >= totalBounceLimit() || !stepDielectric(hit, coneSpread, hasAtlas, matAtlas, st)) {
                 hit.kind = HIT_MISS;
                 packTp(st.colorHalf, vec3(0.0));
                 break;
@@ -230,9 +235,10 @@ void main() {
                 flags |= PATH_HAS_REFL_BRANCH;
                 vec2 cu = unpackHalf2x16(st.reflConeUnf);
                 reflRay = packContinuationRay(
-                    pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, pcgHash(st.seed),
-                    reflLimit, (st.bits & DIEL_REFL_IN_MED) != 0u, false, rrGuides && stepSample() == 0u,
-                    0xFFFFFFFFu, false, false, 0.0, cu.y, glassDepth, 0.0, 0.0, max(traceParams.x, 0.001)
+                    pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, coneSpread, pcgHash(st.seed),
+                    reflLimit, 0, (st.bits & DIEL_REFL_IN_MED) != 0u, true, rrGuides && stepSample() == 0u,
+                    0xFFFFFFFFu, false, false, 0.0, max(traceParams.x, 0.001),
+                    cu.y, glassDepth, vec3(1.0), 0.0, 0.0
                 );
             }
         }
@@ -271,5 +277,5 @@ void main() {
         }
     }
 
-    appendContinuationRay(emitRefl, reflRay, 37u * stride + 4u, (25u * stride) >> 2u);
+    appendContinuationRay(emitRefl, reflRay, argsCountWord(stride, 0u), queueBaseU4(stride, 0u));
 }

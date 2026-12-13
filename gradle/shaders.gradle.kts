@@ -72,6 +72,8 @@ fun registerTestShader(name: String) = registerShader(
 val productionShaderTasks = listOf(
     registerPass("compilePathCameraShader", "path_camera.comp"),
     registerPass("compilePathPrimaryShader", "path_primary.comp"),
+    registerPass("compilePathShadowShader", "path_shadow.comp"),
+    registerPass("compilePathResolveShader", "path_resolve.comp"),
     registerPass("compileWorldGridResolveShader", "world_grid_resolve.comp"),
     registerPass("compileSpecularMotionShader", "path_specular_motion.comp"),
     registerPass("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
@@ -81,8 +83,16 @@ val productionShaderTasks = listOf(
     registerPass("compileGpuPoseShader", "gpu_pose.comp"),
     registerPass("compilePathBounceRayGenShader", "path_bounce.rgen", "path_bounce_rgen.spv", stage = "rgen"),
     registerPass(
+        "compilePathBounceSerRayGenShader", "path_bounce.rgen", "path_bounce_ser_rgen.spv",
+        stage = "rgen", defines = listOf("LUMINA_SER"),
+    ),
+    registerPass(
         "compilePathBounceProfileRayGenShader", "path_bounce.rgen", "path_bounce_profile_rgen.spv",
         stage = "rgen", defines = listOf("LUMINA_PROFILE_BOUNCE"),
+    ),
+    registerPass(
+        "compilePathBounceProfileSerRayGenShader", "path_bounce.rgen", "path_bounce_profile_ser_rgen.spv",
+        stage = "rgen", defines = listOf("LUMINA_SER", "LUMINA_PROFILE_BOUNCE"),
     ),
 )
 

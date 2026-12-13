@@ -82,6 +82,10 @@ class VulkanContext private constructor(
     val rayTracingPipelineEnabled: Boolean
         get() = vkDevice?.capabilities?.VK_KHR_ray_tracing_pipeline == true
 
+    val invocationReorderEnabled: Boolean
+        get() = rayTracingPipelineEnabled &&
+            vkDevice?.capabilities?.VK_NV_ray_tracing_invocation_reorder == true
+
     val shaderStages: Int
         get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0

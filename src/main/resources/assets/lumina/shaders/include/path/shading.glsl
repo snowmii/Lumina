@@ -3,7 +3,7 @@
 
 #include "light/sampling.glsl"
 #include "path/pass.glsl"
-#include "scene/transmission.glsl"
+#include "material/dielectric.glsl"
 
 layout(std430, set = 0, binding = 13) buffer ReferenceStorage { vec4 referenceMean[]; };
 
@@ -23,10 +23,7 @@ struct ShadingContext {
 };
 
 ShadingContext loadShadingContext(ivec2 size) {
-    MaterialAtlasInfo matAtlas = loadMaterialAtlasInfo();
-    vec2 atlasSize = vec2(textureSize(sampler2D(textures[0], tracerTextureSampler), 0));
-    float maxLod = max(min(float(textureQueryLevels(sampler2D(textures[0], tracerTextureSampler)) - 1), matAtlas.maxLod), 0.0);
-    return ShadingContext(atlasSize, maxLod, cameraConeSpread(size), matAtlas);
+    return ShadingContext(blockAtlasInfo.xy, blockAtlasInfo.z, cameraConeSpread(size), loadMaterialAtlasInfo());
 }
 
 struct PathRay {
@@ -47,7 +44,7 @@ struct ShadowRay {
 struct TeachSample {
     uint cell;
     float y, pdf;
-    vec3 base;
+    vec3 trans;
 };
 
 float coneSpreadGrowth(float scatterPdf) {
@@ -113,7 +110,7 @@ bool prepareShadowRay(
         r.throughput * contrib,
         trainSlot ? ch.emitted * (cosL / max(lightPdf + teachPdf(cosL), 1.0e-30)) : vec3(0.0),
         min(r.remaining, max(ch.distance * (1.0 - margin), ch.distance - margin)),
-        r.inMedium || s.submerged,
+        r.inMedium,
         s.submerged,
         ch.light < AT_FIRST_DYNAMIC,
         teachCell,
@@ -121,27 +118,6 @@ bool prepareShadowRay(
     );
     STEP_LAP(STEP_PREPARE_TAIL);
     return true;
-}
-
-#ifdef TRACE_PROXIES
-const uint SHADOW_INSTANCE_MASK = INSTANCE_MASK_BOUNCE | INSTANCE_MASK_PROXY;
-#else
-const uint SHADOW_INSTANCE_MASK = INSTANCE_MASK_BOUNCE;
-#endif
-
-vec3 traceShadowRay(ShadowRay sh, out float taughtY) {
-    taughtY = 0.0;
-    vec3 trans = shadowTransmittance(sh.origin, sh.dir, sh.dist, sh.inMedium, sh.inWater, sh.distant, SHADOW_INSTANCE_MASK);
-    STEP_LAP(STEP_SHADOW_TRACE);
-    if (all(equal(trans, vec3(0.0)))) return vec3(0.0);
-    vec3 taught = sh.taught * trans;
-    if (sh.teachCell != WORLD_GRID_NONE && finiteVec3(taught)) {
-        taughtY = luminance(taught);
-        stageIrradiance(sh.teachCell, taught);
-        stageCellSample(sh.teachCell, sh.packedLight, taughtY);
-    }
-    STEP_LAP(STEP_SHADOW_TRAIN);
-    return sh.unshadowed * trans;
 }
 
 TeachSample noTeach() {
@@ -153,25 +129,18 @@ void closeTeach(inout TeachSample t) {
     t.cell = WORLD_GRID_NONE;
 }
 
-TeachSample beginTeach(uint cell, float taughtY, bool teachBounce, float pdf, vec3 base) {
-    countCellSample(cell);
-    TeachSample t = TeachSample(cell, taughtY, pdf, base);
-    if (!teachBounce || !(pdf > 0.0)) closeTeach(t);
-    return t;
-}
-
 void teachAdd(inout TeachSample t, vec3 b) {
     if (!finiteVec3(b)) return;
     stageIrradiance(t.cell, b);
     t.y += luminance(b);
 }
 
-vec3 teachIncoming(TeachSample t, vec3 throughput, float otherPdf) {
-    return throughput / max(t.base, vec3(1.0e-30)) * (PI * t.pdf / (t.pdf + otherPdf));
+vec3 teachIncoming(TeachSample t, float otherPdf) {
+    return t.trans * (PI * t.pdf / (t.pdf + otherPdf));
 }
 
-void teachLight(inout TeachSample t, vec3 throughput, vec3 emitted, float lightPdf, uint packedLight) {
-    vec3 b = teachIncoming(t, throughput, lightPdf) * emitted;
+void teachLight(inout TeachSample t, vec3 emitted, float lightPdf, uint packedLight) {
+    vec3 b = teachIncoming(t, lightPdf) * emitted;
     stageCellSample(t.cell, packedLight, luminance(b));
     teachAdd(t, b);
 }

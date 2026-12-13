@@ -7,6 +7,8 @@ import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT
+import org.lwjgl.vulkan.EXTShaderAtomicFloat.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT
+import org.lwjgl.vulkan.NVRayTracingInvocationReorder.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
@@ -63,7 +65,9 @@ import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceRayQueryFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV
 import org.lwjgl.vulkan.VkPhysicalDeviceRayTracingPipelineFeaturesKHR
+import org.lwjgl.vulkan.VkPhysicalDeviceShaderAtomicFloatFeaturesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceSynchronization2FeaturesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features
 import org.lwjgl.vulkan.VkPipelineExecutableInfoKHR
@@ -84,7 +88,7 @@ import kotlin.test.assertEquals
 class PathWavePipelineStatsTest {
     private companion object {
         val PATH_WAVE_STEPS = listOf(
-            "path_camera", "path_primary", "world_grid_resolve", "path_specular_motion",
+            "path_camera", "path_primary", "path_shadow", "path_resolve", "world_grid_resolve", "path_specular_motion",
         )
     }
 
@@ -138,9 +142,15 @@ class PathWavePipelineStatsTest {
                 val rayPipelineFeature = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.calloc(stack)
                     .sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR)
                     .rayTracingPipeline(true).pNext(rayFeature.address())
+                val atomicFloatFeature = VkPhysicalDeviceShaderAtomicFloatFeaturesEXT.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT)
+                    .shaderBufferFloat32AtomicAdd(true).pNext(rayPipelineFeature.address())
+                val serFeature = VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV)
+                    .rayTracingInvocationReorder(true).pNext(atomicFloatFeature.address())
                 val micromapFeature = VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT)
-                    .micromap(true).pNext(rayPipelineFeature.address())
+                    .micromap(true).pNext(serFeature.address())
                 val queues = VkDeviceQueueCreateInfo.calloc(1, stack)
                 queues[0].sType(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO).queueFamilyIndex(family)
                     .pQueuePriorities(stack.floats(1f))
@@ -152,6 +162,8 @@ class PathWavePipelineStatsTest {
                         stack.UTF8("VK_KHR_deferred_host_operations"),
                         stack.UTF8("VK_KHR_ray_query"),
                         stack.UTF8("VK_KHR_ray_tracing_pipeline"),
+                        stack.UTF8("VK_NV_ray_tracing_invocation_reorder"),
+                        stack.UTF8("VK_EXT_shader_atomic_float"),
                         stack.UTF8("VK_KHR_synchronization2"),
                         stack.UTF8("VK_EXT_opacity_micromap"),
                         stack.UTF8("VK_KHR_pipeline_executable_properties"),
@@ -211,7 +223,7 @@ class PathWavePipelineStatsTest {
                 } else {
                     val primarySpecs = listOf(0, 2, 3, 513, 515, 1025, 1027, DEBUG_MODE, DEBUG_MODE or 2)
                     val cameraSpecs = listOf(0, 2, 6, 16384, 16386, 16390, DEPTH_ONLY_MODE)
-                    val bounceSpecs = listOf(0, 1, 1025, 1 or REFLECTION_PASS_MODE, 1025 or REFLECTION_PASS_MODE)
+                    val bounceSpecs = listOf(0, 1, 1025)
                     PATH_WAVE_STEPS.map { name ->
                         val bytes = javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes()
                         val specs = when (name) {
@@ -220,11 +232,13 @@ class PathWavePipelineStatsTest {
                             else -> listOf(0)
                         }
                         Triple(name, bytes, specs)
-                    } + Triple(
-                        "path_bounce_rgen",
-                        javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/path_bounce_rgen.spv")!!.readAllBytes(),
-                        bounceSpecs,
-                    )
+                    } + listOf("path_bounce_rgen", "path_bounce_ser_rgen").map { name ->
+                        Triple(
+                            name,
+                            javaClass.classLoader.getResourceAsStream("assets/lumina/shaders/$name.spv")!!.readAllBytes(),
+                            bounceSpecs,
+                        )
+                    }
                 }
                 for ((name, bytes, testSpecs) in shaders) {
                     val isRayGen = name.endsWith("_rgen") || probe?.endsWith("_rgen.spv") == true

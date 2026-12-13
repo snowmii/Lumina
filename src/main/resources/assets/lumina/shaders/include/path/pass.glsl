@@ -13,7 +13,6 @@ const uint MODE_NO_BOUNCES = 1u << 9;
 const uint MODE_BOUNCE_NEE = 1u << 10;
 const uint MODE_MULTI_SAMPLE = 1u << 12;
 const uint MODE_RELIEF = 1u << 14;
-const uint MODE_REFLECTION_PASS = 1u << 15;
 const uint MODE_DEBUG = 1u << 16;
 const uint MODE_DEPTH_ONLY = 1u << 17;
 
@@ -24,7 +23,6 @@ const bool noBounces = (atMode & MODE_NO_BOUNCES) != 0u;
 const bool bounceNee = (atMode & MODE_BOUNCE_NEE) != 0u;
 const bool multiSample = (atMode & MODE_MULTI_SAMPLE) != 0u;
 const bool reliefEnabled = (atMode & MODE_RELIEF) != 0u;
-const bool reflectionPass = (atMode & MODE_REFLECTION_PASS) != 0u;
 const bool debugMode = (atMode & MODE_DEBUG) != 0u;
 const bool depthOnly = (atMode & MODE_DEPTH_ONLY) != 0u;
 
@@ -40,6 +38,7 @@ layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D outputSpecular;
 layout(set = 0, binding = 20, r32f) uniform writeonly image2D outputDepth;
 layout(std430, set = 0, binding = 28) buffer PrimaryHits { uint primaryHits[]; };
 layout(std430, set = 0, binding = 28) buffer PrimaryHitsVec4 { uvec4 primaryHits4[]; };
+layout(std430, set = 0, binding = 28) buffer PrimaryHitsFloat { float primaryHitsF[]; };
 layout(set = 0, binding = 29, rgba16f) uniform writeonly image2D specularHitDistance;
 layout(set = 0, binding = 30, r8) uniform writeonly image2D outputBiasCurrentColor;
 
@@ -57,15 +56,36 @@ const uint PATH_CAMERA_DIELECTRIC = 1u << 27u;
 const uint PATH_CAMERA_CROSSINGS_SHIFT = 28u;
 
 const uint CONT_BOUNCE_MASK = 0x1Fu;
-const uint CONT_IN_MEDIUM = 1u << 5u;
-const uint CONT_DIFFUSE_EVENT = 1u << 6u;
-const uint CONT_TRACK_SPECULAR = 1u << 7u;
-const uint CONT_HAS_LIGHT_CELL = 1u << 8u;
-const uint CONT_TEACH_BOUNCE = 1u << 9u;
-const uint CONT_LIGHT_MIS = 1u << 10u;
+const uint CONT_DIFFUSE_SHIFT = 5u;
+const uint CONT_DIFFUSE_MASK = 0xFu;
+const uint CONT_IN_MEDIUM = 1u << 9u;
+const uint CONT_PRIMARY_SURFACE = 1u << 10u;
+const uint CONT_TRACK_SPECULAR = 1u << 11u;
+const uint CONT_LIGHT_MIS = 1u << 12u;
+const uint CONT_TEACH_BOUNCE = 1u << 13u;
+const uint CONT_HAS_LIGHT_CELL = 1u << 14u;
 const uint CONT_CELL_SHIFT = 16u;
 
+const uint SHADOW_IN_MEDIUM = 1u << 0u;
+const uint SHADOW_IN_WATER = 1u << 1u;
+const uint SHADOW_DISTANT = 1u << 2u;
+const uint SHADOW_HAS_TEACH = 1u << 3u;
+const uint SHADOW_HAS_CONT = 1u << 4u;
+const uint SHADOW_CELL_SHIFT = 16u;
+
+bool aliveThroughput(vec3 tp) {
+    return finiteVec3(tp) && max(max(tp.r, tp.g), tp.b) > 0.0;
+}
+
+uint queueBaseU4(uint stride, uint queueIndex) { return queueIndex == 0u ? (8u * stride) : 0u; }
+uint primaryShadowQueueBaseU4(uint stride) { return 4u * stride; }
+uint accumBaseU32(uint stride) { return 64u * stride; }
+uint argsCountWord(uint stride, uint hopIndex) { return 67u * stride + hopIndex * 4u; }
+uint primaryShadowArgsGroupWord(uint stride) { return 67u * stride + 68u; }
+uint primaryShadowArgsCountWord(uint stride) { return primaryShadowArgsGroupWord(stride) + 3u; }
+
 uint stepSample() { return multiSample ? (pathStep & 0xFFFFu) : 0u; }
+int stepHop() { return int((pathStep >> 16u) & 0xFFu); }
 int samplesPerPixel() { return multiSample ? max(int(sunDirection.w + 0.5), 1) : 1; }
 int totalBounceLimit() { return noBounces ? 0 : clamp(int(traceParams.y + 0.5), 0, 16); }
 int diffuseBounceLimit(int totalLimit) { return clamp(int(traceParams.z + 0.5), 0, totalLimit); }
@@ -128,49 +148,111 @@ struct ContinuationRay {
     uvec4 w0;
     uvec4 w1;
     uvec4 w2;
+    uvec4 w3;
 };
 
+ContinuationRay emptyContinuationRay() {
+    return ContinuationRay(uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u));
+}
+
 ContinuationRay packContinuationRay(
-    ivec2 pixel, vec3 origin, vec3 dir, vec3 tp, float coneWidth, uint seed,
-    int bounceLimit, bool inMedium, bool diffuseEvent, bool trackSpecular, uint lightCell, bool lightMis, bool teachBounce,
-    float scatterPdf, float specularBase, float glassDepth, float taughtY, float taughtPdf, float remaining
+    ivec2 pixel, vec3 origin, vec3 dir, vec3 tp, float coneWidth, float coneSpread, uint seed,
+    int bounceLimit, int diffuseEvents, bool inMedium, bool primarySurface, bool trackSpecular,
+    uint lightCell, bool lightMis, bool teachBounce, float bsdfPdf, float remaining,
+    float specularBase, float glassDepth, vec3 teachTrans, float taughtY, float taughtPdf
 ) {
     vec3 cTp = clamp(tp, vec3(-HALF_MAX), vec3(HALF_MAX));
+    vec3 cTrans = clamp(teachTrans, vec3(0.0), vec3(HALF_MAX));
     uint state = (uint(clamp(bounceLimit, 0, 31)) & CONT_BOUNCE_MASK)
+        | ((uint(clamp(diffuseEvents, 0, 15)) & CONT_DIFFUSE_MASK) << CONT_DIFFUSE_SHIFT)
         | (inMedium ? CONT_IN_MEDIUM : 0u)
-        | (diffuseEvent ? CONT_DIFFUSE_EVENT : 0u)
+        | (primarySurface ? CONT_PRIMARY_SURFACE : 0u)
         | (trackSpecular ? CONT_TRACK_SPECULAR : 0u)
         | (lightMis ? CONT_LIGHT_MIS : 0u)
         | (teachBounce ? CONT_TEACH_BOUNCE : 0u)
         | (lightCell != 0xFFFFFFFFu ? CONT_HAS_LIGHT_CELL | ((lightCell & 0xFFFFu) << CONT_CELL_SHIFT) : 0u);
-    uint auxWord = trackSpecular
-        ? packHalf2x16(vec2(min(specularBase, SPECULAR_SKY_DISTANCE), glassDepth))
-        : packHalf2x16(vec2(min(taughtY, HALF_MAX), taughtPdf));
+    uvec4 w3 = trackSpecular
+        ? uvec4(packHalf2x16(vec2(min(specularBase, SPECULAR_SKY_DISTANCE), 0.0)), 0u, 0u, 0u)
+        : uvec4(packHalf2x16(cTrans.xy), packHalf2x16(vec2(cTrans.z, min(taughtY, HALF_MAX))), 0u, 0u);
     return ContinuationRay(
         uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(origin)),
         uvec4(encodeOctDirection(dir), packHalf2x16(cTp.xy), packHalf2x16(vec2(cTp.z, coneWidth)), seed),
         uvec4(
             state,
-            floatBitsToUint(scatterPdf),
-            auxWord,
-            floatBitsToUint(remaining)
-        )
+            floatBitsToUint(bsdfPdf),
+            floatBitsToUint(remaining),
+            packHalf2x16(vec2(min(coneSpread, HALF_MAX), trackSpecular ? glassDepth : taughtPdf))
+        ),
+        w3
     );
 }
 
-#ifndef LUMINA_RT_RAYGEN
-void appendContinuationRay(bool emit, ContinuationRay ray, uint countWord, uint queueBase) {
-    if (noBounces) return;
+struct ShadowJob {
+    uvec4 w0;
+    uvec4 w1;
+    uvec4 w2;
+    uvec4 w3;
+};
+
+ShadowJob emptyShadowJob() {
+    return ShadowJob(uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u));
+}
+
+ShadowJob packShadowJob(
+    ivec2 pixel, vec3 origin, vec3 dir, vec3 unshadowed, float dist,
+    bool inMedium, bool inWater, bool distant, bool hasTeach, bool hasCont,
+    uint teachCell, uint packedLight, uint contW3, vec3 taught
+) {
+    uint flags = (inMedium ? SHADOW_IN_MEDIUM : 0u)
+        | (inWater ? SHADOW_IN_WATER : 0u)
+        | (distant ? SHADOW_DISTANT : 0u)
+        | (hasTeach ? SHADOW_HAS_TEACH | ((teachCell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u)
+        | (hasCont ? SHADOW_HAS_CONT : 0u);
+    return ShadowJob(
+        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(origin)),
+        uvec4(encodeOctDirection(dir), floatBitsToUint(unshadowed)),
+        uvec4(floatBitsToUint(dist), flags, packedLight, contW3),
+        uvec4(floatBitsToUint(taught), 0u)
+    );
+}
+
+#ifndef PATH_NO_QUEUE_APPEND
+uint appendContinuationRay(bool emit, ContinuationRay ray, uint countWord, uint queueBase) {
+    if (noBounces) return 0u;
     uvec4 ballot = subgroupBallot(emit);
     uint count = subgroupBallotBitCount(ballot);
-    if (count == 0u) return;
+    if (count == 0u) return 0u;
     uint base = subgroupElect() ? atomicAdd(primaryHits[countWord], count) : 0u;
     uint entry = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
     if (emit) {
-        uint idx = queueBase + entry * 3u;
+        uint idx = queueBase + entry * 4u;
         primaryHits4[idx] = ray.w0;
         primaryHits4[idx + 1u] = ray.w1;
         primaryHits4[idx + 2u] = ray.w2;
+        primaryHits4[idx + 3u] = ray.w3;
+        return idx + 3u;
+    }
+    return 0u;
+}
+
+void appendShadowJob(bool emit, ShadowJob job, uint groupWord, uint queueBase) {
+    if (!neeEnabled || noBounces) return;
+    uvec4 ballot = subgroupBallot(emit);
+    uint count = subgroupBallotBitCount(ballot);
+    if (count == 0u) return;
+    uint countWord = groupWord + 3u;
+    uint base = 0u;
+    if (subgroupElect()) {
+        base = atomicAdd(primaryHits[countWord], count);
+        atomicMax(primaryHits[groupWord], (base + count + 63u) >> 6u);
+    }
+    uint entry = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
+    if (emit) {
+        uint idx = queueBase + entry * 4u;
+        primaryHits4[idx] = job.w0;
+        primaryHits4[idx + 1u] = job.w1;
+        primaryHits4[idx + 2u] = job.w2;
+        if ((job.w2.y & SHADOW_HAS_TEACH) != 0u) primaryHits4[idx + 3u] = job.w3;
     }
 }
 #endif

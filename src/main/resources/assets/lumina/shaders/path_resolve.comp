@@ -1,0 +1,24 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define PATH_NO_QUEUE_APPEND
+#include "path/pass.glsl"
+
+layout(std430, set = 0, binding = 13) buffer ReferenceStorage { vec4 referenceMean[]; };
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    uint stride = paddedPixelCount(size);
+    uint idx = uint(pixel.y) * uint(size.x) + uint(pixel.x);
+    uint base = accumBaseU32(stride) + idx * 3u;
+    vec3 sum = vec3(primaryHitsF[base], primaryHitsF[base + 1u], primaryHitsF[base + 2u]);
+    vec3 mean = finiteVec3(sum) ? sum / float(samplesPerPixel()) : vec3(0.0);
+    if (samplingInfo.w >= 0) {
+        if (samplingInfo.w > 0) mean = mix(referenceMean[idx].rgb, mean, 1.0 / float(samplingInfo.w + 1));
+        referenceMean[idx] = vec4(mean, 1.0);
+    }
+    imageStore(outputColor, pixel, vec4(clamp(mean, vec3(0.0), vec3(HALF_MAX)), 1.0));
+}

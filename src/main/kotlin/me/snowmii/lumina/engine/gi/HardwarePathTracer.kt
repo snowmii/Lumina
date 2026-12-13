@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.gi
 import me.snowmii.dlss.api.RayReconstructionGuides
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import me.snowmii.lumina.setting.DebugView
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.ReliefMode
@@ -46,7 +47,6 @@ internal const val NO_BOUNCES_MODE = 512
 internal const val BOUNCE_NEE_MODE = 1024
 internal const val MULTI_SAMPLE_MODE = 4096
 internal const val RELIEF_MODE = 1 shl 14
-internal const val REFLECTION_PASS_MODE = 1 shl 15
 internal const val DEBUG_MODE = 1 shl 16
 internal const val DEPTH_ONLY_MODE = 1 shl 17
 
@@ -161,6 +161,7 @@ object HardwarePathTracer : AutoCloseable {
 
     fun resetReference() { state?.reference?.invalidate() }
     fun referenceSamples(): Int = state?.reference?.progress?.samples ?: 0
+    internal val serActive: Boolean get() = pathPipelines?.wave?.serActive == true
 
     internal fun bounceStepTotals(): BounceStepTiming.Totals? = state?.bounceSteps?.totals
 
@@ -238,7 +239,7 @@ object HardwarePathTracer : AutoCloseable {
         if (!PathTraceState.fitsPrimaryHits(frame.width, frame.height, activeContext.maxStorageBufferRange)) return false
         val active = pathPipelines ?: return false
         val wave = active.wave
-        if (frame.width.toLong() * frame.height > wave.maxDispatchPixels) return false
+        if (2L * frame.width.toLong() * frame.height > wave.maxDispatchPixels) return false
         val bindingOwner = wave.bindingOwner
         val output = pathOutput ?: return false
         val referenceTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
@@ -362,12 +363,18 @@ object HardwarePathTracer : AutoCloseable {
                                     } else {
                                         wave.tracePrimary(commandBuffer, waveFrame, sample, hasBounces = bounceLimit > 0)
                                         if (bounceLimit > 0) {
-                                            wave.traceBounces(commandBuffer, waveFrame, sample, activeState.bounceTraceArgsAddress())
-                                            wave.traceReflections(
-                                                commandBuffer, waveFrame, sample, activeState.reflectionTraceArgsAddress(),
+                                            wave.tracePrimaryShadow(
+                                                commandBuffer, waveFrame,
+                                                activeState.shadowDispatchArgsBuffer(), activeState.primaryShadowArgsOffset(),
+                                            )
+                                            wave.traceBounceHops(
+                                                commandBuffer, waveFrame, sample, bounceLimit, activeState::hopTraceArgsAddress,
                                             )
                                         }
                                     }
+                                }
+                                if (!debugView && bounceLimit > 0 && LuminaConfig.debugView == DebugView.OFF) {
+                                    wave.resolve(commandBuffer, waveFrame)
                                 }
                             }
                         }
@@ -573,6 +580,19 @@ object HardwarePathTracer : AutoCloseable {
             val depth = (PbrMaterialAtlases.reliefDepth * LuminaConfig.reliefScale).coerceIn(0.0, maxDepth)
             (depth * (255.0 / maxDepth)).roundToInt().coerceIn(0, 255)
         }
+        val matWidth = frame.materialAtlas.getWidth(0).coerceAtLeast(1)
+        val matHeight = frame.materialAtlas.getHeight(0).coerceAtLeast(1)
+        val matInfo = PbrMaterialAtlases.atlasInfo
+        val invMatW = matInfo?.invAtlasWidth ?: (1f / matWidth)
+        val invMatH = matInfo?.invAtlasHeight ?: (1f / matHeight)
+        val matMaxLod = matInfo?.maxLod ?: (frame.materialAtlas.mipLevels() - 1).coerceAtLeast(0).toFloat()
+        val gridW = matInfo?.gridWidth ?: matWidth
+        val gridH = matInfo?.gridHeight ?: matHeight
+        val gridShift = matInfo?.gridShift ?: 32
+        val lookupW = matInfo?.lookupWidth ?: 1
+        val blockW = frame.blockAtlas.getWidth(0).coerceAtLeast(1).toFloat()
+        val blockH = frame.blockAtlas.getHeight(0).coerceAtLeast(1).toFloat()
+        val maxBlockLod = minOf((frame.blockAtlas.mipLevels() - 1).coerceAtLeast(0).toFloat(), matMaxLod)
         return Std140Builder.intoBuffer(buffer)
             .putVec4(
                 frame.accelMaxDistance.coerceAtLeast(0.001f),
@@ -625,7 +645,9 @@ object HardwarePathTracer : AutoCloseable {
                 worldGridFrame,
             )
             .putMat4f(inverseProjection.set(frame.projection).invert())
-            .putVec4(LuminaConfig.cellTolerance.toFloat(), 0f, 0f, 0f)
+            .putVec4(LuminaConfig.cellTolerance.toFloat(), invMatW, invMatH, matMaxLod)
+            .putIVec4(gridW, gridH, gridShift, lookupW)
+            .putVec4(blockW, blockH, maxBlockLod, 0f)
             .get()
     }
 

@@ -175,14 +175,19 @@ ivec3 cellCoord(ivec3 units, uint level, uint face) {
     return c;
 }
 
-float cellEdge(uint cell) {
-    return exp2(float(uint(worldGridKeys[cell] >> 4) & MAX_CELL_LEVEL)) / CELL_UNITS_PER_BLOCK;
+float cellEdgeForLevel(uint level) {
+    return exp2(float(level)) / CELL_UNITS_PER_BLOCK;
 }
 
 void touchCell(uint slot) {
-    uint w = slot >> 5u;
-    uint bit = 1u << (slot & 31u);
-    if ((worldGridVisited[w] & bit) == 0u) atomicOr(worldGridVisited[w], bit);
+#ifdef LUMINA_SUBGROUP_COALESCE
+    if (!subgroupAllEqual(slot) || subgroupElect())
+#endif
+    {
+        uint w = slot >> 5u;
+        uint bit = 1u << (slot & 31u);
+        if ((worldGridVisited[w] & bit) == 0u) atomicOr(worldGridVisited[w], bit);
+    }
 }
 
 uint findCellSlot(uint64_t key, bool insert, bool touch) {
@@ -230,7 +235,7 @@ uint levelAtDistance(float blocks, float pixelSpread) {
 }
 
 float cellEdgeAt(vec3 pos, vec3 geomN, vec3 eye, float pixelSpread) {
-    return exp2(float(levelAtDistance(distance(cellAnchor(pos, geomN), eye), pixelSpread))) / CELL_UNITS_PER_BLOCK;
+    return cellEdgeForLevel(levelAtDistance(distance(cellAnchor(pos, geomN), eye), pixelSpread));
 }
 
 ivec3 cellInPlane(uint face) {
@@ -261,29 +266,31 @@ uint leafLevelAt(ivec3 section, ivec3 units, uint face, vec3 at, vec3 eye, float
     return level;
 }
 
-uint findCellAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, bool insert) {
+uint findCellAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, bool insert, out uint cellLevel) {
     ivec3 units = section * SECTION_CELL_UNITS + ivec3(floor(at * CELL_UNITS_PER_BLOCK));
-    uint level = leafLevelAt(section, units, face, at, eye, pixelSpread);
-    return findCellSlot(packCellKey(cellCoord(units, level, face), level, face), insert, true);
+    cellLevel = leafLevelAt(section, units, face, at, eye, pixelSpread);
+    return findCellSlot(packCellKey(cellCoord(units, cellLevel, face), cellLevel, face), insert, true);
 }
 
 uint lookupCell(
-    ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool train, inout uint seed
+    ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool train, bool jitter,
+    inout uint seed, out uint cellLevel
 ) {
     uint face = cellFace(geomN);
     vec3 behind = cellAnchor(pos, geomN);
-    bool exact = train || debugView() == DEBUG_VIEW_WORLD_GRID;
+    bool exact = train || !jitter || debugView() == DEBUG_VIEW_WORLD_GRID;
     vec3 at = behind;
     if (!exact) {
         uint axis = face >> 1u;
-        float edge = exp2(float(levelAtDistance(distance(behind, eye), pixelSpread))) / CELL_UNITS_PER_BLOCK;
+        float edge = cellEdgeForLevel(levelAtDistance(distance(behind, eye), pixelSpread));
         at[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
         at[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
     }
     uint tries = exact ? 1u : 2u;
     uint cell = WORLD_GRID_NONE;
+    cellLevel = MAX_CELL_LEVEL;
     for (uint p = 0u; p < tries; ++p) {
-        cell = findCellAt(section, p == 0u ? at : behind, face, eye, pixelSpread, train);
+        cell = findCellAt(section, p == 0u ? at : behind, face, eye, pixelSpread, train, cellLevel);
         if (cell != WORLD_GRID_NONE) break;
     }
     return cell;

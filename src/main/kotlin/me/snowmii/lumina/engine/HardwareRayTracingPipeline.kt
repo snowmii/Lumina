@@ -4,7 +4,6 @@ import me.snowmii.lumina.engine.gi.BOUNCE_NEE_MODE
 import me.snowmii.lumina.engine.gi.BounceStepTiming
 import me.snowmii.lumina.engine.gi.MULTI_SAMPLE_MODE
 import me.snowmii.lumina.engine.gi.NEE_AT_MODE
-import me.snowmii.lumina.engine.gi.REFLECTION_PASS_MODE
 import me.snowmii.lumina.vk.pipeline.RayGenPipeline
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.pipeline.ShaderModule
@@ -18,7 +17,11 @@ internal class HardwareRayTracingPipeline(
     private val bindingSource: HardwareComputePipeline,
     textureArray: TracerTextureArray,
 ) : SpirvShader, AutoCloseable {
-    override val shaderResource: String get() = RESOURCE
+    val serActive: Boolean =
+        context.invocationReorderEnabled &&
+            System.getProperty("lumina.ser", "true") != "false" &&
+            System.getenv("LUMINA_SER") != "0"
+    override val shaderResource: String = selectShaderResource(serActive)
     private val compiledPipelines = ConcurrentHashMap<Int, RayGenPipeline.Program>()
     private val rayGenPipeline = RayGenPipeline(
         context, bindingSource.presentBindings, bindingSource.bindingTypes, textureArray.layout,
@@ -92,11 +95,13 @@ internal class HardwareRayTracingPipeline(
     }
 
     companion object {
-        private val RESOURCE = if (BounceStepTiming.enabled) {
-            "assets/lumina/shaders/path_bounce_profile_rgen.spv"
-        } else {
-            "assets/lumina/shaders/path_bounce_rgen.spv"
+        private fun selectShaderResource(serEnabled: Boolean): String = when {
+            BounceStepTiming.enabled && serEnabled -> "assets/lumina/shaders/path_bounce_profile_ser_rgen.spv"
+            BounceStepTiming.enabled -> "assets/lumina/shaders/path_bounce_profile_rgen.spv"
+            serEnabled -> "assets/lumina/shaders/path_bounce_ser_rgen.spv"
+            else -> "assets/lumina/shaders/path_bounce_rgen.spv"
         }
-        private const val SPEC_MASK = NEE_AT_MODE or BOUNCE_NEE_MODE or MULTI_SAMPLE_MODE or REFLECTION_PASS_MODE
+
+        private const val SPEC_MASK = NEE_AT_MODE or BOUNCE_NEE_MODE or MULTI_SAMPLE_MODE
     }
 }

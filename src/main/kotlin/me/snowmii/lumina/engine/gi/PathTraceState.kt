@@ -45,20 +45,36 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         val buffer = primaryHits ?: return
         val offset = Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
         MemoryStack.stackPush().use { stack ->
+            val zeros = stack.mallocInt(QUEUE_ARGS_SLOTS * 4)
+            repeat(QUEUE_ARGS_SLOTS) {
+                zeros.put(0).put(1).put(1).put(0)
+            }
+            zeros.flip()
             commandBuffer.transferBetweenShaders(context.shaderStages) {
-                commandBuffer.updateBuffer(buffer.handle(), offset, stack.ints(0, 1, 1, 0, 0, 1, 1, 0))
+                commandBuffer.updateBuffer(buffer.handle(), offset, zeros)
             }
         }
     }
 
-    internal fun bounceTraceArgsAddress(): Long =
-        primaryHitsAddress + Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
+    internal fun hopTraceArgsAddress(hop: Int): Long {
+        require(hop in 1..MAX_BOUNCE_HOPS) { "Invalid bounce hop: $hop" }
+        return primaryHitsAddress +
+            Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL) +
+            (hop - 1).toLong() * INDIRECT_SLOT_BYTES
+    }
 
-    internal fun reflectionTraceArgsAddress(): Long = bounceTraceArgsAddress() + TRACE_RAYS_SLOT_BYTES
+    internal fun shadowDispatchArgsBuffer(): Long = checkNotNull(primaryHits) { "primaryHits buffer not initialized" }.handle()
+
+    internal fun primaryShadowArgsOffset(): Long =
+        Math.multiplyExact(primaryHitPixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL) +
+            BOUNCE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
 
     internal companion object {
-        private const val TRACE_RAYS_SLOT_BYTES = 16L
-        private const val QUEUE_ARGS_BYTES = 2L * TRACE_RAYS_SLOT_BYTES
+        internal const val MAX_BOUNCE_HOPS = 16
+        private const val BOUNCE_ARGS_SLOTS = MAX_BOUNCE_HOPS + 1
+        private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + 1
+        private const val INDIRECT_SLOT_BYTES = 16L
+        private const val QUEUE_ARGS_BYTES = QUEUE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
 
         fun fitsPrimaryHits(width: Int, height: Int, storageRange: Long): Boolean =
             paddedPixels(width, height) <= (storageRange - QUEUE_ARGS_BYTES) / PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL

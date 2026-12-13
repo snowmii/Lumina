@@ -64,6 +64,7 @@ tasks.jar {
 
 tasks.withType<Test>().configureEach {
     System.getenv("LUMINA_TEST_VULKAN")?.let { environment("LUMINA_TEST_VULKAN", it) }
+    System.getenv("LUMINA_SER")?.let { environment("LUMINA_SER", it) }
 }
 
 loom {
@@ -122,6 +123,7 @@ tasks.withType<JavaExec>()
         forwardProperty("devauth.microsoft.oauth2.grant-flow")
         forwardProperty("profile.pipelineStats", "lumina.profile.pipelineStats")
         forwardProperty("profile.bounceSteps", "lumina.profile.bounceSteps")
+        forwardProperty("lumina.ser")
         forwardProperty("lumina.memoryCapture")
 
         for (dlssProp in listOf(
