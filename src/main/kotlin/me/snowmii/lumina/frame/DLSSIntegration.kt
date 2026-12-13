@@ -64,11 +64,11 @@ internal object DLSSIntegration {
                 controls::setRayReconstructionEnabled,
             )
                 .shownWhen(upscaling),
-            cycleRow("options.lumina.dlss.mode", { controls.qualityMode.displayName }) { controls.cycleQualityMode() }
+            cycleRow("options.lumina.dlss.mode", { controls.qualityMode.displayName }) { controls.cycleQualityMode(it) }
                 .shownWhen(upscaling),
-            cycleRow("options.lumina.dlss.preset", { controls.renderPreset.displayName }) { controls.cyclePreset() }
+            cycleRow("options.lumina.dlss.preset", { controls.renderPreset.displayName }) { controls.cyclePreset(it) }
                 .shownWhen { upscaling() && !reconstructing() },
-            cycleRow("options.lumina.dlss.rr_preset", { controls.rrModelPreset.displayName }) { controls.cycleRrPreset() }
+            cycleRow("options.lumina.dlss.rr_preset", { controls.rrModelPreset.displayName }) { controls.cycleRrPreset(it) }
                 .shownWhen(reconstructing),
             toggleRow(
                 "options.lumina.dlss.frame_generation",
@@ -79,9 +79,9 @@ internal object DLSSIntegration {
             cycleRow(
                 "options.lumina.dlss.fg_multiplier",
                 { "${controls.frameGenerationMultiplier}×" },
-            ) { controls.cycleFgMultiplier() }
+            ) { controls.cycleFgMultiplier(it) }
                 .shownWhen(generating),
-            cycleRow("options.lumina.dlss.reflex", { controls.effectiveReflexMode.displayName }) { controls.cycleReflexMode() },
+            cycleRow("options.lumina.dlss.reflex", { controls.effectiveReflexMode.displayName }) { controls.cycleReflexMode(it) },
         )
     }
 

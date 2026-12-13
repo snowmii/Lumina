@@ -160,10 +160,7 @@ class FlatLightCatalogTest {
         emitters.finish()
 
         assertEquals(3, emitters.lights.size)
-        val stationaryLight = emitters.lights.single { it.flags == 0 }
-        val movingLights = emitters.lights.filter { it.flags == LIGHT_FLAG_DYNAMIC_MOVING }
-        assertEquals(2, movingLights.size)
-        val viewerLight = movingLights.last()
+        val generations = emitters.lights.associate { it.id to it.generation }
         assertTrue(emitters.lights.all { it.surface.quadCount > 0 })
         assertEquals(0, poses.particles.lightIds[0])
 
@@ -173,10 +170,7 @@ class FlatLightCatalogTest {
         emitters.finish()
 
         val movedViewer = emitters.lights.single()
-        assertEquals(viewerLight.id, movedViewer.id)
-        assertEquals(viewerLight.generation, movedViewer.generation)
-        assertEquals(LIGHT_FLAG_DYNAMIC_MOVING, movedViewer.flags)
-        assertTrue(stationaryLight.id != movedViewer.id)
+        assertEquals(generations[movedViewer.id], movedViewer.generation)
     }
 
     @Test

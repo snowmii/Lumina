@@ -299,7 +299,6 @@ internal const val FIRST_STATIC_LIGHT = 1 shl 15
 internal const val LIGHT_ID_LIMIT = (1 shl 20) - 1
 internal const val GENERATION_BITS = 12
 internal const val GENERATION_MASK = (1 shl GENERATION_BITS) - 1
-internal const val LIGHT_FLAG_DYNAMIC_MOVING = 1 shl GENERATION_BITS
 internal const val GPU_LIGHT_WORDS = 8
 
 internal class BlockAllocator(private val limit: Int = Int.MAX_VALUE) {
@@ -607,7 +606,7 @@ internal class SpritePixelTablePool {
 }
 
 class DynamicEmitters {
-    internal data class Light(val id: Int, val generation: Int, val flags: Int, val surface: SurfaceLight)
+    internal data class Light(val id: Int, val generation: Int, val surface: SurfaceLight)
 
     internal data class StationaryMark(
         val opaqueQuads: Int,
@@ -691,8 +690,7 @@ class DynamicEmitters {
             val id = slots.id(blocks.getOrPut(key) { slots.allocate(1) })
             for (assign in capture.assignIds) assign(id)
             val origin = capture.origin
-            val flags = if (capture.moving) LIGHT_FLAG_DYNAMIC_MOVING else 0
-            Light(id, slots.generation(id), flags, SurfaceLight(origin, capture.faces.map { it.relativeTo(anchor, origin) }))
+            Light(id, slots.generation(id), SurfaceLight(origin, capture.faces.map { it.relativeTo(anchor, origin) }))
         }
         captured.clear()
     }

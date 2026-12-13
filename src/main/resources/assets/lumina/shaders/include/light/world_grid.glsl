@@ -25,6 +25,7 @@ const uint MIN_CELL_LEVEL = 1u;
 const float CELL_SCREEN_PIXELS = 32.0;
 const float CELL_UNITS_PER_BLOCK = 4.0;
 const uint IRR_WORDS = 4u;
+const uint HIST_IRR_WORDS = 3u;
 const int SECTION_CELL_UNITS = 16 * int(CELL_UNITS_PER_BLOCK);
 const uint WORLD_GRID_EDITS = 4095u;
 
@@ -44,7 +45,8 @@ layout(std430, set = 0, binding = 23) buffer WorldGrid {
     float cellHistDirect[WORLD_GRID_CELLS];
     float cellHistN[WORLD_GRID_CELLS];
     float stageIrrSum[WORLD_GRID_CELLS * IRR_WORDS];
-    float histIrrSum[WORLD_GRID_CELLS * IRR_WORDS];
+    float histIrrSum[WORLD_GRID_CELLS * HIST_IRR_WORDS];
+    vec2 cellRecent[WORLD_GRID_CELLS];
     ivec4 editedSections[WORLD_GRID_EDITS + 1u];
 };
 
@@ -166,14 +168,15 @@ void unpackCellKey(uint64_t k, out ivec3 c, out uint level, out uint face) {
     c = wrapCellCoord(ivec3(int(k >> 42), int(k >> 9), int(k >> 20)));
 }
 
-float cellEdge(uint cell) {
-    return exp2(float(uint(worldGridKeys[cell] >> 4) & MAX_CELL_LEVEL)) / CELL_UNITS_PER_BLOCK;
+ivec3 cellCoord(ivec3 units, uint level, uint face) {
+    uint axis = face >> 1u;
+    ivec3 c = units >> int(level);
+    c[axis] = units[axis] >> int(MIN_CELL_LEVEL);
+    return c;
 }
 
-float cellFaceCos(uint cell, vec3 dir) {
-    uint face = uint((worldGridKeys[cell] >> 1) & 7ul);
-    float c = dir[min(face >> 1u, 2u)];
-    return max((face & 1u) != 0u ? -c : c, 0.0);
+float cellEdge(uint cell) {
+    return exp2(float(uint(worldGridKeys[cell] >> 4) & MAX_CELL_LEVEL)) / CELL_UNITS_PER_BLOCK;
 }
 
 void touchCell(uint slot) {
@@ -204,36 +207,86 @@ uint findCellSlot(uint64_t key, bool insert, bool touch) {
         uint64_t prev = atomicCompSwap(worldGridKeys[slot], WORLD_GRID_EMPTY, key);
         if (prev == WORLD_GRID_EMPTY || prev == key) {
             if (prev == WORLD_GRID_EMPTY) atomicOr(worldGridOccupied[occWord], 1u << (occShift + i));
-            touchCell(slot);
+            if (touch) touchCell(slot);
             return slot;
         }
     }
     return WORLD_GRID_NONE;
 }
 
-float cellUnitsAt(vec3 behind, vec3 eye, float pixelSpread) {
-    return distance(behind, eye) * pixelSpread * CELL_SCREEN_PIXELS * CELL_UNITS_PER_BLOCK;
+vec3 cellAnchor(vec3 pos, vec3 geomN) {
+    return pos - geomN * (1.0 / 32.0);
 }
 
-float minCellEdgeAt(vec3 pos, vec3 geomN, vec3 eye, float pixelSpread) {
-    float units = cellUnitsAt(pos - geomN * (1.0 / 32.0), eye, pixelSpread);
-    return max(exp2(float(MIN_CELL_LEVEL)), 0.5 * units) / CELL_UNITS_PER_BLOCK;
-}
-
-uint lookupCell(ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool allowInsert, inout uint seed) {
+uint cellFace(vec3 geomN) {
     vec3 a = abs(geomN);
     uint axis = a.x >= a.y && a.x >= a.z ? 0u : (a.y >= a.z ? 1u : 2u);
-    uint face = axis * 2u + (geomN[axis] < 0.0 ? 1u : 0u);
-    vec3 behind = pos - geomN * (1.0 / 32.0);
-    float cellUnits = cellUnitsAt(behind, eye, pixelSpread);
-    uint level = min(uint(floor(log2(max(cellUnits, exp2(float(MIN_CELL_LEVEL)))) + nextFloat(seed))), MAX_CELL_LEVEL);
+    return axis * 2u + (geomN[axis] < 0.0 ? 1u : 0u);
+}
 
-    vec3 t, b;
-    orthonormalBasis(geomN, t, b);
-    vec2 j = vec2(nextFloat(seed), nextFloat(seed)) - 0.5;
-    vec3 jittered = behind + (j.x * t + j.y * b) * (exp2(float(level)) / CELL_UNITS_PER_BLOCK);
-    ivec3 c = (section * SECTION_CELL_UNITS + ivec3(floor(jittered * CELL_UNITS_PER_BLOCK))) >> int(level);
-    return findCellSlot(packCellKey(c, level, face), allowInsert, true);
+uint levelAtDistance(float blocks, float pixelSpread) {
+    float units = blocks * pixelSpread * CELL_SCREEN_PIXELS * CELL_UNITS_PER_BLOCK;
+    return min(uint(round(log2(max(units, exp2(float(MIN_CELL_LEVEL)))))), MAX_CELL_LEVEL);
+}
+
+float cellEdgeAt(vec3 pos, vec3 geomN, vec3 eye, float pixelSpread) {
+    return exp2(float(levelAtDistance(distance(cellAnchor(pos, geomN), eye), pixelSpread))) / CELL_UNITS_PER_BLOCK;
+}
+
+ivec3 cellInPlane(uint face) {
+    uint axis = face >> 1u;
+    return ivec3(1) - ivec3(equal(ivec3(axis), ivec3(0, 1, 2)));
+}
+
+bool tileSplitsAt(ivec3 units, uint level, uint face, ivec3 eyeUnit, vec3 eyeFrac, float scaleSq) {
+    if (level <= MIN_CELL_LEVEL) return false;
+    uint axis = face >> 1u;
+    int s = 1 << min(level, 20u);
+    ivec3 size = ivec3(s);
+    size[axis] = 1 << MIN_CELL_LEVEL;
+    vec3 delta = vec3((units & ~(size - 1)) - eyeUnit) + vec3(size) * 0.5 - eyeFrac;
+    float fs = float(s);
+    return dot(delta, delta) * scaleSq < 0.5 * fs * fs;
+}
+
+uint leafLevelAt(ivec3 section, ivec3 units, uint face, vec3 at, vec3 eye, float pixelSpread) {
+    vec3 eyeUnits = eye * CELL_UNITS_PER_BLOCK;
+    ivec3 eyeUnit = section * SECTION_CELL_UNITS + ivec3(floor(eyeUnits));
+    vec3 eyeFrac = fract(eyeUnits);
+    float scale = pixelSpread * CELL_SCREEN_PIXELS;
+    float scaleSq = scale * scale;
+    uint level = levelAtDistance(distance(at, eye), pixelSpread);
+    if (level < MAX_CELL_LEVEL && !tileSplitsAt(units, level + 1u, face, eyeUnit, eyeFrac, scaleSq)) return level + 1u;
+    if (tileSplitsAt(units, level, face, eyeUnit, eyeFrac, scaleSq)) return level - 1u;
+    return level;
+}
+
+uint findCellAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, bool insert) {
+    ivec3 units = section * SECTION_CELL_UNITS + ivec3(floor(at * CELL_UNITS_PER_BLOCK));
+    uint level = leafLevelAt(section, units, face, at, eye, pixelSpread);
+    return findCellSlot(packCellKey(cellCoord(units, level, face), level, face), insert, true);
+}
+
+uint lookupCell(
+    ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool train, inout uint seed
+) {
+    uint face = cellFace(geomN);
+    vec3 behind = cellAnchor(pos, geomN);
+    bool exact = train || debugView() == DEBUG_VIEW_WORLD_GRID;
+    vec3 at = behind;
+    if (!exact) {
+        uint axis = face >> 1u;
+        float edge = exp2(float(levelAtDistance(distance(behind, eye), pixelSpread))) / CELL_UNITS_PER_BLOCK;
+        at[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
+        at[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
+    }
+    uint tries = exact ? 1u : 2u;
+    uint cell = WORLD_GRID_NONE;
+    for (uint p = 0u; p < tries; ++p) {
+        cell = findCellAt(section, p == 0u ? at : behind, face, eye, pixelSpread, train);
+        if (cell != WORLD_GRID_NONE) break;
+    }
+    return cell;
 }
 
 #endif

@@ -61,10 +61,10 @@ class SectionAccelArraysTest {
                 TriangleRecord.emitterOrdinal(shared.attrs, shared.recordOffset(primitive)))
         }
         val mask = AtlasAlphaMask(2, 2, intArrayOf(0xFF, 0xFF0000))
-        val referenceOpacity = OpacityMicromapData.bake(prepareBlas(reference), reference, mask)
-        val sharedOpacity = OpacityMicromapData.bake(prepareBlas(shared), shared, mask)
+        val referenceOpacity = OpacityMicromapData.bake(prepareBlas(reference), reference, mask, 12)
+        val sharedOpacity = OpacityMicromapData.bake(prepareBlas(shared), shared, mask, 12)
         assertContentEquals(referenceOpacity.indices, sharedOpacity.indices)
-        assertContentEquals(referenceOpacity.geometryUsage, sharedOpacity.geometryUsage)
+        assertEquals(referenceOpacity.geometryUsage.map { it.toList() }, sharedOpacity.geometryUsage.map { it.toList() })
     }
 
     @Test

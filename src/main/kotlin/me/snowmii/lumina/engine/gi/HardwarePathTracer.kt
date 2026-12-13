@@ -332,6 +332,20 @@ object HardwarePathTracer : AutoCloseable {
                         if (lights != null && !referenceComplete) {
                             recordNeeAt(commandBuffer, active, bindingOwner, lights, activeContext.maxComputeWorkGroupCountX)
                         }
+                        fun runWorldGrid(phase: WorldGridPhase, entries: Int) {
+                            active.worldGridResolve.specialization = phase.ordinal
+                            active.worldGridResolve.dispatchGroups(
+                                commandBuffer, entries / WorldGrid.RESOLVE_GROUP_SIZE, 1, phase = worldGrid.frame,
+                            )
+                            recordComputeBarrier(commandBuffer)
+                        }
+                        if (!referenceComplete && !debugView) {
+                            LuminaFrameProfiler.gpu(commandBuffer, "g-world-grid-resize").use {
+                                active.worldGridResolve.useSettingsOf(bindingOwner)
+                                runWorldGrid(WorldGridPhase.RESIZE, WorldGrid.CELLS)
+                                runWorldGrid(WorldGridPhase.MERGE, WorldGrid.CELLS)
+                            }
+                        }
 
                         LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_PATHS).use {
                             if (referenceComplete) {
@@ -367,19 +381,8 @@ object HardwarePathTracer : AutoCloseable {
                         if (!referenceComplete) LuminaFrameProfiler.gpu(commandBuffer, "g-world-grid-resolve").use {
                             recordComputeBarrier(commandBuffer)
                             active.worldGridResolve.useSettingsOf(bindingOwner)
-                            val bucketGroups = WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE
-                            val cellGroups = WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE
-                            active.worldGridResolve.specialization = 0
-                            active.worldGridResolve.dispatchGroups(commandBuffer, bucketGroups, 1, phase = worldGrid.frame)
-                            recordComputeBarrier(commandBuffer)
-                            if (!debugView) {
-                                active.worldGridResolve.specialization = 1
-                                active.worldGridResolve.dispatchGroups(commandBuffer, cellGroups, 1, phase = worldGrid.frame)
-                                recordComputeBarrier(commandBuffer)
-                                active.worldGridResolve.specialization = 2
-                                active.worldGridResolve.dispatchGroups(commandBuffer, cellGroups, 1, phase = worldGrid.frame)
-                                recordComputeBarrier(commandBuffer)
-                            }
+                            runWorldGrid(WorldGridPhase.BUCKETS, WorldGrid.BUCKETS)
+                            if (!debugView) runWorldGrid(WorldGridPhase.MERGE, WorldGrid.CELLS)
                         }
 
                         if (!referenceComplete) accelerationBindings.recordProxyReadback(commandBuffer)
@@ -622,6 +625,7 @@ object HardwarePathTracer : AutoCloseable {
                 worldGridFrame,
             )
             .putMat4f(inverseProjection.set(frame.projection).invert())
+            .putVec4(LuminaConfig.cellTolerance.toFloat(), 0f, 0f, 0f)
             .get()
     }
 
@@ -679,6 +683,8 @@ object HardwarePathTracer : AutoCloseable {
         BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT,
     }
 
+    private enum class WorldGridPhase { BUCKETS, RESIZE, MERGE }
+
     private class PathPipelines(context: VulkanContext) : AutoCloseable {
         private val owned = ArrayList<AutoCloseable>()
         val wave: PathWave
@@ -702,9 +708,7 @@ object HardwarePathTracer : AutoCloseable {
                 }
                 sky = create("sky_cache_build")
                 worldGridResolve = create("world_grid_resolve").also { pipeline ->
-                    pipeline.specialization = 0
-                    pipeline.specialization = 1
-                    pipeline.specialization = 2
+                    WorldGridPhase.entries.forEach { pipeline.specialization = it.ordinal }
                 }
                 specularMotion = create("path_specular_motion")
                 standalone = listOf(

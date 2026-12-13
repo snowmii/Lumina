@@ -142,6 +142,7 @@ Surface decodeSurface(
     float emStr = emissionStrengthOf(props.g, unpackHalf2x16(rec.frame.w).x, max(cameraOffset.w, 0.0));
     if (isFeature && (matFlags & GEOM_PARTICLE) != 0u) {
         geomN = vec3(0.0, 1.0, 0.0); shadingN = vec3(0.0, 1.0, 0.0); outgoing.y = abs(outgoing.y);
+        mat.specularF0 = vec3(0.0);
         if (emStr <= EMISSION_MIN) mat.transmissionWeight = 1.0;
     }
     return Surface(pos, geomN, shadingN, outgoing, texelEmission(texel, tint, emStr), mat, submerged);

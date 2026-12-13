@@ -133,7 +133,7 @@ struct ContinuationRay {
 ContinuationRay packContinuationRay(
     ivec2 pixel, vec3 origin, vec3 dir, vec3 tp, float coneWidth, uint seed,
     int bounceLimit, bool inMedium, bool diffuseEvent, bool trackSpecular, uint lightCell, bool lightMis, bool teachBounce,
-    float scatterPdf, float specularBase, float glassDepth, float taughtY, float teachFraction, float remaining
+    float scatterPdf, float specularBase, float glassDepth, float taughtY, float taughtPdf, float remaining
 ) {
     vec3 cTp = clamp(tp, vec3(-HALF_MAX), vec3(HALF_MAX));
     uint state = (uint(clamp(bounceLimit, 0, 31)) & CONT_BOUNCE_MASK)
@@ -145,7 +145,7 @@ ContinuationRay packContinuationRay(
         | (lightCell != 0xFFFFFFFFu ? CONT_HAS_LIGHT_CELL | ((lightCell & 0xFFFFu) << CONT_CELL_SHIFT) : 0u);
     uint auxWord = trackSpecular
         ? packHalf2x16(vec2(min(specularBase, SPECULAR_SKY_DISTANCE), glassDepth))
-        : packHalf2x16(vec2(min(taughtY, HALF_MAX), teachFraction));
+        : packHalf2x16(vec2(min(taughtY, HALF_MAX), taughtPdf));
     return ContinuationRay(
         uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(origin)),
         uvec4(encodeOctDirection(dir), packHalf2x16(cTp.xy), packHalf2x16(vec2(cTp.z, coneWidth)), seed),

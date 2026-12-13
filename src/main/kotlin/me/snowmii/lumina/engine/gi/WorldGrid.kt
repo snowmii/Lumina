@@ -78,14 +78,15 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         private const val STAGE_WORDS_PER_LIGHT = 2
         private const val HISTORY_WORDS_PER_LIGHT = 1
         private const val IRRADIANCE_READ_BYTES = Long.SIZE_BYTES
-        private const val IRRADIANCE_SUM_WORDS = 4
-        private const val IRRADIANCE_COPIES = 2
+        private const val STAGE_IRRADIANCE_WORDS = 4
+        private const val HISTORY_IRRADIANCE_WORDS = 3
+        private const val RECENT_WORDS = 2
         private const val CELL_READ_TOTAL_BYTES = CELL_READ_BYTES + IRRADIANCE_READ_BYTES
         private const val CELL_NON_VISITED_BYTES = KEY_BYTES + CELL_READ_TOTAL_BYTES + Int.SIZE_BYTES * (
             SCALAR_WORDS_PER_CELL +
                 CELL_LIGHTS * HISTORY_WORDS_PER_LIGHT +
                 CELL_STAGE_LIGHTS * STAGE_WORDS_PER_LIGHT +
-                IRRADIANCE_COPIES * IRRADIANCE_SUM_WORDS
+                STAGE_IRRADIANCE_WORDS + HISTORY_IRRADIANCE_WORDS + RECENT_WORDS
         )
         private const val EDITS_OFFSET = 2L * BITSET_BYTES + CELLS.toLong() * CELL_NON_VISITED_BYTES
         private const val EDIT_WORDS = 4

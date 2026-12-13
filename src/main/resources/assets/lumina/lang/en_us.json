@@ -59,6 +59,8 @@
   "options.lumina.neeAt.tooltip": "Light sampling: each world-grid cell learns which lights reach it, with the global light list as the fallback, MIS-weighted against BSDF rays.",
   "options.lumina.cellTrainingInterval": "Cell training interval",
   "options.lumina.cellTrainingInterval.tooltip": "One in this many light-sampling surface hits teaches its world-grid cell. Lower learns faster and costs more rays.",
+  "options.lumina.cellTolerance": "Cell tolerance",
+  "options.lumina.cellTolerance.tooltip": "How far a world-grid cell's learned light may stray from the truth. Lower is smoother but slower to follow lighting changes; higher reacts faster and flickers more.",
   "options.lumina.neeMaxBounce": "NEE bounce depth",
   "options.lumina.neeMaxBounce.tooltip": "Deepest bounce that samples the light list. The first surface always qualifies, including the first reflected surface on wavefront glass and mirror paths.",
   "options.lumina.samplesPerPixel.tooltip": "Independent BSDF and NEE path samples per pixel (1–16).",

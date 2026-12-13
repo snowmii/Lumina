@@ -40,6 +40,10 @@ uint encodeOctDirection(vec3 d) {
     return packSnorm2x16(d.z >= 0.0 ? d.xy : folded);
 }
 
+vec3 hitPoint(vec3 origin, vec3 dir, float t) {
+    return origin + dir * max(t - RAY_ORIGIN_EPSILON, 0.0);
+}
+
 vec3 offsetRayOrigin(vec3 pos, vec3 normal, vec3 dir) {
     float nd = dot(dir, normal);
     return pos + normal * ((nd >= 0.0 ? 1.0 : -1.0) * (RAY_ORIGIN_EPSILON / max(abs(nd), 0.1)));

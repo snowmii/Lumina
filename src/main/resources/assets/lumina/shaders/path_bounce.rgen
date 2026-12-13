@@ -31,7 +31,7 @@ vec3 weightedSky(uint cell, vec3 dir, float bsdfPdf, vec3 throughput, inout Teac
         vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
         float dirPdf = i == 0u ? atSkyDirectionPdf(dir) : atDiscPdf();
         float lightPdf = mis ? dirPdf * pickLightPdf(cell, lShare, light, atLightPdf(light, cPower, cShare)) : 0.0;
-        if (teaching) teachLight(teach, throughput, dir, emitted, lightPdf, packCellLightId(light));
+        if (teaching) teachLight(teach, throughput, emitted, lightPdf, packCellLightId(light));
         result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
     }
     return result;
@@ -64,7 +64,7 @@ void main() {
 
     vec2 taught = unpackHalf2x16(auxWord);
     TeachSample teach = (stateBits & CONT_TEACH_BOUNCE) != 0u
-        ? TeachSample(r.lightCell, taught.x, taught.y * scatterPdf, r.throughput)
+        ? TeachSample(r.lightCell, taught.x, taught.y, r.throughput)
         : noTeach();
     bool irradianceCache = irradianceCacheEnabled();
     vec3 radiance = vec3(0.0);
@@ -138,7 +138,7 @@ void main() {
             );
         } else {
             s = decodeSurface(
-                geom, hit.primIndex, hit.bary, NO_RELIEF_NORMAL, r.origin + r.dir * hit.t, r.dir, footprint,
+                geom, hit.primIndex, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
                 ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, primarySurface || r.diffuseEvents == 0
             );
             emission = s.emission;
@@ -156,7 +156,7 @@ void main() {
                 ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, light
             ) : 0.0;
             if (teach.cell != WORLD_GRID_NONE) {
-                teachLight(teach, r.throughput, r.dir, emission, lPdf, light == AT_NONE ? 0u : packCellLightId(light));
+                teachLight(teach, r.throughput, emission, lPdf, light == AT_NONE ? 0u : packCellLightId(light));
             }
             if (mis) emission *= r.bsdfPdf / (r.bsdfPdf + lPdf);
         }
@@ -173,10 +173,10 @@ void main() {
         bool trainSlot = sampledLights && cacheable && cellTrainSlot(r.seed);
         bool cacheCandidate = irradianceCache && cacheable && !trainSlot;
         bool needLookup = sampledLights || teach.cell != WORLD_GRID_NONE || (
-            cacheCandidate && (lastHop || footprint >= minCellEdgeAt(s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread))
+            cacheCandidate && (lastHop || footprint >= cellEdgeAt(s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread))
         );
         uint cell = needLookup
-            ? lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, sampledLights, r.seed)
+            ? lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, trainSlot, r.seed)
             : WORLD_GRID_NONE;
         trainSlot = trainSlot && cell != WORLD_GRID_NONE;
         STEP_LAP(STEP_GRID);
@@ -184,7 +184,7 @@ void main() {
         vec4 cached = cellIrradiance(cell);
         vec3 reflectance = cacheReflectance(s.material);
         if (teach.cell != WORLD_GRID_NONE) {
-            teachAdd(teach, teachIncoming(teach, r.throughput, r.dir, 0.0) * reflectance * cached.rgb * INV_PI);
+            teachAdd(teach, teachIncoming(teach, r.throughput, 0.0) * reflectance * cached.rgb * INV_PI);
             closeTeach(teach);
         }
         if (cacheCandidate && irradianceKnown(cached) && (lastHop || footprint >= cellEdge(cell))) {
@@ -203,8 +203,9 @@ void main() {
 
         BsdfSample bs;
         bool scattered = scatter(s, sampledLights ? cell : WORLD_GRID_NONE, false, sampledLights, footprint, bounceLimit, primarySurface, r, bs);
-        vec3 teachBase = r.throughput;
-        if (scattered && !bs.exactDelta && !survivesRussianRoulette(russianRouletteEnabled(), r.throughput, r.seed)) {
+        bool trains = trainSlot && bs.diffusePick;
+        if (!trains) shadow.teachCell = WORLD_GRID_NONE;
+        if (scattered && !bs.exactDelta && !trains && !survivesRussianRoulette(russianRouletteEnabled(), r.throughput, r.seed)) {
             PATH_NOTE(pathScatterEnd = PATH_END_ROULETTE);
             scattered = false;
         }
@@ -212,7 +213,7 @@ void main() {
 
         float taughtY = 0.0;
         if (hasShadow) radiance += traceShadowRay(shadow, taughtY);
-        if (trainSlot) teach = beginTeach(cell, taughtY, scattered && teachesBounce(cell, bs, r.dir), bs.diffusePdf, teachBase);
+        if (trains) teach = beginTeach(cell, taughtY, scattered, teachPdf(dot(s.shadingNormal, bs.direction)), r.throughput);
         STEP_LAP(STEP_SHADOW_RETURN);
 
         if (!scattered) {
@@ -228,7 +229,7 @@ void main() {
     STEP_LAP(STEP_IDLE);
     PATH_NOTE(pathRecord(uint(r.hop), pathEnd, pathEvents));
     PATH_NOTE(stepLap = clockRealtimeEXT());
-    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
+    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
         int spp = samplesPerPixel();
         vec3 share = radiance / float(spp);
         if (stepSample() + 1u >= uint(spp) && samplingInfo.w >= 0) {

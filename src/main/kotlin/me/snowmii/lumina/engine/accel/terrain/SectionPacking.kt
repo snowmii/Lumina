@@ -101,8 +101,9 @@ internal fun packSectionBuild(
 ): SectionBuildPacket {
     val accel = packHwSectionAccel(packed, scratch)
     val prepared = prepareBlas(accel)
-    val opacity = if (accel.triangleCount == 0 || !BlasSizer.micromapsEnabled) OpacityMicromapData.EMPTY
-    else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current)
+    val micromapLevel = BlasSizer.maxMicromapLevel
+    val opacity = if (accel.triangleCount == 0 || micromapLevel == 0) OpacityMicromapData.EMPTY
+    else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current, micromapLevel)
     val sizing = BlasSizer.querySizing(prepared.geometries, opacity = opacity)
     return SectionBuildPacket(
         key, accel.attrs, prepared, sizing, opacity, SectionLights.collect(key, accel),

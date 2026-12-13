@@ -103,7 +103,7 @@ void main() {
             float footprint = r.coneWidth + hitT * ctx.baseConeSpread;
 
             Surface s = decodeSurface(
-                geom, hitPrim, hitBary, hitRelief, crossed ? dielPos : r.origin + r.dir * hitT,
+                geom, hitPrim, hitBary, hitRelief, crossed ? dielPos : hitPoint(r.origin, r.dir, hitT),
                 r.dir, footprint, ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, true
             );
             if ((geom.flags & GEOM_INDEXED_TEXTURE) != 0u) s.submerged = r.inMedium;
@@ -133,46 +133,55 @@ void main() {
                 else if (view == 2u) dbg = s.geometricNormal * 0.5 + 0.5;
                 else if (view == 3u) dbg = s.material.diffuseAlbedo;
                 else if (view == 4u) dbg = vec3(sqrt(clamp(s.material.roughness, 0.0, 1.0)));
-                else if (view == DEBUG_VIEW_WORLD_GRID) {
-                    uint slot = lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, true, r.seed);
-                    if (slot != WORLD_GRID_NONE) {
-                        uint64_t k = worldGridKeys[slot];
-                        dbg = unpackUnorm4x8(pcgHash(uint(k) ^ pcgHash(uint(k >> 32)))).rgb;
-                    }
-                }
                 writeOutputColor(pixel, dbg);
             } else {
                 int bounceLimit = totalBounceLimit() - int(crossings);
                 bool alive = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > 0.0001;
                 bool sampledLights = alive && vertexSamplesLights(s, 0, true);
+                bool trainSlot = sampledLights && cachesIrradiance(s.material) && cellTrainSlot(r.seed);
                 uint cell = sampledLights
-                    ? lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, true, r.seed)
+                    ? lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, trainSlot, r.seed)
                     : WORLD_GRID_NONE;
+                trainSlot = trainSlot && cell != WORLD_GRID_NONE;
                 vec3 radiance = r.throughput * s.emission;
                 bool trackedSpec = false;
                 if (alive) {
-                    bool trainSlot = cell != WORLD_GRID_NONE && cachesIrradiance(s.material) && cellTrainSlot(r.seed);
                     ShadowRay shadow;
                     bool hasShadow = sampledLights && prepareShadowRay(s, cell, trainSlot, bounceLimit, true, r, shadow);
                     BsdfSample bs;
                     bool scattered = scatter(s, cell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs);
+                    bool trains = trainSlot && bs.diffusePick;
+                    if (!trains) shadow.teachCell = WORLD_GRID_NONE;
                     float taughtY = 0.0;
                     if (hasShadow) radiance += traceShadowRay(shadow, taughtY);
-                    bool teach = trainSlot && scattered && teachesBounce(cell, bs, r.dir);
-                    if (trainSlot) beginTeach(cell, taughtY, teach, bs.diffusePdf, r.throughput);
+                    bool teach = trains && scattered;
+                    float taughtPdf = teach ? teachPdf(dot(s.shadingNormal, bs.direction)) : 0.0;
+                    if (trains) beginTeach(cell, taughtY, teach, taughtPdf, r.throughput);
                     if (scattered) {
                         trackedSpec = staticSpecDist && !crossed && bs.specular && s.material.roughness < GLOSSY_ROUGHNESS;
                         bounceRay = packContinuationRay(
                             pixel, r.origin, r.dir, r.throughput, r.coneWidth, r.seed, bounceLimit,
                             r.inMedium, r.diffuseEvents > 0, trackedSpec, r.lightCell, sampledLights, teach,
-                            bs.exactDelta ? 0.0 : bs.pdf, hitT, glassDepth, taughtY, teach ? bs.diffusePdf / bs.pdf : 0.0,
+                            bs.exactDelta ? 0.0 : bs.pdf, hitT, glassDepth, taughtY, taughtPdf,
                             r.remaining - hitT
                         );
                         emitBounce = true;
                     }
                 }
                 if (staticSpecDist && !trackedSpec) imageStore(specularHitDistance, pixel, vec4(0.0, 0.0, glassDepth, 0.0));
-                writeOutputColor(pixel, debugView() == DEBUG_VIEW_IRRADIANCE_CACHE ? cellIrradiance(cell).rgb * INV_PI : radiance);
+                uint view = debugView();
+                vec3 outColor = radiance;
+                if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
+                    outColor = cellIrradiance(cell).rgb * INV_PI;
+                } else if (view == DEBUG_VIEW_WORLD_GRID) {
+                    if (cell != WORLD_GRID_NONE) {
+                        uint64_t k = worldGridKeys[cell];
+                        outColor = unpackUnorm4x8(pcgHash(uint(k) ^ pcgHash(uint(k >> 32)))).rgb;
+                    } else {
+                        outColor = vec3(0.0);
+                    }
+                }
+                writeOutputColor(pixel, outColor);
             }
         }
     }

@@ -102,6 +102,9 @@ tasks.withType<JavaExec>()
         if (providers.gradleProperty("lumina.nmt").orNull == "true") {
             jvmArgs("-XX:NativeMemoryTracking=summary")
         }
+        if (providers.gradleProperty("lumina.gcLog").orNull == "true") {
+            jvmArgs("-Xlog:gc*,safepoint:file=logs/gc-%t.log:time,uptime,level,tags")
+        }
 
         args("--graphicsBackend", "vulkan")
         systemProperty("oshi.os.windows.hkeyperfdata", "false")

@@ -34,10 +34,10 @@ class OpacityMicromapDataTest {
     fun cutoutThresholdAndAnimatedAlphaRemainExact() {
         val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
         for ((alpha, packed) in listOf(0 to 0, 127 to 0, 128 to 0x55, 255 to 0x55, 256 to 0xAA)) {
-            val data = OpacityMicromapData.bakeTriangle(mask { _, _ -> alpha }, uv)
+            val data = OpacityMicromapData.bakeTriangle(mask { _, _ -> alpha }, uv, LEVEL)
             assertTrue(data.all { it == packed.toByte() }, "alpha=$alpha")
         }
-        assertTrue(OpacityMicromapData.bakeTriangle(AtlasAlphaMask.EMPTY, uv).all { it == 0xAA.toByte() })
+        assertTrue(OpacityMicromapData.bakeTriangle(AtlasAlphaMask.EMPTY, uv, LEVEL).all { it == 0xAA.toByte() })
     }
 
     @Test
@@ -52,16 +52,16 @@ class OpacityMicromapDataTest {
         )
         var classified = 0
         for (uv in permutations) {
-            val data = OpacityMicromapData.bakeTriangle(mask, uv)
+            val data = OpacityMicromapData.bakeTriangle(mask, uv, LEVEL)
             repeat(20000) {
                 var b = random.nextFloat()
                 var c = random.nextFloat()
                 if (b + c > 1f) { b = 1f - b; c = 1f - c }
-                val n = 1 shl OpacityMicromapData.LEVEL
+                val n = 1 shl LEVEL
                 val x = (b * n).toInt()
                 val y = (c * n).toInt()
                 val upper = b * n - x + c * n - y >= 1f
-                val index = microtriangleIndex(x, y, upper, OpacityMicromapData.LEVEL)
+                val index = microtriangleIndex(x, y, upper, LEVEL)
                 val state = (data[index / 4].toInt() ushr ((index % 4) * 2)) and 3
                 if (state < 2) {
                     classified++
@@ -83,8 +83,10 @@ class OpacityMicromapDataTest {
     @Test
     fun blockFaceCutoutEdgesNeedNoShaderAlphaTest() {
         val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
-        val data = OpacityMicromapData.bakeTriangle(mask { x, y -> if ((x + y) % 2 == 0) 255 else 0 }, uv)
-        val n = 1 shl OpacityMicromapData.LEVEL
+        val checkerboard = mask { x, y -> if ((x + y) % 2 == 0) 255 else 0 }
+        val level = OpacityMicromapData.levelFor(checkerboard, uv, DEVICE_MAX_LEVEL)
+        val data = OpacityMicromapData.bakeTriangle(checkerboard, uv, level)
+        val n = 1 shl level
         for (index in 0 until n * n) assertTrue((data[index / 4].toInt() ushr ((index % 4) * 2)) and 3 < 2, "microtriangle $index")
     }
 
@@ -98,7 +100,7 @@ class OpacityMicromapDataTest {
         val fallback = SectionAccelArrays(FloatArray(27), attrs, 0, 3)
         val prepared = prepareBlas(fallback)
         val opacity = OpacityMicromapData.bake(prepared, fallback,
-            mask { x, _ -> if (x < 8) 255 else 0 })
+            mask { x, _ -> if (x < 8) 255 else 0 }, DEVICE_MAX_LEVEL)
         assertEquals(OpacityMicromapData.UNKNOWN, opacity.indices[2], "translucent glass")
     }
 
@@ -110,7 +112,7 @@ class OpacityMicromapDataTest {
         val prepared = prepareBlas(fallback)
         // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
         for (alpha in listOf(0, 255, 256)) {
-            assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> alpha }))
+            assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> alpha }, DEVICE_MAX_LEVEL))
         }
     }
 
@@ -127,15 +129,21 @@ class OpacityMicromapDataTest {
             val pending = (0 until 8).map {
                 workers.submit<ByteArray> {
                     start.await()
-                    OpacityMicromapData.bake(prepared, fallback, atlas).triangles.single()
+                    OpacityMicromapData.bake(prepared, fallback, atlas, DEVICE_MAX_LEVEL).triangles.single()
                 }
             }
             start.countDown()
-            val expected = OpacityMicromapData.bakeTriangle(atlas, floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f))
+            val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
+            val expected = OpacityMicromapData.bakeTriangle(atlas, uv, OpacityMicromapData.levelFor(atlas, uv, DEVICE_MAX_LEVEL))
             for (future in pending) assertContentEquals(expected, future.get())
         }
-        val replacement = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> 255 })
+        val replacement = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> 255 }, DEVICE_MAX_LEVEL)
         assertSame(OpacityMicromapData.EMPTY, replacement)
+    }
+
+    private companion object {
+        const val LEVEL = 5
+        const val DEVICE_MAX_LEVEL = 12
     }
 
     private fun writeRecord(attrs: IntArray, base: Int, layer: Int) {

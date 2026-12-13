@@ -11,6 +11,7 @@ import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleBlasBuild
 import me.snowmii.lumina.vk.accel.buildOpacityMicromaps
 import me.snowmii.lumina.vk.accel.buildTriangleBlases
+import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import me.snowmii.lumina.vk.accel.triangleBlasSizes
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
@@ -54,12 +55,18 @@ internal object BlasSizer {
 
     val micromapsEnabled: Boolean get() = device?.capabilities?.VK_EXT_opacity_micromap == true
 
+    @Volatile
+    var maxMicromapLevel = 0
+        private set
+
     fun setContext(device: VkDevice) {
+        maxMicromapLevel = if (device.capabilities.VK_EXT_opacity_micromap) maxOpacityMicromapLevel(device) else 0
         this.device = device
     }
 
     fun clear() {
         device = null
+        maxMicromapLevel = 0
     }
 
     fun querySizing(
@@ -75,7 +82,7 @@ internal object BlasSizer {
             dev, stack, geometries, TerrainLayout.VERTEX_BYTES, kind.flags,
             opacityExtension(opacity, micromapHandle, 0L),
         )
-        val micromap = queryMicromapSizing(dev, opacity.triangles.size, OpacityMicromapData.LEVEL)
+        val micromap = queryMicromapSizing(dev, opacity.levelUsage)
         return BlasSizing(maxOf(sizes.buildScratch, micromap.scratchBytes), sizes.structure)
     }
 }

@@ -94,8 +94,8 @@ internal inline fun nearestSectionRequests(
 
 private val SectionBuildPacket.payloadBytes: Long
     get() = prepared.vertices.size * Float.SIZE_BYTES.toLong() +
-        (attrs.size.toLong() + opacity.indices.size + opacity.geometryUsage.size) * Int.SIZE_BYTES +
-        lights.payloadBytes + opacity.geometryEnabled.size + opacity.triangles.sumOf { it.size.toLong() }
+        (attrs.size.toLong() + opacity.indices.size + opacity.geometryUsage.sumOf { it.size }) * Int.SIZE_BYTES +
+        lights.payloadBytes + opacity.geometryEnabled.size + opacity.dataBytes
 
 /**
  * Render-thread table of non-air terrain sections and their active TLAS instances.

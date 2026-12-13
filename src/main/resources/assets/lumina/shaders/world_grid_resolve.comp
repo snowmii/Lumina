@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_ray_query : require
 layout(local_size_x = 64) in;
 
 #include "core/settings.glsl"
@@ -6,10 +7,13 @@ layout(local_size_x = 64) in;
 #include "light/world_grid.glsl"
 
 layout(constant_id = 0) const int resolvePhase = 0;
+const int RESOLVE_BUCKETS = 0;
+const int RESOLVE_RESIZE = 1;
+const int RESOLVE_MERGE = 2;
+const uint TERRAIN_INSTANCE_MASK = 0x1Fu;
 layout(push_constant) uniform Frame { uint frame; };
-
-const float CELL_RELATIVE_ERROR = 0.1;
-const float CELL_ZERO_RUN = log(CELL_RELATIVE_ERROR) / log(1.0 - CELL_RELATIVE_ERROR);
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D outputColor;
+layout(set = 0, binding = 5) uniform accelerationStructureEXT sceneTlas;
 
 float sanitizePos(float x) {
     return x > 0.0 && !isinf(x) ? x : 0.0;
@@ -38,14 +42,14 @@ void forgetCell(uint cell) {
     for (uint i = 0u; i < CELL_READ_VECS; ++i) cellLightRead[cell * CELL_READ_VECS + i] = uvec4(0u);
     for (uint i = 0u; i < CELL_LIGHTS; ++i) cellHistSum[cell * CELL_LIGHTS + i] = 0.0;
     cellHistDirect[cell] = 0.0;
-    for (uint i = 0u; i < IRR_WORDS; ++i) histIrrSum[cell * IRR_WORDS + i] = 0.0;
+    for (uint i = 0u; i < HIST_IRR_WORDS; ++i) histIrrSum[cell * HIST_IRR_WORDS + i] = 0.0;
+    cellRecent[cell] = vec2(0.0);
     cellHistN[cell] = 0.0;
     cellIrrRead[cell] = uvec2(0u);
     cellShare[cell] = 0.0;
 }
 
-void evictCell(uint cell) {
-    forgetCell(cell);
+void clearStage(uint cell) {
     for (uint i = 0u; i < CELL_STAGE_LIGHTS; ++i) {
         stageLightIds[cell * CELL_STAGE_LIGHTS + i] = 0u;
         stageLightSum[cell * CELL_STAGE_LIGHTS + i] = 0.0;
@@ -53,6 +57,11 @@ void evictCell(uint cell) {
     stageDirectSum[cell] = 0.0;
     for (uint i = 0u; i < IRR_WORDS; ++i) stageIrrSum[cell * IRR_WORDS + i] = 0.0;
     stageSamples[cell] = 0u;
+}
+
+void evictCell(uint cell) {
+    forgetCell(cell);
+    clearStage(cell);
     worldGridLastHit[cell] = 0u;
     worldGridKeys[cell] = WORLD_GRID_EMPTY;
 }
@@ -62,29 +71,190 @@ bool insideEditedSection(uint cell, uint editCount) {
     uint level, face;
     unpackCellKey(worldGridKeys[cell], c, level, face);
     for (uint i = 1u; i <= editCount; ++i) {
-        ivec3 lo = (editedSections[i].xyz * SECTION_CELL_UNITS) >> int(level);
-        ivec3 hi = ((editedSections[i].xyz + 1) * SECTION_CELL_UNITS - 1) >> int(level);
+        ivec3 lo = cellCoord(editedSections[i].xyz * SECTION_CELL_UNITS, level, face);
+        ivec3 hi = cellCoord((editedSections[i].xyz + 1) * SECTION_CELL_UNITS - 1, level, face);
         ivec3 d = wrapCellCoord(c - lo);
         if (all(greaterThanEqual(d, ivec3(0))) && all(lessThanEqual(d, hi - lo))) return true;
     }
     return false;
 }
 
-float historyScale(float n, vec4 irr, float keep) {
-    float meanY = n > 0.0 ? luminance(irr.rgb) / n : 0.0;
-    float relVar = meanY > 0.0 ? max(irr.a / n - meanY * meanY, 0.0) / (meanY * meanY) : 0.0;
-    float window = max(CELL_ZERO_RUN, relVar / (CELL_RELATIVE_ERROR * CELL_RELATIVE_ERROR));
+float recentCount(float n) {
+    return min(n, cellZeroRun());
+}
+
+void markRetired(uint cell) {
+    atomicOr(worldGridVisited[cell >> 5u], 1u << (cell & 31u));
+}
+
+bool takeRetired(uint cell) {
+    uint w = cell >> 5u;
+    uint bit = 1u << (cell & 31u);
+    if ((worldGridVisited[w] & bit) == 0u) return false;
+    atomicAnd(worldGridVisited[w], ~bit);
+    return true;
+}
+
+void removeCell(uint cell) {
+    evictCell(cell);
+    atomicAnd(worldGridOccupied[cell >> 5u], ~(1u << (cell & 31u)));
+}
+
+void addHistory(uint from, uint to) {
+    float n = cellHistN[from];
+    if (to == WORLD_GRID_NONE || !(n > 0.0)) return;
+    float whole = max(round(n), 1.0);
+    float k = whole / n;
+    atomicAdd(stageSamples[to], uint(whole));
+    for (uint i = 0u; i < HIST_IRR_WORDS; ++i) {
+        atomicAdd(stageIrrSum[to * IRR_WORDS + i], histIrrSum[from * HIST_IRR_WORDS + i] * k);
+    }
+    atomicAdd(stageIrrSum[to * IRR_WORDS + 3u], cellRecent[from].y / recentCount(n) * whole);
+    float listed = 0.0;
+    for (uint s = 0u; s < CELL_LIGHTS; ++s) {
+        float value = cellHistSum[from * CELL_LIGHTS + s];
+        if (!(value > 0.0)) break;
+        uint id = stageLightIds[from * CELL_STAGE_LIGHTS + s];
+        if (id == 0u) break;
+        stageCellSample(to, id, value * k);
+        listed += value;
+    }
+    float unlisted = cellHistDirect[from] - listed;
+    if (unlisted > 0.0) atomicAdd(stageDirectSum[to], unlisted * k);
+}
+
+bool tileSplits(ivec3 c, uint level, uint face, ivec3 eyeUnit, vec3 eyeFrac, float scaleSq) {
+    if (level <= MIN_CELL_LEVEL) return false;
+    uint axis = face >> 1u;
+    ivec3 ec = cellCoord(eyeUnit, level, face);
+    int s = 1 << min(level, 20u);
+    ivec3 size = ivec3(s);
+    size[axis] = 1 << MIN_CELL_LEVEL;
+    vec3 delta = vec3(wrapCellCoord(c - ec) * size - (eyeUnit & (size - 1))) + vec3(size) * 0.5 - eyeFrac;
+    float fs = float(s);
+    return dot(delta, delta) * scaleSq < 0.5 * fs * fs;
+}
+
+bool probeSurface(vec3 probe, vec3 dir, float maxDist) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(
+        q, sceneTlas,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT | gl_RayFlagsCullBackFacingTrianglesEXT,
+        TERRAIN_INSTANCE_MASK, probe, 0.001, dir, maxDist
+    );
+    while (rayQueryProceedEXT(q)) {}
+    return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+bool tileHasSurface(ivec3 c, uint level, uint face) {
+    uint axis = face >> 1u;
+    float signN = (face & 1u) != 0u ? -1.0 : 1.0;
+    vec3 normal = vec3(0.0);
+    normal[axis] = signN;
+    ivec3 originUnits = sceneData.xyz * SECTION_CELL_UNITS;
+    ivec3 oc = cellCoord(originUnits, level, face);
+    ivec3 size = ivec3(1 << min(level, 20u));
+    size[axis] = 1 << MIN_CELL_LEVEL;
+    vec3 lo = vec3(wrapCellCoord(c - oc) * size - (originUnits & (size - 1))) / CELL_UNITS_PER_BLOCK;
+    vec3 extent = vec3(size) / CELL_UNITS_PER_BLOCK;
+    float probeOff = 1.0 / 16.0;
+    float maxDist = extent[axis] + 2.0 * probeOff;
+    float axisPos = lo[axis] + (signN > 0.0 ? extent[axis] : 0.0) + signN * probeOff;
+    if (level <= 2u) {
+        vec3 probe = lo + extent * 0.5;
+        probe[axis] = axisPos;
+        return probeSurface(probe, -normal, maxDist);
+    }
+    uint uAxis = axis == 0u ? 1u : 0u;
+    uint vAxis = axis == 2u ? 1u : 2u;
+    for (uint i = 0u; i < 4u; ++i) {
+        vec3 probe = lo;
+        probe[axis] = axisPos;
+        probe[uAxis] += floor(extent[uAxis] * ((i & 1u) != 0u ? 0.75 : 0.25)) + 0.5;
+        probe[vAxis] += floor(extent[vAxis] * ((i >> 1u) != 0u ? 0.75 : 0.25)) + 0.5;
+        if (probeSurface(probe, -normal, maxDist)) return true;
+    }
+    return false;
+}
+
+void resizeCell(uint cell, vec3 eye, float spread) {
+    uint64_t key = worldGridKeys[cell];
+    ivec3 c;
+    uint level, face;
+    unpackCellKey(key, c, level, face);
+    ivec3 inPlane = cellInPlane(face);
+    vec3 eyeUnits = eye * CELL_UNITS_PER_BLOCK;
+    ivec3 eyeUnit = sceneData.xyz * SECTION_CELL_UNITS + ivec3(floor(eyeUnits));
+    vec3 eyeFrac = fract(eyeUnits);
+    float scale = spread * CELL_SCREEN_PIXELS;
+    float scaleSq = scale * scale;
+
+    bool mergesUp = level < MAX_CELL_LEVEL && !tileSplits(c >> inPlane, level + 1u, face, eyeUnit, eyeFrac, scaleSq);
+    bool splitsDown = tileSplits(c, level, face, eyeUnit, eyeFrac, scaleSq);
+    if (!mergesUp && !splitsDown) return;
+
+    if (!(cellHistN[cell] > 0.0)) {
+        markRetired(cell);
+        return;
+    }
+
+    uint hit = worldGridLastHit[cell];
+    if (mergesUp) {
+        ivec3 parentC = c >> inPlane;
+        uint64_t parentKey = packCellKey(parentC, level + 1u, face);
+        uint parent = findCellSlot(parentKey, false, false);
+        if (parent != WORLD_GRID_NONE && cellHistN[parent] > 0.0
+            && level + 1u < MAX_CELL_LEVEL && !tileSplits(parentC >> inPlane, level + 2u, face, eyeUnit, eyeFrac, scaleSq)) {
+            return;
+        }
+        parent = findCellSlot(parentKey, true, false);
+        if (parent == WORLD_GRID_NONE) return;
+        addHistory(cell, parent);
+        atomicMax(worldGridLastHit[parent], hit);
+    } else {
+        uint axis = face >> 1u;
+        ivec3 u = axis == 0u ? ivec3(0, 1, 0) : ivec3(1, 0, 0);
+        ivec3 v = axis == 2u ? ivec3(0, 1, 0) : ivec3(0, 0, 1);
+        ivec3 childBase = c * (inPlane + 1);
+        for (uint i = 0u; i < 4u; ++i) {
+            ivec3 childC = childBase + u * int(i & 1u) + v * int(i >> 1u);
+            uint64_t childKey = packCellKey(childC, level - 1u, face);
+            uint child = findCellSlot(childKey, false, false);
+            if (child == WORLD_GRID_NONE) {
+                if (!tileHasSurface(childC, level - 1u, face)) continue;
+                child = findCellSlot(childKey, true, false);
+            }
+            if (child != WORLD_GRID_NONE && !(cellHistN[child] > 0.0)) {
+                addHistory(cell, child);
+                atomicMax(worldGridLastHit[child], hit);
+            }
+        }
+    }
+    markRetired(cell);
+}
+
+float historyScale(float n, float keep, vec2 recent, float recentN) {
+    float meanY = recentN > 0.0 ? recent.x / recentN : 0.0;
+    float relVar = meanY > 0.0 ? max(recent.y / recentN - meanY * meanY, 0.0) / (meanY * meanY) : 0.0;
+    float window = max(cellZeroRun(), relVar / (cellTolerance() * cellTolerance()));
     float kept = n * keep;
     return kept > window ? window / n : keep;
 }
 
 void mergeCell(uint cell) {
-    float n = sanitizePos(cellHistN[cell]) + float(stageSamples[cell]);
+    float priorN = sanitizePos(cellHistN[cell]);
+    float fresh = float(stageSamples[cell]);
+    float n = priorN + fresh;
     stageSamples[cell] = 0u;
-    vec4 irr;
-    for (uint i = 0u; i < IRR_WORDS; ++i) {
-        irr[i] = sanitizePos(histIrrSum[cell * IRR_WORDS + i]) + takeStaged(stageIrrSum[cell * IRR_WORDS + i]);
+    vec3 freshIrr;
+    vec3 irr;
+    for (uint i = 0u; i < HIST_IRR_WORDS; ++i) {
+        freshIrr[i] = takeStaged(stageIrrSum[cell * IRR_WORDS + i]);
+        irr[i] = sanitizePos(histIrrSum[cell * HIST_IRR_WORDS + i]) + freshIrr[i];
     }
+    vec2 recent = vec2(sanitizePos(cellRecent[cell].x), sanitizePos(cellRecent[cell].y))
+        + vec2(luminance(freshIrr), takeStaged(stageIrrSum[cell * IRR_WORDS + 3u]));
+    float recentN = recentCount(priorN) + fresh;
     float direct = sanitizePos(cellHistDirect[cell]) + takeStaged(stageDirectSum[cell]);
 
     uint ids[CELL_STAGE_LIGHTS];
@@ -101,11 +271,14 @@ void mergeCell(uint cell) {
     }
 
     float keep = direct > 0.0 ? clamp(1.0 - vanished / direct, 0.0, 1.0) : 1.0;
-    float scale = historyScale(n, irr, keep);
+    float recentKept = recentCount(n * keep);
+    recent *= recentN > 0.0 ? recentKept / recentN : 0.0;
+    cellRecent[cell] = recent;
+    float scale = historyScale(n, keep, recent, recentKept);
     irr *= scale;
     direct = max(direct - vanished, 0.0) * scale;
     n *= scale;
-    for (uint i = 0u; i < IRR_WORDS; ++i) histIrrSum[cell * IRR_WORDS + i] = irr[i];
+    for (uint i = 0u; i < HIST_IRR_WORDS; ++i) histIrrSum[cell * HIST_IRR_WORDS + i] = irr[i];
     cellHistDirect[cell] = direct;
     cellHistN[cell] = n;
 
@@ -160,12 +333,12 @@ void publishCellLights(uint cell) {
     }
 
     float direct = cellHistDirect[cell];
-    cellShare[cell] = direct > 0.0 ? min(listedSum / direct, 1.0 - CELL_RELATIVE_ERROR) : 0.0;
+    cellShare[cell] = direct > 0.0 ? min(listedSum / direct, 1.0 - cellTolerance()) : 0.0;
 }
 
 void main() {
     uint id = gl_GlobalInvocationID.x;
-    if (resolvePhase == 0) {
+    if (resolvePhase == RESOLVE_BUCKETS) {
         if (id >= WORLD_GRID_BUCKETS) return;
         uint base = id * WORLD_GRID_BUCKET_SLOTS;
         uint word = id >> 1u;
@@ -180,8 +353,12 @@ void main() {
             uint i = uint(findLSB(s));
             uint cell = base + i;
             if (editCount > 0u && insideEditedSection(cell, editCount)) forgetCell(cell);
-            if ((visited & (1u << i)) != 0u) worldGridLastHit[cell] = frame;
-            uint age = frame - worldGridLastHit[cell];
+            uint lastFrame = worldGridLastHit[cell];
+            if ((visited & (1u << i)) != 0u) {
+                lastFrame = frame;
+                worldGridLastHit[cell] = frame;
+            }
+            uint age = frame - lastFrame;
             if (age > vAge) {
                 victim = cell;
                 vSlot = i;
@@ -194,7 +371,17 @@ void main() {
         }
         return;
     }
-    if (id >= WORLD_GRID_CELLS || worldGridKeys[id] == WORLD_GRID_EMPTY || worldGridLastHit[id] != frame) return;
-    if (resolvePhase == 1) mergeCell(id);
-    else publishCellLights(id);
+    if (id >= WORLD_GRID_CELLS) return;
+    if (resolvePhase == RESOLVE_RESIZE) {
+        if (worldGridKeys[id] != WORLD_GRID_EMPTY) resizeCell(id, cameraEye(), cameraConeSpread(imageSize(outputColor)));
+        return;
+    }
+    if (takeRetired(id)) {
+        removeCell(id);
+        return;
+    }
+    if (worldGridKeys[id] == WORLD_GRID_EMPTY) return;
+    if (worldGridLastHit[id] != frame && stageSamples[id] == 0u) return;
+    mergeCell(id);
+    publishCellLights(id);
 }

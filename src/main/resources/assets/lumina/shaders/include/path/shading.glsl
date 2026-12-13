@@ -83,8 +83,8 @@ bool scatter(
     return true;
 }
 
-bool teachesBounce(uint cell, BsdfSample bs, vec3 dir) {
-    return !bs.specular && bs.diffusePdf > 0.0 && cellFaceCos(cell, dir) > 0.0;
+float teachPdf(float cosine) {
+    return cosine * INV_PI;
 }
 
 bool prepareShadowRay(
@@ -101,7 +101,8 @@ bool prepareShadowRay(
         s.material, s.shadingNormal, s.outgoing, ch.direction,
         diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf, lobePdf
     );
-    vec3 contrib = ch.emitted * scattering * (abs(dot(s.shadingNormal, ch.direction)) / max(lightPdf, 1.0e-30));
+    float cosL = abs(dot(s.shadingNormal, ch.direction));
+    vec3 contrib = ch.emitted * scattering * (cosL / max(lightPdf, 1.0e-30));
     STEP_LAP(STEP_CONTRIBUTION);
 
     float margin = 10.0 * RAY_ORIGIN_EPSILON;
@@ -110,7 +111,7 @@ bool prepareShadowRay(
         offsetRayOrigin(s.position, s.geometricNormal, ch.direction),
         ch.direction,
         r.throughput * contrib,
-        trainSlot ? ch.emitted * (cellFaceCos(cell, ch.direction) / max(lightPdf + lobePdf.x, 1.0e-30)) : vec3(0.0),
+        trainSlot ? ch.emitted * (cosL / max(lightPdf + teachPdf(cosL), 1.0e-30)) : vec3(0.0),
         min(r.remaining, max(ch.distance * (1.0 - margin), ch.distance - margin)),
         r.inMedium || s.submerged,
         s.submerged,
@@ -165,12 +166,12 @@ void teachAdd(inout TeachSample t, vec3 b) {
     t.y += luminance(b);
 }
 
-vec3 teachIncoming(TeachSample t, vec3 throughput, vec3 dir, float otherPdf) {
-    return throughput / max(t.base, vec3(1.0e-30)) * (cellFaceCos(t.cell, dir) / (t.pdf + otherPdf));
+vec3 teachIncoming(TeachSample t, vec3 throughput, float otherPdf) {
+    return throughput / max(t.base, vec3(1.0e-30)) * (PI * t.pdf / (t.pdf + otherPdf));
 }
 
-void teachLight(inout TeachSample t, vec3 throughput, vec3 dir, vec3 emitted, float lightPdf, uint packedLight) {
-    vec3 b = teachIncoming(t, throughput, dir, lightPdf) * emitted;
+void teachLight(inout TeachSample t, vec3 throughput, vec3 emitted, float lightPdf, uint packedLight) {
+    vec3 b = teachIncoming(t, throughput, lightPdf) * emitted;
     stageCellSample(t.cell, packedLight, luminance(b));
     teachAdd(t, b);
 }

@@ -128,18 +128,21 @@ class OpacityMicromapVulkanTest {
                     val value = if ((i % 16 / 4 + i / 16 / 4) % 2 == 0) 255 else 0
                     alpha[i / 2] = alpha[i / 2] or (value shl ((i % 2) * 16))
                 }
-                val baked = OpacityMicromapData.bakeTriangle(AtlasAlphaMask(16, 16, alpha),
-                    floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f))
-                val opacity = OpacityMicromapData(intArrayOf(0), listOf(baked), intArrayOf(1), booleanArrayOf(true))
+                val atlas = AtlasAlphaMask(16, 16, alpha)
+                val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
+                val level = OpacityMicromapData.levelFor(atlas, uv, BlasSizer.maxMicromapLevel)
+                val baked = OpacityMicromapData.bakeTriangle(atlas, uv, level)
+                val levelUsage = IntArray(level + 1).also { it[level] = 1 }
+                val opacity = OpacityMicromapData(intArrayOf(0), listOf(baked), listOf(levelUsage), booleanArrayOf(true))
                 val geometryLayout = listOf(BlasGeometry(1, opaque = false))
                 BlasSizer.querySizing(geometryLayout, opacity = opacity)
                 val micromaps = List(2) {
-                    OpacityMicromap.create(device, opacity.triangles.size, OpacityMicromapData.LEVEL)
+                    OpacityMicromap.create(device, opacity.levelUsage)
                         .also { cleanup.addFirst(it::close) }
                 }
                 val sizing = BlasSizer.querySizing(geometryLayout, opacity = opacity, micromapHandle = micromaps[0].handle)
                 val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), scratchAlignment)
-                val micromapSizes = queryMicromapSizing(device, opacity.triangles.size, OpacityMicromapData.LEVEL)
+                val micromapSizes = queryMicromapSizing(device, opacity.levelUsage)
                 val secondScratch = alloc(maxOf(micromapSizes.scratchBytes, 1L), scratchAlignment)
                 val micromapBuilds = listOf(
                     micromaps[0].stage(opacity, scratch.deviceAddress(), ::upload),
@@ -175,7 +178,7 @@ class OpacityMicromapVulkanTest {
                     fillTriangleGeometry(stack, geometries[0], vertices, TerrainLayout.VERTEX_BYTES, 2, false)
                     if (micromap != null && opacity.geometryEnabled.getOrElse(0) { false }) {
                         geometries[0].geometry().triangles().attachOpacityMicromap(
-                            stack, opacity.geometryUsage[0], OpacityMicromapData.LEVEL, micromap.handle, micromap.indicesAddress,
+                            stack, opacity.geometryUsage[0], micromap.handle, micromap.indicesAddress,
                         )
                     }
                     val blas = build(geometries, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, synchronize)

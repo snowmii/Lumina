@@ -13,36 +13,45 @@ import org.lwjgl.vulkan.VK10
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.log2
 
 internal class OpacityMicromapData(
     val indices: IntArray,
     val triangles: List<ByteArray>,
-    val geometryUsage: IntArray,
+    /** Per geometry, how many of its triangles index a micromap triangle of each subdivision level. */
+    val geometryUsage: List<IntArray>,
     val geometryEnabled: BooleanArray,
 ) {
     init {
         require(indices.isEmpty() || triangles.isNotEmpty()) { "opacity indices without micromap triangles" }
         require(geometryUsage.size == geometryEnabled.size) { "opacity geometry arrays differ" }
         require(indices.all { it in UNKNOWN..<triangles.size }) { "opacity index outside ${triangles.size} triangles" }
-        require(geometryUsage.sum() == indices.count { it >= 0 }) { "opacity usage counts differ from indices" }
+        require(geometryUsage.sumOf { it.sum() } == indices.count { it >= 0 }) { "opacity usage counts differ from indices" }
     }
+
+    /** How many micromap triangles have each subdivision level. */
+    val levelUsage: IntArray = IntArray(geometryUsage.firstOrNull()?.size ?: 0).also { usage ->
+        for (states in triangles) usage[levelOf(states)]++
+    }
+
+    val dataBytes: Long get() = triangles.sumOf { it.size.toLong() }
 
     val uploadBytes: Long
         get() = if (indices.isEmpty()) 0L else
             VulkanMemory.alignUp(indices.size * Int.SIZE_BYTES.toLong(), ALIGNMENT) +
-                VulkanMemory.alignUp(triangles.size * BYTES_PER_TRIANGLE.toLong(), ALIGNMENT) +
+                VulkanMemory.alignUp(dataBytes, ALIGNMENT) +
                 VulkanMemory.alignUp(triangles.size * MICROMAP_TRIANGLE_BYTES, ALIGNMENT)
 
     companion object {
-        const val LEVEL = 5
         const val ALIGNMENT = 256L
-        const val BYTES_PER_TRIANGLE = (1 shl (2 * LEVEL)) / 4
         const val TRANSPARENT = -1
         const val OPAQUE = -2
         const val UNKNOWN = -3
         const val CUTOUT_OPACITY = 128
-        val EMPTY = OpacityMicromapData(IntArray(0), emptyList(), IntArray(0), BooleanArray(0))
+        val EMPTY = OpacityMicromapData(IntArray(0), emptyList(), emptyList(), BooleanArray(0))
 
         private data class BakedTriangle(val data: ByteArray, val uniform: Int)
         private class TriangleCache(mask: AtlasAlphaMask) {
@@ -59,9 +68,10 @@ internal class OpacityMicromapData(
                     ?: TriangleCache(mask).also { sharedCache = it }
             }
 
-        private fun cachedTriangle(cache: TriangleCache, mask: AtlasAlphaMask, uv: UvTriangle): BakedTriangle =
+        private fun cachedTriangle(cache: TriangleCache, mask: AtlasAlphaMask, uv: UvTriangle, maxLevel: Int): BakedTriangle =
             cache.triangles.computeIfAbsent(uv) {
-                val data = bakeTriangle(mask, uv.values())
+                val values = uv.values()
+                val data = bakeTriangle(mask, values, levelFor(mask, values, maxLevel))
                 BakedTriangle(data, uniformState(data))
             }
 
@@ -69,13 +79,14 @@ internal class OpacityMicromapData(
             prepared: PreparedBlas,
             fallback: SectionAccelArrays,
             mask: AtlasAlphaMask,
+            maxLevel: Int,
         ): OpacityMicromapData {
             val indices = IntArray(prepared.triangleCount) { UNKNOWN }
             val triangles = ArrayList<ByteArray>()
             val cache = HashMap<UvTriangle, Int>()
             val probe = UvTriangle()
             val shared = cacheFor(mask)
-            val usage = IntArray(prepared.geometries.size)
+            val usage = List(prepared.geometries.size) { IntArray(maxLevel + 1) }
             val enabled = BooleanArray(usage.size)
             var primitive = 0
             for ((g, geometry) in prepared.geometries.withIndex()) {
@@ -87,7 +98,7 @@ internal class OpacityMicromapData(
                         probe.read(fallback.attrs, offset, fallback.sharedSecond(primitive))
                         indices[primitive] = cache[probe] ?: run {
                             val uv = probe.copy()
-                            val baked = cachedTriangle(shared, mask, uv)
+                            val baked = cachedTriangle(shared, mask, uv, maxLevel)
                             val index = when (baked.uniform) {
                                 0 -> TRANSPARENT
                                 1 -> OPAQUE
@@ -100,7 +111,7 @@ internal class OpacityMicromapData(
                             cache[uv] = index
                             index
                         }
-                        if (indices[primitive] >= 0) usage[g]++
+                        indices[primitive].takeIf { it >= 0 }?.let { usage[g][levelOf(triangles[it])]++ }
                     }
                     primitive++
                 }
@@ -128,14 +139,30 @@ internal class OpacityMicromapData(
         // TextureAtlasSprite.getU/getV in 26.3 map sprite edges directly with float multiply and add.
         internal fun texelTolerance(atlasSize: Int): Double = Math.ulp(1f).toDouble() * atlasSize
 
-        internal fun bakeTriangle(mask: AtlasAlphaMask, uv: FloatArray): ByteArray {
-            require(uv.size == 6)
-            val data = ByteArray(BYTES_PER_TRIANGLE)
+        /** The level whose microtriangle edges are at most one texel long, so a texel-aligned triangle needs no shader test. */
+        internal fun levelFor(mask: AtlasAlphaMask, uv: FloatArray, maxLevel: Int): Int {
+            var span = 1.0
+            for (i in 0..2) {
+                val j = (i + 1) % 3
+                span = maxOf(span, abs(uv[2 * j] - uv[2 * i]) * mask.width.toDouble(),
+                    abs(uv[2 * j + 1] - uv[2 * i + 1]) * mask.height.toDouble())
+            }
+            if (!span.isFinite()) return maxLevel
+            return ceil(log2(span)).toInt().coerceIn(1, maxLevel)
+        }
+
+        fun levelOf(states: ByteArray): Int = (Integer.numberOfTrailingZeros(states.size) + 2) / 2
+
+        private fun statesBytes(level: Int): Int = 1 shl (2 * level - 2)
+
+        internal fun bakeTriangle(mask: AtlasAlphaMask, uv: FloatArray, level: Int): ByteArray {
+            require(uv.size == 6 && level >= 1)
+            val data = ByteArray(statesBytes(level))
             if (mask.width == 0 || mask.height == 0 || uv.any { !it.isFinite() }) {
                 data.fill(0xAA.toByte())
                 return data
             }
-            val n = 1 shl LEVEL
+            val n = 1 shl level
             val toleranceU = texelTolerance(mask.width)
             val toleranceV = texelTolerance(mask.height)
             fun write(x: Int, y: Int, upper: Boolean) {
@@ -162,7 +189,7 @@ internal class OpacityMicromapData(
                     mask, texelSpan(minU, maxU, mask.width, toleranceU),
                     texelSpan(minV, maxV, mask.height, toleranceV),
                 )
-                val index = microtriangleIndex(x, y, upper, LEVEL)
+                val index = microtriangleIndex(x, y, upper, level)
                 val shift = (index and 3) * 2
                 data[index ushr 2] = (data[index ushr 2].toInt() or (state shl shift)).toByte()
             }
@@ -233,8 +260,7 @@ internal fun opacityExtension(data: OpacityMicromapData, handle: Long, indicesAd
     TriangleExtension { stack, triangles, geometry, firstTriangle ->
         if (data.geometryEnabled.getOrElse(geometry) { false }) {
             triangles.attachOpacityMicromap(
-                stack, data.geometryUsage[geometry], OpacityMicromapData.LEVEL,
-                handle, indicesAddress + firstTriangle * Int.SIZE_BYTES.toLong(),
+                stack, data.geometryUsage[geometry], handle, indicesAddress + firstTriangle * Int.SIZE_BYTES.toLong(),
             )
         }
     }
@@ -247,19 +273,23 @@ internal fun OpacityMicromap.stage(
     check(handle != VK10.VK_NULL_HANDLE && data.indices.isNotEmpty())
     val address = upload(data.uploadBytes) { host ->
         host.asIntBuffer().put(data.indices)
+        val largestFirst = data.triangles.indices.sortedByDescending { data.triangles[it].size }
+        val offsets = IntArray(data.triangles.size)
+        host.position(data.dataOffset.toInt())
+        for (i in largestFirst) {
+            offsets[i] = host.position() - data.dataOffset.toInt()
+            host.put(data.triangles[i])
+        }
         host.position(data.triangleOffset.toInt())
         for (i in data.triangles.indices) {
-            host.putInt(i * OpacityMicromapData.BYTES_PER_TRIANGLE)
-                .putShort(OpacityMicromapData.LEVEL.toShort())
+            host.putInt(offsets[i])
+                .putShort(OpacityMicromapData.levelOf(data.triangles[i]).toShort())
                 .putShort(VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT.toShort())
         }
-        host.position(data.dataOffset.toInt())
-        for (triangle in data.triangles) host.put(triangle)
         host.position(data.uploadBytes.toInt())
     }
     return OpacityMicromap.Build(
-        handle, address, address + data.dataOffset, address + data.triangleOffset,
-        scratchAddress, data.triangles.size, OpacityMicromapData.LEVEL,
+        handle, address, address + data.dataOffset, address + data.triangleOffset, scratchAddress, data.levelUsage,
     )
 }
 

@@ -173,7 +173,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         val remappedOrdinals = sections.lightArena.planOrdinals(section.key, packet.lights)
         return closingOnFailure { owned ->
             val micromap = if (!BlasSizer.micromapsEnabled || packet.opacity.indices.isEmpty()) null
-                else OpacityMicromap.create(resources.device, packet.opacity.triangles.size, OpacityMicromapData.LEVEL)
+                else OpacityMicromap.create(resources.device, packet.opacity.levelUsage)
                     .also(owned::add)
             val sizing = if (micromap == null) packet.sizing
                 else BlasSizer.querySizing(prepared.geometries, opacity = packet.opacity, micromapHandle = micromap.handle)

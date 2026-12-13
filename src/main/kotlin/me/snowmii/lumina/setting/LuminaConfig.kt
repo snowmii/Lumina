@@ -75,6 +75,7 @@ object LuminaConfig : Settings() {
     var neeAt by setting(true, onChange = ::resetHistory)
     var neeMaxBounce by setting(1, 0..3, visible = { neeAt })
     var cellTrainingInterval by setting(8, 1..64, powersOfTwo = true, visible = { neeAt }, onChange = ::resetHistory)
+    var cellTolerance by setting(0.10, 0.02..0.50, visible = { neeAt })
 
     init {
         section("surfaces")
@@ -136,7 +137,7 @@ enum class ReflectionGuideMode {
 }
 
 enum class DebugView(val replacesShading: Boolean) {
-    OFF(false), SHADING_NORMAL(true), GEOMETRIC_NORMAL(true), ALBEDO(true), ROUGHNESS(true), WORLD_GRID(true),
+    OFF(false), SHADING_NORMAL(true), GEOMETRIC_NORMAL(true), ALBEDO(true), ROUGHNESS(true), WORLD_GRID(false),
     IRRADIANCE_CACHE(false),
 }
 

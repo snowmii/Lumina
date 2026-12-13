@@ -40,7 +40,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode());add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
-        add(LuminaConfig.cellTrainingInterval); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
+        add(LuminaConfig.cellTrainingInterval); add(LuminaConfig.cellTolerance.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits()); add(frame.skylight.diskAngularRadiusRadians.toRawBits())
         add(frame.viewEyeOffset.hashCode())

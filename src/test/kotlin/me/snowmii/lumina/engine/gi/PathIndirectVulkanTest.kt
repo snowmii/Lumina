@@ -87,6 +87,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
+private const val CELL_TOLERANCE = 0.1f
+
 class PathIndirectVulkanTest {
     private inner class Harness(val context: VulkanContext, val cleanup: ArrayDeque<() -> Unit>) {
         val device = context.requireVkDevice()
@@ -218,6 +220,7 @@ class PathIndirectVulkanTest {
                 .putMat4f(Matrix4f())
                 .putIVec4(neeAt, 0, 1, state.worldGrid.frame + 1)
                 .putMat4f(invProj)
+                .putVec4(CELL_TOLERANCE, 0f, 0f, 0f)
                 .get()
             val outImg = output.ensure(width, height)
             output.transitionLayoutIfNeeded(cmd)

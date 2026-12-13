@@ -34,7 +34,7 @@ struct BsdfSample {
     vec3 direction;
     vec3 f;
     float pdf;
-    float diffusePdf;
+    bool diffusePick;
     bool specular;
     bool exactDelta;
 };
@@ -201,14 +201,14 @@ BsdfSample sampleBsdf(
     Material mat, vec3 normal, vec3 geomNormal, vec3 outgoing,
     int diffRem, int bounceRem, bool primarySurface, inout uint seed
 ) {
-    BsdfSample res = BsdfSample(vec3(0.0), vec3(0.0), 0.0, 0.0, false, false);
+    BsdfSample res = BsdfSample(vec3(0.0), vec3(0.0), 0.0, false, false, false);
     float nDotV = dot(normal, outgoing);
     vec2 prob = lobeProbabilities(mat, nDotV, diffRem, primarySurface);
     if (isExactDelta(mat)) {
         vec3 dir = reflect(-outgoing, normal);
         float nDotL = dot(normal, dir);
         if (prob.y > 0.0 && nDotL > 1.0e-8 && dot(geomNormal, dir) > 0.0) {
-            return BsdfSample(dir, schlickFresnel(mat.specularF0, nDotV) / nDotL, 1.0, 0.0, true, true);
+            return BsdfSample(dir, schlickFresnel(mat.specularF0, nDotV) / nDotL, 1.0, false, true, true);
         }
         return res;
     }
@@ -217,6 +217,7 @@ BsdfSample sampleBsdf(
     vec3 t, b;
     orthonormalBasis(normal, t, b);
     bool pickDiff = prob.x > 0.0 && (prob.y == 0.0 || nextFloat(seed) * (prob.x + prob.y) < prob.x);
+    res.diffusePick = pickDiff;
     if (pickDiff) {
         float u1 = nextFloat(seed);
         float phi = 2.0 * PI * nextFloat(seed);
@@ -237,7 +238,6 @@ BsdfSample sampleBsdf(
     bool split = diffRem < bounceRem;
     res.pdf = split ? (pickDiff ? lp.x : lp.y) : (lp.x + lp.y);
     res.f = split ? (pickDiff ? l.diffuse : l.specular) : (l.diffuse + l.specular);
-    res.diffusePdf = lp.x;
     if (!(res.pdf > 0.0) || !finiteVec3(res.f)) res.pdf = 0.0;
     return res;
 }

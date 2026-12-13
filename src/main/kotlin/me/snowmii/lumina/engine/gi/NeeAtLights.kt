@@ -264,7 +264,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         for (light in dynamic) {
             dirty.add(light.id)
             val data = IntArray(GPU_LIGHT_WORDS)
-            light.surface.write(data, 0, nextQuad, light.generation, light.flags)
+            light.surface.write(data, 0, nextQuad, light.generation)
             writes += Write(Region.DYNAMIC, light.id - FIRST_DYNAMIC_LIGHT, data)
             nextQuad += light.surface.quadCount
         }
@@ -279,16 +279,15 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun SurfaceLight.write(
-        target: IntArray, offset: Int, quadFirst: Int, generation: Int, flags: Int = 0,
+        target: IntArray, offset: Int, quadFirst: Int, generation: Int,
     ) {
         require(quadCount in 1..UShort.MAX_VALUE.toInt())
         require(generation in 0..GENERATION_MASK)
-        require(flags and GENERATION_MASK == 0)
         target[offset] = origin.x
         target[offset + 1] = origin.y
         target[offset + 2] = origin.z
         target[offset + 3] = quadFirst
-        target[offset + 4] = generation or flags or (quadCount shl Short.SIZE_BITS)
+        target[offset + 4] = generation or (quadCount shl Short.SIZE_BITS)
     }
 
     private fun grow(command: VkCommandBuffer, needed: IntArray): DeviceBuffer {
