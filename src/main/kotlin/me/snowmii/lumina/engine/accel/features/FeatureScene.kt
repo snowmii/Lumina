@@ -1,15 +1,15 @@
 package me.snowmii.lumina.engine.accel.features
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.engine.accel.terrain.ALL_FACES_VISIBLE
+import me.snowmii.lumina.engine.accel.terrain.SectionBuildPacket
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.DynamicEmitters
 import me.snowmii.lumina.engine.gi.SectionLights
-import me.snowmii.lumina.engine.gi.remapEmitterOrdinals
 import me.snowmii.lumina.setting.LuminaConfig
 import net.minecraft.client.multiplayer.ClientChunkCache
 import net.minecraft.client.multiplayer.ClientLevel
@@ -26,22 +26,21 @@ internal class FeatureScene {
     private var poses = GpuPoseStream()
     private var posesScratch = GpuPoseStream()
     private val beColumns = LongOpenHashSet()
-    private val dirtyColumns = LongOpenHashSet()
-    private val staticSections = Long2ObjectOpenHashMap<DirectFeatureStream>()
-    private val staticVersions = Long2LongOpenHashMap()
-    private val pendingStaticLights = Long2ObjectOpenHashMap<SectionLights>()
-    private val staticLightBases = Long2IntOpenHashMap()
-    private val dirtyStaticSections = LongOpenHashSet()
-    private val sectionsAwaitingComposites = LongOpenHashSet()
     private var seededColumns = false
+    private val stillScratch = DirectFeatureStream()
+    private val stillGroups = FeatureGeometryGroups()
+    /** Texture indices of every captured still section, pinned while its BLAS reads them. */
+    private val stillTextures = Long2ObjectOpenHashMap<IntArray>()
+    private val dirtyStillSections = LongOpenHashSet()
+    private val compositeWaits = HashMap<Any, LongOpenHashSet>()
+    /** Still sections captured but not yet landed; an empty packet removes the section. */
+    val stillPackets = Long2ObjectOpenHashMap<SectionBuildPacket>()
     var viewerBody = DirectFeatureStream()
         private set
     private var viewerScratch = DirectFeatureStream()
     val dynamicEmitters = DynamicEmitters()
     private var level: ClientLevel? = null
     var textureRevision = 0L
-        private set
-    var staticRevision = 0L
         private set
     var dynamicRevision = 0L
         private set
@@ -52,35 +51,22 @@ internal class FeatureScene {
     val posedTriangles: Int get() = poses.triangleCount
     val isEmpty: Boolean
         get() = stream.triangleCount == 0 && poses.triangleCount == 0 &&
-            viewerBody.triangleCount == 0 && staticSections.isEmpty()
+            viewerBody.triangleCount == 0 && stillTextures.isEmpty() && stillPackets.isEmpty()
 
     fun onLevelChange(newLevel: ClientLevel?) {
         level = newLevel
         dynamicEmitters.clear()
         beColumns.clear()
-        dirtyColumns.clear()
-        dirtyStaticSections.clear()
-        sectionsAwaitingComposites.clear()
         seededColumns = false
-        if (staticSections.isNotEmpty()) {
-            val keys = staticSections.keys.iterator()
-            while (keys.hasNext()) pendingStaticLights.put(keys.nextLong(), SectionLights.EMPTY)
-            staticSections.clear()
-            staticVersions.clear()
-            staticRevision++
-        }
+        invalidateStaticSections()
     }
 
     fun onColumnLoad(cx: Int, cz: Int) {
-        val packed = ChunkPos.pack(cx, cz)
-        beColumns.add(packed)
-        dirtyColumns.add(packed)
+        beColumns.add(ChunkPos.pack(cx, cz))
     }
 
     fun onColumnUnload(cx: Int, cz: Int) {
-        val packed = ChunkPos.pack(cx, cz)
-        beColumns.remove(packed)
-        dirtyColumns.remove(packed)
+        beColumns.remove(ChunkPos.pack(cx, cz))
         removeStaticSectionsForColumn(cx, cz)
     }
 
@@ -94,7 +80,6 @@ internal class FeatureScene {
             val chunk = chunkSource.getChunk(cx, cz, false)
             if (chunk == null || chunk is EmptyLevelChunk) {
                 iter.remove()
-                dirtyColumns.remove(packed)
                 removeStaticSectionsForColumn(cx, cz)
             }
         }
@@ -102,7 +87,7 @@ internal class FeatureScene {
 
     fun onBlockChanged(pos: BlockPos) {
         beColumns.add(ChunkPos.pack(pos))
-        dirtyStaticSections.add(SectionPos.asLong(pos))
+        dirtyStillSections.add(SectionPos.asLong(pos))
     }
 
     private val pinnedStaticTextures = IntOpenHashSet()
@@ -111,23 +96,25 @@ internal class FeatureScene {
         if (closedIndices.isEmpty()) return
         textureRevision++
         dynamicEmitters.textureRevision++
-        if (staticSections.isEmpty()) return
-        val iter = staticSections.long2ObjectEntrySet().fastIterator()
+        val iter = stillTextures.long2ObjectEntrySet().fastIterator()
         while (iter.hasNext()) {
             val entry = iter.next()
-            val used = entry.value.textureIndices
-            for (index in closedIndices) {
-                if (used.contains(index)) {
-                    dirtyStaticSections.add(entry.longKey)
-                    break
-                }
-            }
+            if (entry.value.any { it in closedIndices }) dirtyStillSections.add(entry.longKey)
         }
     }
 
+    /** Drops every still section; each is captured again when its terrain section lands. */
     fun invalidateStaticSections() {
-        dirtyColumns.addAll(beColumns)
-        seededColumns = false
+        dirtyStillSections.clear()
+        compositeWaits.clear()
+        stillPackets.values.forEach(SectionBuildPacket::close)
+        stillPackets.clear()
+        val keys = stillTextures.keys.iterator()
+        while (keys.hasNext()) {
+            val key = keys.nextLong()
+            stillPackets.put(key, SectionBuildPacket.empty(key, ALL_FACES_VISIBLE))
+        }
+        stillTextures.clear()
     }
 
     fun update(
@@ -145,14 +132,9 @@ internal class FeatureScene {
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
             if (!seededColumns) {
                 seededColumns = true
-                sections.forEachReachableColumn { cx, cz ->
-                    val packed = ChunkPos.pack(cx, cz)
-                    beColumns.add(packed)
-                    dirtyColumns.add(packed)
-                }
+                sections.forEachReachableColumn { cx, cz -> beColumns.add(ChunkPos.pack(cx, cz)) }
             }
-            refreshDirtyStaticSections(current, capture)
-            syncStaticLights(sections)
+            captureStillSections(current, capture, sections)
         }
 
         val ox = dynamicScratch.originX
@@ -243,7 +225,7 @@ internal class FeatureScene {
         }
 
         pinnedStaticTextures.clear()
-        for (staticStream in staticSections.values) pinnedStaticTextures.addAll(staticStream.textureIndices)
+        for (indices in stillTextures.values) pinnedStaticTextures.addAll(IntArrayList.wrap(indices))
         retireTextures(capture.retireUnusedComposites(pinnedStaticTextures))
     }
 
@@ -256,120 +238,74 @@ internal class FeatureScene {
         }
     }
 
-    private fun refreshDirtyStaticSections(current: ClientLevel, capture: FeatureCapture) {
+    /** Captures the still block entities of every landed, edited or newly textured section into a packet. */
+    private fun captureStillSections(current: ClientLevel, capture: FeatureCapture, sections: TerrainSections) {
+        dirtyStillSections.removeIf { !sections.isMeshed(it) }
+        dirtyStillSections.addAll(sections.landedSections)
+        sections.landedSections.clear()
+        val waits = compositeWaits.entries.iterator()
+        while (waits.hasNext()) {
+            val (key, waiting) = waits.next()
+            if (!capture.isCompositeReady(key)) continue
+            dirtyStillSections.addAll(waiting)
+            waits.remove()
+        }
+        if (dirtyStillSections.isEmpty()) return
         val chunkSource = current.chunkSource
-        if (sectionsAwaitingComposites.isNotEmpty() && capture.hasReadyComposite) {
-            dirtyStaticSections.addAll(sectionsAwaitingComposites)
-            sectionsAwaitingComposites.clear()
-        }
-        if (dirtyColumns.isNotEmpty()) {
-            val colIter = dirtyColumns.longIterator()
-            while (colIter.hasNext()) {
-                val packed = colIter.nextLong()
-                val cx = ChunkPos.getX(packed)
-                val cz = ChunkPos.getZ(packed)
-                val entities = blockEntitiesOf(chunkSource, cx, cz)
-                if (entities == null) {
-                    beColumns.remove(packed)
-                    removeStaticSectionsForColumn(cx, cz)
-                    continue
-                }
-                for (entity in entities) {
-                    if (entity is BeaconBeamOwner || !isStill(current, entity)) continue
-                    dirtyStaticSections.add(SectionPos.asLong(entity.blockPos))
-                }
-            }
-            dirtyColumns.clear()
-        }
-        if (dirtyStaticSections.isEmpty()) return
-        val startNanos = System.nanoTime()
-        val secIter = dirtyStaticSections.longIterator()
-        while (secIter.hasNext()) {
-            val sectionKey = secIter.nextLong()
-            secIter.remove()
-            val cx = SectionPos.x(sectionKey)
-            val sy = SectionPos.y(sectionKey)
-            val cz = SectionPos.z(sectionKey)
-            val entities = blockEntitiesOf(chunkSource, cx, cz)
+        val iter = dirtyStillSections.longIterator()
+        while (iter.hasNext()) {
+            val key = iter.nextLong()
+            val entities = blockEntitiesOf(chunkSource, SectionPos.x(key), SectionPos.z(key))
             if (entities == null) {
-                removeStatic(sectionKey)
+                removeStatic(key)
                 continue
             }
-            val sectionStream = staticSections.get(sectionKey) ?: DirectFeatureStream()
-            sectionStream.begin(sectionKey)
-            val missesBefore = capture.compositeMisses
-            capture.beginWorld(sectionStream, poses = null)
-            try {
-                for (entity in entities) {
-                    if (entity is BeaconBeamOwner || SectionPos.blockToSectionCoord(entity.blockPos.y) != sy) continue
-                    if (!isStill(current, entity)) continue
-                    capture.captureBlockEntity(
-                        entity,
-                        sectionStream.originX,
-                        sectionStream.originY,
-                        sectionStream.originZ,
-                        cullByDistance = false,
-                    )
-                }
-            } finally {
-                capture.endWorld()
-            }
-            if (capture.compositeMisses != missesBefore) sectionsAwaitingComposites.add(sectionKey)
-            if (sectionStream.triangleCount > 0) {
-                staticSections.put(sectionKey, sectionStream)
-                staticVersions.put(sectionKey, ++staticRevision)
-                pendingStaticLights.put(sectionKey, SectionLights.collect(sectionStream))
-            } else {
-                removeStatic(sectionKey)
-            }
-            if (System.nanoTime() - startNanos >= STATIC_REFRESH_BUDGET_NANOS) break
+            captureStill(current, capture, key, entities)
+            for (missed in capture.takeCompositeMisses()) compositeWaits.getOrPut(missed, ::LongOpenHashSet).add(key)
         }
+        dirtyStillSections.clear()
     }
 
-    private fun syncStaticLights(sections: TerrainSections) {
-        val iter = pendingStaticLights.long2ObjectEntrySet().fastIterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            val ordinals = sections.featureLightArena.planOrdinals(entry.longKey, entry.value)
-            val base = sections.featureLightArena.replace(entry.longKey, entry.value)
-            if (ordinals != null) {
-                staticSections[entry.longKey]?.let { stream ->
-                    for (bucket in listOf(stream.opaque, stream.nonOpaque)) {
-                        remapEmitterOrdinals(bucket.quadRecords, bucket.quadCount, ordinals)
-                        remapEmitterOrdinals(bucket.tailRecords, bucket.tailCount, ordinals)
-                    }
-                }
+    private fun captureStill(current: ClientLevel, capture: FeatureCapture, key: Long, entities: Collection<BlockEntity>) {
+        val sy = SectionPos.y(key)
+        stillScratch.begin(key)
+        capture.takeCompositeMisses()
+        capture.beginWorld(stillScratch, poses = null)
+        try {
+            for (entity in entities) {
+                if (entity is BeaconBeamOwner || SectionPos.blockToSectionCoord(entity.blockPos.y) != sy) continue
+                if (!isStill(current, entity)) continue
+                capture.captureBlockEntity(
+                    entity, stillScratch.originX, stillScratch.originY, stillScratch.originZ, cullByDistance = false,
+                )
             }
-            if (base == 0) staticLightBases.remove(entry.longKey) else staticLightBases.put(entry.longKey, base)
+        } finally {
+            capture.endWorld()
         }
-        pendingStaticLights.clear()
+        if (stillScratch.triangleCount == 0) {
+            removeStatic(key)
+            return
+        }
+        val lights = SectionLights.collect(stillScratch)
+        val packet = try {
+            stillGroups.addStream(stillScratch)
+            checkNotNull(stillGroups.pack(key)).stageStill(key, lights)
+        } finally {
+            stillGroups.clear()
+        }
+        stillTextures.put(key, stillScratch.textureIndices.toIntArray())
+        stillPackets.put(key, packet)?.close()
     }
-
-    /** The light id of the first emitter of the static section at [sectionKey], or 0 when it has none. */
-    fun staticLightBase(sectionKey: Long): Int = staticLightBases.get(sectionKey)
 
     private fun removeStaticSectionsForColumn(cx: Int, cz: Int) {
-        if (staticSections.isEmpty()) return
-        var removed = false
-        val iter = staticSections.long2ObjectEntrySet().fastIterator()
-        while (iter.hasNext()) {
-            val key = iter.next().longKey
-            if (SectionPos.x(key) == cx && SectionPos.z(key) == cz) {
-                iter.remove()
-                staticVersions.remove(key)
-                dirtyStaticSections.remove(key)
-                pendingStaticLights.put(key, SectionLights.EMPTY)
-                removed = true
-            }
-        }
-        if (removed) staticRevision++
+        if (stillTextures.isEmpty()) return
+        val keys = stillTextures.keys.toLongArray()
+        for (key in keys) if (SectionPos.x(key) == cx && SectionPos.z(key) == cz) removeStatic(key)
     }
 
     private fun removeStatic(sectionKey: Long) {
-        if (staticSections.remove(sectionKey) == null) return
-        staticVersions.remove(sectionKey)
-        pendingStaticLights.put(sectionKey, SectionLights.EMPTY)
-        staticRevision++
+        if (stillTextures.remove(sectionKey) == null) return
+        stillPackets.put(sectionKey, SectionBuildPacket.empty(sectionKey, ALL_FACES_VISIBLE))?.close()
     }
 
     /** A still block entity has no ticker, so its geometry only changes when its block does. */
@@ -393,19 +329,6 @@ internal class FeatureScene {
         poses.clear()
     }
 
-    val staticSectionCount: Int get() = staticSections.size
-
-    /** The capture version of the static section at [sectionKey], or 0 when it holds no static geometry. */
-    fun staticVersion(sectionKey: Long): Long = staticVersions.get(sectionKey)
-
-    fun forEachStaticSection(visit: (sectionKey: Long, version: Long, stream: DirectFeatureStream) -> Unit) {
-        val iter = staticSections.long2ObjectEntrySet().fastIterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            visit(entry.longKey, staticVersions.get(entry.longKey), entry.value)
-        }
-    }
-
     fun appendDynamic(groups: FeatureGeometryGroups) {
         groups.addStream(stream)
         groups.includePoses(poses)
@@ -417,9 +340,5 @@ internal class FeatureScene {
 
     fun appendViewer(groups: FeatureGeometryGroups) {
         groups.addStream(viewerBody)
-    }
-
-    private companion object {
-        const val STATIC_REFRESH_BUDGET_NANOS = 2_000_000L
     }
 }

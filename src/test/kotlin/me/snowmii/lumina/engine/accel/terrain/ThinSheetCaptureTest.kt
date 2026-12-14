@@ -77,7 +77,7 @@ class ThinSheetCaptureTest {
         lateinit var packed: PackedTriangles
         var recordCount = 0
         captureSectionQuads(region, BlockPos.ZERO, publish = { borrowed ->
-            recordCount = packHwSectionAccel(borrowed).attrs.size / TriangleRecord.UINTS
+            recordCount = packHwSectionAccel(borrowed).recordCount
             packed = PackedTriangles(borrowed.count, borrowed.posUvLight.copyOf(), borrowed.meta.copyOf())
         }) { consumer ->
             consumer.accept(

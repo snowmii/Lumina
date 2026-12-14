@@ -2,7 +2,6 @@ package me.snowmii.lumina.engine.material.opacity
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
-import me.snowmii.lumina.engine.accel.terrain.prepareBlas
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.random.Random
@@ -98,8 +97,7 @@ class OpacityMicromapDataTest {
             writeRecord(attrs, i * TriangleRecord.UINTS, layer)
         }
         val fallback = SectionAccelArrays(FloatArray(27), attrs, 0, 3)
-        val prepared = prepareBlas(fallback)
-        val opacity = OpacityMicromapData.bake(prepared, fallback,
+        val opacity = OpacityMicromapData.bake(fallback,
             mask { x, _ -> if (x < 8) 255 else 0 }, DEVICE_MAX_LEVEL)
         assertEquals(OpacityMicromapData.UNKNOWN, opacity.indices[2], "translucent glass")
     }
@@ -109,10 +107,9 @@ class OpacityMicromapDataTest {
         val attrs = IntArray(TriangleRecord.UINTS)
         writeRecord(attrs, 0, TriangleRecord.LAYER_CUTOUT)
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
-        val prepared = prepareBlas(fallback)
         // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
         for (alpha in listOf(0, 255, 256)) {
-            assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> alpha }, DEVICE_MAX_LEVEL))
+            assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(fallback, mask { _, _ -> alpha }, DEVICE_MAX_LEVEL))
         }
     }
 
@@ -122,14 +119,13 @@ class OpacityMicromapDataTest {
             writeRecord(this, 0, TriangleRecord.LAYER_CUTOUT)
         }
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
-        val prepared = prepareBlas(fallback)
         val atlas = mask { x, _ -> if (x < 8) 255 else 0 }
         Executors.newFixedThreadPool(4).use { workers ->
             val start = CountDownLatch(1)
             val pending = (0 until 8).map {
                 workers.submit<ByteArray> {
                     start.await()
-                    OpacityMicromapData.bake(prepared, fallback, atlas, DEVICE_MAX_LEVEL).triangles.single()
+                    OpacityMicromapData.bake(fallback, atlas, DEVICE_MAX_LEVEL).triangles.single()
                 }
             }
             start.countDown()
@@ -137,7 +133,7 @@ class OpacityMicromapDataTest {
             val expected = OpacityMicromapData.bakeTriangle(atlas, uv, OpacityMicromapData.levelFor(atlas, uv, DEVICE_MAX_LEVEL))
             for (future in pending) assertContentEquals(expected, future.get())
         }
-        val replacement = OpacityMicromapData.bake(prepared, fallback, mask { _, _ -> 255 }, DEVICE_MAX_LEVEL)
+        val replacement = OpacityMicromapData.bake(fallback, mask { _, _ -> 255 }, DEVICE_MAX_LEVEL)
         assertSame(OpacityMicromapData.EMPTY, replacement)
     }
 

@@ -1,13 +1,18 @@
 package me.snowmii.lumina.engine.accel.features
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
+import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
+import me.snowmii.lumina.engine.accel.terrain.SectionBuildPacket
+import me.snowmii.lumina.engine.gi.SectionLights
 import net.minecraft.core.SectionPos
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 
-/** Views the grouped owner data until the source is cleared. */
 /** What a refit keeps: the per-geometry triangle counts and the posed shape behind every posed triangle. */
 internal data class FeatureLayout(val geometries: List<BlasGeometry>, val posedShapes: List<GpuPoseShape?>) {
     companion object {
@@ -31,6 +36,21 @@ internal class FeatureBuildPacket(
         vertices: (offset: Long, size: Long, write: (FloatBuffer) -> Unit) -> Unit,
         records: (offset: Long, size: Long, write: (IntBuffer) -> Unit) -> Unit,
     ) = source.writeCpuUploads(this, vertices, records)
+
+    /** Stages a still section, which the CPU writes whole, as a packet for the section landing step. */
+    fun stageStill(key: Long, lights: SectionLights): SectionBuildPacket {
+        check(posePlans.isEmpty() && particlePlan == null) { "still sections have no GPU-expanded geometry" }
+        return SectionBuildPacket.stage(key, BlasKind.STATIC_FEATURE, geometries, recordBytes, vertexBytes, emitters = source.emitters(),
+            lights = lights) { records, positions ->
+            writeCpuUploads(
+                vertices = { offset, size, write -> write(view(positions, offset, size).asFloatBuffer()) },
+                records = { offset, size, write -> write(view(records, offset, size).asIntBuffer()) },
+            )
+        }
+    }
+
+    private fun view(buffer: ByteBuffer, offset: Long, size: Long): ByteBuffer =
+        buffer.slice(Math.toIntExact(offset), Math.toIntExact(size)).order(ByteOrder.LITTLE_ENDIAN)
 }
 
 internal class FeatureGeometryGroups {
@@ -174,20 +194,33 @@ internal class FeatureGeometryGroups {
         }
     }
 
-    private fun writeGroupRecords(target: IntBuffer, group: MaterialParts) {
-        for (i in 0 until group.parts.size) {
-            val part = group.parts[i]
-            writeRecords(target, part.bucket.quadRecords, part.bucket.quadCount)
-        }
-        for (i in 0 until group.parts.size) {
-            val part = group.parts[i]
-            writeRecords(target, part.bucket.tailRecords, part.bucket.tailCount)
-        }
+    private fun writeGroupRecords(target: IntBuffer, group: MaterialParts) =
+        forEachRecordRun(group) { records, count -> target.put(records, 0, count * TriangleRecord.UINTS) }
+
+    /** The CPU-written records of every group, in the order [writeCpuUploads] lays them out. */
+    private inline fun forEachRecordRun(group: MaterialParts, visit: (records: IntArray, count: Int) -> Unit) {
+        for (part in group.parts) part.bucket.let { if (it.quadCount > 0) visit(it.quadRecords, it.quadCount) }
+        for (part in group.parts) part.bucket.let { if (it.tailCount > 0) visit(it.tailRecords, it.tailCount) }
     }
 
-    private fun writeRecords(target: IntBuffer, records: IntArray, count: Int) {
-        if (count == 0) return
-        target.put(records, 0, count * TriangleRecord.UINTS)
+    /** Record index and emission word of every glowing CPU-written record, in pairs. */
+    fun emitters(): IntArray {
+        val pairs = IntArrayList()
+        var recordBase = 0
+        for (group in activeGroups) {
+            var record = recordBase
+            forEachRecordRun(group) { records, count ->
+                for (index in 0 until count) {
+                    val base = index * TriangleRecord.UINTS
+                    if (TriangleRecord.emitterOrdinal(records, base) == 0) continue
+                    pairs.add(record + index)
+                    pairs.add(TriangleRecord.emissionWord(records, base))
+                }
+                record += count
+            }
+            recordBase += Math.toIntExact(group.recordBytes / TriangleRecord.BYTES)
+        }
+        return pairs.toIntArray()
     }
 
     private fun writePositions(

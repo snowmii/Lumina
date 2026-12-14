@@ -3,15 +3,12 @@ package me.snowmii.lumina.engine.accel.terrain
 import me.snowmii.lumina.engine.accel.AccelResources
 import me.snowmii.lumina.engine.accel.BlasBatch
 import me.snowmii.lumina.engine.accel.BlasBuild
-import me.snowmii.lumina.engine.accel.BlasKind
-import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.PooledBlas
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.closingOnFailure
-import me.snowmii.lumina.engine.gi.remapEmitterOrdinals
 import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import me.snowmii.lumina.engine.material.opacity.opacityExtension
-import me.snowmii.lumina.engine.material.opacity.stage
+import me.snowmii.lumina.engine.material.opacity.build
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.CompactedSizeQueries
@@ -19,6 +16,7 @@ import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleBlasBuild
 import me.snowmii.lumina.vk.accel.compactAccelerationStructure
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
+import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -46,6 +44,45 @@ internal class TerrainBlas(
         micromap?.close()
         records.close()
     }
+}
+
+internal class StagedBlas(
+    val acceleration: AccelerationStructure,
+    val storage: GpuBufferPool.Slice,
+    val records: GpuBufferPool.Slice,
+    val micromap: OpacityMicromap?,
+    val build: BlasBuild,
+)
+
+/**
+ * The one landing step for a section packet, terrain or still block entities: creates the BLAS at the packet's size
+ * and records the copies out of its staging; the BLAS and the packet's micromap are added to [owned].
+ */
+internal fun AccelResources.stageSectionBlas(
+    commandBuffer: VkCommandBuffer, packet: SectionBuildPacket, storagePool: GpuBufferPool,
+    owned: MutableList<AutoCloseable>,
+): StagedBlas {
+    val sizing = packet.sizing
+    val kind = packet.kind
+    val records = records.allocate(packet.recordBytes, TriangleRecord.DEVICE_ALIGNMENT).also(owned::add)
+    val created = createBlas(storagePool, sizing.storageBytes, owned)
+    val scratch = transient.allocate(sizing.scratchBytes, scratchAlignment).address
+    val positions = transient.allocate(packet.vertexBytes, Float.SIZE_BYTES.toLong())
+    val staging = packet.stagingHandle
+    val micromap = packet.takeMicromap()?.also(owned::add)
+    commandBuffer.copyBuffer(staging, records.handle, packet.recordBytes)
+    commandBuffer.copyBuffer(staging, positions.buffer.handle(), packet.vertexBytes, packet.positionsOffset, positions.offset)
+    val opacity = micromap?.let {
+        val input = transient.allocate(packet.opacity.uploadBytes, OpacityMicromapData.ALIGNMENT)
+        commandBuffer.copyBuffer(staging, input.buffer.handle(), packet.opacity.uploadBytes, packet.opacityOffset, input.offset)
+        it.build(packet.opacity, input.address, scratch)
+    }
+    frame.stagedBytes += packet.stagedBytes
+    val extension = opacity?.let { opacityExtension(packet.opacity, it.handle, it.indicesAddress) }
+    val input = TriangleBlasBuild(
+        created.acceleration.handle(), packet.geometries, positions.address, scratch, kind.flags, extension,
+    )
+    return StagedBlas(created.acceleration, created.storage, records, micromap, BlasBuild(kind, input, opacity))
 }
 
 internal class TerrainBuild(
@@ -86,6 +123,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         for ((section, packet) in ready) {
             if (packet.empty) {
                 sections.land(section, null, packet)
+                packet.close()
                 continue
             }
             try {
@@ -114,6 +152,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
             val section = build.section
             if (section.blas == null) firstBuilds++ else rebuilds++
             sections.land(section, build.blas, build.packet)
+            resources.closeAfterCopy(build.packet)
         }
     }
 
@@ -168,39 +207,13 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         section: TerrainSections.Section,
         packet: SectionBuildPacket,
     ): TerrainBuild {
-        val prepared = packet.prepared
-        val attrs = packet.attrs
-        val remappedOrdinals = sections.lightArena.planOrdinals(section.key, packet.lights)
+        sections.lightArena.planOrdinals(section.key, packet.lights)?.let(packet::remapEmitters)
         return closingOnFailure { owned ->
-            val micromap = if (!BlasSizer.micromapsEnabled || packet.opacity.indices.isEmpty()) null
-                else OpacityMicromap.create(resources.device, packet.opacity.levelUsage)
-                    .also(owned::add)
-            val sizing = if (micromap == null) packet.sizing
-                else BlasSizer.querySizing(prepared.geometries, opacity = packet.opacity, micromapHandle = micromap.handle)
-            val recordBytes = attrs.size * Int.SIZE_BYTES.toLong()
-            val records = resources.records.allocate(maxOf(recordBytes, TriangleRecord.BYTES.toLong()),
-                TriangleRecord.DEVICE_ALIGNMENT).also(owned::add)
-            val created = resources.createBlas(resources.uncompactedStorage, sizing.storageBytes, owned)
-            val scratch = resources.transient.allocate(sizing.scratchBytes, resources.scratchAlignment).address
-            val positions = resources.transient.allocate(prepared.vertices.size * Float.SIZE_BYTES.toLong(), Float.SIZE_BYTES.toLong())
-            val uploadAttrs = if (remappedOrdinals == null) attrs else attrs.copyOf().also {
-                remapEmitterOrdinals(it, it.size / TriangleRecord.UINTS, remappedOrdinals)
-            }
-            resources.upload(commandBuffer, records.handle, 0L, recordBytes) { it.asIntBuffer().put(uploadAttrs) }
-            resources.upload(commandBuffer, positions.buffer.handle(), positions.offset, positions.size) {
-                it.asFloatBuffer().put(prepared.vertices)
-            }
-            val opacity = micromap?.stage(packet.opacity, scratch) { size, fill ->
-                resources.uploadTransient(commandBuffer, size, OpacityMicromapData.ALIGNMENT, fill)
-            }
-            val blas = TerrainBlas(created.acceleration, created.storage, records, prepared.geometries, micromap,
+            val staged = resources.stageSectionBlas(commandBuffer, packet, resources.uncompactedStorage, owned)
+            val blas = TerrainBlas(staged.acceleration, staged.storage, staged.records, packet.geometries, staged.micromap,
                 packet.glass, resources.blases::remove)
             resources.blases += blas
-            val extension = opacity?.let { opacityExtension(packet.opacity, it.handle, it.indicesAddress) }
-            val input = TriangleBlasBuild(
-                blas.handle, blas.geometries, positions.address, scratch, BlasKind.TERRAIN.flags, extension,
-            )
-            TerrainBuild(section, blas, packet, BlasBuild(BlasKind.TERRAIN, input, opacity))
+            TerrainBuild(section, blas, packet, staged.build)
         }
     }
 

@@ -4,7 +4,6 @@ import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.accel.terrain.cornerRainReach
 import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
-import me.snowmii.lumina.engine.accel.terrain.prepareBlas
 import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
 import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
@@ -61,10 +60,10 @@ class SectionAccelArraysTest {
                 TriangleRecord.emitterOrdinal(shared.attrs, shared.recordOffset(primitive)))
         }
         val mask = AtlasAlphaMask(2, 2, intArrayOf(0xFF, 0xFF0000))
-        val referenceOpacity = OpacityMicromapData.bake(prepareBlas(reference), reference, mask, 12)
-        val sharedOpacity = OpacityMicromapData.bake(prepareBlas(shared), shared, mask, 12)
+        val referenceOpacity = OpacityMicromapData.bake(reference, mask, 12)
+        val sharedOpacity = OpacityMicromapData.bake(shared, mask, 12)
         assertContentEquals(referenceOpacity.indices, sharedOpacity.indices)
-        assertEquals(referenceOpacity.geometryUsage.map { it.toList() }, sharedOpacity.geometryUsage.map { it.toList() })
+        assertEquals(referenceOpacity.layout.geometryUsage.map { it.toList() }, sharedOpacity.layout.geometryUsage.map { it.toList() })
     }
 
     @Test

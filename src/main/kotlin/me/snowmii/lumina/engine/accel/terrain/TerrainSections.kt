@@ -92,11 +92,6 @@ internal inline fun nearestSectionRequests(
     return if (count == limit) selected else selected.copyOf(count)
 }
 
-private val SectionBuildPacket.payloadBytes: Long
-    get() = prepared.vertices.size * Float.SIZE_BYTES.toLong() +
-        (attrs.size.toLong() + opacity.indices.size + opacity.geometryUsage.sumOf { it.size }) * Int.SIZE_BYTES +
-        lights.payloadBytes + opacity.geometryEnabled.size + opacity.dataBytes
-
 /**
  * Render-thread table of non-air terrain sections and their active TLAS instances.
  * Workers only post [MeshResult]s.
@@ -149,10 +144,13 @@ class TerrainSections {
     internal val retired = ArrayList<TerrainBlas>()
     /** Sections whose meshed geometry an edit replaced or removed since the world grid last consumed them. */
     internal val editedSections = LongOpenHashSet()
+    /** Sections that landed, empty or not, since the feature scene last captured their still block entities. */
+    internal val landedSections = LongOpenHashSet()
     var sceneRevision = 0L
         private set
 
     internal fun section(key: Long): Section? = sections[key]
+    internal fun isMeshed(key: Long): Boolean = sections[key]?.meshed == true
     internal fun slot(slot: Int): Section? = slots[slot]
     internal fun sectionState(key: Long): SectionState? = sections[key]?.state
 
@@ -382,13 +380,15 @@ class TerrainSections {
         return ready.mapNotNull { sections[it] }.sortedWith(nearestFirst(camera))
     }
 
-    /** Swaps [section] to its built BLAS, or to no instance when [blas] is null (an empty mesh). */
+    /** Swaps [section] to its built BLAS, or to no instance when [blas] is null (an empty mesh); the caller keeps [packet]. */
     internal fun land(section: Section, blas: TerrainBlas?, packet: SectionBuildPacket = requireNotNull(section.ready)) {
+        if (section.ready === packet) section.ready = null
         section.blas?.let(retired::add)
         section.blas = blas
         if (section.meshed || section.edited) editedSections.add(section.key)
         section.edited = false
         section.meshed = true
+        landedSections.add(section.key)
         section.visibilityMask = packet.visibilityMask
         if (hasRayVisibility) {
             section.rayHitSeen = true
@@ -452,25 +452,33 @@ class TerrainSections {
     }
 
     internal fun queuedPacketBytes(): Long {
-        var bytes = inbox.sumOf { it.packet?.payloadBytes ?: 0L }
+        var bytes = inbox.sumOf { it.packet?.stagedBytes ?: 0L }
         val iterator = ready.iterator()
-        while (iterator.hasNext()) bytes += sections[iterator.nextLong()]?.ready?.payloadBytes ?: 0L
+        while (iterator.hasNext()) bytes += sections[iterator.nextLong()]?.ready?.stagedBytes ?: 0L
         return bytes
     }
 
     private fun accept(result: MeshResult) {
-        val section = sections[result.key] ?: return
-        if (section.request == 0L || section.request != result.request) return
+        val section = sections[result.key]
+        if (section == null || section.request == 0L || section.request != result.request) {
+            result.packet?.close()
+            return
+        }
         val packet = result.packet ?: return demote(section)
         section.ready = packet
         ready.add(section.key)
     }
 
     private fun request(section: Section) {
+        dropReady(section)
         section.request = ++nextRequest
+        toSubmit.add(section.key)
+    }
+
+    private fun dropReady(section: Section) {
+        section.ready?.close()
         section.ready = null
         ready.remove(section.key)
-        toSubmit.add(section.key)
     }
 
     private fun rerequest(key: Long) {
@@ -580,8 +588,7 @@ class TerrainSections {
 
     private fun cancelRequest(section: Section) {
         section.request = 0L
-        section.ready = null
-        ready.remove(section.key)
+        dropReady(section)
         toSubmit.remove(section.key)
     }
 
@@ -605,7 +612,10 @@ class TerrainSections {
     }
 
     private fun clearSections() {
-        for (section in sections.values) section.blas?.let(retired::add)
+        for (section in sections.values) {
+            section.blas?.let(retired::add)
+            section.ready?.close()
+        }
         sections.clear()
         slots = arrayOfNulls(0)
         instanceCount = 0
@@ -616,6 +626,7 @@ class TerrainSections {
         lightArena.clear()
         frontierChanges.clear()
         editedSections.clear()
+        landedSections.clear()
         reachableColumns.clear()
         cameraSection = null
         hasRayVisibility = false

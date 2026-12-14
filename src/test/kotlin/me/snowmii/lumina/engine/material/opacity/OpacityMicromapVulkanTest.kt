@@ -135,18 +135,18 @@ class OpacityMicromapVulkanTest {
                 val levelUsage = IntArray(level + 1).also { it[level] = 1 }
                 val opacity = OpacityMicromapData(intArrayOf(0), listOf(baked), listOf(levelUsage), booleanArrayOf(true))
                 val geometryLayout = listOf(BlasGeometry(1, opaque = false))
-                BlasSizer.querySizing(geometryLayout, opacity = opacity)
+                BlasSizer.querySizing(geometryLayout, opacity = opacity.layout)
                 val micromaps = List(2) {
-                    OpacityMicromap.create(device, opacity.levelUsage)
+                    OpacityMicromap.create(device, opacity.layout.levelUsage)
                         .also { cleanup.addFirst(it::close) }
                 }
-                val sizing = BlasSizer.querySizing(geometryLayout, opacity = opacity, micromapHandle = micromaps[0].handle)
+                val sizing = BlasSizer.querySizing(geometryLayout, opacity = opacity.layout, micromapHandle = micromaps[0].handle)
                 val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), scratchAlignment)
-                val micromapSizes = queryMicromapSizing(device, opacity.levelUsage)
+                val micromapSizes = queryMicromapSizing(device, opacity.layout.levelUsage)
                 val secondScratch = alloc(maxOf(micromapSizes.scratchBytes, 1L), scratchAlignment)
                 val micromapBuilds = listOf(
-                    micromaps[0].stage(opacity, scratch.deviceAddress(), ::upload),
-                    micromaps[1].stage(opacity, secondScratch.deviceAddress(), ::upload),
+                    micromaps[0].build(opacity.layout, upload(opacity.layout.uploadBytes, opacity::write), scratch.deviceAddress()),
+                    micromaps[1].build(opacity.layout, upload(opacity.layout.uploadBytes, opacity::write), secondScratch.deviceAddress()),
                 )
                 val vertices = upload(36L) { it.asFloatBuffer().put(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)) }
                 cmd.barrierAfterTransfer()
@@ -176,9 +176,9 @@ class OpacityMicromapVulkanTest {
                 fun scene(micromap: OpacityMicromap.Build?, synchronize: Boolean = true): AccelerationStructure {
                     val geometries = VkAccelerationStructureGeometryKHR.calloc(1, stack)
                     fillTriangleGeometry(stack, geometries[0], vertices, TerrainLayout.VERTEX_BYTES, 2, false)
-                    if (micromap != null && opacity.geometryEnabled.getOrElse(0) { false }) {
+                    if (micromap != null && opacity.layout.geometryEnabled.getOrElse(0) { false }) {
                         geometries[0].geometry().triangles().attachOpacityMicromap(
-                            stack, opacity.geometryUsage[0], micromap.handle, micromap.indicesAddress,
+                            stack, opacity.layout.geometryUsage[0], micromap.handle, micromap.indicesAddress,
                         )
                     }
                     val blas = build(geometries, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, synchronize)

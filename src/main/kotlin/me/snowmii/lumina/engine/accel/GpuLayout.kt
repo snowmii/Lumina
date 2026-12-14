@@ -108,10 +108,20 @@ object TriangleRecord {
     internal fun emitterOrdinal(words: IntArray, base: Int): Int = words[base + EMISSION_WORD] ushr Short.SIZE_BITS
 
     internal fun setEmitterOrdinal(words: IntArray, base: Int, ordinal: Int) {
-        require(ordinal in 0..HALF_WORD_MASK)
         val offset = base + EMISSION_WORD
-        words[offset] = (words[offset] and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
+        words[offset] = withEmitterOrdinal(words[offset], ordinal)
     }
+
+    internal fun emissionWord(words: IntArray, base: Int): Int = words[base + EMISSION_WORD]
+
+    /** The emission word [word] with its light ordinal replaced by [ordinal]. */
+    internal fun withEmitterOrdinal(word: Int, ordinal: Int): Int {
+        require(ordinal in 0..HALF_WORD_MASK)
+        return (word and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
+    }
+
+    /** Byte offset of record [record]'s emission word in a record array. */
+    internal fun emissionByteOffset(record: Int): Int = (record * UINTS + EMISSION_WORD) * Int.SIZE_BYTES
 
     internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int {
         if (!sharedSecond) return words[base + corner]

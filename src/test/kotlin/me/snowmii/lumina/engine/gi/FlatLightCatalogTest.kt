@@ -115,8 +115,6 @@ class FlatLightCatalogTest {
         }.borrowHw())
         val edited = SectionLights.collect(section, editedAccel)
         val ordinals = arena.planOrdinals(section, edited)
-        assertTrue(ordinals != null)
-        remapEmitterOrdinals(editedAccel.attrs, editedAccel.attrs.size / TriangleRecord.UINTS, ordinals)
         val rebuiltBase = arena.replace(section, edited)
 
         assertEquals(base, rebuiltBase)
@@ -126,8 +124,7 @@ class FlatLightCatalogTest {
         assertEquals(0, arena.slots.generation(rebuiltBase + survivingSlot))
         assertTrue(addedSlot != survivingSlot)
         assertEquals(1, arena.slots.generation(rebuiltBase + addedSlot))
-        assertEquals(survivingSlot + 1, TriangleRecord.emitterOrdinal(editedAccel.attrs, editedAccel.recordOffset(0)))
-        assertEquals(addedSlot + 1, TriangleRecord.emitterOrdinal(editedAccel.attrs, editedAccel.recordOffset(2)))
+        assertContentEquals(intArrayOf(survivingSlot + 1, addedSlot + 1), ordinals)
     }
 
     @Test

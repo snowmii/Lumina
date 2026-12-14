@@ -1,15 +1,22 @@
 package me.snowmii.lumina.engine.accel.terrain
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
+import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.BlasSizing
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
+import me.snowmii.lumina.engine.material.opacity.OpacityLayout
 import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleRange
+import me.snowmii.lumina.vk.memory.DeviceBuffer
 import net.minecraft.client.renderer.chunk.VisibilitySet
+import org.lwjgl.vulkan.VK10
 import net.minecraft.core.Direction
+import java.nio.ByteBuffer
 import java.util.*
 
 data class SectionAccelArrays(
@@ -19,6 +26,13 @@ data class SectionAccelArrays(
     val nonOpaqueQuadCount: Int = 0,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
+    val recordCount: Int get() = triangleCount - opaqueQuadCount - nonOpaqueQuadCount
+
+    internal val geometries: List<BlasGeometry>
+        get() = buildList {
+            if (opaqueTriCount > 0) add(BlasGeometry(opaqueTriCount, true, opaqueQuadCount))
+            if (nonOpaqueTriCount > 0) add(BlasGeometry(nonOpaqueTriCount, false, nonOpaqueQuadCount))
+        }
 
     internal fun recordOffset(triangle: Int): Int {
         if (triangle < opaqueTriCount) return recordIndex(triangle, opaqueQuadCount) * TriangleRecord.UINTS
@@ -43,7 +57,6 @@ data class SectionAccelArrays(
     }
 
     fun mayContainGlass(): Boolean {
-        if (attrs.isEmpty()) return true
         for (t in opaqueTriCount until triangleCount) {
             if (flags(t) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT) return true
         }
@@ -52,6 +65,7 @@ data class SectionAccelArrays(
 
     companion object {
         val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0)
+        const val POSITION_FLOATS = (TerrainLayout.TRIANGLE_VERTEX_BYTES / Float.SIZE_BYTES).toInt()
     }
 }
 
@@ -65,34 +79,41 @@ internal data class BlasGeometry(
     val recordBytes: Long get() = (triangleCount - quadCount) * TriangleRecord.BYTES.toLong()
 }
 
-internal class PreparedBlas(val vertices: FloatArray, val geometries: List<BlasGeometry>) {
-    val triangleCount: Int get() = geometries.sumOf { it.triangleCount }
-}
-
-internal fun prepareBlas(accel: SectionAccelArrays): PreparedBlas {
-    val geometries = buildList {
-        if (accel.opaqueTriCount > 0) add(BlasGeometry(accel.opaqueTriCount, true, accel.opaqueQuadCount))
-        if (accel.nonOpaqueTriCount > 0) add(BlasGeometry(accel.nonOpaqueTriCount, false, accel.nonOpaqueQuadCount))
-    }
-    return PreparedBlas(accel.vertices, geometries)
-}
-
+/** One mesher worker's reused arrays: the section is packed and read here, then written once into its packet. */
 internal class SectionPackScratch {
     var records = IntArray(0)
+        private set
+    var vertices = FloatArray(0)
+        private set
+    var attrs = IntArray(0)
         private set
     val sharedStarts = BitSet()
     val normal = FloatArray(3)
     val retainedBytes: Long
-        get() = records.size * Int.SIZE_BYTES.toLong() +
+        get() = (records.size.toLong() + vertices.size + attrs.size) * Int.SIZE_BYTES +
             sharedStarts.size() / Byte.SIZE_BITS + normal.size * Float.SIZE_BYTES
 
     fun recordsFor(triangleCount: Int): IntArray {
-        val needed = triangleCount * TriangleRecord.UINTS
-        if (records.size < needed) records = IntArray(maxOf(needed, records.size * 2))
+        records = grown(records, triangleCount * TriangleRecord.UINTS)
         return records
     }
+
+    fun verticesFor(triangleCount: Int): FloatArray {
+        val needed = triangleCount * SectionAccelArrays.POSITION_FLOATS
+        if (vertices.size < needed) vertices = FloatArray(maxOf(needed, vertices.size * 2))
+        return vertices
+    }
+
+    fun attrsFor(recordCount: Int): IntArray {
+        attrs = grown(attrs, recordCount * TriangleRecord.UINTS)
+        return attrs
+    }
+
+    private fun grown(array: IntArray, needed: Int): IntArray =
+        if (array.size >= needed) array else IntArray(maxOf(needed, array.size * 2))
 }
 
+/** Packs, bakes and collects a section in [scratch] on the calling worker, then stages it for the render thread. */
 internal fun packSectionBuild(
     key: Long,
     packed: PackedTriangles,
@@ -100,15 +121,12 @@ internal fun packSectionBuild(
     scratch: SectionPackScratch = SectionPackScratch(),
 ): SectionBuildPacket {
     val accel = packHwSectionAccel(packed, scratch)
-    val prepared = prepareBlas(accel)
+    if (accel.triangleCount == 0) return SectionBuildPacket.empty(key, visibilityMask)
     val micromapLevel = BlasSizer.maxMicromapLevel
-    val opacity = if (accel.triangleCount == 0 || micromapLevel == 0) OpacityMicromapData.EMPTY
-    else OpacityMicromapData.bake(prepared, accel, AtlasAlphaMask.current, micromapLevel)
-    val sizing = BlasSizer.querySizing(prepared.geometries, opacity = opacity)
-    return SectionBuildPacket(
-        key, accel.attrs, prepared, sizing, opacity, SectionLights.collect(key, accel),
-        glass = accel.triangleCount != 0 && accel.mayContainGlass(), visibilityMask = visibilityMask,
-    )
+    val opacity = if (micromapLevel == 0) OpacityMicromapData.EMPTY
+    else OpacityMicromapData.bake(accel, AtlasAlphaMask.current, micromapLevel)
+    val lights = SectionLights.collect(key, accel)
+    return SectionBuildPacket.stage(key, accel, opacity, lights, accel.mayContainGlass(), visibilityMask)
 }
 
 internal fun packHwSectionAccel(
@@ -158,8 +176,8 @@ internal fun packHwSectionAccel(
             if (opaque) opaqueQuads++ else nonOpaqueQuads++
         }
     }
-    val vertices = FloatArray(packed.count * 9)
-    val attrs = IntArray((packed.count - opaqueQuads - nonOpaqueQuads) * TriangleRecord.UINTS)
+    val vertices = scratch.verticesFor(packed.count)
+    val attrs = scratch.attrsFor(packed.count - opaqueQuads - nonOpaqueQuads)
     val accel = SectionAccelArrays(vertices, attrs, opaqueCount, packed.count - opaqueCount, opaqueQuads, nonOpaqueQuads)
     var opaquePrefix = 0
     var opaqueTail = opaqueQuads * 2
@@ -173,7 +191,8 @@ internal fun packHwSectionAccel(
         } else {
             if (paired) nonOpaquePrefix++ else nonOpaqueTail++
         }
-        System.arraycopy(d, i * PackedTriangles.FLOATS_PER_TRI, vertices, out * 9, 9)
+        System.arraycopy(d, i * PackedTriangles.FLOATS_PER_TRI, vertices, out * SectionAccelArrays.POSITION_FLOATS,
+            SectionAccelArrays.POSITION_FLOATS)
         if (!sharedSecond) {
             System.arraycopy(triangles, i * TriangleRecord.UINTS, attrs, accel.recordOffset(out), TriangleRecord.UINTS)
         }
@@ -204,15 +223,120 @@ internal fun hasAnyVisibilityTo(mask: Long, face: Direction): Boolean {
     return false
 }
 
-internal class SectionBuildPacket(
+/**
+ * A section ready to land: its records, positions and micromap input written once into [staging], plus what sizing,
+ * building and landing need. Whoever drops it closes it; closing frees the staging buffer.
+ */
+internal class SectionBuildPacket private constructor(
     val key: Long,
-    val attrs: IntArray,
-    val prepared: PreparedBlas,
+    private val staging: DeviceBuffer?,
+    val geometries: List<BlasGeometry>,
+    val recordBytes: Long,
+    val vertexBytes: Long,
+    val opacity: OpacityLayout,
+    private var micromap: OpacityMicromap?,
+    val kind: BlasKind,
     val sizing: BlasSizing,
-    val opacity: OpacityMicromapData,
+    /** Record index and emission word of every glowing record, in pairs. */
+    private val emitters: IntArray,
     val lights: SectionLights,
-    val glass: Boolean = false,
-    val visibilityMask: Long = ALL_FACES_VISIBLE,
-) {
-    val empty: Boolean get() = prepared.triangleCount == 0
+    val glass: Boolean,
+    val visibilityMask: Long,
+) : AutoCloseable {
+    var closed = false
+        private set
+    val empty: Boolean get() = staging == null
+    val stagedBytes: Long get() = staging?.size() ?: 0L
+    val positionsOffset: Long get() = recordBytes
+    val opacityOffset: Long get() = recordBytes + vertexBytes
+    val stagingHandle: Long
+        get() {
+            check(!closed) { "section packet already closed" }
+            return checkNotNull(staging) { "empty section packet has no staging" }.handle()
+        }
+
+    /** Moves each glowing record from light ordinal n to `ordinals[n - 1]`, writing only the changed words. */
+    fun remapEmitters(ordinals: IntArray) {
+        check(!closed) { "section packet already closed" }
+        val host = checkNotNull(staging).mapped()
+        for (pair in emitters.indices step 2) {
+            val word = emitters[pair + 1]
+            val ordinal = word ushr Short.SIZE_BITS
+            if (ordinal !in 1..ordinals.size) continue
+            host.putInt(TriangleRecord.emissionByteOffset(emitters[pair]), TriangleRecord.withEmitterOrdinal(word, ordinals[ordinal - 1]))
+        }
+    }
+
+    /** Hands the micromap to the BLAS that lands from this packet; the packet no longer closes it. */
+    fun takeMicromap(): OpacityMicromap? = micromap.also { micromap = null }
+
+    override fun close() {
+        closed = true
+        staging?.close()
+        micromap?.close()
+        micromap = null
+    }
+
+    companion object {
+        fun empty(key: Long, visibilityMask: Long) = SectionBuildPacket(
+            key, null, emptyList(), 0L, 0L, OpacityLayout.EMPTY, null, BlasKind.TERRAIN, BlasSizing.EMPTY, IntArray(0), SectionLights.EMPTY,
+            false, visibilityMask,
+        )
+
+        fun stage(
+            key: Long, accel: SectionAccelArrays, opacity: OpacityMicromapData, lights: SectionLights, glass: Boolean,
+            visibilityMask: Long,
+        ): SectionBuildPacket {
+            val recordWords = accel.recordCount * TriangleRecord.UINTS
+            val positionFloats = accel.triangleCount * SectionAccelArrays.POSITION_FLOATS
+            return stage(
+                key, BlasKind.TERRAIN, accel.geometries, recordWords * Int.SIZE_BYTES.toLong(), positionFloats * Float.SIZE_BYTES.toLong(),
+                opacity, emitters(accel), lights, glass, visibilityMask,
+            ) { records, positions ->
+                records.asIntBuffer().put(accel.attrs, 0, recordWords)
+                positions.asFloatBuffer().put(accel.vertices, 0, positionFloats)
+            }
+        }
+
+        /**
+         * Allocates staging and creates the micromap, then sizes the BLAS with it; [write] fills the records and the
+         * positions, each a little-endian view of its own range. Everything here is safe off the render thread.
+         */
+        fun stage(
+            key: Long, kind: BlasKind, geometries: List<BlasGeometry>, recordBytes: Long, vertexBytes: Long,
+            opacity: OpacityMicromapData = OpacityMicromapData.EMPTY, emitters: IntArray = IntArray(0),
+            lights: SectionLights = SectionLights.EMPTY, glass: Boolean = false, visibilityMask: Long = ALL_FACES_VISIBLE,
+            write: (records: ByteBuffer, positions: ByteBuffer) -> Unit,
+        ): SectionBuildPacket {
+            val staging = BlasSizer.createStaging(recordBytes + vertexBytes + opacity.layout.uploadBytes)
+            var micromap: OpacityMicromap? = null
+            try {
+                write(staging.mapped(0L, recordBytes), staging.mapped(recordBytes, vertexBytes))
+                if (!opacity.layout.isEmpty) {
+                    opacity.write(staging.mapped(recordBytes + vertexBytes, opacity.layout.uploadBytes))
+                    micromap = BlasSizer.createMicromap(opacity.layout)
+                }
+                val sizing = BlasSizer.querySizing(geometries, kind, opacity.layout, micromap?.handle ?: VK10.VK_NULL_HANDLE)
+                return SectionBuildPacket(
+                    key, staging, geometries, recordBytes, vertexBytes, opacity.layout, micromap, kind, sizing, emitters, lights,
+                    glass, visibilityMask,
+                )
+            } catch (failure: Throwable) {
+                micromap?.close()
+                staging.close()
+                throw failure
+            }
+        }
+
+        private fun emitters(accel: SectionAccelArrays): IntArray {
+            val pairs = IntArrayList()
+            for (record in 0 until accel.recordCount) {
+                val base = record * TriangleRecord.UINTS
+                if (TriangleRecord.emitterOrdinal(accel.attrs, base) == 0) continue
+                pairs.add(record)
+                pairs.add(TriangleRecord.emissionWord(accel.attrs, base))
+            }
+            return pairs.toIntArray()
+        }
+    }
 }

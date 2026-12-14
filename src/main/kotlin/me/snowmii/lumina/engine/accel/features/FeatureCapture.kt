@@ -201,8 +201,8 @@ internal class FeatureCapture {
         for (index in 0 until worldEntities.size) visit(worldEntities[index])
     }
 
-    val compositeMisses: Long get() = textures?.compositeMisses ?: 0L
-    val hasReadyComposite: Boolean get() = textures?.hasReadyComposite == true
+    fun takeCompositeMisses(): List<Any> = textures?.takeCompositeMisses() ?: emptyList()
+    fun isCompositeReady(key: Any): Boolean = textures?.isCompositeReady(key) != false
 
     fun retireUnusedComposites(pinnedIndices: IntOpenHashSet? = null): IntArray =
         checkNotNull(textures).retireUnusedComposites(pinnedIndices)

@@ -162,10 +162,6 @@ private class BlockFaces(private val anchor: BlockPos) {
 }
 
 internal class SectionLights(val lights: List<SurfaceLight>) {
-    val payloadBytes: Long get() = lights.sumOf {
-        (GPU_LIGHT_WORDS + it.quadCount.toLong() * GPU_QUAD_WORDS) * Int.SIZE_BYTES
-    }
-
     companion object {
         val EMPTY = SectionLights(emptyList())
 
@@ -470,16 +466,6 @@ internal class StaticLightArena(val slots: LightSlots) {
             changed.add(entry.longKey)
         }
         sections.clear()
-    }
-}
-
-internal fun remapEmitterOrdinals(words: IntArray, recordCount: Int, ordinals: IntArray) {
-    for (record in 0 until recordCount) {
-        val base = record * TriangleRecord.UINTS
-        val oldOrdinal = TriangleRecord.emitterOrdinal(words, base)
-        if (oldOrdinal in 1..ordinals.size) {
-            TriangleRecord.setEmitterOrdinal(words, base, ordinals[oldOrdinal - 1])
-        }
     }
 }
 

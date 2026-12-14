@@ -1,10 +1,6 @@
 package me.snowmii.lumina.engine.accel.terrain
 
 import it.unimi.dsi.fastutil.longs.LongArrayList
-import me.snowmii.lumina.engine.accel.BlasSizing
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.gi.SectionLights
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
 import net.minecraft.client.renderer.chunk.VisibilitySet
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -60,21 +56,27 @@ class TerrainSectionsTest {
     }
 
     @Test
-    fun packetBytesMoveFromInboxToReadyWithoutBeingCountedTwice() {
+    fun everyPacketTheTableDropsIsClosed() {
         val sections = TerrainSections()
         val section = requestedSection(sections)
-        val attrs = IntArray(TriangleRecord.UINTS)
-        val vertices = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)
-        val packet = SectionBuildPacket(key, attrs, PreparedBlas(vertices, listOf(BlasGeometry(1, true))),
-            BlasSizing.EMPTY, OpacityMicromapData.EMPTY, SectionLights.EMPTY)
-        val bytes = attrs.size * Int.SIZE_BYTES.toLong() + vertices.size * Float.SIZE_BYTES.toLong()
+        val stale = section.request
+        val replaced = emptyMesh()
+        sections.deliver(stale, replaced)
+        sections.markSectionEdited(key, onlyAir = false)
+        assertTrue(replaced.closed, "a re-request drops the ready packet")
 
-        sections.post(MeshResult(key, section.request, packet))
-        assertEquals(bytes, sections.queuedPacketBytes())
-        sections.acceptResults()
-        assertEquals(bytes, sections.queuedPacketBytes())
+        val late = emptyMesh()
+        sections.deliver(stale, late)
+        assertTrue(late.closed, "a stale result is dropped on arrival")
+
+        val removed = emptyMesh()
+        sections.deliver(section.request, removed)
         sections.refresh(key, onlyAir = true)
-        assertEquals(0L, sections.queuedPacketBytes())
+        assertTrue(removed.closed, "a removed section drops its packet")
+
+        val orphan = emptyMesh()
+        sections.deliver(section.request, orphan)
+        assertTrue(orphan.closed, "a result for a missing section is dropped")
     }
 
     @Test

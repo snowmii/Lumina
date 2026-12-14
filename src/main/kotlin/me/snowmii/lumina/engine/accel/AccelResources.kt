@@ -70,6 +70,7 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
         timedGrowth("staging") { DeviceBuffer.createStaging(device, it) },
         { 0L },
     )
+    private val copiedPackets = ArrayList<AutoCloseable>()
     private var pressured = false
 
     private fun timedGrowth(arena: String, create: (Long) -> DeviceBuffer): (Long) -> DeviceBuffer = { bytes ->
@@ -88,6 +89,13 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
     fun seal(token: CompletionToken) {
         transient.seal(token)
         staging.seal(token)
+        for (packet in copiedPackets) context.retire(token) { packet.close() }
+        copiedPackets.clear()
+    }
+
+    /** Closes [packet] once this frame's copies out of it have run on the GPU. */
+    fun closeAfterCopy(packet: AutoCloseable) {
+        copiedPackets += packet
     }
 
     /** Copies [size] bytes written by [fill] into [destination] at [offset] on the GPU. */
@@ -130,6 +138,8 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
             "blases ${blases.size}"
 
     override fun close() {
+        copiedPackets.forEach(AutoCloseable::close)
+        copiedPackets.clear()
         blases.toList().forEach(PooledBlas::close)
         reclaimCompleted()
         transient.close()

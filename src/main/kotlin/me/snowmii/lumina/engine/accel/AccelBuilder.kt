@@ -87,7 +87,7 @@ internal class AccelBuilder(
         }
         try {
             val featureCapacity =
-                if (features == null) 0 else features.staticSectionCount + FeatureBlases.MAX_INSTANCES
+                if (features == null) 0 else featureBlases.instanceCapacity(features)
             if (!sections.hasLoadedColumns && sections.instanceCount == 0 && ready.isEmpty() &&
                 previous == null && (features == null || features.isEmpty)) {
                 dropCommitted(sections)
@@ -106,9 +106,11 @@ internal class AccelBuilder(
                 LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
                     val proxy = proxyBlas ?: ProxyAabbBlas.record(context, commandBuffer).also { proxyBlas = it }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
-                        terrainBlases.compact(commandBuffer, sections)
+                        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_COMPACT).use {
+                            terrainBlases.compact(commandBuffer, sections)
+                        }
                         built = buildBlases(commandBuffer, sections, packets, features.takeIf { featureChanges }, origin)
-                        if (features != null) tail = featureBlases.instances(features, origin, worldFeaturesVisible, selfMode,
+                        if (features != null) tail = featureBlases.instances(origin, worldFeaturesVisible, selfMode,
                             proxy.address)
                     }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
@@ -155,14 +157,21 @@ internal class AccelBuilder(
         var exhausted = false
         val terrain = LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_UPLOAD).use {
             if (features != null) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
-                exhausted = featureBlases.sync(commandBuffer, features, origin, batch, committed?.features)
+                exhausted = featureBlases.sync(commandBuffer, features, origin, batch, committed?.features,
+                    sections.featureLightArena)
             }
-            terrainBlases.prepare(commandBuffer, sections, ready, batch)
+            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
+                terrainBlases.prepare(commandBuffer, sections, ready, batch)
+            }
         }
         if (!exhausted && !terrain.exhausted) resources.relievePressure()
         if (batch.isEmpty) return false
-        batch.record(commandBuffer, resources.buildStack)
-        terrainBlases.land(commandBuffer, sections, terrain)
+        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECORD).use {
+            batch.record(commandBuffer, resources.buildStack)
+        }
+        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
+            terrainBlases.land(commandBuffer, sections, terrain)
+        }
         return terrain.builds.isNotEmpty()
     }
 
@@ -182,7 +191,7 @@ internal class AccelBuilder(
                 featureBlases = frame.featureBlases,
                 terrainInstances = sections.instanceCount,
                 tlasInstances = committed?.count ?: (sections.instanceCount + tail.size),
-                worldFeatureTris = featureBlases.staticTriangleCount + featureBlases.dynamicTriangleCount,
+                worldFeatureTris = featureBlases.stillTriangleCount + featureBlases.dynamicTriangleCount,
                 posedFeatureTris = features?.posedTriangles ?: 0,
                 viewerFeatureTris = featureBlases.viewerTriangleCount,
                 textureUsed = HardwarePathTracer.textureUsed(),

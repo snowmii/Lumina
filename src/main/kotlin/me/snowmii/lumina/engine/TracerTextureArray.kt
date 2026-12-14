@@ -97,12 +97,13 @@ internal class TracerTextureArray(
 
     fun hasMaterialTextures(index: Int): Boolean = index in materialTextures
 
-    /** Composites blended since the last capture asked for them; a capture that missed one should run again. */
-    val hasReadyComposite: Boolean get() = pendingComposites.values.any { it.isDone }
+    /** Keys of the composites asked for while still blending since the last call; each caller drew a fallback. */
+    fun takeCompositeMisses(): List<Any> = compositeMisses.toList().also { compositeMisses.clear() }
 
-    /** Composites asked for while still blending; each such caller got null and drew a fallback. */
-    var compositeMisses = 0L
-        private set
+    /** Whether a capture asking for composite [key] now would get it, so one that missed it should run again. */
+    fun isCompositeReady(key: Any): Boolean = pendingComposites[key]?.isDone != false
+
+    private val compositeMisses = HashSet<Any>()
 
     /** The composite's index, or null while [snapshot]'s blend still runs on the background executor. */
     fun registerComposite(key: Any, snapshot: () -> (() -> PatternImage)?): Int? {
@@ -116,7 +117,7 @@ internal class TracerTextureArray(
             pendingComposites[key] = CompletableFuture.supplyAsync({ blend() }, backgroundExecutor)
         }
         if (pending == null || !pending.isDone) {
-            compositeMisses++
+            compositeMisses += key
             return null
         }
         pendingComposites.remove(key)

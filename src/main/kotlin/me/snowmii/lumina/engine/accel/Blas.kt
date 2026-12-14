@@ -4,7 +4,7 @@ import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.features.GpuPoseDispatch
 import me.snowmii.lumina.engine.accel.features.GpuPoseExpander
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.engine.material.opacity.OpacityLayout
 import me.snowmii.lumina.engine.material.opacity.opacityExtension
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.OpacityMicromap
@@ -16,6 +16,7 @@ import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import me.snowmii.lumina.vk.accel.triangleBlasSizes
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
+import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.memory.GrowableStack
 import org.lwjgl.system.MemoryStack
@@ -49,7 +50,7 @@ internal data class BlasSizing(val scratchBytes: Long, val storageBytes: Long) {
     }
 }
 
-/** Sizes BLASes from any thread; mesher workers size a section before the render thread sees it. */
+/** The device as mesher workers see it: the micromap level they bake at and the staging their packets live in. */
 internal object BlasSizer {
     @Volatile
     private var device: VkDevice? = null
@@ -70,10 +71,17 @@ internal object BlasSizer {
         maxMicromapLevel = 0
     }
 
+    /** Host-visible, write-combined memory the render thread copies from; VMA locks internally, so any thread may call. */
+    fun createStaging(bytes: Long): DeviceBuffer = DeviceBuffer.createStaging(requireDevice(), bytes)
+
+    fun createMicromap(opacity: OpacityLayout): OpacityMicromap = OpacityMicromap.create(requireDevice(), opacity.levelUsage)
+
+    private fun requireDevice(): VkDevice = checkNotNull(device) { "section packets require a Vulkan device" }
+
     fun querySizing(
         geometries: List<BlasGeometry>,
         kind: BlasKind = BlasKind.TERRAIN,
-        opacity: OpacityMicromapData = OpacityMicromapData.EMPTY,
+        opacity: OpacityLayout = OpacityLayout.EMPTY,
         micromapHandle: Long = 0L,
         stack: MemoryStack = MemoryStack.stackGet(),
     ): BlasSizing {
