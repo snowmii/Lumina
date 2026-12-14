@@ -1,0 +1,43 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 64) in;
+
+const uint CUSTOM_INDEX_BITS = 24u;
+const uint CUSTOM_INDEX_FIELD = (1u << CUSTOM_INDEX_BITS) - 1u;
+
+struct GeometryInfo { uint64_t recordsAddress; uint textureIndex, lightBase, quadCount, flags; };
+struct SlotRow { int blockX, blockY, blockZ; uint customIndexAndMask; uint64_t blas; GeometryInfo geometry[2]; };
+struct Instance { vec4 transform[3]; uint customIndexAndMask, sbtOffsetAndFlags; uint64_t blas; };
+
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Rows { SlotRow rows[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Instances { Instance instances[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer Geometries { GeometryInfo geometry[]; };
+
+layout(push_constant) uniform InstancePass {
+    Rows terrainRows;
+    Rows stillRows;
+    Instances target;
+    Geometries table;
+    int anchorX, anchorY, anchorZ;
+    uint terrainCount, stillCount, hiddenFlags;
+};
+
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= terrainCount + stillCount) return;
+    SlotRow row;
+    if (slot < terrainCount) row = terrainRows.rows[slot];
+    else row = stillRows.rows[slot - terrainCount];
+    vec3 offset = vec3(row.blockX - anchorX, row.blockY - anchorY, row.blockZ - anchorZ);
+    uint geometries = uint(row.geometry.length());
+    uint word = row.customIndexAndMask + slot * geometries;
+    if ((word & hiddenFlags) != 0u) word &= CUSTOM_INDEX_FIELD;
+    target.instances[slot] = Instance(
+        vec4[3](vec4(1.0, 0.0, 0.0, offset.x), vec4(0.0, 1.0, 0.0, offset.y), vec4(0.0, 0.0, 1.0, offset.z)),
+        word, 0u, row.blas);
+    for (uint geometry = 0u; geometry < geometries; geometry++) {
+        table.geometry[slot * geometries + geometry] = row.geometry[geometry];
+    }
+}

@@ -27,6 +27,7 @@ import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
+import java.util.BitSet
 
 internal enum class FeatureBucket {
     DYNAMIC,
@@ -57,13 +58,16 @@ internal class DynamicBlasSlot(
 }
 
 internal class StillBlas(
+    val key: Long,
     acceleration: AccelerationStructure,
     storage: GpuBufferPool.Slice,
     records: GpuBufferPool.Slice,
     geometries: List<BlasGeometry>,
     val lightBase: Int,
     onClose: (PooledBlas) -> Unit,
-) : PooledBlas(acceleration, storage, records, geometries, onClose)
+) : PooledBlas(acceleration, storage, records, geometries, onClose) {
+    var slot = -1
+}
 
 /** A TLAS entry placed at section [key]; [slot] is set when the BLAS comes from the per-frame ring. */
 internal class FeatureInstance(
@@ -81,8 +85,9 @@ internal class FeatureInstance(
 
 /**
  * Builds the BLASes of entities, block entities and particles: one BLAS per still section, landed through the
- * section landing step, plus a ring of reusable BLASes for the dynamic, particle and viewer buckets. A bucket whose triangle layout is unchanged
- * is refit from its previous BLAS; any other change rebuilds it.
+ * section landing step and kept in dense slots like terrain, plus a ring of reusable BLASes for the dynamic, particle
+ * and viewer buckets. A bucket whose triangle layout is unchanged is refit from its previous BLAS; any other change
+ * rebuilds it.
  */
 internal class FeatureBlases(private val resources: AccelResources) : AutoCloseable {
     private class BucketState {
@@ -97,7 +102,13 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     private val refitSources = ArrayList<DynamicBlasSlot>(FeatureBucket.entries.size)
     private val buckets = Array(FeatureBucket.entries.size) { BucketState() }
     private val stillBlases = Long2ObjectOpenHashMap<StillBlas>()
+    private val stillSlots = ArrayList<StillBlas>()
     private val retiredStill = ArrayList<StillBlas>()
+    /** Still slots whose row changed since the last committed TLAS. */
+    val stillChanged = BitSet()
+    val stillCount: Int get() = stillSlots.size
+
+    fun stillSlot(slot: Int): StillBlas = stillSlots[slot]
 
     val stillTriangleCount: Int get() = stillBlases.values.sumOf { it.triangleCount }
 
@@ -142,21 +153,12 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     }
 
     /**
-     * The TLAS entries for this frame: every visible still section, then one entry per bucket. An empty or hidden
-     * bucket keeps its entry, pointing at [placeholderAddress] with no mask, so the TLAS can still be updated in place.
+     * The TLAS entries of the buckets, one each. An empty or hidden bucket keeps its entry, pointing at
+     * [placeholderAddress] with no mask, so the TLAS can still be updated in place.
      */
     fun instances(origin: Long, worldFeaturesVisible: Boolean, selfMode: SelfMode,
         placeholderAddress: Long): List<FeatureInstance> {
-        val instances = ArrayList<FeatureInstance>(stillBlases.size + FeatureBucket.entries.size)
-        if (worldFeaturesVisible) {
-            val iter = stillBlases.long2ObjectEntrySet().fastIterator()
-            while (iter.hasNext()) {
-                val entry = iter.next()
-                val blas = entry.value
-                instances += FeatureInstance(entry.longKey, TerrainLayout.TERRAIN_MASK, blas.address, blas.recordsAddress,
-                    blas.geometries, lightBase = blas.lightBase)
-            }
-        }
+        val instances = ArrayList<FeatureInstance>(FeatureBucket.entries.size)
         val worldMask = if (worldFeaturesVisible) TerrainLayout.TERRAIN_MASK else 0
         val bodyMask = when (selfMode) {
             SelfMode.HIDDEN -> 0
@@ -202,6 +204,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         ring.forEach(DynamicBlasSlot::close)
         ring.clear()
         stillBlases.clear()
+        stillSlots.clear()
+        stillChanged.clear()
         retiredStill.clear()
     }
 
@@ -235,7 +239,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
                 closingOnFailure { owned ->
                     val staged = resources.stageSectionBlas(commandBuffer, packet, resources.blasStorage, owned)
                     batch += staged.build
-                    StillBlas(staged.acceleration, staged.storage, staged.records, packet.geometries,
+                    StillBlas(key, staged.acceleration, staged.storage, staged.records, packet.geometries,
                         lights.replace(key, packet.lights), resources.blases::remove).also(resources.blases::add)
                 }.also {
                     resources.closeAfterCopy(packet)
@@ -245,7 +249,28 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
             pending.remove()
             val replaced = if (landed == null) stillBlases.remove(key) else stillBlases.put(key, landed)
             replaced?.let(retiredStill::add)
+            placeStill(replaced, landed)
         }
+    }
+
+    /** Puts [landed] in [replaced]'s slot or a new one; with nothing landed, the last slot fills [replaced]'s. */
+    private fun placeStill(replaced: StillBlas?, landed: StillBlas?) {
+        val slot = replaced?.slot ?: stillSlots.size
+        when {
+            landed != null -> {
+                landed.slot = slot
+                if (slot == stillSlots.size) stillSlots += landed else stillSlots[slot] = landed
+            }
+            replaced != null -> {
+                val last = stillSlots.removeAt(stillSlots.lastIndex)
+                if (last !== replaced) {
+                    last.slot = slot
+                    stillSlots[slot] = last
+                }
+            }
+            else -> return
+        }
+        stillChanged.set(slot)
     }
 
     private fun updateBucket(

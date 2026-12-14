@@ -81,6 +81,7 @@ val productionShaderTasks = listOf(
     registerPass("compileExposureMeterShader", "exposure_meter.comp"),
     registerPass("compileTonemapShader", "tonemap.comp"),
     registerPass("compileGpuPoseShader", "gpu_pose.comp"),
+    registerPass("compileTlasInstancesShader", "tlas_instances.comp"),
     registerPass("compilePathBounceRayGenShader", "path_bounce.rgen", "path_bounce_rgen.spv", stage = "rgen"),
     registerPass(
         "compilePathBounceSerRayGenShader", "path_bounce.rgen", "path_bounce_ser_rgen.spv",

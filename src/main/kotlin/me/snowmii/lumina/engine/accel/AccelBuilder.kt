@@ -25,15 +25,12 @@ import org.lwjgl.vulkan.VkCommandBuffer
  * Publishes one TLAS per frame. Each update compacts finished BLASes, builds the sections and features that
  * changed in one batch, writes the TLAS over everything and commits it for the tracer to bind.
  */
-internal class AccelBuilder(
-    private val context: VulkanContext,
-    beforeTlasMetadataAllocation: (() -> Unit)? = null,
-) : AutoCloseable {
+internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable {
     private val resources = AccelResources(context)
     private val terrainBlases = TerrainBlases(resources)
     private val featureBlases = FeatureBlases(resources)
     private val tlasRing = TlasRing(resources)
-    private val tlasWriter = TlasWriter(resources, beforeTlasMetadataAllocation)
+    private val tlasWriter = TlasWriter(resources)
     private val proxyRequests = ProxyRequestReadback(context)
     private var proxyBlas: ProxyAabbBlas? = null
     private var lastBlasBatch: CompletionToken? = null
@@ -79,7 +76,7 @@ internal class AccelBuilder(
         val compactionReady = terrainBlases.compactionReady
         val featureChanges = features != null && featureBlases.hasChanges(features, origin)
         if (!publicationPending && featureTextureRevision == publishedFeatureTextureRevision &&
-            ready.isEmpty() && !compactionReady && sections.changed.isEmpty &&
+            ready.isEmpty() && !compactionReady && sections.changed.isEmpty && featureBlases.stillChanged.isEmpty &&
             previous?.origin == origin && previous.worldFeaturesVisible == worldFeaturesVisible &&
             previous.selfMode == selfMode && !featureChanges) {
             recordFrameAccelStats(sections, features, previous.features)
@@ -96,7 +93,7 @@ internal class AccelBuilder(
             val packets = ready.map { section -> section to requireNotNull(section.ready) }
             val capacity = sections.instanceCount + packets.count { (section, packet) -> section.slot < 0 && !packet.empty } +
                 featureCapacity
-            val slot = tlasRing.acquire(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)), origin, committed)
+            val slot = tlasRing.acquire(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)), committed)
             val commandBuffer = context.allocateRecordingCommandBuffer()
             publicationPending = true
             var built = false
@@ -114,15 +111,12 @@ internal class AccelBuilder(
                             proxy.address)
                     }
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
-                        val canUpdateTlas = ready.isEmpty() && !compactionReady &&
-                            sections.changed.isEmpty && previous != null && previous !== slot && !slot.needsFullInit &&
-                            previous.origin == origin && slot.origin == origin &&
-                            previous.terrainCount == sections.instanceCount && slot.terrainCount == sections.instanceCount &&
-                            previous.features.size == tail.size
+                        val count = sections.instanceCount + featureBlases.stillCount + tail.size
+                        val canUpdateTlas = sections.changed.isEmpty && featureBlases.stillChanged.isEmpty &&
+                            previous != null && previous.origin == origin && previous.count == count
                         if (canUpdateTlas) updateSource = previous
-                        tlasRing.markChanged(sections.changed)
-                        tlasWriter.write(commandBuffer, sections, anchor, proxy.address, slot, tail,
-                            updateSource?.tlas?.handle() ?: VK10.VK_NULL_HANDLE)
+                        tlasWriter.write(commandBuffer, sections, featureBlases, anchor, proxy.address, slot,
+                            worldFeaturesVisible, tail, updateSource?.tlas?.handle() ?: VK10.VK_NULL_HANDLE)
                     }
                 }
             }
@@ -134,7 +128,6 @@ internal class AccelBuilder(
             terrainBlases.markSubmitted(submitted)
             if (built) lastBlasBatch = submitted
             if (recorded.isFailure) {
-                slot.needsFullInit = true
                 slot.features = emptyList()
                 featureBlases.discardBuckets()
             }
@@ -228,10 +221,9 @@ internal class AccelBuilder(
             visualRevision++
         }
         sections.changed.clear()
+        featureBlases.stillChanged.clear()
         slot.origin = origin
         slot.sceneRevision = sections.sceneRevision
-        slot.needsFullInit = false
-        slot.dirtySlots.clear()
         committed = slot
         publishedFeatureTextureRevision = featureTextureRevision
         publicationPending = false
@@ -242,9 +234,10 @@ internal class AccelBuilder(
         val token = context.lastSubmittedToken()
         committed = null
         publicationPending = false
-        tlasRing.invalidateAll()
+        tlasWriter.invalidate()
         retire(sections, token)
         sections.changed.clear()
+        featureBlases.stillChanged.clear()
     }
 
     private fun retire(sections: TerrainSections, token: CompletionToken) {
@@ -259,6 +252,7 @@ internal class AccelBuilder(
         proxyBlas?.close()
         proxyBlas = null
         committed = null
+        tlasWriter.close()
         tlasRing.close()
         featureBlases.close()
         resources.close()
