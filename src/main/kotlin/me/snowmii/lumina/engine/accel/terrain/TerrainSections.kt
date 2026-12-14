@@ -241,13 +241,6 @@ class TerrainSections {
         return section.meshed
     }
 
-    internal fun isFeatureReachable(blockX: Int, blockY: Int, blockZ: Int): Boolean =
-        isSectionReachable(
-            SectionPos.blockToSectionCoord(blockX),
-            SectionPos.blockToSectionCoord(blockY),
-            SectionPos.blockToSectionCoord(blockZ),
-        )
-
     internal inline fun forEachReachableColumn(consume: (Int, Int) -> Unit) {
         val iterator = collectReachableColumns().iterator()
         while (iterator.hasNext()) {
@@ -297,19 +290,18 @@ class TerrainSections {
         val minSz = SectionPos.blockToSectionCoord(Mth.floor(box.minZ))
         val maxSz = SectionPos.blockToSectionCoord(Mth.floor(box.maxZ))
         for (sx in minSx..maxSx) for (sy in minSy..maxSy) for (sz in minSz..maxSz) {
-            if (isSectionReachable(sx, sy, sz)) return true
+            if (isSectionReachable(SectionPos.asLong(sx, sy, sz))) return true
         }
         return false
     }
 
-    private fun isSectionReachable(sx: Int, sy: Int, sz: Int): Boolean {
-        val key = SectionPos.asLong(sx, sy, sz)
+    internal fun isSectionReachable(key: Long): Boolean {
         if (key == cameraSection) return true
         val section = sections[key]
         if (section != null) {
             if (section.blas != null) return isSectionActive(section)
             if (!section.meshed) return false
-        } else if (columns.isNotEmpty() && !columns.contains(ChunkPos.pack(sx, sz))) {
+        } else if (columns.isNotEmpty() && !columns.contains(ChunkPos.pack(SectionPos.x(key), SectionPos.z(key)))) {
             return false
         }
         return hasOpenActiveNeighbor(key)

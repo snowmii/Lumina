@@ -25,7 +25,9 @@ internal class FeatureScene {
     private var dynamicScratch = DirectFeatureStream()
     private var poses = GpuPoseStream()
     private var posesScratch = GpuPoseStream()
-    private val beColumns = LongOpenHashSet()
+    /** Ticking block entities by column, then by section; re-read from the chunk when its column is dirty. */
+    private val tickingColumns = Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<ArrayList<BlockEntity>>>()
+    private val dirtyColumns = LongOpenHashSet()
     private var seededColumns = false
     private val stillScratch = DirectFeatureStream()
     private val stillGroups = FeatureGeometryGroups()
@@ -56,37 +58,38 @@ internal class FeatureScene {
     fun onLevelChange(newLevel: ClientLevel?) {
         level = newLevel
         dynamicEmitters.clear()
-        beColumns.clear()
+        tickingColumns.clear()
+        dirtyColumns.clear()
         seededColumns = false
         invalidateStaticSections()
     }
 
     fun onColumnLoad(cx: Int, cz: Int) {
-        beColumns.add(ChunkPos.pack(cx, cz))
+        dirtyColumns.add(ChunkPos.pack(cx, cz))
     }
 
     fun onColumnUnload(cx: Int, cz: Int) {
-        beColumns.remove(ChunkPos.pack(cx, cz))
+        val column = ChunkPos.pack(cx, cz)
+        dirtyColumns.remove(column)
+        tickingColumns.remove(column)
         removeStaticSectionsForColumn(cx, cz)
     }
 
     fun onDropUnloadedColumns(current: ClientLevel) {
         val chunkSource = current.chunkSource
-        val iter = beColumns.longIterator()
-        while (iter.hasNext()) {
-            val packed = iter.nextLong()
-            val cx = ChunkPos.getX(packed)
-            val cz = ChunkPos.getZ(packed)
-            val chunk = chunkSource.getChunk(cx, cz, false)
-            if (chunk == null || chunk is EmptyLevelChunk) {
-                iter.remove()
-                removeStaticSectionsForColumn(cx, cz)
-            }
+        fun dropped(column: Long): Boolean {
+            val chunk = chunkSource.getChunk(ChunkPos.getX(column), ChunkPos.getZ(column), false)
+            return chunk == null || chunk is EmptyLevelChunk
+        }
+        dirtyColumns.removeIf(::dropped)
+        tickingColumns.keys.removeIf(::dropped)
+        for (key in stillTextures.keys.toLongArray()) {
+            if (dropped(ChunkPos.pack(SectionPos.x(key), SectionPos.z(key)))) removeStatic(key)
         }
     }
 
     fun onBlockChanged(pos: BlockPos) {
-        beColumns.add(ChunkPos.pack(pos))
+        dirtyColumns.add(ChunkPos.pack(pos))
         dirtyStillSections.add(SectionPos.asLong(pos))
     }
 
@@ -132,8 +135,9 @@ internal class FeatureScene {
         LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
             if (!seededColumns) {
                 seededColumns = true
-                sections.forEachReachableColumn { cx, cz -> beColumns.add(ChunkPos.pack(cx, cz)) }
+                sections.forEachReachableColumn { cx, cz -> dirtyColumns.add(ChunkPos.pack(cx, cz)) }
             }
+            indexTickingColumns(current)
             captureStillSections(current, capture, sections)
         }
 
@@ -144,23 +148,12 @@ internal class FeatureScene {
         capture.beginWorld(dynamicScratch, posesScratch)
         try {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
-                val chunkSource = current.chunkSource
-                val colIter = beColumns.longIterator()
-                while (colIter.hasNext()) {
-                    val packed = colIter.nextLong()
-                    val cx = ChunkPos.getX(packed)
-                    val cz = ChunkPos.getZ(packed)
-                    val entities = blockEntitiesOf(chunkSource, cx, cz)
-                    if (entities == null) {
-                        colIter.remove()
-                        removeStaticSectionsForColumn(cx, cz)
-                        continue
-                    }
-                    for (entity in entities) {
-                        if (entity is BeaconBeamOwner || isStill(current, entity)) continue
-                        val pos = entity.blockPos
-                        if (!sections.isFeatureReachable(pos.x, pos.y, pos.z)) continue
-                        capture.captureBlockEntity(entity, ox, oy, oz)
+                for (column in tickingColumns.values) {
+                    val iterator = column.long2ObjectEntrySet().fastIterator()
+                    while (iterator.hasNext()) {
+                        val section = iterator.next()
+                        if (!sections.isSectionReachable(section.longKey)) continue
+                        for (entity in section.value) capture.captureBlockEntity(entity, ox, oy, oz)
                     }
                 }
                 val globals = current.globallyRenderedBlockEntities.iterator()
@@ -295,6 +288,20 @@ internal class FeatureScene {
         }
         stillTextures.put(key, stillScratch.textureIndices.toIntArray())
         stillPackets.put(key, packet)?.close()
+    }
+
+    private fun indexTickingColumns(current: ClientLevel) {
+        val iterator = dirtyColumns.longIterator()
+        while (iterator.hasNext()) {
+            val column = iterator.nextLong()
+            val bySection = Long2ObjectOpenHashMap<ArrayList<BlockEntity>>()
+            blockEntitiesOf(current.chunkSource, ChunkPos.getX(column), ChunkPos.getZ(column))?.forEach { entity ->
+                if (entity is BeaconBeamOwner || isStill(current, entity)) return@forEach
+                bySection.getOrPut(SectionPos.asLong(entity.blockPos), ::ArrayList) += entity
+            }
+            if (bySection.isEmpty()) tickingColumns.remove(column) else tickingColumns.put(column, bySection)
+        }
+        dirtyColumns.clear()
     }
 
     private fun removeStaticSectionsForColumn(cx: Int, cz: Int) {

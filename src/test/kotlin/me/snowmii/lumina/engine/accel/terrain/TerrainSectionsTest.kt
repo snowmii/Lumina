@@ -237,8 +237,8 @@ class TerrainSectionsTest {
         assertEquals(SectionState.DORMANT, sections.sectionState(above))
 
         sections.refresh(above, onlyAir = true)
-        assertFalse(sections.isFeatureReachable(4, 65, 4))
-        assertTrue(sections.isFeatureReachable(20, 50, 4))
+        assertFalse(sections.isSectionReachable(SectionPos.asLong(BlockPos(4, 65, 4))))
+        assertTrue(sections.isSectionReachable(SectionPos.asLong(BlockPos(20, 50, 4))))
     }
 
     @Test
