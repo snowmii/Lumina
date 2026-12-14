@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.Emission
@@ -46,6 +47,8 @@ internal class DirectFeatureStream {
     val opaque = DirectMaterialBucket()
     val nonOpaque = DirectMaterialBucket()
     val textureIndices = IntOpenHashSet()
+    /** What drew the triangles, in capture order: block entity positions, then entity ids. */
+    val owners = LongArrayList()
     var originX = 0
         private set
     var originY = 0
@@ -66,6 +69,7 @@ internal class DirectFeatureStream {
         opaque.clear()
         nonOpaque.clear()
         textureIndices.clear()
+        owners.clear()
         triangleCount = 0
     }
 

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel.features
 
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
@@ -13,8 +14,19 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 
-/** What a refit keeps: the per-geometry triangle counts and the posed shape behind every posed triangle. */
-internal data class FeatureLayout(val geometries: List<BlasGeometry>, val posedShapes: List<GpuPoseShape?>) {
+/**
+ * What a refit keeps: the per-geometry triangle counts, the posed shape behind every posed triangle, and the objects
+ * that drew them in order. Equal counts alone can hide a particle that died and one born elsewhere, or two mobs that
+ * swapped places, and a refit stretched across that gap slows every ray until the next rebuild.
+ */
+internal data class FeatureLayout(
+    val geometries: List<BlasGeometry>,
+    val posedShapes: List<GpuPoseShape?>,
+    /** Block positions and entity ids in capture order; null when the triangles have no known owners (particles). */
+    val owners: LongArrayList? = null,
+) {
+    fun canRefit(previous: FeatureLayout): Boolean = owners != null && this == previous
+
     companion object {
         val EMPTY = FeatureLayout(emptyList(), emptyList())
     }
@@ -87,7 +99,10 @@ internal class FeatureGeometryGroups {
     private val opaqueGroup = MaterialParts(opaque = true)
     private val nonOpaqueGroup = MaterialParts(opaque = false)
     private val activeGroups = listOf(opaqueGroup, nonOpaqueGroup)
+    var owners: LongArrayList? = null
+
     fun clear() {
+        owners = null
         if (opaqueGroup.isEmpty && nonOpaqueGroup.isEmpty) return
         opaqueGroup.clear()
         nonOpaqueGroup.clear()
@@ -150,7 +165,8 @@ internal class FeatureGeometryGroups {
             recordBase += group.recordBytes
         }
         val posedShapes = posePlans.flatMap { it.bucket.shapes.asList().subList(0, it.bucket.count) }
-        return FeatureBuildPacket(FeatureLayout(geometries, posedShapes), triangles, posePlans, particlePlan, this, origin)
+        val layout = FeatureLayout(geometries, posedShapes, owners?.let(::LongArrayList))
+        return FeatureBuildPacket(layout, triangles, posePlans, particlePlan, this, origin)
     }
 
     private fun writeGroupVertices(target: FloatBuffer, group: MaterialParts, origin: Long) {

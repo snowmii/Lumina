@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.accel.features
 
 import com.mojang.blaze3d.vertex.VertexConsumer
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
@@ -44,6 +45,14 @@ class FeatureGeometryGroupsTest {
         assertEquals(walked, layout(small to 3f, large to 11f))
         assertFalse(walked == layout(large to 0f, small to 8f), "same counts, but each triangle now belongs to another shape")
         assertFalse(walked == layout(small to 0f, large to 8f, small to 16f))
+    }
+
+    @Test
+    fun onlyTheSameOwnersInTheSameOrderRefit() {
+        fun layout(vararg owners: Long) = FeatureLayout(emptyList(), emptyList(), LongArrayList(owners))
+        assertTrue(layout(1, 2).canRefit(layout(1, 2)))
+        assertFalse(layout(2, 1).canRefit(layout(1, 2)), "two mobs swapped places")
+        assertFalse(FeatureLayout.EMPTY.canRefit(FeatureLayout.EMPTY), "particles have no owners")
     }
 
     @Test

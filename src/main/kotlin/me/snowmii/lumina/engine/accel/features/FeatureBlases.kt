@@ -86,8 +86,8 @@ internal class FeatureInstance(
 /**
  * Builds the BLASes of entities, block entities and particles: one BLAS per still section, landed through the
  * section landing step and kept in dense slots like terrain, plus a ring of reusable BLASes for the dynamic, particle
- * and viewer buckets. A bucket whose triangle layout is unchanged is refit from its previous BLAS; any other change
- * rebuilds it.
+ * and viewer buckets. A bucket drawn by the same objects as its previous BLAS, with the same layout, is refit from
+ * it; any other change rebuilds it.
  */
 internal class FeatureBlases(private val resources: AccelResources) : AutoCloseable {
     private class BucketState {
@@ -291,7 +291,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
 
     private fun buildDynamic(commandBuffer: VkCommandBuffer, packet: FeatureBuildPacket, batch: BlasBatch,
         committedFeatures: List<FeatureInstance>?, previous: DynamicBlasSlot?): DynamicBlasSlot {
-        val refitFrom = previous?.takeIf { it.layout == packet.layout }?.also(refitSources::add)
+        val refitFrom = previous?.takeIf { packet.layout.canRefit(it.layout) }?.also(refitSources::add)
         val kind = BlasKind.DYNAMIC_FEATURE
         val stack = resources.buildStack.ofAtLeast(triangleBlasSizingStackBytes(packet.geometries.size))
         val sizing = BlasSizer.querySizing(packet.geometries, kind, stack = stack)

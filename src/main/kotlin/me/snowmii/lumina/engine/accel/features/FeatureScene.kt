@@ -153,7 +153,10 @@ internal class FeatureScene {
                     while (iterator.hasNext()) {
                         val section = iterator.next()
                         if (!sections.isSectionReachable(section.longKey)) continue
-                        for (entity in section.value) capture.captureBlockEntity(entity, ox, oy, oz)
+                        for (entity in section.value) {
+                            if (!capture.captureBlockEntity(entity, ox, oy, oz)) continue
+                            dynamicScratch.owners.add(entity.blockPos.asLong())
+                        }
                     }
                 }
                 val globals = current.globallyRenderedBlockEntities.iterator()
@@ -161,15 +164,16 @@ internal class FeatureScene {
                     val entity = globals.next()
                     if (entity.isRemoved) {
                         globals.remove()
-                    } else if (entity is BeaconBeamOwner) {
-                        capture.captureBlockEntity(entity, ox, oy, oz)
+                    } else if (entity is BeaconBeamOwner && capture.captureBlockEntity(entity, ox, oy, oz)) {
+                        dynamicScratch.owners.add(entity.blockPos.asLong())
                     }
                 }
             }
             stationary = DynamicEmitters.StationaryMark.of(dynamicScratch, posesScratch)
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
-                capture.forEachWorldEntity { state ->
+                capture.forEachWorldEntity { state, entityId ->
                     capture.captureWorldEntity(state, ox, oy, oz)
+                    dynamicScratch.owners.add(entityId.toLong())
                 }
             }
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.PARTICLE_CAPTURE).use {
@@ -337,6 +341,7 @@ internal class FeatureScene {
     }
 
     fun appendDynamic(groups: FeatureGeometryGroups) {
+        groups.owners = stream.owners
         groups.addStream(stream)
         groups.includePoses(poses)
     }
@@ -346,6 +351,7 @@ internal class FeatureScene {
     }
 
     fun appendViewer(groups: FeatureGeometryGroups) {
+        groups.owners = viewerBody.owners
         groups.addStream(viewerBody)
     }
 }

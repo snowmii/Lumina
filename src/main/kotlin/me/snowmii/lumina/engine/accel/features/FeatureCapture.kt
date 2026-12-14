@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import com.mojang.renderpearl.api.textures.GpuTextureView
+import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
 import me.snowmii.lumina.engine.TracerTextureArray
@@ -197,8 +198,8 @@ internal class FeatureCapture {
         return this
     }
 
-    internal inline fun forEachWorldEntity(visit: (EntityRenderState) -> Unit) {
-        for (index in 0 until worldEntities.size) visit(worldEntities[index])
+    internal inline fun forEachWorldEntity(visit: (state: EntityRenderState, entityId: Int) -> Unit) {
+        for (index in 0 until worldEntities.size) visit(worldEntities[index], worldEntityIds.getInt(index))
     }
 
     fun takeCompositeMisses(): List<Any> = textures?.takeCompositeMisses() ?: emptyList()
@@ -211,6 +212,7 @@ internal class FeatureCapture {
         textures = null
         clearLastConsumer()
         worldEntities.clear()
+        worldEntityIds.clear()
         entitySelfEmissions.clear()
         extractedViewer = null
         extractedViewerState = null
@@ -251,11 +253,11 @@ internal class FeatureCapture {
         originY: Int,
         originZ: Int,
         cullByDistance: Boolean = true,
-    ) {
-        if (entity.isRemoved || !entity.hasLevel() || !entity.type.isValid(entity.blockState)) return
-        val renderer = mc.blockEntityRenderDispatcher.getRenderer<BlockEntity, BlockEntityRenderState>(entity) ?: return
-        if (renderer.shouldRenderOffScreen() && renderer !is BeaconRenderer<*>) return
-        if (cullByDistance && !renderer.shouldRender(entity, camera)) return
+    ): Boolean {
+        if (entity.isRemoved || !entity.hasLevel() || !entity.type.isValid(entity.blockState)) return false
+        val renderer = mc.blockEntityRenderDispatcher.getRenderer<BlockEntity, BlockEntityRenderState>(entity) ?: return false
+        if (renderer.shouldRenderOffScreen() && renderer !is BeaconRenderer<*>) return false
+        if (cullByDistance && !renderer.shouldRender(entity, camera)) return false
         val level = mc.gameRenderer.gameRenderState().levelRenderState
         val renderState = acquireBlockEntityState(renderer)
         renderer.extractRenderState(entity, renderState, level.worldPartialTicks, camera, null)
@@ -263,6 +265,7 @@ internal class FeatureCapture {
         val pos = entity.blockPos
         pose.translate((pos.x - originX).toFloat(), (pos.y - originY).toFloat(), (pos.z - originZ).toFloat())
         renderer.submit(renderState, pose, directCollector, level.cameraRenderState)
+        return true
     }
 
     fun captureWorldEntity(renderState: EntityRenderState, originX: Int, originY: Int, originZ: Int) {
@@ -919,6 +922,7 @@ internal class FeatureCapture {
         }
         private val active = ThreadLocal<FeatureCapture>()
         private val worldEntities = ArrayList<EntityRenderState>()
+        private val worldEntityIds = IntArrayList()
         private val entitySelfEmissions = IdentityHashMap<EntityRenderState, Float>()
         private var extractedViewer: Entity? = null
         private var extractedViewerState: EntityRenderState? = null
@@ -963,6 +967,7 @@ internal class FeatureCapture {
         @JvmStatic
         fun beginEntityExtraction(viewer: Entity?) {
             worldEntities.clear()
+            worldEntityIds.clear()
             entitySelfEmissions.clear()
             extractedViewer = viewer
             extractedViewerState = null
@@ -981,6 +986,7 @@ internal class FeatureCapture {
                 if (role == EntityCaptureRole.RAYTRACE) extractedViewerState = state
             } else if (role == EntityCaptureRole.RAYTRACE) {
                 worldEntities.add(state)
+                worldEntityIds.add(entity.id)
             }
         }
 
