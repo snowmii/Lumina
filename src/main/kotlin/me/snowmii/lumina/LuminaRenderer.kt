@@ -131,7 +131,10 @@ class LuminaRenderer {
             rainLevel, mc.level?.levelData?.gameTime ?: 0L,
             LuminaConfig.rainSoakMinutes * 60f, LuminaConfig.rainDryMinutes * 60f,
         )
-        val snapshot = syncReferenceSnapshot(liveSunAngleRadians, liveWetness)
+        val liveWaveTicks = mc.level?.let {
+            (it.levelData.gameTime % SharedConstants.TICKS_PER_GAME_DAY) + levelState.worldPartialTicks
+        } ?: 0f
+        val snapshot = syncReferenceSnapshot(liveSunAngleRadians, liveWetness, liveWaveTicks)
         val frozen = snapshot?.settled == true
         val skylight = if (hasSkyLight) Skylight.at(snapshot?.sunAngleRadians ?: liveSunAngleRadians) else Skylight.NO_SKYLIGHT
         HardwarePathTracer.pollExposure()
@@ -226,6 +229,7 @@ class LuminaRenderer {
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = rasterMipBias(LuminaConfig.mipBias, upscaling, width, outputWidth ?: width),
                         rainWetness = snapshot?.rainWetness ?: liveWetness,
+                        waveTicks = snapshot?.waveTicks ?: liveWaveTicks,
                         upscaling = upscaling,
                     ),
                     overlayDepth = overlayDepthRequested || sceneDepth != null,
@@ -293,10 +297,13 @@ class LuminaRenderer {
         features.onDropUnloadedColumns(level)
     }
 
-    private fun syncReferenceSnapshot(sunAngleRadians: Float, rainWetness: Float): ReferenceSnapshot? {
+    private fun syncReferenceSnapshot(
+        sunAngleRadians: Float, rainWetness: Float, waveTicks: Float,
+    ): ReferenceSnapshot? {
         val existing = referenceSnapshot
         if (LuminaConfig.enabled && LuminaConfig.referenceMode) {
-            return existing ?: ReferenceSnapshot(sunAngleRadians, rainWetness).also { referenceSnapshot = it }
+            return existing
+                ?: ReferenceSnapshot(sunAngleRadians, rainWetness, waveTicks).also { referenceSnapshot = it }
         }
         if (existing != null) {
             referenceSnapshot = null
@@ -397,6 +404,7 @@ class LuminaRenderer {
 private class ReferenceSnapshot(
     val sunAngleRadians: Float,
     val rainWetness: Float,
+    val waveTicks: Float,
     var settled: Boolean = false,
 ) {
     val deferred = ArrayList<() -> Unit>()

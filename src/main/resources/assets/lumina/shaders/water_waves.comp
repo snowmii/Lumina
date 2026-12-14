@@ -1,0 +1,74 @@
+#version 450
+layout(local_size_x = 128) in;
+
+struct WaveMode { vec2 a, b; uint cyclesPerDay; };
+
+layout(std430, set = 0, binding = 0) readonly buffer WaveModes { WaveMode modes[]; };
+layout(std430, set = 0, binding = 1) buffer WaveRows { vec2 rows[]; };
+layout(set = 0, binding = 2, rg16f) uniform readonly image2DArray finerLevel;
+layout(set = 0, binding = 3, rg16f) uniform writeonly image2DArray targetLevel;
+layout(push_constant) uniform WaveStep { int mode; uint wholeTicks; float partTicks; };
+
+#include "core/math.glsl"
+
+const int MODE_ROWS = 0, MODE_COLUMNS = 1, MODE_MIP = 2;
+const uint GRID = 2u * gl_WorkGroupSize.x;
+const uint TICKS_PER_DAY = 24000u;
+
+shared vec2 line[GRID];
+
+vec2 complexMul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+vec2 slopeCoefficient(uint index) {
+    WaveMode m = modes[index];
+    float cycles = float((m.cyclesPerDay * wholeTicks) % TICKS_PER_DAY) / float(TICKS_PER_DAY)
+        + float(m.cyclesPerDay) * partTicks / float(TICKS_PER_DAY);
+    float phase = 2.0 * PI * fract(cycles);
+    vec2 turn = vec2(cos(phase), sin(phase));
+    return complexMul(m.a, vec2(turn.x, -turn.y)) + complexMul(m.b, turn);
+}
+
+void inverseFft() {
+    uint t = gl_LocalInvocationIndex;
+    for (uint span = 1u; span < GRID; span <<= 1u) {
+        barrier();
+        uint k = t % span, i = (t - k) * 2u + k;
+        float angle = PI * float(k) / float(span);
+        vec2 odd = complexMul(line[i + span], vec2(cos(angle), sin(angle)));
+        vec2 even = line[i];
+        line[i] = even + odd;
+        line[i + span] = even - odd;
+    }
+    barrier();
+}
+
+void downsample() {
+    ivec3 size = imageSize(targetLevel);
+    int texel = int(gl_GlobalInvocationID.x);
+    if (texel >= size.x * size.y) return;
+    ivec3 p = ivec3(texel % size.x, texel / size.x, gl_WorkGroupID.y);
+    ivec3 q = ivec3(p.xy * 2, p.z);
+    vec2 sum = imageLoad(finerLevel, q).xy + imageLoad(finerLevel, q + ivec3(1, 0, 0)).xy
+        + imageLoad(finerLevel, q + ivec3(0, 1, 0)).xy + imageLoad(finerLevel, q + ivec3(1, 1, 0)).xy;
+    imageStore(targetLevel, p, vec4(0.25 * sum, 0.0, 0.0));
+}
+
+void main() {
+    if (mode == MODE_MIP) {
+        downsample();
+        return;
+    }
+    uint lineIndex = gl_WorkGroupID.x, layer = gl_WorkGroupID.y;
+    uint rowBase = (layer * GRID + lineIndex) * GRID;
+    uint shift = 32u - uint(findMSB(GRID));
+    for (uint e = gl_LocalInvocationIndex; e < GRID; e += gl_WorkGroupSize.x) {
+        line[bitfieldReverse(e) >> shift] = mode == MODE_ROWS
+            ? slopeCoefficient(rowBase + e)
+            : rows[(layer * GRID + e) * GRID + lineIndex];
+    }
+    inverseFft();
+    for (uint e = gl_LocalInvocationIndex; e < GRID; e += gl_WorkGroupSize.x) {
+        if (mode == MODE_ROWS) rows[rowBase + e] = line[e];
+        else imageStore(targetLevel, ivec3(lineIndex, e, layer), vec4(line[e], 0.0, 0.0));
+    }
+}

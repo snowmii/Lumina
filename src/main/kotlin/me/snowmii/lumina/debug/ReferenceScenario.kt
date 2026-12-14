@@ -7,6 +7,7 @@ import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.setting.SubsurfaceMode
+import me.snowmii.lumina.setting.WaterNormalMode
 import me.snowmii.lumina.setting.enumById
 import me.snowmii.lumina.setting.id
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
@@ -70,6 +71,7 @@ internal object ReferenceScenario {
             HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) })
         }),
         "subsurface" to ({ LuminaConfig.subsurface.id } to { v -> LuminaConfig.subsurface = enumById<SubsurfaceMode>(v) }),
+        "waterNormal" to ({ LuminaConfig.waterNormal.id } to { v -> LuminaConfig.waterNormal = enumById<WaterNormalMode>(v) }),
     )
     private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity", "sharc")
     private fun String.flag() = this == "1" || this == "true"

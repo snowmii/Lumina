@@ -233,7 +233,10 @@ internal class HardwareComputePipeline(
                     in extraStorageImageBindings ->
                         writes.get().storageImage(stack, binding, bindings.extraStorageImages.getValue(binding).view)
 
-                    else -> writes.get().combinedImage(stack, binding, bindings.extraTextures[texIndex++].view, sampler)
+                    else -> bindings.extraTextures[texIndex++].let { texture ->
+                        val textureSampler = if (texture.sampler != VK10.VK_NULL_HANDLE) texture.sampler else sampler
+                        writes.get().combinedImage(stack, binding, texture.view, textureSampler)
+                    }
                 }
             }
         }

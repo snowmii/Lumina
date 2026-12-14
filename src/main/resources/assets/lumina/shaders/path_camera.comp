@@ -15,6 +15,7 @@ const uint DIEL_CROSSED = 4u;
 const uint DIEL_HAD_DIEL = 8u;
 const uint DIEL_REFL_VALID = 16u;
 const uint DIEL_REFL_IN_MED = 32u;
+const uint DIEL_REFL_WATER_GLINT = 64u;
 
 struct DielectricState {
     vec3 origin, dir, reflOrigin;
@@ -150,8 +151,9 @@ bool stepDielectric(SceneHit hit, float coneSpread, inout bool hasAtlas, inout M
                 st.reflConeUnf = packHalf2x16(vec2(st.coneWidth, min(st.unfolded, SPECULAR_SKY_DISTANCE)));
                 packRw(st.colorHalf, ev.candWeight * (newSum / candLum));
             }
-            st.bits = (st.bits & ~(DIEL_REFL_IN_MED | 0xFF0000u))
+            st.bits = (st.bits & ~(DIEL_REFL_IN_MED | DIEL_REFL_WATER_GLINT | 0xFF0000u))
                 | (prevInMed ? DIEL_REFL_IN_MED : 0u)
+                | (ev.waterGlint ? DIEL_REFL_WATER_GLINT : 0u)
                 | (crossings << 16u);
         } else if (!noBounces) {
             packRw(st.colorHalf, unpackRw(st.colorHalf) * (newSum / iorLum.y));
@@ -227,7 +229,8 @@ void main() {
         float glassDepth = (st.bits & DIEL_HAD_DIEL) != 0u ? st.glassDepth : 0.0;
 
         if (!noBounces && (st.bits & DIEL_REFL_VALID) != 0u) {
-            float p = reflectionAlways ? 1.0 : clamp(iorLum.y, 0.0, 1.0);
+            bool waterGlint = (st.bits & DIEL_REFL_WATER_GLINT) != 0u;
+            float p = (reflectionAlways || waterGlint) ? 1.0 : clamp(iorLum.y, 0.0, 1.0);
             vec3 rw = unpackRw(st.colorHalf);
             int reflLimit = totalBounceLimit() + 1 - int((st.bits >> 16u) & 0xFFu);
             emitRefl = p > 0.0 && reflLimit > 0 && finiteVec3(rw) && nextFloat(st.seed) < p;
@@ -240,6 +243,7 @@ void main() {
                     0xFFFFFFFFu, false, false, 0.0, max(traceParams.x, 0.001),
                     cu.y, glassDepth, vec3(1.0), 0.0, 0.0
                 );
+                if (waterGlint) reflRay.w2.x |= CONT_WATER_SUN_GLINT;
             }
         }
 

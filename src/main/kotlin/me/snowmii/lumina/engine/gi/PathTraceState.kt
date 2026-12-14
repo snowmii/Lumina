@@ -1,6 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
 import me.snowmii.lumina.vk.commands.transferBetweenShaders
+import me.snowmii.lumina.engine.water.WaterWaves
 import me.snowmii.lumina.frame.SkylightFrame
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.VulkanContext
@@ -13,6 +14,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     internal val unusedStorage = DeviceBuffer.createDeviceLocal(context.requireVkDevice(),
         16L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
     internal val skyCache = GpuSkyCache(context)
+    internal val waterWaves = WaterWaves(context)
     internal val worldGrid = WorldGrid(context)
     internal val bounceSteps = if (BounceStepTiming.enabled) BounceStepTiming(context) else null
     internal var skylight: SkylightFrame? = null
@@ -106,6 +108,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         neeAtLights?.close()
         neeAtLights = null
         skyCache.close()
+        waterWaves.close()
         worldGrid.close()
         bounceSteps?.close()
         primaryHits?.close()

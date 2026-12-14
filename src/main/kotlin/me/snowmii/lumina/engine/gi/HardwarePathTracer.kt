@@ -8,6 +8,8 @@ import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.setting.SubsurfaceMode
+import me.snowmii.lumina.setting.WaterNormalMode
+import me.snowmii.lumina.engine.water.WaveSpectrum
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.HardwareRayOutput
@@ -301,13 +303,16 @@ object HardwarePathTracer : AutoCloseable {
                             }
                             worldGrid.prepare(commandBuffer, frame.neeAtScene.editedSections)
                             activeState.bounceSteps?.clearOnce(commandBuffer)
+                            if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) {
+                                activeState.waterWaves.record(commandBuffer, frame.waveTicks)
+                            }
                             prepareFrameBindings(frame, activeState, commandBuffer, lights, skyChanged)
                         }
                         MemoryStack.stackPush().use { stack ->
                             bindingOwner.writeSettings(buildSettings(
                                 stack.malloc(HardwareComputePipeline.SETTINGS_SIZE),
                                 frame, lights != null, depthNeeded && !rrGuides,
-                                activeState.reference.progress, referenceTarget, worldGrid.frame,
+                                activeState.reference.progress, referenceTarget,
                             ))
                         }
                         updateBindings(bindingOwner, storageOutput, accelerationBindings, storageGuides)
@@ -536,7 +541,9 @@ object HardwarePathTracer : AutoCloseable {
         frame: PathTraceFrame, activeState: PathTraceState, commandBuffer: VkCommandBuffer,
         lights: NeeAtLights?, skyChanged: Boolean,
     ) {
-        materialTextures = listOf(requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup))
+        materialTextures = listOf(
+            activeState.waterWaves.texture, requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup),
+        )
         extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
             lights?.prepare(commandBuffer, frame, skyChanged)
                 ?: activeState.unusedStorage.handle()
@@ -570,7 +577,6 @@ object HardwarePathTracer : AutoCloseable {
         overlayDepth: Boolean,
         referenceProgress: ReferenceProgress,
         referenceTarget: Int?,
-        worldGridFrame: Int,
     ): ByteBuffer {
         val priorSamples = if (referenceTarget != null) referenceProgress.priorSamples else -1
         val reliefDepthByte = if (LuminaConfig.reliefMode == ReliefMode.OFF) {
@@ -602,12 +608,10 @@ object HardwarePathTracer : AutoCloseable {
             )
             .putMat4f(frame.viewToWorld)
             .putMat4f(frame.projection)
-            .putIVec4(frame.currentSectionX, frame.currentSectionY, frame.currentSectionZ, frame.width)
+            .putIVec4(frame.currentSectionX, frame.currentSectionY, frame.currentSectionZ, 0)
             .putVec4(frame.cameraOffset.x, frame.cameraOffset.y, frame.cameraOffset.z, frame.blockLightIntensity)
             .putIVec4(
-                (if (frame.specularReprojection != null) 1 else 0) or
-                    (if (LuminaConfig.subsurface == SubsurfaceMode.FULL) 2 else 0) or
-                    (if (LuminaConfig.subsurface != SubsurfaceMode.OFF) 4 else 0) or
+                (if (LuminaConfig.subsurface != SubsurfaceMode.OFF) 4 else 0) or
                     (if (frame.upscaling) 8 else 0) or
                     (reliefDepthByte shl 8) or
                     ((frame.rainWetness.coerceIn(0f, 1f) * 255f).roundToInt() shl 16),
@@ -620,6 +624,7 @@ object HardwarePathTracer : AutoCloseable {
                     (if (frame.cameraInWater) 16 else 0) or
                     (if (overlayDepth) 32 else 0) or
                     (if (LuminaConfig.irradianceCache && referenceTarget == null) 64 else 0) or
+                    (if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) WaveSpectrum.tileLog2 shl 16 else 0) or
                     (LuminaConfig.debugView.ordinal shl 8),
                 priorSamples,
             )
@@ -635,14 +640,14 @@ object HardwarePathTracer : AutoCloseable {
                 frame.skylight.sunIntensity,
                 frame.skylight.moonIntensity,
                 frame.skylight.diskAngularRadiusRadians,
-                LuminaConfig.subsurfaceMeanFreePath.toFloat(),
+                frame.waveTicks / net.minecraft.SharedConstants.TICKS_PER_SECOND,
             )
             .putMat4f(frame.specularReprojection ?: identityMatrix)
             .putIVec4(
                 if (neeAt) 1 else 0,
                 LuminaConfig.cellTrainingInterval - 1,
                 LuminaConfig.neeMaxBounce,
-                worldGridFrame,
+                0,
             )
             .putMat4f(inverseProjection.set(frame.projection).invert())
             .putVec4(LuminaConfig.cellTolerance.toFloat(), invMatW, invMatH, matMaxLod)

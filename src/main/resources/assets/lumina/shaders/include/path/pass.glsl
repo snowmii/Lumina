@@ -64,6 +64,7 @@ const uint CONT_TRACK_SPECULAR = 1u << 11u;
 const uint CONT_LIGHT_MIS = 1u << 12u;
 const uint CONT_TEACH_BOUNCE = 1u << 13u;
 const uint CONT_HAS_LIGHT_CELL = 1u << 14u;
+const uint CONT_WATER_SUN_GLINT = 1u << 15u;
 const uint CONT_CELL_SHIFT = 16u;
 
 const uint SHADOW_IN_MEDIUM = 1u << 0u;

@@ -239,7 +239,7 @@ class PathIndirectVulkanTest {
                 geometryTable = bindings.geometryTableHandle,
                 geometryTableOffset = bindings.geometryTableOffset,
                 geometryTableSize = bindings.geometryTableSize,
-                extraTextures = listOf(materialAtlas, inputs.diffuse),
+                extraTextures = listOf(state.waterWaves.texture, materialAtlas, inputs.diffuse),
                 extraStorageBuffers = mapOf(
                     PathTraceLayout.ACCUMULATION_BINDING to StorageBufferBinding(state.unusedStorage.handle()),
                     PathTraceLayout.SKY_CACHE_BINDING to StorageBufferBinding(state.skyCache.handle()),

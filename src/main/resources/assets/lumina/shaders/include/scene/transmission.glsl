@@ -5,6 +5,7 @@
 #include "material/dielectric.glsl"
 #include "scene/material_atlas.glsl"
 #include "scene/query.glsl"
+#include "scene/water_waves.glsl"
 
 struct InterfaceStep {
     vec3 origin, dir, throughput, glassVolumeTint;
@@ -14,7 +15,7 @@ struct InterfaceStep {
 };
 
 struct InterfaceOutcome {
-    bool hitTerrainDielectric, tookReflection;
+    bool hitTerrainDielectric, tookReflection, waterGlint;
     vec3 hitPos, candOrigin, candDir, candWeight;
 };
 
@@ -39,7 +40,7 @@ bool stepInterface(
     SceneHit hit, float coneSpread, bool stochasticReflect, bool hasAtlas, MaterialAtlasInfo matAtlas,
     inout InterfaceStep st, out InterfaceOutcome outEv
 ) {
-    outEv = InterfaceOutcome(false, false, st.origin + st.dir * hit.t, vec3(0.0), vec3(0.0), vec3(0.0));
+    outEv = InterfaceOutcome(false, false, false, st.origin + st.dir * hit.t, vec3(0.0), vec3(0.0), vec3(0.0));
     GeometryInfo geom = geometry[hit.geomIndex];
     if (geom.recordsAddress == uvec2(0u)) return false;
 
@@ -79,7 +80,10 @@ bool stepInterface(
     ivec2 matDelta;
     float gIor = activeGlassIor();
     vec3 normal = facing;
-    if (lookupMaterialDelta(atlas, uv, matDelta)) {
+    if (water && waterWaveNormals()) {
+        vec3 n = waterWaveNormal(outEv.hitPos, rawN, st.dir, st.coneWidth) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
+        if (dot(n, -st.dir) > 0.0) normal = n;
+    } else if (lookupMaterialDelta(atlas, uv, matDelta)) {
         vec2 mUv = mapMaterialUv(atlas, uv, matDelta);
         float mip = clamp(log2(max(st.coneWidth * 16.0, 1.0)), 0.0, atlas.maxLod);
         vec2 xy = textureLod(materialAtlas, vec3(mUv, 0.0), mip).rg * 2.0 - 1.0;
@@ -112,6 +116,16 @@ bool stepInterface(
         outEv.candOrigin = offsetRayOrigin(outEv.hitPos, rawN, reflected);
         outEv.candDir = reflected;
         outEv.candWeight = st.throughput * ev.reflectance * (!water && !pane && back ? st.glassVolumeTint : vec3(1.0));
+        if (water && !back) {
+            bool hasSun = celestialParams.x > 1.0e-5 && sunDirection.y > -0.07;
+            bool hasMoon = !hasSun && celestialParams.y > 1.0e-5 && -sunDirection.y > -0.07;
+            if (hasSun || hasMoon) {
+                vec3 celDir = normalize(sunDirection.xyz) * (hasSun ? 1.0 : -1.0);
+                vec3 flatRefl = reflect(st.dir, facing);
+                outEv.waterGlint = dot(flatRefl, celDir) >= cos(celestialParams.z + 0.25)
+                    || dot(reflected, celDir) >= cos(celestialParams.z);
+            }
+        }
     }
 
     outEv.tookReflection = reflects;

@@ -35,6 +35,7 @@ data class PathTraceFrame(
     val cameraInWater: Boolean,
     val mipBias: Float,
     val rainWetness: Float,
+    val waveTicks: Float,
     val visualRevision: Long,
     val upscaling: Boolean,
 )

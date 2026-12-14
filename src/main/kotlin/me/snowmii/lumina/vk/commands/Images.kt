@@ -22,7 +22,7 @@ import org.lwjgl.vulkan.VkImageSubresourceRange
 import org.lwjgl.vulkan.VkImageViewCreateInfo
 import java.nio.ByteBuffer
 
-/** A single-mip, single-layer 2D colour image with its view and memory. */
+/** A 2D colour image with a view over all its mips and layers, and its memory. */
 class GpuImage private constructor(
     private val device: VkDevice, val image: Long, val view: Long, private val allocation: Long,
 ) : AutoCloseable {
@@ -31,11 +31,12 @@ class GpuImage private constructor(
     companion object {
         fun create2D(
             device: VkDevice, width: Int, height: Int, format: Int, usage: Int, requiredMemory: Int = 0,
+            mipLevels: Int = 1, layers: Int = 1,
         ): GpuImage =
             MemoryStack.stackPush().use { stack ->
                 val vma = VulkanMemory.allocatorOf(device)
                 val create = VkImageCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-                    .imageType(VK10.VK_IMAGE_TYPE_2D).format(format).mipLevels(1).arrayLayers(1)
+                    .imageType(VK10.VK_IMAGE_TYPE_2D).format(format).mipLevels(mipLevels).arrayLayers(layers)
                     .samples(VK10.VK_SAMPLE_COUNT_1_BIT).tiling(VK10.VK_IMAGE_TILING_OPTIMAL).usage(usage)
                     .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
                 create.extent().set(width, height, 1)
@@ -51,11 +52,7 @@ class GpuImage private constructor(
                 val image = handle[0]
                 try {
                     GpuMemoryLedger.record(vma, allocation[0], info.size(), info.memoryType())
-                    val view = VkImageViewCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
-                        .image(image).viewType(VK10.VK_IMAGE_VIEW_TYPE_2D).format(format)
-                    view.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
-                    VulkanMemory.checkVk(VK10.vkCreateImageView(device, view, null, handle), "vkCreateImageView")
-                    GpuImage(device, image, handle[0], allocation[0])
+                    GpuImage(device, image, createImageView(device, image, format, 0, mipLevels, layers), allocation[0])
                 } catch (failure: Throwable) {
                     destroyImage(device, VK10.VK_NULL_HANDLE, image, allocation[0])
                     throw failure
@@ -69,6 +66,19 @@ class GpuImage private constructor(
         }
     }
 }
+
+/** A view of [levels] mips from [baseLevel]; an array view when the image has more than one layer. */
+fun createImageView(device: VkDevice, image: Long, format: Int, baseLevel: Int, levels: Int, layers: Int): Long =
+    MemoryStack.stackPush().use { stack ->
+        val view = VkImageViewCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+            .image(image).format(format)
+            .viewType(if (layers > 1) VK10.VK_IMAGE_VIEW_TYPE_2D_ARRAY else VK10.VK_IMAGE_VIEW_TYPE_2D)
+        view.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+            .baseMipLevel(baseLevel).levelCount(levels).layerCount(layers)
+        val handle = stack.mallocLong(1)
+        VulkanMemory.checkVk(VK10.vkCreateImageView(device, view, null, handle), "vkCreateImageView")
+        handle[0]
+    }
 
 private fun VkImageSubresourceLayers.firstColorLevel() {
     aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)

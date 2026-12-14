@@ -80,6 +80,8 @@ val productionShaderTasks = listOf(
     registerPass("compileSkyCacheShader", "sky_cache_build.comp"),
     registerPass("compileExposureMeterShader", "exposure_meter.comp"),
     registerPass("compileTonemapShader", "tonemap.comp"),
+    registerPass("compileBloomShader", "bloom.comp"),
+    registerPass("compileWaterWavesShader", "water_waves.comp"),
     registerPass("compileGpuPoseShader", "gpu_pose.comp"),
     registerPass("compileTlasInstancesShader", "tlas_instances.comp"),
     registerPass("compilePathBounceRayGenShader", "path_bounce.rgen", "path_bounce_rgen.spv", stage = "rgen"),

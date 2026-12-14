@@ -149,6 +149,9 @@ void main() {
 
     if (hit.kind != HIT_TRIANGLE) {
         radiance += r.throughput * weightedSky(r.lightCell, r.dir, r.bsdfPdf, teach);
+        if ((stateBits & (CONT_TRACK_SPECULAR | CONT_WATER_SUN_GLINT)) == (CONT_TRACK_SPECULAR | CONT_WATER_SUN_GLINT)) {
+            imageStore(outputBiasCurrentColor, pixel, vec4(1.0));
+        }
         closeTeach(teach);
         STEP_LAP(STEP_SKY);
         PATH_NOTE(pathEnd = PATH_END_SKY);

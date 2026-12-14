@@ -46,6 +46,7 @@ object LuminaConfig : Settings() {
     var tonemapOperator: TonemapOperator by setting(TonemapOperator.ACES) {
         resetHistory()
     }
+    var bloom by setting(0.04, 0.0..0.2)
 
     init {
         section("light")
@@ -82,11 +83,11 @@ object LuminaConfig : Settings() {
     }
 
     var transparentIor by setting(1.5, 1.0..3.0, onChange = ::resetHistory)
+    var waterNormal by setting(WaterNormalMode.NOISE, onChange = ::resetHistory)
     var wetSurfaces by setting(true, onChange = ::resetHistory)
     var rainSoakMinutes by setting(5, 1..30, " min", visible = { wetSurfaces })
     var rainDryMinutes by setting(10, 1..60, " min", visible = { wetSurfaces })
     var subsurface by setting(SubsurfaceMode.THIN_SHEET, onChange = ::resetHistory)
-    var subsurfaceMeanFreePath by setting(0.10, 0.01..0.50, " m", { subsurface == SubsurfaceMode.FULL }, ::resetHistory)
     var reliefMode by setting(ReliefMode.AUTO) {
         Lumina.luminaRenderer.invalidateGeometryEpoch()
     }
@@ -122,9 +123,14 @@ enum class FloatingTextMode {
     RASTERIZED, RAYTRACED
 }
 
-/** How far light is allowed to travel inside a surface: nowhere, through thin sheets only, or through solid blocks too. */
+/** Where water surface ripples come from: the resource pack's water texture, or generated waves. */
+enum class WaterNormalMode {
+    PACK, NOISE
+}
+
+/** Whether light passes through thin sheets such as leaves and plants. */
 enum class SubsurfaceMode {
-    OFF, THIN_SHEET, FULL
+    OFF, THIN_SHEET
 }
 
 enum class SelfMode {

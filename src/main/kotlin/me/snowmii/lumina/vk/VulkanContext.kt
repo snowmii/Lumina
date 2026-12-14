@@ -45,6 +45,8 @@ data class ImageBinding(
     val view: Long,
     val image: Long,
     val format: Int,
+    /** Sampled with the pipeline's own sampler when null. */
+    val sampler: Long = VK10.VK_NULL_HANDLE,
 )
 
 fun imageBindingOf(view: GpuTextureView?): ImageBinding? {

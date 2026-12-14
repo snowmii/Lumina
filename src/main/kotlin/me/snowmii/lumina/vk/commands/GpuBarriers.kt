@@ -61,7 +61,8 @@ fun VkCommandBuffer.imageBarriers(srcStage: Int, dstStage: Int, transitions: Lis
                 .image(transition.image).oldLayout(transition.from).newLayout(transition.to)
                 .srcAccessMask(transition.srcAccess).dstAccessMask(transition.dstAccess)
                 .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
-            barrier.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
+            barrier.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                .levelCount(VK10.VK_REMAINING_MIP_LEVELS).layerCount(VK10.VK_REMAINING_ARRAY_LAYERS)
         }
         VK10.vkCmdPipelineBarrier(this, srcStage, dstStage, 0, null, null, barriers)
     }
