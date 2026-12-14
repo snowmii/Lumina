@@ -128,7 +128,7 @@ class FlatLightCatalogTest {
     }
 
     @Test
-    fun dynamicEmittersSkipZeroScaleParticlesAndKeepViewerIdStable() {
+    fun dynamicEmittersSkipZeroScaleParticlesKeepViewerIdStableAndRevisionOnlyOnChange() {
         val emitters = DynamicEmitters()
         val sink = DirectFeatureSink()
         val world = DirectFeatureStream()
@@ -160,14 +160,23 @@ class FlatLightCatalogTest {
         val generations = emitters.lights.associate { it.id to it.generation }
         assertTrue(emitters.lights.all { it.surface.quadCount > 0 })
         assertEquals(0, poses.particles.lightIds[0])
+        val firstRevision = emitters.revision
 
-        world.begin(0L); viewer.begin(0L); poses.clear()
-        emitQuad(viewer, 5f, 3f)
-        emitters.capture(world, viewer, poses, DynamicEmitters.StationaryMark.ZERO, 0L) { atlasSize }
-        emitters.finish()
+        fun captureMovedViewer() {
+            world.begin(0L); viewer.begin(0L); poses.clear()
+            emitQuad(viewer, 5f, 3f)
+            emitters.capture(world, viewer, poses, DynamicEmitters.StationaryMark.ZERO, 0L) { atlasSize }
+            emitters.finish()
+        }
+        captureMovedViewer()
 
         val movedViewer = emitters.lights.single()
         assertEquals(generations[movedViewer.id], movedViewer.generation)
+        val movedRevision = emitters.revision
+        assertTrue(movedRevision != firstRevision)
+
+        captureMovedViewer()
+        assertEquals(movedRevision, emitters.revision)
     }
 
     @Test

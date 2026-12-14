@@ -633,6 +633,8 @@ class DynamicEmitters {
         private set
     internal var lights: List<Light> = emptyList()
         private set
+    internal var revision = 0L
+        private set
 
     internal fun capture(
         worldStream: DirectFeatureStream?,
@@ -672,13 +674,16 @@ class DynamicEmitters {
             slots.free(slot)
             iterator.remove()
         }
-        lights = captured.map { (key, capture) ->
+        val next = captured.map { (key, capture) ->
             val id = slots.id(blocks.getOrPut(key) { slots.allocate(1) })
             for (assign in capture.assignIds) assign(id)
             val origin = capture.origin
             Light(id, slots.generation(id), SurfaceLight(origin, capture.faces.map { it.relativeTo(anchor, origin) }))
         }
         captured.clear()
+        if (next == lights) return
+        lights = next
+        revision++
     }
 
     internal fun clear() {

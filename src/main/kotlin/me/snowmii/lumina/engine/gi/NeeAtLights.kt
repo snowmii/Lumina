@@ -29,7 +29,7 @@ internal fun neeAtGroups(threads: Int): Int = (threads + NEE_AT_PREPARE_LANES - 
 
 internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private enum class Region(val words: Int, val persistent: Boolean = false) {
-        STATIC(GPU_LIGHT_WORDS, true), DYNAMIC(GPU_LIGHT_WORDS), QUADS(GPU_QUAD_WORDS, true),
+        STATIC(GPU_LIGHT_WORDS, true), DYNAMIC(GPU_LIGHT_WORDS, true), QUADS(GPU_QUAD_WORDS, true),
         PIXELS(GPU_PIXEL_WORDS, true), BAKES(GPU_BAKE_WORDS), ACTIVE(1, true), DIRTY(1),
         PREFIX(1), GROUPS(1), SKY(1, true),
     }
@@ -41,9 +41,10 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val hasAnimated: Boolean,
     )
 
-    private data class DynamicAllocation(
+    private class DynamicAllocation(
         val quads: BlockAllocator.Block,
         val tables: List<SpritePixelTablePool.Table>,
+        val animatedIds: IntArray,
     )
 
     private val device = context.requireVkDevice()
@@ -54,6 +55,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var atlasSize = 0
     private var atlasRevision = -1L
     private var dynamicTextureRevision = -1L
+    private var dynamicRevision = -1L
+    private var activeStaticCount = -1
     private var animationTick = -1L
     private var needsFullSync = true
     private var environmentReady = false
@@ -100,8 +103,11 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val staticChanged = fullSync || arenas.any { !it.changed.isEmpty() }
         val tick = PbrMaterialAtlases.animationTick
         val tickChanged = tick != animationTick
-        val hadDynamic = dynamicAllocation != null
-        val previousDynamic = if (fullSync) null else dynamicAllocation
+        val emitters = frame.dynamicEmitters
+        val featureTexRevision = emitters.textureRevision
+        val rewriteDynamic = fullSync || emitters.revision != dynamicRevision ||
+            featureTexRevision != dynamicTextureRevision
+        val previousDynamic = if (fullSync || !rewriteDynamic) null else dynamicAllocation
 
         if (fullSync) {
             sections.clear()
@@ -111,12 +117,11 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             atlasSize = size
             atlasRevision = reloadRevision
             dynamicTextureRevision = -1L
-        } else {
+        } else if (rewriteDynamic) {
             dynamicAllocation = null
             previousDynamic?.quads?.let(quadBlocks::free)
         }
 
-        val emitters = frame.dynamicEmitters
         val featureSize = emitters.textureSize
         val textureSize = { texture: Int ->
             val index = texture and TEX_INDEX_MASK
@@ -146,10 +151,14 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
 
         val dynamic = emitters.lights
-        if (dynamic.isNotEmpty()) writeDynamic(dynamic, textureSize, writes, dirty)
-        previousDynamic?.tables?.forEach(pool::release)
+        if (rewriteDynamic) {
+            if (dynamic.isNotEmpty()) writeDynamic(dynamic, textureSize, writes, dirty)
+            previousDynamic?.tables?.forEach(pool::release)
+            dynamicRevision = emitters.revision
+        } else if (tickChanged) {
+            dynamicAllocation?.animatedIds?.forEach(dirty::add)
+        }
 
-        val featureTexRevision = emitters.textureRevision
         if (featureTexRevision != dynamicTextureRevision) {
             if (dynamicTextureRevision >= 0L) pool.rebakeNonBlockAtlas()
             dynamicTextureRevision = featureTexRevision
@@ -163,13 +172,13 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         tableCount = bakes.size
         dirtyLightCount = dirty.size
         environmentUpdateRequired = skyChanged || !environmentReady
-        surfaceUpdateRequired = staticChanged || bakes.isNotEmpty() || hadDynamic || dynamic.isNotEmpty() || dirtyLightCount > 0
         if (staticChanged && staticCount > 0) {
             writes += Write(Region.ACTIVE, 0, slots.active.toIntArray())
         }
-        if (dynamic.isNotEmpty()) {
+        if (dynamic.isNotEmpty() && (rewriteDynamic || staticCount != activeStaticCount)) {
             writes += Write(Region.ACTIVE, staticCount, IntArray(dynamic.size) { dynamic[it].id })
         }
+        activeStaticCount = staticCount
         if (dirtyLightCount > 0) {
             writes += Write(Region.DIRTY, 0, dirty.toIntArray())
         }
@@ -178,6 +187,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             bakes.forEachIndexed { i, table -> table.pixels.bakeAt(words, i * GPU_BAKE_WORDS, table.block.first) }
             writes += Write(Region.BAKES, 0, words)
         }
+        surfaceUpdateRequired = staticChanged || writes.isNotEmpty()
 
         val staticEnd = slots.end - FIRST_STATIC_LIGHT
         val dynamicEnd = (dynamic.maxOfOrNull { it.id } ?: (FIRST_DYNAMIC_LIGHT - 1)) + 1
@@ -254,28 +264,31 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         dynamic: List<DynamicEmitters.Light>, textureSize: (Int) -> Int,
         writes: MutableList<Write>, dirty: IntArrayList,
     ) {
-        val quads = dynamic.flatMap { light ->
-            light.surface.quads.map { QuadPixels(it, textureSize(it.texture)) }
-        }
-        val quadBlock = quadBlocks.allocate(quads.size)
-        val tables = ArrayList<SpritePixelTablePool.Table>(quads.size)
-
-        var nextQuad = quadBlock.first
+        val quadCount = dynamic.sumOf { it.surface.quadCount }
+        val quadBlock = quadBlocks.allocate(quadCount)
+        val quadData = IntArray(quadCount * GPU_QUAD_WORDS)
+        val tables = ArrayList<SpritePixelTablePool.Table>(quadCount)
+        val animatedIds = IntArrayList()
+        var quadIndex = 0
         for (light in dynamic) {
             dirty.add(light.id)
-            val data = IntArray(GPU_LIGHT_WORDS)
-            light.surface.write(data, 0, nextQuad, light.generation)
-            writes += Write(Region.DYNAMIC, light.id - FIRST_DYNAMIC_LIGHT, data)
-            nextQuad += light.surface.quadCount
+            val lightData = IntArray(GPU_LIGHT_WORDS)
+            light.surface.write(lightData, 0, quadBlock.first + quadIndex, light.generation)
+            writes += Write(Region.DYNAMIC, light.id - FIRST_DYNAMIC_LIGHT, lightData)
+            var animated = false
+            for (face in light.surface.quads) {
+                val quad = QuadPixels(face, textureSize(face.texture))
+                val table = quad.sprite?.let(pool::retain)
+                if (table != null) {
+                    tables += table
+                    if (table.animated) animated = true
+                }
+                quad.write(quadData, quadIndex++ * GPU_QUAD_WORDS, table?.block?.first ?: 0)
+            }
+            if (animated) animatedIds.add(light.id)
         }
-        val data = IntArray(quads.size * GPU_QUAD_WORDS)
-        for ((index, quad) in quads.withIndex()) {
-            val table = quad.sprite?.let(pool::retain)
-            if (table != null) tables += table
-            quad.write(data, index * GPU_QUAD_WORDS, table?.block?.first ?: 0)
-        }
-        dynamicAllocation = DynamicAllocation(quadBlock, tables)
-        writes += Write(Region.QUADS, quadBlock.first, data)
+        dynamicAllocation = DynamicAllocation(quadBlock, tables, animatedIds.toIntArray())
+        writes += Write(Region.QUADS, quadBlock.first, quadData)
     }
 
     private fun SurfaceLight.write(
