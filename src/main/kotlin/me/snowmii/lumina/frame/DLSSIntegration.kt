@@ -3,8 +3,11 @@ package me.snowmii.lumina.frame
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import me.snowmii.dlss.api.BeforeDlssEvaluation
+import me.snowmii.dlss.api.FgColorEncoder
+import me.snowmii.dlss.api.FrameGeneration
 import me.snowmii.dlss.api.GpuProfiling
 import me.snowmii.dlss.api.RayReconstruction
+import org.lwjgl.vulkan.VK10
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.LuminaFrameProfiler
@@ -36,6 +39,24 @@ internal object DLSSIntegration {
             Lumina.renderWorldIfNeeded()
         }
         RayReconstruction.guides = { HardwarePathTracer.lastDirectGuides.takeIf { Lumina.skipsWorldRaster() } }
+        HdrDisplay.onStateChanged = ::syncFrameGeneration
+        syncFrameGeneration(HdrDisplay.active)
+    }
+
+    private fun syncFrameGeneration(hdrActive: Boolean) {
+        if (hdrActive) {
+            FrameGeneration.hudlessFormat = HdrDisplay.HDR_SWAPCHAIN_FORMAT
+            FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, src, dst, w, h ->
+                HdrDisplay.encodeFgHudless(cmd, src.view(), dst.view(), w, h)
+            }
+            FrameGeneration.uiEncoder = FgColorEncoder { cmd, src, dst, w, h ->
+                HdrDisplay.encodeFgUi(cmd, src.view(), dst.view(), w, h)
+            }
+        } else {
+            FrameGeneration.hudlessFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM
+            FrameGeneration.hudlessEncoder = null
+            FrameGeneration.uiEncoder = null
+        }
     }
 
     fun upscalingOutputWidth(): Int? {

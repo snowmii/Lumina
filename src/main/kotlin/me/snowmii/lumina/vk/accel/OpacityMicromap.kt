@@ -110,7 +110,6 @@ internal class OpacityMicromap private constructor(
 
     class Build(
         val handle: Long,
-        val indicesAddress: Long,
         private val dataAddress: Long,
         private val triangleAddress: Long,
         private val scratchAddress: Long,
@@ -133,11 +132,12 @@ internal class OpacityMicromap private constructor(
     }
 
     companion object {
-        fun create(device: VkDevice, levelCounts: IntArray): OpacityMicromap {
+        fun create(device: VkDevice, levelCounts: IntArray, sharedQueueFamilies: IntArray? = null): OpacityMicromap {
             if (levelCounts.sum() == 0) return OpacityMicromap(device, 0L, null)
             val sizes = queryMicromapSizing(device, levelCounts)
             val storage = DeviceBuffer.createDeviceLocal(
-                device, sizes.storageBytes, VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT, deviceAddress = true,
+                device, sizes.storageBytes, VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT,
+                deviceAddress = true, sharedQueueFamilies = sharedQueueFamilies,
             )
             try {
                 return MemoryStack.stackPush().use { stack ->

@@ -71,7 +71,6 @@ float pickLightPdf(uint cell, float listShare, uint light, float globalPdf) {
 
 vec3 sampleDiskDirection(vec3 axis, inout uint seed) {
     vec3 u = normalize(axis);
-    if (celestialParams.z <= 1.0e-5) return u;
     float sh = sin(0.5 * celestialParams.z);
     float delta = 2.0 * nextFloat(seed) * sh * sh;
     float sinT = sqrt(max(0.0, delta * (2.0 - delta)));
@@ -228,7 +227,7 @@ uint packCellLightId(uint light) {
 
 float hitLightPdf(
     uint cell, GeometryInfo geom, uint prim, vec2 bary, vec3 hitPos, vec3 prev,
-    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, out uint hitLight
+    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out uint hitLight
 ) {
     hitLight = AT_NONE;
     TriangleRecord rec = loadTriangleRecord(geom, prim);
@@ -246,7 +245,7 @@ float hitLightPdf(
     if (!(pickPdf > 0.0) || !(flux > 0.0) || !(cosL > 0.0)) return 0.0;
 
     bool submerged;
-    vec3 em = decodeEmissionOnly(geom, prim, bary, vec3(0.0), 0.0, blockAtlasSize, maxBlockLod, matAtlas, true, submerged);
+    vec3 em = decodeEmissionOnly(geom, prim, bary, blockAtlasSize, matAtlas, submerged);
     float emLum = luminance(em) / cameraOffset.w;
     return pickPdf * emLum / flux * dist2 / cosL;
 }

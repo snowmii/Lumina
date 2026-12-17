@@ -10,4 +10,7 @@ import java.util.Map;
 public interface RenderSetupAccessor {
     @Accessor("textures")
     Map<String, ?> lumina$getTextures();
+
+    @Accessor("useLightmap")
+    boolean lumina$usesLightmap();
 }

@@ -20,6 +20,7 @@ internal class PipelineCapture(
     private val directory: Path,
     private val frameCount: Int,
     private val warmup: Int,
+    private val joins: Int = 1,
     private val delayNanos: Long = TimeUnit.SECONDS.toNanos(
         java.lang.Long.getLong("lumina.profile.delaySeconds", DEFAULT_CAPTURE_DELAY_SECONDS)
             .coerceIn(0L, MAX_CAPTURE_DELAY_SECONDS),
@@ -80,8 +81,22 @@ internal class PipelineCapture(
 
     val isFinished: Boolean get() = finished
 
+    var joinsDone = 1
+        private set
+
+    /** Set once this join's share of the frames is recorded; the profiler then leaves and joins again. */
+    var rejoinRequested = false
+        private set
+
     fun finishOnWorldExit() {
+        if (rejoinRequested) return
         if (firstRtNanos != null) finish("World left before capture completed")
+    }
+
+    fun rejoined() {
+        rejoinRequested = false
+        joinsDone++
+        logger.info("GPU capture: join {} starts at recorded frame {}", joinsDone, frames.size)
     }
 
     fun finish(reason: String? = null): Thread? {
@@ -171,7 +186,12 @@ internal class PipelineCapture(
                 seen++
                 continue
             }
+            if (rejoinRequested) continue
             frames += RecordedFrame(id, spans, frameTiming, frameSettings, frameAccel, elapsedNanos)
+            if (joinsDone < joins && frames.size >= frameCount.toLong() * joinsDone / joins) {
+                rejoinRequested = true
+                continue
+            }
             if (frames.size < frameCount) continue
             finish()
             return
@@ -201,7 +221,7 @@ internal data class AccelCaptureStats(
     val tlasMetadataBytes: Long = 0L,
     val terrainBlases: Int = 0, val featureBlases: Int = 0,
     val terrainInstances: Int = 0, val tlasInstances: Int = 0,
-    val worldFeatureTris: Int = 0, val posedFeatureTris: Int = 0, val viewerFeatureTris: Int = 0,
+    val worldFeatureTris: Int = 0, val viewerFeatureTris: Int = 0,
     val textureUsed: Int = 0, val textureCapacity: Int = 0,
     val rtAllocTotalBytes: Long = 0L,
     val rtAllocExtractLevelBytes: Long = 0L,

@@ -149,7 +149,7 @@ abstract class Settings {
         for ((name, setting) in declared) {
             val stored = json.get(name) ?: continue
             if (!setting.load(stored as? JsonPrimitive)) {
-                LoggerFactory.getLogger("lumina-config").warn("Invalid value {} for {}, using the default", stored, name)
+                LoggerFactory.getLogger("lumina-config").warn("Invalid value {} for {}, using {}", stored, name, setting.store())
             }
         }
     }
@@ -190,7 +190,7 @@ abstract class Settings {
         fun load(stored: JsonPrimitive?): Boolean {
             val decoded = stored?.let(decode)
             current = clean(decoded ?: default)
-            return decoded != null
+            return current == decoded
         }
 
         fun store(): JsonPrimitive = encode(value)

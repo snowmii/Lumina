@@ -31,6 +31,7 @@ internal class SparseAtlasTexels(val width: Int, val height: Int, private val em
 class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels) {
     val width: Int get() = texels.width
     val height: Int get() = texels.height
+    private val registries = HashMap<Int, AtlasOpacityRegistry>()
 
     constructor(width: Int, height: Int, words: IntArray) : this(SparseAtlasTexels(width, height, DYNAMIC_ALPHA).also {
         for (y in 0..<height) for (x in 0..<width) {
@@ -40,6 +41,10 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
     })
 
     fun opacity(x: Int, y: Int): Int = texels[x, y]
+
+    internal fun opacityRegistry(maxLevel: Int): AtlasOpacityRegistry = synchronized(registries) {
+        registries.getOrPut(maxLevel) { AtlasOpacityRegistry(this, maxLevel) }
+    }
 
     companion object {
         const val DYNAMIC_ALPHA = 256
@@ -51,27 +56,48 @@ class AtlasAlphaMask internal constructor(private val texels: SparseAtlasTexels)
             val height = blocks.height()
             if (width <= 0 || height <= 0) return EMPTY
             val texels = SparseAtlasTexels(width, height, DYNAMIC_ALPHA)
-
-            for ((_, baseSprite) in blocks.regions()) {
+            val sprites = blocks.regions().values.toList()
+            val tiles = sprites.parallelStream().map { baseSprite ->
                 val contents = baseSprite.contents()
                 val image = runCatching {
                     (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
-                }.getOrNull() ?: continue
-
+                }.getOrNull() ?: return@map null
                 val frameWidth = contents.width()
                 val frameHeight = contents.height()
-                if (frameWidth <= 0 || frameHeight <= 0) continue
-
+                if (frameWidth <= 0 || frameHeight <= 0) return@map null
                 val x0 = (baseSprite.u0 * width).roundToInt()
                 val y0 = (baseSprite.v0 * height).roundToInt()
-                for (y in 0..<frameHeight) for (x in 0..<frameWidth) {
-                    texels[x0 + x, y0 + y] = frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height) { px, py ->
-                        image.getPixel(px, py)
+                val values = ShortArray(frameWidth * frameHeight)
+                val singleFrame = image.width == frameWidth && image.height == frameHeight
+                var idx = 0
+                for (y in 0..<frameHeight) {
+                    for (x in 0..<frameWidth) {
+                        values[idx++] = if (singleFrame) {
+                            ((image.getPixel(x, y) ushr 24) and 0xFF).toShort()
+                        } else {
+                            frameOpacity(x, y, frameWidth, frameHeight, image.width, image.height) { px, py ->
+                                image.getPixel(px, py)
+                            }.toShort()
+                        }
+                    }
+                }
+                SpriteTile(x0, y0, frameWidth, frameHeight, values)
+            }.toList()
+
+            for (tile in tiles) {
+                if (tile == null) continue
+                var idx = 0
+                for (y in 0..<tile.height) {
+                    val ty = tile.y0 + y
+                    for (x in 0..<tile.width) {
+                        texels[tile.x0 + x, ty] = tile.values[idx++].toInt() and 0xFFFF
                     }
                 }
             }
             return AtlasAlphaMask(texels)
         }
+
+        private class SpriteTile(val x0: Int, val y0: Int, val width: Int, val height: Int, val values: ShortArray)
     }
 }
 

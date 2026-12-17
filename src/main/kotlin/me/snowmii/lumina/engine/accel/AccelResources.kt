@@ -20,8 +20,10 @@ import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 
 private val logger = LoggerFactory.getLogger("lumina-hwrt")
+private const val RECORDS_BLOCK_BYTES = 32L shl 20
+private const val BLAS_BLOCK_BYTES = 32L shl 20
+private const val UNCOMPACTED_BLOCK_BYTES = 16L shl 20
 
-/** What one frame of acceleration work did, reset after the frame is recorded. */
 internal class FrameCounters {
     var terrainBlases = 0
     var featureBlases = 0
@@ -31,24 +33,49 @@ internal class FrameCounters {
     val blases: Int get() = terrainBlases + featureBlases
 
     fun reset() {
-        terrainBlases = 0
-        featureBlases = 0
-        stagedBytes = 0L
-        grownBytes = 0L
-        tlasMetadataBytes = 0L
+        terrainBlases = 0; featureBlases = 0; stagedBytes = 0L; grownBytes = 0L; tlasMetadataBytes = 0L
+    }
+}
+
+internal class UploadArenas(
+    private val frame: FrameCounters, val transient: FrameArena, val staging: FrameArena,
+) : AutoCloseable {
+    fun upload(commandBuffer: VkCommandBuffer, destination: Long, offset: Long, size: Long, fill: (ByteBuffer) -> Unit) {
+        val source = staging.allocate(size, Int.SIZE_BYTES.toLong())
+        frame.stagedBytes += size
+        fill(source.mapped())
+        commandBuffer.copyBuffer(source.buffer.handle(), destination, size, source.offset, offset)
+    }
+
+    fun uploadTransient(commandBuffer: VkCommandBuffer, size: Long, alignment: Long, fill: (ByteBuffer) -> Unit): Long {
+        val destination = transient.allocate(size, alignment)
+        upload(commandBuffer, destination.buffer.handle(), destination.offset, size, fill)
+        return destination.address
+    }
+
+    fun reclaim(completed: CompletionToken) {
+        transient.reclaim(completed)
+        staging.reclaim(completed)
+    }
+
+    fun seal(token: CompletionToken) {
+        transient.seal(token)
+        staging.seal(token)
+    }
+
+    override fun close() {
+        transient.close()
+        staging.close()
     }
 }
 
 internal class NewBlas(val storage: GpuBufferPool.Slice, val acceleration: AccelerationStructure)
 
-/** The GPU memory every acceleration builder draws from: pools, per-frame arenas, upload helpers, live BLASes. */
 internal class AccelResources(val context: VulkanContext) : AutoCloseable {
     val device = context.requireVkDevice()
     val scratchAlignment = VulkanMemory.scratchAlignment(context.requireVkPhysicalDevice())
-
-    init {
-        BlasSizer.setContext(device)
-    }
+    val sharedQueueFamilies = context.sharedComputeQueueFamilies
+    init { BlasSizer.setContext(device) }
 
     val frame = FrameCounters()
     val buildStack = GrowableStack()
@@ -57,63 +84,39 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
         VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     val blasUsage = AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or
         VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
-    private val transientUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
+    val transientUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
         VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
         if (!BlasSizer.micromapsEnabled) 0 else EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
-    val records = GpuBufferPool(device, recordUsage, TriangleRecord.DEVICE_ALIGNMENT, "lumina-terrain-records")
-    val blasStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-blas")
-    val uncompactedStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-uncompacted")
-    val transient = FrameArena(
-        timedGrowth("transient") { DeviceBuffer.createDeviceLocal(device, it, transientUsage, true) },
-    ) { it.deviceAddress(device) }
-    val staging = FrameArena(
-        timedGrowth("staging") { DeviceBuffer.createStaging(device, it) },
-        { 0L },
-    )
+    val records = GpuBufferPool(device, recordUsage, TriangleRecord.DEVICE_ALIGNMENT, "lumina-terrain-records", RECORDS_BLOCK_BYTES, sharedQueueFamilies)
+    val blasStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-blas", BLAS_BLOCK_BYTES, sharedQueueFamilies)
+    val uncompactedStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-uncompacted", UNCOMPACTED_BLOCK_BYTES, sharedQueueFamilies)
+    val arenas = createArenas()
     private val copiedPackets = ArrayList<AutoCloseable>()
     private var pressured = false
 
     private fun timedGrowth(arena: String, create: (Long) -> DeviceBuffer): (Long) -> DeviceBuffer = { bytes ->
-        val buffer = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_GROW).use { create(bytes) }
-        frame.grownBytes += bytes
-        MemoryLog.mark("terrain.$arena.grew")
-        buffer
+        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_GROW).use { create(bytes) }.also {
+            frame.grownBytes += bytes
+            MemoryLog.mark("terrain.$arena.grew")
+        }
     }
 
-    fun reclaimCompleted() {
-        val completed = context.completedToken()
-        transient.reclaim(completed)
-        staging.reclaim(completed)
-    }
+    fun createArenas() = UploadArenas(
+        frame,
+        FrameArena(timedGrowth("transient") { DeviceBuffer.createDeviceLocal(device, it, transientUsage, true) }) { it.deviceAddress(device) },
+        FrameArena(timedGrowth("staging") { DeviceBuffer.createStaging(device, it) }, { 0L }),
+    )
+
+    fun reclaimCompleted() = arenas.reclaim(context.completedToken())
 
     fun seal(token: CompletionToken) {
-        transient.seal(token)
-        staging.seal(token)
+        arenas.seal(token)
         for (packet in copiedPackets) context.retire(token) { packet.close() }
         copiedPackets.clear()
     }
 
-    /** Closes [packet] once this frame's copies out of it have run on the GPU. */
-    fun closeAfterCopy(packet: AutoCloseable) {
-        copiedPackets += packet
-    }
+    fun closeAfterCopy(packet: AutoCloseable) { copiedPackets += packet }
 
-    /** Copies [size] bytes written by [fill] into [destination] at [offset] on the GPU. */
-    fun upload(commandBuffer: VkCommandBuffer, destination: Long, offset: Long, size: Long, fill: (ByteBuffer) -> Unit) {
-        val source = staging.allocate(size, Int.SIZE_BYTES.toLong())
-        frame.stagedBytes += size
-        fill(source.mapped())
-        commandBuffer.copyBuffer(source.buffer.handle(), destination, size, source.offset, offset)
-    }
-
-    /** Uploads into this frame's transient device memory and returns its device address. */
-    fun uploadTransient(commandBuffer: VkCommandBuffer, size: Long, alignment: Long, fill: (ByteBuffer) -> Unit): Long {
-        val destination = transient.allocate(size, alignment)
-        upload(commandBuffer, destination.buffer.handle(), destination.offset, size, fill)
-        return destination.address
-    }
-
-    /** BLAS storage of [bytes] from [pool] with an acceleration structure on it; both are added to [owned]. */
     fun createBlas(pool: GpuBufferPool, bytes: Long, owned: MutableList<AutoCloseable>): NewBlas {
         val storage = pool.allocate(bytes, AS_STORAGE_ALIGNMENT).also(owned::add)
         val acceleration = AccelerationStructure.create(device, storage.buffer,
@@ -132,18 +135,15 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
     }
 
     fun poolSummary(): String =
-        "terrain records ${records.memorySummary()}, " +
-            "blas ${blasStorage.memorySummary()}, " +
-            "uncompacted ${uncompactedStorage.memorySummary()}, " +
-            "blases ${blases.size}"
+        "terrain records ${records.memorySummary()}, blas ${blasStorage.memorySummary()}, " +
+            "uncompacted ${uncompactedStorage.memorySummary()}, blases ${blases.size}"
 
     override fun close() {
         copiedPackets.forEach(AutoCloseable::close)
         copiedPackets.clear()
         blases.toList().forEach(PooledBlas::close)
         reclaimCompleted()
-        transient.close()
-        staging.close()
+        arenas.close()
         records.close()
         blasStorage.close()
         uncompactedStorage.close()

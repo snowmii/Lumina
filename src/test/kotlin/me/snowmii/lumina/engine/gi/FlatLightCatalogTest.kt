@@ -6,7 +6,6 @@ import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
 import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
 import me.snowmii.lumina.engine.accel.features.FeatureMaterial
-import me.snowmii.lumina.engine.accel.features.GpuPoseStream
 import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.accel.terrain.cornerRainReach
 import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
@@ -128,78 +127,112 @@ class FlatLightCatalogTest {
     }
 
     @Test
-    fun dynamicEmittersSkipZeroScaleParticlesKeepViewerIdStableAndRevisionOnlyOnChange() {
-        val emitters = DynamicEmitters()
+    fun featureSectionLightsCollectPerBlockAndRemapOrdinalsAcrossRebuilds() {
+        val arena = arena()
         val sink = DirectFeatureSink()
-        val world = DirectFeatureStream()
-        val viewer = DirectFeatureStream()
-        val poses = GpuPoseStream()
-        val atlasSize = TracerTextureArray.packSize(16, 16)
-
-        fun emitQuad(stream: DirectFeatureStream, x: Float, z: Float) {
-            sink.beginOwner(stream, 0, 0, 0)
-            val v = sink.select(FeatureMaterial(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, cutout = false), emissionLevel = 1f)
-            v.addVertex(x, 1f, z).setUv(0f, 0f)
-            v.addVertex(x, 1f, z + 1f).setUv(0f, 1f)
-            v.addVertex(x + 1f, 1f, z + 1f).setUv(1f, 1f)
-            v.addVertex(x + 1f, 1f, z).setUv(1f, 0f)
-            sink.endOwner()
+        fun emit(stream: DirectFeatureStream, vararg xs: Float) {
+            stream.clear()
+            sink.beginOwner(stream)
+            val v = sink.select(FeatureMaterial(3, cutout = false), emissionLevel = 2f)
+            for (x in xs) {
+                v.addVertex(x, 1f, 0f).setUv(0f, 0f)
+                v.addVertex(x, 1f, 1f).setUv(0f, 1f)
+                v.addVertex(x + 1f, 1f, 1f).setUv(1f, 1f)
+                v.addVertex(x + 1f, 1f, 0f).setUv(1f, 0f)
+            }
+            sink.flush()
         }
 
-        world.begin(0L); viewer.begin(0L); poses.clear()
-        emitQuad(world, 0f, 0f)
-        val stationary = DynamicEmitters.StationaryMark.of(world, poses)
-        emitQuad(world, 0f, 0f)
-        emitQuad(viewer, 0f, 0f)
-        poses.particles.add(2f, 2f, 2f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f,
-            TriangleRecord.featureMaterialBits(1, TerrainLayout.PARTICLE_FLAG), -1, 1f)
-        emitters.capture(world, viewer, poses, stationary, 0L) { atlasSize }
-        emitters.finish()
+        val initial = DirectFeatureStream().also { emit(it, 0f, 2f, 4f) }
+        val initialLights = SectionLights.collect(section, initial)
+        val base = arena.replace(section, initialLights)
+        assertEquals(3, initialLights.lights.size)
+        assertEquals(1, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, 0))
+        assertEquals(2, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, TriangleRecord.UINTS))
+        assertEquals(3, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, 2 * TriangleRecord.UINTS))
 
-        assertEquals(3, emitters.lights.size)
-        val generations = emitters.lights.associate { it.id to it.generation }
-        assertTrue(emitters.lights.all { it.surface.quadCount > 0 })
-        assertEquals(0, poses.particles.lightIds[0])
-        val firstRevision = emitters.revision
-
-        fun captureMovedViewer() {
-            world.begin(0L); viewer.begin(0L); poses.clear()
-            emitQuad(viewer, 5f, 3f)
-            emitters.capture(world, viewer, poses, DynamicEmitters.StationaryMark.ZERO, 0L) { atlasSize }
-            emitters.finish()
-        }
-        captureMovedViewer()
-
-        val movedViewer = emitters.lights.single()
-        assertEquals(generations[movedViewer.id], movedViewer.generation)
-        val movedRevision = emitters.revision
-        assertTrue(movedRevision != firstRevision)
-
-        captureMovedViewer()
-        assertEquals(movedRevision, emitters.revision)
+        val edited = DirectFeatureStream().also { emit(it, 4f, 6f) }
+        val editedLights = SectionLights.collect(section, edited)
+        val ordinals = arena.planOrdinals(section, editedLights)
+        assertTrue(ordinals != null)
+        remapFeatureEmitters(edited, ordinals)
+        val rebuiltBase = arena.replace(section, editedLights)
+        assertEquals(base, rebuiltBase)
+        val survivingSlot = arena.sections[section]!!.slotsByIndex[0]
+        assertEquals(survivingSlot + 1, TriangleRecord.emitterOrdinal(edited.opaque.quadRecords, 0))
+        assertEquals(0, arena.slots.generation(rebuiltBase + survivingSlot))
     }
 
     @Test
-    fun spritePixelPoolDeduplicatesAndRebakesNonBlockAtlasOnlyOnInvalidation() {
+    fun spritePixelPoolDeduplicatesAndRebakesOnlyClosedTextureIndices() {
         val pool = SpritePixelTablePool()
         val size = TracerTextureArray.packSize(16, 16)
         val blockSprite = SpritePixels(EmissiveQuads.TERRAIN_TEX, size, 0, 0, 16, 16, -1, 1f, false)
-        val particleSprite = SpritePixels(3 or EmissiveQuads.PARTICLE_TEX, size, 0, 0, 8, 8, -1, 1f, true)
+        val tex3 = SpritePixels(3 or EmissiveQuads.PARTICLE_TEX, size, 0, 0, 8, 8, -1, 1f, true)
+        val tex4 = SpritePixels(4 or EmissiveQuads.PARTICLE_TEX, size, 0, 0, 8, 8, -1, 1f, true)
 
         val b1 = pool.retain(blockSprite)
-        val p1 = pool.retain(particleSprite)
-        val p2 = pool.retain(particleSprite)
+        val p1 = pool.retain(tex3)
+        val p2 = pool.retain(tex3)
+        val p3 = pool.retain(tex4)
         assertEquals(p1.block, p2.block)
-        assertEquals(2, pool.drainBakes(tick = false).size)
+        assertEquals(3, pool.drainBakes(tick = false).size)
 
         pool.release(p1)
         assertEquals(0, pool.drainBakes(tick = false).size)
 
-        pool.rebakeNonBlockAtlas()
-        val rebaked = pool.drainBakes(tick = false)
-        assertEquals(listOf(p2), rebaked)
+        pool.rebakeTextures(intArrayOf(3))
+        assertEquals(listOf(p2), pool.drainBakes(tick = false))
 
         pool.release(b1)
         pool.release(p2)
+        pool.release(p3)
+    }
+
+    @Test
+    fun dynamicEmittersTrackDirtyIdsIncrementallyAndReuseStableIdWhenHashMatches() {
+        val emitters = DynamicEmitters()
+        val sink = DirectFeatureSink()
+        val stream = DirectFeatureStream()
+
+        fun emitInto(x: Float) {
+            stream.sliceEmitted = false
+            sink.beginOwner(stream)
+            val v = sink.select(FeatureMaterial(3, cutout = false), emissionLevel = 2f)
+            v.addVertex(x, 1f, 0f).setUv(0f, 0f)
+            v.addVertex(x, 1f, 1f).setUv(0f, 1f)
+            v.addVertex(x + 1f, 1f, 1f).setUv(1f, 1f)
+            v.addVertex(x + 1f, 1f, 0f).setUv(1f, 0f)
+            sink.flush()
+        }
+
+        stream.clear()
+        emitInto(0f)
+        val id1 = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 42L)
+        assertTrue(id1 >= FIRST_DYNAMIC_LIGHT)
+        assertEquals(id1, TriangleRecord.emitterOrdinal(stream.opaque.quadRecords, 0))
+        assertTrue(emitters.dirtyIds.contains(id1))
+        assertTrue(emitters.activeChanged)
+
+        emitters.dirtyIds.clear()
+        emitters.activeChanged = false
+        stream.clear()
+        emitInto(0f)
+        val idSame = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 42L)
+        assertEquals(id1, idSame)
+        assertEquals(id1, TriangleRecord.emitterOrdinal(stream.opaque.quadRecords, 0))
+        assertTrue(emitters.dirtyIds.isEmpty())
+        assertTrue(!emitters.activeChanged)
+
+        stream.clear()
+        emitInto(0.5f)
+        val idChanged = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 99L)
+        assertEquals(id1, idChanged)
+        assertTrue(emitters.dirtyIds.contains(id1))
+        assertTrue(!emitters.activeChanged)
+
+        emitters.remove(100L)
+        assertTrue(emitters.activeChanged)
+        assertContentEquals(intArrayOf(id1), emitters.drainReleased())
     }
 }

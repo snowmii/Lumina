@@ -17,6 +17,11 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
+import net.minecraft.client.gui.screens.ConnectScreen
+import net.minecraft.client.gui.screens.TitleScreen
+import net.minecraft.client.multiplayer.ServerList
+import net.minecraft.client.multiplayer.ServerData
+import net.minecraft.client.multiplayer.resolver.ServerAddress
 import net.minecraft.network.chat.Component
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
@@ -39,22 +44,19 @@ object LuminaFrameProfiler {
         SUBMIT_QUEUE("submit-queue"), SUBMIT_POOL_RESET("submit-pool-reset"),
         SUBMIT_RETIRE("submit-retire"), SUBMIT_TRANSIENT("submit-transient"),
         LUMINA("lumina"), UPLOAD("upload"),
-        ACCEL("accel"), ACCEL_FEATURES("accel-features"), ACCEL_BLAS("accel-blas"), ACCEL_COMPACT("accel-compact"),
+        ACCEL("accel"), ACCEL_FEATURES("accel-features"), ACCEL_BLAS("accel-blas"),
         ACCEL_LAND("accel-land"), ACCEL_RECORD("accel-record"), ACCEL_TLAS("accel-tlas"), ACCEL_GROW("accel-grow"),
         BLOCK_ENTITY_CAPTURE("blockentity-capture"),
         ENTITY_CAPTURE("entity-capture"),
         PARTICLE_CAPTURE("particle-capture"),
         ACCEL_RECLAIM("accel-reclaim"), DLSS("dlss"),
-        GI("gi"), GI_BINDINGS("gi-bindings"), GI_COMMAND("gi-command"),
+        GI("gi"), GI_BINDINGS("gi-bindings"), GI_LIGHTS("gi-lights"), GI_COMMAND("gi-command"),
         GI_DISPATCH_RECORD("gi-dispatch-record"),
         GI_SUBMIT("gi-submit"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
         GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
-        GPU_ACCEL_BLAS("g-accel-blas"), GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
-        GPU_ACCEL_UPLOAD("g-accel-upload"), GPU_ACCEL_POSE("g-accel-pose"), GPU_ACCEL_MICROMAP("g-accel-micromap"),
-        GPU_ACCEL_BLAS_TERRAIN("g-accel-blas-terrain"), GPU_ACCEL_BLAS_STATIC("g-accel-blas-static"),
-        GPU_ACCEL_BLAS_DYNAMIC("g-accel-blas-dynamic"),
+        GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
         GPU_SKY_CACHE("g-sky-cache"),
         GPU_GI_PREP("g-gi-prep"),
         GPU_PATHS("g-paths"), GPU_EXPOSURE("g-exposure"), GPU_NEE_AT("g-nee-at"),
@@ -82,7 +84,6 @@ object LuminaFrameProfiler {
 
     private class AllocSample(
         val timestampNanos: Long,
-        val frameId: Long,
         val bytes: Long,
         val zoneBytes: LongArray,
         val stats: AccelCaptureStats?,
@@ -146,12 +147,16 @@ object LuminaFrameProfiler {
     private var worldGpu: Profiler.GpuSpan? = null
     private val exitWhenCaptureFinishes = System.getProperty("lumina.profile.directory") != null
 
+    /** `-Pprofile.server=a,b,a`: the capture splits its frames evenly over these joins, in order. */
+    private val joinServers = System.getProperty("lumina.profile.servers")?.split(',')?.map(String::trim).orEmpty()
+
     @Volatile
     private var capture: PipelineCapture? = System.getProperty("lumina.profile.directory")?.let {
         PipelineCapture(
             java.nio.file.Path.of(it),
             Integer.getInteger("lumina.profile.frames", 600).coerceIn(1, MAX_CAPTURE_FRAMES),
             Integer.getInteger("lumina.profile.warmup", 120).coerceIn(0, MAX_CAPTURE_FRAMES),
+            joinServers.size.coerceAtLeast(1),
         )
     }
 
@@ -252,6 +257,7 @@ object LuminaFrameProfiler {
             }
             activeHud?.record(now, frameId, interval, snapshot)
             capture?.accept(snapshot, active.gpuElapsedNanos)
+            capture?.takeIf { it.rejoinRequested }?.let(::rejoin)
             if (exitWhenCaptureFinishes && capture?.isFinished == true) {
                 net.minecraft.client.Minecraft.getInstance().stop()
             }
@@ -291,7 +297,6 @@ object LuminaFrameProfiler {
                 activeHud.frameAllocation =
                     AllocSample(
                         timestampNanos = lastFrameNanos,
-                        frameId = frameId,
                         bytes = totalAlloc,
                         zoneBytes = LongArray(allocScopes.size) { allocScopes[it].bytes },
                         stats = stats,
@@ -396,6 +401,22 @@ object LuminaFrameProfiler {
         if (isCapturing()) cpu(zone) else noopScope
 
     internal fun finishCaptureOnWorldExit() = capture?.finishOnWorldExit()
+
+    private var rejoining = false
+
+    private fun rejoin(capture: PipelineCapture) {
+        if (rejoining) return
+        rejoining = true
+        val minecraft = Minecraft.getInstance()
+        val ip = joinServers[capture.joinsDone]
+        val server = ServerList(minecraft).apply { load() }.get(ip) ?: ServerData(ip, ip, ServerData.Type.OTHER)
+        minecraft.execute {
+            ConnectScreen.startConnecting(TitleScreen(), minecraft, ServerAddress.parseString(ip), server, false, null)
+            capture.rejoined()
+            rejoining = false
+        }
+    }
+
     internal fun recordSettings(settings: GpuCaptureSettings) {
         capture?.recordSettings(currentFrameId(), settings)
     }
@@ -608,7 +629,6 @@ object LuminaFrameProfiler {
                 zone("cpu-accel-part", "Particles", Zone.PARTICLE_CAPTURE),
                 zone("cpu-accel-pack", "Feature pack", Zone.ACCEL_FEATURES),
                 zone("cpu-accel-blas", "BLAS", Zone.ACCEL_BLAS),
-                zone("cpu-accel-compact", "Compaction", Zone.ACCEL_COMPACT),
                 zone("cpu-accel-land", "Section landing", Zone.ACCEL_LAND),
                 zone("cpu-accel-record", "BLAS build record", Zone.ACCEL_RECORD),
                 zone("cpu-accel-tlas", "TLAS", Zone.ACCEL_TLAS),
@@ -616,6 +636,7 @@ object LuminaFrameProfiler {
             ),
             zone(
                 "cpu-gi", "Global illumination", Zone.GI,
+                zone("cpu-gi-lights", "Lights", Zone.GI_LIGHTS),
                 zone("cpu-gi-bind", "Bindings", Zone.GI_BINDINGS),
                 zone("cpu-gi-cmd", "Command", Zone.GI_COMMAND),
                 zone("cpu-gi-rec", "Record", Zone.GI_DISPATCH_RECORD),
@@ -717,15 +738,6 @@ object LuminaFrameProfiler {
         )
         val accel = frame(
             "gpu-as", "Acceleration build", Zone.GPU_ACCEL.text,
-            frame("gpu-as-upload", "Upload", Zone.GPU_ACCEL_UPLOAD.text),
-            frame(
-                "gpu-as-blas", "BLAS", Zone.GPU_ACCEL_BLAS.text,
-                frame("gpu-as-pose", "Entity poses", Zone.GPU_ACCEL_POSE.text),
-                frame("gpu-as-micromap", "Opacity micromaps", Zone.GPU_ACCEL_MICROMAP.text),
-                frame("gpu-as-blas-terrain", "Terrain sections", Zone.GPU_ACCEL_BLAS_TERRAIN.text),
-                frame("gpu-as-blas-static", "Static entities", Zone.GPU_ACCEL_BLAS_STATIC.text),
-                frame("gpu-as-blas-dynamic", "Moving entities", Zone.GPU_ACCEL_BLAS_DYNAMIC.text),
-            ),
             frame("gpu-as-meta", "Metadata", Zone.GPU_ACCEL_METADATA.text),
             frame("gpu-as-tlas", "TLAS", Zone.GPU_ACCEL_TLAS.text),
         )
@@ -780,9 +792,8 @@ object LuminaFrameProfiler {
         val features = hud.lastAccelStats?.let { stats ->
             textNode(
                 "details-features", "Feature triangles",
-                "${stats.worldFeatureTris} / ${stats.posedFeatureTris} / ${stats.viewerFeatureTris}",
+                "${stats.worldFeatureTris} / ${stats.viewerFeatureTris}",
                 textNode("details-features-world", "World", "${stats.worldFeatureTris}"),
-                textNode("details-features-posed", "Posed", "${stats.posedFeatureTris}"),
                 textNode("details-features-viewer", "Viewer", "${stats.viewerFeatureTris}"),
                 textNode("details-features-textures", "Texture slots", "${stats.textureUsed} / ${stats.textureCapacity}"),
             )

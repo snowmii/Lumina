@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.material
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
 import net.minecraft.util.LightCoordsUtil
+import kotlin.math.PI
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -31,8 +32,106 @@ class EmissionTest {
     @Test
     fun shaderAtlasByteContractMatchesKotlin() {
         val glsl = checkNotNull(javaClass.getResource("/assets/lumina/shaders/include/scene/material_atlas.glsl")).readText()
-        fun constant(name: String) = Regex("const float $name = ([0-9.]+);").find(glsl)!!.groupValues[1].toFloat()
+        fun constant(name: String) = Regex("\\b$name = ([0-9.]+)").find(glsl)!!.groupValues[1].toFloat()
         assertEquals(EMISSION_AUTHORED_MAX.toFloat(), constant("EMISSION_AUTHORED_MAX"))
         assertEquals(EMISSION_UNMAPPED.toFloat(), constant("EMISSION_UNMAPPED"))
+    }
+
+    @Test
+    fun fullLevelFaceLightsTheNeighbourCentreToPaperWhite() {
+        val steps = 400
+        var irradiance = 0.0
+        for (j in 0..<steps) for (i in 0..<steps) {
+            val x = (i + 0.5) / steps - 0.5
+            val y = (j + 0.5) / steps - 0.5
+            val d2 = x * x + y * y + NEIGHBOUR_CENTRE_DISTANCE * NEIGHBOUR_CENTRE_DISTANCE
+            irradiance += NEIGHBOUR_CENTRE_DISTANCE * NEIGHBOUR_CENTRE_DISTANCE / (d2 * d2) / (steps * steps)
+        }
+        val whiteSurface = Emission.FULL_LEVEL_FACE_RADIANCE * irradiance / PI
+        assertEquals(1.0, whiteSurface, 1e-3)
+    }
+
+    @Test
+    fun aFaceDeliversItsLevelRadiantFluxHoweverFewTexelsGlow() {
+        fun faceRadiantFlux(vararg texels: Int, level: Int): Float {
+            Emission.setAtlas(EmissionTexels(texels.size, 1).apply {
+                texels.forEachIndexed { x, argb ->
+                    emission[x, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_LIT
+                    glow[x, 0] = glowTexel(argb, 1f)
+                }
+            })
+            try {
+                val scale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level)
+                return scale * Emission.meanQuadGlow(WHOLE_ATLAS)
+            } finally {
+                Emission.clearAtlas()
+            }
+        }
+        val l15 = Emission.FULL_LEVEL_FACE_RADIANCE
+        assertEquals(l15, faceRadiantFlux(WHITE, WHITE, level = 15), l15 * 1e-3f)
+        assertEquals(l15, faceRadiantFlux(WHITE, BLACK, level = 15), l15 * 1e-3f)
+        assertEquals(l15, faceRadiantFlux(WHITE, CLEAR, level = 15), l15 * 1e-3f)
+        assertEquals(l15 * 49f / 225f, faceRadiantFlux(WHITE, BLACK, level = 7), l15 * 1e-3f)
+    }
+
+    @Test
+    fun saturatedColorNormalizesByPeakChannelWithoutBoostingSingleChannel() {
+        Emission.setAtlas(EmissionTexels(1, 1).apply {
+            emission[0, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_LIT
+            glow[0, 0] = glowTexel(PURE_BLUE, 1f)
+        })
+        try {
+            val scale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 15)
+            assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, scale, Emission.FULL_LEVEL_FACE_RADIANCE * 1e-2f)
+        } finally {
+            Emission.clearAtlas()
+        }
+    }
+
+    @Test
+    fun authoredPbrEmissionSkipsVanillaLightLevelScaling() {
+        Emission.setAtlas(EmissionTexels(1, 1).apply {
+            emission[0, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED or ATLAS_EMISSION_LIT
+            glow[0, 0] = glowTexel(WHITE, 0.1f)
+        })
+        try {
+            assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 10))
+            assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 0))
+        } finally {
+            Emission.clearAtlas()
+        }
+    }
+
+    @Test
+    fun smallModelAndOneSidedModelMatchReferenceCubePerDirection() {
+        val fullCube = ProjectedRadiantFlux().apply { addUnitCube(1f) }
+        val oneSided = ProjectedRadiantFlux().apply {
+            addQuad(floatArrayOf(0f, 0f, 1f, 1f, 0f, 1f, 1f, 1f, 1f, 0f, 1f, 1f), 1f)
+        }
+        assertEquals(fullCube.peak(), oneSided.peak(), 1e-5f)
+
+        val torchSideArea = (2f / 16f) * (10f / 16f)
+        val torch = ProjectedRadiantFlux().apply {
+            val x0 = 7f / 16f; val x1 = 9f / 16f; val y0 = 0f; val y1 = 10f / 16f; val z0 = 7f / 16f; val z1 = 9f / 16f
+            addQuad(floatArrayOf(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1), 1f)
+            addQuad(floatArrayOf(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0), 1f)
+            addQuad(floatArrayOf(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1), 1f)
+            addQuad(floatArrayOf(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0), 1f)
+            addQuad(floatArrayOf(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0), 1f)
+        }
+        assertEquals(torchSideArea, torch.peak(), 1e-5f)
+
+        val torchDirectionalFlux = Emission.normalizedRadiance(14, torch.peak()) * torchSideArea
+        val cryingObsidianDirectionalFlux = Emission.normalizedRadiance(10, fullCube.peak()) * 1f
+        assertEquals((14f * 14f) / (10f * 10f), torchDirectionalFlux / cryingObsidianDirectionalFlux, 1e-3f)
+    }
+
+    private companion object {
+        const val NEIGHBOUR_CENTRE_DISTANCE = 0.5
+        const val WHITE = -0x1
+        const val BLACK = -0x1000000
+        const val PURE_BLUE = -0xFFFF01
+        const val CLEAR = 0xFFFFFF
+        val WHOLE_ATLAS = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
     }
 }

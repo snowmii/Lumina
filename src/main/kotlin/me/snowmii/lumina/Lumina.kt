@@ -8,8 +8,10 @@ import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ConfigPanel
+import me.snowmii.lumina.vk.VulkanContext
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
@@ -20,6 +22,7 @@ import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
+import org.slf4j.LoggerFactory
 
 
 object Lumina : ClientModInitializer {
@@ -102,8 +105,8 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun closeGpu() {
-        runCatching { HardwarePathTracer.close() }
-        runCatching { TerrainAccel.close() }
-        runCatching { LuminaFrameProfiler.close() }
+        for (close in listOf(HdrDisplay::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
+            runCatching(close).onFailure { LoggerFactory.getLogger("lumina").warn("GPU teardown step failed", it) }
+        }
     }
 }

@@ -170,25 +170,28 @@ class PathIndirectVulkanTest {
         fun buildFloorSection(camera: Vec3, geometry: PackedTrianglesBuilder.() -> Unit): Pair<Long, me.snowmii.lumina.engine.accel.TerrainAccel.Bindings> {
             val gpuAccel = AccelBuilder(context).also { cleanup.addFirst { it.close() } }
             val sections = TerrainSections()
-            val features = FeatureScene()
+            val features = FeatureScene(sections.lightArena.slots)
             val floorSection = SectionPos.asLong(0, 0, 0)
             sections.refresh(floorSection, onlyAir = false)
             val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
-            gpuAccel.beginFrame(sections)
+            gpuAccel.resources.reclaimCompleted()
             gpuAccel.readRequests(sections)
             sections.acceptResults()
             assertTrue(gpuAccel.update(sections, anchor, camera, features))
             val packed = PackedTrianglesBuilder(6).apply(geometry).borrowHw()
             val section = requireNotNull(sections.section(floorSection))
             sections.requestHit(section.slot, sections.sceneRevision)
-            gpuAccel.beginFrame(sections)
+            gpuAccel.resources.reclaimCompleted()
             gpuAccel.readRequests(sections)
             sections.acceptResults()
             assertTrue(gpuAccel.update(sections, anchor, camera, features))
             sections.post(MeshResult(floorSection, section.request, packSectionBuild(floorSection, packed)))
-            gpuAccel.beginFrame(sections)
+            gpuAccel.resources.reclaimCompleted()
             gpuAccel.readRequests(sections)
             sections.acceptResults()
+            assertTrue(gpuAccel.update(sections, anchor, camera, features))
+            context.asyncCompute().waitIdle()
+            gpuAccel.resources.reclaimCompleted()
             assertTrue(gpuAccel.update(sections, anchor, camera, features))
             assertEquals(SectionState.BUILT, sections.sectionState(floorSection))
             val bindings = requireNotNull(gpuAccel.bindings(anchor)).also { cleanup.addFirst { it.close() } }
@@ -237,8 +240,6 @@ class PathIndirectVulkanTest {
                 outImg,
                 tlas = bindings.tlasHandle,
                 geometryTable = bindings.geometryTableHandle,
-                geometryTableOffset = bindings.geometryTableOffset,
-                geometryTableSize = bindings.geometryTableSize,
                 extraTextures = listOf(state.waterWaves.texture, materialAtlas, inputs.diffuse),
                 extraStorageBuffers = mapOf(
                     PathTraceLayout.ACCUMULATION_BINDING to StorageBufferBinding(state.unusedStorage.handle()),

@@ -2,10 +2,15 @@ package me.snowmii.lumina.mixin.vulkan;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
+import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.backend.vulkan.*;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.frame.HdrRenderPassAccess;
 import me.snowmii.lumina.vk.debug.GpuBreadcrumbs;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -23,6 +28,18 @@ public abstract class VulkanCommandEncoderMixin {
     @Inject(method = "<init>", at = @At("TAIL"))
     private void lumina$installBreadcrumbs(VulkanDevice device, CallbackInfo ci) {
         GpuBreadcrumbs.install(device, checkpointStorage);
+    }
+
+    @Inject(method = "createRenderPass", at = @At("RETURN"))
+    private void lumina$markRgba16fRenderPass(RenderPassDescriptor descriptor, CallbackInfoReturnable<RenderPassBackend> cir) {
+        RenderPassBackend pass = cir.getReturnValue();
+        if (!(pass instanceof HdrRenderPassAccess access)) return;
+        for (var attachment : descriptor.colorAttachments()) {
+            if (attachment != null && attachment.textureView().texture().getFormat() == GpuFormat.RGBA16_FLOAT) {
+                access.lumina$setRgba16f(true);
+                return;
+            }
+        }
     }
 
     @WrapOperation(

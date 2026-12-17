@@ -18,6 +18,7 @@ import me.snowmii.lumina.engine.HardwareRayTracingPipeline
 import me.snowmii.lumina.engine.SpirvShader
 import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.frame.copyTracedDepth
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.exposure.ExposureMeter
@@ -229,6 +230,14 @@ object HardwarePathTracer : AutoCloseable {
         return copyTracedDepth(activeContext, source, targetDepth, jitterUvX, jitterUvY)
     }
 
+    private var skipReason: String? = null
+
+    fun skipFrame(reason: String): Boolean {
+        if (reason != skipReason) logger.info("Not path tracing: {}", reason)
+        skipReason = reason
+        return false
+    }
+
     fun render(
         frame: PathTraceFrame,
         overlayDepth: Boolean = false,
@@ -236,18 +245,24 @@ object HardwarePathTracer : AutoCloseable {
         onRendered: ((Int, Int) -> Unit)? = null,
     ): Boolean {
         overlayDepthImage = null
-        if (frame.width <= 0 || frame.height <= 0) return false
-        val activeContext = context ?: return false
-        if (!PathTraceState.fitsPrimaryHits(frame.width, frame.height, activeContext.maxStorageBufferRange)) return false
-        val active = pathPipelines ?: return false
+        val size = "${frame.width}x${frame.height}"
+        if (frame.width <= 0 || frame.height <= 0) return skipFrame("empty $size frame")
+        val activeContext = context ?: return skipFrame("path tracer is not initialized")
+        if (!PathTraceState.fitsPrimaryHits(frame.width, frame.height, activeContext.maxStorageBufferRange)) {
+            return skipFrame("primary hits for $size exceed maxStorageBufferRange ${activeContext.maxStorageBufferRange}")
+        }
+        val active = pathPipelines ?: return skipFrame("path pipelines are not created")
         val wave = active.wave
-        if (2L * frame.width.toLong() * frame.height > wave.maxDispatchPixels) return false
+        if (2L * frame.width.toLong() * frame.height > wave.maxDispatchPixels) {
+            return skipFrame("$size exceeds the ${wave.maxDispatchPixels}-pixel dispatch limit")
+        }
         val bindingOwner = wave.bindingOwner
-        val output = pathOutput ?: return false
+        val output = pathOutput ?: return skipFrame("path output is not created")
         val referenceTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
-        val accelerationBindings = TerrainAccel.bindingsFor(activeContext) ?: return false
+        val accelerationBindings = TerrainAccel.bindingsFor(activeContext)
+            ?: return skipFrame("acceleration structures are not ready")
         return try {
-            if (frame.anchorVersion != accelerationBindings.anchorVersion) return false
+            if (frame.anchorVersion != accelerationBindings.anchorVersion) return skipFrame("world anchor moved this frame")
             runCatching {
                 val activeState = state ?: PathTraceState(activeContext).also { state = it }
                 val accumulation = if (referenceTarget != null) {
@@ -278,7 +293,7 @@ object HardwarePathTracer : AutoCloseable {
                 if (tlas == 0L) {
                     val token = activeContext.enqueueOnEngineEncoder(commandBuffer)
                     accelerationBindings.markSubmitted(token)
-                    return@runCatching false
+                    return@runCatching skipFrame("the scene has no instances yet")
                 }
 
                 if (LuminaFrameProfiler.isCapturing()) recordCaptureSettings(frame, rrGuides, lights != null, referenceTarget != null)
@@ -317,11 +332,10 @@ object HardwarePathTracer : AutoCloseable {
                         }
                         updateBindings(bindingOwner, storageOutput, accelerationBindings, storageGuides)
                         val bounceLimit = if (debugView || frame.maxBounces <= 0) 0
-                            else frame.maxBounces.coerceAtMost(LuminaConfig.intRange(LuminaConfig::maxBounces).last)
+                            else frame.maxBounces
                         val pathSpec = pathSpec(lights != null, rrGuides, bounceLimit)
                         val samples = if (pathSpec and MULTI_SAMPLE_MODE != 0) {
-                            (referenceTarget?.let(activeState.reference.progress::samplesThisFrame) ?: frame.samplesPerPixel)
-                                .coerceIn(LuminaConfig.intRange(LuminaConfig::samplesPerPixel))
+                            referenceTarget?.let(activeState.reference.progress::samplesThisFrame) ?: frame.samplesPerPixel
                         } else 1
                         val waveFrame = PathWaveFrame(frame.width, frame.height, pathSpec)
                         wave.precompile(listOf(pathSpec))
@@ -434,6 +448,7 @@ object HardwarePathTracer : AutoCloseable {
                 exposureMeter?.submitted(token)
                 radianceReadback?.submitted(token)
                 activeState.bounceSteps?.submitted(token)
+                skipReason = null
                 true
             }.onFailure { error ->
                         state?.invalidate()
@@ -545,7 +560,7 @@ object HardwarePathTracer : AutoCloseable {
             activeState.waterWaves.texture, requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup),
         )
         extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] = StorageBufferBinding(
-            lights?.prepare(commandBuffer, frame, skyChanged)
+            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI_LIGHTS).use { lights?.prepare(commandBuffer, frame, skyChanged) }
                 ?: activeState.unusedStorage.handle()
         )
     }
@@ -561,8 +576,6 @@ object HardwarePathTracer : AutoCloseable {
                 storageOutput,
                 tlas = accelerationBindings.tlasHandle,
                 geometryTable = accelerationBindings.geometryTableHandle,
-                geometryTableOffset = accelerationBindings.geometryTableOffset,
-                geometryTableSize = accelerationBindings.geometryTableSize,
                 extraTextures = materialTextures,
                 extraStorageBuffers = extraStorageMap,
                 extraStorageImages = storageGuides,
@@ -602,7 +615,7 @@ object HardwarePathTracer : AutoCloseable {
         return Std140Builder.intoBuffer(buffer)
             .putVec4(
                 frame.accelMaxDistance.coerceAtLeast(0.001f),
-                frame.maxBounces.coerceIn(LuminaConfig.intRange(LuminaConfig::maxBounces)).toFloat(),
+                frame.maxBounces.toFloat(),
                 LuminaConfig.diffuseMaxBounces.toFloat(),
                 frame.transparentIor,
             )
@@ -634,12 +647,12 @@ object HardwarePathTracer : AutoCloseable {
                 frame.skylight.sunDirection.y,
                 frame.skylight.sunDirection.z,
                 (referenceTarget?.let(referenceProgress::samplesThisFrame)
-                    ?: frame.samplesPerPixel.coerceIn(LuminaConfig.intRange(LuminaConfig::samplesPerPixel))).toFloat(),
+                    ?: frame.samplesPerPixel).toFloat(),
             )
             .putVec4(
                 frame.skylight.sunIntensity,
                 frame.skylight.moonIntensity,
-                frame.skylight.diskAngularRadiusRadians,
+                Skylight.SUN_ANGULAR_RADIUS,
                 frame.waveTicks / net.minecraft.SharedConstants.TICKS_PER_SECOND,
             )
             .putMat4f(frame.specularReprojection ?: identityMatrix)

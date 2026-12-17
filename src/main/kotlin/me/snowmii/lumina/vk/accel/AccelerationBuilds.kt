@@ -46,10 +46,7 @@ fun interface TriangleExtension {
     )
 }
 
-/**
- * A bottom-level build whose geometries read consecutive float3 vertices starting at [positions]; it refits
- * [refitSource] instead when one is given, which needs the same geometries and ALLOW_UPDATE in [flags].
- */
+/** A bottom-level build whose geometries read consecutive float3 vertices starting at [positions]. */
 class TriangleBlasBuild(
     val destination: Long,
     val geometries: List<TriangleRange>,
@@ -57,7 +54,6 @@ class TriangleBlasBuild(
     val scratch: Long,
     val flags: Int,
     val extension: TriangleExtension? = null,
-    val refitSource: Long = VK10.VK_NULL_HANDLE,
 )
 
 class AccelerationSizes(val structure: Long, val buildScratch: Long, val updateScratch: Long)
@@ -140,9 +136,6 @@ private fun VkCommandBuffer.buildBatch(stack: MemoryStack, builds: List<Triangle
             firstTriangle += range.triangleCount
         }
         fillBlasInfo(infos[index], geometries, build.flags)
-        if (build.refitSource != VK10.VK_NULL_HANDLE) {
-            infos[index].mode(AS.VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR).srcAccelerationStructure(build.refitSource)
-        }
         infos[index].dstAccelerationStructure(build.destination)
             .scratchData(VkDeviceOrHostAddressKHR.calloc(stack).deviceAddress(build.scratch))
         ranges.put(index, buildRanges.address())

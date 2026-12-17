@@ -4,9 +4,6 @@
 
 layout(local_size_x = 64) in;
 
-const uint CUSTOM_INDEX_BITS = 24u;
-const uint CUSTOM_INDEX_FIELD = (1u << CUSTOM_INDEX_BITS) - 1u;
-
 struct GeometryInfo { uint64_t recordsAddress; uint textureIndex, lightBase, quadCount, flags; };
 struct SlotRow { int blockX, blockY, blockZ; uint customIndexAndMask; uint64_t blas; GeometryInfo geometry[2]; };
 struct Instance { vec4 transform[3]; uint customIndexAndMask, sbtOffsetAndFlags; uint64_t blas; };
@@ -17,27 +14,22 @@ layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer Ge
 
 layout(push_constant) uniform InstancePass {
     Rows terrainRows;
-    Rows stillRows;
+    Rows featureRows;
     Instances target;
     Geometries table;
     int anchorX, anchorY, anchorZ;
-    uint terrainCount, stillCount, hiddenFlags;
+    uint terrainCount, featureCount;
 };
 
 void main() {
     uint slot = gl_GlobalInvocationID.x;
-    if (slot >= terrainCount + stillCount) return;
-    SlotRow row;
-    if (slot < terrainCount) row = terrainRows.rows[slot];
-    else row = stillRows.rows[slot - terrainCount];
+    if (slot >= terrainCount + featureCount) return;
+    SlotRow row = slot < terrainCount ? terrainRows.rows[slot] : featureRows.rows[slot - terrainCount];
     vec3 offset = vec3(row.blockX - anchorX, row.blockY - anchorY, row.blockZ - anchorZ);
     uint geometries = uint(row.geometry.length());
     uint word = row.customIndexAndMask + slot * geometries;
-    if ((word & hiddenFlags) != 0u) word &= CUSTOM_INDEX_FIELD;
     target.instances[slot] = Instance(
         vec4[3](vec4(1.0, 0.0, 0.0, offset.x), vec4(0.0, 1.0, 0.0, offset.y), vec4(0.0, 0.0, 1.0, offset.z)),
         word, 0u, row.blas);
-    for (uint geometry = 0u; geometry < geometries; geometry++) {
-        table.geometry[slot * geometries + geometry] = row.geometry[geometry];
-    }
+    for (uint g = 0u; g < geometries; g++) table.geometry[slot * geometries + g] = row.geometry[g];
 }

@@ -13,7 +13,7 @@ import me.snowmii.lumina.debug.ReferenceScenario
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.features.FeatureCapture
 import me.snowmii.lumina.engine.accel.features.FeatureScene
-import me.snowmii.lumina.engine.accel.features.GpuPoseStream
+import me.snowmii.lumina.engine.accel.features.FeatureShapes
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
@@ -24,7 +24,6 @@ import me.snowmii.lumina.frame.Pipelines
 import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
@@ -34,7 +33,6 @@ import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.world.attribute.EnvironmentAttributes
 import net.minecraft.world.level.material.FogType
-import net.minecraft.world.phys.AABB
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
@@ -51,9 +49,9 @@ internal fun effectiveEyeInView(
 
 class LuminaRenderer {
     private val featureCapture = FeatureCapture()
-    private val features = FeatureScene()
-    private val mc get() = Minecraft.getInstance()
     private val terrain = TerrainSections()
+    private val features = FeatureScene(terrain.lightArena.slots)
+    private val mc get() = Minecraft.getInstance()
     private var width = 0
     private var height = 0
     private var targets: Target? = null
@@ -124,8 +122,10 @@ class LuminaRenderer {
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
-        val liveSunAngleRadians = mc.gameRenderer.mainCamera().attributeProbe()
-            .getValue(EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks) * (Math.PI / 180.0).toFloat()
+        val attributes = mc.gameRenderer.mainCamera().attributeProbe()
+        val liveSunAngleRadians =
+            attributes.getValue(EnvironmentAttributes.SUN_ANGLE, levelState.worldPartialTicks) * (Math.PI / 180.0).toFloat()
+        val liveMoonPhase = attributes.getValue(EnvironmentAttributes.MOON_PHASE, levelState.worldPartialTicks)
         val rainLevel = if (LuminaConfig.wetSurfaces) mc.level?.getRainLevel(1f) ?: 0f else 0f
         val liveWetness = rainWetness.update(
             rainLevel, mc.level?.levelData?.gameTime ?: 0L,
@@ -136,7 +136,8 @@ class LuminaRenderer {
         } ?: 0f
         val snapshot = syncReferenceSnapshot(liveSunAngleRadians, liveWetness, liveWaveTicks)
         val frozen = snapshot?.settled == true
-        val skylight = if (hasSkyLight) Skylight.at(snapshot?.sunAngleRadians ?: liveSunAngleRadians) else Skylight.NO_SKYLIGHT
+        val sunAngle = snapshot?.sunAngleRadians ?: liveSunAngleRadians
+        val skylight = if (hasSkyLight) Skylight.at(sunAngle, liveMoonPhase) else Skylight.NO_SKYLIGHT
         HardwarePathTracer.pollExposure()
         LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
         if (Lumina.dlssLoaded) {
@@ -146,19 +147,16 @@ class LuminaRenderer {
         val cameraPosition = mc.gameRenderer.mainCamera().position()
         val renderDistanceBlocks = mc.options.effectiveRenderDistance * SectionPos.SECTION_SIZE
         val terrainReady = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECLAIM).use {
-            TerrainAccel.beginFrame(terrain)
+            TerrainAccel.beginFrame()
         }
         val blockAtlas = mc.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).textureView
         val textureArray = HardwarePathTracer.prepareTextureArray(blockAtlas)
-        val capture = if (!frozen) {
-            val textures = textureArray.takeIf { terrainReady }
-            textures?.retireClosedViews()?.let(features::retireTextures)
-            textures?.pollPendingMaterials()?.let(features::retireTextures)
-            if (terrainReady) {
-                TerrainAccel.readRequests(terrain)
-                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
-            }
-            textures?.let { featureCapture.frame(mc, cameraPosition, it) }
+        val capture = if (!frozen && terrainReady) {
+            textureArray?.retireClosedViews()?.let(features::retireTextures)
+            textureArray?.pollPendingMaterials()?.let(features::retireTextures)
+            TerrainAccel.readRequests(terrain)
+            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.UPLOAD).use { terrain.update(cameraPosition) }
+            textureArray?.let { featureCapture.frame(mc, cameraPosition, it) }
         } else null
 
         mc.gameRenderer.mainCamera().getViewRotationMatrix(scratchViewToWorld).invert()
@@ -177,15 +175,15 @@ class LuminaRenderer {
         val materialAtlas = PbrMaterialAtlases.textureView
         val materialLookup = PbrMaterialAtlases.lookupView
         if (terrainReady && !frozen) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
-            val viewer = capture?.viewerEntity
-            val selfMode = if (viewer != null && viewer === mc.player) LuminaConfig.selfMode else SelfMode.LIGHTING_ONLY
             TerrainAccel.frame(
-                terrain, cameraPosition, renderDistanceBlocks, features, capture, selfMode,
+                terrain, cameraPosition, renderDistanceBlocks,
+                features = features, capture = capture,
                 worldFeaturesVisible = ReferenceScenario.worldFeaturesVisible,
             )
         }
         val anchor = TerrainAccel.worldAnchor()
         if (anchor == null) {
+            HardwarePathTracer.skipFrame("no world anchor yet")
             pendingHistoryReset.set(true)
             tracedLastFrame = false
             if (replaceRaster) clearColor(color.texture())
@@ -224,7 +222,10 @@ class LuminaRenderer {
                         russianRoulette = LuminaConfig.russianRoulette,
                         specularReprojection = if (upscaling) DLSSIntegration.specularReprojection() else null,
                         neeAtScene = terrain,
+                        featureLightArena = features.lightArena,
                         dynamicEmitters = features.dynamicEmitters,
+                        featureTextureSize = features.textureSize,
+                        closedFeatureTextures = features.drainClosedTextures(),
                         visualRevision = TerrainAccel.visualRevision(),
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
                         mipBias = rasterMipBias(LuminaConfig.mipBias, upscaling, width, outputWidth ?: width),
@@ -237,7 +238,7 @@ class LuminaRenderer {
                     onRendered = ReferenceScenario::rendered,
                 )
             }
-        } else false
+        } else HardwarePathTracer.skipFrame("PBR material atlases are not loaded")
         if (giUsed && snapshot != null) snapshot.settled = true
         overlayDepthReady = giUsed && overlayDepthRequested
         tracedLastFrame = giUsed
@@ -268,18 +269,34 @@ class LuminaRenderer {
         if (frozen != null) frozen.deferred += change else change()
     }
 
-    fun markBlockChanged(level: ClientLevel, pos: BlockPos) {
+    fun markBlockChanged(level: ClientLevel, pos: BlockPos, hasBlockEntity: Boolean = false) {
         val immutable = pos.immutable()
         whenLive {
             if (LuminaConfig.enabled) terrain.markBlockChanged(level, immutable)
-            features.onBlockChanged(immutable)
+            features.onBlockChanged(immutable, hasBlockEntity)
         }
     }
 
     fun markBlockEntityChanged(level: ClientLevel?, pos: BlockPos) {
         if (level == null || mc.level !== level) return
         val immutable = pos.immutable()
-        whenLive { features.onBlockChanged(immutable) }
+        whenLive { features.onBlockEntityData(immutable) }
+    }
+
+    fun markBlockEvent(level: ClientLevel?, pos: BlockPos) {
+        if (level == null || mc.level !== level) return
+        val immutable = pos.immutable()
+        whenLive { features.onBlockEvent(immutable) }
+    }
+
+    fun markEntityChanged(level: ClientLevel?, entityId: Int) {
+        if (level == null || mc.level !== level) return
+        whenLive { features.onEntityWake(entityId) }
+    }
+
+    fun markMapDataChanged(level: ClientLevel?, mapId: Int) {
+        if (level == null || mc.level !== level) return
+        whenLive { features.onMapDataChanged(mapId) }
     }
 
     fun loadColumn(level: ClientLevel, x: Int, z: Int) = whenLive {
@@ -317,15 +334,13 @@ class LuminaRenderer {
         return terrain.isSectionTraceable(level, pos)
     }
 
-    fun isFeatureReachable(box: AABB): Boolean = terrain.isFeatureReachable(box)
-
     fun invalidateGeometryEpoch() {
         referenceSnapshot = null
         requestHistoryReset()
         HardwarePathTracer.invalidate()
-        GpuPoseStream.clearCaches()
+        FeatureShapes.clear()
         terrain.rebuildAll()
-        features.invalidateStaticSections()
+        features.invalidateAll()
         TerrainAccel.invalidate(terrain)
     }
 
@@ -340,10 +355,10 @@ class LuminaRenderer {
         projectionCaptured = false
         terrain.onLevelChange(newLevel)
         if (newLevel == null) {
-            GpuPoseStream.clearCaches()
             val hadTargets = targets != null
             closeTargets()
             if (hadTargets) waitForRenderPearl()
+            FeatureShapes.clear()
             HardwarePathTracer.releaseWorldResources()
             TerrainAccel.releaseWorld(terrain)
         } else {
@@ -358,8 +373,7 @@ class LuminaRenderer {
     }
 
     fun waitForRenderPearl() {
-        val device = runCatching { RenderSystem.getDevice() }.getOrNull() ?: return
-        val encoder = runCatching { device.createCommandEncoder() }.getOrNull() ?: return
+        val encoder = (RenderSystem.tryGetDevice() ?: return).createCommandEncoder()
         check((encoder as? FrontendCommandEncoder)?.isInRenderPass != true) {
             "Cannot drain RenderPearl during a render pass"
         }

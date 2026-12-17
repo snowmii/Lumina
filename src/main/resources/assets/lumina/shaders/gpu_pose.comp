@@ -4,14 +4,15 @@
 #include "core/math.glsl"
 #include "scene/triangle_record.glsl"
 
-layout(local_size_x = 64) in;
+// One workgroup poses up to FACES_PER_CHUNK faces of one placement; FeaturePoser.FACES_PER_CHUNK matches it.
+layout(local_size_x = 32) in;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Positions { float words[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Records { TriangleRecord records[]; };
 
 struct Placement {
     float m[12];
-    uint firstFace, faceLayer, material, tint;
+    uint firstFace, faceCount, flags, tint;
     Positions positions;
     Records records;
     uint emission, _pad;
@@ -28,7 +29,7 @@ struct Face {
 };
 
 struct Chunk {
-    uint placementIndex, firstFace;
+    uint placement, firstFace;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Placements { Placement placements[]; };
@@ -37,10 +38,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Sh
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Chunks { Chunk chunks[]; };
 
 layout(push_constant) uniform PoseDispatch {
-    Placements inputPlacements;
-    Shapes inputShapes;
-    Chunks inputChunks;
-    uint count, first, chunked;
+    Placements placements;
+    Shapes shapes;
+    Chunks chunks;
+    uint chunkCount, firstChunk, mode;
 };
 
 const uint CORNERS[6] = uint[6](0u, 1u, 2u, 2u, 3u, 0u);
@@ -73,29 +74,11 @@ uint encodeTangent(vec3 p0, vec3 p1, vec3 p2, uvec3 uvs, inout uint flags) {
     return encodeOctDirection(t);
 }
 
-void emitQuad(
-    Positions outPos, Records outRecs, uint quadIdx, vec3 p[4], uvec4 uvs,
-    uint flags, uint tangent, uint tint, uint emission, bool separateNormals
-) {
-    for (uint v = 0u; v < 6u; ++v) {
-        vec3 c = p[CORNERS[v]];
-        uint w = (quadIdx * 6u + v) * 3u;
-        outPos.words[w] = c.x;
-        outPos.words[w + 1u] = c.y;
-        outPos.words[w + 2u] = c.z;
-    }
-    uvec4 frame = uvec4(encodeNormal(p[0], p[1], p[2]), tangent, tint, emission);
-    uint prim = quadIdx * 2u;
-    outRecs.records[prim] = TriangleRecord(uvec4(uvs.xyz, flags), frame);
-    if (separateNormals) frame.x = encodeNormal(p[2], p[3], p[0]);
-    outRecs.records[prim + 1u] = TriangleRecord(uvec4(uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI), frame);
-}
-
 void main() {
-    if (chunked == 2u) {
-        uint idx = first + gl_GlobalInvocationID.x;
-        if (idx >= count) return;
-        Particle p = Particles(uint64_t(inputPlacements)).particles[idx];
+    if (mode == 1u) {
+        uint idx = firstChunk + gl_GlobalInvocationID.x;
+        if (idx >= chunkCount) return;
+        Particle p = Particles(uint64_t(placements)).particles[idx];
         vec4 q = p.quat;
         vec3 right = vec3(
             1.0 - 2.0 * (q.y * q.y + q.z * q.z),
@@ -108,49 +91,63 @@ void main() {
             2.0 * (q.y * q.z + q.w * q.x)
         ) * p.posScale.w;
         vec3 c = p.posScale.xyz;
-        vec3 posed[4] = vec3[4](c + right - up, c + right + up, c - right + up, c - right - up);
+        vec3 corners[4] = vec3[4](c + right - up, c + right + up, c - right + up, c - right - up);
         uvec4 uvs = uvec4(
             packUv(p.uv.y, p.uv.w),
             packUv(p.uv.y, p.uv.z),
             packUv(p.uv.x, p.uv.z),
             packUv(p.uv.x, p.uv.w)
         );
-        emitQuad(
-            Positions(uint64_t(inputShapes)), Records(uint64_t(inputChunks)),
-            idx, posed, uvs, 2u | p.material, 0u, p.tint, p.emission, false
+        Positions outPos = Positions(uint64_t(shapes));
+        Records outRec = Records(uint64_t(chunks));
+        for (uint v = 0u; v < 6u; ++v) {
+            vec3 pt = corners[CORNERS[v]];
+            uint w = (idx * 6u + v) * 3u;
+            outPos.words[w] = pt.x;
+            outPos.words[w + 1u] = pt.y;
+            outPos.words[w + 2u] = pt.z;
+        }
+        uint flags = 2u | p.material;
+        uint first = idx * 2u;
+        outRec.records[first] = TriangleRecord(
+            uvec4(uvs.xyz, flags),
+            uvec4(encodeNormal(corners[0], corners[1], corners[2]), 0u, p.tint, p.emission)
+        );
+        outRec.records[first + 1u] = TriangleRecord(
+            uvec4(uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI),
+            uvec4(encodeNormal(corners[2], corners[3], corners[0]), 0u, p.tint, p.emission)
         );
         return;
     }
-
-    uint plIdx;
-    uint faceIdx;
-    if (chunked == 0u) {
-        uint idx = first + gl_GlobalInvocationID.x;
-        if (idx >= count) return;
-        plIdx = idx / 6u;
-        faceIdx = idx % 6u;
-    } else {
-        uint chIdx = first + gl_WorkGroupID.x;
-        if (chIdx >= count) return;
-        Chunk ch = inputChunks.chunks[chIdx];
-        plIdx = ch.placementIndex;
-        faceIdx = ch.firstFace + gl_LocalInvocationID.x;
-    }
-
-    Placement pl = inputPlacements.placements[plIdx];
-    if (faceIdx >= (pl.faceLayer & 0xFFFFu)) return;
-    Face f = inputShapes.faces[pl.firstFace + faceIdx];
+    uint chunkIndex = firstChunk + gl_WorkGroupID.x;
+    if (chunkIndex >= chunkCount) return;
+    Chunk chunk = chunks.chunks[chunkIndex];
+    Placement pl = placements.placements[chunk.placement];
+    uint face = chunk.firstFace + gl_LocalInvocationID.x;
+    if (face >= pl.faceCount) return;
+    Face f = shapes.faces[pl.firstFace + face];
     vec4 rX = vec4(pl.m[0], pl.m[1], pl.m[2], pl.m[3]);
     vec4 rY = vec4(pl.m[4], pl.m[5], pl.m[6], pl.m[7]);
     vec4 rZ = vec4(pl.m[8], pl.m[9], pl.m[10], pl.m[11]);
 
-    vec3 posed[4];
+    vec3 p[4];
     for (uint i = 0u; i < 4u; ++i) {
-        vec3 pt = uintBitsToFloat(uvec3(f.positions[i * 3u], f.positions[i * 3u + 1u], f.positions[i * 3u + 2u]));
-        posed[i] = vec3(transformRow(rX, pt), transformRow(rY, pt), transformRow(rZ, pt));
+        vec3 local = uintBitsToFloat(uvec3(f.positions[i * 3u], f.positions[i * 3u + 1u], f.positions[i * 3u + 2u]));
+        p[i] = vec3(transformRow(rX, local), transformRow(rY, local), transformRow(rZ, local));
     }
-
-    uint flags = (pl.faceLayer >> 16u) | pl.material;
-    uint tangent = encodeTangent(posed[0], posed[1], posed[2], f.uvs.xyz, flags);
-    emitQuad(pl.positions, pl.records, faceIdx, posed, f.uvs, flags, tangent, pl.tint, pl.emission, true);
+    for (uint v = 0u; v < 6u; ++v) {
+        vec3 c = p[CORNERS[v]];
+        uint w = (face * 6u + v) * 3u;
+        pl.positions.words[w] = c.x;
+        pl.positions.words[w + 1u] = c.y;
+        pl.positions.words[w + 2u] = c.z;
+    }
+    uint flags = pl.flags;
+    uint tangent = encodeTangent(p[0], p[1], p[2], f.uvs.xyz, flags);
+    uint first = face * 2u;
+    pl.records.records[first] = TriangleRecord(uvec4(f.uvs.xyz, flags), uvec4(encodeNormal(p[0], p[1], p[2]), tangent, pl.tint, pl.emission));
+    pl.records.records[first + 1u] = TriangleRecord(
+        uvec4(f.uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI),
+        uvec4(encodeNormal(p[2], p[3], p[0]), tangent, pl.tint, pl.emission)
+    );
 }

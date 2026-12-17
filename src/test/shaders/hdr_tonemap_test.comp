@@ -1,0 +1,35 @@
+#version 460
+layout(local_size_x = 1, local_size_y = 1) in;
+
+#include "post/tonemap.glsl"
+
+struct TonemapCase {
+    vec4 colorAndHeadroom;
+    int mode;
+    int pad0;
+    int pad1;
+    int pad2;
+};
+
+struct TonemapResult {
+    vec4 mapped;
+    vec4 encoded;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer CaseBuffer {
+    TonemapCase cases[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer ResultBuffer {
+    TonemapResult results[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    TonemapCase c = cases[i];
+    vec3 color = c.colorAndHeadroom.rgb;
+    float headroom = c.colorAndHeadroom.w;
+    vec3 mapped = toneMap(color, c.mode, headroom);
+    vec3 encoded = displayColor(color, 1.0, c.mode, ivec2(0), headroom);
+    results[i].mapped = vec4(mapped, 0.0);
+    results[i].encoded = vec4(encoded, 0.0);
+}

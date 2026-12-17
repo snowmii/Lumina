@@ -123,18 +123,41 @@ class OpacityMicromapDataTest {
         Executors.newFixedThreadPool(4).use { workers ->
             val start = CountDownLatch(1)
             val pending = (0 until 8).map {
-                workers.submit<ByteArray> {
+                workers.submit<Int> {
                     start.await()
-                    OpacityMicromapData.bake(fallback, atlas, DEVICE_MAX_LEVEL).triangles.single()
+                    OpacityMicromapData.bake(fallback, atlas, DEVICE_MAX_LEVEL).indices.single()
                 }
             }
             start.countDown()
+            for (future in pending) assertEquals(0, future.get())
             val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
             val expected = OpacityMicromapData.bakeTriangle(atlas, uv, OpacityMicromapData.levelFor(atlas, uv, DEVICE_MAX_LEVEL))
-            for (future in pending) assertContentEquals(expected, future.get())
+            assertContentEquals(expected, atlas.opacityRegistry(DEVICE_MAX_LEVEL).snapshot().triangles.single())
         }
         val replacement = OpacityMicromapData.bake(fallback, mask { _, _ -> 255 }, DEVICE_MAX_LEVEL)
         assertSame(OpacityMicromapData.EMPTY, replacement)
+    }
+
+    @Test
+    fun sharedAtlasRegistryKeepsStableIndicesAcrossSections() {
+        val atlas = mask { x, _ -> if (x < 8) 255 else 0 }
+        val firstAttrs = IntArray(TriangleRecord.UINTS).apply {
+            TriangleRecord.write(this, 0, TriangleRecord.LAYER_CUTOUT, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
+        }
+        val secondAttrs = IntArray(TriangleRecord.UINTS * 2).apply {
+            TriangleRecord.write(this, 0, TriangleRecord.LAYER_CUTOUT, 1f, 1f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
+            TriangleRecord.write(this, TriangleRecord.UINTS, TriangleRecord.LAYER_CUTOUT, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
+        }
+        val first = OpacityMicromapData.bake(SectionAccelArrays(FloatArray(9), firstAttrs, 0, 1), atlas, DEVICE_MAX_LEVEL)
+        val second = OpacityMicromapData.bake(SectionAccelArrays(FloatArray(18), secondAttrs, 0, 2), atlas, DEVICE_MAX_LEVEL)
+
+        assertEquals(0, first.indices[0])
+        assertEquals(1, first.layout.requiredTriangles)
+        assertEquals(1, second.indices[0])
+        assertEquals(0, second.indices[1])
+        assertEquals(2, second.layout.requiredTriangles)
+        assertSame(first.layout.registry, second.layout.registry)
+        assertEquals(2, atlas.opacityRegistry(DEVICE_MAX_LEVEL).snapshot().triangleCount)
     }
 
     private companion object {

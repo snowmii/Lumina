@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.exposure
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.renderpearl.api.buffers.GpuBuffer
+import me.snowmii.lumina.frame.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import org.lwjgl.system.MemoryStack
 import kotlin.math.exp
@@ -152,7 +153,7 @@ object LuminaExposure : AutoCloseable {
     private fun uploadToGpu(buf: GpuBuffer) {
         MemoryStack.stackPush().use { stack ->
             val data = Std140Builder.onStack(stack, BUFFER_SIZE.toInt())
-                .putVec4(currentExposure, targetExposure, sceneLuminance, previousLuminance)
+                .putVec4(currentExposure, HdrDisplay.headroomRatio(), sceneLuminance, previousLuminance)
                 .putIVec4(LuminaConfig.tonemapOperator.ordinal, 0, 0, 0)
                 .get()
             RenderSystem.getDevice().createCommandEncoder().writeToBuffer(buf.slice(), data)

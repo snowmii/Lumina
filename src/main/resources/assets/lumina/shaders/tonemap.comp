@@ -1,9 +1,19 @@
 #version 450
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, rgba16f) uniform readonly image2D radianceImage;
+#ifdef TONEMAP_HDR_OUTPUT
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D displayImage;
+#else
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D displayImage;
+#endif
 layout(set = 0, binding = 2) uniform sampler2D bloomImage;
-layout(push_constant) uniform TonemapSettings { float exposure; int tonemapOperator; float bloomStrength; int bloomLevels; };
+layout(push_constant) uniform TonemapSettings {
+    float exposure;
+    int tonemapOperator;
+    float bloomStrength;
+    int bloomLevels;
+    float headroom;
+};
 #include "post/tonemap.glsl"
 #include "post/bloom.glsl"
 
@@ -16,5 +26,5 @@ void main() {
         vec3 bloom = bloomUpsample(bloomImage, (vec2(pixel) + 0.5) / vec2(size)) / float(bloomLevels);
         radiance = mix(radiance, bloom, bloomStrength);
     }
-    imageStore(displayImage, pixel, vec4(displayColor(radiance, exposure, tonemapOperator, pixel), 1.0));
+    imageStore(displayImage, pixel, vec4(displayColor(radiance, exposure, tonemapOperator, pixel, headroom), 1.0));
 }

@@ -80,6 +80,9 @@ val productionShaderTasks = listOf(
     registerPass("compileSkyCacheShader", "sky_cache_build.comp"),
     registerPass("compileExposureMeterShader", "exposure_meter.comp"),
     registerPass("compileTonemapShader", "tonemap.comp"),
+    registerPass("compileTonemapHdrShader", "tonemap.comp", "tonemap_hdr.spv", defines = listOf("TONEMAP_HDR_OUTPUT")),
+    registerPass("compileHdrEncodeShader", "hdr_encode.comp"),
+    registerPass("compileHdrEncodeUiShader", "hdr_encode.comp", "hdr_encode_ui.spv", defines = listOf("HDR_UI_ENCODE")),
     registerPass("compileBloomShader", "bloom.comp"),
     registerPass("compileWaterWavesShader", "water_waves.comp"),
     registerPass("compileGpuPoseShader", "gpu_pose.comp"),
@@ -99,7 +102,7 @@ val productionShaderTasks = listOf(
     ),
 )
 
-val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test").map(::registerTestShader)
+val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test").map(::registerTestShader)
 
 tasks.named<Copy>("processResources") {
     from(productionShaderTasks) {

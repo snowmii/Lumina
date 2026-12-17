@@ -31,14 +31,20 @@ class GpuImage private constructor(
     companion object {
         fun create2D(
             device: VkDevice, width: Int, height: Int, format: Int, usage: Int, requiredMemory: Int = 0,
-            mipLevels: Int = 1, layers: Int = 1,
+            mipLevels: Int = 1, layers: Int = 1, sharedQueueFamilies: IntArray? = null,
         ): GpuImage =
             MemoryStack.stackPush().use { stack ->
                 val vma = VulkanMemory.allocatorOf(device)
                 val create = VkImageCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                     .imageType(VK10.VK_IMAGE_TYPE_2D).format(format).mipLevels(mipLevels).arrayLayers(layers)
                     .samples(VK10.VK_SAMPLE_COUNT_1_BIT).tiling(VK10.VK_IMAGE_TILING_OPTIMAL).usage(usage)
-                    .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+                    .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+                if (sharedQueueFamilies != null && sharedQueueFamilies.size > 1) {
+                    create.sharingMode(VK10.VK_SHARING_MODE_CONCURRENT)
+                        .pQueueFamilyIndices(stack.ints(*sharedQueueFamilies))
+                } else {
+                    create.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+                }
                 create.extent().set(width, height, 1)
                 val placement = VmaAllocationCreateInfo.calloc(stack)
                     .usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
@@ -163,6 +169,60 @@ internal fun VulkanContext.createSampledRgba8Texture(width: Int, height: Int, rg
     createPatchedRgba8Texture(width, height, 0, listOf(Rgba8Patch(0, 0, width, height, rgba)))
 
 private const val TRANSIENT_IMAGE_UPLOAD_BYTES = 4L * 1024L * 1024L
+private const val IMAGE_COPY_REGION_BATCH = 256
+
+internal class StagedRgba8Texture(
+    val texture: GpuImage,
+    val staging: DeviceBuffer?,
+    val clearArgb: Int,
+    val patches: List<Rgba8Patch>,
+    val fullCover: Boolean,
+) : AutoCloseable {
+    override fun close() {
+        staging?.close()
+        texture.close()
+    }
+}
+
+internal fun preparePatchedRgba8Texture(
+    device: VkDevice,
+    sharedQueueFamilies: IntArray?,
+    width: Int,
+    height: Int,
+    clearArgb: Int,
+    patches: List<Rgba8Patch>,
+): StagedRgba8Texture {
+    val totalBytes = validateRgba8Patches(width, height, patches)
+    val fullCover = isFullCover(width, height, patches)
+    val texture = GpuImage.create2D(
+        device, width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+        VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        sharedQueueFamilies = sharedQueueFamilies,
+    )
+    val staging = try {
+        if (totalBytes > 0L) {
+            DeviceBuffer.createStaging(device, totalBytes).also { buffer ->
+                val target = buffer.mapped()
+                for (patch in patches) target.put(patch.rgba)
+            }
+        } else null
+    } catch (failure: Throwable) {
+        texture.close()
+        throw failure
+    }
+    return StagedRgba8Texture(texture, staging, clearArgb, patches, fullCover)
+}
+
+internal fun VkCommandBuffer.recordPatchedRgba8Upload(
+    staged: StagedRgba8Texture,
+    dstStageMask: Int,
+    dstAccessMask: Int,
+) {
+    recordPatchedRgba8Copy(
+        staged.texture.image, staged.clearArgb, staged.patches, staged.fullCover,
+        staged.staging?.handle() ?: VK10.VK_NULL_HANDLE, 0L, dstStageMask, dstAccessMask,
+    )
+}
 
 internal fun VulkanContext.createPatchedRgba8Texture(
     width: Int,
@@ -170,18 +230,8 @@ internal fun VulkanContext.createPatchedRgba8Texture(
     clearArgb: Int,
     patches: List<Rgba8Patch>,
 ): GpuImage {
-    var totalBytes = 0L
-    for (patch in patches) {
-        require(
-            patch.x >= 0 && patch.y >= 0 && patch.width > 0 && patch.height > 0 &&
-                patch.x + patch.width <= width && patch.y + patch.height <= height &&
-                patch.rgba.size == patch.width * patch.height * Int.SIZE_BYTES,
-        ) { "RGBA8 patch (${patch.x},${patch.y} ${patch.width}x${patch.height}) does not fit ${width}x$height" }
-        totalBytes += patch.rgba.size.toLong()
-    }
-    val fullCover = patches.size == 1 && patches[0].let {
-        it.x == 0 && it.y == 0 && it.width == width && it.height == height
-    }
+    val totalBytes = validateRgba8Patches(width, height, patches)
+    val fullCover = isFullCover(width, height, patches)
     val staging = if (totalBytes > TRANSIENT_IMAGE_UPLOAD_BYTES) {
         DeviceBuffer.createStaging(requireVkDevice(), totalBytes).also { buffer ->
             val target = buffer.mapped()
@@ -192,66 +242,25 @@ internal fun VulkanContext.createPatchedRgba8Texture(
     }
     val (texture, token) = try {
         createSampledRgba8Image(width, height) { command, image ->
-            command.imageBarriers(
-                VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                listOf(
-                    ImageTransition(
-                        image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                    ),
-                ),
+            val srcBuffer: Long
+            val baseOffset: Long
+            if (patches.isEmpty()) {
+                srcBuffer = VK10.VK_NULL_HANDLE
+                baseOffset = 0L
+            } else if (staging != null) {
+                srcBuffer = staging.handle()
+                baseOffset = 0L
+            } else {
+                val temp = ByteBuffer.allocateDirect(totalBytes.toInt())
+                for (patch in patches) temp.put(patch.rgba)
+                val upload = uploadTransient(temp.flip(), Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
+                srcBuffer = upload.buffer
+                baseOffset = upload.offset
+            }
+            command.recordPatchedRgba8Copy(
+                image, clearArgb, patches, fullCover, srcBuffer, baseOffset,
+                shaderStages, VK10.VK_ACCESS_SHADER_READ_BIT,
             )
-            if (!fullCover) {
-                command.clearColorImage(
-                    image,
-                    (clearArgb ushr 16 and 0xFF) / 255f,
-                    (clearArgb ushr 8 and 0xFF) / 255f,
-                    (clearArgb and 0xFF) / 255f,
-                    (clearArgb ushr 24 and 0xFF) / 255f,
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                )
-                if (patches.isNotEmpty()) {
-                    command.imageBarriers(
-                        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        listOf(
-                            ImageTransition(
-                                image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                            ),
-                        ),
-                    )
-                }
-            }
-            if (patches.isNotEmpty()) {
-                val srcBuffer: Long
-                val baseOffset: Long
-                if (staging != null) {
-                    srcBuffer = staging.handle()
-                    baseOffset = 0L
-                } else {
-                    val temp = ByteBuffer.allocateDirect(totalBytes.toInt())
-                    for (patch in patches) temp.put(patch.rgba)
-                    val upload = uploadTransient(temp.flip(), Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
-                    srcBuffer = upload.buffer
-                    baseOffset = upload.offset
-                }
-                VkBufferImageCopy.calloc(patches.size).use { regions ->
-                    var offset = baseOffset
-                    for (i in patches.indices) {
-                        val patch = patches[i]
-                        regions[i].bufferOffset(offset)
-                        regions[i].imageSubresource().firstColorLevel()
-                        regions[i].imageOffset().set(patch.x, patch.y, 0)
-                        regions[i].imageExtent().set(patch.width, patch.height, 1)
-                        offset += patch.rgba.size.toLong()
-                    }
-                    VK10.vkCmdCopyBufferToImage(
-                        command, srcBuffer, image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions,
-                    )
-                }
-            }
-            makeSampled(command, image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
         }
     } catch (failure: Throwable) {
         staging?.close()
@@ -259,6 +268,96 @@ internal fun VulkanContext.createPatchedRgba8Texture(
     }
     if (staging != null) retire(token) { staging.close() }
     return texture
+}
+
+private fun validateRgba8Patches(width: Int, height: Int, patches: List<Rgba8Patch>): Long {
+    var totalBytes = 0L
+    for (patch in patches) {
+        require(
+            patch.x >= 0 && patch.y >= 0 && patch.width > 0 && patch.height > 0 &&
+                patch.x + patch.width <= width && patch.y + patch.height <= height &&
+                patch.rgba.size == patch.width * patch.height * Int.SIZE_BYTES,
+        ) { "RGBA8 patch (${patch.x},${patch.y} ${patch.width}x${patch.height}) does not fit ${width}x$height" }
+        totalBytes += patch.rgba.size.toLong()
+    }
+    return totalBytes
+}
+
+private fun isFullCover(width: Int, height: Int, patches: List<Rgba8Patch>): Boolean =
+    patches.size == 1 && patches[0].let { it.x == 0 && it.y == 0 && it.width == width && it.height == height }
+
+private fun VkCommandBuffer.recordPatchedRgba8Copy(
+    image: Long,
+    clearArgb: Int,
+    patches: List<Rgba8Patch>,
+    fullCover: Boolean,
+    srcBuffer: Long,
+    baseOffset: Long,
+    dstStageMask: Int,
+    dstAccessMask: Int,
+) {
+    imageBarriers(
+        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+        listOf(
+            ImageTransition(
+                image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+            ),
+        ),
+    )
+    if (!fullCover) {
+        clearColorImage(
+            image,
+            (clearArgb ushr 16 and 0xFF) / 255f,
+            (clearArgb ushr 8 and 0xFF) / 255f,
+            (clearArgb and 0xFF) / 255f,
+            (clearArgb ushr 24 and 0xFF) / 255f,
+            VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        )
+        if (patches.isNotEmpty()) {
+            imageBarriers(
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                listOf(
+                    ImageTransition(
+                        image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    ),
+                ),
+            )
+        }
+    }
+    if (patches.isNotEmpty()) {
+        var offset = baseOffset
+        var start = 0
+        while (start < patches.size) {
+            val count = minOf(IMAGE_COPY_REGION_BATCH, patches.size - start)
+            MemoryStack.stackPush().use { stack ->
+                val regions = VkBufferImageCopy.calloc(count, stack)
+                for (i in 0..<count) {
+                    val patch = patches[start + i]
+                    regions[i].bufferOffset(offset)
+                    regions[i].imageSubresource().firstColorLevel()
+                    regions[i].imageOffset().set(patch.x, patch.y, 0)
+                    regions[i].imageExtent().set(patch.width, patch.height, 1)
+                    offset += patch.rgba.size.toLong()
+                }
+                VK10.vkCmdCopyBufferToImage(
+                    this, srcBuffer, image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions,
+                )
+            }
+            start += count
+        }
+    }
+    imageBarriers(
+        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstStageMask,
+        listOf(
+            ImageTransition(
+                image, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, dstAccessMask,
+            ),
+        ),
+    )
 }
 
 private fun VulkanContext.makeSampled(command: VkCommandBuffer, image: Long, from: Int) {

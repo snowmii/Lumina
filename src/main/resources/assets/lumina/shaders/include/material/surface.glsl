@@ -37,9 +37,14 @@ void computeBlockUvLod(
     uv = clamp(uv, uvMin + inset, uvMax - inset);
 }
 
+vec2 clampBlockAtlasUv0(vec2 uv, vec2 uvMin, vec2 uvMax, vec2 atlasSz) {
+    vec2 inset = min(vec2(0.5) / atlasSz, (uvMax - uvMin) * 0.5);
+    return clamp(uv, uvMin + inset, uvMax - inset);
+}
+
 vec3 decodeEmissionOnly(
-    GeometryInfo geom, uint prim, vec2 bary, vec3 dir, float footprint,
-    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool texelCentre, out bool submerged
+    GeometryInfo geom, uint prim, vec2 bary,
+    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out bool submerged
 ) {
     TriangleRecord rec = loadTriangleRecord(geom, prim);
     uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
@@ -50,24 +55,26 @@ vec3 decodeEmissionOnly(
 
     vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
-    if (texelCentre) {
-        vec2 sz = isFeature ? vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0)) : blockAtlasSize;
-        uv = (floor(uv * sz) + 0.5) / sz;
-    }
-    float atlasEm = 1.0, lod = 0.0;
+    float atlasEm = 1.0;
     if (matTex == 0u) {
         vec2 uvMin = min(uv0, min(uv1, uv2)), uvMax = max(uv0, max(uv1, uv2));
         ivec2 delta;
         bool mapped = lookupMaterialDelta(matAtlas, (uvMin + uvMax) * 0.5, delta);
         if (!mapped && level <= 0.0) return vec3(0.0);
-        if (!texelCentre) computeBlockUvLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, decodeOctDirection(rec.frame.x), dir, footprint, 0.0, uv, lod);
-        if (mapped) atlasEm = sampleBlockEmission(matAtlas, uv, lod, delta);
+        uv = clampBlockAtlasUv0(uv, uvMin, uvMax, blockAtlasSize);
+        uv = (floor(uv * blockAtlasSize) + 0.5) / blockAtlasSize;
+        if (mapped) atlasEm = sampleBlockEmission(matAtlas, uv, 0.0, delta);
     } else if (matTex != NO_MATERIAL_TEXTURE) {
+        vec2 sz = vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0));
+        uv = (floor(uv * sz) + 0.5) / sz;
         atlasEm = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex + 1u)], tracerTextureSampler)), uv, 0.0).g;
+    } else if (isFeature) {
+        vec2 sz = vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0));
+        uv = (floor(uv * sz) + 0.5) / sz;
     }
     float strength = emissionStrengthOf(atlasEm, level, lightScale);
     if (strength <= EMISSION_MIN) return vec3(0.0);
-    vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod) : featureTexel(flags, featureMaterialFlags(geom, flags), uv);
+    vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0) : featureTexel(flags, featureMaterialFlags(geom, flags), uv);
     return texelEmission(texel, unpackUnorm4x8(rec.frame.z).rgb, strength);
 }
 
@@ -78,7 +85,9 @@ Surface decodeSurface(
     bool sharedSecond;
     TriangleRecord rec = loadTriangleRecord(geom, prim, sharedSecond);
     vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
-    vec2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+    vec2 rawUv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+    vec2 uvMin = min(uv0, min(uv1, uv2)), uvMax = max(uv0, max(uv1, uv2));
+    vec2 uv = rawUv;
     vec3 outgoing = -dir, rawN = decodeOctDirection(rec.frame.x);
     bool frontFace = dot(rawN, outgoing) >= 0.0;
     vec3 lidN = frontFace ? rawN : -rawN;
@@ -89,7 +98,7 @@ Surface decodeSurface(
     float lod = 0.0;
     vec4 texel;
     if (matTex == 0u) {
-        computeBlockUvLod(min(uv0, min(uv1, uv2)), max(uv0, max(uv1, uv2)), blockAtlasSize, maxBlockLod, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
+        computeBlockUvLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
         texel = textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod);
     } else texel = featureTexel(flags, matFlags, uv);
 
@@ -139,13 +148,31 @@ Surface decodeSurface(
         if (hasDetail) shadingN = orientNormalToView(shadingN, geomN, outgoing);
     }
 
-    float emStr = emissionStrengthOf(props.g, unpackHalf2x16(rec.frame.w).x, max(cameraOffset.w, 0.0));
+    float triLevel = unpackHalf2x16(rec.frame.w).x;
+    float lightScale = max(cameraOffset.w, 0.0);
+    float emAtlas = props.g;
+    vec4 emTexel = texel;
+    bool mayEmit = lightScale > 0.0 && (
+        triLevel > 0.0 || (
+            matTex != NO_MATERIAL_TEXTURE && emAtlas > 0.0 &&
+            emAtlas * 255.0 <= 0.5 * (EMISSION_AUTHORED_MAX + EMISSION_UNMAPPED)
+        )
+    );
+    if (mayEmit && matTex == 0u && lod > 0.0) {
+        vec2 emUv = clampBlockAtlasUv0(rawUv, uvMin, uvMax, blockAtlasSize);
+        emUv = (floor(emUv * blockAtlasSize) + 0.5) / blockAtlasSize;
+        ivec2 emDelta;
+        bool emMapped = lookupMaterialDelta(matAtlas, (uvMin + uvMax) * 0.5, emDelta);
+        emAtlas = emMapped ? sampleBlockEmission(matAtlas, emUv, 0.0, emDelta) : 1.0;
+        emTexel = textureLod(sampler2D(textures[0], tracerTextureSampler), emUv, 0.0);
+    }
+    float emStr = mayEmit ? emissionStrengthOf(emAtlas, triLevel, lightScale) : 0.0;
     if (isFeature && (matFlags & GEOM_PARTICLE) != 0u) {
         geomN = vec3(0.0, 1.0, 0.0); shadingN = vec3(0.0, 1.0, 0.0); outgoing.y = abs(outgoing.y);
         mat.specularF0 = vec3(0.0);
         if (emStr <= EMISSION_MIN) mat.transmissionWeight = 1.0;
     }
-    return Surface(pos, geomN, shadingN, outgoing, texelEmission(texel, tint, emStr), mat, submerged);
+    return Surface(pos, geomN, shadingN, outgoing, texelEmission(emTexel, tint, emStr), mat, submerged);
 }
 
 #endif

@@ -1,6 +1,5 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.accel.terrain.EmitterCells
 import me.snowmii.lumina.engine.accel.terrain.PackedTriangles
 import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
 import kotlin.test.Test
@@ -15,35 +14,6 @@ class TriangleTest {
         1f, 1f, 1f,
         1f, 0f, 1f,
     )
-
-    @Test
-    fun `partial models boost flux above full blocks at the same light level`() {
-        val cells = EmitterCells()
-        cells.add(1, 14f / 15f, 0.078f, 1f, onBoundary = false)
-        cells.add(1, 14f / 15f, 0.078f, 1f, onBoundary = false)
-        val torch = cells.emission(1)
-        assertTrue(torch > 14f / 15f)
-        cells.add(2, 1f, 1f, 0.26f, onBoundary = true)
-        cells.add(2, 1f, 1f, 0f, onBoundary = true)
-        assertEquals(1f, cells.emission(2))
-        cells.add(3, 0.2f, 1f, 0.001f, onBoundary = true)
-        assertEquals(0.2f, cells.emission(3))
-        cells.add(4, 0f, 1f, 0.001f, onBoundary = false)
-        assertEquals(1f, cells.emission(4))
-        cells.clear()
-        cells.add(1, 1f, 1f, 0.5f, onBoundary = true)
-        assertEquals(1f, cells.emission(1))
-    }
-
-    @Test
-    fun `partial model without glow texels stays at its base level`() {
-        val cells = EmitterCells()
-        cells.add(7, 1f, 0.1f, 0f, onBoundary = false)
-        assertEquals(1f, cells.emission(7))
-        cells.clear()
-        cells.add(7, 1f, 0.1f, 0.3f, onBoundary = false)
-        assertTrue(cells.emission(7) > 1f)
-    }
 
     @Test
     fun `builder preserves translucent metadata`() {

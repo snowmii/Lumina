@@ -4,11 +4,12 @@ import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
+import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
 import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
 import me.snowmii.lumina.engine.material.labpbr.argb
 import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
-import me.snowmii.lumina.engine.material.labpbr.inferDiffEmissionMask
+import me.snowmii.lumina.engine.material.labpbr.brightTexelMask
 import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
 import me.snowmii.lumina.engine.material.labpbr.mergeMetalCodes
 import me.snowmii.lumina.engine.material.labpbr.neutralizeTransparentTexels
@@ -200,16 +201,60 @@ class MaterialTranslationTest {
         } as T
 
     @Test
-    fun litCounterpartDiffSeparatesEmissiveTexelsFromUnchangedLeaves() {
-        val leaf = argb(255, 60, 120, 40)
-        val berry = argb(255, 250, 210, 70)
-        val mask = inferDiffEmissionMask(
-            intArrayOf(leaf, berry, 0),
-            intArrayOf(leaf, 0, 0),
-        )!!
-        assertEquals(0f, mask[0])
-        assertEquals(1f, mask[1])
-        assertEquals(0f, mask[2])
+    fun aDarkTextureGlowsOnlyWhereItIsBright() {
+        val stone = argb(255, 20, 10, 30)
+        val stoneShade = argb(255, 30, 15, 45)
+        val tear = argb(255, 160, 60, 240)
+        val clear = argb(0, 0, 0, 0)
+        val mask = brightTexelMask(intArrayOf(stone, stoneShade, stone, tear, clear))
+        assertEquals(listOf(false, false, false, true, false), mask.toList())
+        assertTrue(brightTexelMask(intArrayOf(stone, stone)).all { it })
+    }
+
+    @Test
+    fun chromaticEmittersSeparateFromHigherLumaNeutralHost() {
+        val obsidian = argb(255, 59, 39, 84)
+        val darkObsidian = argb(255, 16, 12, 28)
+        val purpleTear = argb(255, 96, 6, 171)
+        val cryingMask = brightTexelMask(intArrayOf(darkObsidian, darkObsidian, obsidian, purpleTear, purpleTear))
+        assertEquals(listOf(false, false, false, true, true), cryingMask.toList())
+
+        val stone = argb(255, 125, 125, 125)
+        val redstone = argb(255, 230, 15, 15)
+        val oreMask = brightTexelMask(intArrayOf(stone, stone, stone, redstone, redstone))
+        assertEquals(listOf(false, false, false, true, true), oreMask.toList())
+
+        val stick = argb(255, 149, 117, 70)
+        val darkStick = argb(255, 85, 69, 46)
+        val redHalo = argb(255, 253, 0, 0)
+        val midPink = argb(255, 255, 119, 119)
+        val pinkCore = argb(255, 255, 215, 215)
+        val redstoneTorchMask = brightTexelMask(intArrayOf(stick, darkStick, stick, darkStick, redHalo, midPink, pinkCore))
+        assertEquals(listOf(false, false, false, false, true, true, true), redstoneTorchMask.toList())
+    }
+
+    @Test
+    fun torchIncludesOrangeFlameEdgeAndUnimodalLavaStaysWhole() {
+        val wood = argb(255, 149, 117, 70)
+        val darkWood = argb(255, 85, 69, 46)
+        val orangeFlame = argb(255, 255, 143, 0)
+        val yellowFlame = argb(255, 255, 216, 0)
+        val whiteFlame = argb(255, 255, 255, 255)
+        val torchMask = brightTexelMask(intArrayOf(wood, darkWood, wood, darkWood, orangeFlame, yellowFlame, whiteFlame))
+        assertEquals(listOf(false, false, false, false, true, true, true), torchMask.toList())
+
+        val lavaRim = argb(255, 220, 112, 28)
+        val lavaCore = argb(255, 248, 175, 58)
+        assertTrue(brightTexelMask(intArrayOf(lavaRim, lavaRim, lavaCore, lavaCore)).all { it })
+    }
+
+    @Test
+    fun splitGlowMipsStayEitherFollowingTheLevelOrDark() {
+        fun mip(vararg emission: Int) =
+            materialMipPixel(emission.map { it shl 8 }.toIntArray(), MaterialMips.LINEAR) shr 8 and 255
+        assertEquals(EMISSION_UNMAPPED, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0))
+        assertEquals(0, mip(EMISSION_UNMAPPED, 0, 0, 0))
+        assertEquals(0, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0, 0))
     }
 
     @Test

@@ -9,6 +9,7 @@ layout(set = 0, binding = 11) uniform sampler2D materialLookup;
 
 const float FLAT_NORMAL_BYTE = 128.0 / 255.0, DEFAULT_DIELECTRIC = 10.0 / 255.0;
 const float DEFAULT_POROSITY = 147.0 / 255.0, EMISSION_MIN = 0.001;
+const float EMISSION_AUTHORED_MAX = 254.0, EMISSION_UNMAPPED = 255.0;
 
 struct MaterialAtlasInfo { uvec4 grid; vec2 invAtlasSize; float maxLod; };
 
@@ -48,7 +49,7 @@ float sampleBlockEmission(MaterialAtlasInfo info, vec2 uv, float lod, ivec2 delt
 }
 
 float emissionStrengthOf(float atlasEm, float level, float scale) {
-    return (atlasEm > 254.5 / 255.0 ? max(level, 0.0) : (level > 0.0 ? level : 1.0) * atlasEm * (255.0 / 254.0)) * scale;
+    return (atlasEm * 255.0 > 0.5 * (EMISSION_AUTHORED_MAX + EMISSION_UNMAPPED) ? max(level, 0.0) : (level > 0.0 ? level : 1.0) * atlasEm * (255.0 / EMISSION_AUTHORED_MAX)) * scale;
 }
 
 vec3 texelEmission(vec4 texel, vec3 tint, float strength) {

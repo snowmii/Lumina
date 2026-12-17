@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases.FeatureMaterialImages
 import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
 import me.snowmii.lumina.vk.withTestGpu
@@ -51,7 +52,7 @@ class TracerTextureArrayAsyncVulkanTest {
 
                 while (queued.isNotEmpty()) queued.removeFirst().run()
 
-                val updated = array.pollPendingMaterials()
+                val updated = array.pollAfterUpload(context)
                 assertContentEquals(intArrayOf(validIndex), updated)
                 assertTrue(array.hasMaterialTextures(validIndex))
                 assertFalse(array.hasMaterialTextures(emptyIndex))
@@ -103,8 +104,31 @@ class TracerTextureArrayAsyncVulkanTest {
                 )
                 val index = array.register(FakeView(), binding) { { sparseAtlas } }
                 assertFalse(array.hasMaterialTextures(index))
-                assertContentEquals(intArrayOf(index), array.pollPendingMaterials())
+                assertContentEquals(intArrayOf(index), array.pollAfterUpload(context))
                 assertTrue(array.hasMaterialTextures(index))
+            }
+        }
+    }
+
+    @Test
+    fun compositesStageOffThreadAndPublishViaPoll() {
+        withTestGpu { shared ->
+            val context = shared.context
+            val queued = ArrayDeque<Runnable>()
+            TracerTextureArray(context, 4, backgroundExecutor = queued::addLast).use { array ->
+                val key = "banner-key"
+                val rgba = ByteArray(4 * 4 * 4) { 0x7F.toByte() }
+                assertEquals(null, array.registerComposite(key) { { (4 to 4) to rgba } })
+                assertFalse(array.isCompositeReady(key))
+                assertEquals(listOf(key), array.takeCompositeMisses())
+
+                while (queued.isNotEmpty()) queued.removeFirst().run()
+                array.pollAfterUpload(context)
+
+                assertTrue(array.isCompositeReady(key))
+                val index = array.registerComposite(key) { error("cached composite should not re-snapshot") }
+                assertTrue(index != null && index >= TracerTextureArray.WHITE_TEXTURE_INDEX)
+                assertEquals(TracerTextureArray.packSize(4, 4), array.packedSize(index))
             }
         }
     }
@@ -119,4 +143,10 @@ class TracerTextureArrayAsyncVulkanTest {
         override fun getHeight(mipLevel: Int): Int = 1
         override fun close() { closed = true }
     }
+}
+
+private fun TracerTextureArray.pollAfterUpload(context: VulkanContext): IntArray {
+    val published = pollPendingMaterials()
+    context.asyncCompute().waitIdle()
+    return published + pollPendingMaterials()
 }

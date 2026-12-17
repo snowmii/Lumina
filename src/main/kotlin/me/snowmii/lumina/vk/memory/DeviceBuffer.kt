@@ -130,17 +130,20 @@ class DeviceBuffer private constructor(
         )
 
         @JvmStatic
+        @JvmOverloads
         fun createDeviceLocal(
             device: VkDevice,
             size: Long,
             usage: Int,
             deviceAddress: Boolean,
+            sharedQueueFamilies: IntArray? = null,
         ): DeviceBuffer = create(
             device, size, deviceLocalUsage(usage, deviceAddress), deviceAddress,
             Placement(
                 usage = Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                 required = VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             ),
+            sharedQueueFamilies,
         )
 
         internal fun createInPool(
@@ -149,9 +152,11 @@ class DeviceBuffer private constructor(
             usage: Int,
             pool: Long,
             withinBudget: Boolean,
+            sharedQueueFamilies: IntArray? = null,
         ): DeviceBuffer = create(
             device, size, deviceLocalUsage(usage, true), deviceAddress = true,
             Placement(flags = if (withinBudget) Vma.VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT else 0, pool = pool),
+            sharedQueueFamilies,
         )
 
         internal fun deviceLocalUsage(usage: Int, deviceAddress: Boolean): Int =
@@ -172,11 +177,18 @@ class DeviceBuffer private constructor(
             usage: Int,
             deviceAddress: Boolean,
             placement: Placement,
+            sharedQueueFamilies: IntArray? = null,
         ): DeviceBuffer = MemoryStack.stackPush().use { stack ->
             require(size > 0L) { "Buffer size must be positive" }
             val vma = VulkanMemory.allocatorOf(device)
             val bufferInfo = VkBufferCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
-                .size(size).usage(usage).sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+                .size(size).usage(usage)
+            if (sharedQueueFamilies != null && sharedQueueFamilies.size >= 2) {
+                bufferInfo.sharingMode(VK10.VK_SHARING_MODE_CONCURRENT)
+                    .pQueueFamilyIndices(stack.ints(*sharedQueueFamilies))
+            } else {
+                bufferInfo.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+            }
             val allocationInfo = VmaAllocationCreateInfo.calloc(stack).usage(placement.usage).flags(placement.flags)
                 .requiredFlags(placement.required).preferredFlags(placement.preferred).pool(placement.pool)
             val buffer = stack.mallocLong(1)

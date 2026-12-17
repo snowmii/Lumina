@@ -84,11 +84,8 @@ class ReliefCaptureTest {
     }
 
     @Test
-    fun loneCubeHasAllEdgesOpenAndUsesNonOpaqueSolidGeometry() {
+    fun loneCubeHasAllEdgesOpen() {
         val accel = capture(mapOf(BlockPos(4, 4, 5) to stone))
-        assertEquals(0, accel.opaqueTriCount)
-        assertEquals(2, accel.nonOpaqueTriCount)
-        assertEquals(1, accel.nonOpaqueQuadCount)
         val flags = accel.flags(0)
         assertEquals(TriangleRecord.LAYER_SOLID, flags and TriangleRecord.LAYER_MASK)
         assertEquals(
@@ -120,7 +117,7 @@ class ReliefCaptureTest {
     }
 
     @Test
-    fun partialBlocksAndInsetFacesStayHardwareOpaque() {
+    fun partialBlocksAndInsetFacesAreNotRelief() {
         val slabTop = floatArrayOf(
             4f, 4.5f, 5f,
             4f, 4.5f, 6f,
@@ -128,8 +125,7 @@ class ReliefCaptureTest {
             5f, 4.5f, 5f,
         )
         val topAccel = capture(mapOf(BlockPos(4, 4, 5) to bottomSlab), vertices = slabTop)
-        assertEquals(2, topAccel.opaqueTriCount)
-        assertEquals(0, topAccel.nonOpaqueTriCount)
+        assertEquals(0, topAccel.flags(0) and TriangleRecord.RELIEF_MODE_MASK)
 
         val carpetTop = floatArrayOf(
             4f, 4.0625f, 5f,
@@ -138,8 +134,7 @@ class ReliefCaptureTest {
             5f, 4.0625f, 5f,
         )
         val carpetAccel = capture(mapOf(BlockPos(4, 4, 5) to carpet), vertices = carpetTop)
-        assertEquals(2, carpetAccel.opaqueTriCount)
-        assertEquals(0, carpetAccel.nonOpaqueTriCount)
+        assertEquals(0, carpetAccel.flags(0) and TriangleRecord.RELIEF_MODE_MASK)
 
         val insetSouth = floatArrayOf(
             4f, 5f, 5.75f,
@@ -148,12 +143,11 @@ class ReliefCaptureTest {
             5f, 5f, 5.75f,
         )
         val insetAccel = capture(mapOf(BlockPos(4, 4, 5) to stone), vertices = insetSouth)
-        assertEquals(2, insetAccel.opaqueTriCount)
-        assertEquals(0, insetAccel.nonOpaqueTriCount)
+        assertEquals(0, insetAccel.flags(0) and TriangleRecord.RELIEF_MODE_MASK)
     }
 
     @Test
-    fun subSpriteUvAndReliefModeOffStayHardwareOpaque() {
+    fun subSpriteUvAndReliefModeOffAreNotRelief() {
         val halfUv = floatArrayOf(
             16f / 256f, 16f / 256f,
             16f / 256f, 24f / 256f,
@@ -161,11 +155,9 @@ class ReliefCaptureTest {
             32f / 256f, 16f / 256f,
         )
         val subAccel = capture(mapOf(BlockPos(4, 4, 5) to stone), uvs = halfUv)
-        assertEquals(2, subAccel.opaqueTriCount)
         assertEquals(0, subAccel.flags(0) and TriangleRecord.RELIEF_MODE_MASK)
 
         val offAccel = capture(mapOf(BlockPos(4, 4, 5) to stone), mode = ReliefMode.OFF)
-        assertEquals(2, offAccel.opaqueTriCount)
         assertEquals(0, offAccel.flags(0) and TriangleRecord.RELIEF_MODE_MASK)
     }
 

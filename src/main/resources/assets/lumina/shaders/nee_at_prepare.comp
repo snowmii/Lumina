@@ -207,7 +207,7 @@ void measureEnvironment(uint lane) {
     if (lane == 0u) {
         vec3 sunDir = normalize(sunDirection.xyz);
         float sunPower = celestialParams.x * horizonOverlap(asin(sunDir.y), celestialParams.z)
-            * luminance(skyCacheRadiance[SKY_CACHE_TRANSMITTANCE].rgb);
+            * luminance(skyCacheRadiance[SKY_CACHE_CELESTIAL_IRRADIANCE].rgb);
         float moonPower = luminance(moonRadiance(-sunDir))
             * horizonOverlap(asin(-sunDir.y), celestialParams.z) * sunDiskSolidAngle();
         at[at[AT_SKY] + AT_SUN] = floatBitsToUint(sunPower);

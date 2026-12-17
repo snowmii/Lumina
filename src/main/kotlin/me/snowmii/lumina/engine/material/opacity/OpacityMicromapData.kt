@@ -9,7 +9,6 @@ import me.snowmii.lumina.vk.accel.attachOpacityMicromap
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT
 import org.lwjgl.vulkan.VK10
-import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -17,65 +16,110 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log2
 
-/** What sizing, building and attaching a micromap need once its input is written: counts and offsets, no arrays. */
+internal class AtlasOpacitySnapshot(
+    val triangles: List<ByteArray>,
+    maxLevel: Int,
+) {
+    val triangleCount: Int get() = triangles.size
+    val levelUsage: IntArray = IntArray(maxLevel + 1).also { usage ->
+        for (states in triangles) usage[OpacityMicromapData.levelOf(states)]++
+    }
+    val triangleOffset: Long = 0L
+    val dataOffset: Long = VulkanMemory.alignUp(triangles.size * MICROMAP_TRIANGLE_BYTES, OpacityMicromapData.ALIGNMENT)
+    val uploadBytes: Long = if (triangles.isEmpty()) 0L
+        else dataOffset + VulkanMemory.alignUp(triangles.sumOf { it.size.toLong() }, OpacityMicromapData.ALIGNMENT)
+
+    fun write(host: ByteBuffer) {
+        val start = host.position()
+        val offsets = IntArray(triangles.size)
+        host.position(start + dataOffset.toInt())
+        for (level in levelUsage.lastIndex downTo 1) {
+            if (levelUsage[level] == 0) continue
+            for (i in triangles.indices) {
+                val states = triangles[i]
+                if (OpacityMicromapData.levelOf(states) != level) continue
+                offsets[i] = host.position() - start - dataOffset.toInt()
+                host.put(states)
+            }
+        }
+        host.position(start + triangleOffset.toInt())
+        for (i in triangles.indices) {
+            host.putInt(offsets[i])
+                .putShort(OpacityMicromapData.levelOf(triangles[i]).toShort())
+                .putShort(VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT.toShort())
+        }
+        host.position(start + uploadBytes.toInt())
+    }
+}
+
+internal class AtlasOpacityRegistry(
+    private val mask: AtlasAlphaMask,
+    val maxLevel: Int,
+) {
+    internal data class Entry(val index: Int, val level: Int)
+
+    private val byUv = ConcurrentHashMap<UvTriangle, Entry>()
+    private val triangles = ArrayList<ByteArray>()
+
+    internal fun lookup(probe: UvTriangle): Entry {
+        byUv[probe]?.let { return it }
+        val uv = probe.copy()
+        val values = uv.values()
+        val level = OpacityMicromapData.levelFor(mask, values, maxLevel)
+        val data = OpacityMicromapData.bakeTriangle(mask, values, level)
+        val uniform = OpacityMicromapData.uniformState(data)
+        if (uniform >= 0) {
+            val index = when (uniform) {
+                0 -> OpacityMicromapData.TRANSPARENT
+                1 -> OpacityMicromapData.OPAQUE
+                else -> OpacityMicromapData.UNKNOWN
+            }
+            val entry = Entry(index, 0)
+            return byUv.putIfAbsent(uv, entry) ?: entry
+        }
+        synchronized(this) {
+            byUv[uv]?.let { return it }
+            val index = triangles.size
+            triangles.add(data)
+            val entry = Entry(index, level)
+            byUv[uv] = entry
+            return entry
+        }
+    }
+
+    fun snapshot(): AtlasOpacitySnapshot = synchronized(this) {
+        AtlasOpacitySnapshot(triangles.toList(), maxLevel)
+    }
+}
+
 internal class OpacityLayout(
-    /** Per geometry, how many of its triangles index a micromap triangle of each subdivision level. */
+    val registry: AtlasOpacityRegistry?,
+    val requiredTriangles: Int,
     val geometryUsage: List<IntArray>,
     val geometryEnabled: BooleanArray,
-    /** How many micromap triangles have each subdivision level. */
-    val levelUsage: IntArray,
     indexCount: Int,
-    triangleCount: Int,
-    dataBytes: Long,
 ) {
-    val triangleOffset: Long = VulkanMemory.alignUp(indexCount * Int.SIZE_BYTES.toLong(), OpacityMicromapData.ALIGNMENT)
-    val dataOffset: Long = triangleOffset +
-        VulkanMemory.alignUp(triangleCount * MICROMAP_TRIANGLE_BYTES, OpacityMicromapData.ALIGNMENT)
-    val uploadBytes: Long = if (indexCount == 0) 0L else dataOffset + VulkanMemory.alignUp(dataBytes, OpacityMicromapData.ALIGNMENT)
-    val isEmpty: Boolean get() = uploadBytes == 0L
+    val indexBytes: Long = if (requiredTriangles == 0 || indexCount == 0) 0L else indexCount * Int.SIZE_BYTES.toLong()
+    val isEmpty: Boolean get() = indexBytes == 0L
 
     companion object {
-        val EMPTY = OpacityLayout(emptyList(), BooleanArray(0), IntArray(0), 0, 0, 0L)
+        val EMPTY = OpacityLayout(null, 0, emptyList(), BooleanArray(0), 0)
     }
 }
 
 internal class OpacityMicromapData(
     val indices: IntArray,
-    val triangles: List<ByteArray>,
-    geometryUsage: List<IntArray>,
-    geometryEnabled: BooleanArray,
+    val layout: OpacityLayout,
 ) {
     init {
-        require(indices.isEmpty() || triangles.isNotEmpty()) { "opacity indices without micromap triangles" }
-        require(geometryUsage.size == geometryEnabled.size) { "opacity geometry arrays differ" }
-        require(indices.all { it in UNKNOWN..<triangles.size }) { "opacity index outside ${triangles.size} triangles" }
-        require(geometryUsage.sumOf { it.sum() } == indices.count { it >= 0 }) { "opacity usage counts differ from indices" }
+        require(layout.geometryUsage.size == layout.geometryEnabled.size) { "opacity geometry arrays differ" }
+        require(layout.geometryUsage.sumOf { it.sum() } == indices.count { it >= 0 }) { "opacity usage counts differ from indices" }
     }
 
-    val layout = OpacityLayout(
-        geometryUsage, geometryEnabled,
-        IntArray(geometryUsage.firstOrNull()?.size ?: 0).also { usage -> for (states in triangles) usage[levelOf(states)]++ },
-        indices.size, triangles.size, triangles.sumOf { it.size.toLong() },
-    )
-
-    /** Writes the micromap build input, laid out as [layout] says, from the start of [host]. */
-    fun write(host: ByteBuffer) {
+    fun writeIndices(host: ByteBuffer) {
         val start = host.position()
         host.asIntBuffer().put(indices)
-        val largestFirst = triangles.indices.sortedByDescending { triangles[it].size }
-        val offsets = IntArray(triangles.size)
-        host.position(start + layout.dataOffset.toInt())
-        for (i in largestFirst) {
-            offsets[i] = host.position() - start - layout.dataOffset.toInt()
-            host.put(triangles[i])
-        }
-        host.position(start + layout.triangleOffset.toInt())
-        for (i in triangles.indices) {
-            host.putInt(offsets[i])
-                .putShort(levelOf(triangles[i]).toShort())
-                .putShort(VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT.toShort())
-        }
-        host.position(start + layout.uploadBytes.toInt())
+        host.position(start + layout.indexBytes.toInt())
     }
 
     companion object {
@@ -84,39 +128,17 @@ internal class OpacityMicromapData(
         const val OPAQUE = -2
         const val UNKNOWN = -3
         const val CUTOUT_OPACITY = 128
-        val EMPTY = OpacityMicromapData(IntArray(0), emptyList(), emptyList(), BooleanArray(0))
-
-        private data class BakedTriangle(val data: ByteArray, val uniform: Int)
-        private class TriangleCache(mask: AtlasAlphaMask) {
-            val mask = WeakReference(mask)
-            val triangles = ConcurrentHashMap<UvTriangle, BakedTriangle>()
-        }
-
-        @Volatile
-        private var sharedCache: TriangleCache? = null
-
-        private fun cacheFor(mask: AtlasAlphaMask): TriangleCache =
-            sharedCache?.takeIf { it.mask.get() === mask } ?: synchronized(this) {
-                sharedCache?.takeIf { it.mask.get() === mask }
-                    ?: TriangleCache(mask).also { sharedCache = it }
-            }
-
-        private fun cachedTriangle(cache: TriangleCache, mask: AtlasAlphaMask, uv: UvTriangle, maxLevel: Int): BakedTriangle =
-            cache.triangles.computeIfAbsent(uv) {
-                val values = uv.values()
-                val data = bakeTriangle(mask, values, levelFor(mask, values, maxLevel))
-                BakedTriangle(data, uniformState(data))
-            }
+        val EMPTY = OpacityMicromapData(IntArray(0), OpacityLayout.EMPTY)
 
         fun bake(accel: SectionAccelArrays, mask: AtlasAlphaMask, maxLevel: Int): OpacityMicromapData {
             val geometries = accel.geometries
             val indices = IntArray(accel.triangleCount) { UNKNOWN }
-            val triangles = ArrayList<ByteArray>()
-            val cache = HashMap<UvTriangle, Int>()
+            val localCache = HashMap<UvTriangle, AtlasOpacityRegistry.Entry>()
             val probe = UvTriangle()
-            val shared = cacheFor(mask)
+            val registry = mask.opacityRegistry(maxLevel)
             val usage = List(geometries.size) { IntArray(maxLevel + 1) }
             val enabled = BooleanArray(usage.size)
+            var maxIndex = -1
             var primitive = 0
             for ((g, geometry) in geometries.withIndex()) {
                 repeat(geometry.triangleCount) {
@@ -125,31 +147,22 @@ internal class OpacityMicromapData(
                     if (flags and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT) {
                         enabled[g] = true
                         probe.read(accel.attrs, offset, accel.sharedSecond(primitive))
-                        indices[primitive] = cache[probe] ?: run {
-                            val uv = probe.copy()
-                            val baked = cachedTriangle(shared, mask, uv, maxLevel)
-                            val index = when (baked.uniform) {
-                                0 -> TRANSPARENT
-                                1 -> OPAQUE
-                                2 -> UNKNOWN
-                                else -> {
-                                    triangles.add(baked.data)
-                                    triangles.lastIndex
-                                }
-                            }
-                            cache[uv] = index
-                            index
+                        val entry = localCache[probe] ?: registry.lookup(probe).also { localCache[probe.copy()] = it }
+                        indices[primitive] = entry.index
+                        if (entry.index >= 0) {
+                            if (entry.index > maxIndex) maxIndex = entry.index
+                            usage[g][entry.level]++
                         }
-                        indices[primitive].takeIf { it >= 0 }?.let { usage[g][levelOf(triangles[it])]++ }
                     }
                     primitive++
                 }
             }
             // Uniform-only packets skip the micromap: a null-micromap index buffer faulted NVIDIA BLAS builds.
-            return if (triangles.isEmpty()) EMPTY else OpacityMicromapData(indices, triangles, usage, enabled)
+            if (maxIndex < 0) return EMPTY
+            return OpacityMicromapData(indices, OpacityLayout(registry, maxIndex + 1, usage, enabled, indices.size))
         }
 
-        private fun uniformState(data: ByteArray): Int = when {
+        internal fun uniformState(data: ByteArray): Int = when {
             data.all { it == 0.toByte() } -> 0
             data.all { it == 0x55.toByte() } -> 1
             data.all { it == 0xAA.toByte() } -> 2
@@ -242,7 +255,7 @@ internal class OpacityMicromapData(
     }
 }
 
-private data class UvTriangle(
+internal data class UvTriangle(
     private var uv0: Int = 0,
     private var uv1: Int = 0,
     private var uv2: Int = 0,
@@ -294,11 +307,10 @@ internal fun opacityExtension(layout: OpacityLayout, handle: Long, indicesAddres
         }
     }
 
-/** The build of this micromap from input written by [OpacityMicromapData.write] at [inputAddress]. */
-internal fun OpacityMicromap.build(layout: OpacityLayout, inputAddress: Long, scratchAddress: Long): OpacityMicromap.Build {
-    check(handle != VK10.VK_NULL_HANDLE && !layout.isEmpty)
+internal fun OpacityMicromap.build(snapshot: AtlasOpacitySnapshot, inputAddress: Long, scratchAddress: Long): OpacityMicromap.Build {
+    check(handle != VK10.VK_NULL_HANDLE && snapshot.uploadBytes > 0L)
     return OpacityMicromap.Build(
-        handle, inputAddress, inputAddress + layout.dataOffset, inputAddress + layout.triangleOffset, scratchAddress,
-        layout.levelUsage,
+        handle, inputAddress + snapshot.dataOffset, inputAddress + snapshot.triangleOffset, scratchAddress,
+        snapshot.levelUsage,
     )
 }

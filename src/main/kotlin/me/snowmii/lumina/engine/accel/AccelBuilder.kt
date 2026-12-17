@@ -2,57 +2,51 @@ package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.debug.AccelCaptureStats
 import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.engine.accel.features.DynamicBlasSlot
 import me.snowmii.lumina.engine.accel.features.FeatureBlases
 import me.snowmii.lumina.engine.accel.features.FeatureCapture
-import me.snowmii.lumina.engine.accel.features.FeatureInstance
 import me.snowmii.lumina.engine.accel.features.FeatureScene
 import me.snowmii.lumina.engine.accel.terrain.ProxyAabbBlas
 import me.snowmii.lumina.engine.accel.terrain.ProxyRequestReadback
-import me.snowmii.lumina.engine.accel.terrain.SectionBuildPacket
 import me.snowmii.lumina.engine.accel.terrain.TerrainBlases
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.setting.SelfMode
+import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import net.minecraft.core.SectionPos
 import net.minecraft.util.Mth
 import net.minecraft.world.phys.Vec3
+import org.lwjgl.vulkan.KHRAccelerationStructure as AS
+import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VK13
 import org.lwjgl.vulkan.VkCommandBuffer
 
-/**
- * Publishes one TLAS per frame. Each update compacts finished BLASes, builds the sections and features that
- * changed in one batch, writes the TLAS over everything and commits it for the tracer to bind.
- */
 internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable {
-    private val resources = AccelResources(context)
+    internal val resources = AccelResources(context)
     private val terrainBlases = TerrainBlases(resources)
     private val featureBlases = FeatureBlases(resources)
     private val tlasRing = TlasRing(resources)
     private val tlasWriter = TlasWriter(resources)
     private val proxyRequests = ProxyRequestReadback(context)
     private var proxyBlas: ProxyAabbBlas? = null
-    private var lastBlasBatch: CompletionToken? = null
     private var publicationPending = false
-    private var featureTextureRevision = 0L
-    private var publishedFeatureTextureRevision = 0L
-    private var requestedSelfMode = SelfMode.LIGHTING_ONLY
+    private var asyncVisibilityPending = false
+    private var requested: PublishedKey? = null
+    private var featuresPlaced = false
     var visualRevision = 0L
         private set
     var committed: TlasSlot? = null
         private set
-
-    fun beginFrame(sections: TerrainSections) {
-        resources.reclaimCompleted()
-        sections.refreshLandedFrontier()
-    }
+    private var committedDynamic: DynamicBlasSlot? = null
+    private var committedViewer: DynamicBlasSlot? = null
 
     fun readRequests(sections: TerrainSections) {
         proxyRequests.poll(onFrame = sections::beginRayVisibilityReadback, onHit = sections::requestHit)
     }
 
-    /** Commits the active terrain around [anchor], including an empty TLAS when a loaded area has no geometry. */
     fun update(
         sections: TerrainSections,
         anchor: StationaryWorldAnchor,
@@ -60,119 +54,134 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
         features: FeatureScene? = null,
         capture: FeatureCapture? = null,
         worldFeaturesVisible: Boolean = true,
-        selfMode: SelfMode = SelfMode.LIGHTING_ONLY,
     ): Boolean {
-        val previous = committed
-        requestedSelfMode = selfMode
-        val retryingPublication = publicationPending
-        val ready = if (lastBlasBatch?.let(context::isComplete) == false) emptyList()
-            else sections.readySections(camera)
-        val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
-        if (features != null) try {
-            if (capture != null) features.update(capture, origin, selfMode != SelfMode.HIDDEN, worldFeaturesVisible, sections)
-        } finally {
-            featureTextureRevision = features.textureRevision
-        }
-        val compactionReady = terrainBlases.compactionReady
-        val featureChanges = features != null && featureBlases.hasChanges(features, origin)
-        if (!publicationPending && featureTextureRevision == publishedFeatureTextureRevision &&
-            ready.isEmpty() && !compactionReady && sections.changed.isEmpty && featureBlases.stillChanged.isEmpty &&
-            previous?.origin == origin && previous.worldFeaturesVisible == worldFeaturesVisible &&
-            previous.selfMode == selfMode && !featureChanges) {
-            recordFrameAccelStats(sections, features, previous.features)
-            return true
-        }
         try {
-            val featureCapacity =
-                if (features == null) 0 else featureBlases.instanceCapacity(features)
-            if (!sections.hasLoadedColumns && sections.instanceCount == 0 && ready.isEmpty() &&
-                previous == null && (features == null || features.isEmpty)) {
+            val previous = committed
+            val retryingPublication = publicationPending
+            val wake: (Long) -> Unit = { key -> features?.wakeSection(key) }
+            if (terrainBlases.poll(sections, wake)) asyncVisibilityPending = true
+            val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
+            val featureToken = features?.let { syncFeatures(it, capture, camera, origin, sections, previous) }
+            terrainBlases.submit(sections, sections.readySections().map { it to requireNotNull(it.ready) }, wake)
+            val key = PublishedKey(origin, worldFeaturesVisible, LuminaConfig.selfMode, features?.textureRevision ?: 0L)
+            requested = key
+            val tlasDirty = retryingPublication || previous?.published != key ||
+                !sections.changed.isEmpty || sections.layoutChanged || !featureBlases.changed.isEmpty || featureBlases.layoutChanged
+            if (featureToken == null && !tlasDirty) {
+                recordFrameAccelStats(sections)
+                return true
+            }
+            if (featureToken == null && !sections.hasLoadedColumns && sections.instanceCount == 0 &&
+                previous == null && (features == null || features.isEmpty)
+            ) {
                 dropCommitted(sections)
                 return false
             }
-            val packets = ready.map { section -> section to requireNotNull(section.ready) }
-            val capacity = sections.instanceCount + packets.count { (section, packet) -> section.slot < 0 && !packet.empty } +
-                featureCapacity
-            val slot = tlasRing.acquire(Mth.smallestEncompassingPowerOfTwo(maxOf(1, capacity)), committed)
-            val commandBuffer = context.allocateRecordingCommandBuffer()
-            publicationPending = true
-            var built = false
-            var updateSource: TlasSlot? = null
-            var tail = previous?.features ?: emptyList()
-            val recorded = runCatching {
-                LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
-                    val proxy = proxyBlas ?: ProxyAabbBlas.record(context, commandBuffer).also { proxyBlas = it }
-                    LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
-                        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_COMPACT).use {
-                            terrainBlases.compact(commandBuffer, sections)
-                        }
-                        built = buildBlases(commandBuffer, sections, packets, features.takeIf { featureChanges }, origin)
-                        if (features != null) tail = featureBlases.instances(origin, worldFeaturesVisible, selfMode,
-                            proxy.address)
-                    }
-                    LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
-                        val count = sections.instanceCount + featureBlases.stillCount + tail.size
-                        val canUpdateTlas = sections.changed.isEmpty && featureBlases.stillChanged.isEmpty &&
-                            previous != null && previous.origin == origin && previous.count == count
-                        if (canUpdateTlas) updateSource = previous
-                        tlasWriter.write(commandBuffer, sections, featureBlases, anchor, proxy.address, slot,
-                            worldFeaturesVisible, tail, updateSource?.tlas?.handle() ?: VK10.VK_NULL_HANDLE)
-                    }
-                }
-            }
-            val submitted = context.enqueueOnEngineEncoder(commandBuffer)
-            resources.seal(submitted)
-            slot.markUsed(submitted)
-            updateSource?.markUsed(submitted)
-            featureBlases.markSubmitted(submitted)
-            terrainBlases.markSubmitted(submitted)
-            if (built) lastBlasBatch = submitted
-            if (recorded.isFailure) {
-                slot.features = emptyList()
-                featureBlases.discardBuckets()
-            }
-            recorded.getOrThrow()
-            slot.features = tail
-            slot.worldFeaturesVisible = worldFeaturesVisible
-            slot.selfMode = selfMode
-            commit(sections, slot, origin, submitted, retryingPublication)
-            recordFrameAccelStats(sections, features, slot.features)
+            publish(sections, anchor, features != null, key, previous, retryingPublication, tlasDirty, featureToken)
+            recordFrameAccelStats(sections)
             return true
         } finally {
             resources.frame.reset()
         }
     }
 
-    /** Returns whether any section BLAS was built; feature-only batches do not hold back the next sections. */
-    private fun buildBlases(commandBuffer: VkCommandBuffer, sections: TerrainSections,
-        ready: List<Pair<TerrainSections.Section, SectionBuildPacket>>, features: FeatureScene?, origin: Long): Boolean {
-        val batch = BlasBatch()
-        var exhausted = false
-        val terrain = LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_UPLOAD).use {
-            if (features != null) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
-                exhausted = featureBlases.sync(commandBuffer, features, origin, batch, committed?.features,
-                    sections.featureLightArena)
-            }
-            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
-                terrainBlases.prepare(commandBuffer, sections, ready, batch)
-            }
+    private fun syncFeatures(
+        features: FeatureScene, capture: FeatureCapture?, camera: Vec3, origin: Long,
+        sections: TerrainSections, previous: TlasSlot?,
+    ): CompletionToken? {
+        if (!featuresPlaced) { features.invalidateAll(); featuresPlaced = true }
+        val dynamicPlaced = featureBlases.dynamicSlot != null
+        val viewerPlaced = featureBlases.viewerSlot != null
+        val anchorMoved = previous?.published?.origin != origin
+        if (!features.prepare(capture, camera, sections, dynamicPlaced, viewerPlaced) && !(anchorMoved && (dynamicPlaced || viewerPlaced))) {
+            return null
         }
-        if (!exhausted && !terrain.exhausted) resources.relievePressure()
-        if (batch.isEmpty) return false
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECORD).use {
-            batch.record(commandBuffer, resources.buildStack)
+        val sync = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
+            featureBlases.sync(features, capture, origin, sections)
         }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
-            terrainBlases.land(commandBuffer, sections, terrain)
-        }
-        return terrain.builds.isNotEmpty()
+        if (!sync.exhausted) resources.relievePressure()
+        return sync.token
     }
 
-    private fun recordFrameAccelStats(sections: TerrainSections, features: FeatureScene?, tail: List<FeatureInstance>) {
-        if (!LuminaFrameProfiler.isObserving()) {
-            resources.frame.reset()
-            return
+    private fun publish(
+        sections: TerrainSections, anchor: StationaryWorldAnchor, featuresActive: Boolean, key: PublishedKey,
+        previous: TlasSlot?, retryingPublication: Boolean, tlasDirty: Boolean, featureToken: CompletionToken?,
+    ) {
+        val commandBuffer = context.allocateRecordingCommandBuffer()
+        publicationPending = true
+        var write: TlasWrite? = null
+        val recorded = runCatching {
+            LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
+                val proxy = proxyBlas ?: ProxyAabbBlas.record(resources, commandBuffer).also { proxyBlas = it }
+                if (asyncVisibilityPending) {
+                    commandBuffer.memoryBarrier(
+                        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or context.shaderStages,
+                        0,
+                        AS.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR or VK10.VK_ACCESS_SHADER_READ_BIT,
+                    )
+                    asyncVisibilityPending = false
+                }
+                if (tlasDirty) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
+                    write = recordTlas(commandBuffer, sections, anchor, featuresActive, key, previous, proxy.address)
+                }
+            }
         }
+        if (featureToken != null) {
+            if (recorded.isSuccess) {
+                val waitStages = KHRSynchronization2.VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT or
+                    if (context.rayTracingPipelineEnabled) KHRSynchronization2.VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR else 0L
+                context.waitOnEngineEncoder(featureBlases.computeSemaphore, featureToken.value, waitStages)
+            } else {
+                featureBlases.waitIdle()
+            }
+        }
+        val submitted = context.enqueueOnEngineEncoder(commandBuffer)
+        resources.seal(submitted)
+        val written = write
+        written?.slot?.markUsed(submitted)
+        written?.updateSource?.markUsed(submitted)
+        featureBlases.markSubmitted(submitted)
+        if (recorded.isFailure) {
+            dropCommitted(sections)
+            featureBlases.clearAll()
+            featuresPlaced = false
+        }
+        recorded.getOrThrow()
+        if (written != null) {
+            commit(sections, written.slot, key, submitted, retryingPublication)
+        } else {
+            publicationPending = false
+            retire(sections, submitted)
+        }
+    }
+
+    private class TlasWrite(val slot: TlasSlot, val updateSource: TlasSlot?)
+
+    private fun recordTlas(
+        commandBuffer: VkCommandBuffer, sections: TerrainSections, anchor: StationaryWorldAnchor, featuresActive: Boolean,
+        key: PublishedKey, previous: TlasSlot?, proxyAddress: Long,
+    ): TlasWrite {
+        val activeFeatures = if (featuresActive) featureBlases else null
+        val count = sections.instanceCount + (activeFeatures?.count ?: 0)
+        val target = tlasRing.acquire(Mth.smallestEncompassingPowerOfTwo(maxOf(1, count)), committed)
+        val prevKey = previous?.published
+        val sameView = prevKey != null && prevKey.worldFeaturesVisible == key.worldFeaturesVisible && prevKey.selfMode == key.selfMode
+        if (!sameView) tlasWriter.invalidateFeatures()
+        val updateSource = previous?.takeIf {
+            sameView && !sections.layoutChanged && (activeFeatures == null || !activeFeatures.layoutChanged) &&
+                prevKey.origin == key.origin && it.count == count
+        }
+        tlasWriter.write(
+            commandBuffer, sections, activeFeatures, anchor, proxyAddress, target,
+            key.worldFeaturesVisible, key.selfMode, updateSource?.tlas?.handle() ?: VK10.VK_NULL_HANDLE,
+        )
+        return TlasWrite(target, updateSource)
+    }
+
+    private fun recordFrameAccelStats(sections: TerrainSections) {
+        if (!LuminaFrameProfiler.isObserving()) return
         val frame = resources.frame
         LuminaFrameProfiler.recordAccel(
             AccelCaptureStats(
@@ -183,49 +192,53 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
                 terrainBlases = frame.terrainBlases,
                 featureBlases = frame.featureBlases,
                 terrainInstances = sections.instanceCount,
-                tlasInstances = committed?.count ?: (sections.instanceCount + tail.size),
-                worldFeatureTris = featureBlases.stillTriangleCount + featureBlases.dynamicTriangleCount,
-                posedFeatureTris = features?.posedTriangles ?: 0,
+                tlasInstances = committed?.count ?: sections.instanceCount,
+                worldFeatureTris = featureBlases.worldTriangleCount,
                 viewerFeatureTris = featureBlases.viewerTriangleCount,
                 textureUsed = HardwarePathTracer.textureUsed(),
                 textureCapacity = HardwarePathTracer.textureCapacity(),
             )
         )
-        frame.reset()
     }
 
     fun memorySummary(): String = "${resources.poolSummary()}, ${terrainBlases.summary()}"
 
     fun bindings(anchor: StationaryWorldAnchor): TerrainAccel.Bindings? {
         val slot = committed ?: return null
-        if (slot.selfMode != requestedSelfMode) return null
-        if (slot.features.isNotEmpty() && featureTextureRevision != publishedFeatureTextureRevision) return null
-        return TerrainAccel.Bindings(context, slot.tlas.handle(), slot.geometryTable.handle(), 0L,
-            slot.geometryTable.size(), anchor.version, slot, proxyRequests.acquire(slot.terrainCount, slot.sceneRevision))
+        val want = requested ?: return null
+        val have = slot.published ?: return null
+        if (slot.featureCount > 0 && have.featureTextureRevision != want.featureTextureRevision) return null
+        return TerrainAccel.Bindings(context, slot.tlas.handle(), slot.geometryTable.handle(),
+            anchor.version, slot, committedDynamic, committedViewer,
+            proxyRequests.acquire(slot.terrainCount, slot.sceneRevision))
     }
 
     fun invalidate(sections: TerrainSections) {
         dropCommitted(sections)
         proxyRequests.invalidate()
-        featureBlases.forgetShapes()
+        featureBlases.clearAll()
+        featuresPlaced = false
     }
 
-    fun reportPressure(failure: Throwable) = resources.reportPressure(failure)
-
-    private fun commit(sections: TerrainSections, slot: TlasSlot, origin: Long, token: CompletionToken,
-                       retryingPublication: Boolean) {
+    private fun commit(
+        sections: TerrainSections, slot: TlasSlot, key: PublishedKey, token: CompletionToken, retryingPublication: Boolean,
+    ) {
         val previous = committed
+        val prevKey = previous?.published
         if (retryingPublication || previous?.sceneRevision != sections.sceneRevision || resources.frame.featureBlases > 0 ||
-            previous.features.size != slot.features.size || previous.worldFeaturesVisible != slot.worldFeaturesVisible ||
-            previous.selfMode != slot.selfMode) {
+            !featureBlases.changed.isEmpty || featureBlases.layoutChanged ||
+            prevKey?.worldFeaturesVisible != key.worldFeaturesVisible || prevKey.selfMode != key.selfMode
+        ) {
             visualRevision++
         }
         sections.changed.clear()
-        featureBlases.stillChanged.clear()
-        slot.origin = origin
+        sections.layoutChanged = false
+        featureBlases.clearChangeFlags()
+        slot.published = key
         slot.sceneRevision = sections.sceneRevision
         committed = slot
-        publishedFeatureTextureRevision = featureTextureRevision
+        committedDynamic = featureBlases.dynamicSlot
+        committedViewer = featureBlases.viewerSlot
         publicationPending = false
         retire(sections, token)
     }
@@ -233,17 +246,22 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
     private fun dropCommitted(sections: TerrainSections) {
         val token = context.lastSubmittedToken()
         committed = null
+        committedDynamic = null
+        committedViewer = null
         publicationPending = false
         tlasWriter.invalidate()
         retire(sections, token)
         sections.changed.clear()
-        featureBlases.stillChanged.clear()
+        sections.layoutChanged = false
+        featureBlases.clearChangeFlags()
     }
 
     private fun retire(sections: TerrainSections, token: CompletionToken) {
-        for (blas in sections.retired) context.retire(token) { blas.close() }
+        for (blas in sections.retired) {
+            if (blas.compacting) blas.pendingRetireToken = token
+            else context.retire(token) { blas.close() }
+        }
         sections.retired.clear()
-        featureBlases.retire(token)
     }
 
     override fun close() {

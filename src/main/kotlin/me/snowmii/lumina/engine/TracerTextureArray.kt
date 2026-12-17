@@ -12,17 +12,23 @@ import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
-import me.snowmii.lumina.vk.commands.createPatchedRgba8Texture
-import me.snowmii.lumina.vk.commands.createSampledRgba8Texture
+import me.snowmii.lumina.vk.commands.Rgba8Patch
+import me.snowmii.lumina.vk.commands.StagedRgba8Texture
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
+import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.preparePatchedRgba8Texture
+import me.snowmii.lumina.vk.commands.recordPatchedRgba8Upload
+import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.pipeline.TextureTable
 import net.minecraft.util.Util
 import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VkDevice
 import java.util.IdentityHashMap
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import org.slf4j.LoggerFactory
+
+private val logger = LoggerFactory.getLogger("lumina-textures")
 
 internal class TracerTextureArray(
     private val context: VulkanContext,
@@ -32,11 +38,42 @@ internal class TracerTextureArray(
     private class RetiredIndices(val token: CompletionToken, val indices: IntArray)
     private class CachedComposite(val index: Int, val texture: GpuImage, var lastCapture: Long)
     private class MaterialTextures(val normalAo: GpuImage, val material: GpuImage)
+    private class StagedMaterialTextures(val normalAo: StagedRgba8Texture, val material: StagedRgba8Texture) : AutoCloseable {
+        override fun close() {
+            normalAo.close()
+            material.close()
+        }
+    }
     private class ReadyMaterial(
         val view: GpuTextureView,
         val index: Int,
         val clearEpoch: Long,
-        val images: FeatureMaterialImages?,
+        val staged: StagedMaterialTextures?,
+    )
+    private class InFlightMaterial(
+        val token: CompletionToken,
+        val view: GpuTextureView,
+        val index: Int,
+        val clearEpoch: Long,
+        val textures: MaterialTextures,
+        val normalStaging: DeviceBuffer?,
+        val materialStaging: DeviceBuffer?,
+    )
+    private class ReadyComposite(
+        val key: Any,
+        val clearEpoch: Long,
+        val width: Int,
+        val height: Int,
+        val staged: StagedRgba8Texture?,
+    )
+    private class InFlightComposite(
+        val token: CompletionToken,
+        val key: Any,
+        val clearEpoch: Long,
+        val width: Int,
+        val height: Int,
+        val texture: GpuImage,
+        val staging: DeviceBuffer?,
     )
 
     private val table = TextureTable(
@@ -52,12 +89,17 @@ internal class TracerTextureArray(
     private val indices = IdentityHashMap<GpuTextureView, Int>()
     private val sizes = Int2IntOpenHashMap()
     private val composites = HashMap<Any, CachedComposite>()
-    private val pendingComposites = HashMap<Any, CompletableFuture<PatternImage>>()
+    private val pendingComposites = HashSet<Any>()
+    private val readyComposites = ArrayDeque<ReadyComposite>()
+    private val inFlightComposites = ArrayDeque<InFlightComposite>()
     private val materialTextures = HashMap<Int, MaterialTextures>()
     private val loadingMaterialIndices = IntOpenHashSet()
-    private val readyMaterials = ConcurrentLinkedQueue<ReadyMaterial>()
+    private val materialLock = Any()
+    private val readyMaterials = ArrayDeque<ReadyMaterial>()
+    private val inFlightMaterials = ArrayDeque<InFlightMaterial>()
     private var capture = 0L
     private var clearEpoch = 0L
+    private var closed = false
     private val viewClosed = AtomicBoolean()
     private val retiredIndices = ArrayDeque<RetiredIndices>()
     private val retiredRuns = ArrayDeque<RetiredIndices>()
@@ -101,37 +143,47 @@ internal class TracerTextureArray(
     fun takeCompositeMisses(): List<Any> = compositeMisses.toList().also { compositeMisses.clear() }
 
     /** Whether a capture asking for composite [key] now would get it, so one that missed it should run again. */
-    fun isCompositeReady(key: Any): Boolean = pendingComposites[key]?.isDone != false
+    fun isCompositeReady(key: Any): Boolean = key !in pendingComposites
 
     private val compositeMisses = HashSet<Any>()
 
-    /** The composite's index, or null while [snapshot]'s blend still runs on the background executor. */
+    /** The composite's index, or null while [snapshot]'s blend and GPU upload run asynchronously. */
     fun registerComposite(key: Any, snapshot: () -> (() -> PatternImage)?): Int? {
         composites[key]?.let { cached ->
             cached.lastCapture = capture
             return cached.index
         }
-        val pending = pendingComposites[key]
-        if (pending == null) {
+        if (key !in pendingComposites) {
             val blend = snapshot() ?: return null
-            pendingComposites[key] = CompletableFuture.supplyAsync({ blend() }, backgroundExecutor)
+            pendingComposites.add(key)
+            val epoch = clearEpoch
+            val device = context.requireVkDevice()
+            val sharedFamilies = context.sharedComputeQueueFamilies
+            backgroundExecutor.execute {
+                var width = 0
+                var height = 0
+                val staged = runCatching {
+                    val (dimensions, rgba) = blend()
+                    width = dimensions.first
+                    height = dimensions.second
+                    if (width <= 0 || height <= 0) return@runCatching null
+                    preparePatchedRgba8Texture(
+                        device, sharedFamilies, width, height, 0,
+                        listOf(Rgba8Patch(0, 0, width, height, rgba)),
+                    )
+                }.onFailure { logger.warn("Blending feature texture {} failed; it stays untextured", key, it) }.getOrNull()
+                val accepted = synchronized(materialLock) {
+                    if (closed || clearEpoch != epoch) false
+                    else {
+                        readyComposites.addLast(ReadyComposite(key, epoch, width, height, staged))
+                        true
+                    }
+                }
+                if (!accepted) staged?.close()
+            }
         }
-        if (pending == null || !pending.isDone) {
-            compositeMisses += key
-            return null
-        }
-        pendingComposites.remove(key)
-        val (dimensions, rgba) = pending.join()
-        val (width, height) = dimensions
-        if (width <= 0 || height <= 0) return null
-        ensureDescriptors()
-        reclaimIndices()
-        val texture = context.createSampledRgba8Texture(width, height, rgba)
-        val index = allocateIndex()
-        sizes.put(index, packSize(width, height))
-        table.writeImage(index, texture.view)
-        composites[key] = CachedComposite(index, texture, capture)
-        return index
+        compositeMisses += key
+        return null
     }
 
     private fun allocateIndex(): Int =
@@ -166,9 +218,22 @@ internal class TracerTextureArray(
             table.writeImage(index + 2, placeholder)
             loadingMaterialIndices.add(index)
             val epoch = clearEpoch
+            val device = context.requireVkDevice()
+            val sharedFamilies = context.sharedComputeQueueFamilies
             backgroundExecutor.execute {
-                val images = runCatching(materialTask).getOrNull()
-                readyMaterials.add(ReadyMaterial(view, index, epoch, images))
+                val staged = runCatching {
+                    val images = materialTask() ?: return@runCatching null
+                    prepareMaterialTextures(device, sharedFamilies, images)
+                }.onFailure { logger.warn("Loading PBR textures for feature texture {} failed; it keeps flat defaults", index, it) }
+                    .getOrNull()
+                val accepted = synchronized(materialLock) {
+                    if (closed || clearEpoch != epoch) false
+                    else {
+                        readyMaterials.addLast(ReadyMaterial(view, index, epoch, staged))
+                        true
+                    }
+                }
+                if (!accepted) staged?.close()
             }
         }
         indices[view] = index
@@ -176,41 +241,148 @@ internal class TracerTextureArray(
         return index
     }
 
-    private fun createMaterialTextures(images: FeatureMaterialImages): MaterialTextures {
-        val normalAo = context.createPatchedRgba8Texture(
-            images.width, images.height, images.normalAoClearArgb, images.normalAoPatches,
+    private fun prepareMaterialTextures(
+        device: VkDevice,
+        sharedQueueFamilies: IntArray?,
+        images: FeatureMaterialImages,
+    ): StagedMaterialTextures {
+        val normalAo = preparePatchedRgba8Texture(
+            device, sharedQueueFamilies, images.width, images.height, images.normalAoClearArgb, images.normalAoPatches,
         )
         val material = try {
-            context.createPatchedRgba8Texture(
-                images.width, images.height, images.materialClearArgb, images.materialPatches,
+            preparePatchedRgba8Texture(
+                device, sharedQueueFamilies, images.width, images.height, images.materialClearArgb, images.materialPatches,
             )
         } catch (failure: Throwable) {
             normalAo.close()
             throw failure
         }
-        return MaterialTextures(normalAo, material)
+        return StagedMaterialTextures(normalAo, material)
     }
 
     fun pollPendingMaterials(): IntArray {
-        if (readyMaterials.isEmpty()) return NO_CLOSED_INDICES
         val updated = IntArrayList()
         val retiredSlots = IntArrayList()
-        while (true) {
-            val ready = readyMaterials.poll() ?: break
-            if (ready.clearEpoch != clearEpoch) continue
-            if (!loadingMaterialIndices.remove(ready.index)) continue
-            if (ready.view.isClosed || indices[ready.view] != ready.index) continue
-            val images = ready.images
-            if (images == null) {
+        val asyncQueue = context.asyncCompute()
+        if (inFlightMaterials.isNotEmpty() || inFlightComposites.isNotEmpty()) {
+            val completed = asyncQueue.pollCompleted()
+            var publishedAsync = false
+            while (inFlightMaterials.firstOrNull()?.let { it.token <= completed } == true) {
+                val entry = inFlightMaterials.removeFirst()
+                entry.normalStaging?.close()
+                entry.materialStaging?.close()
+                if (!loadingMaterialIndices.remove(entry.index) || entry.clearEpoch != clearEpoch ||
+                    entry.view.isClosed || indices[entry.view] != entry.index
+                ) {
+                    destroy(entry.textures)
+                    continue
+                }
+                publishMaterial(entry.index, entry.textures)
+                updated.add(entry.index)
+                publishedAsync = true
+            }
+            while (inFlightComposites.firstOrNull()?.let { it.token <= completed } == true) {
+                val entry = inFlightComposites.removeFirst()
+                entry.staging?.close()
+                val pending = pendingComposites.remove(entry.key)
+                if (!pending || entry.clearEpoch != clearEpoch || entry.key in composites) {
+                    entry.texture.close()
+                    continue
+                }
+                publishComposite(entry.key, entry.width, entry.height, entry.texture)
+                publishedAsync = true
+            }
+            if (publishedAsync) {
+                val cmd = context.allocateRecordingCommandBuffer()
+                cmd.memoryBarrier(
+                    VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, context.shaderStages,
+                    0, VK10.VK_ACCESS_SHADER_READ_BIT,
+                )
+                context.enqueueOnEngineEncoder(cmd)
+            }
+        }
+        val drainedMaterials: List<ReadyMaterial>
+        val drainedComposites: List<ReadyComposite>
+        synchronized(materialLock) {
+            drainedMaterials = if (readyMaterials.isEmpty()) emptyList() else ArrayList<ReadyMaterial>(readyMaterials.size).also {
+                while (readyMaterials.isNotEmpty()) it.add(readyMaterials.removeFirst())
+            }
+            drainedComposites = if (readyComposites.isEmpty()) emptyList() else ArrayList<ReadyComposite>(readyComposites.size).also {
+                while (readyComposites.isNotEmpty()) it.add(readyComposites.removeFirst())
+            }
+        }
+        val toUpload = ArrayList<ReadyMaterial>()
+        for (ready in drainedMaterials) {
+            if (ready.clearEpoch != clearEpoch || !loadingMaterialIndices.contains(ready.index) ||
+                ready.view.isClosed || indices[ready.view] != ready.index
+            ) {
+                loadingMaterialIndices.remove(ready.index)
+                ready.staged?.close()
+                continue
+            }
+            if (ready.staged == null) {
+                loadingMaterialIndices.remove(ready.index)
                 retiredSlots.add(ready.index + 1)
                 retiredSlots.add(ready.index + 2)
                 continue
             }
-            val owned = createMaterialTextures(images)
-            table.writeImage(ready.index + 1, owned.normalAo.view)
-            table.writeImage(ready.index + 2, owned.material.view)
-            materialTextures[ready.index] = owned
-            updated.add(ready.index)
+            toUpload.add(ready)
+        }
+        val compositesToUpload = ArrayList<ReadyComposite>()
+        for (ready in drainedComposites) {
+            if (ready.clearEpoch != clearEpoch || ready.key !in pendingComposites || ready.key in composites) {
+                pendingComposites.remove(ready.key)
+                ready.staged?.close()
+                continue
+            }
+            if (ready.staged == null) {
+                pendingComposites.remove(ready.key)
+                continue
+            }
+            compositesToUpload.add(ready)
+        }
+        if (toUpload.isNotEmpty() || compositesToUpload.isNotEmpty()) {
+            val token = try {
+                asyncQueue.submit { cmd ->
+                    for (ready in toUpload) {
+                        val staged = checkNotNull(ready.staged)
+                        cmd.recordPatchedRgba8Upload(staged.normalAo, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0)
+                        cmd.recordPatchedRgba8Upload(staged.material, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0)
+                    }
+                    for (ready in compositesToUpload) {
+                        cmd.recordPatchedRgba8Upload(checkNotNull(ready.staged), VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0)
+                    }
+                }
+            } catch (failure: Throwable) {
+                for (ready in toUpload) {
+                    loadingMaterialIndices.remove(ready.index)
+                    ready.staged?.close()
+                }
+                for (ready in compositesToUpload) {
+                    pendingComposites.remove(ready.key)
+                    ready.staged?.close()
+                }
+                throw failure
+            }
+            for (ready in toUpload) {
+                val staged = checkNotNull(ready.staged)
+                inFlightMaterials.addLast(
+                    InFlightMaterial(
+                        token, ready.view, ready.index, ready.clearEpoch,
+                        MaterialTextures(staged.normalAo.texture, staged.material.texture),
+                        staged.normalAo.staging, staged.material.staging,
+                    ),
+                )
+            }
+            for (ready in compositesToUpload) {
+                val staged = checkNotNull(ready.staged)
+                inFlightComposites.addLast(
+                    InFlightComposite(
+                        token, ready.key, ready.clearEpoch, ready.width, ready.height,
+                        staged.texture, staged.staging,
+                    ),
+                )
+            }
         }
         if (retiredSlots.size > 0) {
             retiredIndices.addLast(RetiredIndices(context.lastSubmittedToken(), retiredSlots.toIntArray()))
@@ -218,6 +390,21 @@ internal class TracerTextureArray(
         if (updated.size == 0) return NO_CLOSED_INDICES
         invalidationEpoch++
         return updated.toIntArray()
+    }
+
+    private fun publishComposite(key: Any, width: Int, height: Int, texture: GpuImage) {
+        ensureDescriptors()
+        reclaimIndices()
+        val index = allocateIndex()
+        sizes.put(index, packSize(width, height))
+        table.writeImage(index, texture.view)
+        composites[key] = CachedComposite(index, texture, capture)
+    }
+
+    private fun publishMaterial(index: Int, owned: MaterialTextures) {
+        table.writeImage(index + 1, owned.normalAo.view)
+        table.writeImage(index + 2, owned.material.view)
+        materialTextures[index] = owned
     }
 
     private fun destroy(textures: MaterialTextures) {
@@ -261,14 +448,14 @@ internal class TracerTextureArray(
     }
 
     /** Frees the composites the capture that just finished did not use; returns their indices. */
-    fun retireUnusedComposites(pinnedIndices: IntOpenHashSet? = null): IntArray {
+    fun retireUnusedComposites(pinned: (Int) -> Boolean): IntArray {
         val finished = capture++
         val retired = IntArrayList()
         val lastUse = context.lastSubmittedToken()
         val iterator = composites.values.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.lastCapture == finished || (pinnedIndices != null && pinnedIndices.contains(entry.index))) continue
+            if (entry.lastCapture == finished || pinned(entry.index)) continue
             iterator.remove()
             retired.add(entry.index)
             context.retire(lastUse) { entry.texture.close() }
@@ -324,21 +511,49 @@ internal class TracerTextureArray(
         table.resize(minOf(capacity * 2L, maxCapacity.toLong()).toInt(), nextIndex)
     }
 
-    /** Forgets every composite and material texture, including ones still loading; returns the images to close. */
-    private fun releaseTextures(): List<GpuImage> {
-        clearEpoch++
+    private fun releaseTextures(closing: Boolean = false): List<GpuImage> {
+        val queuedMaterials: List<ReadyMaterial>
+        val queuedComposites: List<ReadyComposite>
+        synchronized(materialLock) {
+            if (closing) closed = true
+            clearEpoch++
+            queuedMaterials = ArrayList<ReadyMaterial>(readyMaterials.size).also {
+                while (readyMaterials.isNotEmpty()) it.add(readyMaterials.removeFirst())
+            }
+            queuedComposites = ArrayList<ReadyComposite>(readyComposites.size).also {
+                while (readyComposites.isNotEmpty()) it.add(readyComposites.removeFirst())
+            }
+        }
+        for (ready in queuedMaterials) ready.staged?.close()
+        for (ready in queuedComposites) ready.staged?.close()
+        if (inFlightMaterials.isNotEmpty() || inFlightComposites.isNotEmpty()) {
+            context.asyncCompute().waitIdle()
+        }
+        val inFlightImages = ArrayList<GpuImage>(inFlightMaterials.size * 2 + inFlightComposites.size)
+        while (inFlightMaterials.isNotEmpty()) {
+            val entry = inFlightMaterials.removeFirst()
+            entry.normalStaging?.close()
+            entry.materialStaging?.close()
+            inFlightImages.add(entry.textures.normalAo)
+            inFlightImages.add(entry.textures.material)
+        }
+        while (inFlightComposites.isNotEmpty()) {
+            val entry = inFlightComposites.removeFirst()
+            entry.staging?.close()
+            inFlightImages.add(entry.texture)
+        }
         val owned = composites.values.map { it.texture } +
-            materialTextures.values.flatMap { listOf(it.normalAo, it.material) }
+            materialTextures.values.flatMap { listOf(it.normalAo, it.material) } +
+            inFlightImages
         composites.clear()
         pendingComposites.clear()
         materialTextures.clear()
         loadingMaterialIndices.clear()
-        readyMaterials.clear()
         return owned
     }
 
     override fun close() {
-        val owned = releaseTextures() + listOfNotNull(whiteTexture)
+        val owned = releaseTextures(closing = true) + listOfNotNull(whiteTexture)
         context.retire(context.lastSubmittedToken()) {
             table.close()
             owned.forEach(GpuImage::close)

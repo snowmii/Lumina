@@ -16,11 +16,11 @@ internal fun materialMipPixel(pixels: IntArray, kind: MaterialMips): Int {
             val roughness = it ushr 16 and 255
             (roughness * roughness).toLong()
         }
-        val emission = if (pixels.all { (it ushr 8 and 255) == EMISSION_UNMAPPED }) {
-            EMISSION_UNMAPPED
-        } else {
-            pixels.sumOf { minOf(it ushr 8 and 255, EMISSION_AUTHORED_MAX) }
-                .div(pixels.size.toFloat()).roundToInt().coerceIn(0, EMISSION_AUTHORED_MAX)
+        val followsLevel = pixels.count { (it ushr 8 and 255) == EMISSION_UNMAPPED }
+        val emission = when {
+            followsLevel * 2 > pixels.size -> EMISSION_UNMAPPED
+            followsLevel > 0 -> 0
+            else -> pixels.sumOf { it ushr 8 and 255 }.div(pixels.size.toFloat()).roundToInt()
         }
         return argb(
             mergePackedProperties(pixels, 24),

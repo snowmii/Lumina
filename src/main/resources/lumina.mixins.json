@@ -25,6 +25,7 @@
     "level.ModelPartCubePlacementMixin",
     "level.ParticleEmissionMixin",
     "level.ProjectionMatrixBufferMixin",
+    "level.ScreenshotHdrMixin",
     "level.WindowMixin",
     "material.AtlasManagerMixin",
     "material.ModelManagerMixin",
@@ -40,11 +41,18 @@
     "terrain.SectionBufferBuilderPoolMixin",
     "terrain.SectionCompilerMixin",
     "terrain.VertexConsumerMixin",
+    "vulkan.FrontendRenderPassHdrMixin",
+    "vulkan.MainTargetHdrMixin",
+    "vulkan.RenderTargetHdrMixin",
     "vulkan.VulkanBackendExtensionMixin",
     "vulkan.VulkanCommandEncoderMixin",
     "vulkan.VulkanDeviceMixin",
+    "vulkan.VulkanGpuSurfaceHdrMixin",
     "vulkan.VulkanGpuTextureMixin",
-    "vulkan.VulkanGpuTextureViewMixin"
+    "vulkan.VulkanGpuTextureViewMixin",
+    "vulkan.VulkanInstanceHdrMixin",
+    "vulkan.VulkanRenderPassHdrMixin",
+    "vulkan.VulkanRenderPipelineHdrMixin"
   ],
   "injectors": {
     "defaultRequire": 1

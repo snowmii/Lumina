@@ -6,6 +6,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanConst
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView
+import me.snowmii.lumina.vk.commands.AsyncComputeQueue
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRPushDescriptor
@@ -18,6 +19,7 @@ import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 import org.lwjgl.vulkan.VkPhysicalDevicePushDescriptorPropertiesKHR
+import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.util.*
 import java.util.concurrent.atomic.AtomicLong
@@ -65,15 +67,41 @@ class VulkanContext private constructor(
     private val completedSubmitRetirementSink: Consumer<Runnable>?,
     private val transientMemory: Supplier<TransientMemory>? = null,
     private val transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
+    val computeQueueHandle: Long = 0L,
+    val computeQueueFamily: Int = -1,
+    private val waitSemaphoreSink: ((Long, Long, Long) -> Unit)? = null,
 ) {
     init {
         require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
     }
 
+    val hasAsyncCompute: Boolean
+        get() = computeQueueHandle != 0L && computeQueueHandle != graphicsQueueHandle && computeQueueFamily >= 0
+
+    fun waitOnEngineEncoder(semaphore: Long, value: Long, stageMask: Long) {
+        checkNotNull(waitSemaphoreSink) { "VulkanContext has no engine semaphore wait sink" }(semaphore, value, stageMask)
+    }
+
+    val sharedComputeQueueFamilies: IntArray? =
+        if (hasAsyncCompute && computeQueueFamily != graphicsQueueFamily) intArrayOf(graphicsQueueFamily, computeQueueFamily)
+        else null
+
     private val contextId = nextContextId.incrementAndGet()
     private val submittedToken = AtomicLong()
     private val completedToken = AtomicLong()
     private val retirements = TreeMap<Long, ArrayList<Runnable>>()
+    private var asyncComputeQueue: AsyncComputeQueue? = null
+
+    internal fun asyncCompute(): AsyncComputeQueue {
+        check(hasAsyncCompute) { "Lumina needs a compute queue separate from the graphics queue; this device has none" }
+        return asyncComputeQueue ?: AsyncComputeQueue(requireVkDevice(), computeQueueHandle, computeQueueFamily)
+            .also { asyncComputeQueue = it }
+    }
+
+    fun closeAsyncCompute() {
+        asyncComputeQueue?.close()
+        asyncComputeQueue = null
+    }
 
     fun requireVkDevice(): VkDevice =
         checkNotNull(vkDevice) { "VulkanContext has no live VkDevice (handle-only context)" }
@@ -232,6 +260,13 @@ class VulkanContext private constructor(
             ) return null
 
             val encoder = device.createCommandEncoder()
+            val computeQueue = device.computeQueue()
+            val capabilities = vkDevice.capabilities
+            LoggerFactory.getLogger("lumina-vk").info(
+                "Optional GPU features: ray tracing pipeline {}, invocation reorder {}, opacity micromaps {}, separate compute queue {}",
+                capabilities.VK_KHR_ray_tracing_pipeline, capabilities.VK_NV_ray_tracing_invocation_reorder,
+                capabilities.VK_EXT_opacity_micromap, computeQueue.vkQueue().address() != queueHandle,
+            )
             return VulkanContext(
                 physicalDevice, vkDevice, queueHandle, queueFamily, device.deviceInfo.timestampPeriod().toDouble(),
                 encoder::allocateAndBeginTransientCommandBuffer,
@@ -242,6 +277,9 @@ class VulkanContext private constructor(
                 },
                 { destroy -> encoder.queueForDestroy(destroy::run) },
                 encoder::transientMemory,
+                computeQueueHandle = computeQueue.vkQueue().address(),
+                computeQueueFamily = computeQueue.queueFamilyIndex(),
+                waitSemaphoreSink = encoder::waitSemaphore,
             )
         }
 
@@ -256,10 +294,13 @@ class VulkanContext private constructor(
             commandBufferSink: Consumer<VkCommandBuffer>,
             completedSubmitRetirementSink: Consumer<Runnable>,
             transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
+            computeQueue: Long = 0L,
+            computeQueueFamily: Int = -1,
         ): VulkanContext = VulkanContext(
             vkPhysicalDevice, vkDevice, vkQueue, graphicsQueueFamily, 0.0,
             commandBufferSource, { commandBuffer -> commandBufferSink.accept(requireNotNull(commandBuffer)) },
             completedSubmitRetirementSink, transientUploader = transientUploader,
+            computeQueueHandle = computeQueue, computeQueueFamily = computeQueueFamily,
         )
 
         @JvmStatic

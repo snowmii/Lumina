@@ -113,8 +113,6 @@ internal class HardwareComputePipeline(
         output: ImageBinding,
         tlas: Long = 0L,
         geometryTable: Long = 0L,
-        geometryTableOffset: Long = 0L,
-        geometryTableSize: Long = VK10.VK_WHOLE_SIZE,
         extraTextures: List<ImageBinding> = emptyList(),
         extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
         extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
@@ -126,7 +124,7 @@ internal class HardwareComputePipeline(
         }
         check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
         reusableBindings.update(
-            output, tlas, geometryTable, geometryTableOffset, geometryTableSize,
+            output, tlas, geometryTable,
             extraTextures, extraStorageBuffers, extraStorageImages,
         )
         frameBindings = reusableBindings
@@ -139,8 +137,6 @@ internal class HardwareComputePipeline(
         lateinit var output: ImageBinding
         var tlas: Long = 0L
         var geometryTable: Long = 0L
-        var geometryTableOffset: Long = 0L
-        var geometryTableSize: Long = 0L
         val extraTextures = ArrayList<ImageBinding>()
         val extraStorageBuffers = Int2ObjectOpenHashMap<StorageBufferBinding>()
         val extraStorageImages = Int2ObjectOpenHashMap<ImageBinding>()
@@ -149,8 +145,6 @@ internal class HardwareComputePipeline(
             output: ImageBinding,
             tlas: Long,
             geometryTable: Long,
-            geometryTableOffset: Long,
-            geometryTableSize: Long,
             textures: List<ImageBinding>,
             storageBuffers: Map<Int, StorageBufferBinding>,
             storageImages: Map<Int, ImageBinding>,
@@ -158,8 +152,6 @@ internal class HardwareComputePipeline(
             this.output = output
             this.tlas = tlas
             this.geometryTable = geometryTable
-            this.geometryTableOffset = geometryTableOffset
-            this.geometryTableSize = geometryTableSize
             extraTextures.clear()
             extraTextures.addAll(textures)
             extraStorageBuffers.clear()
@@ -223,7 +215,7 @@ internal class HardwareComputePipeline(
                     tlasBinding -> writes.get().accelerationStructure(stack, binding, bindings.tlas)
                     geometryTableBinding -> writes.get().storageBuffer(
                         stack, binding,
-                        bindings.geometryTable, bindings.geometryTableOffset, bindings.geometryTableSize,
+                        bindings.geometryTable, 0L, VK10.VK_WHOLE_SIZE,
                     )
 
                     in extraStorageBufferBindings -> bindings.extraStorageBuffers.getValue(binding).let { buffer ->

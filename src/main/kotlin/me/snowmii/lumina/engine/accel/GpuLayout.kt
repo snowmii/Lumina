@@ -5,7 +5,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** Instance and geometry-table layout shared with `scene/geometry.glsl` (`GeometryInfo`, instance masks). */
 internal object TerrainLayout {
     const val GEOMETRY_RECORD_BYTES = 24L
     const val TERRAIN_GEOMETRIES_PER_SLOT = 2
@@ -32,8 +31,6 @@ internal object TerrainLayout {
     const val GLASS_MASK = 0x40
     const val VIEWER_MASK = 0x80
     val INSTANCE_BYTES = VkAccelerationStructureInstanceKHR.SIZEOF.toLong()
-
-    fun terrainGeometryIndex(slot: Int): Int = slot * TERRAIN_GEOMETRIES_PER_SLOT
 }
 
 object TriangleRecord {
@@ -57,8 +54,6 @@ object TriangleRecord {
     const val FLAG_GLASS_SEAM = 16
     const val FLAG_THIN = 32
     const val FLAG_TANGENT = 1 shl 12
-    const val FLAG_MEDIA_DIFFER = 1 shl 6
-    const val FLAG_REFLECTIVE = 1 shl 7
     const val THICKNESS_SHIFT = 8
     const val THICKNESS_MASK = 15 shl THICKNESS_SHIFT
     const val THICKNESS_PANE = 1
@@ -76,7 +71,7 @@ object TriangleRecord {
     const val FLAG_SUBMERGED = 1 shl 13
     const val FLAG_QUAD_SECOND_TRI = 1 shl 14
     const val FLAG_WATER = 1 shl 15
-    const val FACE_FLAGS_MASK = FLAG_GLASS_SEAM or FLAG_MEDIA_DIFFER or FLAG_REFLECTIVE or THICKNESS_MASK or
+    const val FACE_FLAGS_MASK = FLAG_GLASS_SEAM or THICKNESS_MASK or
         RELIEF_OPEN_EDGES_MASK or RELIEF_MODE_MASK or FLAG_SUBMERGED or FLAG_QUAD_SECOND_TRI or FLAG_WATER
     private const val FEATURE_MATERIAL_FLAGS_SHIFT = 4
     private const val FEATURE_MATERIAL_FLAGS_MASK = 0xFF
@@ -84,58 +79,40 @@ object TriangleRecord {
     const val FEATURE_TEXTURE_CAPACITY = 1 shl (Int.SIZE_BITS - FEATURE_TEXTURE_SHIFT)
 
     fun featureMaterialBits(textureIndex: Int, materialFlags: Int): Int {
-        require(textureIndex in 0..<FEATURE_TEXTURE_CAPACITY) {
-            "Feature texture index $textureIndex exceeds the record field"
-        }
-        require(materialFlags and FEATURE_MATERIAL_FLAGS_MASK.inv() == 0) {
-            "Feature material flags $materialFlags exceed the record field"
-        }
+        require(textureIndex in 0..<FEATURE_TEXTURE_CAPACITY) { "Feature texture index $textureIndex out of range" }
+        require(materialFlags and FEATURE_MATERIAL_FLAGS_MASK.inv() == 0) { "Feature material flags $materialFlags out of range" }
         return (textureIndex shl FEATURE_TEXTURE_SHIFT) or (materialFlags shl FEATURE_MATERIAL_FLAGS_SHIFT)
     }
 
     fun featureTextureIndex(flags: Int): Int = flags ushr FEATURE_TEXTURE_SHIFT
-    fun featureMaterialFlags(flags: Int): Int =
-        (flags ushr FEATURE_MATERIAL_FLAGS_SHIFT) and FEATURE_MATERIAL_FLAGS_MASK
+    fun featureMaterialFlags(flags: Int): Int = (flags ushr FEATURE_MATERIAL_FLAGS_SHIFT) and FEATURE_MATERIAL_FLAGS_MASK
 
     internal fun flags(words: IntArray, base: Int): Int = words[base + FLAGS_WORD]
     internal fun tint(words: IntArray, base: Int): Int = words[base + TINT_WORD]
     internal fun emission(words: IntArray, base: Int): Float =
         java.lang.Float.float16ToFloat(words[base + EMISSION_WORD].toShort())
-
     internal fun packEmission(level: Float, ordinal: Int = 0): Int =
         (java.lang.Float.floatToFloat16(level).toInt() and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
-
     internal fun emitterOrdinal(words: IntArray, base: Int): Int = words[base + EMISSION_WORD] ushr Short.SIZE_BITS
-
     internal fun setEmitterOrdinal(words: IntArray, base: Int, ordinal: Int) {
-        val offset = base + EMISSION_WORD
-        words[offset] = withEmitterOrdinal(words[offset], ordinal)
+        words[base + EMISSION_WORD] = withEmitterOrdinal(words[base + EMISSION_WORD], ordinal)
     }
-
     internal fun emissionWord(words: IntArray, base: Int): Int = words[base + EMISSION_WORD]
-
-    /** The emission word [word] with its light ordinal replaced by [ordinal]. */
     internal fun withEmitterOrdinal(word: Int, ordinal: Int): Int {
         require(ordinal in 0..HALF_WORD_MASK)
         return (word and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
     }
-
-    /** Byte offset of record [record]'s emission word in a record array. */
     internal fun emissionByteOffset(record: Int): Int = (record * UINTS + EMISSION_WORD) * Int.SIZE_BYTES
 
-    internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int {
-        if (!sharedSecond) return words[base + corner]
-        return when (corner) {
-            0 -> words[base + 2]
-            1 -> fourthUv(words, base)
-            else -> words[base]
-        }
+    internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int = when {
+        !sharedSecond -> words[base + corner]
+        corner == 0 -> words[base + 2]
+        corner == 1 -> fourthUv(words, base)
+        else -> words[base]
     }
 
     private fun fourthUv(words: IntArray, base: Int): Int = words[base] xor words[base + 1] xor words[base + 2]
-
-    internal fun canShareFourthUv(words: IntArray, base: Int, uv: Int): Boolean =
-        fourthUv(words, base) == uv
+    internal fun canShareFourthUv(words: IntArray, base: Int, uv: Int): Boolean = fourthUv(words, base) == uv
 
     internal fun shareOrWriteQuadSecond(
         words: IntArray, uv: Int, nx: Float, ny: Float, nz: Float, tint: Int, emission: Float,
@@ -172,23 +149,14 @@ object TriangleRecord {
     }
 
     fun write(
-        out: IntArray,
-        base: Int,
-        layer: Int,
-        u0: Float, v0: Float,
-        u1: Float, v1: Float,
-        u2: Float, v2: Float,
+        out: IntArray, base: Int, layer: Int,
+        u0: Float, v0: Float, u1: Float, v1: Float, u2: Float, v2: Float,
         nx: Float, ny: Float, nz: Float,
-        handedness: Float = 1f,
-        emissionLevel: Float = 0f,
+        handedness: Float = 1f, emissionLevel: Float = 0f,
         tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
-        thin: Boolean = false,
-        faceFlags: Int = 0,
-        rainReach: Int = 0,
-        tintA: Float = 1f,
+        thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, tintA: Float = 1f,
     ) {
-        var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or
-            (rainReach shl Short.SIZE_BITS)
+        var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or (rainReach shl Short.SIZE_BITS)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
         writePackedTint(
@@ -212,22 +180,19 @@ object TriangleRecord {
         out[base + EMISSION_WORD] = packEmission(emissionLevel)
     }
 
-    fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) {
+    fun writeTangent(out: IntArray, base: Int, positionsAndUvs: FloatArray, p: Int) =
         writeTangent(out, base, positionsAndUvs, p, p + 3, p + 6, positionsAndUvs, p + 9, p + 11, p + 13)
-    }
 
     internal fun writeTangent(
         out: IntArray, base: Int,
         positions: FloatArray, a: Int, b: Int, c: Int,
         uvs: FloatArray, uvA: Int, uvB: Int, uvC: Int,
     ) {
-        val du1 = uvs[uvB] - uvs[uvA]
-        val dv1 = uvs[uvB + 1] - uvs[uvA + 1]
-        val du2 = uvs[uvC] - uvs[uvA]
-        val dv2 = uvs[uvC + 1] - uvs[uvA + 1]
-        val determinant = du1 * dv2 - dv1 * du2
-        if (determinant == 0f || !determinant.isFinite()) return
-        val sign = if (determinant < 0f) -1f else 1f
+        val du1 = uvs[uvB] - uvs[uvA]; val dv1 = uvs[uvB + 1] - uvs[uvA + 1]
+        val du2 = uvs[uvC] - uvs[uvA]; val dv2 = uvs[uvC + 1] - uvs[uvA + 1]
+        val det = du1 * dv2 - dv1 * du2
+        if (det == 0f || !det.isFinite()) return
+        val sign = if (det < 0f) -1f else 1f
         val tx = ((positions[b] - positions[a]) * dv2 - (positions[c] - positions[a]) * dv1) * sign
         val ty = ((positions[b + 1] - positions[a + 1]) * dv2 - (positions[c + 1] - positions[a + 1]) * dv1) * sign
         val tz = ((positions[b + 2] - positions[a + 2]) * dv2 - (positions[c + 2] - positions[a + 2]) * dv1) * sign
@@ -238,55 +203,33 @@ object TriangleRecord {
     }
 
     fun geometricNormal(
-        p0x: Float, p0y: Float, p0z: Float,
-        p1x: Float, p1y: Float, p1z: Float,
-        p2x: Float, p2y: Float, p2z: Float,
+        p0x: Float, p0y: Float, p0z: Float, p1x: Float, p1y: Float, p1z: Float, p2x: Float, p2y: Float, p2z: Float,
         out: FloatArray,
     ) {
-        val e1x = p1x - p0x
-        val e1y = p1y - p0y
-        val e1z = p1z - p0z
-        val e2x = p2x - p0x
-        val e2y = p2y - p0y
-        val e2z = p2z - p0z
-        val nx = e1y * e2z - e1z * e2y
-        val ny = e1z * e2x - e1x * e2z
-        val nz = e1x * e2y - e1y * e2x
-        val nLen = sqrt(nx * nx + ny * ny + nz * nz)
-        if (nLen > 1e-8f) {
-            val inv = 1f / nLen
-            out[0] = nx * inv
-            out[1] = ny * inv
-            out[2] = nz * inv
+        val e1x = p1x - p0x; val e1y = p1y - p0y; val e1z = p1z - p0z
+        val e2x = p2x - p0x; val e2y = p2y - p0y; val e2z = p2z - p0z
+        val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
+        val len = sqrt(nx * nx + ny * ny + nz * nz)
+        if (len > 1e-8f) {
+            val inv = 1f / len; out[0] = nx * inv; out[1] = ny * inv; out[2] = nz * inv
         } else {
-            out[0] = 0f
-            out[1] = 1f
-            out[2] = 0f
+            out[0] = 0f; out[1] = 1f; out[2] = 0f
         }
     }
 
     internal fun packUv(u: Float, v: Float): Int {
-        require(u in 0f..MAX_UV && v in 0f..MAX_UV) {
-            "Terrain UV ($u, $v) is outside unsigned Q1.15 range"
-        }
+        require(u in 0f..MAX_UV && v in 0f..MAX_UV) { "UV ($u, $v) outside unsigned Q1.15 range" }
         return (u * UV_SCALE).roundToInt() or ((v * UV_SCALE).roundToInt() shl Short.SIZE_BITS)
     }
 
     private fun packDirection(x: Float, y: Float, z: Float, length: Float = abs(x) + abs(y) + abs(z)): Int {
-        val px = x / length
-        val py = y / length
-        if (z >= 0f) return packSnorm2x16(px, py)
-        return packSnorm2x16(
-            (1f - abs(py)) * (if (px < 0f) -1f else 1f),
-            (1f - abs(px)) * (if (py < 0f) -1f else 1f),
-        )
+        val px = x / length; val py = y / length
+        return if (z >= 0f) packSnorm2x16(px, py)
+        else packSnorm2x16((1f - abs(py)) * (if (px < 0f) -1f else 1f), (1f - abs(px)) * (if (py < 0f) -1f else 1f))
     }
 
-    private fun packSnorm2x16(x: Float, y: Float): Int {
-        val lo = (x * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK
-        val hi = (y * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK
-        return lo or (hi shl Short.SIZE_BITS)
-    }
+    private fun packSnorm2x16(x: Float, y: Float): Int =
+        ((x * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK) or (((y * Short.MAX_VALUE).roundToInt() and HALF_WORD_MASK) shl Short.SIZE_BITS)
 
     fun packUnorm4x8(x: Float, y: Float, z: Float, w: Float): Int =
         unorm8(x) or (unorm8(y) shl 8) or (unorm8(z) shl 16) or (unorm8(w) shl 24)

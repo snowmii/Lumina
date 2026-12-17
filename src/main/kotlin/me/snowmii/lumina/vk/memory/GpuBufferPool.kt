@@ -15,12 +15,19 @@ class GpuBufferPool(
     private val minAlignment: Long,
     name: String,
     blockSize: Long = 0L,
+    private val sharedQueueFamilies: IntArray? = null,
 ) : AutoCloseable {
     private val vma = VulkanMemory.allocatorOf(device)
     private val bufferUsage = DeviceBuffer.deviceLocalUsage(usage, true)
     private val pool: Long = MemoryStack.stackPush().use { stack ->
         val probe = VkBufferCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO)
-            .size(minAlignment).usage(bufferUsage).sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+            .size(minAlignment).usage(bufferUsage)
+        if (sharedQueueFamilies != null && sharedQueueFamilies.size >= 2) {
+            probe.sharingMode(VK10.VK_SHARING_MODE_CONCURRENT)
+                .pQueueFamilyIndices(stack.ints(*sharedQueueFamilies))
+        } else {
+            probe.sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+        }
         val placement = VmaAllocationCreateInfo.calloc(stack)
             .usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)
             .requiredFlags(VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
@@ -42,7 +49,7 @@ class GpuBufferPool(
     fun allocate(size: Long, alignment: Long = 1L): Slice {
         require(size > 0L) { "size must be positive" }
         require(alignment <= minAlignment) { "alignment $alignment exceeds the pool's $minAlignment" }
-        val slice = Slice(DeviceBuffer.createInPool(device, size, usage, pool, withinBudget = true))
+        val slice = Slice(DeviceBuffer.createInPool(device, size, usage, pool, withinBudget = true, sharedQueueFamilies))
         liveSlices++
         return slice
     }

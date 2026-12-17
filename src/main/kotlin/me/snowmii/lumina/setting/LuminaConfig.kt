@@ -6,6 +6,7 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.frame.HdrDisplay
 import net.fabricmc.loader.api.FabricLoader
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -47,6 +48,12 @@ object LuminaConfig : Settings() {
         resetHistory()
     }
     var bloom by setting(0.04, 0.0..0.2)
+    var hdrEnabled by setting(true, visible = { HdrDisplay.supported }) {
+        HdrDisplay.onSettingChanged()
+    }
+    var hdrManualCalibration by setting(false, visible = { HdrDisplay.active })
+    var hdrPaperWhiteNits by setting(200, 80..480, " nits", visible = { HdrDisplay.active && hdrManualCalibration })
+    var hdrPeakNits by setting(1000, 200..4000, " nits", visible = { HdrDisplay.active && hdrManualCalibration })
 
     init {
         section("light")
@@ -54,7 +61,6 @@ object LuminaConfig : Settings() {
 
     var sunAzimuthOffsetDegrees by setting(0.0, -180.0..180.0, "°")
     var sunIntensityMultiplier by setting(1.0, 0.0..4.0, "×")
-    var sunDiskSizeDegrees by setting(2.0, 0.1..4.0, "°")
     var blockLightIntensityMultiplier by setting(1.0, 0.1..4.0, "×")
 
     init {

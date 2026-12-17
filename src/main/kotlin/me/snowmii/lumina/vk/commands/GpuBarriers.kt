@@ -75,6 +75,13 @@ fun VkCommandBuffer.barrierAfterTransfer() = memoryBarrier(
     AS_READ or VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
 )
 
+fun VkCommandBuffer.barrierAfterComputeWrites() = memoryBarrier(
+    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    CONSUMER_STAGES,
+    VK10.VK_ACCESS_SHADER_WRITE_BIT,
+    VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_TRANSFER_READ_BIT,
+)
+
 fun VkCommandBuffer.barrierAfterAccelerationStructureBuild() {
     val buildAccess = AS_READ or KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
     memoryBarrier(

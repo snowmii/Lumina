@@ -103,6 +103,7 @@ tasks.withType<JavaExec>()
         if (providers.gradleProperty("lumina.nmt").orNull == "true") {
             jvmArgs("-XX:NativeMemoryTracking=summary")
         }
+        providers.gradleProperty("lumina.jfr").orNull?.let { jvmArgs("-XX:StartFlightRecording=filename=$it,settings=profile") }
         if (providers.gradleProperty("lumina.gcLog").orNull == "true") {
             jvmArgs("-Xlog:gc*,safepoint:file=logs/gc-%t.log:time,uptime,level,tags")
         }
@@ -136,7 +137,8 @@ tasks.withType<JavaExec>()
 
         if (name == "runProfilePipeline") {
             providers.gradleProperty("profile.server").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
-                args("--quickPlayMultiplayer", it)
+                args("--quickPlayMultiplayer", it.substringBefore(','))
+                systemProperty("lumina.profile.servers", it)
             }
             providers.gradleProperty("profile.world").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
                 args("--quickPlaySingleplayer", it)

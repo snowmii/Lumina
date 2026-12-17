@@ -1,6 +1,13 @@
 package me.snowmii.lumina.engine.accel.terrain
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.engine.material.ATLAS_EMISSION_LIT
+import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
+import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.ATLAS_EMISSION_LIT
+import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
+import me.snowmii.lumina.engine.material.EmissionTexels
+import me.snowmii.lumina.engine.material.glowTexel
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.core.BlockPos
@@ -14,6 +21,7 @@ import kotlin.test.assertTrue
 
 class FaceFlagsCaptureTest {
     companion object {
+        private const val OPAQUE_WHITE = -0x1
         init {
             net.minecraft.SharedConstants.tryDetectVersion()
             net.minecraft.server.Bootstrap.bootStrap()
@@ -166,19 +174,19 @@ class FaceFlagsCaptureTest {
     }
 
     @Test
-    fun aquariumWallCountsGlassRunAndSeesWaterBehind() {
+    fun aquariumWallCountsGlassRunThickness() {
         val states = mapOf(BlockPos(3, 4, 5) to glass, BlockPos(2, 4, 5) to glass, BlockPos(1, 4, 5) to water)
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, states)
-        assertEquals(TriangleRecord.FLAG_REFLECTIVE or TriangleRecord.FLAG_MEDIA_DIFFER, flags and TriangleRecord.THICKNESS_MASK.inv())
+        assertEquals(0, flags and TriangleRecord.THICKNESS_MASK.inv())
         val single = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to glass))
         fun thickness(f: Int) = (f and TriangleRecord.THICKNESS_MASK) ushr TriangleRecord.THICKNESS_SHIFT
         assertTrue(thickness(flags) > thickness(single))
     }
 
     @Test
-    fun glassWithAirOnBothSidesHasSameMedia() {
+    fun glassWithAirOnBothSidesStaysCleanOfSeamFlags() {
         val flags = capture(ChunkSectionLayer.TRANSLUCENT, mapOf(BlockPos(3, 4, 5) to glass))
-        assertEquals(TriangleRecord.FLAG_REFLECTIVE, flags and TriangleRecord.THICKNESS_MASK.inv())
+        assertEquals(0, flags and TriangleRecord.THICKNESS_MASK.inv())
         assertEquals(2, lastTriangleCount)
     }
 
@@ -355,6 +363,42 @@ class FaceFlagsCaptureTest {
             consumer.accept(ChunkSectionLayer.TRANSLUCENT, floatingBottom.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
         }
         assertEquals(2, floatingPacked.count, "boundary bottom face of floating water facing air must be kept")
+    }
+
+    @Test
+    fun duplicatedEmitterQuadDoesNotAddLight() {
+        val partialQuad = floatArrayOf(
+            3.25f, 4.25f, 5.25f,
+            3.25f, 4.75f, 5.25f,
+            3.75f, 4.75f, 5.25f,
+            3.75f, 4.25f, 5.25f,
+        )
+        fun captureEmission(copies: Int): Float {
+            var emission = 0f
+            captureSectionQuads(region(emptyMap()), BlockPos.ZERO, publish = { borrowed ->
+                assertEquals(2, borrowed.count)
+                emission = borrowed.posUvLight[15]
+            }) { consumer ->
+                repeat(copies) {
+                    consumer.accept(ChunkSectionLayer.SOLID, partialQuad.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 15)
+                }
+            }
+            return emission
+        }
+        val single: Float
+        val duplicated: Float
+        Emission.setAtlas(EmissionTexels(1, 1).apply {
+            emission[0, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_LIT
+            glow[0, 0] = glowTexel(OPAQUE_WHITE, 1f)
+        })
+        try {
+            single = captureEmission(1)
+            duplicated = captureEmission(2)
+        } finally {
+            Emission.clearAtlas()
+        }
+        assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, single, Emission.FULL_LEVEL_FACE_RADIANCE * 1e-3f)
+        assertEquals(single, duplicated)
     }
 
     private fun PackedTriangles.copyForTest() = PackedTriangles(

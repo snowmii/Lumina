@@ -1,7 +1,9 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
@@ -35,27 +37,23 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     private class Write(val region: Region, val index: Int, val words: IntArray)
-    private data class SectionAllocation(
+    private class Allocation(
         val quads: BlockAllocator.Block,
         val tables: List<SpritePixelTablePool.Table>,
-        val hasAnimated: Boolean,
-    )
-
-    private class DynamicAllocation(
-        val quads: BlockAllocator.Block,
-        val tables: List<SpritePixelTablePool.Table>,
-        val animatedIds: IntArray,
+        val animatedIds: IntArray = IntArray(0),
     )
 
     private val device = context.requireVkDevice()
-    private val sections = HashMap<StaticLightArena, Long2ObjectOpenHashMap<SectionAllocation>>()
+    private val terrainSections = Long2ObjectOpenHashMap<Allocation>()
+    private val featureSections = Long2ObjectOpenHashMap<Allocation>()
+    private val animatedTerrain = LongOpenHashSet()
+    private val animatedFeatures = LongOpenHashSet()
+    private val dynamicAllocations = Int2ObjectOpenHashMap<Allocation>()
+    private val animatedDynamic = IntOpenHashSet()
     private var quadBlocks = BlockAllocator()
     private var pool = SpritePixelTablePool()
-    private var dynamicAllocation: DynamicAllocation? = null
     private var atlasSize = 0
     private var atlasRevision = -1L
-    private var dynamicTextureRevision = -1L
-    private var dynamicRevision = -1L
     private var activeStaticCount = -1
     private var animationTick = -1L
     private var needsFullSync = true
@@ -92,92 +90,102 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun prepare(command: VkCommandBuffer, frame: PathTraceFrame, skyChanged: Boolean): Long {
-        val scene = frame.neeAtScene
+        val terrainArena = frame.neeAtScene.lightArena
+        val featureArena = frame.featureLightArena
+        val emitters = frame.dynamicEmitters
+        val slots = terrainArena.slots
+        check(featureArena.slots === slots) { "Static arenas must share one LightSlots" }
         val size = TracerTextureArray.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
         val reloadRevision = PbrMaterialAtlases.reloadRevision
-        val arenas = listOf(scene.lightArena, scene.featureLightArena)
-        val slots = scene.lightArena.slots
         val writes = ArrayList<Write>()
         val dirty = IntArrayList()
         val fullSync = needsFullSync || size != atlasSize || reloadRevision != atlasRevision
-        val staticChanged = fullSync || arenas.any { !it.changed.isEmpty() }
+        val terrainChanged = fullSync || !terrainArena.changed.isEmpty()
+        val featureChanged = fullSync || !featureArena.changed.isEmpty()
+        val staticChanged = terrainChanged || featureChanged
         val tick = PbrMaterialAtlases.animationTick
         val tickChanged = tick != animationTick
-        val emitters = frame.dynamicEmitters
-        val featureTexRevision = emitters.textureRevision
-        val rewriteDynamic = fullSync || emitters.revision != dynamicRevision ||
-            featureTexRevision != dynamicTextureRevision
-        val previousDynamic = if (fullSync || !rewriteDynamic) null else dynamicAllocation
 
         if (fullSync) {
-            sections.clear()
+            terrainSections.clear(); featureSections.clear()
+            animatedTerrain.clear(); animatedFeatures.clear()
+            dynamicAllocations.clear(); animatedDynamic.clear()
             quadBlocks = BlockAllocator()
             pool = SpritePixelTablePool()
-            dynamicAllocation = null
             atlasSize = size
             atlasRevision = reloadRevision
-            dynamicTextureRevision = -1L
-        } else if (rewriteDynamic) {
-            dynamicAllocation = null
-            previousDynamic?.quads?.let(quadBlocks::free)
         }
 
-        val featureSize = emitters.textureSize
+        val featureSize = frame.featureTextureSize
         val textureSize = { texture: Int ->
             val index = texture and TEX_INDEX_MASK
             if (index == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX) atlasSize else featureSize(index)
         }
-        for (arena in arenas) {
-            val allocations = sections.getOrPut(arena) { Long2ObjectOpenHashMap() }
-            val updatedStaticKeys = if (staticChanged && !fullSync) LongOpenHashSet(arena.changed) else null
-            if (staticChanged) syncStatic(arena, allocations, fullSync, textureSize, writes, dirty)
-            if (fullSync || !tickChanged) continue
-            val iterator = allocations.long2ObjectEntrySet().fastIterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (!entry.value.hasAnimated) continue
-                if (updatedStaticKeys != null && updatedStaticKeys.contains(entry.longKey)) continue
-                val section = arena.sections[entry.longKey] ?: continue
-                val first = slots.id(section.block)
-                for (i in section.source.lights.indices) dirty.add(first + section.slotsByIndex[i])
-            }
+        val updatedTerrain = if (terrainChanged && !fullSync) LongOpenHashSet(terrainArena.changed) else null
+        val updatedFeatures = if (featureChanged && !fullSync) LongOpenHashSet(featureArena.changed) else null
+        if (terrainChanged) syncStatic(terrainArena, terrainSections, animatedTerrain, fullSync, textureSize, writes, dirty)
+        if (featureChanged) syncStatic(featureArena, featureSections, animatedFeatures, fullSync, textureSize, writes, dirty)
+
+        if (!fullSync && tickChanged) {
+            markAnimatedDirty(terrainSections, animatedTerrain, updatedTerrain, dirty)
+            markAnimatedDirty(featureSections, animatedFeatures, updatedFeatures, dirty)
         }
 
         for (id in slots.drainReleased()) {
             writes += Write(Region.STATIC, id - FIRST_STATIC_LIGHT, IntArray(GPU_LIGHT_WORDS))
         }
-        for (id in emitters.drainReleased()) {
+
+        val releasedDynamic = emitters.drainReleased()
+        for (id in releasedDynamic) {
+            animatedDynamic.remove(id)
+            dynamicAllocations.remove(id)?.let(::free)
             writes += Write(Region.DYNAMIC, id - FIRST_DYNAMIC_LIGHT, IntArray(GPU_LIGHT_WORDS))
         }
 
-        val dynamic = emitters.lights
-        if (rewriteDynamic) {
-            if (dynamic.isNotEmpty()) writeDynamic(dynamic, textureSize, writes, dirty)
-            previousDynamic?.tables?.forEach(pool::release)
-            dynamicRevision = emitters.revision
-        } else if (tickChanged) {
-            dynamicAllocation?.animatedIds?.forEach(dirty::add)
+        val dynamicDirty = fullSync || !emitters.dirtyIds.isEmpty()
+        val updatedDynamic = if (dynamicDirty && !fullSync) IntOpenHashSet(emitters.dirtyIds) else null
+        if (fullSync) {
+            val iter = emitters.byId.values.iterator()
+            while (iter.hasNext()) writeDynamicEntry(iter.next(), emitters, textureSize, writes, dirty)
+            emitters.dirtyIds.clear()
+        } else if (dynamicDirty) {
+            val iter = emitters.dirtyIds.intIterator()
+            while (iter.hasNext()) {
+                val id = iter.nextInt()
+                val entry = emitters.byId.get(id) ?: continue
+                writeDynamicEntry(entry, emitters, textureSize, writes, dirty)
+            }
+            emitters.dirtyIds.clear()
+        }
+        if (!fullSync && tickChanged && !animatedDynamic.isEmpty()) {
+            val iter = animatedDynamic.intIterator()
+            while (iter.hasNext()) {
+                val id = iter.nextInt()
+                if (updatedDynamic == null || !updatedDynamic.contains(id)) dirty.add(id)
+            }
         }
 
-        if (featureTexRevision != dynamicTextureRevision) {
-            if (dynamicTextureRevision >= 0L) pool.rebakeNonBlockAtlas()
-            dynamicTextureRevision = featureTexRevision
+        if (!fullSync && frame.closedFeatureTextures.isNotEmpty()) {
+            pool.rebakeTextures(frame.closedFeatureTextures)
         }
 
         val bakes = pool.drainBakes(tickChanged)
         animationTick = tick
 
         val staticCount = slots.active.size
-        lightCount = staticCount + dynamic.size
+        val dynamicIds = emitters.activeIds
+        lightCount = staticCount + dynamicIds.size
         tableCount = bakes.size
         dirtyLightCount = dirty.size
         environmentUpdateRequired = skyChanged || !environmentReady
         if (staticChanged && staticCount > 0) {
             writes += Write(Region.ACTIVE, 0, slots.active.toIntArray())
         }
-        if (dynamic.isNotEmpty() && (rewriteDynamic || staticCount != activeStaticCount)) {
-            writes += Write(Region.ACTIVE, staticCount, IntArray(dynamic.size) { dynamic[it].id })
+        if (dynamicIds.isNotEmpty() && (fullSync || emitters.activeChanged || staticCount != activeStaticCount)) {
+            writes += Write(Region.ACTIVE, staticCount, dynamicIds.toIntArray())
         }
+        val activeListChanged = staticChanged || emitters.activeChanged
+        emitters.activeChanged = false
         activeStaticCount = staticCount
         if (dirtyLightCount > 0) {
             writes += Write(Region.DIRTY, 0, dirty.toIntArray())
@@ -187,13 +195,13 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             bakes.forEachIndexed { i, table -> table.pixels.bakeAt(words, i * GPU_BAKE_WORDS, table.block.first) }
             writes += Write(Region.BAKES, 0, words)
         }
-        surfaceUpdateRequired = staticChanged || writes.isNotEmpty()
+        surfaceUpdateRequired = activeListChanged || writes.isNotEmpty()
 
         val staticEnd = slots.end - FIRST_STATIC_LIGHT
-        val dynamicEnd = (dynamic.maxOfOrNull { it.id } ?: (FIRST_DYNAMIC_LIGHT - 1)) + 1
-        val idEnd = if (staticEnd == 0) dynamicEnd else FIRST_STATIC_LIGHT + staticEnd
+        val dynamicEnd = emitters.end - FIRST_DYNAMIC_LIGHT
+        val idEnd = if (staticEnd == 0) emitters.end else FIRST_STATIC_LIGHT + staticEnd
         val needed = intArrayOf(
-            staticEnd, dynamicEnd - FIRST_DYNAMIC_LIGHT, quadBlocks.end,
+            staticEnd, dynamicEnd, quadBlocks.end,
             pool.allocator.end, tableCount, lightCount, dirtyLightCount, lightCount,
             neeAtGroups(lightCount), SKY_WORDS,
         )
@@ -218,15 +226,61 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         return target.handle()
     }
 
+    private fun writeDynamicEntry(
+        entry: DynamicEmitters.Entry, emitters: DynamicEmitters, textureSize: (Int) -> Int,
+        writes: MutableList<Write>, dirty: IntArrayList,
+    ) {
+        val old = dynamicAllocations.get(entry.id)
+        val surface = entry.surface
+        val quadBlock = quadBlocks.allocate(surface.quadCount)
+        val quadData = IntArray(surface.quadCount * GPU_QUAD_WORDS)
+        val tables = ArrayList<SpritePixelTablePool.Table>(surface.quadCount)
+        var animated = false
+        dirty.add(entry.id)
+        val lightData = IntArray(GPU_LIGHT_WORDS)
+        surface.write(lightData, 0, quadBlock.first, emitters.generation(entry.id))
+        writes += Write(Region.DYNAMIC, entry.id - FIRST_DYNAMIC_LIGHT, lightData)
+        for ((quadIndex, face) in surface.quads.withIndex()) {
+            val quad = QuadPixels(face, textureSize(face.texture))
+            val table = quad.sprite?.let(pool::retain)
+            if (table != null) {
+                tables += table
+                if (table.animated) animated = true
+            }
+            quad.write(quadData, quadIndex * GPU_QUAD_WORDS, table?.block?.first ?: 0)
+        }
+        writes += Write(Region.QUADS, quadBlock.first, quadData)
+        dynamicAllocations.put(entry.id, Allocation(quadBlock, tables))
+        if (animated) animatedDynamic.add(entry.id) else animatedDynamic.remove(entry.id)
+        old?.let(::free)
+    }
+
+    private fun free(allocation: Allocation) {
+        quadBlocks.free(allocation.quads)
+        allocation.tables.forEach(pool::release)
+    }
+
+    private fun markAnimatedDirty(
+        sections: Long2ObjectOpenHashMap<Allocation>, animated: LongOpenHashSet, skip: LongOpenHashSet?, dirty: IntArrayList,
+    ) {
+        if (animated.isEmpty()) return
+        val iter = animated.longIterator()
+        while (iter.hasNext()) {
+            val key = iter.nextLong()
+            if (skip != null && skip.contains(key)) continue
+            val allocation = sections[key] ?: continue
+            for (id in allocation.animatedIds) dirty.add(id)
+        }
+    }
+
     private fun syncStatic(
-        arena: StaticLightArena, sections: Long2ObjectOpenHashMap<SectionAllocation>, fullSync: Boolean,
-        textureSize: (Int) -> Int, writes: MutableList<Write>, dirty: IntArrayList,
+        arena: StaticLightArena, sections: Long2ObjectOpenHashMap<Allocation>, animated: LongOpenHashSet,
+        fullSync: Boolean, textureSize: (Int) -> Int, writes: MutableList<Write>, dirty: IntArrayList,
     ) {
         val keys = if (fullSync) arena.sections.keys.toLongArray() else arena.changed.toLongArray()
         for (key in keys) {
-            val old = sections.remove(key) ?: continue
-            quadBlocks.free(old.quads)
-            old.tables.forEach(pool::release)
+            animated.remove(key)
+            sections.remove(key)?.let(::free)
         }
         for (key in keys) {
             val section = arena.sections[key] ?: continue
@@ -236,59 +290,31 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             val lightData = IntArray(section.block.size * GPU_LIGHT_WORDS)
             val quadData = IntArray(lights.sumOf { it.quadCount } * GPU_QUAD_WORDS)
             val tables = ArrayList<SpritePixelTablePool.Table>()
-            var hasAnimated = false
+            val animatedIds = IntArrayList()
             var quadIndex = 0
             for ((i, light) in lights.withIndex()) {
                 val slotOffset = section.slotsByIndex[i]
                 val id = first + slotOffset
                 dirty.add(id)
                 light.write(lightData, slotOffset * GPU_LIGHT_WORDS, block.first + quadIndex, arena.slots.generation(id))
+                var lightAnimated = false
                 for (face in light.quads) {
                     val quad = QuadPixels(face, textureSize(face.texture))
                     val table = quad.sprite?.let(pool::retain)
                     if (table != null) {
                         tables += table
-                        if (table.animated) hasAnimated = true
+                        if (table.animated) lightAnimated = true
                     }
                     quad.write(quadData, quadIndex++ * GPU_QUAD_WORDS, table?.block?.first ?: 0)
                 }
+                if (lightAnimated) animatedIds.add(id)
             }
-            sections.put(key, SectionAllocation(block, tables, hasAnimated))
+            sections.put(key, Allocation(block, tables, animatedIds.toIntArray()))
+            if (!animatedIds.isEmpty) animated.add(key)
             writes += Write(Region.STATIC, first - FIRST_STATIC_LIGHT, lightData)
             writes += Write(Region.QUADS, block.first, quadData)
         }
         arena.changed.clear()
-    }
-
-    private fun writeDynamic(
-        dynamic: List<DynamicEmitters.Light>, textureSize: (Int) -> Int,
-        writes: MutableList<Write>, dirty: IntArrayList,
-    ) {
-        val quadCount = dynamic.sumOf { it.surface.quadCount }
-        val quadBlock = quadBlocks.allocate(quadCount)
-        val quadData = IntArray(quadCount * GPU_QUAD_WORDS)
-        val tables = ArrayList<SpritePixelTablePool.Table>(quadCount)
-        val animatedIds = IntArrayList()
-        var quadIndex = 0
-        for (light in dynamic) {
-            dirty.add(light.id)
-            val lightData = IntArray(GPU_LIGHT_WORDS)
-            light.surface.write(lightData, 0, quadBlock.first + quadIndex, light.generation)
-            writes += Write(Region.DYNAMIC, light.id - FIRST_DYNAMIC_LIGHT, lightData)
-            var animated = false
-            for (face in light.surface.quads) {
-                val quad = QuadPixels(face, textureSize(face.texture))
-                val table = quad.sprite?.let(pool::retain)
-                if (table != null) {
-                    tables += table
-                    if (table.animated) animated = true
-                }
-                quad.write(quadData, quadIndex++ * GPU_QUAD_WORDS, table?.block?.first ?: 0)
-            }
-            if (animated) animatedIds.add(light.id)
-        }
-        dynamicAllocation = DynamicAllocation(quadBlock, tables, animatedIds.toIntArray())
-        writes += Write(Region.QUADS, quadBlock.first, quadData)
     }
 
     private fun SurfaceLight.write(
@@ -307,7 +333,8 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val previous = buffer
         if (previous != null && needed.indices.all { needed[it] <= capacity[it] }) return previous
         val nextCapacity = IntArray(needed.size) { i ->
-            if (needed[i] <= capacity[i]) capacity[i] else VulkanMemory.nextPowerOfTwo(needed[i].toLong()).toInt()
+            val minCap = maxOf(needed[i], INITIAL_CAPACITIES[i])
+            if (minCap <= capacity[i]) capacity[i] else VulkanMemory.nextPowerOfTwo(minCap.toLong()).toInt()
         }
         var end = HEADER_WORDS.toLong()
         val nextOffsets = IntArray(needed.size)
@@ -407,8 +434,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         const val SKY_PATCH_WORDS = 2
         const val SKY_TOTAL_WORDS = 1
         const val SKY_WORDS = FIRST_DYNAMIC_LIGHT + SKY_OCTANTS * SKY_PATCHES_PER_OCTANT * SKY_PATCH_WORDS + SKY_TOTAL_WORDS
-
-        /** Region starts every shader may read as 16-byte vectors (light and quad records). */
         const val RECORD_ALIGN_WORDS = 4
+        val INITIAL_CAPACITIES = intArrayOf(64, 32, 256, 4096, 32, 64, 64, 64, 4, SKY_WORDS)
     }
 }

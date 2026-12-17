@@ -1,11 +1,9 @@
 package me.snowmii.lumina.mixin.level;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.accel.features.EntityCaptureRole;
-import me.snowmii.lumina.engine.accel.features.FeatureCapture;
 import me.snowmii.lumina.engine.material.Emission;
+import me.snowmii.lumina.setting.FloatingTextMode;
 import me.snowmii.lumina.setting.LuminaConfig;
-import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -16,14 +14,12 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.debug.DebugRenderer;
 import net.minecraft.client.renderer.debug.GameTestBlockHighlightRenderer;
-import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -101,7 +97,9 @@ public abstract class LevelExtractorFeaturesMixin {
         levelRenderer.blockEntityRenderDispatcher().prepare(pos);
         levelRenderer.entityRenderDispatcher().prepare(camera, minecraft.crosshairPickEntity);
         drainTransientBlockQueue();
-        lumina$extractTracedEntities(camera, frustum, deltaTracker);
+        if (LuminaConfig.INSTANCE.getFloatingTextMode() == FloatingTextMode.RASTERIZED) {
+            lumina$extractFloatingTextEntities(camera, frustum, deltaTracker);
+        }
         Emission.withZeroAmbient(() -> minecraft.particleEngine.extract(
             levelRenderState.particlesRenderState, new Frustum(frustum).offset(-3.0f), camera, worldPartialTicks
         ));
@@ -119,53 +117,22 @@ public abstract class LevelExtractorFeaturesMixin {
     }
 
     @Unique
-    private void lumina$extractTracedEntities(Camera camera, Frustum frustum, DeltaTracker deltaTracker) {
+    private void lumina$extractFloatingTextEntities(Camera camera, Frustum frustum, DeltaTracker deltaTracker) {
         var dispatcher = levelRenderer.entityRenderDispatcher();
         var tickRates = level.tickRateManager();
         var cameraPos = camera.position();
         Entity viewer = camera.isDetached() ? null : camera.entity();
-        boolean drawsViewer = viewer != null &&
-            (LuminaConfig.INSTANCE.getSelfMode() != SelfMode.HIDDEN || viewer != minecraft.player);
         lumina$applyEntityViewScale();
-        FeatureCapture.beginEntityExtraction(viewer);
         for (Entity entity : level.entitiesForRendering()) {
-            if (entity instanceof LocalPlayer && entity != camera.entity()) continue;
-            EntityCaptureRole role = FeatureCapture.entityCaptureRole(entity);
-            if (role == EntityCaptureRole.SKIP) continue;
+            if (entity == viewer || (entity instanceof LocalPlayer && entity != camera.entity())) continue;
+            if (!(entity instanceof Display.TextDisplay) && !entity.shouldShowName() && !entity.hasCustomName()) continue;
             float partialTicks = deltaTracker.getGameTimeDeltaPartialTick(!tickRates.isEntityFrozen(entity));
-            boolean shown = entity == viewer
-                ? drawsViewer || (entity instanceof LivingEntity living && living.isSleeping())
-                : lumina$inTracedView(entity, role, frustum, cameraPos, partialTicks);
-            if (!shown) continue;
-            if (entity.tickCount == 0) {
-                entity.xOld = entity.getX();
-                entity.yOld = entity.getY();
-                entity.zOld = entity.getZ();
-            }
-            EntityRenderState state = (entity == viewer && entity == minecraft.player && entity.tickCount != 0)
-                ? levelRenderState.playerRenderState.avatarRenderState : null;
-            if (state == null) state = dispatcher.extractEntity(entity, partialTicks);
-            float selfEmission = Emission.entitySelfEmission(dispatcher, entity, partialTicks);
-            FeatureCapture.rememberEntity(state, entity, role, selfEmission);
-            levelRenderState.entityRenderStates.add(state);
+            if (!dispatcher.shouldRender(entity, frustum, cameraPos.x, cameraPos.y, cameraPos.z, partialTicks)) continue;
+            levelRenderState.entityRenderStates.add(dispatcher.extractEntity(entity, partialTicks));
         }
         levelRenderState.lastEntityRenderStateCount = levelRenderState.entityRenderStates.size();
     }
 
-    @Unique
-    private boolean lumina$inTracedView(
-        Entity entity, EntityCaptureRole role, Frustum frustum, Vec3 cameraPos, float partialTicks
-    ) {
-        Frustum cull = role == EntityCaptureRole.RAYTRACE ? FeatureCapture.ALL_VISIBLE : frustum;
-        boolean inView = levelRenderer.entityRenderDispatcher()
-            .shouldRender(entity, cull, cameraPos.x, cameraPos.y, cameraPos.z, partialTicks)
-            || (minecraft.player != null && entity.hasIndirectPassenger(minecraft.player));
-        return inView && (level.isOutsideBuildHeight(entity.blockPosition().getY())
-            || Lumina.luminaRenderer.isFeatureReachable(entity.getBoundingBox()));
-    }
-
-    // Same scale as LevelExtractor.extractVisibleEntities (Minecraft 26.3): render distance / 8 chunks,
-    // clamped to [1, 2.5], times the Entity Distance option.
     @Unique
     private void lumina$applyEntityViewScale() {
         var options = minecraft.options;

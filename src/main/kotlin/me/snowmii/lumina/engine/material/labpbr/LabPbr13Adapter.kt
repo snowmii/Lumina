@@ -3,8 +3,8 @@ package me.snowmii.lumina.engine.material.labpbr
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal const val EMISSION_AUTHORED_MAX = 254
 internal const val EMISSION_UNMAPPED = 255
+internal const val EMISSION_AUTHORED_MAX = EMISSION_UNMAPPED - 1
 
 internal fun encodeEmissionByte(value: Float): Int =
     (value.coerceIn(0f, 1f) * EMISSION_AUTHORED_MAX).roundToInt()

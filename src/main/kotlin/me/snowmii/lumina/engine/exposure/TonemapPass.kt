@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine.exposure
 
 import me.snowmii.dlss.api.ImageBinding
 import me.snowmii.dlss.api.RayReconstructionDisplay
+import me.snowmii.lumina.frame.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
@@ -33,6 +34,7 @@ internal class TonemapPass(private val context: VulkanContext) : RayReconstructi
     )
     private val layout = context.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, PUSH_BYTES, descriptorLayout)
     private val pipeline = ComputePipeline(context, "assets/lumina/shaders/tonemap.spv", layout, VK10.VK_NULL_HANDLE)
+    private val hdrPipeline = ComputePipeline(context, "assets/lumina/shaders/tonemap_hdr.spv", layout, VK10.VK_NULL_HANDLE)
     private val bloomDescriptorLayout = context.createPushDescriptorSetLayout(
         VK10.VK_SHADER_STAGE_COMPUTE_BIT, listOf(0, 1, 2),
         listOf(STORAGE_IMAGE, SAMPLED_IMAGE, STORAGE_IMAGE),
@@ -58,19 +60,22 @@ internal class TonemapPass(private val context: VulkanContext) : RayReconstructi
         ensureLevels(command, width, height)
         val strength = LuminaConfig.bloom.toFloat()
         if (strength > 0f) recordBloom(command, radiance)
-        pipeline.bind(command)
+        val hdrOutput = output.format() == VK10.VK_FORMAT_R16G16B16A16_SFLOAT
+        (if (hdrOutput) hdrPipeline else pipeline).bind(command)
         command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout, 3, null) { stack, writes ->
             writes.get().storageImage(stack, 0, radiance.view())
             writes.get().storageImage(stack, 1, output.view())
             writes.get().combinedImage(stack, 2, levels[0].view, linearSampler)
         }
+        val headroom = if (hdrOutput) HdrDisplay.headroomRatio() else 1f
         MemoryStack.stackPush().use { stack ->
             command.pushComputeConstants(
                 layout,
                 stack.malloc(PUSH_BYTES).putFloat(0, LuminaExposure.currentExposure)
                     .putInt(4, LuminaConfig.tonemapOperator.ordinal)
                     .putFloat(8, strength)
-                    .putInt(12, levels.size),
+                    .putInt(12, levels.size)
+                    .putFloat(16, headroom),
             )
         }
         command.dispatchGroups(groups(width), groups(height))
@@ -155,6 +160,7 @@ internal class TonemapPass(private val context: VulkanContext) : RayReconstructi
         bloomPipeline.close()
         VK10.vkDestroyPipelineLayout(device, bloomLayout, null)
         VK10.vkDestroyDescriptorSetLayout(device, bloomDescriptorLayout, null)
+        hdrPipeline.close()
         pipeline.close()
         VK10.vkDestroyPipelineLayout(device, layout, null)
         VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
@@ -164,7 +170,7 @@ internal class TonemapPass(private val context: VulkanContext) : RayReconstructi
         const val GROUP_SIZE = 8
         const val STORAGE_IMAGE = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
         const val SAMPLED_IMAGE = VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-        const val PUSH_BYTES = 4 * Int.SIZE_BYTES
+        const val PUSH_BYTES = 5 * Int.SIZE_BYTES
         const val MODE_FIRST_DOWN = 0
         const val MODE_DOWN = 1
         const val MODE_UP = 2

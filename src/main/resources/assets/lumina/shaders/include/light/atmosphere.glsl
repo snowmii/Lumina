@@ -65,7 +65,6 @@ vec3 atmosphereScattering(vec3 rd, vec3 sunDir, float sunInt, vec3 moonDir, floa
 
     vec3 nB[2] = vec3[2](normalize(sunDir), normalize(moonDir));
     vec3 atB[2] = vec3[2](toAtmosphereDir(nB[0]), toAtmosphereDir(nB[1]));
-    vec3 bCol[2] = vec3[2](vec3(sunInt), moonInt * vec3(0.75, 0.88, 1.15));
     float bInt[2] = float[2](sunInt, moonInt), pR[2], pM[2], msF[2];
     for (int k = 0; k < 2; ++k) {
         float c = dot(nRd, nB[k]), g2 = MIE_G * MIE_G, den = 1.0 + g2 - 2.0 * MIE_G * c;
@@ -84,8 +83,8 @@ vec3 atmosphereScattering(vec3 rd, vec3 sunDir, float sunInt, vec3 moonDir, floa
         vec3 ext = scat + (BETA_M_EXT - BETA_M_SCAT) * d.y + BETA_O_ABS * d.z, vt = exp(-(od + 0.5 * ext));
         od += ext;
         for (int k = 0; k < 2; ++k) {
-            if (bInt[k] > 1.0e-5) {
-                rad += (BETA_R * (d.x * pR[k]) + BETA_M_SCAT * (d.y * pM[k]) + scat * msF[k]) * vt * (exp(-opticalDepthToSun(p, atB[k])) * bCol[k]);
+            if (bInt[k] > 0.0) {
+                rad += (BETA_R * (d.x * pR[k]) + BETA_M_SCAT * (d.y * pM[k]) + scat * msF[k]) * vt * (exp(-opticalDepthToSun(p, atB[k])) * bInt[k]);
             }
         }
     }

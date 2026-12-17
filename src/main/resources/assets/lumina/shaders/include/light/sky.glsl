@@ -11,7 +11,7 @@ layout(std430, set = 0, binding = 22) readonly buffer SkyCache { vec4 skyCacheRa
 #endif
 
 const ivec2 SKY_CACHE_SIZE = ivec2(256, 129);
-const int SKY_CACHE_TRANSMITTANCE = 256 * 129;
+const int SKY_CACHE_CELESTIAL_IRRADIANCE = 256 * 129;
 const float HORIZON_OFFSET = -0.07;
 
 #ifndef SKY_CACHE_WRITE
@@ -42,12 +42,11 @@ vec3 celestialDiskRadiance(vec3 dir, bool sun) {
     float r = celestialParams.z, intensity = sun ? celestialParams.x : celestialParams.y, cosD = cos(r);
     float fade = smoothstep(HORIZON_OFFSET - 0.002, HORIZON_OFFSET + 0.002, rd.y);
     float cosA = dot(rd, normalize(sunDirection.xyz)) * (sun ? 1.0 : -1.0);
-    if (r <= 1.0e-5 || intensity <= 1.0e-5 || fade <= 0.0 || cosA < cosD) return vec3(0.0);
-    if (sun) {
-        float limb = 0.4 + 0.6 * sqrt(max(0.0, 1.0 - max(0.0, 1.0 - cosA * cosA) / max(1.0 - cosD * cosD, 1.0e-8)));
-        return skyCacheRadiance[SKY_CACHE_TRANSMITTANCE].rgb * (intensity * fade * limb) / (sunDiskSolidAngle() * 0.8);
-    }
-    return skyCacheRadiance[SKY_CACHE_TRANSMITTANCE + 1].rgb * (intensity * fade) * (20.0 * vec3(0.85, 0.92, 1.1));
+    if (intensity <= 0.0 || fade <= 0.0 || cosA < cosD) return vec3(0.0);
+    vec3 irradiance = skyCacheRadiance[SKY_CACHE_CELESTIAL_IRRADIANCE + (sun ? 0 : 1)].rgb * (intensity * fade);
+    if (!sun) return irradiance / sunDiskSolidAngle();
+    float limb = 0.4 + 0.6 * sqrt(max(0.0, 1.0 - max(0.0, 1.0 - cosA * cosA) / max(1.0 - cosD * cosD, 1.0e-8)));
+    return irradiance * limb / (sunDiskSolidAngle() * 0.8);
 }
 
 vec3 sunRadiance(vec3 dir) { return celestialDiskRadiance(dir, true); }

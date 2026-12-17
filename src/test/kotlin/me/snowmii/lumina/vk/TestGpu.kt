@@ -15,6 +15,7 @@ import org.lwjgl.vulkan.VK10.VK_COMMAND_BUFFER_LEVEL_PRIMARY
 import org.lwjgl.vulkan.VK10.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
 import org.lwjgl.vulkan.VK10.VK_FALSE
 import org.lwjgl.vulkan.VK10.VK_NULL_HANDLE
+import org.lwjgl.vulkan.VK10.VK_QUEUE_COMPUTE_BIT
 import org.lwjgl.vulkan.VK10.VK_QUEUE_GRAPHICS_BIT
 import org.lwjgl.vulkan.VK10.VK_SUCCESS
 import org.lwjgl.vulkan.VK10.vkAllocateCommandBuffers
@@ -99,8 +100,14 @@ fun withTestGpu(verify: (TestGpu) -> Unit) {
             val families = VkQueueFamilyProperties.calloc(count[0], stack)
             vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families)
             val family = (0..<count[0]).first { families[it].queueFlags() and VK_QUEUE_GRAPHICS_BIT != 0 }
-            val queues = VkDeviceQueueCreateInfo.calloc(1, stack)
-            queues[0].`sType$Default`().queueFamilyIndex(family).pQueuePriorities(stack.floats(1f))
+            val computeFamily = (0..<count[0]).firstOrNull {
+                families[it].queueFlags() and (VK_QUEUE_COMPUTE_BIT or VK_QUEUE_GRAPHICS_BIT) == VK_QUEUE_COMPUTE_BIT
+            } ?: family
+            val computeIndex = if (computeFamily == family) 1 else 0
+            assumeTrue("needs a second queue for background uploads", families[computeFamily].queueCount() > computeIndex)
+            val queues = VkDeviceQueueCreateInfo.calloc(if (computeFamily == family) 1 else 2, stack)
+            queues[0].`sType$Default`().queueFamilyIndex(family).pQueuePriorities(stack.floats(*FloatArray(computeIndex + 1) { 1f }))
+            if (computeFamily != family) queues[1].`sType$Default`().queueFamilyIndex(computeFamily).pQueuePriorities(stack.floats(1f))
 
             val features = VkPhysicalDeviceFeatures2.calloc(stack).`sType$Default`()
             featureSet.features().forEach { it.set(features, true, stack) }
@@ -116,6 +123,8 @@ fun withTestGpu(verify: (TestGpu) -> Unit) {
             teardown.addFirst { VulkanMemory.destroyAllocator(device) }
             vkGetDeviceQueue(device, family, 0, pointer)
             val queue = VkQueue(pointer[0], device)
+            vkGetDeviceQueue(device, computeFamily, computeIndex, pointer)
+            val computeQueue = pointer[0]
 
             val handle = stack.mallocLong(1)
             val poolInfo = VkCommandPoolCreateInfo.calloc(stack).`sType$Default`()
@@ -166,11 +175,14 @@ fun withTestGpu(verify: (TestGpu) -> Unit) {
                     uploads += buffer
                     BufferSlice(buffer.handle(), 0L, size)
                 },
+                computeQueue = computeQueue,
+                computeQueueFamily = computeFamily,
             )
             gpu = TestGpu(context, ArrayDeque(), ::finish)
             teardown.addFirst {
                 finish()
                 while (gpu.cleanup.isNotEmpty()) gpu.cleanup.removeFirst()()
+                context.closeAsyncCompute()
             }
             verify(gpu)
         }

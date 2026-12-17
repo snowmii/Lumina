@@ -200,8 +200,8 @@ void main() {
                 bool submerged;
                 if (lastHop && !irradianceCache) {
                     emission = decodeEmissionOnly(
-                        geom, hit.primIndex, hit.bary, r.dir, footprint,
-                        ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, false, submerged
+                        geom, hit.primIndex, hit.bary,
+                        ctx.blockAtlasSize, ctx.matAtlas, submerged
                     );
                 } else {
                     s = decodeSurface(
@@ -224,7 +224,7 @@ void main() {
                     uint light = AT_NONE;
                     float lPdf = mis ? hitLightPdf(
                         r.lightCell, geom, hit.primIndex, hit.bary, r.origin + r.dir * hit.t, r.origin,
-                        ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, light
+                        ctx.blockAtlasSize, ctx.matAtlas, light
                     ) : 0.0;
                     if (teach.cell != WORLD_GRID_NONE) {
                         teachLight(teach, emission, lPdf, light == AT_NONE ? 0u : packCellLightId(light));
