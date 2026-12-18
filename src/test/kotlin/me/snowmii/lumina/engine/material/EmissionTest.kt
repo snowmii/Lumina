@@ -4,6 +4,7 @@ import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
 import net.minecraft.util.LightCoordsUtil
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -52,8 +53,8 @@ class EmissionTest {
     }
 
     @Test
-    fun aFaceDeliversItsLevelRadiantFluxHoweverFewTexelsGlow() {
-        fun faceRadiantFlux(vararg texels: Int, level: Int): Float {
+    fun powerLawAreaScalingInterpolatesConstantRadianceAndConstantFlux() {
+        fun faceRadiantFlux(vararg texels: Int, level: Int, exponent: Float = Emission.DEFAULT_AREA_SCALING): Float {
             Emission.setAtlas(EmissionTexels(texels.size, 1).apply {
                 texels.forEachIndexed { x, argb ->
                     emission[x, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_LIT
@@ -61,17 +62,21 @@ class EmissionTest {
                 }
             })
             try {
-                val scale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level)
-                return scale * Emission.meanQuadGlow(WHOLE_ATLAS)
+                val meanGlow = Emission.meanQuadGlow(WHOLE_ATLAS)
+                return Emission.normalizedRadiance(level, meanGlow, exponent) * meanGlow
             } finally {
                 Emission.clearAtlas()
             }
         }
         val l15 = Emission.FULL_LEVEL_FACE_RADIANCE
-        assertEquals(l15, faceRadiantFlux(WHITE, WHITE, level = 15), l15 * 1e-3f)
-        assertEquals(l15, faceRadiantFlux(WHITE, BLACK, level = 15), l15 * 1e-3f)
-        assertEquals(l15, faceRadiantFlux(WHITE, CLEAR, level = 15), l15 * 1e-3f)
-        assertEquals(l15 * 49f / 225f, faceRadiantFlux(WHITE, BLACK, level = 7), l15 * 1e-3f)
+        assertEquals(l15, faceRadiantFlux(WHITE, WHITE, level = 15, exponent = 1f), l15 * 1e-3f)
+        assertEquals(l15, faceRadiantFlux(WHITE, BLACK, level = 15, exponent = 1f), l15 * 1e-3f)
+        assertEquals(l15, faceRadiantFlux(WHITE, CLEAR, level = 15, exponent = 1f), l15 * 1e-3f)
+        assertEquals(l15 * 49f / 225f, faceRadiantFlux(WHITE, BLACK, level = 7, exponent = 1f), l15 * 1e-3f)
+
+        assertEquals(l15 * 0.5f, faceRadiantFlux(WHITE, BLACK, level = 15, exponent = 0f), l15 * 1e-3f)
+        val halfFaceDefault = faceRadiantFlux(WHITE, BLACK, level = 15)
+        assertEquals(l15 * 0.5f.pow(1f - Emission.DEFAULT_AREA_SCALING), halfFaceDefault, l15 * 1e-3f)
     }
 
     @Test
@@ -89,14 +94,18 @@ class EmissionTest {
     }
 
     @Test
-    fun authoredPbrEmissionSkipsVanillaLightLevelScaling() {
-        Emission.setAtlas(EmissionTexels(1, 1).apply {
+    fun authoredPbrScalesWithAreaOnLitBlocksAndStaysUnscaledWhenDecorative() {
+        Emission.setAtlas(EmissionTexels(2, 1).apply {
             emission[0, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED or ATLAS_EMISSION_LIT
-            glow[0, 0] = glowTexel(WHITE, 0.1f)
+            glow[0, 0] = glowTexel(WHITE, 0.5f)
+            emission[1, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED
+            glow[1, 0] = 0
         })
         try {
-            assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 10))
             assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 0))
+            val litScale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 14)
+            val expected = Emission.normalizedRadiance(14, 0.25f)
+            assertEquals(expected, litScale, expected * 1e-2f)
         } finally {
             Emission.clearAtlas()
         }
@@ -121,9 +130,13 @@ class EmissionTest {
         }
         assertEquals(torchSideArea, torch.peak(), 1e-5f)
 
-        val torchDirectionalFlux = Emission.normalizedRadiance(14, torch.peak()) * torchSideArea
-        val cryingObsidianDirectionalFlux = Emission.normalizedRadiance(10, fullCube.peak()) * 1f
-        assertEquals((14f * 14f) / (10f * 10f), torchDirectionalFlux / cryingObsidianDirectionalFlux, 1e-3f)
+        val torchConstantFlux = Emission.normalizedRadiance(14, torch.peak(), areaExponent = 1f) * torchSideArea
+        val cryingConstantFlux = Emission.normalizedRadiance(10, fullCube.peak(), areaExponent = 1f) * 1f
+        assertEquals((14f * 14f) / (10f * 10f), torchConstantFlux / cryingConstantFlux, 1e-3f)
+
+        val torchDefaultRad = Emission.normalizedRadiance(14, torch.peak())
+        val torchConstantFluxRad = Emission.normalizedRadiance(14, torch.peak(), areaExponent = 1f)
+        assertEquals(true, torchDefaultRad > Emission.levelFaceRadiance(14) && torchDefaultRad < torchConstantFluxRad)
     }
 
     private companion object {

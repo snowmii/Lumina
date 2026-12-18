@@ -9,7 +9,7 @@ import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
 import me.snowmii.lumina.engine.material.labpbr.argb
 import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
-import me.snowmii.lumina.engine.material.labpbr.brightTexelMask
+import me.snowmii.lumina.engine.material.labpbr.inferEmissionWeights
 import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
 import me.snowmii.lumina.engine.material.labpbr.mergeMetalCodes
 import me.snowmii.lumina.engine.material.labpbr.neutralizeTransparentTexels
@@ -206,9 +206,9 @@ class MaterialTranslationTest {
         val stoneShade = argb(255, 30, 15, 45)
         val tear = argb(255, 160, 60, 240)
         val clear = argb(0, 0, 0, 0)
-        val mask = brightTexelMask(intArrayOf(stone, stoneShade, stone, tear, clear))
-        assertEquals(listOf(false, false, false, true, false), mask.toList())
-        assertTrue(brightTexelMask(intArrayOf(stone, stone)).all { it })
+        val weights = inferEmissionWeights(intArrayOf(stone, stoneShade, stone, tear, clear))
+        assertEquals(listOf(false, false, false, true, false), weights.map { it > 0f })
+        assertTrue(inferEmissionWeights(intArrayOf(stone, stone)).all { it == 1f })
     }
 
     @Test
@@ -216,21 +216,88 @@ class MaterialTranslationTest {
         val obsidian = argb(255, 59, 39, 84)
         val darkObsidian = argb(255, 16, 12, 28)
         val purpleTear = argb(255, 96, 6, 171)
-        val cryingMask = brightTexelMask(intArrayOf(darkObsidian, darkObsidian, obsidian, purpleTear, purpleTear))
-        assertEquals(listOf(false, false, false, true, true), cryingMask.toList())
+        val crying = inferEmissionWeights(intArrayOf(darkObsidian, darkObsidian, obsidian, purpleTear, purpleTear))
+        assertEquals(listOf(false, false, false, true, true), crying.map { it > 0f })
 
         val stone = argb(255, 125, 125, 125)
         val redstone = argb(255, 230, 15, 15)
-        val oreMask = brightTexelMask(intArrayOf(stone, stone, stone, redstone, redstone))
-        assertEquals(listOf(false, false, false, true, true), oreMask.toList())
+        val ore = inferEmissionWeights(intArrayOf(stone, stone, stone, redstone, redstone))
+        assertEquals(listOf(false, false, false, true, true), ore.map { it > 0f })
 
         val stick = argb(255, 149, 117, 70)
         val darkStick = argb(255, 85, 69, 46)
         val redHalo = argb(255, 253, 0, 0)
         val midPink = argb(255, 255, 119, 119)
         val pinkCore = argb(255, 255, 215, 215)
-        val redstoneTorchMask = brightTexelMask(intArrayOf(stick, darkStick, stick, darkStick, redHalo, midPink, pinkCore))
-        assertEquals(listOf(false, false, false, false, true, true, true), redstoneTorchMask.toList())
+        val redstoneTorch = inferEmissionWeights(intArrayOf(stick, darkStick, stick, darkStick, redHalo, midPink, pinkCore))
+        assertEquals(listOf(false, false, false, false, true, true, true), redstoneTorch.map { it > 0f })
+    }
+
+    @Test
+    fun triMaterialNeutralTrimStaysDarkBesideSmallChromaticEmitter() {
+        val darkIron = argb(255, 52, 52, 52)
+        val lightStone = argb(255, 170, 170, 170)
+        val fire = argb(255, 250, 145, 25)
+        val pixels = IntArray(20) { i ->
+            when {
+                i < 10 -> darkIron
+                i < 18 -> lightStone
+                else -> fire
+            }
+        }
+        val weights = inferEmissionWeights(pixels)
+        for (i in 0..<18) assertEquals(0f, weights[i], "neutral frame texel $i")
+        for (i in 18..<20) assertTrue(weights[i] > 0.9f, "fire texel $i")
+    }
+
+    @Test
+    fun incandescentCoolingGradientKeepsOuterFlameLitSmoothly() {
+        val orangeRim = argb(255, 230, 105, 15)
+        val yellowMid = argb(255, 250, 185, 45)
+        val whiteCore = argb(255, 255, 250, 225)
+        val weights = inferEmissionWeights(intArrayOf(orangeRim, orangeRim, orangeRim, yellowMid, whiteCore, whiteCore))
+        assertTrue(weights[0] > 0.2f && weights[0] < weights[4])
+        assertEquals(1f, weights[5], 1e-3f)
+    }
+
+    @Test
+    fun oppositeHueHostAndEmitterSeparateEvenWhenBrightnessIsClose() {
+        val oxidizedCopper = argb(255, 92, 165, 140)
+        val warmBulb = argb(255, 225, 165, 80)
+        val weights = inferEmissionWeights(intArrayOf(oxidizedCopper, oxidizedCopper, oxidizedCopper, warmBulb, warmBulb))
+        assertEquals(listOf(false, false, false, true, true), weights.map { it > 0f })
+    }
+
+    @Test
+    fun hueShiftedSmallEmitterExcludesColoredHostLeaves() {
+        val darkVine = argb(255, 82, 86, 46)
+        val brightLeaf = argb(255, 90, 126, 44)
+        val glowBerry = argb(255, 245, 180, 62)
+        val pixels = IntArray(30) { i ->
+            when {
+                i < 9 -> darkVine
+                i < 27 -> brightLeaf
+                else -> glowBerry
+            }
+        }
+        val weights = inferEmissionWeights(pixels)
+        for (i in 0..<27) assertEquals(0f, weights[i], "vine leaf texel $i")
+        for (i in 27..<30) assertTrue(weights[i] > 0.9f, "glow berry texel $i")
+    }
+
+    @Test
+    fun continuousSameHueLuminanceGradientStaysSmoothWithoutLightingBimodalEndRodBase() {
+        val darkTeal = argb(255, 102, 134, 126)
+        val midTeal = argb(255, 152, 186, 178)
+        val brightTeal = argb(255, 212, 236, 228)
+        val gradient = inferEmissionWeights(intArrayOf(darkTeal, darkTeal, midTeal, brightTeal, brightTeal))
+        assertTrue(gradient[0] > 0.1f && gradient[0] < gradient[2] && gradient[2] < gradient[3])
+
+        val rodBase = argb(255, 142, 138, 146)
+        val rodShaft = argb(255, 245, 242, 236)
+        val rod = inferEmissionWeights(intArrayOf(rodBase, rodBase, rodShaft, rodShaft, rodShaft))
+        assertEquals(0f, rod[0])
+        assertEquals(1f, rod[2], 1e-3f)
     }
 
     @Test
@@ -240,12 +307,12 @@ class MaterialTranslationTest {
         val orangeFlame = argb(255, 255, 143, 0)
         val yellowFlame = argb(255, 255, 216, 0)
         val whiteFlame = argb(255, 255, 255, 255)
-        val torchMask = brightTexelMask(intArrayOf(wood, darkWood, wood, darkWood, orangeFlame, yellowFlame, whiteFlame))
-        assertEquals(listOf(false, false, false, false, true, true, true), torchMask.toList())
+        val torch = inferEmissionWeights(intArrayOf(wood, darkWood, wood, darkWood, orangeFlame, yellowFlame, whiteFlame))
+        assertEquals(listOf(false, false, false, false, true, true, true), torch.map { it > 0f })
 
         val lavaRim = argb(255, 220, 112, 28)
         val lavaCore = argb(255, 248, 175, 58)
-        assertTrue(brightTexelMask(intArrayOf(lavaRim, lavaRim, lavaCore, lavaCore)).all { it })
+        assertTrue(inferEmissionWeights(intArrayOf(lavaRim, lavaRim, lavaCore, lavaCore)).all { it == 1f })
     }
 
     @Test

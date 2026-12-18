@@ -13,8 +13,7 @@ import me.snowmii.lumina.engine.material.GLOW_SHIFT
 import me.snowmii.lumina.engine.material.glowTexel
 import me.snowmii.lumina.engine.material.labpbr.DEFAULT_FALLBACK_RELIEF_DEPTH
 import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
-import me.snowmii.lumina.engine.material.labpbr.brightTexelMask
+import me.snowmii.lumina.engine.material.labpbr.EmissionInferenceScratch
 import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
 import me.snowmii.lumina.engine.material.labpbr.ReliefAnalysis
@@ -25,6 +24,8 @@ import me.snowmii.lumina.engine.material.labpbr.argb
 import me.snowmii.lumina.engine.material.labpbr.calibratePackReliefDepth
 import me.snowmii.lumina.engine.material.labpbr.centerWaterNormalFrames
 import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
+import me.snowmii.lumina.engine.material.labpbr.encodeEmissionByte
+import me.snowmii.lumina.engine.material.labpbr.inferEmissionWeights
 import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
 import me.snowmii.lumina.engine.material.labpbr.neutralizeTransparentTexels
 import me.snowmii.lumina.engine.material.labpbr.unmappedEmissionPixel
@@ -459,10 +460,9 @@ object PbrMaterialAtlases {
             )
             val authoredPbr = maxEmission > 0
             if (!authoredPbr) {
-                val bright = brightTexelMask(basePixels, pixelCount)
+                inferEmissionWeights(basePixels, pbrWeights, pixelCount, scratch.inference)
                 for (index in 0..<pixelCount) {
-                    pbrWeights[index] = if (bright[index]) 1f else 0f
-                    materialPixels[index] = withEmissionByte(materialPixels[index], if (bright[index]) EMISSION_UNMAPPED else 0)
+                    materialPixels[index] = withEmissionByte(materialPixels[index], encodeEmissionByte(pbrWeights[index]))
                 }
             }
             var outIdx = 0
@@ -995,6 +995,7 @@ object PbrMaterialAtlases {
             private set
         var emissionWeights = FloatArray(0)
             private set
+        val inference = EmissionInferenceScratch()
 
         fun ensureCapacity(pixelCount: Int) {
             if (base.size >= pixelCount) return

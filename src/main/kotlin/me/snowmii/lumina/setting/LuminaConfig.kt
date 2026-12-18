@@ -4,7 +4,10 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.engine.accel.features.FeatureShapes
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.EmissiveSprites
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.HdrDisplay
 import net.fabricmc.loader.api.FabricLoader
@@ -62,6 +65,11 @@ object LuminaConfig : Settings() {
     var sunAzimuthOffsetDegrees by setting(0.0, -180.0..180.0, "°")
     var sunIntensityMultiplier by setting(1.0, 0.0..4.0, "×")
     var blockLightIntensityMultiplier by setting(1.0, 0.1..4.0, "×")
+    var emitterAreaScaling by setting(Emission.DEFAULT_AREA_SCALING.toDouble(), 0.0..1.0) {
+        EmissiveSprites.refreshRadiances()
+        FeatureShapes.clear()
+        Lumina.luminaRenderer.invalidateGeometryEpoch()
+    }
 
     init {
         section("path")

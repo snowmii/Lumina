@@ -51,7 +51,7 @@ vec3 decodeEmissionOnly(
     bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u;
     submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
     float lightScale = max(cameraOffset.w, 0.0), level = unpackHalf2x16(rec.frame.w).x;
-    if (lightScale <= 0.0 || (matTex == NO_MATERIAL_TEXTURE && level <= 0.0)) return vec3(0.0);
+    if (lightScale <= 0.0 || ((matTex == 0u || matTex == NO_MATERIAL_TEXTURE) && level <= 0.0)) return vec3(0.0);
 
     vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 uv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
@@ -154,7 +154,7 @@ Surface decodeSurface(
     vec4 emTexel = texel;
     bool mayEmit = lightScale > 0.0 && (
         triLevel > 0.0 || (
-            matTex != NO_MATERIAL_TEXTURE && emAtlas > 0.0 &&
+            matTex != 0u && matTex != NO_MATERIAL_TEXTURE && emAtlas > 0.0 &&
             emAtlas * 255.0 <= 0.5 * (EMISSION_AUTHORED_MAX + EMISSION_UNMAPPED)
         )
     );

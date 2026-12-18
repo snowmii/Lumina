@@ -59,6 +59,8 @@
   "options.lumina.sunAzimuthOffsetDegrees": "Sun yaw offset",
   "options.lumina.sunIntensityMultiplier": "Sun intensity",
   "options.lumina.blockLightIntensityMultiplier": "Block light intensity",
+  "options.lumina.emitterAreaScaling": "Small light boost",
+  "options.lumina.emitterAreaScaling.tooltip": "How strongly small emitters like torches and candles compensate for their tiny surface area (0 = constant surface brightness, 1 = constant total lumens per light level).",
   "options.lumina.maxBounces": "Total bounces",
   "options.lumina.samplesPerPixel": "Samples per pixel",
   "options.lumina.diffuseMaxBounces": "Diffuse bounces",
