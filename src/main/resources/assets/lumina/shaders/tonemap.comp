@@ -26,5 +26,10 @@ void main() {
         vec3 bloom = bloomUpsample(bloomImage, (vec2(pixel) + 0.5) / vec2(size)) / float(bloomLevels);
         radiance = mix(radiance, bloom, bloomStrength);
     }
-    imageStore(displayImage, pixel, vec4(displayColor(radiance, exposure, tonemapOperator, pixel, headroom), 1.0));
+#ifdef TONEMAP_HDR_OUTPUT
+    vec3 color = toneMapLinear(radiance, exposure, tonemapOperator, headroom);
+#else
+    vec3 color = displayColorSdr(radiance, exposure, tonemapOperator, pixel);
+#endif
+    imageStore(displayImage, pixel, vec4(color, 1.0));
 }

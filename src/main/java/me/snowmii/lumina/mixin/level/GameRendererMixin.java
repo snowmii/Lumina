@@ -127,6 +127,7 @@ public abstract class GameRendererMixin {
         target = "Lnet/minecraft/client/renderer/GameRenderer;render3dHud(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
         var target = ((GameRenderer) (Object) this).mainRenderTarget();
+        Lumina.luminaRenderer.clearMainIfWorldLinear(target);
         if (!Lumina.skipsWorldRaster()) return;
         ((WorldOverlayRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
     }

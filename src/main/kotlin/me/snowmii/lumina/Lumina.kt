@@ -5,11 +5,9 @@ import me.snowmii.lumina.debug.CaptureKey
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.engine.accel.TerrainAccel
-import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.vk.VulkanContext
@@ -55,6 +53,7 @@ object Lumina : ClientModInitializer {
         LuminaConfig.loadConfig()
         TerrainAccel.install()
         HardwarePathTracer.install()
+        luminaRenderer.install()
         LuminaFrameProfiler.install()
         MemoryLog.install()
         DebugOverlay.install()
@@ -73,13 +72,8 @@ object Lumina : ClientModInitializer {
 
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
-    @Volatile
-    private var worldRendered = false
-
-
     @JvmStatic
     fun resetWorldRender() {
-        worldRendered = false
         luminaRenderer.beginWorldFrame()
     }
 
@@ -92,21 +86,19 @@ object Lumina : ClientModInitializer {
             LuminaConfig.saveConfig()
         }
         worldRasterSkipped = false
-        worldRendered = false
         luminaRenderer.onLevelChange(newLevel)
         if (newLevel == null) MemoryLog.mark("world.leave.reclaimed")
     }
 
     @JvmStatic
     fun renderWorldIfNeeded() {
-        if (worldRendered || Minecraft.getInstance().level == null) return
-        worldRendered = true
-        if (LuminaConfig.enabled) luminaRenderer.render()
+        if (Minecraft.getInstance().level == null || !LuminaConfig.enabled) return
+        luminaRenderer.render()
     }
 
     @JvmStatic
     fun closeGpu() {
-        for (close in listOf(HdrDisplay::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaExposure::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
+        for (close in listOf(luminaRenderer::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
             runCatching(close).onFailure { LoggerFactory.getLogger("lumina").warn("GPU teardown step failed", it) }
         }
     }

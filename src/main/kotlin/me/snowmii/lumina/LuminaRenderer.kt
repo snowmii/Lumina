@@ -2,29 +2,38 @@ package me.snowmii.lumina
 
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.blaze3d.systems.RenderSystem
-import com.mojang.renderpearl.api.GpuFormat
-import com.mojang.renderpearl.api.textures.FilterMode
 import com.mojang.renderpearl.api.textures.GpuTexture
-import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder
+import me.snowmii.dlss.api.RayReconstructionDisplay
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.ReferenceScenario
+import me.snowmii.lumina.display.ExposureMeter
+import me.snowmii.lumina.display.ExposureState
+import me.snowmii.lumina.display.HdrDisplay
+import me.snowmii.lumina.display.OverlayDepth
+import me.snowmii.lumina.display.PostProcessPass
+import me.snowmii.lumina.display.DisplayFrameSource
+import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.accel.features.FeatureCapture
 import me.snowmii.lumina.engine.accel.features.FeatureScene
 import me.snowmii.lumina.engine.accel.features.FeatureShapes
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
-import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.engine.requireBinding
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.Pipelines
 import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.commands.ImageTransition
+import me.snowmii.lumina.vk.commands.ResizableImage
+import me.snowmii.lumina.vk.commands.copyImage
+import me.snowmii.lumina.vk.commands.imageBarriers
 import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -36,7 +45,8 @@ import net.minecraft.world.level.material.FogType
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.joml.Vector4f
-import java.util.*
+import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VkCommandBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.log2
 
@@ -47,16 +57,23 @@ internal fun effectiveEyeInView(
     scratch: Matrix4f = Matrix4f(),
 ): Vector3f = scratch.set(baseProjection).invert().mul(renderedProjection).invert().transformPosition(target.set(0f, 0f, 0f))
 
-class LuminaRenderer {
+class LuminaRenderer : DisplayFrameSource {
     private val featureCapture = FeatureCapture()
     private val terrain = TerrainSections()
     private val features = FeatureScene(terrain.lightArena.ids)
     private val mc get() = Minecraft.getInstance()
-    private var width = 0
-    private var height = 0
-    private var targets: Target? = null
     private var frameIndex = 0
     var tracedLastFrame = false
+    @Volatile
+    var hasWorldLinear = false
+        private set
+    @Volatile
+    override var displayOutput: DisplayOutputPass? = null
+        private set
+    private val exposureState = ExposureState()
+    private var exposureMeter: ExposureMeter? = null
+    private var postProcessPass: PostProcessPass? = null
+    private var sdrOutput: ResizableImage? = null
     private val levelProjectionMatrix = Matrix4f()
     private val rainWetness = RainWetness()
     private var projectionCaptured = false
@@ -68,6 +85,59 @@ class LuminaRenderer {
     private val pendingHistoryReset = AtomicBoolean(false)
     private var referenceSnapshot: ReferenceSnapshot? = null
 
+    private val rrDisplay = RayReconstructionDisplay { command, source, _, width, height ->
+        val pass = postProcessPass ?: return@RayReconstructionDisplay
+        pass.recordToLinear(
+            command,
+            ImageBinding(source.view(), source.image(), source.format()),
+            width,
+            height,
+            exposureState.currentExposure,
+            HdrDisplay.headroomRatio(),
+            LuminaConfig.tonemapOperator.ordinal,
+            LuminaConfig.bloom.toFloat(),
+        )
+        hasWorldLinear = true
+    }
+
+    fun install() {
+        VulkanContext.onRegistered { registered ->
+            closeGpu()
+            displayOutput = DisplayOutputPass(registered)
+            DisplayOutputPass.frameSource = this
+            if (!registered.rayTracingPipelineEnabled) return@onRegistered
+            exposureMeter = ExposureMeter(registered)
+            postProcessPass = PostProcessPass(registered)
+            sdrOutput = ResizableImage(
+                registered,
+                defaultFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                usage = VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            )
+            exposureState.reset()
+        }
+    }
+
+    override fun worldLinearView(): Long = if (hasWorldLinear) postProcessPass?.worldLinear?.view ?: 0L else 0L
+
+    fun clearMainIfWorldLinear(target: RenderTarget) {
+        if (!hasWorldLinear) return
+        val color = target.colorTexture ?: return
+        clearColor(color)
+    }
+
+    fun closeGpu() {
+        hasWorldLinear = false
+        if (DisplayOutputPass.frameSource === this) DisplayOutputPass.frameSource = null
+        displayOutput?.close()
+        displayOutput = null
+        sdrOutput?.close()
+        sdrOutput = null
+        postProcessPass?.close()
+        postProcessPass = null
+        exposureMeter?.close()
+        exposureMeter = null
+    }
+
     fun isReferenceFrozen(): Boolean = referenceSnapshot?.settled == true
 
     private val scratchViewToWorld = Matrix4f()
@@ -78,6 +148,7 @@ class LuminaRenderer {
 
     fun beginWorldFrame() {
         frameIndex++
+        hasWorldLinear = false
         projectionCaptured = false
         overlayDepthRequested = false
         overlayDepthReady = false
@@ -90,9 +161,11 @@ class LuminaRenderer {
 
     fun copyOverlayDepth(target: RenderTarget): Boolean {
         if (!overlayDepthReady) return false
+        val context = VulkanContext.getCurrent() ?: return false
+        val source = HardwarePathTracer.lastOverlayDepth ?: return false
         val depth = target.depthTextureView ?: return false
         return LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_OVERLAY_DEPTH).use {
-            HardwarePathTracer.copyOverlayDepth(depth, overlayDepthJitterX, overlayDepthJitterY)
+            OverlayDepth.copyTracedDepth(context, source, depth, overlayDepthJitterX, overlayDepthJitterY)
         }
     }
 
@@ -121,8 +194,10 @@ class LuminaRenderer {
         val outputWidth = if (Lumina.dlssLoaded) DLSSIntegration.upscalingOutputWidth() else null
         val upscaling = outputWidth != null
         val directRrOutput = upscaling && replaceRaster && DLSSIntegration.rayReconstructionActive()
+        if (Lumina.dlssLoaded) DLSSIntegration.syncFrameGeneration()
         val sceneDepth = target.depthTextureView.takeIf { upscaling && replaceRaster && !directRrOutput }
-        val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
+        val renderWidth = color.getWidth(0)
+        val renderHeight = color.getHeight(0)
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
         val attributes = mc.gameRenderer.mainCamera().attributeProbe()
@@ -141,10 +216,14 @@ class LuminaRenderer {
         val frozen = snapshot?.settled == true
         val sunAngle = snapshot?.sunAngleRadians ?: liveSunAngleRadians
         val skylight = if (hasSkyLight) Skylight.at(sunAngle, liveMoonPhase) else Skylight.NO_SKYLIGHT
-        HardwarePathTracer.pollExposure()
-        LuminaExposure.update(mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND)
+        exposureMeter?.poll(exposureState)
+        val currentExposure = exposureState.update(
+            mc.deltaTracker.realtimeDeltaTicks / SharedConstants.TICKS_PER_SECOND,
+            LuminaConfig.autoExposure,
+            LuminaConfig.exposureCompensation.toFloat(),
+        )
         if (Lumina.dlssLoaded) {
-            DLSSIntegration.updateExposure(LuminaExposure.currentExposure)
+            DLSSIntegration.updateExposure(currentExposure)
         }
 
         val cameraPosition = mc.gameRenderer.mainCamera().position()
@@ -174,7 +253,6 @@ class LuminaRenderer {
             overlayDepthJitterX = 0f
             overlayDepthJitterY = 0f
         }
-        val noisy = currentTargets.view
         val materialAtlas = PbrMaterialAtlases.textureView
         val materialLookup = PbrMaterialAtlases.lookupView
         if (terrainReady && !frozen) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL).use {
@@ -197,6 +275,11 @@ class LuminaRenderer {
             (cameraPosition.y - anchor.blockY).toFloat(),
             (cameraPosition.z - anchor.blockZ).toFloat(),
         )
+        val meter = exposureMeter
+        val post = postProcessPass
+        val tonemapOperator = LuminaConfig.tonemapOperator.ordinal
+        val bloomStrength = LuminaConfig.bloom.toFloat()
+        val headroom = HdrDisplay.headroomRatio()
         val giUsed = if (materialAtlas != null && materialLookup != null) {
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GI).use {
                 HardwarePathTracer.render(
@@ -204,9 +287,8 @@ class LuminaRenderer {
                         materialAtlas = materialAtlas,
                         materialLookup = materialLookup,
                         blockAtlas = blockAtlas,
-                        output = noisy,
-                        width = width,
-                        height = height,
+                        width = renderWidth,
+                        height = renderHeight,
                         viewToWorld = scratchViewToWorld,
                         projection = levelProjectionMatrix,
                         currentSectionX = anchor.sectionX,
@@ -231,15 +313,39 @@ class LuminaRenderer {
                         closedFeatureTextures = features.drainClosedTextures(),
                         visualRevision = TerrainAccel.visualRevision(),
                         cameraInWater = mc.gameRenderer.mainCamera().getFluidInCamera() == FogType.WATER,
-                        mipBias = rasterMipBias(LuminaConfig.mipBias, upscaling, width, outputWidth ?: width),
+                        mipBias = rasterMipBias(LuminaConfig.mipBias, upscaling, renderWidth, outputWidth ?: renderWidth),
                         rainWetness = snapshot?.rainWetness ?: liveWetness,
                         waveTicks = snapshot?.waveTicks ?: liveWaveTicks,
                         upscaling = upscaling,
                     ),
                     overlayDepth = overlayDepthRequested || sceneDepth != null,
-                    copyOutput = !directRrOutput,
                     captureRadiance = ReferenceScenario.wantsRadiance(),
                     onRendered = ReferenceScenario::rendered,
+                    rrDisplay = if (directRrOutput) rrDisplay else null,
+                    onPostTrace = { commandBuffer, storageOutput, w, h ->
+                        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_EXPOSURE).use {
+                            meter?.record(commandBuffer, storageOutput, exposureState.generation)
+                        }
+                        if (replaceRaster && post != null && !directRrOutput) {
+                            LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
+                                if (upscaling) {
+                                    val sdr = sdrOutput?.ensure(commandBuffer, w, h) ?: return@use
+                                    post.recordToSdr(
+                                        commandBuffer, storageOutput,
+                                        ImageBinding(sdr.view, sdr.image, VK10.VK_FORMAT_R8G8B8A8_UNORM),
+                                        w, h, currentExposure, tonemapOperator, bloomStrength,
+                                    )
+                                    copyImageToGeneral(commandBuffer, sdr.image, requireBinding(color).image, w, h)
+                                } else {
+                                    post.recordToLinear(
+                                        commandBuffer, storageOutput, w, h,
+                                        currentExposure, headroom, tonemapOperator, bloomStrength,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onSubmitted = { token -> meter?.submitted(token) },
                 )
             }
         } else HardwarePathTracer.skipFrame("PBR material atlases are not loaded")
@@ -250,17 +356,19 @@ class LuminaRenderer {
             pendingHistoryReset.set(true)
             if (replaceRaster) clearColor(color.texture())
         } else if (replaceRaster) {
-            if (sceneDepth != null) LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_OVERLAY_DEPTH).use {
-                HardwarePathTracer.copyOverlayDepth(sceneDepth)
+            if (!directRrOutput && !upscaling && post != null) {
+                hasWorldLinear = true
             }
-            if (upscaling && consumeHistoryReset()) DLSSIntegration.requestHistoryReset()
-            if (!directRrOutput || HardwarePathTracer.lastDirectGuides == null) {
-                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use {
-                    LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
-                        compositeToMain(color, noisy)
+            if (sceneDepth != null) {
+                val context = VulkanContext.getCurrent()
+                val source = HardwarePathTracer.lastOverlayDepth
+                if (context != null && source != null) {
+                    LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_OVERLAY_DEPTH).use {
+                        OverlayDepth.copyTracedDepth(context, source, sceneDepth)
                     }
                 }
             }
+            if (upscaling && consumeHistoryReset()) DLSSIntegration.requestHistoryReset()
         }
     }
 
@@ -357,27 +465,68 @@ class LuminaRenderer {
     fun onLevelChange(newLevel: ClientLevel?) {
         referenceSnapshot = null
         tracedLastFrame = false
+        hasWorldLinear = false
         features.onLevelChange(newLevel)
-        LuminaExposure.reset()
+        exposureState.reset()
         requestHistoryReset()
         projectionCaptured = false
         terrain.onLevelChange(newLevel)
         if (newLevel == null) {
-            val hadTargets = targets != null
-            closeTargets()
-            if (hadTargets) waitForRenderPearl()
+            sdrOutput?.retire()
             FeatureShapes.clear()
             HardwarePathTracer.releaseWorldResources()
             TerrainAccel.releaseWorld(terrain)
         } else {
             HardwarePathTracer.invalidate()
-            targets?.let { clearColor(it.texture) }
             TerrainAccel.invalidate(terrain)
         }
     }
 
     private fun clearColor(texture: GpuTexture) {
-        RenderSystem.getDevice().createCommandEncoder().clearColorTexture(texture, Vector4f())
+        RenderSystem.getDevice().createCommandEncoder().clearColorTexture(texture, TRANSPARENT_CLEAR_COLOR)
+    }
+
+    private fun copyImageToGeneral(
+        commandBuffer: VkCommandBuffer,
+        source: Long,
+        destination: Long,
+        width: Int,
+        height: Int,
+    ) {
+        val anyAccess = VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT
+        commandBuffer.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            listOf(
+                ImageTransition(
+                    source, VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                ),
+                ImageTransition(
+                    destination, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    anyAccess, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                ),
+            ),
+        )
+        commandBuffer.copyImage(
+            source, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            destination, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            width, height,
+        )
+        commandBuffer.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            listOf(
+                ImageTransition(
+                    source, VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                ),
+                ImageTransition(
+                    destination, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, anyAccess,
+                ),
+            ),
+        )
     }
 
     fun waitForRenderPearl() {
@@ -390,37 +539,6 @@ class LuminaRenderer {
         repeat(submits) { encoder.submit() }
         TerrainAccel.waitForDeviceIdle()
     }
-
-    private fun compositeToMain(color: GpuTextureView, noisy: GpuTextureView) {
-        val sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST)
-        val exposureBuffer = LuminaExposure.buffer()
-        RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-            { "Lumina guide preview" }, color, Optional.empty()
-        ).use {
-            it.setPipeline(RenderSystem.getCompiledPipeline(Pipelines.PREVIEW))
-            RenderSystem.bindDefaultUniforms(it)
-            it.setUniform("ColorTexture", noisy, sampler)
-            it.setUniform("LuminaExposureSettings", exposureBuffer)
-            it.draw(3, 1, 0, 0)
-        }
-    }
-
-    private fun ensureTargets(newWidth: Int, newHeight: Int): Target {
-        val existing = targets
-        if (newWidth == width && newHeight == height && existing != null) return existing
-        closeTargets()
-        width = newWidth
-        height = newHeight
-        val newTargets = Target("NoisyColor", GpuFormat.RGBA16_FLOAT, width, height)
-        targets = newTargets
-        return newTargets
-    }
-
-    private fun closeTargets() {
-        targets?.close()
-        targets = null
-    }
-
 }
 
 private class ReferenceSnapshot(
@@ -432,23 +550,7 @@ private class ReferenceSnapshot(
     val deferred = ArrayList<() -> Unit>()
 }
 
-private class Target(label: String, format: GpuFormat, width: Int, height: Int) : AutoCloseable {
-    val texture: GpuTexture = RenderSystem.getDevice().createTexture(
-        "Lumina $label",
-        GpuTexture.USAGE_TEXTURE_BINDING or GpuTexture.USAGE_RENDER_ATTACHMENT or GpuTexture.USAGE_COPY_DST,
-        format,
-        width,
-        height,
-        1,
-        1
-    )
-    val view: GpuTextureView = RenderSystem.getDevice().createTextureView(texture)
-
-    override fun close() {
-        view.close()
-        texture.close()
-    }
-}
+internal val TRANSPARENT_CLEAR_COLOR = Vector4f(0f, 0f, 0f, 0f)
 
 internal fun rasterMipBias(enabled: Boolean, upscaling: Boolean, renderWidth: Int, displayWidth: Int): Float {
     if (!enabled || !upscaling || renderWidth <= 0 || displayWidth <= 0 || renderWidth > displayWidth) return 0f

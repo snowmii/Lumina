@@ -1,5 +1,8 @@
 package me.snowmii.lumina.frame
 
+import me.snowmii.lumina.display.DisplayOutputPass
+import me.snowmii.lumina.display.HdrDisplay
+import me.snowmii.lumina.display.WindowsHdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageTransition
@@ -7,7 +10,6 @@ import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.system.Platform
 import org.lwjgl.vulkan.VK10.*
 import org.lwjgl.vulkan.VkBufferImageCopy
@@ -23,6 +25,7 @@ import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import org.lwjgl.vulkan.VkWriteDescriptorSet
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.pow
@@ -111,7 +114,7 @@ class HdrPipelineVulkanTest {
                     )
                     assertTrue(whiteHdr <= 1.35f, "Paper-white blew up for mode=$mode h=$h: $whiteHdr")
                     assertTrue(brightHdr > 1.5f, "Curve failed to use HDR headroom for mode=$mode h=$h: $brightHdr")
-                    assertTrue(encodedBright > 1.0f, "Extended sRGB clamped bright HDR for mode=$mode h=$h: $encodedBright")
+                    assertTrue(encodedBright > 1.0f, "Linear HDR output clamped bright HDR for mode=$mode h=$h: $encodedBright")
                 } else {
                     assertTrue(encodedBright <= 1.0001f, "SDR displayColor exceeded 1.0 for mode=$mode: $encodedBright")
                 }
@@ -134,11 +137,15 @@ class HdrPipelineVulkanTest {
         withTestGpu { gpu ->
             val device = gpu.device
             val cleanup = gpu.cleanup
-            val pass = HdrOutputPass(gpu.context)
+            val pass = DisplayOutputPass(gpu.context)
             cleanup.addFirst { pass.close() }
 
-            val srcImg = GpuImage.create2D(
+            val worldImg = GpuImage.create2D(
                 device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_SAMPLED_BIT,
+            )
+            val uiSrcImg = GpuImage.create2D(
+                device, width, height, VK_FORMAT_R8G8B8A8_UNORM,
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_SAMPLED_BIT,
             )
             val pq10Dst = GpuImage.create2D(
@@ -149,38 +156,51 @@ class HdrPipelineVulkanTest {
                 device, width, height, VK_FORMAT_R8G8B8A8_UNORM,
                 VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
             )
-            cleanup.addFirst { srcImg.close() }
+            cleanup.addFirst { worldImg.close() }
+            cleanup.addFirst { uiSrcImg.close() }
             cleanup.addFirst { pq10Dst.close() }
             cleanup.addFirst { uiDst.close() }
 
-            val srcStaging = DeviceBuffer.createHostVisible(device, (width * height * 8).toLong(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+            val worldStaging = DeviceBuffer.createHostVisible(device, (width * height * 8).toLong(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+            val uiStaging = DeviceBuffer.createHostVisible(device, (width * height * 4).toLong(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
             val pq10Readback = DeviceBuffer.createHostVisible(device, (width * height * 4).toLong(), VK_BUFFER_USAGE_TRANSFER_DST_BIT)
             val uiReadback = DeviceBuffer.createHostVisible(device, (width * height * 4).toLong(), VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            cleanup.addFirst { srcStaging.close() }
+            cleanup.addFirst { worldStaging.close() }
+            cleanup.addFirst { uiStaging.close() }
             cleanup.addFirst { pq10Readback.close() }
             cleanup.addFirst { uiReadback.close() }
 
-            val srgb5x = encodeExtendedSrgb(5.0f)
-            val srcPixels = arrayOf(
+            val worldPixels = arrayOf(
                 floatArrayOf(0f, 0f, 0f, 1f),
                 floatArrayOf(1f, 1f, 1f, 1f),
-                floatArrayOf(srgb5x, srgb5x, srgb5x, 1f),
+                floatArrayOf(5f, 5f, 5f, 1f),
                 floatArrayOf(1f, 0f, 0f, 1f),
-                floatArrayOf(0f, 0f, 0f, 0f),
-                floatArrayOf(1f, 1f, 1f, 1f),
-                floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f),
+                floatArrayOf(0f, 0f, 0f, 1f),
+                floatArrayOf(0f, 0f, 0f, 1f),
+                floatArrayOf(0f, 0f, 0f, 1f),
                 floatArrayOf(0f, 0f, 0f, 1f),
             )
-            val hostSrc = MemoryUtil.memAlloc(width * height * 8).order(ByteOrder.LITTLE_ENDIAN)
-            try {
-                for (px in srcPixels) {
-                    for (c in px) hostSrc.putShort(java.lang.Float.floatToFloat16(c))
-                }
-                hostSrc.flip()
-                srcStaging.write(hostSrc)
-            } finally {
-                MemoryUtil.memFree(hostSrc)
+            val hostWorld = ByteBuffer.allocateDirect(width * height * 8).order(ByteOrder.LITTLE_ENDIAN)
+            for (px in worldPixels) {
+                for (c in px) hostWorld.putShort(java.lang.Float.floatToFloat16(c))
             }
+            hostWorld.flip()
+            worldStaging.write(hostWorld)
+
+            val uiPixels = intArrayOf(
+                0x00000000,
+                0x00000000,
+                0x00000000,
+                0x00000000,
+                0x00000000,
+                0xFFFFFFFF.toInt(),
+                0x80808080.toInt(),
+                0xFF000000.toInt(),
+            )
+            val hostUi = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (px in uiPixels) hostUi.putInt(px)
+            hostUi.flip()
+            uiStaging.write(hostUi)
 
             MemoryStack.stackPush().use { stack ->
                 val cmd = gpu.context.allocateRecordingCommandBuffer()
@@ -189,7 +209,14 @@ class HdrPipelineVulkanTest {
                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     listOf(
                         ImageTransition(
-                            srcImg.image,
+                            worldImg.image,
+                            VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_GENERAL,
+                            0,
+                            VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT,
+                        ),
+                        ImageTransition(
+                            uiSrcImg.image,
                             VK_IMAGE_LAYOUT_UNDEFINED,
                             VK_IMAGE_LAYOUT_GENERAL,
                             0,
@@ -214,10 +241,22 @@ class HdrPipelineVulkanTest {
                 val copy = VkBufferImageCopy.calloc(1, stack)
                 copy[0].imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)
                 copy[0].imageExtent().set(width, height, 1)
-                vkCmdCopyBufferToImage(cmd, srcStaging.handle(), srcImg.image, VK_IMAGE_LAYOUT_GENERAL, copy)
+                vkCmdCopyBufferToImage(cmd, worldStaging.handle(), worldImg.image, VK_IMAGE_LAYOUT_GENERAL, copy)
+                vkCmdCopyBufferToImage(cmd, uiStaging.handle(), uiSrcImg.image, VK_IMAGE_LAYOUT_GENERAL, copy)
 
-                pass.encodeToSwapchain(cmd, srcImg.view, pq10Dst.image, width, height, paperWhiteNits, dither = false)
-                pass.encodeUiPq8(cmd, srcImg.view, uiDst.view, width, height, paperWhiteNits)
+                pass.encodeToSwapchainImage(
+                    cmd,
+                    DisplayOutputPass.Mode.COMPOSITE_HDR,
+                    worldImg.view,
+                    uiSrcImg.view,
+                    pq10Dst.image,
+                    HdrDisplay.HDR_SWAPCHAIN_FORMAT,
+                    width,
+                    height,
+                    paperWhiteNits,
+                    dither = false,
+                )
+                pass.encode(cmd, DisplayOutputPass.Mode.FG_UI_HDR, uiDst.view, width, height, uiView = uiSrcImg.view, paperWhiteNits = paperWhiteNits)
 
                 cmd.imageBarriers(
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -244,47 +283,42 @@ class HdrPipelineVulkanTest {
                 gpu.context.enqueueOnEngineEncoder(cmd)
             }
 
-            val pqBuf = MemoryUtil.memAlloc(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
-            val uiBuf = MemoryUtil.memAlloc(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
-            try {
-                pq10Readback.read(pqBuf)
-                uiReadback.read(uiBuf)
-                pqBuf.rewind()
-                uiBuf.rewind()
+            val pqBuf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
+            val uiBuf = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.LITTLE_ENDIAN)
+            pq10Readback.read(pqBuf)
+            uiReadback.read(uiBuf)
+            pqBuf.rewind()
+            uiBuf.rewind()
 
-                val flippedSrcRow0Offset = width
-                val black = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 0) * 4))
-                val white = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 1) * 4))
-                val hdr5x = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 2) * 4))
-                val red709 = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 3) * 4))
+            val flippedSrcRow0Offset = width
+            val black = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 0) * 4))
+            val white = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 1) * 4))
+            val hdr5x = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 2) * 4))
+            val red709 = unpackA2B10G10R10(pqBuf.getInt((flippedSrcRow0Offset + 3) * 4))
 
-                assertEquals(0f, decodePqNits(black[0]), 0.1f)
-                assertEquals(200f, decodePqNits(white[0]), 2.5f)
-                assertEquals(200f, decodePqNits(white[1]), 2.5f)
-                assertEquals(200f, decodePqNits(white[2]), 2.5f)
-                assertEquals(1000f, decodePqNits(hdr5x[0]), 12f)
-                assertEquals(0.6274039f * 200f, decodePqNits(red709[0]), 2.5f)
-                assertEquals(0.06909729f * 200f, decodePqNits(red709[1]), 1.0f)
-                assertEquals(0.01639144f * 200f, decodePqNits(red709[2]), 0.5f)
+            assertEquals(0f, decodePqNits(black[0]), 0.1f)
+            assertEquals(200f, decodePqNits(white[0]), 2.5f)
+            assertEquals(200f, decodePqNits(white[1]), 2.5f)
+            assertEquals(200f, decodePqNits(white[2]), 2.5f)
+            assertEquals(1000f, decodePqNits(hdr5x[0]), 12f)
+            assertEquals(0.6274039f * 200f, decodePqNits(red709[0]), 2.5f)
+            assertEquals(0.06909729f * 200f, decodePqNits(red709[1]), 1.0f)
+            assertEquals(0.01639144f * 200f, decodePqNits(red709[2]), 0.5f)
 
-                val uiClear = unpackRgba8(uiBuf.getInt(0 * 4))
-                val uiWhite = unpackRgba8(uiBuf.getInt(1 * 4))
-                val uiHalf = unpackRgba8(uiBuf.getInt(2 * 4))
-                val uiBlack = unpackRgba8(uiBuf.getInt(3 * 4))
+            val uiClear = unpackRgba8(uiBuf.getInt(0 * 4))
+            val uiWhite = unpackRgba8(uiBuf.getInt(1 * 4))
+            val uiHalf = unpackRgba8(uiBuf.getInt(2 * 4))
+            val uiBlack = unpackRgba8(uiBuf.getInt(3 * 4))
 
-                assertEquals(0f, uiClear[3], 1e-4f)
-                assertEquals(0f, uiClear[0], 1e-4f)
-                val expectedPq200 = encodePq(200f)
-                assertEquals(expectedPq200, uiWhite[0], 1f / 255f + 1e-3f)
-                assertEquals(1f, uiWhite[3], 1e-4f)
-                assertEquals(expectedPq200 * 0.5f, uiHalf[0], 1f / 255f + 1e-3f)
-                assertEquals(0.5f, uiHalf[3], 1f / 255f + 1e-3f)
-                assertEquals(0f, uiBlack[0], 1e-4f)
-                assertEquals(1f, uiBlack[3], 1e-4f)
-            } finally {
-                MemoryUtil.memFree(pqBuf)
-                MemoryUtil.memFree(uiBuf)
-            }
+            assertEquals(0f, uiClear[3], 1e-4f)
+            assertEquals(0f, uiClear[0], 1e-4f)
+            val expectedPq200 = encodePq(200f)
+            assertEquals(expectedPq200, uiWhite[0], 1f / 255f + 1e-3f)
+            assertEquals(1f, uiWhite[3], 1e-4f)
+            assertEquals(expectedPq200 * 0.5f, uiHalf[0], 1f / 255f + 1e-3f)
+            assertEquals(0.5f, uiHalf[3], 1f / 255f + 1e-3f)
+            assertEquals(0f, uiBlack[0], 1e-4f)
+            assertEquals(1f, uiBlack[3], 1e-4f)
         }
     }
 
@@ -306,17 +340,13 @@ class HdrPipelineVulkanTest {
                 cleanup.addFirst { caseBuffer.close() }
                 cleanup.addFirst { resultBuffer.close() }
 
-                val hostCases = MemoryUtil.memAlloc(caseBytes.toInt()).order(ByteOrder.nativeOrder())
-                try {
-                    for (c in cases) {
-                        hostCases.putFloat(c.r).putFloat(c.g).putFloat(c.b).putFloat(c.headroom)
-                        hostCases.putInt(c.mode).putInt(0).putInt(0).putInt(0)
-                    }
-                    hostCases.flip()
-                    caseBuffer.write(hostCases)
-                } finally {
-                    MemoryUtil.memFree(hostCases)
+                val hostCases = ByteBuffer.allocateDirect(caseBytes.toInt()).order(ByteOrder.nativeOrder())
+                for (c in cases) {
+                    hostCases.putFloat(c.r).putFloat(c.g).putFloat(c.b).putFloat(c.headroom)
+                    hostCases.putInt(c.mode).putInt(0).putInt(0).putInt(0)
                 }
+                hostCases.flip()
+                caseBuffer.write(hostCases)
 
                 val bindings = VkDescriptorSetLayoutBinding.calloc(2, stack)
                 bindings[0].binding(0).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
@@ -355,15 +385,10 @@ class HdrPipelineVulkanTest {
                 val pipeLayout = handle[0]
                 cleanup.addFirst { vkDestroyPipelineLayout(device, pipeLayout, null) }
 
-                val codeBuf = MemoryUtil.memAlloc(spirv.size)
-                val shaderModule = try {
-                    codeBuf.put(spirv).flip()
-                    val modInfo = VkShaderModuleCreateInfo.calloc(stack).`sType$Default`().pCode(codeBuf)
-                    assertEquals(VK_SUCCESS, vkCreateShaderModule(device, modInfo, null, handle))
-                    handle[0]
-                } finally {
-                    MemoryUtil.memFree(codeBuf)
-                }
+                val codeBuf = ByteBuffer.allocateDirect(spirv.size).put(spirv).flip()
+                val modInfo = VkShaderModuleCreateInfo.calloc(stack).`sType$Default`().pCode(codeBuf)
+                assertEquals(VK_SUCCESS, vkCreateShaderModule(device, modInfo, null, handle))
+                val shaderModule = handle[0]
                 cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
 
                 val stage = VkPipelineShaderStageCreateInfo.calloc(stack).`sType$Default`()
@@ -386,23 +411,19 @@ class HdrPipelineVulkanTest {
                 )
                 gpu.context.enqueueOnEngineEncoder(cmd)
 
-                val readBuf = MemoryUtil.memAlloc(resultBytes.toInt()).order(ByteOrder.nativeOrder())
-                try {
-                    resultBuffer.read(readBuf)
-                    readBuf.rewind()
-                    repeat(cases.size) {
-                        val mr = readBuf.getFloat()
-                        val mg = readBuf.getFloat()
-                        val mb = readBuf.getFloat()
-                        readBuf.getFloat()
-                        val er = readBuf.getFloat()
-                        val eg = readBuf.getFloat()
-                        val eb = readBuf.getFloat()
-                        readBuf.getFloat()
-                        out += TonemapOutput(mr, mg, mb, er, eg, eb)
-                    }
-                } finally {
-                    MemoryUtil.memFree(readBuf)
+                val readBuf = ByteBuffer.allocateDirect(resultBytes.toInt()).order(ByteOrder.nativeOrder())
+                resultBuffer.read(readBuf)
+                readBuf.rewind()
+                repeat(cases.size) {
+                    val mr = readBuf.getFloat()
+                    val mg = readBuf.getFloat()
+                    val mb = readBuf.getFloat()
+                    readBuf.getFloat()
+                    val er = readBuf.getFloat()
+                    val eg = readBuf.getFloat()
+                    val eb = readBuf.getFloat()
+                    readBuf.getFloat()
+                    out += TonemapOutput(mr, mg, mb, er, eg, eb)
                 }
             }
         }
@@ -410,9 +431,6 @@ class HdrPipelineVulkanTest {
     }
 
     private companion object {
-        fun encodeExtendedSrgb(v: Float): Float =
-            if (v <= 0.0031308f) v * 12.92f else 1.055f * v.pow(1f / 2.4f) - 0.055f
-
         fun encodePq(nits: Float): Float {
             val m1 = 0.1593017578125
             val m2 = 78.84375

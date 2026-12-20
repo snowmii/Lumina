@@ -2,7 +2,6 @@ package me.snowmii.lumina.frame
 
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
-import me.snowmii.dlss.api.BeforeDlssEvaluation
 import me.snowmii.dlss.api.FgColorEncoder
 import me.snowmii.dlss.api.FrameGeneration
 import me.snowmii.dlss.api.GpuProfiling
@@ -11,6 +10,8 @@ import org.lwjgl.vulkan.VK10
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.display.HdrDisplay
+import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
@@ -34,30 +35,49 @@ internal object DLSSIntegration {
                 LuminaFrameProfiler.gpu(buffer, label)
             }
         }
-        BeforeDlssEvaluation.EVENT.register {
-            LuminaFrameProfiler.endWorld()
-            Lumina.renderWorldIfNeeded()
-        }
         RayReconstruction.guides = { HardwarePathTracer.lastDirectGuides.takeIf { Lumina.skipsWorldRaster() } }
-        HdrDisplay.onStateChanged = ::syncFrameGeneration
+        HdrDisplay.addStateListener(::syncFrameGeneration)
         syncFrameGeneration(HdrDisplay.active)
     }
 
-    private fun syncFrameGeneration(hdrActive: Boolean) {
+    private var lastSyncedHdr: Boolean? = null
+    private var lastSyncedSdrWorldLinear: Boolean? = null
+
+    fun syncFrameGeneration(hdrActive: Boolean = HdrDisplay.active) {
+        val useSdrWorldLinear = !hdrActive && LuminaConfig.enabled && RayReconstruction.enabled
+        if (lastSyncedHdr == hdrActive && lastSyncedSdrWorldLinear == useSdrWorldLinear) return
+        lastSyncedHdr = hdrActive
+        lastSyncedSdrWorldLinear = useSdrWorldLinear
         if (hdrActive) {
             FrameGeneration.hudlessFormat = HdrDisplay.HDR_SWAPCHAIN_FORMAT
             FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, src, dst, w, h ->
-                HdrDisplay.encodeFgHudless(cmd, src.view(), dst.view(), w, h)
+                val worldLinearView = Lumina.luminaRenderer.worldLinearView()
+                if (worldLinearView != 0L) {
+                    displayOutput().encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_HDR, dst.view(), w, h, worldLinearView = worldLinearView)
+                } else {
+                    displayOutput().encode(cmd, DisplayOutputPass.Mode.UI_ONLY_HDR, dst.view(), w, h, uiView = src.view())
+                }
             }
             FrameGeneration.uiEncoder = FgColorEncoder { cmd, src, dst, w, h ->
-                HdrDisplay.encodeFgUi(cmd, src.view(), dst.view(), w, h)
+                displayOutput().encode(cmd, DisplayOutputPass.Mode.FG_UI_HDR, dst.view(), w, h, uiView = src.view())
             }
         } else {
             FrameGeneration.hudlessFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM
-            FrameGeneration.hudlessEncoder = null
+            FrameGeneration.hudlessEncoder = if (useSdrWorldLinear) {
+                FgColorEncoder { cmd, src, dst, w, h ->
+                    val worldLinearView = Lumina.luminaRenderer.worldLinearView()
+                    if (worldLinearView != 0L) {
+                        displayOutput().encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_SDR, dst.view(), w, h, worldLinearView = worldLinearView)
+                    } else {
+                        displayOutput().copySrgbFlipped(cmd, src.image(), dst.image(), w, h)
+                    }
+                }
+            } else null
             FrameGeneration.uiEncoder = null
         }
     }
+
+    private fun displayOutput() = checkNotNull(Lumina.luminaRenderer.displayOutput) { "Display output pass is not created" }
 
     fun upscalingOutputWidth(): Int? {
         val runtime = ClientRuntime.active()

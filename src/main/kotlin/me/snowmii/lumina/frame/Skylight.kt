@@ -1,6 +1,6 @@
 package me.snowmii.lumina.frame
 
-import me.snowmii.lumina.engine.exposure.LuminaExposure
+import me.snowmii.lumina.display.ExposureState
 import me.snowmii.lumina.setting.LuminaConfig
 import net.minecraft.world.level.MoonPhase
 import org.joml.Vector3f
@@ -51,7 +51,7 @@ object Skylight {
      * middle grey, so exposure's lift in the dark lands the moon there instead of adding to it.
      */
     fun moonLightShare(phase: MoonPhase): Float =
-        perceivedShare(moonShare(phase)).pow(1f / (1f - LuminaExposure.DARK_ADAPTATION_STRENGTH))
+        perceivedShare(moonShare(phase)).pow(1f / (1f - ExposureState.DARK_ADAPTATION_STRENGTH))
 
     private fun perceivedShare(share: Float): Float =
         (share * (thresholdTerm(SUNLIT_GREY_NITS) / thresholdTerm(SUNLIT_GREY_NITS * share)).pow(WARD_EXPONENT)).toFloat()
@@ -74,7 +74,7 @@ private const val MOON_GEOMETRIC_ALBEDO = 0.12
 private const val PHASE_LINEAR_MAG_PER_DEGREE = 0.026
 private const val PHASE_QUARTIC_MAG = 4e-9
 private const val SUN_ILLUMINANCE_LUX = 128_000.0
-private val SUNLIT_GREY_NITS = SUN_ILLUMINANCE_LUX * LuminaExposure.MIDDLE_GREY / PI
+private val SUNLIT_GREY_NITS = SUN_ILLUMINANCE_LUX * ExposureState.MIDDLE_GREY / PI
 private const val WARD_THRESHOLD = 1.219
 private const val WARD_ADAPTATION_EXPONENT = 0.4
 private const val WARD_EXPONENT = 2.5

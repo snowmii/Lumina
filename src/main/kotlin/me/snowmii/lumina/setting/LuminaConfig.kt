@@ -9,7 +9,7 @@ import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.Emission
 import me.snowmii.lumina.engine.material.EmissiveSprites
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.frame.HdrDisplay
+import me.snowmii.lumina.display.HdrDisplay
 import net.fabricmc.loader.api.FabricLoader
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -22,7 +22,10 @@ object LuminaConfig : Settings() {
     }
 
     var enabled by setting(true) {
-        if (Lumina.dlssLoaded) DLSSIntegration.updateReferenceMode()
+        if (Lumina.dlssLoaded) {
+            DLSSIntegration.updateReferenceMode()
+            DLSSIntegration.syncFrameGeneration()
+        }
         TerrainAccel.retry()
         Lumina.luminaRenderer.tracedLastFrame = false
     }
@@ -47,16 +50,19 @@ object LuminaConfig : Settings() {
 
     var autoExposure by setting(true)
     var exposureCompensation by setting(0.0, -4.0..4.0, " EV")
-    var tonemapOperator: TonemapOperator by setting(TonemapOperator.ACES) {
-        resetHistory()
-    }
+    var tonemapOperator: TonemapOperator by setting(TonemapOperator.ACES)
     var bloom by setting(0.04, 0.0..0.2)
     var hdrEnabled by setting(true, visible = { HdrDisplay.supported }) {
+        syncHdrDisplay()
         HdrDisplay.onSettingChanged()
     }
-    var hdrManualCalibration by setting(false, visible = { HdrDisplay.active })
-    var hdrPaperWhiteNits by setting(200, 80..480, " nits", visible = { HdrDisplay.active && hdrManualCalibration })
-    var hdrPeakNits by setting(1000, 200..4000, " nits", visible = { HdrDisplay.active && hdrManualCalibration })
+    var hdrManualCalibration by setting(false, visible = { HdrDisplay.active }, onChange = ::syncHdrDisplay)
+    var hdrPaperWhiteNits by setting(200, 80..480, " nits", visible = { HdrDisplay.active && hdrManualCalibration }, onChange = ::syncHdrDisplay)
+    var hdrPeakNits by setting(1000, 200..4000, " nits", visible = { HdrDisplay.active && hdrManualCalibration }, onChange = ::syncHdrDisplay)
+
+    init {
+        syncHdrDisplay()
+    }
 
     init {
         section("light")
@@ -116,13 +122,24 @@ object LuminaConfig : Settings() {
     var timingOverlay by setting(false)
     var debugView by setting(DebugView.OFF)
 
+    private fun syncHdrDisplay() {
+        HdrDisplay.configure(
+            enabled = hdrEnabled,
+            manualCalibration = hdrManualCalibration,
+            paperWhiteNits = hdrPaperWhiteNits.toFloat(),
+            peakNits = hdrPeakNits.toFloat(),
+        )
+    }
+
     private fun resetHistory() = Lumina.luminaRenderer.requestHistoryReset()
 
     fun loadConfig() {
         val path = configFile
         if (!Files.exists(path)) return
-        runCatching { read(JsonParser.parseString(Files.readString(path)).asJsonObject) }
-            .onFailure { LoggerFactory.getLogger("lumina-config").warn("Could not load {}", path, it) }
+        runCatching {
+            read(JsonParser.parseString(Files.readString(path)).asJsonObject)
+            syncHdrDisplay()
+        }.onFailure { LoggerFactory.getLogger("lumina-config").warn("Could not load {}", path, it) }
     }
 
     fun saveConfig() {

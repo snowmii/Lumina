@@ -1,6 +1,6 @@
 package me.snowmii.lumina.frame
 
-import me.snowmii.lumina.engine.exposure.LuminaExposure
+import me.snowmii.lumina.display.ExposureState
 import net.minecraft.world.level.MoonPhase
 import kotlin.math.abs
 import kotlin.math.log2
@@ -31,10 +31,10 @@ class SkylightTest {
     @Test
     fun autoExposedMoonlightLooksAsDarkAsToAnAdaptedEye() {
         fun shown(phase: MoonPhase): Float {
-            val grey = LuminaExposure.MIDDLE_GREY * Skylight.moonLightShare(phase)
-            return grey * LuminaExposure.computeTargetExposure(grey, 0f)
+            val grey = ExposureState.MIDDLE_GREY * Skylight.moonLightShare(phase)
+            return grey * ExposureState.computeTargetExposure(log2(grey))
         }
-        val day = LuminaExposure.MIDDLE_GREY * LuminaExposure.computeTargetExposure(LuminaExposure.MIDDLE_GREY, 0f)
+        val day = ExposureState.MIDDLE_GREY * ExposureState.computeTargetExposure(log2(ExposureState.MIDDLE_GREY))
         assertTrue(abs(log2(shown(MoonPhase.FULL_MOON) / day) - FULL_MOON_SEEN_STOPS) < 0.3)
         assertTrue(shown(MoonPhase.FULL_MOON) > shown(MoonPhase.FIRST_QUARTER))
         assertTrue(shown(MoonPhase.FIRST_QUARTER) > shown(MoonPhase.WAXING_CRESCENT))

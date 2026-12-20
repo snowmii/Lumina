@@ -7,12 +7,8 @@ const int TONEMAP_KHRONOS_NEUTRAL = 5;
 const int TONEMAP_AGX = 6;
 const int TONEMAP_LINEAR = 7;
 
-vec3 compressHighlights(vec3 radiance, float exposure) {
-    if (any(isnan(radiance)) || any(isinf(radiance))) return vec3(0.0);
-    vec3 color = max(radiance, vec3(0.0)) * max(exposure, 1.0e-4);
-    float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    return lum <= 0.3 ? color : color * ((0.3 + 0.15 * log(1.0 + (lum - 0.3) / 0.15)) / lum);
-}
+const float NEUTRAL_COMPRESSION_START = 0.8;
+const float NEUTRAL_DESATURATION = 0.15;
 
 vec3 log2Shoulder(vec3 u, float dy, float dx, float slope) {
     float ux = dy / slope;
@@ -30,12 +26,11 @@ vec3 filmicHdr(vec3 c, vec3 toe, float log2MidY, float slope, float r) {
     return mix(toe, shoulder, greaterThan(c, vec3(0.18)));
 }
 
-vec3 acesSdr(vec3 c) {
-    c = max(c, vec3(0.0));
-    return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+vec3 acesToe(vec3 v) {
+    return clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0);
 }
 
-vec3 acesHdr(vec3 c, float r) {
+vec3 aces(vec3 c, float r) {
     const mat3 ACES_IN = mat3(
         0.59719, 0.07600, 0.02840,
         0.35458, 0.90834, 0.13383,
@@ -47,7 +42,7 @@ vec3 acesHdr(vec3 c, float r) {
         -0.07367, -0.00605,  1.07602
     );
     vec3 v = max(ACES_IN * c, vec3(0.0));
-    vec3 mapped = filmicHdr(v, acesSdr(v), -1.905622, 1.126336, r);
+    vec3 mapped = filmicHdr(v, acesToe(v), -1.905622, 1.126336, r);
     return clamp(ACES_OUT * mapped, 0.0, r);
 }
 
@@ -91,12 +86,12 @@ vec3 toneMap(vec3 c, int op, float r) {
     if (op == TONEMAP_KHRONOS_NEUTRAL) {
         float x = min(c.r, min(c.g, c.b));
         c -= x < 0.08 ? x - 6.25 * x * x : 0.04;
-        float startCompression = 0.8 * r - 0.04;
+        float startCompression = NEUTRAL_COMPRESSION_START * r - 0.04;
         float peak = max(c.r, max(c.g, c.b));
         if (peak < startCompression) return max(c, vec3(0.0));
         float d = r - startCompression;
         float np = r - (d * d) / (peak + d - startCompression);
-        return clamp(mix(c * (np / peak), vec3(np), 1.0 - 1.0 / (0.15 * (peak - np) / r + 1.0)), 0.0, r);
+        return clamp(mix(c * (np / peak), vec3(np), 1.0 - 1.0 / (NEUTRAL_DESATURATION * (peak - np) / r + 1.0)), 0.0, r);
     }
     if (op == TONEMAP_AGX) {
         const mat3 AGX_IN = mat3(
@@ -125,22 +120,19 @@ vec3 toneMap(vec3 c, int op, float r) {
         return pow(clamp(AGX_OUT * x, 0.0, maxGamma), vec3(2.2));
     }
     if (op == TONEMAP_LINEAR) return clamp(c, 0.0, r);
-    return r <= 1.0001 ? acesSdr(c) : acesHdr(c, r);
+    return aces(c, r);
 }
 
-vec3 displayColor(vec3 radiance, float exposure, int op, ivec2 pixel, float headroom) {
+vec3 toneMapLinear(vec3 radiance, float exposure, int op, float headroom) {
+    if (any(isnan(radiance)) || any(isinf(radiance))) return vec3(0.0);
     float r = max(headroom, 1.0);
-    vec3 color;
-    if (op == TONEMAP_ACES && r <= 1.0001) {
-        color = acesSdr(compressHighlights(radiance, exposure));
-    } else if (any(isnan(radiance)) || any(isinf(radiance))) {
-        color = vec3(0.0);
-    } else {
-        color = toneMap(max(radiance, vec3(0.0)) * (exposure > 0.0 ? exposure : 1.0), op, r);
-    }
-    color = max(color, vec3(0.0));
+    vec3 exposed = max(radiance, vec3(0.0)) * (exposure > 0.0 ? exposure : 1.0);
+    return max(toneMap(exposed, op, r), vec3(0.0));
+}
+
+vec3 displayColorSdr(vec3 radiance, float exposure, int op, ivec2 pixel) {
+    vec3 color = toneMapLinear(radiance, exposure, op, 1.0);
     vec3 srgb = mix(1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, color * 12.92, lessThanEqual(color, vec3(0.0031308)));
-    if (r > 1.0001) return max(srgb, vec3(0.0));
     float dither = fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715))));
     return clamp(srgb + (dither - 0.5) / 255.0, 0.0, 1.0);
 }

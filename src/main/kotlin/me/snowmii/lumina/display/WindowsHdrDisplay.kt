@@ -1,4 +1,4 @@
-package me.snowmii.lumina.frame
+package me.snowmii.lumina.display
 
 import org.lwjgl.sdl.SDLProperties
 import org.lwjgl.sdl.SDLVideo
@@ -334,8 +334,7 @@ internal object WindowsHdrDisplay {
 
     private fun comRelease(comObject: MemorySegment) {
         val release = comMethod(comObject, VTABLE_RELEASE, FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
-        @Suppress("UNUSED_VARIABLE")
-        val ignored = release.invokeExact(comObject) as Int
+        release.invokeExact(comObject) as Int
     }
 
     private fun downcall(lookup: SymbolLookup?, name: String, descriptor: FunctionDescriptor): MethodHandle? =

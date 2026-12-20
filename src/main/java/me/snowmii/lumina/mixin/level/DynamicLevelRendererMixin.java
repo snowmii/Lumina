@@ -1,13 +1,12 @@
 package me.snowmii.lumina.mixin.level;
 
-import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
-import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.display.WorldOverlays;
 import me.snowmii.lumina.frame.DLSSIntegration;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker;
@@ -20,27 +19,17 @@ import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.gizmos.SimpleGizmoCollector;
-import net.minecraft.util.Util;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 
-import java.util.Optional;
-import java.util.OptionalDouble;
-
 @Mixin(LevelRenderer.class)
 public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer {
-    /**
-     * Reversed-Z far plane; vanilla clears the always-on-top depth to this.
-     */
-    @Unique
-    private static final double LUMINA$FAR_DEPTH = 0.0;
     @Shadow
     @Final
     private GameRenderer gameRenderer;
@@ -122,15 +111,7 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         if (LuminaConfig.INSTANCE.getFloatingTextMode() == FloatingTextMode.RASTERIZED) {
             lumina$submitFloatingText((LevelRenderer) (Object) this, pose, levelRenderState, submitNodeStorage);
         }
-        var standard = new DrawableGizmoPrimitives();
-        var onTop = new DrawableGizmoPrimitives();
-        long now = Util.getMillis();
-        for (var gizmo : renderThreadGizmos.drainGizmos()) {
-            gizmo.gizmo().emit(gizmo.isAlwaysOnTop() ? onTop : standard, gizmo.getAlphaMultiplier(now));
-        }
-        standard.submit(submitNodeStorage, levelRenderState.cameraRenderState, false);
-        onTop.submit(submitNodeStorage, levelRenderState.cameraRenderState, true);
-        lumina$hasOnTopGizmos = !onTop.isEmpty();
+        lumina$hasOnTopGizmos = WorldOverlays.submitGizmos(renderThreadGizmos, submitNodeStorage, levelRenderState.cameraRenderState);
     }
 
     @Unique
@@ -167,43 +148,17 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         lumina$overlayFrame = null;
         lumina$overlayProjection = null;
         if (frame == null) return;
-        try (frame) {
-            if (target.getColorTextureView() == null || !Lumina.luminaRenderer.copyOverlayDepth(target)) return;
-            var view = RenderSystem.getModelViewStack();
-            var previousFog = RenderSystem.getShaderFog();
-            var previousProjection = RenderSystem.getProjectionMatrixBuffer();
-            var previousProjectionType = RenderSystem.getProjectionType();
-            view.pushMatrix().mul(camera.viewRotationMatrix);
-            RenderSystem.setShaderFog(fog);
-            if (projection != null) RenderSystem.setProjectionMatrix(projection, ProjectionType.PERSPECTIVE);
-            try {
-                var descriptor = RenderPassDescriptor.builder(() -> "Lumina world overlays")
-                    .withColorAttachment(target.getColorTextureView())
-                    .withDepthAttachment(target.getDepthTextureView())
-                    .build();
-                try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor)) {
-                    RenderSystem.bindDefaultUniforms(pass);
-                    frame.executeSolid(pass);
-                    frame.executeTranslucent(pass);
-                    frame.executeTranslucentAfterTerrain(pass);
-                }
-                if (frame.hasAnySeeThrough() && (!Lumina.dlssLoaded || !DLSSIntegration.renderNativeSeeThrough(target, frame))) {
-                    executeSeeThrough(frame, target);
-                }
-                if (lumina$hasOnTopGizmos) {
-                    try (var pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                        () -> "Lumina always-on-top overlays", target.getColorTextureView(), Optional.empty(),
-                        target.getDepthTextureView(), OptionalDouble.of(LUMINA$FAR_DEPTH))) {
-                        RenderSystem.bindDefaultUniforms(pass);
-                        frame.executeAlwaysOnTop(pass);
-                    }
-                }
-            } finally {
-                if (projection != null) RenderSystem.setProjectionMatrix(previousProjection, previousProjectionType);
-                RenderSystem.setShaderFog(previousFog);
-                view.popMatrix();
-            }
-        }
+        WorldOverlays.draw(
+            frame,
+            target,
+            camera,
+            fog,
+            projection,
+            lumina$hasOnTopGizmos,
+            () -> Lumina.luminaRenderer.copyOverlayDepth(target),
+            Lumina.dlssLoaded ? DLSSIntegration::renderNativeSeeThrough : null,
+            this::executeSeeThrough
+        );
     }
 
     @Unique

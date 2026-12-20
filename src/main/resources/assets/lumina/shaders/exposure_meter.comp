@@ -1,22 +1,36 @@
 #version 460
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 4, rgba16f) uniform readonly image2D sceneRadiance;
-layout(set = 0, binding = 5, std430) writeonly buffer MeterSamples { float logLuminance[]; };
+layout(constant_id = 0) const int PASS = 0;
 
-const ivec2 METER_SIZE = ivec2(64, 36);
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D sceneRadiance;
+layout(set = 0, binding = 1, std430) buffer MeterHistogram { uvec2 bins[256]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MeterResult { float log2Luminance; };
+
+const int PASS_HISTOGRAM = 0;
 const uint THREADS = gl_WorkGroupSize.x * gl_WorkGroupSize.y;
-const float SMALLEST_HALF = exp2(-24.0);
+const uint HISTOGRAM_BINS = 256u;
+const uint BINS_PER_LANE = HISTOGRAM_BINS / THREADS;
+const float MIN_LOG_LUMINANCE = -24.0;
+const float MAX_LOG_LUMINANCE = 16.0;
+const float LOG_RANGE = MAX_LOG_LUMINANCE - MIN_LOG_LUMINANCE;
+const float SMALLEST_HALF = exp2(MIN_LOG_LUMINANCE);
+const float CENTER_WEIGHT = 0.6;
+const float CENTER_SIGMA = 0.2;
+const float TRIM_FRACTION = 0.05;
+const float WEIGHT_SCALE = 16384.0;
 
 shared float tileSum[THREADS];
 shared uint tileCount[THREADS];
+shared uint prefixWeight[THREADS];
+shared float reduceSum[THREADS];
 
-void main() {
+void buildHistogram() {
     ivec2 cell = ivec2(gl_WorkGroupID.xy);
-    if (any(greaterThanEqual(cell, METER_SIZE))) return;
+    ivec2 meterSize = ivec2(gl_NumWorkGroups.xy);
 
     ivec2 size = imageSize(sceneRadiance);
-    ivec2 origin = (cell * size) / METER_SIZE;
-    ivec2 end = min(max(((cell + 1) * size) / METER_SIZE, origin + 1), size);
+    ivec2 origin = (cell * size) / meterSize;
+    ivec2 end = min(max(((cell + 1) * size) / meterSize, origin + 1), size);
 
     float sum = 0.0;
     uint count = 0u;
@@ -42,8 +56,79 @@ void main() {
         barrier();
     }
 
-    if (i == 0u) {
-        float mean = tileCount[0] > 0u ? tileSum[0] / float(tileCount[0]) : 0.0;
-        logLuminance[cell.y * METER_SIZE.x + cell.x] = log2(max(mean, SMALLEST_HALF));
+    if (i == 0u && tileCount[0] > 0u) {
+        float mean = tileSum[0] / float(tileCount[0]);
+        float logLum = clamp(log2(max(mean, SMALLEST_HALF)), MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE);
+        float logOffset = logLum - MIN_LOG_LUMINANCE;
+        vec2 d = (vec2(cell) + 0.5) / vec2(meterSize) - 0.5;
+        float gauss = exp(-dot(d, d) / (2.0 * CENTER_SIGMA * CENTER_SIGMA));
+        float w = (1.0 - CENTER_WEIGHT) + CENTER_WEIGHT * gauss;
+        uint bin = uint(clamp(int(logOffset * (float(HISTOGRAM_BINS) / LOG_RANGE)), 0, int(HISTOGRAM_BINS) - 1));
+        atomicAdd(bins[bin].x, uint(round(w * WEIGHT_SCALE)));
+        atomicAdd(bins[bin].y, uint(round(w * logOffset * WEIGHT_SCALE)));
+    }
+}
+
+void reduceHistogram() {
+    uint lane = gl_LocalInvocationIndex;
+    uint baseBin = lane * BINS_PER_LANE;
+    uvec2 localBins[BINS_PER_LANE];
+    uint laneWeight = 0u;
+    for (uint k = 0u; k < BINS_PER_LANE; ++k) {
+        uvec2 entry = bins[baseBin + k];
+        bins[baseBin + k] = uvec2(0u);
+        localBins[k] = entry;
+        laneWeight += entry.x;
+    }
+
+    prefixWeight[lane] = laneWeight;
+    barrier();
+
+    for (uint offset = 1u; offset < THREADS; offset <<= 1u) {
+        uint add = lane >= offset ? prefixWeight[lane - offset] : 0u;
+        barrier();
+        prefixWeight[lane] += add;
+        barrier();
+    }
+
+    float total = float(prefixWeight[THREADS - 1u]);
+    float baseWeight = lane > 0u ? float(prefixWeight[lane - 1u]) : 0.0;
+    float lo = total * TRIM_FRACTION;
+    float hi = total - lo;
+    float cursor = baseWeight;
+    float laneLogSum = 0.0;
+    for (uint k = 0u; k < BINS_PER_LANE; ++k) {
+        float bw = float(localBins[k].x);
+        if (bw > 0.0) {
+            float overlap = min(cursor + bw, hi) - max(cursor, lo);
+            if (overlap > 0.0) {
+                laneLogSum += overlap * (float(localBins[k].y) / bw);
+            }
+            cursor += bw;
+        }
+    }
+
+    reduceSum[lane] = laneLogSum;
+    barrier();
+
+    for (uint stride = THREADS / 2u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) {
+            reduceSum[lane] += reduceSum[lane + stride];
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        log2Luminance = hi > lo
+            ? MIN_LOG_LUMINANCE + reduceSum[0] / (hi - lo)
+            : uintBitsToFloat(0x7FC00000u);
+    }
+}
+
+void main() {
+    if (PASS == PASS_HISTOGRAM) {
+        buildHistogram();
+    } else {
+        reduceHistogram();
     }
 }

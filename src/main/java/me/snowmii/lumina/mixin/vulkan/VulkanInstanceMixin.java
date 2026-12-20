@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import java.util.Set;
 
 @Mixin(VulkanInstance.class)
-public abstract class VulkanInstanceHdrMixin {
+public abstract class VulkanInstanceMixin {
     @WrapOperation(
         method = "<init>",
         at = @At(

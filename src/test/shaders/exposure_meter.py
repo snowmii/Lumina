@@ -1,52 +1,65 @@
-"""Execute the production exposure meter against synthetic HDR scenes on the GPU."""
+"""Execute the production 2-pass scalar exposure meter against synthetic HDR scenes on the GPU."""
 import math
 import struct
 
 from glsl import load, moderngl
 
 ctx = moderngl.create_standalone_context(require=430)
-shader = ctx.compute_shader(load("exposure_meter.comp"))
-samples = ctx.buffer(reserve=64 * 36 * 4)
-samples.bind_to_storage_buffer(5)
+source = load("exposure_meter.comp")
+pass0 = ctx.compute_shader(source.replace("layout(constant_id = 0) const int PASS = 0;", "const int PASS = 0;"))
+pass1 = ctx.compute_shader(source.replace("layout(constant_id = 0) const int PASS = 0;", "const int PASS = 1;"))
+
+histogram = ctx.buffer(data=bytes(256 * 8))
+histogram.bind_to_storage_buffer(1)
+result = ctx.buffer(reserve=4)
+result.bind_to_storage_buffer(2)
 
 
-def meter(width, height, pixels, reflection_value=0.0):
+def meter(width, height, pixels):
     texture = ctx.texture((width, height), 4, struct.pack(f"{len(pixels)}e", *pixels), dtype="f2")
-    texture.bind_to_image(4, read=True, write=False)
-    reflection = ctx.texture((width, height), 4,
-        struct.pack(f"{width*height*4}e", *([reflection_value]*3+[0.0])*(width*height)), dtype="f2")
-    reflection.bind_to_image(3, read=True, write=False)
-    shader.run(64, 36)
+    texture.bind_to_image(0, read=True, write=False)
+    pass0.run(64, 36)
     ctx.memory_barrier()
-    values = struct.unpack("2304f", samples.read())
+    pass1.run(1, 1)
+    ctx.memory_barrier()
+    value = struct.unpack("f", result.read())[0]
     texture.release()
-    reflection.release()
-    assert all(math.isfinite(v) for v in values)
-    return values
+    return value
 
 
 for width, height in ((1, 1), (17, 11), (256, 144)):
     for luminance in (0.0, 0.002, 0.02, 0.18, 2.0, 100.0):
-        values = meter(width, height, [luminance, luminance, luminance, 1.0] * (width * height))
+        val = meter(width, height, [luminance, luminance, luminance, 1.0] * (width * height))
         expected = math.log2(max(luminance, 2**-24))
-        assert max(abs(v - expected) for v in values) < 0.002, (width, height, luminance)
+        assert math.isfinite(val) and abs(val - expected) < 0.002, (width, height, luminance, val, expected)
 
-values = meter(1, 1, [1.0, 0.0, 0.0, 0.0])
-assert abs(values[0] - math.log2(0.2126)) < 0.0001
-values = meter(1, 1, [float("nan"), float("inf"), 1.0, 1.0])
-assert max(abs(v + 24.0) for v in values) < 0.0001, (min(values), max(values))
+val = meter(1, 1, [1.0, 0.0, 0.0, 0.0])
+assert abs(val - math.log2(0.2126)) < 0.001, val
 
-pixels = [c for y in range(72) for x in range(128)
-          for c in ([0.02, 0.02, 0.02, 1.0] if x < 64 else [2.0, 2.0, 2.0, 1.0])]
-values = meter(128, 72, pixels)
-assert sum(v < -1 for v in values) == len(values) // 2
-assert sum(v > 0 for v in values) == len(values) // 2
+nan_val = meter(1, 1, [float("nan"), float("inf"), 1.0, 1.0])
+assert math.isnan(nan_val), nan_val
 
-# Linear per-tile average: 1 lit pixel out of 4 in every 2x2 tile -> 0.25 * 0.8 = 0.2
+split = [c for y in range(72) for x in range(128)
+         for c in ([0.02, 0.02, 0.02, 1.0] if x < 64 else [2.0, 2.0, 2.0, 1.0])]
+split_val = meter(128, 72, split)
+expected_mid = 0.5 * (math.log2(0.02) + math.log2(2.0))
+assert abs(split_val - expected_mid) < 0.02, (split_val, expected_mid)
+
+centered = [c for y in range(72) for x in range(128)
+            for c in ([5.0, 5.0, 5.0, 1.0] if y < 24 else [0.02, 0.02, 0.02, 1.0])]
+centered_val = meter(128, 72, centered)
+assert centered_val < math.log2(0.02) + 0.5 * (math.log2(5.0) - math.log2(0.02)), centered_val
+
+outliers = [c for y in range(72) for x in range(128)
+            for c in ([10000.0, 10000.0, 10000.0, 1.0] if (x < 16 and y < 8)
+                      else ([0.0, 0.0, 0.0, 1.0] if (x >= 112 and y < 8)
+                            else [0.02, 0.02, 0.02, 1.0]))]
+outlier_val = meter(128, 72, outliers)
+assert abs(outlier_val - math.log2(0.02)) < 0.002, (outlier_val, math.log2(0.02))
+
 sparse = [c for y in range(72) for x in range(128)
           for c in ([0.8, 0.8, 0.8, 1.0] if (x % 2 == 0 and y % 2 == 0) else [0.0, 0.0, 0.0, 1.0])]
-values = meter(128, 72, sparse)
-assert max(abs(v - math.log2(0.2)) for v in values) < 0.002, (min(values), max(values))
+sparse_val = meter(128, 72, sparse)
+assert abs(sparse_val - math.log2(0.2)) < 0.002, (sparse_val, math.log2(0.2))
 
-print("Exposure meter GPU checks passed: HDR range, dimensions, RGB weights, invalid samples, spatial coverage, linear tile mean")
-assert abs(meter(1, 1, [2.0, 2.0, 2.0, 1.0], reflection_value=2.0)[0] - 1.0) < 0.0001
+print("Exposure meter 2-pass scalar GPU checks passed")

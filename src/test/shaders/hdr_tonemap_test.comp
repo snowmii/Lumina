@@ -28,8 +28,8 @@ void main() {
     TonemapCase c = cases[i];
     vec3 color = c.colorAndHeadroom.rgb;
     float headroom = c.colorAndHeadroom.w;
-    vec3 mapped = toneMap(color, c.mode, headroom);
-    vec3 encoded = displayColor(color, 1.0, c.mode, ivec2(0), headroom);
+    vec3 mapped = toneMapLinear(color, 1.0, c.mode, headroom);
+    vec3 encoded = headroom > 1.0001 ? mapped : displayColorSdr(color, 1.0, c.mode, ivec2(0));
     results[i].mapped = vec4(mapped, 0.0);
     results[i].encoded = vec4(encoded, 0.0);
 }

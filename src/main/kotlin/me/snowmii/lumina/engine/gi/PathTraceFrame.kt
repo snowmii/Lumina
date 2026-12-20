@@ -10,7 +10,6 @@ data class PathTraceFrame(
     val materialAtlas: GpuTextureView,
     val materialLookup: GpuTextureView,
     val blockAtlas: GpuTextureView,
-    val output: GpuTextureView,
     val width: Int,
     val height: Int,
     val viewToWorld: Matrix4f,
