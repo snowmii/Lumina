@@ -80,6 +80,7 @@ object LuminaConfig : Settings() {
     var samplesPerPixel by setting(1, 1..16, onChange = ::resetHistory)
     var russianRoulette by setting(true, onChange = ::resetHistory)
     var irradianceCache by setting(true, onChange = ::resetHistory)
+    var cacheTolerance by setting(0.10, 0.02..0.50, visible = { irradianceCache })
     var reflectionGuides by setting(ReflectionGuideMode.FRESNEL, onChange = ::resetHistory)
     var mipBias by setting(true, onChange = ::resetHistory)
 
@@ -90,7 +91,7 @@ object LuminaConfig : Settings() {
     var neeAt by setting(true, onChange = ::resetHistory)
     var neeMaxBounce by setting(1, 0..3, visible = { neeAt })
     var cellTrainingInterval by setting(8, 1..64, powersOfTwo = true, visible = { neeAt }, onChange = ::resetHistory)
-    var cellTolerance by setting(0.10, 0.02..0.50, visible = { neeAt })
+    var globalDiscoveryFloor by setting(0.10, 0.02..0.50, visible = { neeAt })
 
     init {
         section("surfaces")

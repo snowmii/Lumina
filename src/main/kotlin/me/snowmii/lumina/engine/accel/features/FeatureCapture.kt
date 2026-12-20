@@ -311,8 +311,12 @@ internal class FeatureCapture {
             index, cutout = cutout, grayscale = matFlags and MAT_GRAYSCALE != 0,
             translucent = translucent, materialTextures = tex.hasMaterialTextures(index),
         )
-        return ResolvedCaptureMaterial(view, base, base?.copy(flags = TerrainLayout.VERTEX_ALPHA_FLAG), topology, matFlags)
-            .also { resolvedMaterials[type] = it }
+        val alphaBase = base?.copy(flags = TerrainLayout.VERTEX_ALPHA_FLAG)
+        return ResolvedCaptureMaterial(
+            view, base, alphaBase,
+            base?.copy(directRadiance = true), alphaBase?.copy(directRadiance = true),
+            topology, matFlags,
+        ).also { resolvedMaterials[type] = it }
     }
 
     private fun selectRenderType(type: RenderType, extraEmission: Float = 0f): VertexConsumer =
@@ -328,8 +332,8 @@ internal class FeatureCapture {
         val emission = if (light > 0f) light else glow(matFlags)
         val direct = light == 0f && (emission > 0f || text)
         val consumer = sink.select(
-            material = resolved.material?.let { if (direct) it.copy(directRadiance = true) else it },
-            alphaMaterial = resolved.alphaMaterial?.let { if (direct) it.copy(directRadiance = true) else it },
+            material = if (direct) resolved.directMaterial else resolved.material,
+            alphaMaterial = if (direct) resolved.directAlphaMaterial else resolved.alphaMaterial,
             surfaceOffset = matFlags and MAT_SURFACE_OFFSET != 0,
             emissionLevel = emission,
             topology = resolved.topology,
@@ -373,14 +377,34 @@ internal class FeatureCapture {
         matrix: Matrix4fc, groups: List<ItemShapeGroup>, foil: ItemStackRenderState.FoilType, tintLayers: IntArray,
     ): Boolean {
         if (!FeatureShapes.isAffine(matrix)) return false
+        fun resolveMaterial(resolved: ResolvedCaptureMaterial, color: Int, direct: Boolean): FeatureMaterial? {
+            val opaque = ARGB.alpha(color) == CHANNEL_MAX
+            return if (direct) {
+                if (opaque) resolved.directMaterial else resolved.directAlphaMaterial ?: resolved.directMaterial
+            } else {
+                if (opaque) resolved.material else resolved.alphaMaterial ?: resolved.material
+            }
+        }
+        if (groups.size == 1) {
+            val group = groups[0]
+            val resolved = captureMaterial(group.renderType(foil))
+            val color = tintLayers.getOrElse(group.tintIndex) { -1 }
+            val light = sourceLight(resolved.flags, group.radiance)
+            val emission = if (light > 0f) light else glow(resolved.flags)
+            val material = resolveMaterial(resolved, color, light == 0f && emission > 0f) ?: return true
+            if (resolved.topology != PrimitiveTopology.QUADS ||
+                resolved.flags and (MAT_SURFACE_OFFSET or MAT_WRAP_V or MAT_GRAYSCALE or MAT_TEXT_PIPELINE) != 0 ||
+                !FeatureShapes.posesAs(material, emission)
+            ) return false
+            sink.placeShape(group.shape, matrix, material, color, emission)
+            return true
+        }
         for (pass in 0..1) for (group in groups) {
             val resolved = captureMaterial(group.renderType(foil))
             val color = tintLayers.getOrElse(group.tintIndex) { -1 }
             val light = sourceLight(resolved.flags, group.radiance)
             val emission = if (light > 0f) light else glow(resolved.flags)
-            val baseMaterial = (if (ARGB.alpha(color) == CHANNEL_MAX) resolved.material else resolved.alphaMaterial ?: resolved.material) ?: continue
-            val direct = light == 0f && emission > 0f
-            val material = if (direct) baseMaterial.copy(directRadiance = true) else baseMaterial
+            val material = resolveMaterial(resolved, color, light == 0f && emission > 0f) ?: continue
             if (pass == 0) {
                 if (resolved.topology != PrimitiveTopology.QUADS ||
                     resolved.flags and (MAT_SURFACE_OFFSET or MAT_WRAP_V or MAT_GRAYSCALE or MAT_TEXT_PIPELINE) != 0 ||
@@ -544,7 +568,6 @@ internal class FeatureCapture {
                 )
                 reader.`lumina$forEachParticle`(layer, particleCollector)
             }
-            lastRenderType = null
         }
     }
 
@@ -606,8 +629,13 @@ internal class FeatureCapture {
     }
 
     private class ResolvedCaptureMaterial(
-        val view: GpuTextureView?, val material: FeatureMaterial?, val alphaMaterial: FeatureMaterial?,
-        val topology: PrimitiveTopology, val flags: Int,
+        val view: GpuTextureView?,
+        val material: FeatureMaterial?,
+        val alphaMaterial: FeatureMaterial?,
+        val directMaterial: FeatureMaterial?,
+        val directAlphaMaterial: FeatureMaterial?,
+        val topology: PrimitiveTopology,
+        val flags: Int,
     )
 
     companion object {
@@ -631,7 +659,7 @@ internal class FeatureCapture {
         private const val NAMETAG_BACKGROUND_OPACITY = 0.25f
         private const val NAMETAG_BACKGROUND_RGB = 0
         private val portalTint = ARGB.colorFromFloat(1f, 0.022087f, 0.098399f, 0.110818f)
-        private val skippedCapture = ResolvedCaptureMaterial(null, null, null, PrimitiveTopology.QUADS, MAT_SKIP)
+        private val skippedCapture = ResolvedCaptureMaterial(null, null, null, null, null, PrimitiveTopology.QUADS, MAT_SKIP)
         private val pipelineFlags = Reference2IntOpenHashMap<RenderPipeline>().apply {
             defaultReturnValue(0)
             put(RenderPipelines.GLINT, MAT_SKIP); put(RenderPipelines.WATER_MASK, MAT_SKIP); put(RenderPipelines.OIT_WATER_MASK, MAT_SKIP)
@@ -645,7 +673,6 @@ internal class FeatureCapture {
             put(RenderPipelines.BEACON_BEAM_OPAQUE, MAT_WRAP_V)
             put(RenderPipelines.BEACON_BEAM_TRANSLUCENT, MAT_WRAP_V)
             put(RenderPipelines.END_CRYSTAL_BEAM, MAT_WRAP_V)
-            put(RenderPipelines.CRUMBLING, MAT_CUTOUT or MAT_SURFACE_OFFSET)
         }
         private val active = ThreadLocal<FeatureCapture>()
 

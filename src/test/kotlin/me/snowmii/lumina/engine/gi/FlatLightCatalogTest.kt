@@ -28,7 +28,12 @@ class FlatLightCatalogTest {
             cutout = false, thin = false, faceFlags = 0, cornerRainReach = 0)
     }
 
-    private fun arena() = StaticLightArena(LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT))
+    private fun arena(ids: StaticLightIds = StaticLightIds()) = StaticLightArena(ids)
+
+    private fun StaticLightArena.lightIds(key: Long = section) = sections[key]!!.lightIds.toList()
+
+    private fun lightsAt(vararg xs: Int) =
+        SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { xs.forEach { face(it) } }.borrowHw()))
 
     @Test
     fun eachGlowingBlockIsOneLightItsTrianglesPointAt() {
@@ -41,93 +46,95 @@ class FlatLightCatalogTest {
         assertEquals((0..2).map { origin.offset(it, 0, 0) }, lights.lights.map { it.origin })
         assertEquals(listOf(2, 1, 1), lights.lights.map { it.quadCount })
 
-        val base = arena().replace(section, lights)
+        arena().replace(section, lights)
         val expected = listOf(0, 0, 1, 1, 2, 2, 0, 0)
         for (triangle in 0 until accel.triangleCount) {
             val ordinal = TriangleRecord.emitterOrdinal(accel.attrs, accel.recordOffset(triangle))
-            assertEquals(base + expected[triangle], base + ordinal - 1)
+            assertEquals(expected[triangle], ordinal - 1)
         }
     }
 
     @Test
-    fun arenasSharingSlotsNeverHandOutTheSameId() {
-        val slots = LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT)
-        val terrain = StaticLightArena(slots)
-        val features = StaticLightArena(slots)
-        val lights = SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { face(0) }.borrowHw()))
+    fun theSectionMapBlockListsLightIdsByOrdinal() {
+        val ids = StaticLightIds()
+        val arena = arena(ids)
+        val lightBase = arena.replace(section, lightsAt(0, 2, 4))
+        val block = arena.sections[section]!!.mapBlock
+        assertEquals(block.first + 1, lightBase)
+        assertEquals(3, arena.lightIds().distinct().size)
+        assertTrue(arena.lightIds().all { it >= FIRST_STATIC_LIGHT })
+    }
+
+    @Test
+    fun arenasSharingIdsNeverHandOutTheSameLightOrMapBlock() {
+        val ids = StaticLightIds()
+        val terrain = arena(ids)
+        val features = arena(ids)
+        val lights = lightsAt(0)
         val a = terrain.replace(section, lights)
         val b = features.replace(section, lights)
         assertTrue(a != b)
-        assertContentEquals(intArrayOf(a, b), slots.active.toIntArray())
+        assertContentEquals(terrain.lightIds() + features.lightIds(), ids.slots.active.toIntArray().toList())
     }
 
     @Test
     fun removedLightsAreReleasedUntilTheirIdIsReused() {
-        val arena = arena()
-        val lights = SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { face(0) }.borrowHw()))
-        val id = arena.replace(section, lights)
+        val ids = StaticLightIds()
+        val arena = arena(ids)
+        val lights = lightsAt(0)
+        arena.replace(section, lights)
+        val id = arena.lightIds().single()
         arena.replace(section, SectionLights.EMPTY)
-        assertContentEquals(intArrayOf(id), arena.slots.drainReleased())
-        assertContentEquals(intArrayOf(), arena.slots.drainReleased())
+        assertContentEquals(intArrayOf(id), ids.slots.drainReleased())
+        assertContentEquals(intArrayOf(), ids.slots.drainReleased())
 
         arena.replace(section, lights)
         arena.replace(section, SectionLights.EMPTY)
-        assertEquals(id, arena.replace(section + 1, lights))
-        assertContentEquals(intArrayOf(), arena.slots.drainReleased())
+        arena.replace(section + 1, lights)
+        assertEquals(id, arena.lightIds(section + 1).single())
+        assertContentEquals(intArrayOf(), ids.slots.drainReleased())
+        assertEquals(2, ids.slots.generation(id))
     }
 
     @Test
-    fun sectionBlocksReuseTheirSlotsWithNewGenerations() {
-        val arena = arena()
-        val builder = PackedTrianglesBuilder().apply {
-            for (x in 0..2) face(2 * x)
-        }
-        val three = SectionLights.collect(section, packHwSectionAccel(builder.borrowHw()))
-        val base = arena.replace(section, three)
-        val nextKey = section + 1
-        val one = SectionLights(listOf(three.lights.first()))
-        val next = arena.replace(nextKey, one)
-        assertEquals(FIRST_STATIC_LIGHT, base)
-        assertEquals(base + 4, next)
-        assertEquals(0, arena.slots.generation(base))
+    fun survivingLightsKeepIdAndGenerationAsTheirSectionGrowsAndShrinks() {
+        val ids = StaticLightIds()
+        val arena = arena(ids)
+        arena.replace(section, lightsAt(0, 2))
+        val two = arena.lightIds()
+        val twoBlock = arena.sections[section]!!.mapBlock
 
-        arena.replace(section, SectionLights.EMPTY)
-        assertContentEquals(intArrayOf(next), arena.slots.active.toIntArray())
-        assertEquals(base, arena.replace(section, three))
-        assertEquals(1, arena.slots.generation(base))
-        assertEquals(0, arena.slots.generation(next))
-        assertContentEquals(intArrayOf(next, base, base + 1, base + 2), arena.slots.active.toIntArray())
+        arena.replace(section, lightsAt(0, 2, 4, 6, 8))
+        val five = arena.lightIds()
+        assertEquals(two, five.take(2))
+        assertTrue(arena.sections[section]!!.mapBlock.size >= 5 && arena.sections[section]!!.mapBlock != twoBlock)
+        assertTrue(five.all { ids.slots.generation(it) == 0 })
+
+        arena.replace(section, lightsAt(4))
+        assertEquals(listOf(five[2]), arena.lightIds())
+        assertEquals(0, ids.slots.generation(five[2]))
+        assertEquals(listOf(1, 1, 1, 1), listOf(five[0], five[1], five[3], five[4]).map(ids.slots::generation))
+        assertContentEquals(intArrayOf(five[2]), ids.slots.active.toIntArray())
     }
 
     @Test
     fun sectionRebuildKeepsSurvivingBlockIdsAndGenerationsStable() {
-        val arena = arena()
-        val initialAccel = packHwSectionAccel(PackedTrianglesBuilder().apply {
-            face(0); face(2); face(4)
-        }.borrowHw())
-        val initial = SectionLights.collect(section, initialAccel)
-        val base = arena.replace(section, initial)
-        val initialIds = initial.lights.indices.map { base + it }
+        val ids = StaticLightIds()
+        val arena = arena(ids)
+        arena.replace(section, lightsAt(0, 2, 4))
+        val initial = arena.lightIds()
 
-        val editedAccel = packHwSectionAccel(PackedTrianglesBuilder().apply {
-            face(4); face(6)
-        }.borrowHw())
-        val edited = SectionLights.collect(section, editedAccel)
-        val ordinals = arena.planOrdinals(section, edited)
-        val rebuiltBase = arena.replace(section, edited)
-
-        assertEquals(base, rebuiltBase)
-        val survivingSlot = arena.sections[section]!!.slotsByIndex[0]
-        val addedSlot = arena.sections[section]!!.slotsByIndex[1]
-        assertEquals(initialIds[2], rebuiltBase + survivingSlot)
-        assertEquals(0, arena.slots.generation(rebuiltBase + survivingSlot))
-        assertTrue(addedSlot != survivingSlot)
-        assertEquals(1, arena.slots.generation(rebuiltBase + addedSlot))
-        assertContentEquals(intArrayOf(survivingSlot + 1, addedSlot + 1), ordinals)
+        arena.replace(section, lightsAt(4, 6))
+        val rebuilt = arena.lightIds()
+        assertEquals(initial[2], rebuilt[0])
+        assertEquals(0, ids.slots.generation(rebuilt[0]))
+        assertTrue(rebuilt[1] !in initial)
+        assertEquals(0, ids.slots.generation(rebuilt[1]))
+        assertEquals(listOf(1, 1), listOf(initial[0], initial[1]).map(ids.slots::generation))
     }
 
     @Test
-    fun featureSectionLightsCollectPerBlockAndRemapOrdinalsAcrossRebuilds() {
+    fun featureSectionOrdinalsStayStampedByCollectAcrossRebuilds() {
         val arena = arena()
         val sink = DirectFeatureSink()
         fun emit(stream: DirectFeatureStream, vararg xs: Float) {
@@ -145,22 +152,15 @@ class FlatLightCatalogTest {
 
         val initial = DirectFeatureStream().also { emit(it, 0f, 2f, 4f) }
         val initialLights = SectionLights.collect(section, initial)
-        val base = arena.replace(section, initialLights)
+        arena.replace(section, initialLights)
         assertEquals(3, initialLights.lights.size)
-        assertEquals(1, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, 0))
-        assertEquals(2, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, TriangleRecord.UINTS))
-        assertEquals(3, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, 2 * TriangleRecord.UINTS))
+        for (i in 0..2) assertEquals(i + 1, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, i * TriangleRecord.UINTS))
+        val initialIds = arena.lightIds()
 
         val edited = DirectFeatureStream().also { emit(it, 4f, 6f) }
-        val editedLights = SectionLights.collect(section, edited)
-        val ordinals = arena.planOrdinals(section, editedLights)
-        assertTrue(ordinals != null)
-        remapFeatureEmitters(edited, ordinals)
-        val rebuiltBase = arena.replace(section, editedLights)
-        assertEquals(base, rebuiltBase)
-        val survivingSlot = arena.sections[section]!!.slotsByIndex[0]
-        assertEquals(survivingSlot + 1, TriangleRecord.emitterOrdinal(edited.opaque.quadRecords, 0))
-        assertEquals(0, arena.slots.generation(rebuiltBase + survivingSlot))
+        arena.replace(section, SectionLights.collect(section, edited))
+        for (i in 0..1) assertEquals(i + 1, TriangleRecord.emitterOrdinal(edited.opaque.quadRecords, i * TriangleRecord.UINTS))
+        assertEquals(initialIds[2], arena.lightIds()[0])
     }
 
     @Test

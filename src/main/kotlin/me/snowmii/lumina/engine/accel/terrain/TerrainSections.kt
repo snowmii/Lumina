@@ -4,11 +4,9 @@ import com.mojang.blaze3d.systems.RenderSystem
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongIterator
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import me.snowmii.lumina.engine.gi.FIRST_STATIC_LIGHT
-import me.snowmii.lumina.engine.gi.LIGHT_ID_LIMIT
-import me.snowmii.lumina.engine.gi.LightSlots
 import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.gi.StaticLightArena
+import me.snowmii.lumina.engine.gi.StaticLightIds
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
 import net.minecraft.core.BlockPos
@@ -54,29 +52,30 @@ internal inline fun selectNearestRequests(
             dists[count] = d2
             count++
             if (count == limit) {
-                worstIndex = 0
-                worstDist = dists[0]
-                for (i in 1 until limit) {
-                    if (dists[i] > worstDist) {
-                        worstDist = dists[i]
-                        worstIndex = i
-                    }
-                }
+                worstIndex = worstIndexOf(dists, limit)
+                worstDist = dists[worstIndex]
             }
         } else if (d2 < worstDist) {
             keys[worstIndex] = key
             dists[worstIndex] = d2
-            worstIndex = 0
-            worstDist = dists[0]
-            for (i in 1 until limit) {
-                if (dists[i] > worstDist) {
-                    worstDist = dists[i]
-                    worstIndex = i
-                }
-            }
+            worstIndex = worstIndexOf(dists, limit)
+            worstDist = dists[worstIndex]
         }
     }
     return if (count == limit) keys else keys.copyOf(count)
+}
+
+@PublishedApi
+internal fun worstIndexOf(dists: LongArray, limit: Int): Int {
+    var worst = 0
+    var worstDist = dists[0]
+    for (i in 1 until limit) {
+        if (dists[i] > worstDist) {
+            worstDist = dists[i]
+            worst = i
+        }
+    }
+    return worst
 }
 
 internal fun sectionsTouchedBy(pos: BlockPos): List<Long> {
@@ -100,7 +99,6 @@ class TerrainSections {
         var request = 0L
         var blas: TerrainBlas? = null
         var meshed = false
-        var edited = false
         var ready: SectionBuildPacket? = null
         var rayHitSeen = false
         var lastRayHitNanos = 0L
@@ -121,7 +119,7 @@ class TerrainSections {
     private val meshing = LongOpenHashSet()
     private val ready = LongOpenHashSet()
     internal val newlySeen = LongOpenHashSet()
-    internal val lightArena = StaticLightArena(LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT))
+    internal val lightArena = StaticLightArena(StaticLightIds())
     private var nextRequest = 0L
     private var level: ClientLevel? = null
     private var cameraSection: Long? = null
@@ -134,7 +132,6 @@ class TerrainSections {
     internal val changed = BitSet()
     internal var layoutChanged = false
     internal val retired = ArrayList<TerrainBlas>()
-    internal val editedSections = LongOpenHashSet()
     var sceneRevision = 0L
         private set
 
@@ -165,7 +162,7 @@ class TerrainSections {
         if (chunk is EmptyLevelChunk) return
         columns.add(ChunkPos.pack(x, z))
         for (i in chunk.sections.indices) {
-            updateOccupancy(SectionPos.asLong(x, from.getSectionYFromSectionIndex(i), z), chunk.sections[i].hasOnlyAir())
+            refresh(SectionPos.asLong(x, from.getSectionYFromSectionIndex(i), z), chunk.sections[i].hasOnlyAir())
         }
     }
 
@@ -196,9 +193,7 @@ class TerrainSections {
     }
 
     internal fun markSectionEdited(key: Long, onlyAir: Boolean) {
-        if (onlyAir && sections[key]?.meshed == true) editedSections.add(key)
         refresh(key, onlyAir)
-        if (!onlyAir) sections[key]?.edited = true
         sections[key]?.let { if (it.meshed || it.request != 0L) request(it) }
     }
 
@@ -268,6 +263,8 @@ class TerrainSections {
         }
     }
 
+    internal val hasReady: Boolean get() = ready.isNotEmpty()
+
     internal fun readySections(): List<Section> =
         if (ready.isEmpty()) emptyList() else ready.mapNotNull(sections::get)
 
@@ -280,8 +277,6 @@ class TerrainSections {
         if (section.ready === packet) section.ready = null
         section.blas?.let(retired::add)
         section.blas = blas
-        if (section.meshed || section.edited) editedSections.add(section.key)
-        section.edited = false
         section.meshed = true
         if (hasRayVisibility) { section.rayHitSeen = true; section.lastRayHitNanos = rayVisibilityNanos }
         cancelRequest(section)
@@ -378,16 +373,11 @@ class TerrainSections {
     }
 
     internal fun refresh(key: Long, onlyAir: Boolean) {
-        updateOccupancy(key, onlyAir)
-    }
-
-    private fun updateOccupancy(key: Long, onlyAir: Boolean): Boolean {
-        if (onlyAir) return remove(key)
-        if (sections.containsKey(key)) return false
+        if (onlyAir) { remove(key); return }
+        if (sections.containsKey(key)) return
         val section = Section(key)
         sections[key] = section
         addInstance(section)
-        return true
     }
 
     private fun addInstance(section: Section) {
@@ -434,7 +424,7 @@ class TerrainSections {
         for (section in sections.values) { section.blas?.let(retired::add); section.ready?.close() }
         sections.clear(); slots = arrayOfNulls(0); instanceCount = 0; changed.clear(); layoutChanged = true
         acceptResults(); toSubmit.clear(); ready.clear(); lightArena.clear()
-        editedSections.clear(); newlySeen.clear()
+        newlySeen.clear()
         cameraSection = null; hasRayVisibility = false; rayVisibilityNanos = 0L; sceneRevision++
     }
 

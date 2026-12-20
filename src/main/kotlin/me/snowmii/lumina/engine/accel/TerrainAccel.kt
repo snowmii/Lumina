@@ -63,6 +63,7 @@ object TerrainAccel : AutoCloseable {
     ) : AutoCloseable {
         val proxyRequestBufferHandle: Long get() = requests.bufferHandle
         val proxyRequestSizeBytes: Long get() = requests.sizeBytes
+        val hasProxies: Boolean get() = slot.hasProxies
         fun clearProxyRequests(commandBuffer: VkCommandBuffer) = requests.clear(commandBuffer)
         fun recordProxyReadback(commandBuffer: VkCommandBuffer) = requests.recordReadback(commandBuffer)
         fun markSubmitted(token: CompletionToken) {

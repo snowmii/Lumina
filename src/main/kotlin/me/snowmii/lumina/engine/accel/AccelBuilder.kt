@@ -38,8 +38,7 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
     private var featuresPlaced = false
     var visualRevision = 0L
         private set
-    var committed: TlasSlot? = null
-        private set
+    private var committed: TlasSlot? = null
     private var committedDynamic: DynamicBlasSlot? = null
     private var committedViewer: DynamicBlasSlot? = null
 
@@ -58,11 +57,12 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
         try {
             val previous = committed
             val retryingPublication = publicationPending
-            val wake: (Long) -> Unit = { key -> features?.wakeSection(key) }
+            resources.asyncArenas.reclaim(context.asyncCompute().pollCompleted())
+            val wake: (Long) -> Unit = if (features != null) features::wakeSection else NO_OP_WAKE
             if (terrainBlases.poll(sections, wake)) asyncVisibilityPending = true
             val origin = SectionPos.asLong(anchor.sectionX, anchor.sectionY, anchor.sectionZ)
             val featureToken = features?.let { syncFeatures(it, capture, camera, origin, sections, previous) }
-            terrainBlases.submit(sections, sections.readySections().map { it to requireNotNull(it.ready) }, wake)
+            terrainBlases.submit(sections, wake)
             val key = PublishedKey(origin, worldFeaturesVisible, LuminaConfig.selfMode, features?.textureRevision ?: 0L)
             requested = key
             val tlasDirty = retryingPublication || previous?.published != key ||
@@ -274,5 +274,9 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
         tlasRing.close()
         featureBlases.close()
         resources.close()
+    }
+
+    private companion object {
+        val NO_OP_WAKE: (Long) -> Unit = {}
     }
 }

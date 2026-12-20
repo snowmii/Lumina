@@ -9,13 +9,16 @@
 layout(std430, set = 0, binding = 25) AT_STORAGE_ACCESS buffer NeeAtStorage { uint at[]; };
 
 const uint AT_STATIC = 0u, AT_DYNAMIC = 1u, AT_QUADS = 2u, AT_PIXELS = 3u, AT_BAKES = 4u;
-const uint AT_ACTIVE = 5u, AT_DIRTY = 6u, AT_PREFIX = 7u, AT_GROUPS = 8u, AT_SKY = 9u;
-const uint AT_COUNT = 10u, AT_BAKE_COUNT = 11u, AT_DIRTY_COUNT = 12u, AT_ID_END = 13u, AT_WEIGHT_TOTAL = 14u;
+const uint AT_ACTIVE = 5u, AT_DIRTY = 6u, AT_PREFIX = 7u, AT_GROUPS = 8u, AT_SKY = 9u, AT_SECTION_MAP = 10u;
+const uint AT_SECTION_HASH = 11u, AT_SECTIONS = 12u, AT_SECTION_LIGHTS = 13u, AT_SECTION_PREFIX = 14u;
+const uint AT_COUNT = 15u, AT_BAKE_COUNT = 16u, AT_DIRTY_COUNT = 17u, AT_ID_END = 18u;
+const uint AT_SECTION_COUNT = 19u, AT_SECTION_HASH_MASK = 20u, AT_WEIGHT_TOTAL = 21u;
+const uint AT_DIRTY_SECTIONS = 22u, AT_DIRTY_SECTION_COUNT = 23u;
 
 const uint AT_LIGHT_ID_MASK = 0xfffffu, AT_NONE = AT_LIGHT_ID_MASK;
 const uint AT_SUN = 0u, AT_MOON = 1u, AT_SKY_FIRST = 2u, AT_OCTANTS = 8u;
 const uvec2 AT_SKY_GRID = uvec2(4u, 8u);
-const uint AT_PATCHES_PER_OCTANT = 32u, AT_FIRST_DYNAMIC = 10u, AT_FIRST_STATIC = 1u << 15u;
+const uint AT_PATCHES_PER_OCTANT = 32u, AT_FIRST_DYNAMIC = 10u, AT_FIRST_STATIC = 1u << 16u;
 const float AT_PATCH_SOLID_ANGLE = (4.0 * PI) / 256.0, AT_ALIAS_PROB_SCALE = 65535.0;
 const uint AT_ALIAS_CAPACITY = 256u, AT_LIGHT_WORDS = 8u, AT_QUAD_WORDS = 16u, AT_PIXEL_WORDS = 3u;
 const uint AT_BAKE_WORDS = 9u, AT_PATCH_WORDS = 2u, AT_SKY_TOTAL = 10u + 256u * 2u;
@@ -66,6 +69,13 @@ uint atAliasPick(uint tableBase, uint stride, uint count, float u) {
     float scaled = u * float(count);
     uint idx = min(uint(scaled), count - 1u), entry = at[tableBase + idx * stride];
     return (scaled - float(idx)) < float(entry & 0xffffu) * (1.0 / AT_ALIAS_PROB_SCALE) ? idx : (entry >> 16u);
+}
+
+uvec2 atPackSectionKey(ivec3 s) {
+    uint x = uint(s.x) & 0x3FFFFFu;
+    uint y = uint(s.y) & 0xFFFu;
+    uint z = uint(s.z) & 0x3FFFFFu;
+    return uvec2((x << 10u) | ((y & 0x1FFu) << 1u) | 1u, (z << 3u) | (y >> 9u));
 }
 
 #endif

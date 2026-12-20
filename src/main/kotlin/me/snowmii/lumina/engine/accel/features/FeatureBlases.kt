@@ -4,31 +4,30 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.AS_STORAGE_ALIGNMENT
 import me.snowmii.lumina.engine.accel.AccelResources
-import me.snowmii.lumina.engine.accel.BlasBatch
 import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.BlasSizing
 import me.snowmii.lumina.engine.accel.PooledBlas
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.UploadArenas
 import me.snowmii.lumina.engine.accel.closingOnFailure
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.TriangleBlasBuild
+import me.snowmii.lumina.vk.accel.buildTriangleBlases
 import me.snowmii.lumina.vk.accel.triangleBlasSizingStackBytes
 import me.snowmii.lumina.vk.commands.AsyncComputeQueue
 import me.snowmii.lumina.vk.commands.GpuUse
+import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
+import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuMemoryExhaustedException
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkDevice
 import java.util.BitSet
 
 internal class PackedFeature(val geometries: List<BlasGeometry>, val vertexBytes: Long, val recordBytes: Long)
@@ -48,16 +47,14 @@ internal class DynamicBlasSlot : AutoCloseable {
     val handle: Long get() = blas?.handle() ?: VK10.VK_NULL_HANDLE
     val address: Long get() = blas?.deviceAddress() ?: 0L
 
-    fun ensure(device: VkDevice, storageBytes: Long, recordBytes: Long, sharedQueueFamilies: IntArray? = null) {
+    fun ensure(resources: AccelResources, storageBytes: Long, recordBytes: Long) {
+        val device = resources.device
         if (storage == null || storage!!.size() < storageBytes) {
             blas?.close(); blas = null
             storage?.close(); storage = null
             val cap = VulkanMemory.nextPowerOfTwo(maxOf(storageBytes, AS_STORAGE_ALIGNMENT))
             val buf = DeviceBuffer.createDeviceLocal(
-                device, cap,
-                AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                true,
-                sharedQueueFamilies,
+                device, cap, resources.blasUsage, true, resources.sharedQueueFamilies,
             )
             storage = buf
             blas = AccelerationStructure.create(device, buf, AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, cap)
@@ -66,10 +63,7 @@ internal class DynamicBlasSlot : AutoCloseable {
             records?.close(); records = null
             val cap = VulkanMemory.nextPowerOfTwo(maxOf(recordBytes, TriangleRecord.DEVICE_ALIGNMENT))
             val buf = DeviceBuffer.createDeviceLocal(
-                device, cap,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                true,
-                sharedQueueFamilies,
+                device, cap, resources.recordUsage, true, resources.sharedQueueFamilies,
             )
             records = buf
             recordsAddress = buf.deviceAddress(device)
@@ -113,9 +107,8 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
     private val dynamicRing = DynamicBlasRing(resources)
     private val viewerRing = DynamicBlasRing(resources)
     private val asyncQueue: AsyncComputeQueue = resources.context.asyncCompute()
-    private val asyncArenas: UploadArenas = resources.createArenas()
     private var commandBuffer: VkCommandBuffer? = null
-    private var batch: BlasBatch? = null
+    private val builds = ArrayList<TriangleBlasBuild>()
     private var exhausted = false
     private val poser = FeaturePoser(resources)
 
@@ -140,32 +133,32 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         origin: Long,
         terrainSections: TerrainSections,
     ): FeatureSync {
-        asyncArenas.reclaim(asyncQueue.pollCompleted())
-        val localBatch = BlasBatch()
+        builds.clear()
         exhausted = false
         val token = asyncQueue.submitIfNonEmpty { cb ->
             this.commandBuffer = cb
-            this.batch = localBatch
             try {
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
                     if (capture != null) scene.collectFrame(capture, origin, terrainSections, this)
                     for (section in scene.removed) if (!section.placed) remove(section)
                     scene.removed.clear()
-                    poser.record(cb, asyncArenas)
+                    poser.record(cb, resources.asyncArenas)
                 }
-                if (localBatch.isEmpty) return@submitIfNonEmpty false
+                if (builds.isEmpty()) return@submitIfNonEmpty false
                 LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECORD).use {
-                    localBatch.record(cb, resources.buildStack)
+                    cb.barrierAfterTransfer()
+                    cb.buildTriangleBlases(builds, TerrainLayout.VERTEX_BYTES, resources.buildStack)
+                    cb.barrierAfterAccelerationStructureBuild()
                 }
                 true
             } finally {
                 poser.reset()
+                builds.clear()
                 this.commandBuffer = null
-                this.batch = null
             }
         }
         if (token != null) {
-            asyncArenas.seal(token)
+            resources.asyncArenas.seal(token)
             poser.retirePending { action -> asyncQueue.retire(token, action) }
         }
         return FeatureSync(token, exhausted)
@@ -228,7 +221,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         val slot = ring.acquire(current)
         try {
             val sizing = querySizingCached(packed.geometries, BlasKind.DYNAMIC_FEATURE)
-            slot.ensure(resources.device, sizing.storageBytes, packed.recordBytes, resources.sharedQueueFamilies)
+            slot.ensure(resources, sizing.storageBytes, packed.recordBytes)
             slot.geometries = packed.geometries
             slot.triangleCount = packed.geometries.sumOf(BlasGeometry::triangleCount)
             stage(
@@ -286,7 +279,6 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         viewerSlot?.markUsed(token)
         for (old in retired) resources.context.retire(token, old::close)
         retired.clear()
-        poser.markSubmitted(token)
     }
 
     fun clearAll() {
@@ -307,10 +299,6 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         dynamicRing.close()
         viewerRing.close()
         poser.close()
-        val completed = asyncQueue.completedToken()
-        asyncArenas.seal(completed)
-        asyncArenas.reclaim(completed)
-        asyncArenas.close()
     }
 
     private fun stage(
@@ -318,22 +306,22 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         packed: PackedFeature, sizing: BlasSizing, kind: BlasKind, stream: DirectFeatureStream,
     ) {
         val cb = requireNotNull(commandBuffer)
-        val transient = asyncArenas.transient
-        val scratch = transient.allocate(sizing.scratchBytes, resources.scratchAlignment).address
-        val positions = transient.allocate(packed.vertexBytes, Float.SIZE_BYTES.toLong())
+        val arenas = resources.asyncArenas
+        val scratch = arenas.transient.allocate(sizing.scratchBytes, resources.scratchAlignment).address
+        val positions = arenas.transient.allocate(packed.vertexBytes, Float.SIZE_BYTES.toLong())
         var vertexBase = 0L
         var recordBase = 0L
-        for (bucket in arrayOf(stream.opaque, stream.nonOpaque)) {
-            if (bucket.isEmpty) continue
+        fun stageBucket(bucket: DirectMaterialBucket) {
+            if (bucket.isEmpty) return
             val capturedVertexBytes = bucket.capturedTriangles.toLong() * TerrainLayout.TRIANGLE_VERTEX_BYTES
             val capturedRecordBytes = (bucket.quadCount + bucket.tailCount).toLong() * TriangleRecord.BYTES
             if (capturedVertexBytes > 0L) {
-                asyncArenas.upload(cb, positions.buffer.handle(), positions.offset + vertexBase, capturedVertexBytes) {
+                arenas.upload(cb, positions.buffer.handle(), positions.offset + vertexBase, capturedVertexBytes) {
                     val f = it.asFloatBuffer()
                     f.put(bucket.quadVertices, 0, bucket.quadCount * DirectMaterialBucket.FLOATS_PER_QUAD)
                     f.put(bucket.tailVertices, 0, bucket.tailCount * DirectMaterialBucket.FLOATS_PER_TRIANGLE)
                 }
-                asyncArenas.upload(cb, recordsHandle, recordBase, capturedRecordBytes) {
+                arenas.upload(cb, recordsHandle, recordBase, capturedRecordBytes) {
                     val i = it.asIntBuffer()
                     i.put(bucket.quadRecords, 0, bucket.quadCount * TriangleRecord.UINTS)
                     i.put(bucket.tailRecords, 0, bucket.tailCount * TriangleRecord.UINTS)
@@ -343,13 +331,21 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
             vertexBase += bucket.triangleCount.toLong() * TerrainLayout.TRIANGLE_VERTEX_BYTES
             recordBase += bucket.recordCount.toLong() * TriangleRecord.BYTES
         }
-        requireNotNull(batch) += TriangleBlasBuild(blasHandle, packed.geometries, positions.address, scratch, kind.flags)
+        stageBucket(stream.opaque)
+        stageBucket(stream.nonOpaque)
+        builds += TriangleBlasBuild(blasHandle, packed.geometries, positions.address, scratch, kind.flags)
     }
 
     private fun querySizingCached(geometries: List<BlasGeometry>, kind: BlasKind): BlasSizing {
+        if (kind != BlasKind.STATIC_FEATURE) {
+            return BlasSizer.querySizing(
+                geometries, kind,
+                stack = resources.buildStack.ofAtLeast(triangleBlasSizingStackBytes(geometries.size)),
+            )
+        }
         var opaque = 0; var nonOpaque = 0
         for (g in geometries) if (g.opaque) opaque = g.triangleCount else nonOpaque = g.triangleCount
-        val key = (opaque.toLong() shl 32) or (nonOpaque.toLong() shl 2) or kind.ordinal.toLong()
+        val key = (opaque.toLong() shl 32) or (nonOpaque.toLong() and 0xFFFFFFFFL)
         sizingCache[key]?.let { return it }
         return BlasSizer.querySizing(
             geometries, kind,
@@ -364,10 +360,15 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
 
         fun packGeometries(stream: DirectFeatureStream): PackedFeature? {
             val geometries = ArrayList<BlasGeometry>(2)
-            for (bucket in arrayOf(stream.opaque, stream.nonOpaque)) if (!bucket.isEmpty) geometries += BlasGeometry(
-                bucket.triangleCount, bucket === stream.opaque, bucket.quadCount,
-                TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, TerrainLayout.INDEXED_TEXTURE_FLAG,
-            )
+            fun addBucket(bucket: DirectMaterialBucket, opaque: Boolean) {
+                if (bucket.isEmpty) return
+                geometries += BlasGeometry(
+                    bucket.triangleCount, opaque, bucket.quadCount,
+                    TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, TerrainLayout.INDEXED_TEXTURE_FLAG,
+                )
+            }
+            addBucket(stream.opaque, true)
+            addBucket(stream.nonOpaque, false)
             if (geometries.isEmpty()) return null
             return PackedFeature(
                 geometries, geometries.sumOf(BlasGeometry::triangleCount).toLong() * TerrainLayout.TRIANGLE_VERTEX_BYTES,

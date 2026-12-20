@@ -22,7 +22,7 @@ import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
-import org.lwjgl.vulkan.VkMemoryBarrier2;
+import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR;
 import org.lwjgl.vulkan.VkSurfaceFormatKHR;
@@ -81,6 +81,15 @@ public abstract class VulkanGpuSurfaceHdrMixin {
 
     @Unique
     private boolean lumina$hdrSwapchain;
+
+    @Unique
+    private boolean lumina$hdrSwapchainStorage;
+
+    @Unique
+    private long[] lumina$hdrSwapchainViews = new long[0];
+
+    @Unique
+    private long[] lumina$hdrSwapchainViewImages = new long[0];
 
     @Inject(
         method = "<init>(Lcom/mojang/renderpearl/backend/vulkan/VulkanDevice;J)V",
@@ -145,6 +154,20 @@ public abstract class VulkanGpuSurfaceHdrMixin {
         return lumina$hdrSwapchain ? HdrDisplay.HDR_SWAPCHAIN_COLOR_SPACE : colorSpace;
     }
 
+    @ModifyArg(
+        method = "configure(Lcom/mojang/renderpearl/api/device/GpuSurface$Configuration;)V",
+        at = @At(
+            value = "INVOKE",
+            target = "Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;imageUsage(I)Lorg/lwjgl/vulkan/VkSwapchainCreateInfoKHR;"
+        ),
+        index = 0
+    )
+    private int lumina$addHdrStorageUsage(int usage) {
+        return lumina$hdrSwapchain && lumina$hdrSwapchainStorage
+            ? usage | VK10.VK_IMAGE_USAGE_STORAGE_BIT
+            : usage;
+    }
+
     @Inject(method = "configure(Lcom/mojang/renderpearl/api/device/GpuSurface$Configuration;)V", at = @At("TAIL"))
     private void lumina$syncMainTargetAfterConfigure(GpuSurface.Configuration configuration, CallbackInfo ci) {
         HdrDisplay.syncMainTargetFormat();
@@ -158,7 +181,59 @@ public abstract class VulkanGpuSurfaceHdrMixin {
         )
     )
     private void lumina$releaseHdrStaging(CallbackInfo ci) {
+        lumina$destroyHdrSwapchainViews();
         HdrDisplay.onSwapchainDestroyed();
+    }
+
+    @Unique
+    private void lumina$destroyHdrSwapchainViews() {
+        long[] views = lumina$hdrSwapchainViews;
+        if (views.length == 0) return;
+        lumina$hdrSwapchainViews = new long[0];
+        lumina$hdrSwapchainViewImages = new long[0];
+        for (long view : views) {
+            if (view != VK10.VK_NULL_HANDLE) {
+                VK10.vkDestroyImageView(device.vkDevice(), view, null);
+            }
+        }
+    }
+
+    @Unique
+    private long lumina$swapchainViewFor(int index, long image) {
+        if (!lumina$hdrSwapchainStorage) return VK10.VK_NULL_HANDLE;
+        if (lumina$hdrSwapchainViews.length != swapchainImages.size()) {
+            lumina$destroyHdrSwapchainViews();
+            lumina$hdrSwapchainViews = new long[swapchainImages.size()];
+            lumina$hdrSwapchainViewImages = new long[swapchainImages.size()];
+        }
+        if (lumina$hdrSwapchainViews[index] != VK10.VK_NULL_HANDLE && lumina$hdrSwapchainViewImages[index] == image) {
+            return lumina$hdrSwapchainViews[index];
+        }
+        if (lumina$hdrSwapchainViews[index] != VK10.VK_NULL_HANDLE) {
+            VK10.vkDestroyImageView(device.vkDevice(), lumina$hdrSwapchainViews[index], null);
+            lumina$hdrSwapchainViews[index] = VK10.VK_NULL_HANDLE;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
+                .sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                .image(image)
+                .viewType(VK10.VK_IMAGE_VIEW_TYPE_2D)
+                .format(HdrDisplay.HDR_SWAPCHAIN_FORMAT);
+            info.subresourceRange()
+                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                .baseMipLevel(0)
+                .levelCount(1)
+                .baseArrayLayer(0)
+                .layerCount(1);
+            var out = stack.mallocLong(1);
+            if (VK10.vkCreateImageView(device.vkDevice(), info, null, out) != VK10.VK_SUCCESS) {
+                lumina$hdrSwapchainStorage = false;
+                return VK10.VK_NULL_HANDLE;
+            }
+            lumina$hdrSwapchainViews[index] = out.get(0);
+            lumina$hdrSwapchainViewImages[index] = image;
+            return out.get(0);
+        }
     }
 
     @Inject(method = "blitFromTexture", at = @At("HEAD"), cancellable = true)
@@ -177,24 +252,42 @@ public abstract class VulkanGpuSurfaceHdrMixin {
         long srcView = ((VulkanGpuTextureView) textureView).vkImageView();
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            lumina$transitionSwapchain(
-                cmd, stack, swapchainImage,
-                VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                0L, 0L,
-                VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                false
-            );
-            HdrDisplay.encodeToSwapchain(cmd, srcView, swapchainImage, swapchainWidth, swapchainHeight);
-            lumina$transitionSwapchain(
-                cmd, stack, swapchainImage,
-                VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                0L,
-                true
-            );
+            long dstView = lumina$swapchainViewFor(currentImageIndex, swapchainImage);
+            if (dstView != VK10.VK_NULL_HANDLE) {
+                lumina$transitionSwapchain(
+                    cmd, stack, swapchainImage,
+                    VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    0L, 0L,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_WRITE_BIT
+                );
+                HdrDisplay.encodeToSwapchainView(cmd, srcView, dstView, swapchainWidth, swapchainHeight);
+                lumina$transitionSwapchain(
+                    cmd, stack, swapchainImage,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL, KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                    0L
+                );
+            } else {
+                lumina$transitionSwapchain(
+                    cmd, stack, swapchainImage,
+                    VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0L, 0L,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT
+                );
+                HdrDisplay.encodeToSwapchain(cmd, srcView, swapchainImage, swapchainWidth, swapchainHeight);
+                lumina$transitionSwapchain(
+                    cmd, stack, swapchainImage,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                    0L
+                );
+            }
         }
 
         VulkanUtils.crashIfFailure(device, VK12.vkEndCommandBuffer(cmd), "Failed to end HDR present VkCommandBuffer");
@@ -217,11 +310,14 @@ public abstract class VulkanGpuSurfaceHdrMixin {
                 return false;
             }
             if ((caps.supportedUsageFlags() & VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0) {
+                lumina$hdrSwapchainStorage = false;
                 return false;
             }
             VkFormatProperties props = VkFormatProperties.calloc(stack);
             VK10.vkGetPhysicalDeviceFormatProperties(physicalDevice, HdrDisplay.HDR_SWAPCHAIN_FORMAT, props);
-            return (props.optimalTilingFeatures() & VK10.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+            boolean storageFormat = (props.optimalTilingFeatures() & VK10.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+            lumina$hdrSwapchainStorage = storageFormat && (caps.supportedUsageFlags() & VK10.VK_IMAGE_USAGE_STORAGE_BIT) != 0;
+            return storageFormat;
         }
     }
 
@@ -235,8 +331,7 @@ public abstract class VulkanGpuSurfaceHdrMixin {
         long srcStage,
         long srcAccess,
         long dstStage,
-        long dstAccess,
-        boolean includeMemoryBarrier
+        long dstAccess
     ) {
         VkImageMemoryBarrier2.Buffer barrier = VkImageMemoryBarrier2.calloc(1, stack).sType$Default();
         barrier.srcStageMask(srcStage)
@@ -258,14 +353,6 @@ public abstract class VulkanGpuSurfaceHdrMixin {
         VkDependencyInfo dep = VkDependencyInfo.calloc(stack)
             .sType$Default()
             .pImageMemoryBarriers(barrier);
-        if (includeMemoryBarrier) {
-            VkMemoryBarrier2.Buffer mem = VkMemoryBarrier2.calloc(1, stack).sType$Default();
-            mem.srcStageMask(VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
-                .srcAccessMask(VK13.VK_ACCESS_2_SHADER_READ_BIT)
-                .dstStageMask(VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
-                .dstAccessMask(VK13.VK_ACCESS_2_MEMORY_READ_BIT | VK13.VK_ACCESS_2_MEMORY_WRITE_BIT);
-            dep.pMemoryBarriers(mem);
-        }
         KHRSynchronization2.vkCmdPipelineBarrier2KHR(cmd, dep);
     }
 }

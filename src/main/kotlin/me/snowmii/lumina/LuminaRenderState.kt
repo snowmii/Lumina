@@ -50,7 +50,7 @@ object LuminaRenderState {
     }
 
     @JvmStatic
-    fun quadEmission(emissionLevel: Int): Int = maxOf(emissionLevel, state.get().quadEmission)
+    fun quadEmission(): Int = state.get().quadEmission
 
     @JvmStatic
     fun setQuad(quad: BakedQuad?) {

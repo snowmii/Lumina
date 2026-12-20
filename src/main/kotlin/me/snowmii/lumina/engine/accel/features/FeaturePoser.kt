@@ -25,6 +25,7 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
     private var shapes: DeviceBuffer? = null
     private var shapeCapacity = 0
     private var shapeFaces = 0
+    private var pendingShapeFaces = 0
     private var shapeGeneration = FeatureShapes.generation
     private val firstFace = Int2IntOpenHashMap().apply { defaultReturnValue(-1) }
     private val newShapes = ArrayList<FeatureShape>()
@@ -44,9 +45,11 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
         if (shapeGeneration != FeatureShapes.generation) forgetShapes()
         var vertexAddress = positions
         var recordAddress = records
+        if (bucket.posedCount > 0) {
+            placements = placements.grownTo((placementCount + bucket.posedCount) * PLACEMENT_WORDS)
+        }
         for (i in 0..<bucket.posedCount) {
             val shape = checkNotNull(bucket.posedShapes[i])
-            placements = placements.grownTo((placementCount + 1) * PLACEMENT_WORDS)
             val p = placementCount * PLACEMENT_WORDS
             bucket.posedWords.copyInto(placements, p, i * PLACEMENT_WORDS, (i + 1) * PLACEMENT_WORDS)
             placements[p + FIRST_FACE] = firstFaceOf(shape)
@@ -153,9 +156,10 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
     private fun firstFaceOf(shape: FeatureShape): Int {
         val known = firstFace.get(shape.id)
         if (known >= 0) return known
-        val first = shapeFaces + newShapes.sumOf(FeatureShape::faceCount)
+        val first = shapeFaces + pendingShapeFaces
         firstFace.put(shape.id, first)
         newShapes += shape
+        pendingShapeFaces += shape.faceCount
         return first
     }
 
@@ -163,7 +167,7 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
         cb: VkCommandBuffer,
         arenas: UploadArenas,
     ) {
-        val added = newShapes.sumOf(FeatureShape::faceCount)
+        val added = pendingShapeFaces
         val needed = shapeFaces + added
         if (needed > shapeCapacity) {
             val capacity = maxOf(needed, shapeCapacity * 2)
@@ -186,12 +190,13 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
             for (shape in newShapes) ints.put(shape.faces)
         }
         shapeFaces = needed
+        pendingShapeFaces = 0
         newShapes.clear()
     }
 
     private fun forgetShapes() {
         shapes?.let(retired::add)
-        shapes = null; shapeCapacity = 0; shapeFaces = 0; shapesAddress = 0L
+        shapes = null; shapeCapacity = 0; shapeFaces = 0; pendingShapeFaces = 0; shapesAddress = 0L
         firstFace.clear(); newShapes.clear()
         shapeGeneration = FeatureShapes.generation
     }

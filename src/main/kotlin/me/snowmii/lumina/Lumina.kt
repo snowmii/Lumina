@@ -5,6 +5,7 @@ import me.snowmii.lumina.debug.CaptureKey
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.engine.exposure.LuminaExposure
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
@@ -105,7 +106,7 @@ object Lumina : ClientModInitializer {
 
     @JvmStatic
     fun closeGpu() {
-        for (close in listOf(HdrDisplay::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
+        for (close in listOf(HdrDisplay::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaExposure::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
             runCatching(close).onFailure { LoggerFactory.getLogger("lumina").warn("GPU teardown step failed", it) }
         }
     }

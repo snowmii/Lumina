@@ -10,10 +10,15 @@ layout(local_size_x = 64) in;
 
 layout(constant_id = 0) const int atPhase = 0;
 
+const uint MAX_LANE_QUADS = 6u;
+
 shared float aliasScale[AT_ALIAS_CAPACITY];
 shared uint aliasStack[AT_ALIAS_CAPACITY];
 shared float fluxScan[64];
 shared float subgroupTotals[4];
+shared uint groupLights[64];
+shared uint largeMaskLow;
+shared uint largeMaskHigh;
 
 uvec2 atChunk(uint count, uint lane) {
     uint len = (count + 63u) >> 6u;
@@ -34,36 +39,45 @@ float scanFlux(float v, uint lane) {
 }
 
 void buildVoseAlias(uint count, float total, uint lane, uint outBase, uint outStride) {
+    if (count == 0u) return;
+    if (count == 1u) {
+        if (lane == 0u) at[outBase] = atPackAlias(1.0, 0u);
+        barrier();
+        return;
+    }
+    if (!(total > 0.0)) {
+        for (uint i = lane; i < count; i += 64u) {
+            at[outBase + i * outStride] = atPackAlias(1.0, i);
+        }
+        barrier();
+        return;
+    }
+    float scale = float(count) / total;
+    for (uint i = lane; i < count; i += 64u) {
+        aliasScale[i] = max(aliasScale[i], 0.0) * scale;
+    }
+    barrier();
     if (lane == 0u) {
-        if (!(total > 0.0)) {
-            for (uint i = 0u; i < count; ++i) {
-                at[outBase + i * outStride] = atPackAlias(1.0, i);
-            }
-        } else {
-            uint smallTop = 0u;
-            uint largeBot = count;
-            float scale = float(count) / total;
-            for (uint i = 0u; i < count; ++i) {
-                float s = max(aliasScale[i], 0.0) * scale;
-                aliasScale[i] = s;
-                if (s < 1.0) aliasStack[smallTop++] = i;
-                else aliasStack[--largeBot] = i;
-            }
-            while (smallTop > 0u && largeBot < count) {
-                uint s = aliasStack[--smallTop];
-                uint l = aliasStack[largeBot++];
-                at[outBase + s * outStride] = atPackAlias(aliasScale[s], l);
-                float rem = (aliasScale[l] + aliasScale[s]) - 1.0;
-                aliasScale[l] = rem;
-                if (rem < 1.0) aliasStack[smallTop++] = l;
-                else aliasStack[--largeBot] = l;
-            }
-            for (uint i = 0u; i < smallTop; ++i) {
-                at[outBase + aliasStack[i] * outStride] = atPackAlias(1.0, aliasStack[i]);
-            }
-            for (uint i = largeBot; i < count; ++i) {
-                at[outBase + aliasStack[i] * outStride] = atPackAlias(1.0, aliasStack[i]);
-            }
+        uint smallTop = 0u;
+        uint largeBot = count;
+        for (uint i = 0u; i < count; ++i) {
+            if (aliasScale[i] < 1.0) aliasStack[smallTop++] = i;
+            else aliasStack[--largeBot] = i;
+        }
+        while (smallTop > 0u && largeBot < count) {
+            uint s = aliasStack[--smallTop];
+            uint l = aliasStack[largeBot++];
+            at[outBase + s * outStride] = atPackAlias(aliasScale[s], l);
+            float rem = (aliasScale[l] + aliasScale[s]) - 1.0;
+            aliasScale[l] = rem;
+            if (rem < 1.0) aliasStack[smallTop++] = l;
+            else aliasStack[--largeBot] = l;
+        }
+        for (uint i = 0u; i < smallTop; ++i) {
+            at[outBase + aliasStack[i] * outStride] = atPackAlias(1.0, aliasStack[i]);
+        }
+        for (uint i = largeBot; i < count; ++i) {
+            at[outBase + aliasStack[i] * outStride] = atPackAlias(1.0, aliasStack[i]);
         }
     }
     barrier();
@@ -144,6 +158,69 @@ void bakePixels(uint table, uint lane) {
     }
 }
 
+float quadFlux(uint quadIndex) {
+    uint qb = atQuadBase(quadIndex);
+    if ((at[qb + 11u] & AT_HAS_PIXELS) == 0u) return 0.0;
+    vec2 ds = unpackHalf2x16(at[qb + 14u]);
+    vec2 dt = unpackHalf2x16(at[qb + 15u]);
+    vec3 e1 = vec3(atF(qb + 3u), atF(qb + 4u), atF(qb + 5u));
+    vec3 e2 = vec3(atF(qb + 6u), atF(qb + 7u), atF(qb + 8u));
+    float pixelFlux = atF(at[AT_PIXELS] + at[qb + 10u] * AT_PIXEL_WORDS + 1u);
+    float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux;
+    return f > 0.0 && !isinf(f) ? f : 0.0;
+}
+
+void measureLightSmall(uint light, uint count) {
+    uint base = atLightBase(light);
+    if (count == 0u) {
+        at[base + 5u] = 0u;
+        at[base + 6u] = 0u;
+        return;
+    }
+    uint first = at[base + 3u];
+    uint outBase = atQuadBase(first) + 9u;
+    if (count == 1u) {
+        float total = quadFlux(first);
+        at[base + 5u] = floatBitsToUint(total);
+        at[base + 6u] = floatBitsToUint(total > 0.0 ? pow(total, 0.8) : 0.0);
+        at[outBase] = atPackAlias(1.0, 0u);
+        return;
+    }
+    float vals[MAX_LANE_QUADS];
+    float total = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        float f = quadFlux(first + i);
+        vals[i] = f;
+        total += f;
+    }
+    at[base + 5u] = floatBitsToUint(total);
+    at[base + 6u] = floatBitsToUint(total > 0.0 ? pow(total, 0.8) : 0.0);
+    if (!(total > 0.0)) {
+        for (uint i = 0u; i < count; ++i) at[outBase + i * AT_QUAD_WORDS] = atPackAlias(1.0, i);
+        return;
+    }
+    float scale = float(count) / total;
+    uint st[MAX_LANE_QUADS];
+    uint smallTop = 0u;
+    uint largeBot = count;
+    for (uint i = 0u; i < count; ++i) {
+        vals[i] = max(vals[i], 0.0) * scale;
+        if (vals[i] < 1.0) st[smallTop++] = i;
+        else st[--largeBot] = i;
+    }
+    while (smallTop > 0u && largeBot < count) {
+        uint s = st[--smallTop];
+        uint l = st[largeBot++];
+        at[outBase + s * AT_QUAD_WORDS] = atPackAlias(vals[s], l);
+        float rem = (vals[l] + vals[s]) - 1.0;
+        vals[l] = rem;
+        if (rem < 1.0) st[smallTop++] = l;
+        else st[--largeBot] = l;
+    }
+    for (uint i = 0u; i < smallTop; ++i) at[outBase + st[i] * AT_QUAD_WORDS] = atPackAlias(1.0, st[i]);
+    for (uint i = largeBot; i < count; ++i) at[outBase + st[i] * AT_QUAD_WORDS] = atPackAlias(1.0, st[i]);
+}
+
 void measureLight(uint light, uint lane) {
     uint base = atLightBase(light);
     uint first = at[base + 3u];
@@ -152,19 +229,7 @@ void measureLight(uint light, uint lane) {
     float running = 0.0;
     for (uint chunk = 0u; chunk < count; chunk += 64u) {
         uint q = chunk + lane;
-        float flux = 0.0;
-        if (q < count) {
-            uint qb = atQuadBase(first + q);
-            if ((at[qb + 11u] & AT_HAS_PIXELS) != 0u) {
-                vec2 ds = unpackHalf2x16(at[qb + 14u]);
-                vec2 dt = unpackHalf2x16(at[qb + 15u]);
-                vec3 e1 = vec3(atF(qb + 3u), atF(qb + 4u), atF(qb + 5u));
-                vec3 e2 = vec3(atF(qb + 6u), atF(qb + 7u), atF(qb + 8u));
-                float pixelFlux = atF(at[AT_PIXELS] + at[qb + 10u] * AT_PIXEL_WORDS + 1u);
-                float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux;
-                if (f > 0.0 && !isinf(f)) flux = f;
-            }
-        }
+        float flux = q < count ? quadFlux(first + q) : 0.0;
         float chunkTotal = scanFlux(flux, lane);
         if (q < count) {
             if (useAlias) aliasScale[q] = flux;
@@ -218,6 +283,29 @@ void measureEnvironment(uint lane) {
     }
 }
 
+void measureSection(uint sectionIdx, uint lane) {
+    uint secBase = at[AT_SECTIONS] + sectionIdx * 4u;
+    uint first = at[secBase];
+    uint count = at[secBase + 1u];
+    uint lightsBase = at[AT_SECTION_LIGHTS] + first;
+    uint prefixBase = at[AT_SECTION_PREFIX] + first;
+    bool useAlias = count <= AT_ALIAS_CAPACITY;
+    float running = 0.0;
+    for (uint chunk = 0u; chunk < count; chunk += 64u) {
+        uint i = chunk + lane;
+        float flux = i < count ? atLightFlux(atLightBase(at[lightsBase + i])) : 0.0;
+        float chunkTotal = scanFlux(flux, lane);
+        if (i < count) {
+            if (useAlias) aliasScale[i] = flux;
+            else at[prefixBase + i] = floatBitsToUint(running + fluxScan[lane]);
+        }
+        running += chunkTotal;
+        barrier();
+    }
+    if (lane == 0u) at[secBase + 2u] = floatBitsToUint(running);
+    if (useAlias) buildVoseAlias(count, running, lane, prefixBase, 1u);
+}
+
 void main() {
     uint lane = gl_LocalInvocationIndex;
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -228,7 +316,37 @@ void main() {
     if (atPhase == 0) {
         if (group < at[AT_BAKE_COUNT]) bakePixels(group, lane);
     } else if (atPhase == 1) {
-        if (group < at[AT_DIRTY_COUNT]) measureLight(at[at[AT_DIRTY] + group], lane);
+        uint dirtyCount = at[AT_DIRTY_COUNT];
+        uint light = 0u;
+        uint lightQuads = 0u;
+        if (idx < dirtyCount) {
+            light = at[at[AT_DIRTY] + idx];
+            lightQuads = at[atLightBase(light) + 4u] >> 16u;
+            if (lightQuads <= MAX_LANE_QUADS) measureLightSmall(light, lightQuads);
+        }
+        if (lane == 0u) {
+            largeMaskLow = 0u;
+            largeMaskHigh = 0u;
+        }
+        barrier();
+        if (idx < dirtyCount && lightQuads > MAX_LANE_QUADS) {
+            groupLights[lane] = light;
+            if (lane < 32u) atomicOr(largeMaskLow, 1u << lane);
+            else atomicOr(largeMaskHigh, 1u << (lane - 32u));
+        }
+        barrier();
+        uint maskLo = largeMaskLow;
+        while (maskLo != 0u) {
+            uint l = uint(findLSB(maskLo));
+            maskLo &= maskLo - 1u;
+            measureLight(groupLights[l], lane);
+        }
+        uint maskHi = largeMaskHigh;
+        while (maskHi != 0u) {
+            uint l = uint(findLSB(maskHi));
+            maskHi &= maskHi - 1u;
+            measureLight(groupLights[32u + l], lane);
+        }
     } else if (atPhase == 2) {
         if (group >= groups) return;
         float w = idx < count ? atF(atLightBase(at[at[AT_ACTIVE] + idx]) + 6u) : 0.0;
@@ -252,7 +370,14 @@ void main() {
         if (idx < count) {
             at[at[AT_PREFIX] + idx] = floatBitsToUint(atF(at[AT_PREFIX] + idx) + atF(at[AT_GROUPS] + group));
         }
-    } else {
+    } else if (atPhase == 5) {
         measureEnvironment(lane);
+    } else if (atPhase == 6) {
+        uint dirtySecCount = at[AT_DIRTY_SECTION_COUNT];
+        if (dirtySecCount > 0u) {
+            if (group < dirtySecCount) measureSection(at[at[AT_DIRTY_SECTIONS] + group], lane);
+        } else if (group < at[AT_SECTION_COUNT]) {
+            measureSection(group, lane);
+        }
     }
 }

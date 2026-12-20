@@ -1,6 +1,7 @@
 #version 460
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #define OUTPUT_COLOR_RW
@@ -72,15 +73,16 @@ void main() {
     bool emitBounce = false;
     ContinuationRay bounceRay = emptyContinuationRay();
     bool doShadow = false;
-    Surface shadowSurface;
-    uint shadowCell = WORLD_GRID_NONE;
-    bool shadowTrains = false;
-    bool shadowHasCont = false;
-    int shadowBounceLimit = 0;
-    vec3 shadowThroughput = vec3(0.0);
-    float shadowRemaining = 0.0;
-    bool shadowInMedium = false;
-    uint shadowSeed = 0u;
+    Surface s;
+    uint readCell = WORLD_GRID_NONE;
+    uint exactCell = WORLD_GRID_NONE;
+    bool trainSlot = false;
+    bool teachIrr = false;
+    int bounceLimit = 0;
+    vec3 preTp = vec3(1.0);
+    float preRem = 0.0;
+    bool preInMed = false;
+    uint preSeed = 0u;
 
     if (inBounds) {
         uint pixelSlot = workgroupTilePixel();
@@ -93,7 +95,7 @@ void main() {
 
         PathRay r = PathRay(
             vec3(0.0), vec3(0.0), vec3(1.0), 1.0e-5, ctx.baseConeSpread, max(traceParams.x, 0.001), 0.0,
-            (geomFlags & PATH_IN_MEDIUM) != 0u, 0u, WORLD_GRID_NONE, 0, 0
+            (geomFlags & PATH_IN_MEDIUM) != 0u, 0u, WORLD_GRID_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
         );
         vec3 dielPos = vec3(0.0);
         float aux = 0.0;
@@ -131,7 +133,7 @@ void main() {
             float hitT = uintBitsToFloat(primaryHits[PRIMARY_T * stride + pixelSlot]);
             float footprint = r.coneWidth + hitT * ctx.baseConeSpread;
 
-            Surface s = decodeSurface(
+            s = decodeSurface(
                 geom, hitPrim, hitBary, hitRelief, crossed ? dielPos : hitPoint(r.origin, r.dir, hitT),
                 r.dir, footprint, ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, true
             );
@@ -164,23 +166,26 @@ void main() {
                 else if (view == 4u) dbg = vec3(sqrt(clamp(s.material.roughness, 0.0, 1.0)));
                 writeOutputColor(pixel, dbg);
             } else {
-                int bounceLimit = totalBounceLimit() - int(crossings);
+                bounceLimit = totalBounceLimit() - int(crossings);
                 bool alive = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > 0.0001;
                 bool sampledLights = alive && vertexSamplesLights(s, 0, true);
-                bool trainSlot = sampledLights && cachesIrradiance(s.material) && cellTrainSlot(r.seed);
-                uint unusedCellLevel;
-                uint cell = sampledLights
-                    ? lookupCell(sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread, trainSlot, true, r.seed, unusedCellLevel)
-                    : WORLD_GRID_NONE;
-                trainSlot = trainSlot && cell != WORLD_GRID_NONE;
+                trainSlot = sampledLights && cachesIrradiance(s.material) && cellTrainSlot(r.seed);
                 uint view = debugView();
                 bool debugGridView = view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
+                uint unusedCellLevel;
+                if (sampledLights || debugGridView) {
+                    readCell = lookupCell(
+                        sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread,
+                        trainSlot, true, r.seed, exactCell, unusedCellLevel
+                    );
+                }
+                trainSlot = trainSlot && exactCell != WORLD_GRID_NONE;
                 vec3 outColor = r.throughput * s.emission;
                 if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
-                    outColor = cellIrradiance(cell).rgb * INV_PI;
+                    outColor = cellIrradiance(readCell).rgb * INV_PI;
                 } else if (view == DEBUG_VIEW_WORLD_GRID) {
-                    if (cell != WORLD_GRID_NONE) {
-                        uint64_t k = worldGridKeys[cell];
+                    if (exactCell != WORLD_GRID_NONE) {
+                        uint64_t k = worldGridKeys[exactCell];
                         outColor = unpackUnorm4x8(pcgHash(uint(k) ^ pcgHash(uint(k >> 32)))).rgb;
                     } else {
                         outColor = vec3(0.0);
@@ -190,36 +195,30 @@ void main() {
 
                 bool trackedSpec = false;
                 if (alive) {
-                    vec3 primaryTp = r.throughput;
+                    preTp = r.throughput;
+                    preRem = r.remaining;
+                    preInMed = r.inMedium;
                     BsdfSample bs;
-                    bool scattered = scatter(s, cell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs);
-                    bool trains = trainSlot && bs.diffusePick;
-                    bool teach = trains && scattered;
-                    float taughtPdf = teach ? teachPdf(dot(s.shadingNormal, bs.direction)) : 0.0;
-                    teach = teach && taughtPdf > 0.0;
-                    if (trains) countCellSample(cell);
+                    vec3 unusedScatterWeight;
+                    bool scattered = scatter(s, readCell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs, unusedScatterWeight);
+                    bool wantIrr = irradianceCacheEnabled() || view == DEBUG_VIEW_IRRADIANCE_CACHE;
+                    teachIrr = wantIrr && trainSlot && bs.diffusePick;
+                    bool teachCont = teachIrr && scattered;
+                    float taughtPdf = teachCont ? teachPdf(dot(s.shadingNormal, bs.direction)) : 0.0;
+                    teachCont = teachCont && taughtPdf > 0.0;
+                    if (teachIrr) countIrrSample(exactCell);
                     if (scattered) {
                         trackedSpec = staticSpecDist && !crossed && bs.specular && s.material.roughness < GLOSSY_ROUGHNESS;
                         bounceRay = packContinuationRay(
                             pixel, r.origin, r.dir, r.throughput, r.coneWidth, r.coneSpread, r.seed,
                             bounceLimit, r.diffuseEvents, r.inMedium, false, trackedSpec,
-                            r.lightCell, sampledLights, teach, r.bsdfPdf, r.remaining - hitT,
-                            hitT, glassDepth, vec3(1.0), 0.0, taughtPdf
+                            r.lightCell, sampledLights, teachCont, r.bsdfPdf, r.remaining - hitT,
+                            hitT, glassDepth, teachCont ? exactCell : WORLD_GRID_NONE, vec3(1.0), taughtPdf, r.lightLevel
                         );
                         emitBounce = true;
                     }
-                    if (sampledLights) {
-                        doShadow = true;
-                        shadowSurface = s;
-                        shadowCell = cell;
-                        shadowTrains = trains;
-                        shadowHasCont = teach;
-                        shadowBounceLimit = bounceLimit;
-                        shadowThroughput = primaryTp;
-                        shadowRemaining = r.remaining;
-                        shadowInMedium = r.inMedium;
-                        shadowSeed = r.seed;
-                    }
+                    preSeed = r.seed;
+                    doShadow = sampledLights;
                 }
                 if (staticSpecDist && !trackedSpec) imageStore(specularHitDistance, pixel, vec4(0.0, 0.0, glassDepth, 0.0));
             }
@@ -227,20 +226,22 @@ void main() {
     }
 
     if (!debugMode) {
-        uint contW3 = appendContinuationRay(emitBounce, bounceRay, argsCountWord(stride, 0u), queueBaseU4(stride, 0u));
+        appendContinuationRay(emitBounce, bounceRay, argsCountWord(stride, 0u), queueBaseU4(stride, 0u));
         bool emitShadow = false;
         ShadowJob shadowJob = emptyShadowJob();
         if (doShadow) {
             PathRay sr = PathRay(
-                vec3(0.0), vec3(0.0), shadowThroughput, 0.0, 0.0, shadowRemaining, 0.0,
-                shadowInMedium, shadowSeed, WORLD_GRID_NONE, 0, 0
+                vec3(0.0), vec3(0.0), preTp, 0.0, 0.0, preRem, 0.0,
+                preInMed, preSeed, WORLD_GRID_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
             );
             ShadowRay shadow;
-            if (prepareShadowRay(shadowSurface, shadowCell, shadowTrains, shadowBounceLimit, true, sr, shadow)) {
+            if (prepareShadowRay(s, readCell, exactCell, trainSlot, bounceLimit, true, sr, shadow)) {
                 shadowJob = packShadowJob(
                     pixel, shadow.origin, shadow.dir, shadow.unshadowed, shadow.dist,
-                    shadow.inMedium, shadow.inWater, shadow.distant, shadowTrains, shadowHasCont,
-                    shadowCell, shadow.packedLight, contW3, shadow.taught
+                    shadow.inMedium, shadow.inWater, shadow.distant,
+                    teachIrr, shadow.listHit, shadow.listIsListed, shadow.listUnlistedTrain,
+                    shadow.listSlot, shadow.cell, shadow.packedLight,
+                    teachIrr ? shadow.taught : shadow.listIrr, shadow.listRatio
                 );
                 emitShadow = true;
             }

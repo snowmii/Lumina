@@ -60,6 +60,7 @@ class ReliefCaptureTest {
         ) { _, method, args ->
             when (method.name) {
                 "getBlockState" -> states[(args[0] as BlockPos).immutable()] ?: Blocks.AIR.defaultBlockState()
+                "getBrightness" -> 15
                 else -> error("unexpected ${method.name}")
             }
         } as BlockAndTintGetter

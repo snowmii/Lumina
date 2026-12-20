@@ -8,24 +8,38 @@ layout(push_constant) uniform BloomStep { int mode; };
 #include "post/bloom.glsl"
 
 const int MODE_FIRST_DOWN = 0, MODE_DOWN = 1;
+const int FIRST_TILE_SIDE = 20;
+const int FIRST_TILE_TEXELS = FIRST_TILE_SIDE * FIRST_TILE_SIDE;
 
-vec3 sceneTexel(ivec2 p) {
-    vec3 c = imageLoad(sceneRadiance, clamp(p, ivec2(0), imageSize(sceneRadiance) - 1)).rgb;
+shared vec3 firstTile[FIRST_TILE_SIDE][FIRST_TILE_SIDE];
+
+vec3 sceneTexel(ivec2 p, ivec2 maxCoord) {
+    vec3 c = imageLoad(sceneRadiance, clamp(p, ivec2(0), maxCoord)).rgb;
     return any(isnan(c)) || any(isinf(c)) ? vec3(0.0) : max(c, vec3(0.0));
 }
 
-/** The bilinear sample at the corner shared by texels q - 1 and q, from loads (the RR output may not be sampleable). */
-vec3 sceneCorner(ivec2 q) {
-    return 0.25 * (sceneTexel(q - 1) + sceneTexel(ivec2(q.x, q.y - 1)) + sceneTexel(ivec2(q.x - 1, q.y)) + sceneTexel(q));
+void loadFirstTile(ivec2 tileBase) {
+    ivec2 maxCoord = imageSize(sceneRadiance) - 1;
+    uint lane = gl_LocalInvocationIndex;
+    for (uint i = lane; i < uint(FIRST_TILE_TEXELS); i += 64u) {
+        int y = int(i) / FIRST_TILE_SIDE;
+        int x = int(i) - y * FIRST_TILE_SIDE;
+        firstTile[y][x] = sceneTexel(tileBase + ivec2(x, y), maxCoord);
+    }
+    barrier();
+}
+
+vec3 tileCorner(ivec2 q, ivec2 tileBase) {
+    ivec2 l = q - tileBase;
+    return 0.25 * (
+        firstTile[l.y - 1][l.x - 1] + firstTile[l.y - 1][l.x] +
+        firstTile[l.y][l.x - 1] + firstTile[l.y][l.x]
+    );
 }
 
 float karisWeight(vec3 c) { return 1.0 / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); }
 
-/**
- * Jimenez 2014 13-tap downsample: four corner boxes at 1/8 and the inner box at 1/2. The first step weighs each box
- * by 1 / (1 + luma) so one firefly cannot flash a whole bloom tile.
- */
-vec3 downsample(ivec2 p, bool firstStep) {
+vec3 downsample(ivec2 p, bool firstStep, ivec2 tileBase) {
     vec3 s[13];
     const ivec2 offsets[13] = ivec2[13](
         ivec2(-2, -2), ivec2(0, -2), ivec2(2, -2), ivec2(-1, -1), ivec2(1, -1), ivec2(-2, 0), ivec2(0, 0),
@@ -33,7 +47,7 @@ vec3 downsample(ivec2 p, bool firstStep) {
     );
     vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(target)), texel = 1.0 / vec2(textureSize(source, 0));
     for (int i = 0; i < 13; ++i) {
-        s[i] = firstStep ? sceneCorner(2 * p + 1 + offsets[i]) : textureLod(source, uv + vec2(offsets[i]) * texel, 0.0).rgb;
+        s[i] = firstStep ? tileCorner(2 * p + 1 + offsets[i], tileBase) : textureLod(source, uv + vec2(offsets[i]) * texel, 0.0).rgb;
     }
     vec3 boxes[5] = vec3[5](
         0.25 * (s[3] + s[4] + s[8] + s[9]),
@@ -52,9 +66,11 @@ vec3 downsample(ivec2 p, bool firstStep) {
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 tileBase = ivec2(gl_WorkGroupID.xy) * 16 - 2;
+    if (mode == MODE_FIRST_DOWN) loadFirstTile(tileBase);
     if (any(greaterThanEqual(p, imageSize(target)))) return;
     vec3 c = mode == MODE_FIRST_DOWN || mode == MODE_DOWN
-        ? downsample(p, mode == MODE_FIRST_DOWN)
+        ? downsample(p, mode == MODE_FIRST_DOWN, tileBase)
         : imageLoad(target, p).rgb + bloomUpsample(source, (vec2(p) + 0.5) / vec2(imageSize(target)));
     imageStore(target, p, vec4(c, 1.0));
 }

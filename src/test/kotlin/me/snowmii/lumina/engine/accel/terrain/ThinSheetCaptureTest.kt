@@ -48,8 +48,11 @@ class ThinSheetCaptureTest {
             BlockAndTintGetter::class.java.classLoader,
             arrayOf(BlockAndTintGetter::class.java),
         ) { _, method, args ->
-            check(method.name == "getBlockState") { "unexpected ${method.name}" }
-            states[(args[0] as BlockPos).immutable()] ?: Blocks.AIR.defaultBlockState()
+            when (method.name) {
+                "getBlockState" -> states[(args[0] as BlockPos).immutable()] ?: Blocks.AIR.defaultBlockState()
+                "getBrightness" -> 15
+                else -> error("unexpected ${method.name}")
+            }
         } as BlockAndTintGetter
 
     @Test

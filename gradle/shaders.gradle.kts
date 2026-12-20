@@ -102,7 +102,7 @@ val productionShaderTasks = listOf(
     ),
 )
 
-val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test").map(::registerTestShader)
+val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test", "light_sampling_test").map(::registerTestShader)
 
 tasks.named<Copy>("processResources") {
     from(productionShaderTasks) {

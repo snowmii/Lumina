@@ -7,7 +7,7 @@ import me.snowmii.lumina.engine.SpirvShader
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class PathWave(
-    private val createPipeline: (String, HardwareComputePipeline?) -> HardwareComputePipeline,
+    createPipeline: (String, HardwareComputePipeline?) -> HardwareComputePipeline,
     createRtPipeline: (HardwareComputePipeline) -> HardwareRayTracingPipeline,
     private val barrier: (VkCommandBuffer) -> Unit,
     private val indirectBarrier: (VkCommandBuffer) -> Unit,
@@ -46,8 +46,14 @@ internal class PathWave(
     val maxDispatchPixels: Long get() = rtPipeline.maxDispatchWidth
     val serActive: Boolean get() = rtPipeline.serActive
 
-    fun useSettingsOf(settings: HardwareComputePipeline) = steps.forEach {
-        if (it.pipeline !== settings) it.pipeline.useSettingsOf(settings)
+    fun ensureCompiled(spec: Int) {
+        if (rtPipeline.isCompiled(spec) &&
+            camera.pipeline.isCompiled(spec and camera.specializationMask) &&
+            primary.pipeline.isCompiled(spec and primary.specializationMask) &&
+            shadow.pipeline.isCompiled(0) &&
+            resolve.pipeline.isCompiled(spec and resolve.specializationMask)
+        ) return
+        precompile(listOf(spec))
     }
 
     /** Builds every missing pipeline for [specs] across all cores and returns once they exist. Thread-safe. */
@@ -70,8 +76,7 @@ internal class PathWave(
 
     fun traceDepthOnly(commandBuffer: VkCommandBuffer, wave: PathWaveFrame) =
         LuminaFrameProfiler.gpu(commandBuffer, "g-primary-depth").use {
-            camera.pipeline.specialization = DEPTH_ONLY_MODE
-            camera.pipeline.dispatch(commandBuffer, wave.width, wave.height)
+            camera.pipeline.dispatch(commandBuffer, wave.width, wave.height, spec = DEPTH_ONLY_MODE)
             barrier(commandBuffer)
         }
 
@@ -95,8 +100,7 @@ internal class PathWave(
     ) {
         if (wave.spec and NEE_AT_MODE == 0) return
         LuminaFrameProfiler.gpu(commandBuffer, "g-wave-shadow-primary").use {
-            shadow.pipeline.specialization = 0
-            shadow.pipeline.dispatchIndirect(commandBuffer, argsBuffer, argsOffset, phase = 0)
+            shadow.pipeline.dispatchIndirect(commandBuffer, argsBuffer, argsOffset, phase = 0, spec = 0)
             indirectBarrier(commandBuffer)
         }
     }
@@ -126,8 +130,7 @@ internal class PathWave(
         sample: Int,
         sync: (VkCommandBuffer) -> Unit,
     ) = LuminaFrameProfiler.gpu(commandBuffer, step.zone).use {
-        step.pipeline.specialization = wave.spec and step.specializationMask
-        step.pipeline.dispatch(commandBuffer, wave.width, wave.height, phase = sample)
+        step.pipeline.dispatch(commandBuffer, wave.width, wave.height, phase = sample, spec = wave.spec and step.specializationMask)
         sync(commandBuffer)
     }
 

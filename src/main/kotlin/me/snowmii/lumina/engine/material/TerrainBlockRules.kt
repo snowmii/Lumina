@@ -33,10 +33,7 @@ object TerrainBlockRules {
     fun isWater(state: BlockState): Boolean = state.fluidState.type.isSame(Fluids.WATER)
 
     @JvmStatic
-    fun keepsTranslucent(state: BlockState): Boolean {
-        val block = state.block
-        return isGlassCube(state) || isGlassPane(state) || block is HalfTransparentBlock
-    }
+    fun keepsTranslucent(state: BlockState): Boolean = state.block is HalfTransparentBlock || isGlassPane(state)
 
     fun isThinSheet(state: BlockState): Boolean = !state.canOcclude() && when (state.block) {
         is VegetationBlock, is LeavesBlock, is GrowingPlantBlock, is VineBlock,

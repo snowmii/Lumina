@@ -89,13 +89,12 @@ internal class BounceStepTiming(private val context: VulkanContext) : AutoClosea
         private val PATH_EVENT_KINDS = listOf("diffuse", "rough-specular", "mirror", "glass")
         private const val PATH_END = 32
         private const val PATH_EVENTS = 48
-        private const val PATH_MAX_HOPS = 16
 
         /** Slot id to name, matching the STEP_ and PATH_ ids in step_timing.glsl. */
         val STEPS: Map<Int, String> = buildMap {
             LAPS.forEachIndexed { id, name -> put(id, name) }
             PATH_ENDS.forEachIndexed { id, name -> put(PATH_END + id, "path-end/$name") }
-            for (hops in 0..PATH_MAX_HOPS) PATH_EVENT_KINDS.forEachIndexed { kind, name ->
+            for (hops in 0..PathTraceState.MAX_BOUNCE_HOPS) PATH_EVENT_KINDS.forEachIndexed { kind, name ->
                 put(PATH_EVENTS + hops * PATH_EVENT_KINDS.size + kind, "path-hops-$hops/$name")
             }
         }

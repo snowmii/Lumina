@@ -241,7 +241,7 @@ void main() {
                     pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, coneSpread, pcgHash(st.seed),
                     reflLimit, 0, (st.bits & DIEL_REFL_IN_MED) != 0u, true, rrGuides && stepSample() == 0u,
                     0xFFFFFFFFu, false, false, 0.0, max(traceParams.x, 0.001),
-                    cu.y, glassDepth, vec3(1.0), 0.0, 0.0
+                    cu.y, glassDepth, 0xFFFFFFFFu, vec3(1.0), 0.0, 0xFFu
                 );
                 if (waterGlint) reflRay.w2.x |= CONT_WATER_SUN_GLINT;
             }

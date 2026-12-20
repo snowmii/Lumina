@@ -55,7 +55,7 @@ object LuminaFrameProfiler {
         GI_SUBMIT("gi-submit"), COMPOSITE("composite"),
         GPU_FRAME("g-frame"), GPU_WORLD("g-world"), GPU_GI("g-gi"),
         GPU_LUMINA("g-lumina"), GPU_BLIT("g-scene-copy"), GPU_ACCEL("g-accel"),
-        GPU_INPUT("g-input-transitions"), GPU_COMPOSITE("g-composite"),
+        GPU_INPUT("g-input-transitions"), GPU_OVERLAY_DEPTH("g-overlay-depth"), GPU_COMPOSITE("g-composite"),
         GPU_ACCEL_METADATA("g-accel-meta"), GPU_ACCEL_TLAS("g-accel-tlas"),
         GPU_SKY_CACHE("g-sky-cache"),
         GPU_GI_PREP("g-gi-prep"),
@@ -284,11 +284,15 @@ object LuminaFrameProfiler {
             val stats = frameAccelStats?.copy(
                 rtAllocTotalBytes = totalAlloc,
                 rtAllocExtractLevelBytes = zoneAllocation(Zone.EXTRACT_LEVEL),
+                rtAllocGuiBytes = zoneAllocation(Zone.GUI),
+                rtAllocWorldBytes = zoneAllocation(Zone.WORLD),
                 rtAllocBeCaptureBytes = zoneAllocation(Zone.BLOCK_ENTITY_CAPTURE),
                 rtAllocEntityCaptureBytes = zoneAllocation(Zone.ENTITY_CAPTURE),
                 rtAllocParticleCaptureBytes = zoneAllocation(Zone.PARTICLE_CAPTURE),
                 rtAllocFeaturePackBytes = zoneAllocation(Zone.ACCEL_FEATURES),
                 rtAllocAccelBlasBytes = zoneAllocation(Zone.ACCEL_BLAS),
+                rtAllocGiBytes = zoneAllocation(Zone.GI),
+                rtAllocUploadBytes = zoneAllocation(Zone.UPLOAD),
             )
             if (stats == null) capture?.recordFrameAlloc(frameId, totalAlloc)
             else capture?.recordAccel(frameId, stats)

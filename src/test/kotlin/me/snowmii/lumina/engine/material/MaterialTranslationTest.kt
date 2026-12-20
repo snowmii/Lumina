@@ -60,7 +60,6 @@ class MaterialTranslationTest {
                 argb(255, red, 10, 0),
                 hasSpec = true,
                 isWater = false,
-                emissionMax = EMISSION_AUTHORED_MAX,
             )
             assertEquals(255 - red, atlasPixel ushr 16 and 255, "LabPBR red $red")
         }

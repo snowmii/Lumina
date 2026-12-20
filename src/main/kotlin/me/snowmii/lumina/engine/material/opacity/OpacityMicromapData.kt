@@ -24,7 +24,6 @@ internal class AtlasOpacitySnapshot(
     val levelUsage: IntArray = IntArray(maxLevel + 1).also { usage ->
         for (states in triangles) usage[OpacityMicromapData.levelOf(states)]++
     }
-    val triangleOffset: Long = 0L
     val dataOffset: Long = VulkanMemory.alignUp(triangles.size * MICROMAP_TRIANGLE_BYTES, OpacityMicromapData.ALIGNMENT)
     val uploadBytes: Long = if (triangles.isEmpty()) 0L
         else dataOffset + VulkanMemory.alignUp(triangles.sumOf { it.size.toLong() }, OpacityMicromapData.ALIGNMENT)
@@ -42,7 +41,7 @@ internal class AtlasOpacitySnapshot(
                 host.put(states)
             }
         }
-        host.position(start + triangleOffset.toInt())
+        host.position(start)
         for (i in triangles.indices) {
             host.putInt(offsets[i])
                 .putShort(OpacityMicromapData.levelOf(triangles[i]).toShort())
@@ -131,6 +130,7 @@ internal class OpacityMicromapData(
         val EMPTY = OpacityMicromapData(IntArray(0), OpacityLayout.EMPTY)
 
         fun bake(accel: SectionAccelArrays, mask: AtlasAlphaMask, maxLevel: Int): OpacityMicromapData {
+            if (accel.nonOpaqueTriCount == 0) return EMPTY
             val geometries = accel.geometries
             val indices = IntArray(accel.triangleCount) { UNKNOWN }
             val localCache = HashMap<UvTriangle, AtlasOpacityRegistry.Entry>()
@@ -140,7 +140,12 @@ internal class OpacityMicromapData(
             val enabled = BooleanArray(usage.size)
             var maxIndex = -1
             var primitive = 0
-            for ((g, geometry) in geometries.withIndex()) {
+            for (g in geometries.indices) {
+                val geometry = geometries[g]
+                if (geometry.opaque) {
+                    primitive += geometry.triangleCount
+                    continue
+                }
                 repeat(geometry.triangleCount) {
                     val offset = accel.recordOffset(primitive)
                     val flags = TriangleRecord.flags(accel.attrs, offset)
@@ -167,15 +172,6 @@ internal class OpacityMicromapData(
             data.all { it == 0x55.toByte() } -> 1
             data.all { it == 0xAA.toByte() } -> 2
             else -> -1
-        }
-
-        private fun texelSpan(min: Double, max: Double, size: Int, tolerance: Double): IntRange {
-            var first = floor(min + tolerance).toInt()
-            var last = floor(max - tolerance).toInt()
-            if (last < first) {
-                first = floor((min + max) * 0.5).toInt(); last = first
-            }
-            return first.coerceIn(0, size - 1)..last.coerceIn(0, size - 1)
         }
 
         // TextureAtlasSprite.getU/getV in 26.3 map sprite edges directly with float multiply and add.
@@ -227,9 +223,16 @@ internal class OpacityMicromapData(
                     minU = minOf(minU, u); maxU = maxOf(maxU, u)
                     minV = minOf(minV, v); maxV = maxOf(maxV, v)
                 }
+                var x0 = floor(minU + toleranceU).toInt()
+                var x1 = floor(maxU - toleranceU).toInt()
+                if (x1 < x0) { x0 = floor((minU + maxU) * 0.5).toInt(); x1 = x0 }
+                var y0 = floor(minV + toleranceV).toInt()
+                var y1 = floor(maxV - toleranceV).toInt()
+                if (y1 < y0) { y0 = floor((minV + maxV) * 0.5).toInt(); y1 = y0 }
                 val state = classifyTexels(
-                    mask, texelSpan(minU, maxU, mask.width, toleranceU),
-                    texelSpan(minV, maxV, mask.height, toleranceV),
+                    mask,
+                    x0.coerceIn(0, mask.width - 1), x1.coerceIn(0, mask.width - 1),
+                    y0.coerceIn(0, mask.height - 1), y1.coerceIn(0, mask.height - 1),
                 )
                 val index = microtriangleIndex(x, y, upper, level)
                 val shift = (index and 3) * 2
@@ -242,9 +245,9 @@ internal class OpacityMicromapData(
             return data
         }
 
-        private fun classifyTexels(mask: AtlasAlphaMask, xs: IntRange, ys: IntRange): Int {
+        private fun classifyTexels(mask: AtlasAlphaMask, x0: Int, x1: Int, y0: Int, y1: Int): Int {
             var state = -1
-            for (y in ys) for (x in xs) {
+            for (y in y0..y1) for (x in x0..x1) {
                 val alpha = mask.opacity(x, y)
                 val next = if (alpha > 255) 2 else if (alpha >= CUTOUT_OPACITY) 1 else 0
                 if (next == 2 || state >= 0 && state != next) return 2
@@ -310,7 +313,7 @@ internal fun opacityExtension(layout: OpacityLayout, handle: Long, indicesAddres
 internal fun OpacityMicromap.build(snapshot: AtlasOpacitySnapshot, inputAddress: Long, scratchAddress: Long): OpacityMicromap.Build {
     check(handle != VK10.VK_NULL_HANDLE && snapshot.uploadBytes > 0L)
     return OpacityMicromap.Build(
-        handle, inputAddress + snapshot.dataOffset, inputAddress + snapshot.triangleOffset, scratchAddress,
+        handle, inputAddress + snapshot.dataOffset, inputAddress, scratchAddress,
         snapshot.levelUsage,
     )
 }

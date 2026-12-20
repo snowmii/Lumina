@@ -114,6 +114,9 @@ internal object DLSSIntegration {
         ClientRuntime.active().activeWorldPhase()?.activeMotion?.reprojection
     } else null
 
+    fun rayReconstructionActive(): Boolean =
+        ClientRuntime.active().activeControls()?.enabled == true && specularReprojection() != null
+
     fun requestHistoryReset() = RayReconstruction.requestHistoryReset()
 
     @JvmStatic

@@ -29,11 +29,9 @@ class CompiledMeshCaptureTest {
                     val results = SectionCompiler.Results()
                     results.renderedLayers[layer] = mesh
                     var count = 0
-                    walkMeshQuads(results) { actualLayer, opaque, translucent, positions, texture, colors, emission ->
+                    walkMeshQuads(results) { actualLayer, positions, texture, colors, emission ->
                         count++
                         assertEquals(layer, actualLayer)
-                        assertEquals(layer == ChunkSectionLayer.SOLID, opaque)
-                        assertEquals(layer == ChunkSectionLayer.TRANSLUCENT, translucent)
                         assertContentEquals(vertices, positions)
                         assertContentEquals(uvs, texture)
                         assertContentEquals(FloatArray(12) { (it % 3 + 1) * 64f / 255f }, colors)

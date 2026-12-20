@@ -7,6 +7,7 @@ import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.setting.SubsurfaceMode
+import me.snowmii.lumina.setting.TonemapOperator
 import me.snowmii.lumina.setting.WaterNormalMode
 import me.snowmii.lumina.setting.enumById
 import me.snowmii.lumina.setting.id
@@ -72,6 +73,8 @@ internal object ReferenceScenario {
         }),
         "subsurface" to ({ LuminaConfig.subsurface.id } to { v -> LuminaConfig.subsurface = enumById<SubsurfaceMode>(v) }),
         "waterNormal" to ({ LuminaConfig.waterNormal.id } to { v -> LuminaConfig.waterNormal = enumById<WaterNormalMode>(v) }),
+        "tonemap" to ({ LuminaConfig.tonemapOperator.id } to { v -> LuminaConfig.tonemapOperator = enumById<TonemapOperator>(v) }),
+        "hdr" to ({ LuminaConfig.hdrEnabled } to { v -> LuminaConfig.hdrEnabled = v.flag() }),
     )
     private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity", "sharc")
     private fun String.flag() = this == "1" || this == "true"
@@ -271,6 +274,7 @@ internal object ReferenceScenario {
                 for (i in frame.indices) measureSum[i] += frame[i]
                 measureSamples++
                 if (++count < measureFrames) return
+                saveDisplay(mc, "v${view}_${configs[config].first}_display")
                 if (motion) begin(Phase.MOTION_A, now) else nextConfig(mc, now)
             }
 
@@ -329,6 +333,13 @@ internal object ReferenceScenario {
         player.yRotO = v[3].toFloat(); player.xRotO = v[4].toFloat()
     }
 
+
+    private fun saveDisplay(mc: Minecraft, name: String) {
+        val file = checkNotNull(directory).resolve("$name.png").toFile()
+        net.minecraft.client.Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget()) { image ->
+            image.use { it.writeToFile(file) }
+        }
+    }
 
     private fun shoot(mc: Minecraft, frame: Int) {
         net.minecraft.client.Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget()) { image ->

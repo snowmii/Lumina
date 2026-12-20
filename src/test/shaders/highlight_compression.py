@@ -35,7 +35,7 @@ def render(pixels, width, height, exposure=24.0, op=0):
     output = ctx.texture((width, height), 4, dtype="f1")
     output.bind_to_image(1, read=False, write=True)
     constants.write(struct.pack("fi24x", exposure, op))
-    exposure_uniform.write(struct.pack("4f4i", exposure, exposure, 0.18, 0.18, op, 0, 0, 0))
+    exposure_uniform.write(struct.pack("4f4i", exposure, 1.0, 0.18, 0.18, op, 0, 0, 0))
     tonemap.run((width + 7) // 8, (height + 7) // 8)
     ctx.memory_barrier()
     compute_pixels = output.read()

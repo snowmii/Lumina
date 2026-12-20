@@ -23,7 +23,6 @@ import net.minecraft.core.SectionPos
 import net.minecraft.util.Mth
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
-import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferCopy
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -40,8 +39,6 @@ private const val ROW_BYTES = ROW_GEOMETRIES + TerrainLayout.TERRAIN_GEOMETRY_BY
 private const val INSTANCE_PASS_SHADER = "assets/lumina/shaders/tlas_instances.spv"
 private const val INSTANCE_PASS_PUSH_BYTES = 4 * Long.SIZE_BYTES + 5 * Int.SIZE_BYTES
 private const val INSTANCE_PASS_GROUP = 64
-private const val TLAS_CONSUMER_STAGES = AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or
-    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR
 
 internal data class PublishedKey(
     val origin: Long,
@@ -54,7 +51,7 @@ internal class TlasSlot(
     val capacity: Int,
     private val storage: DeviceBuffer,
     val tlas: AccelerationStructure,
-    val instances: DeviceBuffer,
+    private val instances: DeviceBuffer,
     val instancesAddress: Long,
     val geometryTable: DeviceBuffer,
     val geometryTableAddress: Long,
@@ -66,6 +63,7 @@ internal class TlasSlot(
     var terrainCount = 0
     var sceneRevision = 0L
     var featureCount = 0
+    var hasProxies = false
     val use = GpuUse()
 
     fun markUsed(token: CompletionToken) = use.mark(token)
@@ -81,7 +79,8 @@ internal class TlasRing(private val resources: AccelResources) : AutoCloseable {
     fun acquire(capacity: Int, committed: TlasSlot?): TlasSlot {
         val completed = resources.context.completedToken()
         var index = -1
-        for ((i, candidate) in slots.withIndex()) {
+        for (i in slots.indices) {
+            val candidate = slots[i]
             if (candidate === committed || candidate.use.isBusy(completed)) continue
             if (candidate.capacity >= capacity) return candidate
             if (index < 0) index = i
@@ -195,12 +194,14 @@ internal class SlotRows(private val resources: AccelResources) : AutoCloseable {
 internal class TlasWriter(private val resources: AccelResources) : AutoCloseable {
     private val terrainRows = SlotRows(resources)
     private val featureRows = SlotRows(resources)
+    private val terrainProxies = BitSet()
     private val instancePass =
         ComputePipeline.withPushConstants(resources.context, INSTANCE_PASS_SHADER, INSTANCE_PASS_PUSH_BYTES)
 
     fun invalidate() {
         terrainRows.invalidate()
         featureRows.invalidate()
+        terrainProxies.clear()
     }
 
     fun invalidateFeatures() = featureRows.invalidate()
@@ -226,6 +227,7 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
             var bytes = terrainRows.write(commandBuffer, terrainCount, sections.changed) { index, rows, at ->
                 val section = requireNotNull(sections.slot(index))
                 val blas = section.blas
+                terrainProxies.set(index, section.state != SectionState.EMPTY && blas == null)
                 val mask = when {
                     section.state == SectionState.EMPTY -> 0
                     blas == null -> TerrainLayout.PROXY_MASK
@@ -295,7 +297,8 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
             }
             if (count > 0) expandRows(commandBuffer, anchor, slot, terrainCount, featureCount)
             commandBuffer.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, TLAS_CONSUMER_STAGES,
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                AS.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR or resources.context.shaderStages,
                 VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
                 AS.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR or VK10.VK_ACCESS_SHADER_READ_BIT,
             )
@@ -310,6 +313,8 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
         slot.count = count
         slot.terrainCount = terrainCount
         slot.featureCount = featureCount
+        val firstProxy = terrainProxies.nextSetBit(0)
+        slot.hasProxies = firstProxy in 0 until terrainCount
     }
 
     private fun expandRows(
@@ -354,7 +359,8 @@ private fun ByteBuffer.putRow(
 private fun ByteBuffer.putGeometries(at: Int, geometries: List<BlasGeometry>, baseAddress: Long, lightBase: Int) {
     check(geometries.size <= TerrainLayout.TERRAIN_GEOMETRIES_PER_SLOT)
     var recordsAddress = baseAddress
-    for ((index, g) in geometries.withIndex()) {
+    for (index in geometries.indices) {
+        val g = geometries[index]
         val record = at + index * TerrainLayout.GEOMETRY_RECORD_BYTES.toInt()
         putLong(record + TerrainLayout.GEOMETRY_TRIANGLES_OFFSET.toInt(), recordsAddress)
         putInt(record + TerrainLayout.GEOMETRY_TEXTURE_INDEX_OFFSET.toInt(), g.textureIndex)

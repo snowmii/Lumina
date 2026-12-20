@@ -25,8 +25,9 @@ bool overlayDepthEnabled() { return (samplingInfo.z & 32) != 0; }
 bool irradianceCacheEnabled() { return (samplingInfo.z & 64) != 0; }
 const uint DEBUG_VIEW_WORLD_GRID = 5u;
 const uint DEBUG_VIEW_IRRADIANCE_CACHE = 6u;
-float cellTolerance() { return cacheParams.x; }
-float cellZeroRun() { return log(cellTolerance()) / log(1.0 - cellTolerance()); }
+float cacheTolerance() { return cacheParams.x; }
+float cacheZeroRun() { return log(cacheTolerance()) / log(1.0 - cacheTolerance()); }
+float globalDiscoveryFloor() { return max(blockAtlasInfo.w, 0.01); }
 uint debugView() { return (uint(samplingInfo.z) >> 8u) & 0xFFu; }
 vec3 cameraEye() { return cameraOffset.xyz + mat3(viewToWorld) * viewEyeOffset.xyz; }
 

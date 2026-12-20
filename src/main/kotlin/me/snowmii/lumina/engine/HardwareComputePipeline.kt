@@ -35,14 +35,8 @@ internal interface SpirvShader {
 internal class HardwareComputePipeline(
     private val context: VulkanContext,
     override val shaderResource: String,
-    private val descriptorCount: Int,
-    private val tlasBinding: Int,
-    private val geometryTableBinding: Int,
-    private val extraStorageBufferBindings: Set<Int>,
-    private val extraStorageImageBindings: Set<Int> = PathTraceLayout.STORAGE_IMAGE_BINDINGS,
-    private val omittedBindings: Set<Int> = emptySet(),
+    private val textureArray: TracerTextureArray,
     private val bindingSource: HardwareComputePipeline? = null,
-    private val textureArray: TracerTextureArray? = null,
 ) : SpirvShader, AutoCloseable {
     private val gpuBindings: ComputeBindings
     private val compute: ComputePipeline
@@ -53,42 +47,18 @@ internal class HardwareComputePipeline(
     internal var bindingsVersion = 0L
         private set
     private var lastBoundCommandBuffer = 0L
-    private var lastPushedSettings: BufferSlice? = null
-    private val storageBufferBindings = buildSet {
-        if (geometryTableBinding >= 0) add(geometryTableBinding)
-        addAll(extraStorageBufferBindings)
-    }
-    internal val presentBindings = (0..<descriptorCount).filter { it !in omittedBindings }
-    private val textureSamplerBinding = if (textureArray != null) PathTraceLayout.TEXTURE_SAMPLER_BINDING else -1
-    internal val bindingTypes = presentBindings.map { binding ->
-        when (binding) {
-            0 -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-            4 -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-            textureSamplerBinding -> VK10.VK_DESCRIPTOR_TYPE_SAMPLER
-            tlasBinding -> KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
-            in storageBufferBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-            in extraStorageImageBindings -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-            else -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-        }
-    }
-    private val textureSlotCount = presentBindings.indices.count {
-        bindingTypes[it] == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-    }
+    internal val presentBindings: List<Int> get() = PathTraceLayout.PRESENT_BINDINGS
+    internal val bindingTypes: List<Int> get() = PathTraceLayout.BINDING_TYPES
 
     init {
-        require(extraStorageBufferBindings.none { it < 5 || it >= descriptorCount || it == tlasBinding || it == geometryTableBinding })
-        require(omittedBindings.none { it == 0 || it == 4 || it == tlasBinding || it in storageBufferBindings || it in extraStorageImageBindings })
         require(presentBindings.size <= context.maxPushDescriptors) {
             "$shaderResource needs ${presentBindings.size} push descriptors, device allows ${context.maxPushDescriptors}"
         }
         if (bindingSource != null) {
             require(bindingSource.bindingSource == null) { "binding source must own its bindings" }
-            require(bindingSource.presentBindings == presentBindings && bindingSource.bindingTypes == bindingTypes) {
-                "$shaderResource layout differs from ${bindingSource.shaderResource}"
-            }
         }
         gpuBindings = bindingSource?.gpuBindings
-            ?: ComputeBindings(context, presentBindings, bindingTypes, textureArray?.layout)
+            ?: ComputeBindings(context, presentBindings, bindingTypes, textureArray.layout)
         compute = try {
             ComputePipeline(context, shaderResource, gpuBindings.pipelineLayout, gpuBindings.pipelineCache)
         } catch (failure: Throwable) {
@@ -105,24 +75,18 @@ internal class HardwareComputePipeline(
         lastBoundCommandBuffer = 0L
     }
 
-    fun useSettingsOf(source: HardwareComputePipeline) {
-        settings = checkNotNull(source.settings) { "source settings must be uploaded before sharing" }
-    }
-
     fun updateFrameBindings(
         output: ImageBinding,
-        tlas: Long = 0L,
-        geometryTable: Long = 0L,
-        extraTextures: List<ImageBinding> = emptyList(),
-        extraStorageBuffers: Map<Int, StorageBufferBinding> = emptyMap(),
-        extraStorageImages: Map<Int, ImageBinding> = emptyMap(),
+        tlas: Long,
+        geometryTable: Long,
+        extraTextures: List<ImageBinding>,
+        extraStorageBuffers: Map<Int, StorageBufferBinding>,
+        extraStorageImages: Map<Int, ImageBinding>,
     ) {
         check(bindingSource == null) { "$shaderResource binds the descriptors of ${bindingSource?.shaderResource}" }
-        check(extraTextures.size == textureSlotCount) { "expected $textureSlotCount textures, got ${extraTextures.size}" }
-        check(extraStorageBuffers.keys == extraStorageBufferBindings) {
-            "expected storage buffers $extraStorageBufferBindings, got ${extraStorageBuffers.keys}"
+        check(extraTextures.size == PathTraceLayout.TEXTURE_SLOT_COUNT) {
+            "expected ${PathTraceLayout.TEXTURE_SLOT_COUNT} textures, got ${extraTextures.size}"
         }
-        check(extraStorageImages.keys == extraStorageImageBindings) { "storage image bindings do not match pipeline" }
         reusableBindings.update(
             output, tlas, geometryTable,
             extraTextures, extraStorageBuffers, extraStorageImages,
@@ -137,9 +101,9 @@ internal class HardwareComputePipeline(
         lateinit var output: ImageBinding
         var tlas: Long = 0L
         var geometryTable: Long = 0L
-        val extraTextures = ArrayList<ImageBinding>()
-        val extraStorageBuffers = Int2ObjectOpenHashMap<StorageBufferBinding>()
-        val extraStorageImages = Int2ObjectOpenHashMap<ImageBinding>()
+        val extraTextures = ArrayList<ImageBinding>(PathTraceLayout.TEXTURE_SLOT_COUNT)
+        val extraStorageBuffers = Int2ObjectOpenHashMap<StorageBufferBinding>(PathTraceLayout.STORAGE_BINDINGS.size)
+        val extraStorageImages = Int2ObjectOpenHashMap<ImageBinding>(PathTraceLayout.STORAGE_IMAGE_BINDINGS.size)
 
         fun update(
             output: ImageBinding,
@@ -161,32 +125,31 @@ internal class HardwareComputePipeline(
         }
     }
 
-    fun dispatch(commandBuffer: VkCommandBuffer, width: Int, height: Int, phase: Int = 0) {
+    fun dispatch(commandBuffer: VkCommandBuffer, width: Int, height: Int, phase: Int = 0, spec: Int = 0) {
         require(width >= 0 && height >= 0) { "dispatch dimensions must be non-negative" }
-        dispatchGroups(commandBuffer, (width + 7) / 8, (height + 7) / 8, phase)
+        dispatchGroups(commandBuffer, (width + 7) / 8, (height + 7) / 8, phase, spec)
     }
 
-    fun dispatchGroups(commandBuffer: VkCommandBuffer, groupsX: Int, groupsY: Int, phase: Int = 0) {
+    fun dispatchGroups(commandBuffer: VkCommandBuffer, groupsX: Int, groupsY: Int, phase: Int = 0, spec: Int = 0) {
         require(groupsX >= 0 && groupsY >= 0) { "dispatch group counts must be non-negative" }
-        bindDispatch(commandBuffer, phase)
+        bindDispatch(commandBuffer, phase, spec)
         commandBuffer.dispatchGroups(groupsX, groupsY)
     }
 
-    fun dispatchIndirect(commandBuffer: VkCommandBuffer, buffer: Long, offset: Long, phase: Int = 0) {
-        bindDispatch(commandBuffer, phase)
+    fun dispatchIndirect(commandBuffer: VkCommandBuffer, buffer: Long, offset: Long, phase: Int = 0, spec: Int = 0) {
+        bindDispatch(commandBuffer, phase, spec)
         commandBuffer.dispatchIndirect(buffer, offset)
     }
 
-    private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int) {
+    private fun bindDispatch(commandBuffer: VkCommandBuffer, phase: Int, spec: Int) {
         val owner = bindingSource ?: this
         val cmdAddress = commandBuffer.address()
-        if (owner.descriptorsDirty || owner.lastBoundCommandBuffer != cmdAddress || settings != owner.lastPushedSettings) {
+        if (owner.descriptorsDirty || owner.lastBoundCommandBuffer != cmdAddress) {
             pushFrameDescriptors(commandBuffer, owner)
             owner.descriptorsDirty = false
             owner.lastBoundCommandBuffer = cmdAddress
-            owner.lastPushedSettings = settings
         }
-        compute.bind(commandBuffer, specialization)
+        compute.bind(commandBuffer, spec)
         commandBuffer.pushComputeInt(gpuBindings.pipelineLayout, phase)
     }
 
@@ -202,30 +165,40 @@ internal class HardwareComputePipeline(
     ) {
         val bindings = checkNotNull(owner.frameBindings) { "${owner.shaderResource} frame bindings were never updated" }
         val sampler = owner.gpuBindings.sampler
-        commandBuffer.pushDescriptors(
-            bindPoint, targetPipelineLayout, presentBindings.size, textureArray?.set,
-        ) { stack, writes ->
-            settings?.let { writes.get().uniformBuffer(stack, 0, it.buffer, it.offset, it.size) }
-            writes.get().storageImage(stack, 4, bindings.output.view)
+        val present = PathTraceLayout.PRESENT_BINDINGS
+        val types = PathTraceLayout.BINDING_TYPES
+        commandBuffer.pushDescriptors(bindPoint, targetPipelineLayout, present.size, textureArray.set) { stack, writes ->
             var texIndex = 0
-            for (binding in 1..<descriptorCount) {
-                when (binding) {
-                    in omittedBindings, 4 -> Unit
-                    textureSamplerBinding -> writes.get().sampler(stack, binding, sampler)
-                    tlasBinding -> writes.get().accelerationStructure(stack, binding, bindings.tlas)
-                    geometryTableBinding -> writes.get().storageBuffer(
-                        stack, binding,
-                        bindings.geometryTable, 0L, VK10.VK_WHOLE_SIZE,
-                    )
-
-                    in extraStorageBufferBindings -> bindings.extraStorageBuffers.getValue(binding).let { buffer ->
+            for (i in present.indices) {
+                val binding = present[i]
+                when (types[i]) {
+                    VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER -> {
+                        val s = checkNotNull(owner.settings) { "${owner.shaderResource} settings were never uploaded" }
+                        writes.get().uniformBuffer(stack, binding, s.buffer, s.offset, s.size)
+                    }
+                    VK10.VK_DESCRIPTOR_TYPE_SAMPLER -> writes.get().sampler(stack, binding, sampler)
+                    KHRAccelerationStructure.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ->
+                        writes.get().accelerationStructure(stack, binding, bindings.tlas)
+                    VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER -> if (binding == PathTraceLayout.GEOMETRY_TABLE_BINDING) {
+                        writes.get().storageBuffer(stack, binding, bindings.geometryTable, 0L, VK10.VK_WHOLE_SIZE)
+                    } else {
+                        val buffer = checkNotNull(bindings.extraStorageBuffers.get(binding)) {
+                            "missing storage buffer binding $binding"
+                        }
                         writes.get().storageBuffer(stack, binding, buffer.handle, buffer.offset, buffer.size)
                     }
-
-                    in extraStorageImageBindings ->
-                        writes.get().storageImage(stack, binding, bindings.extraStorageImages.getValue(binding).view)
-
-                    else -> bindings.extraTextures[texIndex++].let { texture ->
+                    VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE -> {
+                        val image = if (binding == PathTraceLayout.OUTPUT_BINDING) {
+                            bindings.output
+                        } else {
+                            checkNotNull(bindings.extraStorageImages.get(binding)) {
+                                "missing storage image binding $binding"
+                            }
+                        }
+                        writes.get().storageImage(stack, binding, image.view)
+                    }
+                    else -> {
+                        val texture = bindings.extraTextures[texIndex++]
                         val textureSampler = if (texture.sampler != VK10.VK_NULL_HANDLE) texture.sampler else sampler
                         writes.get().combinedImage(stack, binding, texture.view, textureSampler)
                     }
@@ -233,12 +206,6 @@ internal class HardwareComputePipeline(
             }
         }
     }
-
-    var specialization: Int = 0
-        set(value) {
-            field = value
-            compute.compile(value)
-        }
 
     fun isCompiled(spec: Int): Boolean = compute.isCompiled(spec)
 

@@ -4,18 +4,12 @@ import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
 import me.snowmii.lumina.engine.material.opacity.OpacityLayout
 import me.snowmii.lumina.engine.material.opacity.opacityExtension
 import me.snowmii.lumina.vk.accel.AccelerationStructure
-import me.snowmii.lumina.vk.accel.TriangleBlasBuild
-import me.snowmii.lumina.vk.accel.buildTriangleBlases
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.accel.triangleBlasSizes
-import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
-import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuBufferPool
-import me.snowmii.lumina.vk.memory.GrowableStack
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
-import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
 
 internal const val AS_STORAGE_ALIGNMENT = 256L
@@ -35,7 +29,6 @@ internal data class BlasSizing(val scratchBytes: Long, val storageBytes: Long) {
 
 internal object BlasSizer {
     @Volatile private var device: VkDevice? = null
-    val micromapsEnabled: Boolean get() = device?.capabilities?.VK_EXT_opacity_micromap == true
     @Volatile var maxMicromapLevel = 0
         private set
 
@@ -82,7 +75,7 @@ internal inline fun <T> closingOnFailure(build: (owned: MutableList<AutoCloseabl
 
 internal open class PooledBlas(
     private val acceleration: AccelerationStructure,
-    val storage: GpuBufferPool.Slice,
+    private val storage: GpuBufferPool.Slice,
     val records: GpuBufferPool.Slice,
     val geometries: List<BlasGeometry>,
     private val onClose: (PooledBlas) -> Unit,
@@ -108,17 +101,4 @@ internal open class PooledBlas(
     }
 
     protected open fun releaseGeometry() = records.close()
-}
-
-internal class BlasBatch {
-    private val builds = ArrayList<TriangleBlasBuild>()
-    val isEmpty: Boolean get() = builds.isEmpty()
-
-    operator fun plusAssign(build: TriangleBlasBuild) { builds += build }
-
-    fun record(commandBuffer: VkCommandBuffer, buildStack: GrowableStack) {
-        commandBuffer.barrierAfterTransfer()
-        commandBuffer.buildTriangleBlases(builds, TerrainLayout.VERTEX_BYTES, buildStack)
-        commandBuffer.barrierAfterAccelerationStructureBuild()
-    }
 }

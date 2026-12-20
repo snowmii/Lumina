@@ -77,6 +77,10 @@ object TriangleRecord {
     private const val FEATURE_MATERIAL_FLAGS_MASK = 0xFF
     private const val FEATURE_TEXTURE_SHIFT = Short.SIZE_BITS
     const val FEATURE_TEXTURE_CAPACITY = 1 shl (Int.SIZE_BITS - FEATURE_TEXTURE_SHIFT)
+    const val DEFAULT_LIGHT_LEVEL = 0xFF
+
+    fun packLightLevel(skyLight: Int, blockLight: Int): Int =
+        (skyLight.coerceIn(0, 15)) or (blockLight.coerceIn(0, 15) shl 4)
 
     fun featureMaterialBits(textureIndex: Int, materialFlags: Int): Int {
         require(textureIndex in 0..<FEATURE_TEXTURE_CAPACITY) { "Feature texture index $textureIndex out of range" }
@@ -97,12 +101,10 @@ object TriangleRecord {
     internal fun setEmitterOrdinal(words: IntArray, base: Int, ordinal: Int) {
         words[base + EMISSION_WORD] = withEmitterOrdinal(words[base + EMISSION_WORD], ordinal)
     }
-    internal fun emissionWord(words: IntArray, base: Int): Int = words[base + EMISSION_WORD]
     internal fun withEmitterOrdinal(word: Int, ordinal: Int): Int {
         require(ordinal in 0..HALF_WORD_MASK)
         return (word and HALF_WORD_MASK) or (ordinal shl Short.SIZE_BITS)
     }
-    internal fun emissionByteOffset(record: Int): Int = (record * UINTS + EMISSION_WORD) * Int.SIZE_BYTES
 
     internal fun packedUv(words: IntArray, base: Int, corner: Int, sharedSecond: Boolean = false): Int = when {
         !sharedSecond -> words[base + corner]
@@ -137,7 +139,10 @@ object TriangleRecord {
         words[second] == words[first + 2] && words[second + 1] == fourthUv(words, first) &&
             words[second + 2] == words[first] &&
             (flags(words, first) xor flags(words, second)) == FLAG_QUAD_SECOND_TRI &&
-            (NORMAL_WORD until UINTS).all { words[first + it] == words[second + it] }
+            words[first + NORMAL_WORD] == words[second + NORMAL_WORD] &&
+            words[first + TANGENT_WORD] == words[second + TANGENT_WORD] &&
+            words[first + TINT_WORD] == words[second + TINT_WORD] &&
+            words[first + EMISSION_WORD] == words[second + EMISSION_WORD]
 
     internal fun u(uv: Int): Float = (uv and HALF_WORD_MASK).toFloat() / UV_SCALE
     internal fun v(uv: Int): Float = (uv ushr Short.SIZE_BITS).toFloat() / UV_SCALE
@@ -154,14 +159,15 @@ object TriangleRecord {
         nx: Float, ny: Float, nz: Float,
         handedness: Float = 1f, emissionLevel: Float = 0f,
         tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
-        thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, tintA: Float = 1f,
+        thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, lightLevel: Int = DEFAULT_LIGHT_LEVEL,
     ) {
         var flags = (layer and LAYER_MASK) or (faceFlags and FACE_FLAGS_MASK) or (rainReach shl Short.SIZE_BITS)
         if (handedness < 0f) flags = flags or FLAG_LEFT_HANDED
         if (thin) flags = flags or FLAG_THIN
+        val tint = (packUnorm4x8(tintR, tintG, tintB, 0f) and 0x00FFFFFF) or ((lightLevel and 0xFF) shl 24)
         writePackedTint(
             out, base, flags, u0, v0, u1, v1, u2, v2, nx, ny, nz,
-            packUnorm4x8(tintR, tintG, tintB, tintA), emissionLevel,
+            tint, emissionLevel,
         )
     }
 

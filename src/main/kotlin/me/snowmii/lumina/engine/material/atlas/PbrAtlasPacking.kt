@@ -6,8 +6,8 @@ import net.minecraft.client.renderer.texture.StitcherException
 import net.minecraft.resources.Identifier
 import net.minecraft.util.Mth
 
-internal const val LOOKUP_HEADER_TAG = 0xa7
 internal const val LOOKUP_MAX_LOG2_DIM = 14
+internal const val UNPACKED_GRID_SHIFT = LOOKUP_MAX_LOG2_DIM + 1
 internal const val LOOKUP_OFFSET_BIAS = 32768
 private const val LOOKUP_MAX_DIM = 32767
 private const val LOOKUP_MAX_ANISOTROPY = 16
@@ -29,17 +29,11 @@ internal class PbrAtlasPacking private constructor(
     val mip: Int,
     private val sprites: List<PbrSpriteFootprint>,
 ) {
-    val lookupWidth: Int = minOf(width, (baseWidth shr mip) * (baseHeight shr mip) + 1)
     data class Position(val x: Int, val y: Int, val padding: Int)
 
     fun lookup(): NativeImage {
-        val columns = baseWidth shr mip
-        val cells = columns * (baseHeight shr mip)
-        val lookupWidth = minOf(width, cells + 1)
-        val image = NativeImage(lookupWidth, Mth.positiveCeilDiv(cells + 1, lookupWidth), true)
+        val image = NativeImage(baseWidth shr mip, baseHeight shr mip, true)
         try {
-            image.setPixel(0, 0, (LOOKUP_HEADER_TAG shl 24) or (Integer.numberOfTrailingZeros(baseWidth) shl 16) or
-                (Integer.numberOfTrailingZeros(baseHeight) shl 8) or mip)
             for (sprite in sprites) {
                 val target = positions.getValue(sprite.id)
                 val dx = target.x - sprite.x + LOOKUP_OFFSET_BIAS
@@ -49,10 +43,7 @@ internal class PbrAtlasPacking private constructor(
                 val y0 = sprite.y shr mip
                 val xEnd = Mth.positiveCeilDiv(sprite.x + sprite.width + 2 * sprite.padding, 1 shl mip)
                 val yEnd = Mth.positiveCeilDiv(sprite.y + sprite.height + 2 * sprite.padding, 1 shl mip)
-                for (y in y0..<yEnd) for (x in x0..<xEnd) {
-                    val index = 1 + y * columns + x
-                    image.setPixel(index % lookupWidth, index / lookupWidth, packed)
-                }
+                for (y in y0..<yEnd) for (x in x0..<xEnd) image.setPixel(x, y, packed)
             }
             return image
         } catch (failure: Throwable) {
@@ -85,11 +76,10 @@ internal class PbrAtlasPacking private constructor(
             } catch (_: StitcherException) {
                 return null
             }
-            val lookupTexels = (baseWidth shr mip) * (baseHeight shr mip) + 1
-            val width = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.width, alignment, Mth.positiveCeilDiv(lookupTexels, limit)))
-            val height = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.height, alignment, Mth.positiveCeilDiv(lookupTexels, width)))
+            val width = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.width, alignment))
+            val height = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.height, alignment))
             if (width > limit || height > limit || 3L * width * height >= 2L * baseWidth * baseHeight) return null
-            if (4L * width * Mth.positiveCeilDiv(lookupTexels, width) > PBR_UPLOAD_BYTES_PER_SUBMIT) return null
+            if (4L * (baseWidth shr mip) * (baseHeight shr mip) > PBR_UPLOAD_BYTES_PER_SUBMIT) return null
             val positions = HashMap<Identifier, Position>(sprites.size)
             stitcher.gatherSprites { sprite, x, y, border -> positions[sprite.id] = Position(x, y, border) }
             return PbrAtlasPacking(width, height, positions, baseWidth, baseHeight, mip, sprites)

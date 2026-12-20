@@ -23,8 +23,10 @@ internal data class FeaturePatternLayerKey(
 internal data class FeaturePatternKey(val substrate: FeaturePatternLayerKey?, val masks: List<FeaturePatternLayerKey>)
 
 internal class FeaturePatternLayer(val sprite: TextureAtlasSprite, val textureIndex: Int, val tint: Int) {
-    val key = FeaturePatternLayerKey(sprite.contents().name(), sprite.u0, sprite.v0, sprite.u1, sprite.v1, tint)
+    fun key() = FeaturePatternLayerKey(sprite.contents().name(), sprite.u0, sprite.v0, sprite.u1, sprite.v1, tint)
 }
+
+private const val INV_CHANNEL_SQ = 1f / (255f * 255f)
 
 internal fun spriteImage(contents: SpriteContents): NativeImage? = (contents as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
 
@@ -65,10 +67,10 @@ internal fun snapshotFeaturePattern(
             for (i in ordered.indices) {
                 val abgr = pixels[i]!![((y * heights[i]) / height) * strides[i] + (x * widths[i]) / width]
                 val tint = tints[i]
-                val alpha = if (substrates[i]) 1f else (abgr ushr 24) * (tint ushr 24) / 65025f
-                r += ((abgr and 255) * ((tint shr 16) and 255) / 65025f - r) * alpha
-                g += (((abgr shr 8) and 255) * ((tint shr 8) and 255) / 65025f - g) * alpha
-                b += (((abgr shr 16) and 255) * (tint and 255) / 65025f - b) * alpha
+                val alpha = if (substrates[i]) 1f else (abgr ushr 24) * (tint ushr 24) * INV_CHANNEL_SQ
+                r += ((abgr and 255) * ((tint shr 16) and 255) * INV_CHANNEL_SQ - r) * alpha
+                g += (((abgr shr 8) and 255) * ((tint shr 8) and 255) * INV_CHANNEL_SQ - g) * alpha
+                b += (((abgr shr 16) and 255) * (tint and 255) * INV_CHANNEL_SQ - b) * alpha
                 a += (1f - a) * alpha
             }
             if (a > 0f) {
@@ -111,12 +113,18 @@ internal class FeaturePatternCapture(
         val sprite = uvMapping as? TextureAtlasSprite ?: return false
         val index = textureIndex(type) ?: return false
         val layer = FeaturePatternLayer(sprite, index, tint)
-        val copied = pose.copy()
-        val surface = surfaces.getOrPut(SurfaceKey(model, state, copied.pose())) {
-            Surface(copied, model, state, light, overlay, tint, uvMapping)
+        val existing = surfaces[SurfaceKey(model, state, pose.pose())]
+        val surface = if (existing != null) {
+            existing
+        } else {
+            val copied = pose.copy()
+            Surface(copied, model, state, light, overlay, tint, uvMapping).also {
+                surfaces[SurfaceKey(model, state, copied.pose())] = it
+            }
         }
         if (mask) surface.masks.add(layer) else {
-            surface.substrate = layer; surface.pose = copied
+            surface.substrate = layer
+            if (existing != null) surface.pose = pose.copy()
             surface.lightCoords = light; surface.overlayCoords = overlay
             surface.tintedColor = tint; surface.uvMapping = uvMapping
         }
@@ -129,7 +137,7 @@ internal class FeaturePatternCapture(
             val substrate = surface.substrate
             val firstLayer = substrate ?: surface.masks.first()
             val composited = if (surface.masks.isEmpty()) null else {
-                compositeTexture(FeaturePatternKey(substrate?.key, surface.masks.map { it.key })) {
+                compositeTexture(FeaturePatternKey(substrate?.key(), surface.masks.map(FeaturePatternLayer::key))) {
                     snapshotFeaturePattern(substrate, surface.masks, imageOf)
                 }
             }

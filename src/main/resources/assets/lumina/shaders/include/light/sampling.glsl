@@ -16,6 +16,9 @@ struct LightSample {
     float distance;
     float pickPdf;
     float solidAnglePdf;
+    float listShare;
+    uint listSlot;
+    bool fromCell;
 };
 
 float atPatchDirectionPdf(uint light, uint patchIdx) {
@@ -37,13 +40,58 @@ float atTotalCelestialPower() {
     return atF(at[AT_SKY] + AT_SKY_TOTAL);
 }
 
-float cellListShare(uint cell) {
-    return cell != WORLD_GRID_NONE ? cellShare[cell] : 0.0;
+ivec3 atHitSection(vec3 pos) {
+    return sceneData.xyz + (ivec3(floor(pos)) >> 4);
 }
 
-float atCelestialShare(float total) {
-    if (!(total > 0.0)) return 0.0;
-    return at[AT_COUNT] > 0u && atF(AT_WEIGHT_TOTAL) > 0.0 && cameraOffset.w > 0.0 ? 0.5 : 1.0;
+uvec2 atLookupSectionHash(ivec3 s) {
+    uint mask = at[AT_SECTION_HASH_MASK];
+    if (mask == 0u) return uvec2(0u);
+    uvec2 key = atPackSectionKey(s);
+    uint slot = pcgHash(key.x ^ pcgHash(key.y)) & mask;
+    uint base = at[AT_SECTION_HASH] >> 2u;
+    for (;;) {
+        uvec4 e = at4[base + slot];
+        if (e.x == 0u) return uvec2(0u);
+        if (e.x == key.x && e.y == key.y) return e.zw;
+        slot = (slot + 1u) & mask;
+    }
+}
+
+uint atNthSetBit(uint mask, uint n) {
+    for (uint i = 0u; i < n; ++i) mask &= mask - 1u;
+    return uint(findLSB(mask));
+}
+
+const uint DEFAULT_LIGHT_LEVEL = 0xFFu;
+
+void atExploreShares(
+    float cPower, uint localCount, float exposure, uint lightLevel,
+    out float celestialProb, out float localProb, out float globalProb
+) {
+    bool hasCelestial = cPower > 0.0;
+    bool hasLocal = localCount > 0u && exposure > 0.0;
+    bool hasGlobal = at[AT_COUNT] > 0u && atF(AT_WEIGHT_TOTAL) > 0.0 && exposure > 0.0;
+    float skyW = hasCelestial ? float((lightLevel & 0xFu) + 1u) : 0.0;
+    float blockLevel = float(((lightLevel >> 4u) & 0xFu) + 1u);
+    float blockW = (hasLocal || hasGlobal) ? blockLevel : 0.0;
+    float total = skyW + blockW;
+    if (!(total > 0.0)) {
+        celestialProb = 0.0;
+        localProb = 0.0;
+        globalProb = 0.0;
+        return;
+    }
+    celestialProb = skyW / total;
+    float blockProb = blockW / total;
+    if (hasLocal && hasGlobal) {
+        float localShare = blockLevel / (blockLevel + 1.0);
+        localProb = blockProb * localShare;
+        globalProb = blockProb - localProb;
+    } else {
+        localProb = hasLocal ? blockProb : 0.0;
+        globalProb = hasGlobal ? blockProb : 0.0;
+    }
 }
 
 uint atCdfSearch(uint base, uint stride, uint count, float target) {
@@ -57,16 +105,53 @@ uint atCdfSearch(uint base, uint stride, uint count, float target) {
     return lo;
 }
 
-float atLightPdf(uint light, float total, float celestial) {
+float atExploreLightPdf(
+    uint light, ivec3 hitSection, uvec2 hitSecHash, ivec3 cachedSec, uvec2 cachedSecHash,
+    uint localCount, float cPower, float exposure, uint lightLevel
+) {
     if (light == AT_NONE) return 0.0;
-    if (light < AT_FIRST_DYNAMIC) return total > 0.0 ? celestial * atCelestialPower(light) / total : 0.0;
-    if (light >= at[AT_ID_END]) return 0.0;
-    float wTotal = atF(AT_WEIGHT_TOTAL);
-    return wTotal > 0.0 && cameraOffset.w > 0.0 ? (1.0 - celestial) * atF(atLightBase(light) + 6u) / wTotal : 0.0;
+    float cProb, lProb, gProb;
+    atExploreShares(cPower, localCount, exposure, lightLevel, cProb, lProb, gProb);
+    if (light < AT_FIRST_DYNAMIC) {
+        return cProb > 0.0 ? cProb * atCelestialPower(light) / cPower : 0.0;
+    }
+    if (!atLightInRange(light)) return 0.0;
+    uint base = atLightBase(light);
+    float pdf = 0.0;
+    if (gProb > 0.0) {
+        float wTotal = atF(AT_WEIGHT_TOTAL);
+        if (wTotal > 0.0) pdf += gProb * atF(base + 6u) / wTotal;
+    }
+    if (lProb > 0.0) {
+        ivec3 lightSection = ivec3(at4[base >> 2u].xyz) >> 4;
+        ivec3 d = lightSection - hitSection;
+        if (all(lessThanEqual(abs(d), ivec3(1)))) {
+            uint secIdx;
+            if (d == ivec3(0)) {
+                secIdx = hitSecHash.y;
+            } else if (cachedSecHash.y > 0u && lightSection == cachedSec) {
+                secIdx = cachedSecHash.y;
+            } else {
+                secIdx = atLookupSectionHash(lightSection).y;
+            }
+            if (secIdx > 0u) {
+                float secFlux = uintBitsToFloat(at4[(at[AT_SECTIONS] >> 2u) + (secIdx - 1u)].z);
+                if (secFlux > 0.0) {
+                    pdf += lProb * (atLightFlux(base) / (float(localCount) * secFlux));
+                }
+            }
+        }
+    }
+    return pdf;
 }
 
-float pickLightPdf(uint cell, float listShare, uint light, float globalPdf) {
-    return listShare * (listShare > 0.0 ? cellListPdf(cell, light) : 0.0) + (1.0 - listShare) * globalPdf;
+float atExploreLightPdf(uint light, ivec3 hitSection, uint localCount, float cPower, float exposure, uint lightLevel) {
+    uvec2 hitSecHash = light >= AT_FIRST_DYNAMIC ? atLookupSectionHash(hitSection) : uvec2(0u);
+    return atExploreLightPdf(light, hitSection, hitSecHash, ivec3(0), uvec2(0u), localCount, cPower, exposure, lightLevel);
+}
+
+float pickLightPdf(uint cell, float listShare, uint light, float explorePdf) {
+    return listShare * (listShare > 0.0 ? cellListPdf(cell, light) : 0.0) + (1.0 - listShare) * explorePdf;
 }
 
 vec3 sampleDiskDirection(vec3 axis, inout uint seed) {
@@ -145,27 +230,38 @@ bool atSampleBlockPoint(
 }
 
 bool chooseLight(
-    uint cell, vec3 pos, vec3 normal, vec3 geomN, Material mat, float remaining,
+    uint cell, uint lightLevel, vec3 pos, vec3 normal, vec3 geomN, Material mat, float remaining,
     out LightSample chosen, inout uint seed
 ) {
+    chosen.light = AT_NONE;
+    chosen.listSlot = CELL_LIST_SLOT_NONE;
+    chosen.fromCell = false;
     float exposure = max(cameraOffset.w, 0.0);
     float maxDist = remaining + 2.0 * RAY_ORIGIN_EPSILON;
     bool backSide = mat.transmissionWeight > 0.0;
     float cPower = atTotalCelestialPower();
-    float cShare = atCelestialShare(cPower);
+    ivec3 hitSection = atHitSection(pos);
+    uvec2 hitSecHash = atLookupSectionHash(hitSection);
+    uint localMask = hitSecHash.x;
+    uint localCount = uint(bitCount(localMask));
     float lShare = cellListShare(cell);
+    chosen.listShare = lShare;
     STEP_LAP(STEP_CHOOSE_SETUP);
 
     float u = nextFloat(seed);
     float listPdf = 0.0;
+    ivec3 pickedSec = hitSection;
+    uvec2 pickedSecHash = uvec2(0u);
     bool fromCell = u < lShare;
     if (fromCell) {
-        cellListPick(cell, u / lShare, chosen.light, listPdf);
+        cellListPick(cell, u / lShare, chosen.light, listPdf, chosen.listSlot);
+        chosen.fromCell = true;
     } else {
+        float cProb, lProb, gProb;
+        atExploreShares(cPower, localCount, exposure, lightLevel, cProb, lProb, gProb);
         float ug = (u - lShare) / (1.0 - lShare);
-        chosen.light = AT_NONE;
-        if (ug < cShare) {
-            float target = (ug / cShare) * cPower;
+        if (ug < cProb) {
+            float target = (ug / cProb) * cPower;
             float sum = 0.0;
             for (uint l = AT_SUN; l < AT_FIRST_DYNAMIC; ++l) {
                 float p = atCelestialPower(l);
@@ -175,11 +271,30 @@ bool chooseLight(
                     if (target < sum) break;
                 }
             }
-        } else {
+        } else if (ug < cProb + lProb) {
+            float uLocal = clamp((ug - cProb) / lProb, 0.0, 0.9999999);
+            uint rank = min(uint(uLocal * float(localCount)), localCount - 1u);
+            uint bit = atNthSetBit(localMask, rank);
+            ivec3 delta = ivec3(int(bit % 3u) - 1, int(bit / 9u) - 1, int((bit / 3u) % 3u) - 1);
+            pickedSec = hitSection + delta;
+            pickedSecHash = delta == ivec3(0) ? hitSecHash : atLookupSectionHash(pickedSec);
+            if (pickedSecHash.y > 0u) {
+                uvec4 sec = at4[(at[AT_SECTIONS] >> 2u) + (pickedSecHash.y - 1u)];
+                uint secFirst = sec.x;
+                uint secCount = sec.y;
+                float secFlux = uintBitsToFloat(sec.z);
+                if (secCount > 0u && secFlux > 0.0) {
+                    uint idx = secCount <= AT_ALIAS_CAPACITY
+                        ? atAliasPick(at[AT_SECTION_PREFIX] + secFirst, 1u, secCount, nextFloat(seed))
+                        : atCdfSearch(at[AT_SECTION_PREFIX] + secFirst, 1u, secCount, nextFloat(seed) * secFlux);
+                    chosen.light = at[at[AT_SECTION_LIGHTS] + secFirst + idx];
+                }
+            }
+        } else if (gProb > 0.0) {
             uint count = at[AT_COUNT];
             float wTotal = atF(AT_WEIGHT_TOTAL);
             if (count > 0u && wTotal > 0.0 && exposure > 0.0) {
-                float target = ((ug - cShare) / (1.0 - cShare)) * wTotal;
+                float target = clamp((ug - cProb - lProb) / gProb, 0.0, 0.9999999) * wTotal;
                 chosen.light = at[at[AT_ACTIVE] + atCdfSearch(at[AT_PREFIX], 1u, count, target)];
             }
         }
@@ -187,8 +302,10 @@ bool chooseLight(
     STEP_LAP(STEP_CHOOSE_PICK);
     if (chosen.light == AT_NONE) return false;
 
-    if (!fromCell && lShare > 0.0) listPdf = cellListPdf(cell, chosen.light);
-    chosen.pickPdf = lShare * listPdf + (1.0 - lShare) * atLightPdf(chosen.light, cPower, cShare);
+    if (!fromCell && listKnown(cell)) listPdf = cellListPdf(cell, chosen.light, chosen.listSlot);
+    chosen.pickPdf = lShare * listPdf + (1.0 - lShare) * atExploreLightPdf(
+        chosen.light, hitSection, hitSecHash, pickedSec, pickedSecHash, localCount, cPower, exposure, lightLevel
+    );
     STEP_LAP(STEP_CHOOSE_PDF);
     if (!(chosen.pickPdf > 0.0)) return false;
 
@@ -226,19 +343,26 @@ uint packCellLightId(uint light) {
 }
 
 float hitLightPdf(
-    uint cell, GeometryInfo geom, uint prim, vec2 bary, vec3 hitPos, vec3 prev,
-    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out uint hitLight
+    uint cell, uint lightLevel, GeometryInfo geom, uint prim, vec2 bary, vec3 hitPos, vec3 prev,
+    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out uint hitLight, out float dirPdf
 ) {
     hitLight = AT_NONE;
+    dirPdf = 0.0;
     TriangleRecord rec = loadTriangleRecord(geom, prim);
     uint ordinal = rec.frame.w >> 16u;
     if (ordinal == 0u) return 0.0;
 
-    uint light = geom.lightBase != 0u ? geom.lightBase + ordinal - 1u : ordinal;
+    uint light = geom.lightBase != 0u ? at[at[AT_SECTION_MAP] + geom.lightBase + ordinal - 2u] : ordinal;
     hitLight = light;
     float cPower = atTotalCelestialPower();
     float flux = atLightFlux(atLightBase(light));
-    float pickPdf = pickLightPdf(cell, cellListShare(cell), light, atLightPdf(light, cPower, atCelestialShare(cPower)));
+    ivec3 hitSection = atHitSection(prev);
+    uvec2 hitSecHash = atLookupSectionHash(hitSection);
+    uint localCount = uint(bitCount(hitSecHash.x));
+    float pickPdf = pickLightPdf(
+        cell, cellListShare(cell), light,
+        atExploreLightPdf(light, hitSection, hitSecHash, ivec3(0), uvec2(0u), localCount, cPower, max(cameraOffset.w, 0.0), lightLevel)
+    );
     vec3 toPrev = prev - hitPos;
     float dist2 = dot(toPrev, toPrev);
     float cosL = dot(decodeOctDirection(rec.frame.x), toPrev) * inversesqrt(dist2);
@@ -247,7 +371,8 @@ float hitLightPdf(
     bool submerged;
     vec3 em = decodeEmissionOnly(geom, prim, bary, blockAtlasSize, matAtlas, submerged);
     float emLum = luminance(em) / cameraOffset.w;
-    return pickPdf * emLum / flux * dist2 / cosL;
+    dirPdf = emLum / flux * dist2 / cosL;
+    return pickPdf * dirPdf;
 }
 
 #endif

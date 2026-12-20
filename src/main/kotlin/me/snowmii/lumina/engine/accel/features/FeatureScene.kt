@@ -6,15 +6,15 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.DynamicEmitters
-import me.snowmii.lumina.engine.gi.LightSlots
+import me.snowmii.lumina.engine.gi.StaticLightIds
 import me.snowmii.lumina.engine.gi.SectionLights
 import me.snowmii.lumina.engine.gi.StaticLightArena
-import me.snowmii.lumina.engine.gi.remapFeatureEmitters
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
@@ -38,9 +38,9 @@ import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity
 import net.minecraft.world.level.chunk.EmptyLevelChunk
 import net.minecraft.world.phys.Vec3
 
-internal const val MIN_SETTLE_TICKS = 2
-internal const val ENTITY_SETTLE_FLOOR_TICKS = 10
-internal const val MAX_ENTITY_SETTLE_TICKS = 160
+private const val MIN_SETTLE_TICKS = 2
+private const val ENTITY_SETTLE_FLOOR_TICKS = 10
+private const val MAX_ENTITY_SETTLE_TICKS = 160
 private const val SPAWNER_ACTIVATION_RANGE = 16
 private const val ENTITY_KEY_TAG = 0x800L
 private const val ENTITY_KEY_MASK = 0xFFFL
@@ -96,8 +96,8 @@ private class TailStream {
     var hasHash = false
 }
 
-internal class FeatureScene(lightSlots: LightSlots) {
-    val lightArena = StaticLightArena(lightSlots)
+internal class FeatureScene(lightIds: StaticLightIds) {
+    val lightArena = StaticLightArena(lightIds)
     val dynamicEmitters = DynamicEmitters()
     private val sections = Long2ObjectOpenHashMap<StaticFeatureSection>()
     private val sectionBlockEntities = Long2ObjectOpenHashMap<LongOpenHashSet>()
@@ -144,8 +144,9 @@ internal class FeatureScene(lightSlots: LightSlots) {
 
     fun onBlockChanged(pos: BlockPos, hasBlockEntity: Boolean) {
         if (hasBlockEntity) dirtyColumns.add(ChunkPos.pack(pos))
-        wakeBlockEntity(pos.asLong())
-        for (dir in Direction.entries) wakeBlockEntity(pos.relative(dir).asLong())
+        val posLong = pos.asLong()
+        wakeBlockEntity(posLong)
+        for (dir in Direction.entries) wakeBlockEntity(BlockPos.offset(posLong, dir))
     }
 
     fun onBlockEntityData(pos: BlockPos) {
@@ -153,11 +154,12 @@ internal class FeatureScene(lightSlots: LightSlots) {
     }
 
     fun onBlockEvent(pos: BlockPos) {
-        if (!wakeBlockEntity(pos.asLong())) dirtyColumns.add(ChunkPos.pack(pos))
-        wakeBlockEntity(pos.north().asLong())
-        wakeBlockEntity(pos.south().asLong())
-        wakeBlockEntity(pos.east().asLong())
-        wakeBlockEntity(pos.west().asLong())
+        val posLong = pos.asLong()
+        if (!wakeBlockEntity(posLong)) dirtyColumns.add(ChunkPos.pack(pos))
+        wakeBlockEntity(BlockPos.offset(posLong, Direction.NORTH))
+        wakeBlockEntity(BlockPos.offset(posLong, Direction.SOUTH))
+        wakeBlockEntity(BlockPos.offset(posLong, Direction.EAST))
+        wakeBlockEntity(BlockPos.offset(posLong, Direction.WEST))
     }
 
     fun onEntityWake(id: Int) {
@@ -264,8 +266,11 @@ internal class FeatureScene(lightSlots: LightSlots) {
     }
 
     private var hasParticles = false
+    private val scratchPos = BlockPos.MutableBlockPos()
+    private val activeBeKeys = LongArrayList()
+    private val activeEntityKeys = LongArrayList()
 
-    fun drainClosedTextures(): IntArray = closedTextures.also { closedTextures = IntArray(0) }
+    fun drainClosedTextures(): IntArray = closedTextures.also { closedTextures = StaticFeatureSection.EMPTY_INTS }
 
     fun prepare(
         capture: FeatureCapture?,
@@ -310,7 +315,6 @@ internal class FeatureScene(lightSlots: LightSlots) {
         val chunkSource = current.chunkSource
         val gameTime = current.gameTime
         val nee = LuminaConfig.neeAt
-        val scratchPos = BlockPos.MutableBlockPos()
 
         if (pendingEntityRecheck.isNotEmpty()) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
             recheckWokenEntities(current, capture, gameTime)
@@ -448,9 +452,6 @@ internal class FeatureScene(lightSlots: LightSlots) {
                 continue
             }
             val lights = if (nee && staticStream.hasEmission) SectionLights.collect(sectionKey, staticStream) else SectionLights.EMPTY
-            if (lights !== SectionLights.EMPTY) {
-                lightArena.planOrdinals(sectionKey, lights)?.let { remapFeatureEmitters(staticStream, it) }
-            }
             val existing = sections[sectionKey]
             val section = existing ?: StaticFeatureSection(sectionKey)
             if (blases.place(section, staticStream)) {
@@ -485,24 +486,30 @@ internal class FeatureScene(lightSlots: LightSlots) {
             val deltaTracker = Minecraft.getInstance().deltaTracker
             val tickRates = current.tickRateManager()
             val floatingMode = LuminaConfig.floatingTextMode
-            val keys = if (active.isEmpty()) EMPTY_LONGS else active.keys.toLongArray()
+            activeBeKeys.clear()
+            activeEntityKeys.clear()
+            val keyIt = active.keys.longIterator()
+            while (keyIt.hasNext()) {
+                val key = keyIt.nextLong()
+                if (isEntityKey(key)) activeEntityKeys.add(key) else activeBeKeys.add(key)
+            }
             capture.beginWorld(stream)
             try {
-                if (keys.isNotEmpty()) {
+                if (!activeBeKeys.isEmpty) {
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
-                        for (key in keys) {
-                            if (isEntityKey(key)) continue
+                        for (i in 0..<activeBeKeys.size) {
                             dynamicHash = captureActiveBlockEntity(
-                                key, capture, chunkSource, originX, originY, originZ,
+                                activeBeKeys.getLong(i), capture, chunkSource, originX, originY, originZ,
                                 gameTime, nee, terrainSections, scratchPos, stream, dynamicHash,
                             )
                         }
                     }
+                }
+                if (!activeEntityKeys.isEmpty) {
                     LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
-                        for (key in keys) {
-                            if (!isEntityKey(key)) continue
+                        for (i in 0..<activeEntityKeys.size) {
                             dynamicHash = captureActiveEntity(
-                                key, current, capture, deltaTracker, tickRates, floatingMode,
+                                activeEntityKeys.getLong(i), current, capture, deltaTracker, tickRates, floatingMode,
                                 originX, originY, originZ, gameTime, nee, stream, dynamicHash,
                             )
                         }
@@ -651,6 +658,7 @@ internal class FeatureScene(lightSlots: LightSlots) {
             try {
                 capture.captureEntity(viewer, partial, originX, originY, originZ, viewer = true)
             } finally {
+                capture.takeCompositeMisses()
                 capture.endWorld()
             }
         }
@@ -962,6 +970,7 @@ internal class FeatureScene(lightSlots: LightSlots) {
     }
 
     private fun syncGlobalBlockEntities(current: ClientLevel) {
+        if (current.globallyRenderedBlockEntities.isEmpty()) return
         val globals = current.globallyRenderedBlockEntities.iterator()
         while (globals.hasNext()) {
             val be = globals.next()

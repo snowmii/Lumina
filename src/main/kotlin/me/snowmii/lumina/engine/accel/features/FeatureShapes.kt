@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.EmissiveSprites
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.item.ItemStackRenderState
@@ -112,7 +113,7 @@ internal object FeatureShapes {
         val byKey = LinkedHashMap<ItemKey, ArrayList<BakedQuad>>(2)
         for (quad in itemQuads.all()) {
             val info = quad.materialInfo()
-            val radiance = Emission.bakedQuadRadiance(quad, Emission.bakedQuadEmission(info))
+            val radiance = Emission.bakedQuadRadiance(quad, EmissiveSprites.exclusiveSpriteEmission(info.sprite()))
             val key = ItemKey(
                 info.itemRenderType(), info.itemGlintRenderType(), info.itemGlintSpecialRenderType(),
                 if (info.isTinted) info.tintIndex() else -1, radiance,

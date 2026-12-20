@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.engine.material.EmissiveSprites
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -490,7 +491,7 @@ internal class DirectFeatureSink : VertexConsumer {
         if (completeQuad) finishPrimitive()
         val matrix = pose.pose()
         val info = quad.materialInfo()
-        val quadEmission = Emission.bakedQuadRadiance(quad, Emission.bakedQuadEmission(info))
+        val quadEmission = Emission.bakedQuadRadiance(quad, EmissiveSprites.exclusiveSpriteEmission(info.sprite()))
         val lightEmission = if (emissiveOnFullBright) info.lightEmission() else 0
         for (corner in 0..<BakedQuad.VERTEX_COUNT) {
             matrix.transformPosition(quad.position(corner), transformedPosition)

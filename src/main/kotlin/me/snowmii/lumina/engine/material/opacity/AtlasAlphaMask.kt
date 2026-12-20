@@ -17,7 +17,12 @@ internal class SparseAtlasTexels(val width: Int, val height: Int, private val em
     operator fun set(x: Int, y: Int, value: Int) {
         if (x !in 0..<width || y !in 0..<height) return
         val index = (y ushr PAGE_SHIFT) * pagesX + (x ushr PAGE_SHIFT)
-        val page = pages[index] ?: ShortArray(PAGE_SIZE * PAGE_SIZE) { empty.toShort() }.also { pages[index] = it }
+        val existing = pages[index]
+        if (existing == null && value == empty) return
+        val page = existing ?: ShortArray(PAGE_SIZE * PAGE_SIZE).also {
+            if (empty != 0) it.fill(empty.toShort())
+            pages[index] = it
+        }
         page[((y and PAGE_MASK) shl PAGE_SHIFT) or (x and PAGE_MASK)] = value.toShort()
     }
 
@@ -113,6 +118,7 @@ internal inline fun frameOpacity(
     val alpha = (pixelAt(x, y) ushr 24) and 0xFF
     for (frameY in 0..<imageHeight / frameHeight) {
         for (frameX in 0..<imageWidth / frameWidth) {
+            if (frameX == 0 && frameY == 0) continue
             val pixel = pixelAt(frameX * frameWidth + x, frameY * frameHeight + y)
             if (((pixel ushr 24) and 0xFF) != alpha) return AtlasAlphaMask.DYNAMIC_ALPHA
         }

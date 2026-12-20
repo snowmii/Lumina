@@ -1,6 +1,5 @@
 package me.snowmii.lumina.material
 
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
 import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
 import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
@@ -11,7 +10,7 @@ import kotlin.test.assertTrue
 class LabPbr13AdapterTest {
     @Test
     fun missingMapsProduceDefaultPorosityAndZeroEmission() {
-        val mat = LabPbr13Adapter.packMaterialArgb(0, hasSpec = false, isWater = false, EMISSION_AUTHORED_MAX)
+        val mat = LabPbr13Adapter.packMaterialArgb(0, hasSpec = false, isWater = false)
         assertEquals(255, mat shr 16 and 255)
         assertEquals(0, mat shr 8 and 255)
         assertEquals(10, mat and 255)
@@ -26,7 +25,7 @@ class LabPbr13AdapterTest {
         assertEquals(64, normalAo ushr 24 and 255)
         assertEquals(128, normalAo and 255)
 
-        val mat = LabPbr13Adapter.packMaterialArgb(argb(127, 128, 51, 0), hasSpec = true, isWater = false, EMISSION_AUTHORED_MAX)
+        val mat = LabPbr13Adapter.packMaterialArgb(argb(127, 128, 51, 0), hasSpec = true, isWater = false)
         assertEquals(255 - 128, mat shr 16 and 255)
         assertEquals(51, mat and 255)
         assertEquals(127, mat shr 8 and 255)
@@ -34,8 +33,8 @@ class LabPbr13AdapterTest {
 
     @Test
     fun preservesMetalCodesAndAuthoredEmission() {
-        val metal = LabPbr13Adapter.packMaterialArgb(argb(255, 200, 238, 0), hasSpec = true, isWater = false, EMISSION_AUTHORED_MAX)
-        val glowing = LabPbr13Adapter.packMaterialArgb(argb(213, 128, 0, 0), hasSpec = true, isWater = false, EMISSION_AUTHORED_MAX)
+        val metal = LabPbr13Adapter.packMaterialArgb(argb(255, 200, 238, 0), hasSpec = true, isWater = false)
+        val glowing = LabPbr13Adapter.packMaterialArgb(argb(213, 128, 0, 0), hasSpec = true, isWater = false)
 
         assertEquals(238, metal and 255)
         assertEquals(0, metal shr 8 and 255)
@@ -44,8 +43,8 @@ class LabPbr13AdapterTest {
 
     @Test
     fun porosityAndSubsurfaceShareBlueByRange() {
-        val porous = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 32), hasSpec = true, isWater = false, EMISSION_AUTHORED_MAX)
-        val scattering = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 160), hasSpec = true, isWater = false, EMISSION_AUTHORED_MAX)
+        val porous = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 32), hasSpec = true, isWater = false)
+        val scattering = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 160), hasSpec = true, isWater = false)
         assertTrue((porous ushr 24 and 128) != 0)
         assertEquals(32, porous ushr 24 and 63)
         assertEquals(0, scattering ushr 24 and 128)

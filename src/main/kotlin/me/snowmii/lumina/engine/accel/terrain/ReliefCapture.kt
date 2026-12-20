@@ -40,9 +40,9 @@ internal fun reliefFaceFlags(
         (d1.stepX * d3.stepY - d1.stepY * d3.stepX).toFloat(),
     ) ?: return 0
     val localFace = when (faceDir.axis) {
-        Direction.Axis.X -> (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
-        Direction.Axis.Y -> (vertices[1] + vertices[4] + vertices[7] + vertices[10]) * 0.25f - cells.by
-        Direction.Axis.Z -> (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+        Direction.Axis.X -> cells.cx - cells.bx
+        Direction.Axis.Y -> cells.cy - cells.by
+        Direction.Axis.Z -> cells.cz - cells.bz
     }
     if (abs(localFace - (if (faceDir.axisDirection == Direction.AxisDirection.POSITIVE) 1f else 0f)) > UNIT_EPS) return 0
     val du1 = u1 - u0; val dv1 = v1 - v0; val du3 = u3 - u0; val dv3 = v3 - v0
@@ -58,7 +58,7 @@ internal fun reliefFaceFlags(
     }
     fun open(edgeDir: Direction): Boolean {
         val bx = cells.bx + edgeDir.stepX; val by = cells.by + edgeDir.stepY; val bz = cells.bz + edgeDir.stepZ
-        if (bx !in -1..16 || by !in -1..16 || bz !in -1..16) return false
+        if (!inCaptureRegion(bx, by, bz)) return false
         pos.set(origin.x + bx, origin.y + by, origin.z + bz)
         if (occludes(region.getBlockState(pos))) return false
         return !occludes(region.getBlockState(pos.move(faceDir)))

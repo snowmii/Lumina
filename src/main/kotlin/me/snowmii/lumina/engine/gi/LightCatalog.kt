@@ -3,6 +3,7 @@ package me.snowmii.lumina.engine.gi
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
@@ -36,13 +37,26 @@ internal class EmissiveQuads {
 
     /** Corners 0..2 and 3..5 are two triangles; merged into one parallelogram when they form one exactly. */
     fun pair(level: Float, tint: Int, texInfo: Int, cutout: Boolean) {
-        val own = (0..2).firstOrNull { a -> (3..5).none { b -> same(a, b) } }
-        val other = (3..5).firstOrNull { b -> (0..2).none { a -> same(a, b) } }
-        if (own != null && other != null) {
+        var own = -1
+        for (a in 0..2) {
+            if (!same(a, 3) && !same(a, 4) && !same(a, 5)) { own = a; break }
+        }
+        var other = -1
+        if (own >= 0) {
+            for (b in 3..5) {
+                if (!same(0, b) && !same(1, b) && !same(2, b)) { other = b; break }
+            }
+        }
+        if (own >= 0 && other >= 0) {
             val s1 = (own + 1) % 3
             val s2 = (own + 2) % 3
-            if ((0..2).all { p[other * 3 + it] == p[s1 * 3 + it] + p[s2 * 3 + it] - p[own * 3 + it] } &&
-                (0..1).all { t[other * 2 + it] == t[s1 * 2 + it] + t[s2 * 2 + it] - t[own * 2 + it] }
+            val o3 = own * 3; val s13 = s1 * 3; val s23 = s2 * 3; val ot3 = other * 3
+            val o2 = own * 2; val s12 = s1 * 2; val s22 = s2 * 2; val ot2 = other * 2
+            if (p[ot3] == p[s13] + p[s23] - p[o3] &&
+                p[ot3 + 1] == p[s13 + 1] + p[s23 + 1] - p[o3 + 1] &&
+                p[ot3 + 2] == p[s13 + 2] + p[s23 + 2] - p[o3 + 2] &&
+                t[ot2] == t[s12] + t[s22] - t[o2] &&
+                t[ot2 + 1] == t[s12 + 1] + t[s22 + 1] - t[o2 + 1]
             ) {
                 emit(own, s1, s2, false, level, tint, texInfo, cutout)
                 return
@@ -52,22 +66,27 @@ internal class EmissiveQuads {
         emit(3, 4, 5, true, level, tint, texInfo, cutout)
     }
 
-    private fun same(a: Int, b: Int) = (0..2).all { p[a * 3 + it] == p[b * 3 + it] }
+    private fun same(a: Int, b: Int): Boolean {
+        val a3 = a * 3; val b3 = b * 3
+        return p[a3] == p[b3] && p[a3 + 1] == p[b3 + 1] && p[a3 + 2] == p[b3 + 2]
+    }
 
     private fun emit(o: Int, s1: Int, s2: Int, lone: Boolean, level: Float, tint: Int, texInfo: Int, cutout: Boolean) {
-        val e1 = FloatArray(3) { p[s1 * 3 + it] - p[o * 3 + it] }
-        val e2 = FloatArray(3) { p[s2 * 3 + it] - p[o * 3 + it] }
-        val nx = e1[1] * e2[2] - e1[2] * e2[1]
-        val ny = e1[2] * e2[0] - e1[0] * e2[2]
-        val nz = e1[0] * e2[1] - e1[1] * e2[0]
+        val o3 = o * 3; val s13 = s1 * 3; val s23 = s2 * 3
+        val e1x = p[s13] - p[o3]; val e1y = p[s13 + 1] - p[o3 + 1]; val e1z = p[s13 + 2] - p[o3 + 2]
+        val e2x = p[s23] - p[o3]; val e2y = p[s23 + 1] - p[o3 + 1]; val e2z = p[s23 + 2] - p[o3 + 2]
+        val nx = e1y * e2z - e1z * e2y
+        val ny = e1z * e2x - e1x * e2z
+        val nz = e1x * e2y - e1y * e2x
         val area = sqrt(nx * nx + ny * ny + nz * nz)
-        val du1 = t[s1 * 2] - t[o * 2]; val dv1 = t[s1 * 2 + 1] - t[o * 2 + 1]
-        val du2 = t[s2 * 2] - t[o * 2]; val dv2 = t[s2 * 2 + 1] - t[o * 2 + 1]
+        val o2 = o * 2; val s12 = s1 * 2; val s22 = s2 * 2
+        val du1 = t[s12] - t[o2]; val dv1 = t[s12 + 1] - t[o2 + 1]
+        val du2 = t[s22] - t[o2]; val dv2 = t[s22 + 1] - t[o2 + 1]
         val det = du1 * dv2 - dv1 * du2
         if (!(area > 0f) || !area.isFinite() || det == 0f || !det.isFinite()) return
         faces += EmitterFace(
-            Vector3f(p[o * 3], p[o * 3 + 1], p[o * 3 + 2]), Vector3f(e1), Vector3f(e2),
-            Vector2f(t[o * 2], t[o * 2 + 1]), Vector2f(du1, dv1), Vector2f(du2, dv2),
+            Vector3f(p[o3], p[o3 + 1], p[o3 + 2]), Vector3f(e1x, e1y, e1z), Vector3f(e2x, e2y, e2z),
+            Vector2f(t[o2], t[o2 + 1]), Vector2f(du1, dv1), Vector2f(du2, dv2),
             level, tint, texInfo, (if (cutout) CUTOUT else 0) or (if (lone) LONE else 0),
         )
     }
@@ -181,7 +200,7 @@ internal class SectionLights(val lights: List<SurfaceLight>) {
                 quads.clear()
                 if (paired) quads.pair(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
                 else quads.lone(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
-                blocks.add(quads.faces.toList()) { ordinal ->
+                blocks.add(quads.faces) { ordinal ->
                     TriangleRecord.setEmitterOrdinal(accel.attrs, record, ordinal)
                     if (secondRecord != record) TriangleRecord.setEmitterOrdinal(accel.attrs, secondRecord, ordinal)
                 }
@@ -193,11 +212,11 @@ internal class SectionLights(val lights: List<SurfaceLight>) {
             if (!stream.hasEmission) return EMPTY
             val blocks = BlockFaces(SectionPos.of(key).origin())
             val quads = EmissiveQuads()
-            for (bucket in arrayOf(stream.opaque, stream.nonOpaque)) {
-                forEachEmitter(bucket, 0f, 0f, 0f, quads) { _, _, stamp ->
-                    if (quads.faces.isNotEmpty()) blocks.add(quads.faces.toList(), stamp)
-                }
+            fun visitBucket(bucket: DirectMaterialBucket) = forEachEmitter(bucket, 0f, 0f, 0f, quads) { stamp ->
+                if (quads.faces.isNotEmpty()) blocks.add(quads.faces, stamp)
             }
+            visitBucket(stream.opaque)
+            visitBucket(stream.nonOpaque)
             return blocks.lights()
         }
 
@@ -241,7 +260,7 @@ private fun directRadiance(packedMaterial: Int): Boolean =
 private fun forEachEmitter(
     bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float, quads: EmissiveQuads,
     quadStart: Int = 0, tailStart: Int = 0,
-    visit: (index: Int, tail: Boolean, stamp: (Int) -> Unit) -> Unit,
+    visit: (stamp: (Int) -> Unit) -> Unit,
 ) {
     if (bucket.isEmpty) return
     val records = bucket.quadRecords
@@ -258,7 +277,7 @@ private fun forEachEmitter(
         }
         quads.clear()
         quads.pair(level, TriangleRecord.tint(records, rb), texInfo(material), emitterCutout(records, rb))
-        visit(q, false) { TriangleRecord.setEmitterOrdinal(records, rb, it) }
+        visit { TriangleRecord.setEmitterOrdinal(records, rb, it) }
     }
     val tailRecords = bucket.tailRecords
     val tailVertices = bucket.tailVertices
@@ -274,21 +293,7 @@ private fun forEachEmitter(
         }
         quads.clear()
         quads.lone(level, TriangleRecord.tint(tailRecords, rb), texInfo(material), emitterCutout(tailRecords, rb))
-        visit(t, true) { TriangleRecord.setEmitterOrdinal(tailRecords, rb, it) }
-    }
-}
-
-internal fun remapFeatureEmitters(stream: DirectFeatureStream, ordinals: IntArray) {
-    fun remap(records: IntArray, count: Int) {
-        for (i in 0 until count) {
-            val base = i * TriangleRecord.UINTS
-            val ord = TriangleRecord.emitterOrdinal(records, base)
-            if (ord in 1..ordinals.size) TriangleRecord.setEmitterOrdinal(records, base, ordinals[ord - 1])
-        }
-    }
-    for (bucket in arrayOf(stream.opaque, stream.nonOpaque)) {
-        remap(bucket.quadRecords, bucket.quadCount)
-        remap(bucket.tailRecords, bucket.tailCount)
+        visit { TriangleRecord.setEmitterOrdinal(tailRecords, rb, it) }
     }
 }
 
@@ -296,13 +301,13 @@ private const val SUN_AND_MOON = 2
 internal const val SKY_OCTANTS = 1 shl 3
 internal const val SKY_PATCHES_PER_OCTANT = 4 * 8
 internal const val FIRST_DYNAMIC_LIGHT = SUN_AND_MOON + SKY_OCTANTS
-internal const val FIRST_STATIC_LIGHT = 1 shl 15
+internal const val FIRST_STATIC_LIGHT = 1 shl Short.SIZE_BITS
 internal const val LIGHT_ID_LIMIT = (1 shl 20) - 1
 internal const val GENERATION_BITS = 12
 internal const val GENERATION_MASK = (1 shl GENERATION_BITS) - 1
 internal const val GPU_LIGHT_WORDS = 8
 
-internal class BlockAllocator(private val limit: Int = Int.MAX_VALUE) {
+internal class BlockAllocator {
     data class Block(val first: Int, val size: Int)
 
     private val free = Array(Int.SIZE_BITS - 1) { IntArrayList() }
@@ -316,7 +321,6 @@ internal class BlockAllocator(private val limit: Int = Int.MAX_VALUE) {
         val size = 1 shl exponent
         val list = free[exponent]
         if (list.isNotEmpty()) return Block(list.removeInt(list.size - 1), size)
-        check(size <= limit - end) { "Light storage exhausted: need ${size.toLong() + end} slots, capacity is $limit" }
         return Block(end, size).also { end += size }
     }
 
@@ -325,37 +329,37 @@ internal class BlockAllocator(private val limit: Int = Int.MAX_VALUE) {
     }
 }
 
-internal class LightSlots(private val firstId: Int, limit: Int) {
-    private val allocator = BlockAllocator(limit - firstId)
+internal class LightSlots(private val firstId: Int, private val limit: Int) {
     val active = IntArrayList()
     private var positions = IntArray(0)
     private var generations = ShortArray(0)
+    private val freeSlots = IntArrayList()
     private val released = IntOpenHashSet()
-    val end: Int get() = firstId + allocator.end
+    private var used = 0
+    val end: Int get() = firstId + used
 
-    fun allocate(count: Int): BlockAllocator.Block {
-        val block = allocator.allocate(count)
-        if (allocator.end > positions.size) {
-            val previousSize = positions.size
-            val size = maxOf(allocator.end, previousSize * 2)
-            positions = positions.copyOf(size)
-            positions.fill(-1, previousSize, size)
-            generations = generations.copyOf(size)
-        }
-        for (slot in block.first until block.first + count) activateSlot(slot)
-        return block
-    }
-
-    fun activateSlot(slot: Int) {
-        if (positions[slot] >= 0) return
+    fun allocate(): Int {
+        val slot = if (freeSlots.isEmpty) newSlot() else freeSlots.removeInt(freeSlots.size - 1)
         positions[slot] = active.size
         active.add(firstId + slot)
         released.remove(firstId + slot)
+        return firstId + slot
     }
 
-    fun deactivateSlot(slot: Int) {
+    private fun newSlot(): Int {
+        check(used < limit - firstId) { "Light storage exhausted: capacity is ${limit - firstId} lights" }
+        if (used == positions.size) {
+            val size = maxOf(INITIAL_SLOTS, used * 2)
+            positions = positions.copyOf(size)
+            generations = generations.copyOf(size)
+        }
+        return used++
+    }
+
+    fun free(id: Int) {
+        val slot = id - firstId
         val position = positions[slot]
-        if (position < 0) return
+        check(position >= 0) { "Light $id is not allocated" }
         val last = active.removeInt(active.size - 1)
         if (position < active.size) {
             active.set(position, last)
@@ -363,114 +367,75 @@ internal class LightSlots(private val firstId: Int, limit: Int) {
         }
         positions[slot] = -1
         generations[slot] = ((generations[slot] + 1) and GENERATION_MASK).toShort()
-        released.add(firstId + slot)
+        released.add(id)
+        freeSlots.add(slot)
     }
-
-    fun free(block: BlockAllocator.Block) {
-        for (slot in block.first until block.first + block.size) deactivateSlot(slot)
-        allocator.free(block)
-    }
-
-    fun id(block: BlockAllocator.Block): Int = firstId + block.first
 
     /** Ids freed since the last call and not handed out again. */
-    fun drainReleased(): IntArray = released.toIntArray().also { released.clear() }
+    fun drainReleased(): IntArray = if (released.isEmpty()) EMPTY_INTS else released.toIntArray().also { released.clear() }
     fun generation(id: Int): Int = generations[id - firstId].toInt()
+
+    private companion object {
+        const val INITIAL_SLOTS = 64
+        val EMPTY_INTS = IntArray(0)
+    }
 }
 
-/** Static lights of one kind of section owner; arenas sharing [slots] share one id range. */
-class StaticLightArena internal constructor(internal val slots: LightSlots) {
-    internal class Section(val block: BlockAllocator.Block, val slotsByIndex: IntArray, val source: SectionLights)
+/** What every static arena shares: one light id space, and the `SECTION_MAP` blocks that turn ordinals into ids. */
+internal class StaticLightIds {
+    val slots = LightSlots(FIRST_STATIC_LIGHT, LIGHT_ID_LIMIT)
+    val sectionMap = BlockAllocator()
+}
+
+/**
+ * Static lights of one kind of section owner. A block keeps its light id for as long as it glows, however its
+ * section's other lights come and go; the section's `SECTION_MAP` block lists its ids by triangle ordinal.
+ */
+class StaticLightArena internal constructor(internal val ids: StaticLightIds) {
+    internal class Section(val mapBlock: BlockAllocator.Block, val lightIds: IntArray, val source: SectionLights) {
+        val lightBase: Int get() = mapBlock.first + 1
+    }
 
     internal val sections = Long2ObjectOpenHashMap<Section>()
     internal val changed = LongOpenHashSet()
 
-    internal fun planOrdinals(key: Long, lights: SectionLights): IntArray? {
-        val previous = sections[key] ?: return null
-        val list = lights.lights
-        if (list.isEmpty() || list.size > previous.block.size) return null
-        val offsets = assignOffsets(previous, list)
-        if (offsets.indices.all { offsets[it] == it }) return null
-        return IntArray(offsets.size) { offsets[it] + 1 }
-    }
-
     internal fun replace(key: Long, lights: SectionLights): Int {
         val previous = sections[key]
-        if (previous != null && previous.source.lights == lights.lights &&
-            previous.slotsByIndex.indices.all { previous.slotsByIndex[it] == it }
-        ) {
-            return slots.id(previous.block)
+        val list = lights.lights
+        if (previous != null && previous.source.lights == list) return previous.lightBase
+        if (previous == null && list.isEmpty()) return 0
+        val unclaimed = Long2IntOpenHashMap().apply { defaultReturnValue(NO_LIGHT) }
+        if (previous != null) {
+            for (i in previous.lightIds.indices) unclaimed.put(previous.source.lights[i].origin.asLong(), previous.lightIds[i])
         }
-        val count = lights.lights.size
-        if (count == 0) {
-            if (previous != null) {
-                sections.remove(key)
-                slots.free(previous.block)
-                changed.add(key)
-            }
+        val lightIds = IntArray(list.size) { i ->
+            unclaimed.remove(list[i].origin.asLong()).takeIf { it != NO_LIGHT } ?: ids.slots.allocate()
+        }
+        unclaimed.values.forEach(ids.slots::free)
+        changed.add(key)
+        val kept = previous?.mapBlock?.takeIf { list.size in 1..it.size }
+        if (previous != null && kept == null) ids.sectionMap.free(previous.mapBlock)
+        if (list.isEmpty()) {
+            sections.remove(key)
             return 0
         }
-        if (previous != null && count <= previous.block.size) {
-            val survived = BooleanArray(previous.block.size)
-            val offsets = assignOffsets(previous, lights.lights, survived)
-            for (oldOffset in previous.slotsByIndex) {
-                if (!survived[oldOffset]) slots.deactivateSlot(previous.block.first + oldOffset)
-            }
-            for (offset in offsets) slots.activateSlot(previous.block.first + offset)
-            val identical = previous.source.lights == lights.lights && previous.slotsByIndex.contentEquals(offsets)
-            if (!identical) {
-                sections.put(key, Section(previous.block, offsets, lights))
-                changed.add(key)
-            }
-            return slots.id(previous.block)
-        }
-        if (previous != null) {
-            sections.remove(key)
-            slots.free(previous.block)
-        }
-        val block = slots.allocate(count)
-        sections.put(key, Section(block, IntArray(count) { it }, lights))
-        changed.add(key)
-        return slots.id(block)
-    }
-
-    private fun assignOffsets(
-        previous: Section,
-        lights: List<SurfaceLight>,
-        survived: BooleanArray? = null,
-    ): IntArray {
-        val previousSlots = HashMap<BlockPos, Int>(previous.source.lights.size * 2)
-        for (i in previous.source.lights.indices) {
-            previousSlots[previous.source.lights[i].origin] = previous.slotsByIndex[i]
-        }
-        val used = BooleanArray(previous.block.size)
-        val offsets = IntArray(lights.size) { -1 }
-        for (i in lights.indices) {
-            val existing = previousSlots[lights[i].origin] ?: continue
-            if (existing < used.size && !used[existing]) {
-                offsets[i] = existing
-                used[existing] = true
-                if (survived != null) survived[existing] = true
-            }
-        }
-        var freeCursor = 0
-        for (i in offsets.indices) {
-            if (offsets[i] >= 0) continue
-            while (used[freeCursor]) freeCursor++
-            offsets[i] = freeCursor
-            used[freeCursor++] = true
-        }
-        return offsets
+        return Section(kept ?: ids.sectionMap.allocate(list.size), lightIds, lights)
+            .also { sections.put(key, it) }.lightBase
     }
 
     internal fun clear() {
         val iterator = sections.long2ObjectEntrySet().fastIterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            slots.free(entry.value.block)
+            for (id in entry.value.lightIds) ids.slots.free(id)
+            ids.sectionMap.free(entry.value.mapBlock)
             changed.add(entry.longKey)
         }
         sections.clear()
+    }
+
+    private companion object {
+        const val NO_LIGHT = -1
     }
 }
 
@@ -500,41 +465,49 @@ internal data class SpritePixels(
     }
 }
 
-internal class QuadPixels(private val face: EmitterFace, size: Int) {
-    private val width = size ushr Short.SIZE_BITS
-    private val height = size and HALF_MASK
-    val sprite: SpritePixels? = if (width > 0 && height > 0) bounds(size) else null
-
-    private fun bounds(size: Int): SpritePixels {
+internal object QuadPixels {
+    fun spriteOf(face: EmitterFace, size: Int): SpritePixels? {
+        val width = size ushr Short.SIZE_BITS
+        val height = size and HALF_MASK
+        if (width <= 0 || height <= 0) return null
         val far = if (face.lone) 0f else 1f
-        fun axis(uv: Float, a: Float, b: Float, size: Int): IntRange {
-            val left = (uv + minOf(0f, a, b, far * (a + b))) * size
-            val right = (uv + maxOf(0f, a, b, far * (a + b))) * size
-            val first = floor(left).toInt().coerceIn(0, size - 1)
-            val last = (ceil(right).toInt() - 1).coerceIn(first, size - 1)
-            return first..last
-        }
-        val x = axis(face.uv.x, face.uvE1.x, face.uvE2.x, width)
-        val y = axis(face.uv.y, face.uvE1.y, face.uvE2.y, height)
-        return SpritePixels(face.texture, size, x.first, y.first, x.last - x.first + 1, y.last - y.first + 1,
-            face.tint, face.emission, face.flags and EmissiveQuads.CUTOUT != 0)
+        val ax = face.uvE1.x; val bx = face.uvE2.x
+        val leftX = (face.uv.x + minOf(0f, ax, bx, far * (ax + bx))) * width
+        val rightX = (face.uv.x + maxOf(0f, ax, bx, far * (ax + bx))) * width
+        val x0 = floor(leftX).toInt().coerceIn(0, width - 1)
+        val x1 = (ceil(rightX).toInt() - 1).coerceIn(x0, width - 1)
+        val ay = face.uvE1.y; val by = face.uvE2.y
+        val leftY = (face.uv.y + minOf(0f, ay, by, far * (ay + by))) * height
+        val rightY = (face.uv.y + maxOf(0f, ay, by, far * (ay + by))) * height
+        val y0 = floor(leftY).toInt().coerceIn(0, height - 1)
+        val y1 = (ceil(rightY).toInt() - 1).coerceIn(y0, height - 1)
+        return SpritePixels(
+            face.texture, size, x0, y0, x1 - x0 + 1, y1 - y0 + 1,
+            face.tint, face.emission, face.flags and EmissiveQuads.CUTOUT != 0,
+        )
     }
 
-    fun write(target: IntArray, offset: Int, pool: Int) {
-        for (axis in 0..2) {
-            target[offset + axis] = face.origin[axis].toRawBits()
-            target[offset + 3 + axis] = face.e1[axis].toRawBits()
-            target[offset + 6 + axis] = face.e2[axis].toRawBits()
-        }
-        val pixels = sprite ?: return
+    fun write(face: EmitterFace, sprite: SpritePixels?, size: Int, target: IntArray, offset: Int, pool: Int) {
+        target[offset] = face.origin.x.toRawBits()
+        target[offset + 1] = face.origin.y.toRawBits()
+        target[offset + 2] = face.origin.z.toRawBits()
+        target[offset + 3] = face.e1.x.toRawBits()
+        target[offset + 4] = face.e1.y.toRawBits()
+        target[offset + 5] = face.e1.z.toRawBits()
+        target[offset + 6] = face.e2.x.toRawBits()
+        target[offset + 7] = face.e2.y.toRawBits()
+        target[offset + 8] = face.e2.z.toRawBits()
+        if (sprite == null) return
+        val width = size ushr Short.SIZE_BITS
+        val height = size and HALF_MASK
         target[offset + 10] = pool
         target[offset + 11] = face.flags or EmissiveQuads.HAS_PIXELS or
-            (minOf(pixels.count, HALF_MASK) shl Short.SIZE_BITS)
+            (minOf(sprite.count, HALF_MASK) shl Short.SIZE_BITS)
         val a = face.uvE1
         val b = face.uvE2
         val det = a.x * b.y - a.y * b.x
-        val u = pixels.x.toFloat() / width - face.uv.x
-        val v = pixels.y.toFloat() / height - face.uv.y
+        val u = sprite.x.toFloat() / width - face.uv.x
+        val v = sprite.y.toFloat() / height - face.uv.y
         target[offset + 12] = ((u * b.y - v * b.x) / det).toRawBits()
         target[offset + 13] = ((v * a.x - u * a.y) / det).toRawBits()
         target[offset + 14] = packHalf(b.y / (det * width), -b.x / (det * height))
@@ -593,14 +566,14 @@ internal class SpritePixelTablePool {
     }
 
     fun drainBakes(tick: Boolean): List<Table> {
-        if (tick) added.addAll(animated)
+        if (tick && animated.isNotEmpty()) added.addAll(animated)
+        if (added.isEmpty()) return emptyList()
         return added.toList().also { added.clear() }
     }
 }
 
 class DynamicEmitters {
     internal class Entry(
-        val block: BlockAllocator.Block,
         val id: Int,
         var surface: SurfaceLight,
         var hash: Long,
@@ -644,16 +617,16 @@ class DynamicEmitters {
             return existing.id
         }
         val faces = ArrayList<EmitterFace>()
-        val stamps = ArrayList<(Int) -> Unit>()
-        collectSlice(stream.opaque, dx, dy, dz, faces, stamps)
-        collectSlice(stream.nonOpaque, dx, dy, dz, faces, stamps)
+        collectSlice(stream.opaque, dx, dy, dz, faces)
+        collectSlice(stream.nonOpaque, dx, dy, dz, faces)
         if (faces.isEmpty()) {
             remove(ownerKey)
             return 0
         }
         val capped = if (faces.size <= UShort.MAX_VALUE.toInt()) faces else faces.subList(0, UShort.MAX_VALUE.toInt())
         val id = upsert(owners, ownerKey, SurfaceLight(BlockPos(blockX, blockY, blockZ), capped), hash)
-        for (stamp in stamps) stamp(id)
+        stampSlice(stream.opaque, id)
+        stampSlice(stream.nonOpaque, id)
         return id
     }
 
@@ -663,8 +636,8 @@ class DynamicEmitters {
 
     internal fun clear() {
         if (owners.isEmpty() && particleOwners.isEmpty()) return
-        owners.values.forEach { slots.free(it.block) }
-        particleOwners.values.forEach { slots.free(it.block) }
+        owners.values.forEach { slots.free(it.id) }
+        particleOwners.values.forEach { slots.free(it.id) }
         owners.clear()
         particleOwners.clear()
         byId.clear()
@@ -703,14 +676,17 @@ class DynamicEmitters {
             val uz = (2f * (qy * qz + qw * qx)) * scale
             val material = words[w + DirectMaterialBucket.PARTICLE_MATERIAL]
             val tint = words[w + DirectMaterialBucket.PARTICLE_TINT]
-            val c0 = Vector3f(px + rx - ux, py + ry - uy, pz + rz - uz)
-            val e1 = Vector3f(2f * ux, 2f * uy, 2f * uz)
-            val e2 = Vector3f(-2f * rx, -2f * ry, -2f * rz)
-            val area = e1.cross(e2, Vector3f()).length()
+            val e1x = 2f * ux; val e1y = 2f * uy; val e1z = 2f * uz
+            val e2x = -2f * rx; val e2y = -2f * ry; val e2z = -2f * rz
+            val nx = e1y * e2z - e1z * e2y
+            val ny = e1z * e2x - e1x * e2z
+            val nz = e1x * e2y - e1y * e2x
+            val area = sqrt(nx * nx + ny * ny + nz * nz)
             val du = u0 - u1; val dv = v0 - v1
             if (!(area > 0f) || !area.isFinite() || du == 0f || dv == 0f) continue
             val face = EmitterFace(
-                c0, e1, e2,
+                Vector3f(px + rx - ux, py + ry - uy, pz + rz - uz),
+                Vector3f(e1x, e1y, e1z), Vector3f(e2x, e2y, e2z),
                 Vector2f(u1, v1), Vector2f(0f, dv), Vector2f(du, 0f),
                 level, tint, texInfo(material), EmissiveQuads.CUTOUT,
             )
@@ -748,9 +724,8 @@ class DynamicEmitters {
             dirtyIds.add(existing.id)
             return existing.id
         }
-        val block = slots.allocate(1)
-        val allocated = slots.id(block)
-        val entry = Entry(block, allocated, surface, hash)
+        val allocated = slots.allocate()
+        val entry = Entry(allocated, surface, hash)
         map.put(key, entry)
         byId.put(allocated, entry)
         dirtyIds.add(allocated)
@@ -761,17 +736,16 @@ class DynamicEmitters {
     private fun freeEntry(entry: Entry) {
         byId.remove(entry.id)
         dirtyIds.remove(entry.id)
-        slots.free(entry.block)
+        slots.free(entry.id)
         activeChanged = true
     }
 
     private fun collectSlice(
         bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float,
-        out: MutableList<EmitterFace>, stamps: MutableList<(Int) -> Unit>,
-    ) = forEachEmitter(bucket, dx, dy, dz, quads, bucket.sliceQuadStart, bucket.sliceTailStart) { _, _, stamp ->
+        out: MutableList<EmitterFace>,
+    ) = forEachEmitter(bucket, dx, dy, dz, quads, bucket.sliceQuadStart, bucket.sliceTailStart) { _ ->
         if (quads.faces.isNotEmpty()) {
             out += quads.faces
-            stamps += stamp
             quads.clear()
         }
     }

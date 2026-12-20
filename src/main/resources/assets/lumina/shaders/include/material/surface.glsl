@@ -12,6 +12,7 @@ struct Surface {
     vec3 position, geometricNormal, shadingNormal, outgoing, emission;
     Material material;
     bool submerged;
+    uint lightLevel;
 };
 
 vec3 orientNormalToView(vec3 n, vec3 gn, vec3 wo) {
@@ -172,7 +173,8 @@ Surface decodeSurface(
         mat.specularF0 = vec3(0.0);
         if (emStr <= EMISSION_MIN) mat.transmissionWeight = 1.0;
     }
-    return Surface(pos, geomN, shadingN, outgoing, texelEmission(emTexel, tint, emStr), mat, submerged);
+    uint lightLevel = isFeature ? 0xFFu : (rec.frame.z >> 24u);
+    return Surface(pos, geomN, shadingN, outgoing, texelEmission(emTexel, tint, emStr), mat, submerged, lightLevel);
 }
 
 #endif

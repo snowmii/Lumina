@@ -1,7 +1,9 @@
 package me.snowmii.lumina.frame
 
+import me.snowmii.lumina.engine.exposure.LuminaExposure
 import net.minecraft.world.level.MoonPhase
 import kotlin.math.abs
+import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -26,9 +28,22 @@ class SkylightTest {
         assertTrue(Skylight.moonShare(MoonPhase.NEW_MOON) < Skylight.moonShare(MoonPhase.WAXING_CRESCENT))
     }
 
+    @Test
+    fun autoExposedMoonlightLooksAsDarkAsToAnAdaptedEye() {
+        fun shown(phase: MoonPhase): Float {
+            val grey = LuminaExposure.MIDDLE_GREY * Skylight.moonLightShare(phase)
+            return grey * LuminaExposure.computeTargetExposure(grey, 0f)
+        }
+        val day = LuminaExposure.MIDDLE_GREY * LuminaExposure.computeTargetExposure(LuminaExposure.MIDDLE_GREY, 0f)
+        assertTrue(abs(log2(shown(MoonPhase.FULL_MOON) / day) - FULL_MOON_SEEN_STOPS) < 0.3)
+        assertTrue(shown(MoonPhase.FULL_MOON) > shown(MoonPhase.FIRST_QUARTER))
+        assertTrue(shown(MoonPhase.FIRST_QUARTER) > shown(MoonPhase.WAXING_CRESCENT))
+    }
+
     private companion object {
         const val SUN_MAGNITUDE = -26.74
         const val FULL_MOON_MAGNITUDE = -12.73
         const val QUARTER_MOON_DIMMING = 2.6
+        const val FULL_MOON_SEEN_STOPS = -7.0
     }
 }

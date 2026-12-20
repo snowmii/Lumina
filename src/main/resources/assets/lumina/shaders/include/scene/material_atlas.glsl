@@ -23,8 +23,7 @@ bool lookupMaterialDelta(MaterialAtlasInfo info, vec2 uv, out ivec2 delta) {
     uint shift = info.grid.z;
     if (shift > 14u) { delta = ivec2(0); return true; }
     uvec2 sz = info.grid.xy, cell = uvec2(clamp(floor(uv * vec2(sz)), vec2(0.0), vec2(sz - 1u))) >> shift;
-    uint idx = 1u + cell.y * (sz.x >> shift) + cell.x, w = info.grid.w;
-    uvec4 off = lookupBytes((w & (w - 1u)) == 0u ? ivec2(idx & (w - 1u), idx >> uint(findLSB(w))) : ivec2(idx % w, idx / w));
+    uvec4 off = lookupBytes(ivec2(cell));
     if (all(equal(off, uvec4(0u)))) { delta = ivec2(0); return false; }
     delta = ivec2((off.xz << 8u) | off.yw) - ivec2(32768);
     return true;

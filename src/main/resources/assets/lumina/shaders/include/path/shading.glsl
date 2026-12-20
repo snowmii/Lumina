@@ -30,20 +30,21 @@ struct PathRay {
     vec3 origin, dir, throughput;
     float coneWidth, coneSpread, remaining, bsdfPdf;
     bool inMedium;
-    uint seed, lightCell;
+    uint seed, lightCell, lightLevel;
     int hop, diffuseEvents;
 };
 
 struct ShadowRay {
-    vec3 origin, dir, unshadowed, taught;
-    float dist;
+    vec3 origin, dir, unshadowed, diffuseDirect, taught, listIrr;
+    float dist, listRatio, listShare;
     bool inMedium, inWater, distant;
-    uint teachCell, packedLight;
+    bool listHit, listIsListed, listUnlistedTrain;
+    uint cell, listSlot, packedLight;
 };
 
 struct TeachSample {
     uint cell;
-    float y, pdf;
+    float pdf;
     vec3 trans;
 };
 
@@ -53,8 +54,9 @@ float coneSpreadGrowth(float scatterPdf) {
 
 bool scatter(
     Surface s, uint cell, bool exitsRelief, bool sampledLights, float footprint, int bounceLimit,
-    bool primarySurface, inout PathRay r, out BsdfSample bs
+    bool primarySurface, inout PathRay r, out BsdfSample bs, out vec3 scatterWeight
 ) {
+    scatterWeight = vec3(0.0);
     bs = sampleBsdf(
         s.material, s.shadingNormal, s.geometricNormal, s.outgoing,
         diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, r.seed
@@ -63,7 +65,8 @@ bool scatter(
         PATH_NOTE(pathScatterEnd = PATH_END_NO_DIRECTION);
         return false;
     }
-    r.throughput *= bs.f * abs(dot(s.shadingNormal, bs.direction)) / bs.pdf;
+    scatterWeight = bs.f * abs(dot(s.shadingNormal, bs.direction)) / bs.pdf;
+    r.throughput *= scatterWeight;
     if (!aliveThroughput(r.throughput)) {
         PATH_NOTE(pathScatterEnd = PATH_END_DARK);
         return false;
@@ -77,6 +80,7 @@ bool scatter(
     r.hop++;
     r.bsdfPdf = sampledLights ? bs.pdf : 0.0;
     r.lightCell = cell;
+    r.lightLevel = s.lightLevel;
     return true;
 }
 
@@ -84,36 +88,65 @@ float teachPdf(float cosine) {
     return cosine * INV_PI;
 }
 
+bool cachesIrradiance(Material m) {
+    return m.transmissionWeight <= 0.0 && !isExactDelta(m);
+}
+
 bool prepareShadowRay(
-    Surface s, uint cell, bool trainSlot, int bounceLimit, bool primarySurface, inout PathRay r, out ShadowRay sh
+    Surface s, uint readListCell, uint exactCell, bool trainSlot, int bounceLimit, bool primarySurface,
+    inout PathRay r, out ShadowRay sh
 ) {
+    bool onOwnList = exactCell != WORLD_GRID_NONE && readListCell == exactCell;
+    if (trainSlot && exactCell != WORLD_GRID_NONE) countListSample(exactCell);
+
     LightSample ch;
-    if (!chooseLight(cell, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed)) {
-        return false;
+    bool ok = chooseLight(readListCell, s.lightLevel, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed);
+    if (trainSlot && onOwnList) {
+        if (ch.listSlot != CELL_LIST_SLOT_NONE) stageListedLightTry(exactCell, ch.listSlot);
+        if (!ch.fromCell) stageUnlistedTry(exactCell);
     }
+    if (!ok) return false;
 
     vec2 lobePdf;
+    vec3 diffuseScattering;
     float lightPdf = ch.pickPdf * ch.solidAnglePdf;
     vec3 scattering = evalLightScattering(
         s.material, s.shadingNormal, s.outgoing, ch.direction,
-        diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf, lobePdf
+        diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf,
+        lobePdf, diffuseScattering
     );
     float cosL = abs(dot(s.shadingNormal, ch.direction));
-    vec3 contrib = ch.emitted * scattering * (cosL / max(lightPdf, 1.0e-30));
+    float invLightPdf = cosL / max(lightPdf, 1.0e-30);
+    vec3 contrib = ch.emitted * scattering * invLightPdf;
+    vec3 diffuseContrib = ch.emitted * diffuseScattering * invLightPdf;
     STEP_LAP(STEP_CONTRIBUTION);
 
+    float q = teachPdf(cosL);
+    float irrDen = max(lightPdf + q, 1.0e-30);
+    float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
+    bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
+    bool fastDiscover = !trainSlot && onOwnList && !listIsListed && ch.listShare > 0.0;
+    bool listHit = (trainSlot && onOwnList) || fastDiscover;
+    bool listUnlistedTrain = trainSlot && onOwnList && !ch.fromCell && !listIsListed;
     float margin = 10.0 * RAY_ORIGIN_EPSILON;
-    uint teachCell = trainSlot ? cell : WORLD_GRID_NONE;
     sh = ShadowRay(
         offsetRayOrigin(s.position, s.geometricNormal, ch.direction),
         ch.direction,
         r.throughput * contrib,
-        trainSlot ? ch.emitted * (cosL / max(lightPdf + teachPdf(cosL), 1.0e-30)) : vec3(0.0),
+        diffuseContrib,
+        trainSlot ? ch.emitted * (cosL / irrDen) : vec3(0.0),
+        listHit ? ch.emitted * (cosL / listDen) : vec3(0.0),
         min(r.remaining, max(ch.distance * (1.0 - margin), ch.distance - margin)),
+        irrDen / listDen,
+        ch.listShare,
         r.inMedium,
         s.submerged,
         ch.light < AT_FIRST_DYNAMIC,
-        teachCell,
+        listHit,
+        listIsListed,
+        listUnlistedTrain,
+        exactCell,
+        listIsListed ? ch.listSlot : 0u,
         packCellLightId(ch.light)
     );
     STEP_LAP(STEP_PREPARE_TAIL);
@@ -121,36 +154,28 @@ bool prepareShadowRay(
 }
 
 TeachSample noTeach() {
-    return TeachSample(WORLD_GRID_NONE, 0.0, 0.0, vec3(0.0));
+    return TeachSample(WORLD_GRID_NONE, 0.0, vec3(0.0));
 }
 
-void closeTeach(inout TeachSample t) {
-    closeIrradianceSample(t.cell, t.y);
-    t.cell = WORLD_GRID_NONE;
-}
-
-void teachAdd(inout TeachSample t, vec3 b) {
-    if (!finiteVec3(b)) return;
-    stageIrradiance(t.cell, b);
-    t.y += luminance(b);
-}
-
-vec3 teachIncoming(TeachSample t, float otherPdf) {
-    return t.trans * (PI * t.pdf / (t.pdf + otherPdf));
-}
-
-void teachLight(inout TeachSample t, vec3 emitted, float lightPdf, uint packedLight) {
-    vec3 b = teachIncoming(t, lightPdf) * emitted;
-    stageCellSample(t.cell, packedLight, luminance(b));
-    teachAdd(t, b);
+void teachLight(
+    TeachSample t, vec3 emitted, float lightPdf, float dirPdf, uint light, uint packedLight, bool mis, float bsdfPdf
+) {
+    if (t.pdf > 0.0) {
+        vec3 b = t.trans * (PI * t.pdf / (t.pdf + lightPdf)) * emitted;
+        stageIrradiance(t.cell, b);
+        if (packedLight != 0u && cellListPdf(t.cell, light) == 0.0) {
+            float cosL = t.pdf * PI;
+            float listY = luminance(emitted * t.trans) * (cosL / max(dirPdf + t.pdf, 1.0e-30));
+            stageDiscoverLight(t.cell, packedLight, listY);
+        }
+    } else {
+        vec3 b = t.trans * PI * emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
+        stageIrradiance(t.cell, b);
+    }
 }
 
 vec3 cacheReflectance(Material m) {
     return m.specularF0 + (1.0 - m.specularF0) * m.diffuseAlbedo * m.diffuseWeight;
-}
-
-bool cachesIrradiance(Material m) {
-    return m.transmissionWeight <= 0.0 && !isExactDelta(m);
 }
 
 bool vertexSamplesLights(Surface s, int hop, bool primarySurface) {

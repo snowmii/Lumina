@@ -2,6 +2,7 @@ package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
@@ -92,11 +93,12 @@ internal class TracerTextureArray(
     private val pendingComposites = HashSet<Any>()
     private val readyComposites = ArrayDeque<ReadyComposite>()
     private val inFlightComposites = ArrayDeque<InFlightComposite>()
-    private val materialTextures = HashMap<Int, MaterialTextures>()
+    private val materialTextures = Int2ObjectOpenHashMap<MaterialTextures>()
     private val loadingMaterialIndices = IntOpenHashSet()
     private val materialLock = Any()
     private val readyMaterials = ArrayDeque<ReadyMaterial>()
     private val inFlightMaterials = ArrayDeque<InFlightMaterial>()
+    @Volatile private var hasReady = false
     private var capture = 0L
     private var clearEpoch = 0L
     private var closed = false
@@ -137,10 +139,11 @@ internal class TracerTextureArray(
         materials: () -> (() -> FeatureMaterialImages?)? = { null },
     ): Int = registerView(view, materials) { image }
 
-    fun hasMaterialTextures(index: Int): Boolean = index in materialTextures
+    fun hasMaterialTextures(index: Int): Boolean = materialTextures.containsKey(index)
 
     /** Keys of the composites asked for while still blending since the last call; each caller drew a fallback. */
-    fun takeCompositeMisses(): List<Any> = compositeMisses.toList().also { compositeMisses.clear() }
+    fun takeCompositeMisses(): List<Any> =
+        if (compositeMisses.isEmpty()) emptyList() else compositeMisses.toList().also { compositeMisses.clear() }
 
     /** Whether a capture asking for composite [key] now would get it, so one that missed it should run again. */
     fun isCompositeReady(key: Any): Boolean = key !in pendingComposites
@@ -176,6 +179,7 @@ internal class TracerTextureArray(
                     if (closed || clearEpoch != epoch) false
                     else {
                         readyComposites.addLast(ReadyComposite(key, epoch, width, height, staged))
+                        hasReady = true
                         true
                     }
                 }
@@ -230,6 +234,7 @@ internal class TracerTextureArray(
                     if (closed || clearEpoch != epoch) false
                     else {
                         readyMaterials.addLast(ReadyMaterial(view, index, epoch, staged))
+                        hasReady = true
                         true
                     }
                 }
@@ -261,6 +266,7 @@ internal class TracerTextureArray(
     }
 
     fun pollPendingMaterials(): IntArray {
+        if (inFlightMaterials.isEmpty() && inFlightComposites.isEmpty() && !hasReady) return NO_CLOSED_INDICES
         val updated = IntArrayList()
         val retiredSlots = IntArrayList()
         val asyncQueue = context.asyncCompute()
@@ -304,12 +310,9 @@ internal class TracerTextureArray(
         val drainedMaterials: List<ReadyMaterial>
         val drainedComposites: List<ReadyComposite>
         synchronized(materialLock) {
-            drainedMaterials = if (readyMaterials.isEmpty()) emptyList() else ArrayList<ReadyMaterial>(readyMaterials.size).also {
-                while (readyMaterials.isNotEmpty()) it.add(readyMaterials.removeFirst())
-            }
-            drainedComposites = if (readyComposites.isEmpty()) emptyList() else ArrayList<ReadyComposite>(readyComposites.size).also {
-                while (readyComposites.isNotEmpty()) it.add(readyComposites.removeFirst())
-            }
+            drainedMaterials = readyMaterials.drainToList()
+            drainedComposites = readyComposites.drainToList()
+            hasReady = false
         }
         val toUpload = ArrayList<ReadyMaterial>()
         for (ready in drainedMaterials) {
@@ -404,7 +407,7 @@ internal class TracerTextureArray(
     private fun publishMaterial(index: Int, owned: MaterialTextures) {
         table.writeImage(index + 1, owned.normalAo.view)
         table.writeImage(index + 2, owned.material.view)
-        materialTextures[index] = owned
+        materialTextures.put(index, owned)
     }
 
     private fun destroy(textures: MaterialTextures) {
@@ -450,18 +453,19 @@ internal class TracerTextureArray(
     /** Frees the composites the capture that just finished did not use; returns their indices. */
     fun retireUnusedComposites(pinned: (Int) -> Boolean): IntArray {
         val finished = capture++
-        val retired = IntArrayList()
+        if (composites.isEmpty()) return NO_CLOSED_INDICES
+        var retired: IntArrayList? = null
         val lastUse = context.lastSubmittedToken()
         val iterator = composites.values.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.lastCapture == finished || pinned(entry.index)) continue
             iterator.remove()
-            retired.add(entry.index)
+            (retired ?: IntArrayList().also { retired = it }).add(entry.index)
             context.retire(lastUse) { entry.texture.close() }
         }
-        if (retired.size == 0) return NO_CLOSED_INDICES
-        val indices = retired.toIntArray()
+        val list = retired ?: return NO_CLOSED_INDICES
+        val indices = list.toIntArray()
         retiredIndices.addLast(RetiredIndices(lastUse, indices))
         return indices
     }
@@ -511,18 +515,20 @@ internal class TracerTextureArray(
         table.resize(minOf(capacity * 2L, maxCapacity.toLong()).toInt(), nextIndex)
     }
 
+    private fun <T> ArrayDeque<T>.drainToList(): List<T> {
+        if (isEmpty()) return emptyList()
+        return ArrayList<T>(size).also { while (isNotEmpty()) it.add(removeFirst()) }
+    }
+
     private fun releaseTextures(closing: Boolean = false): List<GpuImage> {
         val queuedMaterials: List<ReadyMaterial>
         val queuedComposites: List<ReadyComposite>
         synchronized(materialLock) {
             if (closing) closed = true
             clearEpoch++
-            queuedMaterials = ArrayList<ReadyMaterial>(readyMaterials.size).also {
-                while (readyMaterials.isNotEmpty()) it.add(readyMaterials.removeFirst())
-            }
-            queuedComposites = ArrayList<ReadyComposite>(readyComposites.size).also {
-                while (readyComposites.isNotEmpty()) it.add(readyComposites.removeFirst())
-            }
+            queuedMaterials = readyMaterials.drainToList()
+            queuedComposites = readyComposites.drainToList()
+            hasReady = false
         }
         for (ready in queuedMaterials) ready.staged?.close()
         for (ready in queuedComposites) ready.staged?.close()

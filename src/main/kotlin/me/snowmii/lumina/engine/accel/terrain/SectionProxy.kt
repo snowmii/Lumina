@@ -14,6 +14,7 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import net.minecraft.core.SectionPos.SECTION_SIZE
+import net.minecraft.util.Mth
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -52,7 +53,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
     fun acquire(slotCount: Int, sceneRevision: Long): Lease {
         check(!closed)
-        val size = Integer.highestOneBit(maxOf(1, wordsFor(slotCount) * 2 - 1)).toLong() * Int.SIZE_BYTES
+        val size = Mth.smallestEncompassingPowerOfTwo(maxOf(1, wordsFor(slotCount))).toLong() * Int.SIZE_BYTES
         var slot = slots.firstOrNull { !it.leased && it.token == null && it.size >= size }
         if (slot == null) {
             slots.firstOrNull { !it.leased && it.token == null }?.let { slots.remove(it); it.destroy() }
@@ -100,12 +101,17 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
         }
 
         fun recordReadback(command: VkCommandBuffer) {
-            check(live && !copied && slot.readback.beginRecord(sizeBytes))
-            command.bufferBarrier(bufferHandle, sizeBytes,
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT)
-            command.copyBuffer(bufferHandle, slot.readback.handle, sizeBytes)
-            slot.readback.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+            val usedBytes = wordsFor(slot.slotCount).toLong() * Int.SIZE_BYTES
+            check(live && !copied && usedBytes in 1..sizeBytes && slot.readback.beginRecord(sizeBytes))
+            command.bufferBarrier(
+                bufferHandle, usedBytes,
+                context.shaderStages or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
+            )
+            command.copyBuffer(bufferHandle, slot.readback.handle, usedBytes)
+            slot.readback.recordHostBarrier(
+                command, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, usedBytes,
+            )
             copied = true
         }
 

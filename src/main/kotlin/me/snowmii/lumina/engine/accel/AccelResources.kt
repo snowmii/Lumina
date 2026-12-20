@@ -86,11 +86,12 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
         VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     val transientUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or
         VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
-        if (!BlasSizer.micromapsEnabled) 0 else EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
+        if (!device.capabilities.VK_EXT_opacity_micromap) 0 else EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
     val records = GpuBufferPool(device, recordUsage, TriangleRecord.DEVICE_ALIGNMENT, "lumina-terrain-records", RECORDS_BLOCK_BYTES, sharedQueueFamilies)
     val blasStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-blas", BLAS_BLOCK_BYTES, sharedQueueFamilies)
     val uncompactedStorage = GpuBufferPool(device, blasUsage, AS_STORAGE_ALIGNMENT, "lumina-terrain-uncompacted", UNCOMPACTED_BLOCK_BYTES, sharedQueueFamilies)
     val arenas = createArenas()
+    val asyncArenas = createArenas()
     private val copiedPackets = ArrayList<AutoCloseable>()
     private var pressured = false
 
@@ -101,7 +102,7 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
         }
     }
 
-    fun createArenas() = UploadArenas(
+    private fun createArenas() = UploadArenas(
         frame,
         FrameArena(timedGrowth("transient") { DeviceBuffer.createDeviceLocal(device, it, transientUsage, true) }) { it.deviceAddress(device) },
         FrameArena(timedGrowth("staging") { DeviceBuffer.createStaging(device, it) }, { 0L }),
@@ -142,6 +143,10 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
         copiedPackets.forEach(AutoCloseable::close)
         copiedPackets.clear()
         blases.toList().forEach(PooledBlas::close)
+        val asyncCompleted = context.asyncCompute().completedToken()
+        asyncArenas.seal(asyncCompleted)
+        asyncArenas.reclaim(asyncCompleted)
+        asyncArenas.close()
         reclaimCompleted()
         arenas.close()
         records.close()

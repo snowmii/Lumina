@@ -13,18 +13,14 @@ import kotlin.math.pow
 
 object LuminaExposure : AutoCloseable {
     private const val BUFFER_SIZE = 32L
-    private const val MIDDLE_GREY = 0.18f
-    private const val MIN_LUMINANCE = 1e-5f
+    internal const val MIDDLE_GREY = 0.18f
+    private val MIN_LUMINANCE = 2f.pow(SMALLEST_RADIANCE_LOG2)
     private const val MAX_LUMINANCE = 1e4f
     private const val EV100_LUMINANCE_SCALE = 8f
-    private const val MIN_METER_EV = -8f
-    private const val MAX_METER_EV = 14f
     private const val BRIGHT_ADAPTATION_SECONDS = 0.2f
     private const val DARK_ADAPTATION_SECONDS = 1.5f
     private const val ADAPTATION_STRENGTH = 0.85f
-    private const val DARK_ADAPTATION_STRENGTH = 0.5f
-    private const val MIN_CORRECTION_STOPS = -3f
-    private const val MAX_CORRECTION_STOPS = 3f
+    internal const val DARK_ADAPTATION_STRENGTH = 0.5f
     private var buffer: GpuBuffer? = null
 
     var currentExposure: Float = 1.0f
@@ -123,11 +119,10 @@ object LuminaExposure : AutoCloseable {
         val safeLum = if (sceneLuminance.isFinite()) {
             sceneLuminance.coerceIn(MIN_LUMINANCE, MAX_LUMINANCE)
         } else MIDDLE_GREY
-        val meteredEv = log2(safeLum).coerceIn(MIN_METER_EV, MAX_METER_EV)
+        val meteredEv = log2(safeLum)
         val differenceStops = log2(MIDDLE_GREY) - meteredEv
         val strength = if (differenceStops > 0f) DARK_ADAPTATION_STRENGTH else ADAPTATION_STRENGTH
-        val correctionStops = (differenceStops * strength)
-            .coerceIn(MIN_CORRECTION_STOPS, MAX_CORRECTION_STOPS)
+        val correctionStops = differenceStops * strength
         return 2f.pow(correctionStops) * computeManualExposure(exposureCompensation)
     }
 

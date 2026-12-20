@@ -1,7 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.blaze3d.buffers.Std140Builder
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.engine.HardwareComputePipeline
 import me.snowmii.lumina.engine.HardwareRayOutput
 import me.snowmii.lumina.engine.HardwareRayTracingPipeline
@@ -87,7 +86,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-private const val CELL_TOLERANCE = 0.1f
+private const val CACHE_TOLERANCE = 0.10f
+private const val GLOBAL_DISCOVERY_FLOOR = 0.10f
 
 class PathIndirectVulkanTest {
     private inner class Harness(val context: VulkanContext, val cleanup: ArrayDeque<() -> Unit>) {
@@ -102,15 +102,8 @@ class PathIndirectVulkanTest {
             tex.setBlockAtlas(inputs.diffuse, RasterInputs.SIZE, RasterInputs.SIZE)
         }
         val output = HardwareRayOutput(context).also { out -> cleanup.addFirst { out.close() } }
-        val guideOutputs = mapOf(
-            PathTraceLayout.NORMAL_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R16G16B16A16_SFLOAT),
-            PathTraceLayout.DIFFUSE_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R16G16B16A16_SFLOAT),
-            PathTraceLayout.SPECULAR_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R16G16B16A16_SFLOAT),
-            PathTraceLayout.DEPTH_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R32_SFLOAT),
-            PathTraceLayout.SPECULAR_MOTION_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R16G16_SFLOAT),
-            PathTraceLayout.SPECULAR_HIT_DISTANCE_BINDING to HardwareRayOutput(context, VK_FORMAT_R16G16B16A16_SFLOAT),
-            PathTraceLayout.BIAS_CURRENT_COLOR_OUTPUT_BINDING to HardwareRayOutput(context, VK_FORMAT_R8_UNORM),
-        ).also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
+        val guideOutputs = PathTraceLayout.GUIDE_FORMATS.mapValues { (_, format) -> HardwareRayOutput(context, format) }
+            .also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
         val state = PathTraceState(context).also { st -> cleanup.addFirst { st.close() } }
         val stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
             if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
@@ -146,13 +139,8 @@ class PathIndirectVulkanTest {
         fun createPipeline(shader: String, source: HardwareComputePipeline?) = HardwareComputePipeline(
             context = context,
             shaderResource = "assets/lumina/shaders/$shader.spv",
-            descriptorCount = PathTraceLayout.DESCRIPTOR_COUNT,
-            tlasBinding = 5,
-            geometryTableBinding = 7,
-            extraStorageBufferBindings = PathTraceLayout.STORAGE_BINDINGS,
-            omittedBindings = PathTraceLayout.OMITTED_BINDINGS,
-            bindingSource = source,
             textureArray = textures,
+            bindingSource = source,
         )
 
         fun barrier(cmd: VkCommandBuffer) = cmd.memoryBarrier(
@@ -170,7 +158,7 @@ class PathIndirectVulkanTest {
         fun buildFloorSection(camera: Vec3, geometry: PackedTrianglesBuilder.() -> Unit): Pair<Long, me.snowmii.lumina.engine.accel.TerrainAccel.Bindings> {
             val gpuAccel = AccelBuilder(context).also { cleanup.addFirst { it.close() } }
             val sections = TerrainSections()
-            val features = FeatureScene(sections.lightArena.slots)
+            val features = FeatureScene(sections.lightArena.ids)
             val floorSection = SectionPos.asLong(0, 0, 0)
             sections.refresh(floorSection, onlyAir = false)
             val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
@@ -207,7 +195,6 @@ class PathIndirectVulkanTest {
             flags: Int,
             neeAt: Int,
             neeBufferHandle: Long,
-            edits: LongOpenHashSet,
         ): Pair<ImageBinding, Map<Int, ImageBinding>> {
             settingsBuf.clear()
             Std140Builder.intoBuffer(settingsBuf)
@@ -223,9 +210,9 @@ class PathIndirectVulkanTest {
                 .putMat4f(Matrix4f())
                 .putIVec4(neeAt, 0, 1, state.worldGrid.frame + 1)
                 .putMat4f(invProj)
-                .putVec4(CELL_TOLERANCE, 1f / RasterInputs.SIZE, 1f / RasterInputs.SIZE, 0f)
+                .putVec4(CACHE_TOLERANCE, 1f / RasterInputs.SIZE, 1f / RasterInputs.SIZE, 0f)
                 .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
-                .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, 0f)
+                .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, GLOBAL_DISCOVERY_FLOOR)
                 .get()
             val outImg = output.ensure(width, height)
             output.transitionLayoutIfNeeded(cmd)
@@ -233,7 +220,7 @@ class PathIndirectVulkanTest {
                 g.ensure(width, height).also { g.transitionLayoutIfNeeded(cmd) }
             }
             val primaryHits = state.primaryHits(width, height)
-            state.worldGrid.prepare(cmd, edits)
+            state.worldGrid.prepare(cmd)
             val owner = wave.bindingOwner
             owner.writeSettings(settingsBuf)
             owner.updateFrameBindings(
@@ -254,8 +241,6 @@ class PathIndirectVulkanTest {
                 ),
                 extraStorageImages = guides,
             )
-            wave.useSettingsOf(owner)
-            sky.useSettingsOf(owner)
             return outImg to guides
         }
 
@@ -350,13 +335,9 @@ class PathIndirectVulkanTest {
             for (c in cases) {
                 val cmd = h.context.allocateRecordingCommandBuffer()
                 val (outImg, guides) = h.prepareFrame(
-                    cmd, bindings, c.view, Vec3(4.0, 4.0, 8.0), 1, 8, 0, h.state.unusedStorage.handle(), LongOpenHashSet(),
+                    cmd, bindings, c.view, Vec3(4.0, 4.0, 8.0), 1, 8, 0, h.state.unusedStorage.handle(),
                 )
-                h.sky.dispatchGroups(
-                    cmd,
-                    (GpuSkyCache.WIDTH + GpuSkyCache.GROUP_X - 1) / GpuSkyCache.GROUP_X,
-                    (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y,
-                )
+                h.sky.dispatchGroups(cmd, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
                 h.barrier(cmd)
                 val waveFrame = PathWaveFrame(h.width, h.height, spec = c.spec)
                 h.state.recordQueueReset(cmd)
@@ -387,14 +368,14 @@ class PathIndirectVulkanTest {
     }
 
     @Test
-    fun irradianceCacheWarmsUpAndResetsOnEditedSection() {
+    fun irradianceCacheWarmsUpAndClearsOnInvalidate() {
         withTestGpu { gpu ->
             SharedConstants.tryDetectVersion()
             Bootstrap.bootStrap()
             val h = Harness(gpu.context, gpu.cleanup)
             val neePrepare = h.createPipeline("nee_at_prepare", h.wave.bindingOwner).also { h.cleanup.addFirst { it.close() } }
             val worldGridResolve = h.createPipeline("world_grid_resolve", h.wave.bindingOwner).also { h.cleanup.addFirst { it.close() } }
-            val (floorSection, bindings) = h.buildFloorSection(Vec3(8.0, 4.0, 8.0)) {
+            val (_, bindings) = h.buildFloorSection(Vec3(8.0, 4.0, 8.0)) {
                 val uv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
                 val colors = FloatArray(12) { 1f }
                 appendQuad(
@@ -411,8 +392,8 @@ class PathIndirectVulkanTest {
                 )
             }
 
-            val skyWords = 10 + 256 * 2
-            val neeSkyOffset = 16
+            val skyWords = 10 + 256 * 2 + 1
+            val neeSkyOffset = 24
             val neeWords = neeSkyOffset + skyWords
             val neeBuffer = DeviceBuffer.createDeviceLocal(
                 h.device, neeWords * 4L, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
@@ -423,7 +404,7 @@ class PathIndirectVulkanTest {
             try {
                 repeat(neeWords) { neeHost.putInt(0) }
                 neeHost.putInt(9 * 4, neeSkyOffset)
-                neeHost.putInt(13 * 4, 10)
+                neeHost.putInt(18 * 4, 10)
                 neeHost.flip()
                 neeStaging.write(neeHost)
             } finally {
@@ -442,24 +423,17 @@ class PathIndirectVulkanTest {
             val lookFloor = Matrix4f().lookAt(0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, -1f).invert()
             val spec = NEE_AT_MODE or BOUNCE_NEE_MODE or RR_GUIDES_MODE or REFLECTION_ALWAYS_MODE
 
-            fun runStep(frameIdx: Int, debugIrradiance: Boolean, edits: LongOpenHashSet, traceBounces: Boolean = true) {
+            fun runStep(frameIdx: Int, debugIrradiance: Boolean, traceBounces: Boolean = true) {
                 val flags = 8 or 64 or ((if (debugIrradiance) 6 else 0) shl 8)
                 val stepSpec = if (traceBounces) spec else (spec or NO_BOUNCES_MODE)
                 val cmd = h.context.allocateRecordingCommandBuffer()
                 val (outImg, _) = h.prepareFrame(
-                    cmd, bindings, lookFloor, Vec3(8.0, 4.0, 8.0), frameIdx, flags, 1, neeBuffer.handle(), edits,
+                    cmd, bindings, lookFloor, Vec3(8.0, 4.0, 8.0), frameIdx, flags, 1, neeBuffer.handle(),
                 )
-                neePrepare.useSettingsOf(h.wave.bindingOwner)
-                worldGridResolve.useSettingsOf(h.wave.bindingOwner)
                 if (frameIdx == 1) {
-                    h.sky.dispatchGroups(
-                        cmd,
-                        (GpuSkyCache.WIDTH + GpuSkyCache.GROUP_X - 1) / GpuSkyCache.GROUP_X,
-                        (GpuSkyCache.HEIGHT + GpuSkyCache.GROUP_Y - 1) / GpuSkyCache.GROUP_Y,
-                    )
+                    h.sky.dispatchGroups(cmd, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
                     h.barrier(cmd)
-                    neePrepare.specialization = 5
-                    neePrepare.dispatchGroups(cmd, 1, 1, phase = 5)
+                    neePrepare.dispatchGroups(cmd, 1, 1, phase = 5, spec = 5)
                     h.barrier(cmd)
                 }
                 val waveFrame = PathWaveFrame(h.width, h.height, spec = stepSpec)
@@ -475,12 +449,12 @@ class PathIndirectVulkanTest {
                 val bucketGroups = WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE
                 val cellGroups = WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE
                 for (phase in 0..2) {
-                    worldGridResolve.specialization = phase
                     worldGridResolve.dispatchGroups(
                         cmd,
                         if (phase == 0) bucketGroups else cellGroups,
                         1,
                         phase = h.state.worldGrid.frame,
+                        spec = phase,
                     )
                     h.barrier(cmd)
                 }
@@ -488,16 +462,16 @@ class PathIndirectVulkanTest {
                 bindings.markSubmitted(h.context.enqueueOnEngineEncoder(cmd))
             }
 
-            for (f in 1..20) runStep(f, debugIrradiance = f == 20, edits = LongOpenHashSet())
+            for (f in 1..20) runStep(f, debugIrradiance = f == 20)
             val warmRgb = h.readPatchMeans()
             assertTrue(warmRgb.first > 0f && warmRgb.second > 0f && warmRgb.third > 0f, "Expected warm irradiance, got $warmRgb")
 
-            runStep(21, debugIrradiance = false, edits = LongOpenHashSet().apply { add(floorSection) }, traceBounces = false)
-            runStep(22, debugIrradiance = true, edits = LongOpenHashSet(), traceBounces = false)
+            h.state.worldGrid.invalidate()
+            runStep(21, debugIrradiance = true, traceBounces = false)
             val resetRgb = h.readPatchMeans()
-            assertEquals(0f, resetRgb.first, "Expected cleared irradiance after section edit, got $resetRgb")
-            assertEquals(0f, resetRgb.second, "Expected empty cells after section edit, got $resetRgb")
-            assertEquals(0f, resetRgb.third, "Expected empty cells after section edit, got $resetRgb")
+            assertEquals(0f, resetRgb.first, "Expected cleared irradiance after invalidate, got $resetRgb")
+            assertEquals(0f, resetRgb.second, "Expected cleared irradiance after invalidate, got $resetRgb")
+            assertEquals(0f, resetRgb.third, "Expected cleared irradiance after invalidate, got $resetRgb")
         }
     }
 

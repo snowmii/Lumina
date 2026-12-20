@@ -7,7 +7,6 @@ import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.PooledBlas
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.UploadArenas
 import me.snowmii.lumina.engine.accel.closingOnFailure
 import me.snowmii.lumina.engine.material.opacity.AtlasOpacityRegistry
 import me.snowmii.lumina.engine.material.opacity.AtlasOpacitySnapshot
@@ -75,14 +74,22 @@ private class ResolvedOpacity(
     }
 }
 
+private class ReadySection(val section: TerrainSections.Section, val packet: SectionBuildPacket)
+
+private class PendingCompaction(
+    val section: TerrainSections.Section,
+    val blas: TerrainBlas,
+    val compactedBytes: Long,
+)
+
 private class AtlasOpacityPool(private val resources: AccelResources) : AutoCloseable {
     private var active: SharedOpacityMicromap? = null
     private var builds = 0L
 
-    fun resolve(nonEmpty: List<Pair<TerrainSections.Section, SectionBuildPacket>>): ResolvedOpacity {
+    fun resolve(nonEmpty: List<ReadySection>): ResolvedOpacity {
         val maxRequired = IdentityHashMap<AtlasOpacityRegistry, Int>()
-        for ((_, packet) in nonEmpty) {
-            val opacity = packet.opacity
+        for (item in nonEmpty) {
+            val opacity = item.packet.opacity
             if (opacity.isEmpty) continue
             val registry = requireNotNull(opacity.registry)
             val prev = maxRequired[registry] ?: 0
@@ -208,10 +215,9 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
     private val atlasOpacity = AtlasOpacityPool(resources)
     private val compactionQueries = CompactedSizeQueries(resources.device)
     private val asyncQueue: AsyncComputeQueue = context.asyncCompute()
-    private val asyncArenas: UploadArenas = resources.createArenas()
     private val asyncBuilds = ArrayDeque<AsyncBuildBatch>()
     private val asyncCompactions = ArrayDeque<AsyncCompactionBatch>()
-    private val pendingAsyncCompactions = ArrayList<Pair<TerrainSections.Section, Pair<TerrainBlas, Long>>>()
+    private val pendingAsyncCompactions = ArrayList<PendingCompaction>()
     private var compactedBytesSaved = 0L
     private var firstBuilds = 0L
     private var rebuilds = 0L
@@ -220,14 +226,14 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         sections: TerrainSections,
         onLanded: (Long) -> Unit = {},
     ): Boolean {
-        val completed = asyncQueue.pollCompleted()
-        asyncArenas.reclaim(completed)
+        val completed = asyncQueue.completedToken()
         var changed = false
         while (asyncBuilds.firstOrNull()?.let { it.token <= completed } == true) {
             val batch = asyncBuilds.removeFirst()
             for (staging in batch.stagingToClose) staging.close()
             val sizes = compactionQueries.read(batch.queries)
-            for ((index, build) in batch.builds.withIndex()) {
+            for (index in batch.builds.indices) {
+                val build = batch.builds[index]
                 val section = build.section
                 val blas = build.blas
                 try {
@@ -237,7 +243,9 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
                         onLanded(section.key)
                         changed = true
                         val size = sizes[index]
-                        if (size in 1L until blas.storageBytes) pendingAsyncCompactions += section to (blas to size)
+                        if (size in 1L until blas.storageBytes) {
+                            pendingAsyncCompactions += PendingCompaction(section, blas, size)
+                        }
                     } else {
                         blas.close()
                     }
@@ -272,11 +280,11 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
 
     fun submit(
         sections: TerrainSections,
-        ready: List<Pair<TerrainSections.Section, SectionBuildPacket>>,
         onLanded: (Long) -> Unit = {},
     ) {
-        val transient = asyncArenas.transient
-        val nonEmpty = landEmpty(sections, ready, onLanded)
+        if (!sections.hasReady && pendingAsyncCompactions.isEmpty()) return
+        val transient = resources.asyncArenas.transient
+        val nonEmpty = landEmpty(sections, onLanded)
         val toCompact = if (pendingAsyncCompactions.isEmpty()) emptyList() else {
             ArrayList(pendingAsyncCompactions).also { pendingAsyncCompactions.clear() }
         }
@@ -293,26 +301,27 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
             LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
                 resolvedOpacity = atlasOpacity.resolve(nonEmpty)
                 asyncQueue.submit { cb ->
-                    for ((section, pair) in toCompact) {
-                        val (oldBlas, size) = pair
+                    for (item in toCompact) {
                         try {
                             val entry = closingOnFailure { owned ->
-                                val created = resources.createBlas(resources.blasStorage, size, owned)
-                                cb.compactAccelerationStructure(oldBlas.handle, created.acceleration.handle())
-                                AsyncCompactionEntry(section, oldBlas, created.acceleration, created.storage)
+                                val created = resources.createBlas(resources.blasStorage, item.compactedBytes, owned)
+                                cb.compactAccelerationStructure(item.blas.handle, created.acceleration.handle())
+                                AsyncCompactionEntry(item.section, item.blas, created.acceleration, created.storage)
                             }
-                            oldBlas.compacting = true
+                            item.blas.compacting = true
                             entries += entry
                         } catch (failure: GpuMemoryExhaustedException) {
                             resources.reportPressure(failure)
                             break
                         }
                     }
-                    for ((section, packet) in nonEmpty) {
+                    for (item in nonEmpty) {
+                        val section = item.section
+                        val packet = item.packet
                         val request = section.request
                         sections.takeReady(section, packet)
                         try {
-                            val blas = recordSectionBuild(cb, transient, sections, section, packet, resolvedOpacity) { inputs += it }
+                            val blas = recordSectionBuild(cb, transient, sections, section, packet, resolvedOpacity, inputs)
                             builds += TerrainBuild(section, blas, packet, request)
                         } catch (failure: GpuMemoryExhaustedException) {
                             packet.close()
@@ -323,10 +332,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
                         }
                     }
                     if (builds.isNotEmpty()) {
-                        recordPendingMicromaps(cb, transient, resolvedOpacity.pending) { build, staging ->
-                            micromaps += build
-                            submittedStaging += staging
-                        }
+                        recordPendingMicromaps(cb, transient, resolvedOpacity.pending, micromaps, submittedStaging)
                         cb.barrierAfterTransfer()
                         if (micromaps.isNotEmpty()) cb.buildOpacityMicromaps(micromaps)
                         cb.buildTriangleBlases(inputs, TerrainLayout.VERTEX_BYTES, resources.buildStack)
@@ -353,7 +359,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
             atlasOpacity.abort(resolvedOpacity.pending)
             throw failure
         }
-        asyncArenas.seal(token)
+        resources.asyncArenas.seal(token)
         atlasOpacity.commit(resolvedOpacity.pending)
         if (!exhausted) resources.relievePressure()
         if (entries.isNotEmpty()) asyncCompactions.addLast(AsyncCompactionBatch(token, entries))
@@ -365,32 +371,33 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
 
     private fun landEmpty(
         sections: TerrainSections,
-        ready: List<Pair<TerrainSections.Section, SectionBuildPacket>>,
         onLanded: (Long) -> Unit,
-    ): List<Pair<TerrainSections.Section, SectionBuildPacket>> {
-        val nonEmpty = ArrayList<Pair<TerrainSections.Section, SectionBuildPacket>>(ready.size)
-        for ((section, packet) in ready) {
+    ): List<ReadySection> {
+        if (!sections.hasReady) return emptyList()
+        val ready = sections.readySections()
+        val nonEmpty = ArrayList<ReadySection>(ready.size)
+        for (section in ready) {
+            val packet = requireNotNull(section.ready)
             if (packet.empty) {
                 sections.land(section, null, packet)
                 onLanded(section.key)
                 packet.close()
             } else {
-                nonEmpty += section to packet
+                nonEmpty += ReadySection(section, packet)
             }
         }
         return nonEmpty
     }
 
-    private inline fun recordSectionBuild(
+    private fun recordSectionBuild(
         cb: VkCommandBuffer,
         transient: FrameArena,
         sections: TerrainSections,
         section: TerrainSections.Section,
         packet: SectionBuildPacket,
         resolvedOpacity: ResolvedOpacity,
-        onInput: (TriangleBlasBuild) -> Unit,
+        inputs: MutableList<TriangleBlasBuild>,
     ): TerrainBlas {
-        sections.lightArena.planOrdinals(section.key, packet.lights)?.let(packet::remapEmitters)
         val shared = if (!packet.opacity.isEmpty) {
             resolvedOpacity.byRegistry.getValue(requireNotNull(packet.opacity.registry))
         } else null
@@ -412,7 +419,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
                 opacityExtension(packet.opacity, retained.handle, indices.address)
             } else null
             resources.frame.stagedBytes += packet.stagedBytes
-            onInput(TriangleBlasBuild(created.acceleration.handle(), packet.geometries, positions.address, scratch, BlasKind.TERRAIN.flags, ext))
+            inputs += TriangleBlasBuild(created.acceleration.handle(), packet.geometries, positions.address, scratch, BlasKind.TERRAIN.flags, ext)
             TerrainBlas(created.acceleration, created.storage, records, packet.geometries, shared, packet.glass, resources.blases::remove)
         }
         shared?.let { resolvedOpacity.pendingByShared[it]?.referenced = true }
@@ -420,11 +427,12 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         return blas
     }
 
-    private inline fun recordPendingMicromaps(
+    private fun recordPendingMicromaps(
         cb: VkCommandBuffer,
         transient: FrameArena,
         pending: List<PendingSharedMicromap>,
-        onBuild: (OpacityMicromap.Build, DeviceBuffer) -> Unit,
+        micromaps: MutableList<OpacityMicromap.Build>,
+        submittedStaging: MutableList<DeviceBuffer>,
     ) {
         for (entry in pending) {
             if (!entry.referenced) continue
@@ -432,7 +440,8 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
             val scratch = if (entry.scratchBytes > 0L) transient.allocate(entry.scratchBytes, resources.scratchAlignment).address else 0L
             cb.copyBuffer(entry.staging.handle(), input.buffer.handle(), entry.snapshot.uploadBytes, 0L, input.offset)
             resources.frame.stagedBytes += entry.snapshot.uploadBytes
-            onBuild(entry.shared.build(entry.snapshot, input.address, scratch), entry.staging)
+            micromaps += entry.shared.build(entry.snapshot, input.address, scratch)
+            submittedStaging += entry.staging
         }
     }
 
@@ -462,8 +471,6 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
             }
         }
         atlasOpacity.close()
-        asyncArenas.reclaim(asyncQueue.completedToken())
-        asyncArenas.close()
         pendingAsyncCompactions.clear()
         compactionQueries.close()
     }

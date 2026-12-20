@@ -10,9 +10,12 @@ class PackedTriangles(
     val meta: IntArray,
     val rainCorners: ShortArray = ShortArray(0),
     private val pairedStarts: BitSet = BitSet(0),
+    val lightLevels: ByteArray = ByteArray(0),
 ) {
     fun isEmpty(): Boolean = count == 0
     fun rainReach(index: Int): Int = if (index < rainCorners.size) rainCorners[index].toInt() and 0xFFFF else 0
+    fun lightLevel(index: Int): Int =
+        if (index < lightLevels.size) lightLevels[index].toInt() and 0xFF else TriangleRecord.DEFAULT_LIGHT_LEVEL
     internal fun startsPair(index: Int): Boolean = pairedStarts[index]
 
     companion object {
@@ -41,6 +44,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     private var posUvLight = FloatArray(initialTris * PackedTriangles.FLOATS_PER_TRI)
     private var meta = IntArray(metaCap)
     private var rainCorners = ShortArray(metaCap)
+    private var lightLevels = ByteArray(metaCap)
     private val keyScratch = IntArray(16)
     private val quadScratch = FloatArray(12)
     private val twinUvScratch = FloatArray(8)
@@ -57,7 +61,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
 
     internal val retainedBytes: Int
         get() = (posUvLight.size + meta.size) * Float.SIZE_BYTES +
-            rainCorners.size * Short.SIZE_BYTES + pairedStarts.size() / Byte.SIZE_BITS +
+            rainCorners.size * Short.SIZE_BYTES + lightLevels.size + pairedStarts.size() / Byte.SIZE_BITS +
             (keyScratch.size + quadScratch.size + twinUvScratch.size + twinColorScratch.size +
                 quadKeyScratch.size + cutoutTwinCandidates.size) * Int.SIZE_BYTES +
             trianglePositions.retainedBytes + solidPositions.retainedBytes + quadSides.retainedBytes
@@ -67,16 +71,17 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
         opaque: Boolean, translucent: Boolean, emissionLevel: Float, cellIndex: Int,
         cutout: Boolean, thin: Boolean, faceFlags: Int, cornerRainReach: Int,
         allowBackFaceTwin: Boolean = false, inwardSubmerged: Boolean = false,
-    ): Boolean {
+        lightLevel: Int = TriangleRecord.DEFAULT_LIGHT_LEVEL,
+    ) {
         if (fillSortedQuadKey(
                 vertices[0], vertices[1], vertices[2], vertices[3], vertices[4], vertices[5],
                 vertices[6], vertices[7], vertices[8], vertices[9], vertices[10], vertices[11],
             )
         ) quadSides.add(quadKeyScratch)
         val first = count
-        appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex, cutout, thin, faceFlags, cornerRainReach)
+        appendTri(vertices, uvs, colors, 0, 1, 2, opaque, translucent, emissionLevel, cellIndex, cutout, thin, faceFlags, cornerRainReach, lightLevel = lightLevel)
         appendTri(vertices, uvs, colors, 2, 3, 0, opaque, translucent, emissionLevel, cellIndex, cutout, thin,
-            faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, cornerRainReach)
+            faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, cornerRainReach, lightLevel = lightLevel)
         if (count == first + 2) {
             pairedStarts.set(first)
             if (cutout && allowBackFaceTwin) {
@@ -84,13 +89,13 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
                 cutoutTwinCandidates[cutoutTwinCandidateCount++] = (first shl 1) or if (inwardSubmerged) 1 else 0
             }
         }
-        return count > first
     }
 
     fun appendTri(
         vertices: FloatArray, uvs: FloatArray, colors: FloatArray, a: Int, b: Int, c: Int,
         opaque: Boolean, translucent: Boolean, emissionLevel: Float, cellIndex: Int,
         cutout: Boolean = false, thin: Boolean = false, faceFlags: Int = 0, cornerRainReach: Int = 0, deduplicate: Boolean = true,
+        lightLevel: Int = TriangleRecord.DEFAULT_LIGHT_LEVEL,
     ) {
         val isSolid = !translucent && !cutout
         if (deduplicate || isSolid) fillSortedTriangleKey(vertices, uvs, a, b, c)
@@ -101,6 +106,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             posUvLight = posUvLight.copyOf(metaCap * PackedTriangles.FLOATS_PER_TRI)
             meta = meta.copyOf(metaCap)
             rainCorners = rainCorners.copyOf(metaCap)
+            lightLevels = lightLevels.copyOf(metaCap)
         }
         val base = count * PackedTriangles.FLOATS_PER_TRI
         posUvLight[base] = vertices[a * 3]; posUvLight[base + 1] = vertices[a * 3 + 1]; posUvLight[base + 2] = vertices[a * 3 + 2]
@@ -115,6 +121,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             (if (translucent) PackedTriangles.META_TRANSLUCENT else 0) or
             (if (cutout) PackedTriangles.META_CUTOUT else 0) or
             (if (thin) PackedTriangles.META_THIN else 0) or PackedTriangles.metaFaceFlags(faceFlags)
+        lightLevels[count] = lightLevel.toByte()
         rainCorners[count++] = cornerRainReach.toShort()
     }
 
@@ -152,14 +159,21 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
             val reversedRain = (reach and 0x0F0F) or ((reach and 0x00F0) shl 8) or ((reach and 0xF000) ushr 8)
             val r0 = posUvLight[base0 + 16]; val g0 = posUvLight[base0 + 17]; val b0 = posUvLight[base0 + 18]
             val r1 = posUvLight[base1 + 16]; val g1 = posUvLight[base1 + 17]; val b1 = posUvLight[base1 + 18]
+            val light = lightLevels[first].toInt() and 0xFF
             val twinFirst = count
-            for (v in intArrayOf(0, 6, 9)) { twinColorScratch[v] = r1; twinColorScratch[v + 1] = g1; twinColorScratch[v + 2] = b1 }
-            appendTri(quadScratch, twinUvScratch, twinColorScratch, 0, 3, 2, false, false, emission, cellIndex, true, thin, faceFlags, reversedRain)
-            for (v in intArrayOf(0, 3, 6)) { twinColorScratch[v] = r0; twinColorScratch[v + 1] = g0; twinColorScratch[v + 2] = b0 }
+            fillTwinColor(0, 6, 9, r1, g1, b1)
+            appendTri(quadScratch, twinUvScratch, twinColorScratch, 0, 3, 2, false, false, emission, cellIndex, true, thin, faceFlags, reversedRain, lightLevel = light)
+            fillTwinColor(0, 3, 6, r0, g0, b0)
             appendTri(quadScratch, twinUvScratch, twinColorScratch, 2, 1, 0, false, false, emission, cellIndex, true, thin,
-                faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, reversedRain)
+                faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI, reversedRain, lightLevel = light)
             if (count == twinFirst + 2) pairedStarts.set(twinFirst)
         }
+    }
+
+    private fun fillTwinColor(v0: Int, v1: Int, v2: Int, r: Float, g: Float, b: Float) {
+        twinColorScratch[v0] = r; twinColorScratch[v0 + 1] = g; twinColorScratch[v0 + 2] = b
+        twinColorScratch[v1] = r; twinColorScratch[v1 + 1] = g; twinColorScratch[v1 + 2] = b
+        twinColorScratch[v2] = r; twinColorScratch[v2 + 1] = g; twinColorScratch[v2 + 2] = b
     }
 
     fun offsetCoplanarOverlays(offset: Float = OVERLAY_NORMAL_OFFSET) {
@@ -187,7 +201,7 @@ class PackedTrianglesBuilder(initialTris: Int = 512) {
     }
 
     internal fun borrowHw(): PackedTriangles =
-        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners, pairedStarts)
+        if (count == 0) PackedTriangles.EMPTY else PackedTriangles(count, posUvLight, meta, rainCorners, pairedStarts, lightLevels)
 
     private fun fillSortedTriangleKey(vertices: FloatArray, uvs: FloatArray, a: Int, b: Int, c: Int) {
         var i0 = a; var i1 = b; var i2 = c; var parity = 0

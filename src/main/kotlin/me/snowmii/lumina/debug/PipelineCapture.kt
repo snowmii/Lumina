@@ -225,11 +225,15 @@ internal data class AccelCaptureStats(
     val textureUsed: Int = 0, val textureCapacity: Int = 0,
     val rtAllocTotalBytes: Long = 0L,
     val rtAllocExtractLevelBytes: Long = 0L,
+    val rtAllocGuiBytes: Long = 0L,
+    val rtAllocWorldBytes: Long = 0L,
     val rtAllocBeCaptureBytes: Long = 0L,
     val rtAllocEntityCaptureBytes: Long = 0L,
     val rtAllocParticleCaptureBytes: Long = 0L,
     val rtAllocFeaturePackBytes: Long = 0L,
     val rtAllocAccelBlasBytes: Long = 0L,
+    val rtAllocGiBytes: Long = 0L,
+    val rtAllocUploadBytes: Long = 0L,
 )
 
 internal data class CaptureCpuFrame(val spans: List<GpuCaptureSpan>, val frameIntervalNs: Long?)

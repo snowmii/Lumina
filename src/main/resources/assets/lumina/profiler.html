@@ -49,12 +49,14 @@ const titles = {
   'g-accel':'Acceleration total (GPU)','g-accel-meta':'Geometry / instance metadata upload','g-accel-tlas':'TLAS build (GPU)',
   'g-input-transitions':'GI input transitions / barriers','g-gi':'GI total (GPU)','g-primary-depth':'Primary depth prepass (GPU)','g-sky-cache':'Sky cache prepare (GPU)',
   'g-specular-motion':'Specular motion vectors (GPU)','g-world-grid-resize':'World light grid resize (GPU)','g-world-grid-resolve':'World light grid resolve (GPU)',
-  'g-gi-prep':'GI bindings and grid prepare (GPU)','g-proxy-clear':'Proxy request clear (GPU)',
+  'g-gi-prep':'GI bindings and grid prepare (GPU)','g-proxy-clear':'Proxy request clear (GPU)','g-proxy-readback':'Proxy request readback (GPU)',
+  'g-water-waves':'Water waves FFT and mips (GPU)','g-queue-reset':'Path queue args reset (GPU)','g-overlay-depth':'Overlay depth copy (GPU)',
   'g-wave-camera':'Wave: camera ray','g-wave-primary':'Wave: primary shade','g-wave-shadow-primary':'Wave: primary shadows','g-wave-bounce':'Wave: bounce hops',
   'g-wave-resolve':'Wave: resolve accum',
   'g-paths':'Path tracing total (primary, bounce hops, resolve)','g-nee-at':'Light tables total (GPU)',
   'g-nee-light-upload':'Light tables: light upload (GPU)',
   'g-nee-environment':'Light tables: sky environment','g-nee-bake':'Light tables: bake and power sums',
+  'g-nee-bake-pixels':'Light tables: sprite pixel bake','g-nee-class-flux':'Light tables: light flux & alias','g-nee-weights':'Light tables: prefix weight sums',
   'g-exposure':'Exposure meter dispatch + barrier',
   'g-copy':'Guides / radiance copies + barriers','g-composite':'Preview composite (GPU)','g-dlss-total':'DLSS total','g-dlss-motion':'DLSS motion preparation',
   'g-dlss-rr':'DLSS RR (includes SR fallback if needed)','g-dlss-sr':'DLSS SR','g-dlss-output-copy':'DLSS output copy','g-dlss-fg-start':'FG setup / tagging',
@@ -136,7 +138,7 @@ function timeline(){
   const avg=fn=>accels.reduce((n,a)=>n+fn(a),0)/accels.length;
   const max=fn=>Math.max(...accels.map(fn));
   const kb=b=>(b/1024).toFixed(0);
-  $('streamingSummary').textContent=`${accels.length} frames · Features tris world ${avg(a=>a.worldFeatureTris||0).toFixed(0)} V:${avg(a=>a.viewerFeatureTris||0).toFixed(0)} · RT alloc avg ${kb(avg(a=>a.rtAllocTotalBytes||0))} KB/f (peak ${kb(max(a=>a.rtAllocTotalBytes||0))} KB/f; ext ${kb(avg(a=>a.rtAllocExtractLevelBytes||0))}, be ${kb(avg(a=>a.rtAllocBeCaptureBytes||0))}, ent ${kb(avg(a=>a.rtAllocEntityCaptureBytes||0))}, part ${kb(avg(a=>a.rtAllocParticleCaptureBytes||0))}, pack ${kb(avg(a=>a.rtAllocFeaturePackBytes||0))} KB/f).`;
+  $('streamingSummary').textContent=`${accels.length} frames · Features tris world ${avg(a=>a.worldFeatureTris||0).toFixed(0)} V:${avg(a=>a.viewerFeatureTris||0).toFixed(0)} · RT alloc avg ${kb(avg(a=>a.rtAllocTotalBytes||0))} KB/f (peak ${kb(max(a=>a.rtAllocTotalBytes||0))} KB/f; ext ${kb(avg(a=>a.rtAllocExtractLevelBytes||0))}, gui ${kb(avg(a=>a.rtAllocGuiBytes||0))}, world ${kb(avg(a=>a.rtAllocWorldBytes||0))}, be ${kb(avg(a=>a.rtAllocBeCaptureBytes||0))}, ent ${kb(avg(a=>a.rtAllocEntityCaptureBytes||0))}, part ${kb(avg(a=>a.rtAllocParticleCaptureBytes||0))}, pack ${kb(avg(a=>a.rtAllocFeaturePackBytes||0))}, blas ${kb(avg(a=>a.rtAllocAccelBlasBytes||0))}, gi ${kb(avg(a=>a.rtAllocGiBytes||0))}, up ${kb(avg(a=>a.rtAllocUploadBytes||0))} KB/f).`;
  }else{
   const stream=data.frames.filter(f=>f.streaming).map(f=>f.streaming);
   if(stream.length){const first=stream[0],last=stream.at(-1);$('streamingSummary').textContent=`Completed ${last.completed-first.completed} section updates while ${last.offered-first.offered} arrived during this capture. Pending ${first.pending} → ${last.pending}; peak ${Math.max(...stream.map(s=>s.pending))}. Pending includes held and currently culled sections.`}else $('streamingSummary').textContent='This capture has no acceleration counters.';

@@ -10,41 +10,31 @@ private const val HK_CHROMA_WEIGHT = 0.75f
 private const val MIN_BRIGHTNESS_GAP = 0.16f
 private const val MAX_UNIMODAL_CHROMA_DIST = 0.28f
 private const val TRI_CHROMA_GAP = 0.14f
-private const val TRI_MID_MAX_CHROMA = 0.14f
 private const val TRI_MID_MAX_LIGHTNESS = 0.90f
 private const val TRI_MIN_TOP_HK_GAP = 0.08f
 private const val HUE_SHIFT_MAX_COS = 0.92f
 private const val HUE_SHIFT_MIN_HK_GAP = 0.26f
 private const val HUE_SHIFT_MIN_L_GAP = 0.20f
 private const val HUE_SHIFT_MIN_CHROMA_GAP = 0.05f
-private const val HUE_SHIFT_MAX_TOP_SHARE = 0.22f
-private const val HUE_SHIFT_MIN_MID_SHARE = 0.28f
 private const val SMALL_CORE_MAX_SHARE = 0.08f
 private const val SMALL_CORE_MID_HK_GAP = 0.25f
-private const val SMALL_CORE_MID_MIN_CHROMA = 0.20f
 private const val SMALL_CORE_MID_CHROMA_GAP = 0.15f
-private const val INCANDESCENT_MIN_L_STEP = 0.10f
-private const val INCANDESCENT_MIN_CHROMA_DROP = 0.05f
-private const val INCANDESCENT_SOFT_CHROMA_DROP = 0.025f
-private const val INCANDESCENT_SAME_HUE_SLOPE = 0.25f
-private const val INCANDESCENT_HIGH_RIM_CHROMA = 0.28f
-private const val INCANDESCENT_MIN_HOST_HK = 0.62f
-private const val INCANDESCENT_MIN_HOST_L = 0.48f
-private const val INCANDESCENT_FLOOR_SCALE = 0.55f
-private const val LUM_GRADIENT_MIN_L_STEP = 0.15f
-private const val LUM_GRADIENT_MAX_CHROMA_SLOPE = 0.28f
-private const val LUM_GRADIENT_MAX_CHROMA_RISE = 0.06f
-private const val LUM_GRADIENT_MIN_HOST_L = 0.45f
-private const val LUM_GRADIENT_MIN_HOST_HK = 0.56f
-private const val LUM_GRADIENT_VALLEY_MARGIN = 0.25f
-private const val LUM_GRADIENT_MIN_VALLEY_SHARE = 0.025f
-private const val LUM_GRADIENT_FLOOR_SCALE = 0.65f
+private const val GRADIENT_MIN_L_STEP = 0.10f
+private const val GRADIENT_MIN_HOST_L = 0.45f
+private const val GRADIENT_MIN_HOST_HK = 0.56f
+private const val GRADIENT_MAX_CHROMA_RISE = 0.06f
+private const val GRADIENT_MIN_CHROMA_DROP = 0.05f
+private const val GRADIENT_SOFT_CHROMA_DROP = 0.025f
+private const val GRADIENT_MAX_CHROMA_SLOPE = 0.28f
+private const val GRADIENT_HIGH_RIM_CHROMA = 0.28f
+private const val GRADIENT_MIN_VALLEY_SHARE = 0.025f
+private const val GRADIENT_FLOOR_SCALE = 0.60f
 private const val SOFT_MARGIN_WIDTH = 0.25f
 private const val KMEANS_MAX_ITERATIONS = 12
 private const val MIN_SPREAD_SQ = 1e-6f
 private const val MAX_CLUSTER_SAMPLES = 256
 
-private val SRGB_TO_LINEAR = FloatArray(256) { channel ->
+internal val SRGB_TO_LINEAR = FloatArray(256) { channel ->
     val c = channel / CHANNEL_MAX
     if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
 }
@@ -169,22 +159,20 @@ internal fun inferEmissionWeights(
 
             val neutralFrameSplit =
                 lC - mC >= TRI_CHROMA_GAP &&
-                    mC < TRI_MID_MAX_CHROMA &&
+                    mC < TRI_CHROMA_GAP &&
                     lHk - mHk >= TRI_MIN_TOP_HK_GAP &&
                     triL[mIdx] < TRI_MID_MAX_LIGHTNESS
             val cosMidLit = (triA[mIdx] * triA[lIdx] + triB[mIdx] * triB[lIdx]) / (mC * lC).coerceAtLeast(1e-6f)
             val hueShiftedSmallEmitter =
-                mC >= TRI_MID_MAX_CHROMA &&
+                mC >= TRI_CHROMA_GAP &&
                     cosMidLit <= HUE_SHIFT_MAX_COS &&
                     lHk - mHk >= HUE_SHIFT_MIN_HK_GAP &&
                     triL[lIdx] - triL[mIdx] >= HUE_SHIFT_MIN_L_GAP &&
                     lC - mC >= HUE_SHIFT_MIN_CHROMA_GAP &&
-                    triCount[lIdx] <= sampleCount * HUE_SHIFT_MAX_TOP_SHARE &&
-                    triCount[mIdx] >= sampleCount * HUE_SHIFT_MIN_MID_SHARE
+                    triCount[lIdx] < triCount[mIdx]
             val smallCoreWithChromaticBody =
                 triCount[lIdx] < sampleCount * SMALL_CORE_MAX_SHARE &&
                     mHk - dHk >= SMALL_CORE_MID_HK_GAP &&
-                    mC >= SMALL_CORE_MID_MIN_CHROMA &&
                     mC - dC >= SMALL_CORE_MID_CHROMA_GAP
 
             if (neutralFrameSplit || hueShiftedSmallEmitter || smallCoreWithChromaticBody) {
@@ -219,44 +207,32 @@ internal fun inferEmissionWeights(
         val dC = litC - hostC
         val dotAb = cA[lit2] * cA[host2] + cB[lit2] * cB[host2]
         val sameHue = dotAb >= 0f || litC < 0.08f || hostC < 0.08f
-        val isCoolingRidge =
-            dL > INCANDESCENT_MIN_L_STEP &&
+        val isLuminousGradient =
+            dL > GRADIENT_MIN_L_STEP &&
+                cL[host2] >= GRADIENT_MIN_HOST_L &&
+                hostHk >= GRADIENT_MIN_HOST_HK &&
                 sameHue &&
-                hostHk >= INCANDESCENT_MIN_HOST_HK &&
-                cL[host2] >= INCANDESCENT_MIN_HOST_L &&
+                dC <= GRADIENT_MAX_CHROMA_RISE &&
                 (
-                    dC < -INCANDESCENT_MIN_CHROMA_DROP ||
-                        (
-                            dC < -INCANDESCENT_SOFT_CHROMA_DROP &&
-                                (chromaDist <= INCANDESCENT_SAME_HUE_SLOPE * dL || hostC >= INCANDESCENT_HIGH_RIM_CHROMA)
-                            )
+                    (dC < -GRADIENT_SOFT_CHROMA_DROP &&
+                        (dC < -GRADIENT_MIN_CHROMA_DROP || chromaDist <= GRADIENT_MAX_CHROMA_SLOPE * dL || hostC >= GRADIENT_HIGH_RIM_CHROMA)) ||
+                        (chromaDist <= GRADIENT_MAX_CHROMA_SLOPE * dL &&
+                            transitionValleyShare(sampleCount, ls, `as`, bs, cL[lit2], cA[lit2], cB[lit2], cL[host2], cA[host2], cB[host2]) >=
+                            GRADIENT_MIN_VALLEY_SHARE)
                     )
-        val isLuminanceGradient =
-            !isCoolingRidge &&
-                dL > LUM_GRADIENT_MIN_L_STEP &&
-                chromaDist <= LUM_GRADIENT_MAX_CHROMA_SLOPE * dL &&
-                dC <= LUM_GRADIENT_MAX_CHROMA_RISE &&
-                cL[host2] >= LUM_GRADIENT_MIN_HOST_L &&
-                hostHk >= LUM_GRADIENT_MIN_HOST_HK &&
-                transitionValleyShare(sampleCount, ls, `as`, bs, cL[lit2], cA[lit2], cB[lit2], cL[host2], cA[host2], cB[host2]) >=
-                LUM_GRADIENT_MIN_VALLEY_SHARE
-        if (isCoolingRidge || isLuminanceGradient) {
-            val lo = hostHk * (if (isCoolingRidge) INCANDESCENT_FLOOR_SCALE else LUM_GRADIENT_FLOOR_SCALE)
+        if (isLuminousGradient) {
+            val lo = hostHk * GRADIENT_FLOOR_SCALE
             val invSpan = 1f / (litHk - lo).coerceAtLeast(1e-4f)
             if (exactSamples) {
                 outWeights.fill(0f, 0, pixelCount)
                 for (s in 0..<sampleCount) {
                     val hk = ls[s] + HK_CHROMA_WEIGHT * hypot2(`as`[s], bs[s])
-                    outWeights[indices[s]] = gradientWeight(hk, lo, invSpan, smooth = isLuminanceGradient)
+                    outWeights[indices[s]] = smoothstep((hk - lo) * invSpan)
                 }
             } else {
                 for (i in 0..<pixelCount) {
                     val px = argb[i]
-                    if (px ushr 24 == 0) {
-                        outWeights[i] = 0f
-                    } else {
-                        outWeights[i] = gradientWeight(pixelHk(px), lo, invSpan, smooth = isLuminanceGradient)
-                    }
+                    outWeights[i] = if (px ushr 24 == 0) 0f else smoothstep((pixelHk(px) - lo) * invSpan)
                 }
             }
             return
@@ -383,8 +359,7 @@ private fun softClusterWeight(
     val denom = dHost + dEmit
     if (denom <= 1e-6f) return 1f
     val margin = (dHost - dEmit) / denom
-    val u = (margin / SOFT_MARGIN_WIDTH).coerceIn(0f, 1f)
-    return u * u * (3f - 2f * u)
+    return smoothstep(margin / SOFT_MARGIN_WIDTH)
 }
 
 private fun transitionValleyShare(
@@ -404,14 +379,14 @@ private fun transitionValleyShare(
         val dEmit = sqrt(distSq(ls[i], `as`[i], bs[i], litL, litA, litB))
         val dHost = sqrt(distSq(ls[i], `as`[i], bs[i], hostL, hostA, hostB))
         val denom = dHost + dEmit
-        if (denom > 1e-6f && kotlin.math.abs(dHost - dEmit) < LUM_GRADIENT_VALLEY_MARGIN * denom) mid++
+        if (denom > 1e-6f && kotlin.math.abs(dHost - dEmit) < SOFT_MARGIN_WIDTH * denom) mid++
     }
     return mid.toFloat() / n
 }
 
-private fun gradientWeight(hk: Float, lo: Float, invSpan: Float, smooth: Boolean): Float {
-    val u = ((hk - lo) * invSpan).coerceIn(0f, 1f)
-    return if (smooth) u * u * (3f - 2f * u) else u
+private fun smoothstep(value: Float): Float {
+    val u = value.coerceIn(0f, 1f)
+    return u * u * (3f - 2f * u)
 }
 
 private fun fillAllVisible(argb: IntArray, outWeights: FloatArray, pixelCount: Int) {

@@ -13,48 +13,70 @@ const uint WORLD_GRID_CELLS = 65536u;
 const uint WORLD_GRID_NONE = 0xFFFFFFFFu;
 const uint WORLD_GRID_VISITED_WORDS = 2048u;
 const uint64_t WORLD_GRID_EMPTY = 0ul;
+
 const uint CELL_LIGHTS = 16u;
-const uint CELL_STAGE_LIGHTS = 24u;
+const uint CELL_DISCOVER_LIGHTS = 8u;
+const uint CELL_LIST_SLOT_NONE = 0xFFFFFFFFu;
 const uint CELL_READ_VECS = 4u;
 const uint CELL_ID_MASK = 0xFFFFFu;
 const uint CELL_GEN_SHIFT = 20u;
 const uint CELL_PROB_SHIFT = 20u;
 const uint CELL_PROB_SCALE = 4095u;
+const float LIST_MAX_N = 1024.0;
+const float IRR_MAX_N = 1024.0;
+
 const uint MAX_CELL_LEVEL = 31u;
 const uint MIN_CELL_LEVEL = 1u;
 const float CELL_SCREEN_PIXELS = 32.0;
 const float CELL_UNITS_PER_BLOCK = 4.0;
-const uint IRR_WORDS = 4u;
-const uint HIST_IRR_WORDS = 3u;
+const uint IRR_WORDS = 3u;
 const int SECTION_CELL_UNITS = 16 * int(CELL_UNITS_PER_BLOCK);
-const uint WORLD_GRID_EDITS = 4095u;
 
 layout(std430, set = 0, binding = 23) buffer WorldGrid {
     uint64_t worldGridKeys[WORLD_GRID_CELLS];
     uint worldGridVisited[WORLD_GRID_VISITED_WORDS];
     uint worldGridOccupied[WORLD_GRID_VISITED_WORDS];
-    uvec4 cellLightRead[WORLD_GRID_CELLS * CELL_READ_VECS];
-    uvec2 cellIrrRead[WORLD_GRID_CELLS];
-    float cellShare[WORLD_GRID_CELLS];
-    uint stageLightIds[WORLD_GRID_CELLS * CELL_STAGE_LIGHTS];
-    float stageLightSum[WORLD_GRID_CELLS * CELL_STAGE_LIGHTS];
-    uint stageSamples[WORLD_GRID_CELLS];
-    float stageDirectSum[WORLD_GRID_CELLS];
+    uint worldGridDirty[WORLD_GRID_VISITED_WORDS];
     uint worldGridLastHit[WORLD_GRID_CELLS];
-    float cellHistSum[WORLD_GRID_CELLS * CELL_LIGHTS];
-    float cellHistDirect[WORLD_GRID_CELLS];
-    float cellHistN[WORLD_GRID_CELLS];
+
+    uvec4 cellLightRead[WORLD_GRID_CELLS * CELL_READ_VECS];
+    vec2 cellListMeta[WORLD_GRID_CELLS];
+
+    uint cellLightIds[WORLD_GRID_CELLS * CELL_LIGHTS];
+    float cellLightWeight[WORLD_GRID_CELLS * CELL_LIGHTS];
+    float cellLightInertia[WORLD_GRID_CELLS * CELL_LIGHTS];
+    vec2 cellUnlisted[WORLD_GRID_CELLS];
+
+    float stageListedSum[WORLD_GRID_CELLS * CELL_LIGHTS];
+    uint stageListedTries[WORLD_GRID_CELLS * CELL_LIGHTS];
+    uint stageDiscoverIds[WORLD_GRID_CELLS * CELL_DISCOVER_LIGHTS];
+    float stageDiscoverSum[WORLD_GRID_CELLS * CELL_DISCOVER_LIGHTS];
+    uint stageDiscoverCount[WORLD_GRID_CELLS * CELL_DISCOVER_LIGHTS];
+    float stageUnlistedSum[WORLD_GRID_CELLS];
+    uint stageUnlistedTries[WORLD_GRID_CELLS];
+    uint stageListSamples[WORLD_GRID_CELLS];
+
+    uvec2 cellIrrRead[WORLD_GRID_CELLS];
     float stageIrrSum[WORLD_GRID_CELLS * IRR_WORDS];
-    float histIrrSum[WORLD_GRID_CELLS * HIST_IRR_WORDS];
-    vec2 cellRecent[WORLD_GRID_CELLS];
-    ivec4 editedSections[WORLD_GRID_EDITS + 1u];
+    uint stageIrrSamples[WORLD_GRID_CELLS];
+    float cellIrrMean[WORLD_GRID_CELLS * IRR_WORDS];
+    vec4 cellIrrStats[WORLD_GRID_CELLS];
 };
 
 bool cellTrainSlot(uint seed) {
     return (pcgHash(seed) & uint(lightParams.y)) == 0u;
 }
 
-float cellListPdf(uint cell, uint light) {
+bool listKnown(uint cell) {
+    return cell != WORLD_GRID_NONE && cellListMeta[cell].y > 0.0;
+}
+
+float cellListShare(uint cell) {
+    return cell != WORLD_GRID_NONE ? cellListMeta[cell].x : 0.0;
+}
+
+float cellListPdf(uint cell, uint light, out uint slot) {
+    slot = CELL_LIST_SLOT_NONE;
     if (cell == WORLD_GRID_NONE) return 0.0;
     uint target = light + 1u;
     uint base = cell * CELL_READ_VECS;
@@ -63,16 +85,25 @@ float cellListPdf(uint cell, uint light) {
         for (uint i = 0u; i < 4u; ++i) {
             uint id = w[i] & CELL_ID_MASK;
             if (id == 0u) return 0.0;
-            if (id == target) return float(w[i] >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+            if (id == target) {
+                slot = v * 4u + i;
+                return float(w[i] >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+            }
         }
     }
     return 0.0;
 }
 
-void cellListPick(uint cell, float u, out uint light, out float prob) {
+float cellListPdf(uint cell, uint light) {
+    uint unusedSlot;
+    return cellListPdf(cell, light, unusedSlot);
+}
+
+void cellListPick(uint cell, float u, out uint light, out float prob, out uint slot) {
     uint base = cell * CELL_READ_VECS;
     uint target = min(uint(clamp(u, 0.0, 1.0) * float(CELL_PROB_SCALE)), CELL_PROB_SCALE - 1u);
     uint last = cellLightRead[base].x;
+    uint lastSlot = 0u;
     for (uint v = 0u; v < CELL_READ_VECS; ++v) {
         uvec4 w = cellLightRead[base + v];
         for (uint i = 0u; i < 4u; ++i) {
@@ -81,13 +112,16 @@ void cellListPick(uint cell, float u, out uint light, out float prob) {
             if (id == 0u) {
                 light = (last & CELL_ID_MASK) - 1u;
                 prob = float(last >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+                slot = lastSlot;
                 return;
             }
             last = e;
+            lastSlot = v * 4u + i;
             uint pq = e >> CELL_PROB_SHIFT;
             if (target < pq) {
                 light = id - 1u;
                 prob = float(pq) * (1.0 / float(CELL_PROB_SCALE));
+                slot = lastSlot;
                 return;
             }
             target -= pq;
@@ -95,6 +129,7 @@ void cellListPick(uint cell, float u, out uint light, out float prob) {
     }
     light = (last & CELL_ID_MASK) - 1u;
     prob = float(last >> CELL_PROB_SHIFT) * (1.0 / float(CELL_PROB_SCALE));
+    slot = lastSlot;
 }
 
 uint electedKeyCount(uint key) {
@@ -110,10 +145,72 @@ uint electedKeyCount(uint key) {
 #endif
 }
 
-void countCellSample(uint cell) {
+void markCellDirty(uint cell) {
+#ifdef LUMINA_SUBGROUP_COALESCE
+    if (!subgroupAllEqual(cell) || subgroupElect())
+#endif
+    {
+        uint w = cell >> 5u;
+        uint bit = 1u << (cell & 31u);
+        if ((worldGridDirty[w] & bit) == 0u) atomicOr(worldGridDirty[w], bit);
+    }
+}
+
+void countListSample(uint cell) {
     if (cell == WORLD_GRID_NONE) return;
     uint count = electedKeyCount(cell);
-    if (count != 0u) atomicAdd(stageSamples[cell], count);
+    if (count > 0u) {
+        atomicAdd(stageListSamples[cell], count);
+        markCellDirty(cell);
+    }
+}
+
+void stageListedLightTry(uint cell, uint slot) {
+    if (cell == WORLD_GRID_NONE || slot >= CELL_LIGHTS) return;
+    atomicAdd(stageListedTries[cell * CELL_LIGHTS + slot], 1u);
+    markCellDirty(cell);
+}
+
+void stageListedLightHit(uint cell, uint slot, float y) {
+    if (cell == WORLD_GRID_NONE || slot >= CELL_LIGHTS || !(y > 0.0) || isinf(y)) return;
+    atomicAdd(stageListedSum[cell * CELL_LIGHTS + slot], y);
+    markCellDirty(cell);
+}
+
+void stageDiscoverLight(uint cell, uint packedId, float y) {
+    if (cell == WORLD_GRID_NONE || packedId == 0u || !(y > 0.0) || isinf(y)) return;
+    uint base = cell * CELL_DISCOVER_LIGHTS;
+    for (uint i = 0u; i < CELL_DISCOVER_LIGHTS; ++i) {
+        uint cur = stageDiscoverIds[base + i];
+        if (cur == 0u) cur = atomicCompSwap(stageDiscoverIds[base + i], 0u, packedId);
+        if (cur == 0u || cur == packedId) {
+            atomicAdd(stageDiscoverSum[base + i], y);
+            atomicAdd(stageDiscoverCount[base + i], 1u);
+            markCellDirty(cell);
+            return;
+        }
+    }
+}
+
+void stageUnlistedTry(uint cell) {
+    if (cell == WORLD_GRID_NONE) return;
+    atomicAdd(stageUnlistedTries[cell], 1u);
+    markCellDirty(cell);
+}
+
+void stageUnlistedHit(uint cell, float y) {
+    if (cell == WORLD_GRID_NONE || !(y > 0.0) || isinf(y)) return;
+    atomicAdd(stageUnlistedSum[cell], y);
+    markCellDirty(cell);
+}
+
+void countIrrSample(uint cell) {
+    if (cell == WORLD_GRID_NONE) return;
+    uint count = electedKeyCount(cell);
+    if (count > 0u) {
+        atomicAdd(stageIrrSamples[cell], count);
+        markCellDirty(cell);
+    }
 }
 
 void stageIrradiance(uint cell, vec3 e) {
@@ -122,10 +219,23 @@ void stageIrradiance(uint cell, vec3 e) {
     atomicAdd(stageIrrSum[base], e.r);
     atomicAdd(stageIrrSum[base + 1u], e.g);
     atomicAdd(stageIrrSum[base + 2u], e.b);
+    markCellDirty(cell);
 }
 
-void closeIrradianceSample(uint cell, float y) {
-    if (cell != WORLD_GRID_NONE && y > 0.0 && !isinf(y)) atomicAdd(stageIrrSum[cell * IRR_WORDS + 3u], y * y);
+float listExploreFloor() {
+    return globalDiscoveryFloor();
+}
+
+float listMaxInertia() {
+    return 1.0 / listExploreFloor();
+}
+
+float irrWarmMin() {
+    return ceil(1.0 / cacheTolerance());
+}
+
+float irrMinCap() {
+    return max(cacheZeroRun(), irrWarmMin());
 }
 
 vec4 cellIrradiance(uint cell) {
@@ -135,21 +245,7 @@ vec4 cellIrradiance(uint cell) {
 }
 
 bool irradianceKnown(vec4 cached) {
-    return cached.a > 0.0;
-}
-
-void stageCellSample(uint cell, uint packedId, float deltaE) {
-    if (cell == WORLD_GRID_NONE || packedId == 0u || !(deltaE > 0.0) || isinf(deltaE)) return;
-    atomicAdd(stageDirectSum[cell], deltaE);
-    uint base = cell * CELL_STAGE_LIGHTS;
-    for (uint i = 0u; i < CELL_STAGE_LIGHTS; ++i) {
-        uint cur = stageLightIds[base + i];
-        if (cur == 0u) cur = atomicCompSwap(stageLightIds[base + i], 0u, packedId);
-        if (cur == 0u || cur == packedId) {
-            atomicAdd(stageLightSum[base + i], deltaE);
-            return;
-        }
-    }
+    return cached.a >= irrWarmMin();
 }
 
 uint64_t packCellKey(ivec3 c, uint level, uint face) {
@@ -274,26 +370,24 @@ uint findCellAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, 
 
 uint lookupCell(
     ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool train, bool jitter,
-    inout uint seed, out uint cellLevel
+    inout uint seed, out uint exactCell, out uint cellLevel
 ) {
     uint face = cellFace(geomN);
-    vec3 behind = cellAnchor(pos, geomN);
-    bool exact = train || !jitter || debugView() == DEBUG_VIEW_WORLD_GRID;
-    vec3 at = behind;
-    if (!exact) {
-        uint axis = face >> 1u;
-        float edge = cellEdgeForLevel(levelAtDistance(distance(behind, eye), pixelSpread));
-        at[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
-        at[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
+    vec3 at = cellAnchor(pos, geomN);
+    exactCell = findCellAt(section, at, face, eye, pixelSpread, train, cellLevel);
+    if (exactCell != WORLD_GRID_NONE || train || !jitter || debugView() == DEBUG_VIEW_WORLD_GRID) {
+        return exactCell;
     }
-    uint tries = exact ? 1u : 2u;
-    uint cell = WORLD_GRID_NONE;
-    cellLevel = MAX_CELL_LEVEL;
-    for (uint p = 0u; p < tries; ++p) {
-        cell = findCellAt(section, p == 0u ? at : behind, face, eye, pixelSpread, train, cellLevel);
-        if (cell != WORLD_GRID_NONE) break;
-    }
-    return cell;
+    uint axis = face >> 1u;
+    float edge = cellEdgeForLevel(cellLevel);
+    vec3 jittered = at;
+    jittered[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
+    jittered[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
+    uint neighbourLevel;
+    uint neighbour = findCellAt(section, jittered, face, eye, pixelSpread, false, neighbourLevel);
+    if (neighbour == WORLD_GRID_NONE) return WORLD_GRID_NONE;
+    cellLevel = neighbourLevel;
+    return neighbour;
 }
 
 #endif

@@ -44,7 +44,7 @@ internal object WaveSpectrum {
 
     private val windSpeed = BEAUFORT_SPEED_SCALE * LIGHT_AIR_BEAUFORT.pow(BEAUFORT_SPEED_EXPONENT)
     private val peakWavenumber = PM_PEAK_FROUDE * PM_PEAK_FROUDE * GRAVITY / (windSpeed * windSpeed)
-    val totalSlopeVariance = COX_MUNK_SLICK_CALM + COX_MUNK_SLICK_PER_WIND * windSpeed
+    private val totalSlopeVariance = COX_MUNK_SLICK_CALM + COX_MUNK_SLICK_PER_WIND * windSpeed
     val axisSlopeVariance = totalSlopeVariance / 2.0
 
     const val tileLog2 = 5

@@ -40,7 +40,7 @@ internal class ReferenceAccumulation(private val context: VulkanContext) : AutoC
         add(frame.transparentIor.toRawBits()); add(frame.blockLightIntensity.toRawBits())
         add(frame.russianRoulette.hashCode());add(frame.cameraInWater.hashCode())
         add(LuminaConfig.neeAt.hashCode())
-        add(LuminaConfig.cellTrainingInterval); add(LuminaConfig.cellTolerance.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
+        add(LuminaConfig.cellTrainingInterval); add(LuminaConfig.globalDiscoveryFloor.hashCode()); add(LuminaConfig.neeMaxBounce); add(LuminaConfig.referenceSamples)
         add(frame.skylight.sunDirection.hashCode()); add(frame.skylight.sunIntensity.toRawBits())
         add(frame.skylight.moonIntensity.toRawBits())
         add(frame.viewEyeOffset.hashCode())
@@ -73,7 +73,7 @@ internal class ReferenceProgress {
     private var visualRevision = Long.MIN_VALUE
     var samples = 0
         private set
-    private var warmup = 32
+    private var warmup = WARMUP_FRAMES
     val priorSamples: Int get() = if (warmup > 0) -1 else samples
     fun updateScene(terrainRevision: Long, visualRevision: Long) {
         if (this.terrainRevision == terrainRevision && this.visualRevision == visualRevision) return
@@ -81,9 +81,13 @@ internal class ReferenceProgress {
         this.visualRevision = visualRevision
         reset()
     }
-    fun reset() { samples = 0; warmup = 32 }
+    fun reset() { samples = 0; warmup = WARMUP_FRAMES }
     fun samplesThisFrame(target: Int): Int = if (warmup > 0 || samples < target) 1 else 0
     fun submitted(target: Int) {
         if (warmup > 0) warmup-- else samples += samplesThisFrame(target)
+    }
+
+    private companion object {
+        const val WARMUP_FRAMES = 32
     }
 }

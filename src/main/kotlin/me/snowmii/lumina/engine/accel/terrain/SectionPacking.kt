@@ -1,6 +1,5 @@
 package me.snowmii.lumina.engine.accel.terrain
 
-import it.unimi.dsi.fastutil.ints.IntArrayList
 import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.BlasSizing
@@ -40,8 +39,14 @@ data class SectionAccelArrays(
     internal fun flags(triangle: Int): Int =
         TriangleRecord.flags(attrs, recordOffset(triangle)).let { if (sharedSecond(triangle)) it or TriangleRecord.FLAG_QUAD_SECOND_TRI else it }
 
-    fun mayContainGlass(): Boolean =
-        (opaqueTriCount until triangleCount).any { flags(it) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT }
+    fun mayContainGlass(): Boolean {
+        for (r in (opaqueTriCount - opaqueQuadCount) until recordCount) {
+            if (TriangleRecord.flags(attrs, r * TriangleRecord.UINTS) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_TRANSLUCENT) {
+                return true
+            }
+        }
+        return false
+    }
 
     companion object {
         val EMPTY = SectionAccelArrays(FloatArray(0), IntArray(0), 0, 0)
@@ -110,7 +115,8 @@ internal fun packHwSectionAccel(packed: PackedTriangles, scratch: SectionPackScr
             triangles, record, TriangleRecord.layerOf(PackedTriangles.translucent(meta), PackedTriangles.cutout(meta)),
             d[base + 9], d[base + 10], d[base + 11], d[base + 12], d[base + 13], d[base + 14], normal[0], normal[1], normal[2],
             emissionLevel = d[base + 15], tintR = d[base + 16], tintG = d[base + 17], tintB = d[base + 18],
-            thin = PackedTriangles.thin(meta), faceFlags = PackedTriangles.faceFlags(meta), rainReach = packed.rainReach(i),
+            thin = PackedTriangles.thin(meta), faceFlags = PackedTriangles.faceFlags(meta),
+            rainReach = packed.rainReach(i), lightLevel = packed.lightLevel(i),
         )
         TriangleRecord.writeTangent(triangles, record, d, base)
         if (i > 0 && packed.startsPair(i - 1) && opaque == PackedTriangles.opaque(packed.meta[i - 1]) &&
@@ -138,7 +144,7 @@ internal fun packHwSectionAccel(packed: PackedTriangles, scratch: SectionPackScr
 internal class SectionBuildPacket private constructor(
     val key: Long, private val staging: DeviceBuffer?, val geometries: List<BlasGeometry>,
     val recordBytes: Long, val vertexBytes: Long, val opacity: OpacityLayout,
-    val sizing: BlasSizing, private val emitters: IntArray, val lights: SectionLights, val glass: Boolean,
+    val sizing: BlasSizing, val lights: SectionLights, val glass: Boolean,
 ) : AutoCloseable {
     var closed = false
         private set
@@ -149,23 +155,13 @@ internal class SectionBuildPacket private constructor(
     val stagingHandle: Long
         get() { check(!closed); return checkNotNull(staging).handle() }
 
-    fun remapEmitters(ordinals: IntArray) {
-        check(!closed)
-        val host = checkNotNull(staging).mapped()
-        for (pair in emitters.indices step 2) {
-            val word = emitters[pair + 1]
-            val ord = word ushr Short.SIZE_BITS
-            if (ord in 1..ordinals.size) host.putInt(TriangleRecord.emissionByteOffset(emitters[pair]), TriangleRecord.withEmitterOrdinal(word, ordinals[ord - 1]))
-        }
-    }
-
     override fun close() {
         closed = true; staging?.close()
     }
 
     companion object {
         fun empty(key: Long) = SectionBuildPacket(
-            key, null, emptyList(), 0L, 0L, OpacityLayout.EMPTY, BlasSizing.EMPTY, IntArray(0), SectionLights.EMPTY, false,
+            key, null, emptyList(), 0L, 0L, OpacityLayout.EMPTY, BlasSizing.EMPTY, SectionLights.EMPTY, false,
         )
 
         fun stage(
@@ -184,15 +180,8 @@ internal class SectionBuildPacket private constructor(
                     opacity.writeIndices(staging.mapped(recordBytes + vertexBytes, opacity.layout.indexBytes))
                 }
                 val sizing = if (opacity.layout.isEmpty) BlasSizer.querySizing(geometries, BlasKind.TERRAIN) else BlasSizing.EMPTY
-                val pairs = IntArrayList()
-                for (r in 0 until accel.recordCount) {
-                    val base = r * TriangleRecord.UINTS
-                    if (TriangleRecord.emitterOrdinal(accel.attrs, base) != 0) {
-                        pairs.add(r); pairs.add(TriangleRecord.emissionWord(accel.attrs, base))
-                    }
-                }
                 return SectionBuildPacket(key, staging, geometries, recordBytes, vertexBytes, opacity.layout, sizing,
-                    pairs.toIntArray(), lights, glass)
+                    lights, glass)
             } catch (failure: Throwable) {
                 staging.close(); throw failure
             }

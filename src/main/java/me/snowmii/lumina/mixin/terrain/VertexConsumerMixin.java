@@ -23,7 +23,7 @@ public interface VertexConsumerMixin {
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packedLight = instance.getLightCoordsWithEmission(vertex, emissionLevel);
         if (!LuminaRenderState.buildingForRays()) return packedLight;
-        return Emission.packVertexLight(packedLight, LuminaRenderState.quadEmission(emissionLevel));
+        return Emission.packVertexLight(packedLight, LuminaRenderState.quadEmission());
     }
 
     @Inject(method = "putBlockBakedQuad", at = @At("HEAD"))

@@ -58,7 +58,7 @@ internal fun paddedPbrFrame(
 ): NativeImage {
     val frameX = index % (source.width / width) * width
     val frameY = index / (source.width / width) * height
-    return NativeImage(width + padding * 2, rowCount, true).also { output ->
+    return NativeImage(width + padding * 2, rowCount, false).also { output ->
         for (y in 0..<output.height) for (x in 0..<output.width) {
             output.setPixel(
                 x, y,
@@ -75,7 +75,6 @@ internal data class MaterialAtlasUniform(
     val gridWidth: Int,
     val gridHeight: Int,
     val gridShift: Int,
-    val lookupWidth: Int,
     val invAtlasWidth: Float,
     val invAtlasHeight: Float,
     val maxLod: Float,
@@ -130,27 +129,14 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             MemoryLog.mark("atlas.material.wait_returned")
             lookupView = device.createTextureView(lookup)
             textureView = device.createTextureView(destination)
-            atlasInfo = if (packing != null) {
-                MaterialAtlasUniform(
-                    gridWidth = packing.baseWidth,
-                    gridHeight = packing.baseHeight,
-                    gridShift = packing.mip,
-                    lookupWidth = packing.lookupWidth,
-                    invAtlasWidth = 1f / width,
-                    invAtlasHeight = 1f / height,
-                    maxLod = (mipLevels - 1).coerceAtLeast(0).toFloat(),
-                )
-            } else {
-                MaterialAtlasUniform(
-                    gridWidth = width,
-                    gridHeight = height,
-                    gridShift = 32,
-                    lookupWidth = 1,
-                    invAtlasWidth = 1f / width,
-                    invAtlasHeight = 1f / height,
-                    maxLod = (mipLevels - 1).coerceAtLeast(0).toFloat(),
-                )
-            }
+            atlasInfo = MaterialAtlasUniform(
+                gridWidth = packing?.baseWidth ?: width,
+                gridHeight = packing?.baseHeight ?: height,
+                gridShift = packing?.mip ?: UNPACKED_GRID_SHIFT,
+                invAtlasWidth = 1f / width,
+                invAtlasHeight = 1f / height,
+                maxLod = (mipLevels - 1).coerceAtLeast(0).toFloat(),
+            )
             uploaded = true
         } finally {
             if (!uploaded) close()
@@ -185,7 +171,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
             val padding = (sprite.u0 * atlasWidth - sprite.x).roundToInt()
             if (!sprite.isAnimated || metadata == null) {
-                uploadFrame(sprite, 0, padding, null, layer)
+                uploadFrame(sprite, levels, 0, padding, null, layer)
                 return
             }
             val animation = PbrAnimation.create(
@@ -193,10 +179,10 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                 levels[0].width / contents.width() * (levels[0].height / contents.height()),
             )
             if (animation == null) {
-                uploadFrame(sprite, 0, padding, null, layer)
+                uploadFrame(sprite, levels, 0, padding, null, layer)
                 return
             }
-            uploadFrame(sprite, animation.currentIndex, padding, null, layer)
+            uploadFrame(sprite, levels, animation.currentIndex, padding, null, layer)
             val frames = HashMap<Int, GpuTexture>()
             animations += AnimatedSprite(sprite.x, sprite.y, layer, animation, frames)
             for (index in animation.frames.map { it.index }.distinct()) {
@@ -206,19 +192,19 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
                     1, destination.mipLevels,
                 )
                 frames[index] = frameTexture
-                uploadFrame(sprite, index, padding, frameTexture, 0)
+                uploadFrame(sprite, levels, index, padding, frameTexture, 0)
             }
         }
 
         private fun uploadFrame(
             sprite: TextureAtlasSprite,
+            levels: Array<NativeImage>,
             index: Int,
             padding: Int,
             frameTexture: GpuTexture?,
             layer: Int,
         ) {
             val contents = sprite.contents()
-            val levels = (contents as SpriteContentsAccessor).`lumina$getMipLevels`()
             val destination = checkNotNull(texture)
             for (level in levels.indices) {
                 val width = contents.width() shr level
@@ -261,24 +247,27 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         val x: Int, val y: Int, val layer: Int, val animation: PbrAnimation, val frames: Map<Int, GpuTexture>,
     )
 
+    private val pendingCopies = ArrayList<PbrAtlasCopy>()
+
     fun tick() {
         val destination = texture ?: return
-        val copies = ArrayList<PbrAtlasCopy>()
+        if (animations.isEmpty()) return
+        pendingCopies.clear()
         for (sprite in animations) {
             if (!sprite.animation.tick()) continue
             val source = sprite.frames.getValue(sprite.animation.currentIndex)
             check(source is VulkanGpuTexture && destination is VulkanGpuTexture)
-            copies += PbrAtlasCopy(
+            pendingCopies += PbrAtlasCopy(
                 source.vkImage(), destination.vkImage(), sprite.x, sprite.y,
                 source.getWidth(0), source.getHeight(0), source.mipLevels, sprite.layer,
             )
         }
-        if (copies.isEmpty()) return
+        if (pendingCopies.isEmpty()) return
         val context = checkNotNull(VulkanContext.getCurrent()) {
             "Vulkan PBR animation requires the engine context"
         }
         val commandBuffer = context.allocateRecordingCommandBuffer()
-        copyPbrAtlasFrames(commandBuffer, copies)
+        copyPbrAtlasFrames(commandBuffer, pendingCopies)
         context.enqueueOnEngineEncoder(commandBuffer)
     }
 }

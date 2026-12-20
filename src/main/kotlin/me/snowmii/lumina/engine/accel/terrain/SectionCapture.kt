@@ -68,7 +68,6 @@ interface RainProbe {
             override fun rainsInBiome(pos: BlockPos) = false
             override fun lowestOpenY(x: Int, z: Int) = Int.MAX_VALUE
         }
-        fun of(level: Level, origin: BlockPos): RainProbe = CachedRainProbe().apply { reset(level, origin) }
     }
 }
 
@@ -134,26 +133,29 @@ private fun captureSectionQuads(
         val cell = cells.emitterCell
         val emits = Emission.quadEmits(uvs, meshEmission)
         val water = translucent && (isWaterUv(uvs[0], uvs[1]) || isWaterUv(uvs[4], uvs[5]))
-        if (translucent && !water && isOccupiedGlassFace(region, origin, vertices, cells, scratch.pos)) return@SectionQuadConsumer
         if (water) {
-            val front = frontState(region, origin, vertices, cells, true, scratch.pos)
+            val front = frontState(region, origin, cells, true, scratch.pos)
             if (front != null && (TerrainBlockRules.isGlassCube(front) || TerrainBlockRules.isWater(front))) return@SectionQuadConsumer
             colors.fill(1f)
         }
         val cutout = layer == ChunkSectionLayer.CUTOUT
-        if (cutout && isInsetFacingOccluder(region, origin, vertices, cells, scratch.pos, checkOpposite = false)) return@SectionQuadConsumer
+        if (cutout && isInsetFacingOccluder(region, origin, cells, scratch.pos, checkOpposite = false)) return@SectionQuadConsumer
         val quadState = if (inCaptureRegion(cells.bx, cells.by, cells.bz)) {
             region.getBlockState(scratch.pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
         } else null
+        val front = if (water) null else frontState(region, origin, cells, false, scratch.pos)
+        if (translucent && !water && isOccupiedGlassFace(cells, quadState, front)) return@SectionQuadConsumer
         val thin = quadState != null && TerrainBlockRules.isThinSheet(quadState)
         val relief = if (opaque && !thin) reliefFaceFlags(region, origin, vertices, uvs, cells, quadState, reliefMode, reliefSprites, scratch.pos) else 0
-        val faceFlags = faceFlags(region, origin, vertices, cells, translucent, water, scratch.pos) or relief
+        val faceFlags = faceFlags(region, origin, cells, translucent, water, quadState, front, scratch.pos) or relief
         val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos, cells)
-        val allowTwin = cutout && !emits && allowCutoutBackFaceTwin(region, origin, vertices, cells, quadState, scratch.pos)
+        val lightLevel = quadLightLevel(region, origin, cells, scratch.pos)
+        val allowTwin = cutout && !emits && allowCutoutBackFaceTwin(region, origin, cells, quadState, scratch.pos)
         val radiance = if (emits) Emission.terrainQuadRadiance(uvs, meshEmission, quadState) else 0f
         builder.appendQuad(
             vertices, uvs, colors, opaque, translucent, radiance, cell, cutout, thin, faceFlags, rainReach,
             allowBackFaceTwin = allowTwin, inwardSubmerged = allowTwin && quadState != null && TerrainBlockRules.isWater(quadState),
+            lightLevel = lightLevel,
         )
     })
     builder.duplicateSingleSidedCutouts()
@@ -162,11 +164,11 @@ private fun captureSectionQuads(
 }
 
 private fun allowCutoutBackFaceTwin(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, cells: QuadCells,
+    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
     quadState: BlockState?, pos: BlockPos.MutableBlockPos,
 ): Boolean {
     if (quadState != null && quadState.canOcclude()) return false
-    if (isInsetFacingOccluder(region, origin, vertices, cells, pos, checkOpposite = true)) return false
+    if (isInsetFacingOccluder(region, origin, cells, pos, checkOpposite = true)) return false
     if (!cells.flat && !(cells.fx in 0..<SECTION_SIZE && cells.fy in 0..<SECTION_SIZE && cells.fz in 0..<SECTION_SIZE) &&
         inCaptureRegion(cells.fx, cells.fy, cells.fz)
     ) {
@@ -190,16 +192,16 @@ private fun quadDominantDirection(cells: QuadCells, axisAlignedOnly: Boolean = f
 }
 
 private fun isInsetFacingOccluder(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, cells: QuadCells,
+    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
     pos: BlockPos.MutableBlockPos, checkOpposite: Boolean,
 ): Boolean {
     if (!cells.flat) return false
     val quadDir = quadDominantDirection(cells, axisAlignedOnly = true) ?: return false
     val dir = if (checkOpposite) quadDir.opposite else quadDir
     val center = when (dir.axis) {
-        Direction.Axis.X -> (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
-        Direction.Axis.Y -> (vertices[1] + vertices[4] + vertices[7] + vertices[10]) * 0.25f - cells.by
-        Direction.Axis.Z -> (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+        Direction.Axis.X -> cells.cx - cells.bx
+        Direction.Axis.Y -> cells.cy - cells.by
+        Direction.Axis.Z -> cells.cz - cells.bz
     }
     val depth = if (dir.axisDirection == Direction.AxisDirection.POSITIVE) 1f - center else center
     if (depth !in 1e-6f..INSET_SHEET_MAX_DEPTH) return false
@@ -209,7 +211,7 @@ private fun isInsetFacingOccluder(
     return neighbor.canOcclude() && Block.isFaceFull(neighbor.getFaceOcclusionShape(dir.opposite), dir.opposite)
 }
 
-private fun inCaptureRegion(x: Int, y: Int, z: Int) = x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
+internal fun inCaptureRegion(x: Int, y: Int, z: Int) = x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
 
 private fun isTranslucentGlassCube(state: BlockState): Boolean =
     TerrainBlockRules.isGlassCube(state) && (state.block != Blocks.GLASS || (PbrMaterialAtlases.clearGlassTranslucent ?: true))
@@ -221,15 +223,11 @@ private fun directionFromStep(dx: Int, dy: Int, dz: Int): Direction? = when {
     else -> null
 }
 
-private fun isOccupiedGlassFace(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, cells: QuadCells, pos: BlockPos.MutableBlockPos,
-): Boolean {
-    if (cells.flat || !inCaptureRegion(cells.bx, cells.by, cells.bz) || !inCaptureRegion(cells.fx, cells.fy, cells.fz)) return false
+private fun isOccupiedGlassFace(cells: QuadCells, own: BlockState?, front: BlockState?): Boolean {
+    if (cells.flat || own == null || front == null) return false
     val dir = directionFromStep(cells.fx - cells.bx, cells.fy - cells.by, cells.fz - cells.bz) ?: return false
-    val own = region.getBlockState(pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
     val ownGlass = TerrainBlockRules.isGlassCube(own)
     if (!ownGlass && !TerrainBlockRules.isGlassPane(own)) return false
-    val front = region.getBlockState(pos.set(origin.x + cells.fx, origin.y + cells.fy, origin.z + cells.fz))
     if (front.canOcclude() && Block.isFaceFull(front.getFaceOcclusionShape(dir.opposite), dir.opposite)) return true
     if (ownGlass) return front.block == own.block
     if (isTranslucentGlassCube(front)) return true
@@ -239,8 +237,8 @@ private fun isOccupiedGlassFace(
         val frontProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir.opposite] ?: return false
         return own.getValue(ownProp) && front.getValue(frontProp)
     }
-    val cx = (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
-    val cz = (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+    val cx = cells.cx - cells.bx
+    val cz = cells.cz - cells.bz
     return when {
         cz < 0.4375f -> front.getValue(CrossCollisionBlock.NORTH); cz > 0.5625f -> front.getValue(CrossCollisionBlock.SOUTH)
         cx < 0.4375f -> front.getValue(CrossCollisionBlock.WEST); cx > 0.5625f -> front.getValue(CrossCollisionBlock.EAST)
@@ -249,7 +247,7 @@ private fun isOccupiedGlassFace(
 }
 
 private fun frontState(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, cells: QuadCells, water: Boolean, pos: BlockPos.MutableBlockPos,
+    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells, water: Boolean, pos: BlockPos.MutableBlockPos,
 ): BlockState? {
     var fx = cells.fx; var fy = cells.fy; var fz = cells.fz
     if (water && cells.flat) {
@@ -257,8 +255,7 @@ private fun frontState(
             val outward = when (dir) {
                 Direction.UP -> true; Direction.DOWN -> false
                 else -> {
-                    val center = if (dir.axis == Direction.Axis.X) (vertices[0] + vertices[3] + vertices[6] + vertices[9]) * 0.25f - cells.bx
-                    else (vertices[2] + vertices[5] + vertices[8] + vertices[11]) * 0.25f - cells.bz
+                    val center = if (dir.axis == Direction.Axis.X) cells.cx - cells.bx else cells.cz - cells.bz
                     if (dir.axisDirection == Direction.AxisDirection.POSITIVE) center > 0.5f else center < 0.5f
                 }
             }
@@ -269,14 +266,13 @@ private fun frontState(
 }
 
 private fun faceFlags(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, cells: QuadCells,
-    translucent: Boolean, water: Boolean, pos: BlockPos.MutableBlockPos,
+    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
+    translucent: Boolean, water: Boolean, own: BlockState?, front: BlockState?, pos: BlockPos.MutableBlockPos,
 ): Int {
     if (water) return TriangleRecord.FLAG_WATER
-    val front = frontState(region, origin, vertices, cells, false, pos) ?: return 0
+    if (front == null) return 0
     val flags = if (TerrainBlockRules.isWater(front)) TriangleRecord.FLAG_SUBMERGED else 0
-    if (!translucent || !inCaptureRegion(cells.bx, cells.by, cells.bz)) return flags
-    val own = region.getBlockState(pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
+    if (!translucent || own == null) return flags
     if (TerrainBlockRules.isGlassPane(own)) return flags or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
     if (!TerrainBlockRules.isGlassCube(own)) return flags
     val seam = if (isTranslucentGlassCube(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
@@ -287,6 +283,20 @@ private fun faceFlags(
         beyond = if (inCaptureRegion(x, y, z)) region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)) else null
     }
     return flags or seam or if (beyond != null) (minOf(run, MAX_GLASS_RUN) + 1) shl TriangleRecord.THICKNESS_SHIFT else 0
+}
+
+private fun quadLightLevel(
+    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells, pos: BlockPos.MutableBlockPos,
+): Int {
+    pos.set(
+        origin.x + cells.fx.coerceIn(-1, SECTION_SIZE),
+        origin.y + cells.fy.coerceIn(-1, SECTION_SIZE),
+        origin.z + cells.fz.coerceIn(-1, SECTION_SIZE),
+    )
+    return TriangleRecord.packLightLevel(
+        region.getBrightness(LightLayer.SKY, pos),
+        region.getBrightness(LightLayer.BLOCK, pos),
+    )
 }
 
 internal fun cornerRainReach(
@@ -333,7 +343,7 @@ internal fun captureSectionMeshes(
     val rain = scratch.prepareRain((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
     try {
         captureSectionQuads(region, origin, scratch, publish, rain, LuminaConfig.reliefMode, PbrMaterialAtlases.reliefSprites, PbrMaterialAtlases::isWater) { consumer ->
-            walkMeshQuads(results, scratch) { layer, _, _, vertices, uvs, colors, emission -> consumer.accept(layer, vertices, uvs, colors, emission) }
+            walkMeshQuads(results, scratch, consumer::accept)
         }
     } finally {
         scratch.finishCapture()
@@ -342,7 +352,7 @@ internal fun captureSectionMeshes(
 
 internal fun walkMeshQuads(
     results: SectionCompiler.Results, scratch: CaptureScratch = CaptureScratch(),
-    block: (ChunkSectionLayer, Boolean, Boolean, FloatArray, FloatArray, FloatArray, Int) -> Unit,
+    block: (ChunkSectionLayer, FloatArray, FloatArray, FloatArray, Int) -> Unit,
 ) {
     for (layer in TARGET_LAYERS) {
         val mesh = results.renderedLayers[layer] ?: continue
@@ -353,23 +363,29 @@ internal fun walkMeshQuads(
         val uv = draw.format().getElement("UV0") ?: continue
         val light = draw.format().getElement("UV2")
         val buffer = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
+        val basePos = buffer.position()
+        val posBase = basePos + position.offset()
+        val uvBase = basePos + uv.offset()
+        val colBase = basePos + color.offset()
+        val lightBase = if (light != null) basePos + light.offset() else -1
         val stride = draw.format().vertexSize
         val v = scratch.quadVertices; val u = scratch.quadUvs; val c = scratch.quadColors
         for (quad in 0..<draw.vertexCount() / 4) {
             var emission = 0
+            val quadOffset = quad * 4 * stride
             for (vertex in 0..<4) {
-                val vo = (quad * 4 + vertex) * stride
-                if (light != null) emission = maxOf(emission, Emission.unpackVertexLight(buffer.getShort(buffer.position() + light.offset() + vo)))
-                val po = buffer.position() + position.offset() + vo
+                val vo = quadOffset + vertex * stride
+                if (lightBase >= 0) emission = maxOf(emission, Emission.unpackVertexLight(buffer.getShort(lightBase + vo)))
+                val po = posBase + vo
                 v[vertex * 3] = buffer.getFloat(po); v[vertex * 3 + 1] = buffer.getFloat(po + 4); v[vertex * 3 + 2] = buffer.getFloat(po + 8)
-                val uo = buffer.position() + uv.offset() + vo
+                val uo = uvBase + vo
                 u[vertex * 2] = buffer.getFloat(uo); u[vertex * 2 + 1] = buffer.getFloat(uo + 4)
-                val co = buffer.position() + color.offset() + vo
+                val co = colBase + vo
                 c[vertex * 3] = (buffer.get(co).toInt() and 0xFF) / 255f
                 c[vertex * 3 + 1] = (buffer.get(co + 1).toInt() and 0xFF) / 255f
                 c[vertex * 3 + 2] = (buffer.get(co + 2).toInt() and 0xFF) / 255f
             }
-            block(layer, layer == ChunkSectionLayer.SOLID, layer == ChunkSectionLayer.TRANSLUCENT, v, u, c, emission)
+            block(layer, v, u, c, emission)
         }
     }
 }
@@ -378,6 +394,7 @@ internal class QuadCells {
     var bx = 0; var by = 0; var bz = 0
     var fx = 0; var fy = 0; var fz = 0
     var nx = 0f; var ny = 0f; var nz = 0f
+    var cx = 0f; var cy = 0f; var cz = 0f
     val flat: Boolean get() = bx == fx && by == fy && bz == fz
     val emitterCell: Int
         get() = bx.coerceIn(0, SECTION_SIZE - 1) + by.coerceIn(0, SECTION_SIZE - 1) * SECTION_SIZE +
@@ -389,9 +406,9 @@ internal class QuadCells {
         nz = (v[3] - v[0]) * (v[7] - v[1]) - (v[4] - v[1]) * (v[6] - v[0])
         val len = sqrt(nx * nx + ny * ny + nz * nz)
         val probe = if (len > 1e-6f) 0.0005f / len else 0f
-        val cx = (v[0] + v[3] + v[6] + v[9]) * 0.25f
-        val cy = (v[1] + v[4] + v[7] + v[10]) * 0.25f
-        val cz = (v[2] + v[5] + v[8] + v[11]) * 0.25f
+        cx = (v[0] + v[3] + v[6] + v[9]) * 0.25f
+        cy = (v[1] + v[4] + v[7] + v[10]) * 0.25f
+        cz = (v[2] + v[5] + v[8] + v[11]) * 0.25f
         bx = floor(cx - nx * probe).toInt(); by = floor(cy - ny * probe).toInt(); bz = floor(cz - nz * probe).toInt()
         fx = floor(cx + nx * probe).toInt(); fy = floor(cy + ny * probe).toInt(); fz = floor(cz + nz * probe).toInt()
         return this

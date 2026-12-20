@@ -1,25 +1,30 @@
 package me.snowmii.lumina.engine.exposure
 
-import me.snowmii.lumina.engine.HardwareComputePipeline
-import me.snowmii.lumina.engine.StorageBufferBinding
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
+import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.vk.pipeline.PushComputeLayout
+import me.snowmii.lumina.vk.pipeline.dispatchGroups
+import me.snowmii.lumina.vk.pipeline.pushDescriptors
+import me.snowmii.lumina.vk.pipeline.storageBuffer
+import me.snowmii.lumina.vk.pipeline.storageImage
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.pow
 
-internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable {
-    private val pipeline = HardwareComputePipeline(
-        context, "assets/lumina/shaders/exposure_meter.spv", SAMPLE_BINDING + 1, -1, -1,
-        setOf(SAMPLE_BINDING), emptySet(), setOf(1, 2, 3),
+internal class ExposureMeter(context: VulkanContext) : AutoCloseable {
+    private val layout = PushComputeLayout(
+        context, listOf(RADIANCE_BINDING, SAMPLE_BINDING),
+        listOf(VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
     )
+    private val pipeline =
+        ComputePipeline(context, "assets/lumina/shaders/exposure_meter.spv", layout.handle, VK10.VK_NULL_HANDLE)
     private val samples = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     private val sampleValues = FloatArray(SAMPLE_COUNT)
     private val scratchOrder = LongArray(SAMPLE_COUNT)
-    private val sampleBindings = HashMap<Int, StorageBufferBinding>(1)
-    private var boundSampleHandle = 0L
     private var generation = 0L
 
     fun poll() {
@@ -37,13 +42,16 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
     ) {
         if (!samples.beginRecord(SAMPLE_BYTES.toLong())) return
         generation = LuminaExposure.generation
-        val handle = samples.handle
-        if (handle != boundSampleHandle) {
-            sampleBindings[SAMPLE_BINDING] = StorageBufferBinding(handle)
-            boundSampleHandle = handle
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
+        )
+        pipeline.bind(command)
+        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle, 2, null) { stack, writes ->
+            writes.get().storageImage(stack, RADIANCE_BINDING, radiance.view)
+            writes.get().storageBuffer(stack, SAMPLE_BINDING, samples.handle, 0L, SAMPLE_BYTES.toLong())
         }
-        pipeline.updateFrameBindings(radiance, extraStorageBuffers = sampleBindings)
-        pipeline.dispatch(command, METER_WIDTH, METER_HEIGHT)
+        command.dispatchGroups(METER_WIDTH, METER_HEIGHT)
         samples.recordHostBarrier(command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT)
     }
 
@@ -51,10 +59,12 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
 
     override fun close() {
         pipeline.close()
+        layout.close()
         samples.close()
     }
 
     companion object {
+        private const val RADIANCE_BINDING = 4
         private const val SAMPLE_BINDING = 5
         private const val CENTER_WEIGHT = 0.6f
         private const val METER_WIDTH = 64
@@ -65,7 +75,9 @@ internal class ExposureMeter(private val context: VulkanContext) : AutoCloseable
 }
 
 private const val TRIM_FRACTION = 0.05f
-private const val MIN_LOG_LUMINANCE = -16f
+/** log2 of the smallest positive value the rgba16f radiance image holds. */
+internal const val SMALLEST_RADIANCE_LOG2 = -24f
+private const val MIN_LOG_LUMINANCE = SMALLEST_RADIANCE_LOG2
 private const val MAX_LOG_LUMINANCE = 16f
 
 private const val CENTER_SIGMA = 0.2f

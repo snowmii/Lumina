@@ -25,22 +25,33 @@ object LabPbr13Adapter {
     private const val WATER_KIND_FLAG = 64
     private const val POROSITY_KIND_FLAG = 128
 
+    private const val SUBSURFACE_RANGE = (255 - POROSITY_BLUE_MAX - 1).toFloat()
+
     internal fun emissionStrength(alpha: Int): Float =
         if (alpha == EMISSION_UNMAPPED) 0f else alpha / EMISSION_AUTHORED_MAX.toFloat()
 
     internal fun subsurface(metallic: Boolean, blue: Int): Float =
-        if (!metallic && blue > POROSITY_BLUE_MAX) (blue - POROSITY_BLUE_MAX - 1) / 190f else 0f
+        if (!metallic && blue > POROSITY_BLUE_MAX) (blue - POROSITY_BLUE_MAX - 1) / SUBSURFACE_RANGE else 0f
 
-    internal fun porosity(metallic: Boolean, blue: Int): Float =
+    private fun porosity(metallic: Boolean, blue: Int): Float =
         if (!metallic && blue <= POROSITY_BLUE_MAX) blue / POROSITY_BLUE_MAX.toFloat() else 0f
 
     internal fun packNormalAoArgb(normalArgb: Int): Int {
-        val nx = (normalArgb shr 16 and 255) / 127.5f - 1f
-        val ny = 1f - (normalArgb shr 8 and 255) / 127.5f
-        val nz = sqrt((1f - nx * nx - ny * ny).coerceAtLeast(0f))
-        val invLen = 1f / sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-12f)
-        val r = ((nx * invLen * 0.5f + 0.5f).coerceIn(0f, 1f) * CHANNEL_MAX).roundToInt()
-        val g = ((ny * invLen * 0.5f + 0.5f).coerceIn(0f, 1f) * CHANNEL_MAX).roundToInt()
+        val nr = normalArgb shr 16 and 255
+        val ng = normalArgb shr 8 and 255
+        val nx = nr / 127.5f - 1f
+        val ny = 1f - ng / 127.5f
+        val r2 = nx * nx + ny * ny
+        val r: Int
+        val g: Int
+        if (r2 <= 1f) {
+            r = nr
+            g = 255 - ng
+        } else {
+            val invLen = 1f / sqrt(r2)
+            r = ((nx * invLen * 0.5f + 0.5f).coerceIn(0f, 1f) * CHANNEL_MAX).roundToInt()
+            g = ((ny * invLen * 0.5f + 0.5f).coerceIn(0f, 1f) * CHANNEL_MAX).roundToInt()
+        }
         val ao = normalArgb and 255
         val height = normalArgb ushr 24
         return (ao shl 24) or (r shl 16) or (g shl 8) or height
@@ -50,7 +61,6 @@ object LabPbr13Adapter {
         specArgb: Int,
         hasSpec: Boolean,
         isWater: Boolean,
-        emissionMax: Int,
     ): Int {
         val roughnessByte: Int
         val emissionByte: Int
@@ -63,7 +73,7 @@ object LabPbr13Adapter {
             val sb = specArgb and 255
             val sa = specArgb ushr 24
             roughnessByte = 255 - sr
-            emissionByte = if (sa == EMISSION_UNMAPPED) 0 else (emissionStrength(sa) * emissionMax).roundToInt()
+            emissionByte = if (sa == EMISSION_UNMAPPED) 0 else sa
             metalCode = sg
             val metallic = sg >= METAL_CODE_MIN
             subsurfaceValue = subsurface(metallic, sb)

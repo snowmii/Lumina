@@ -2,14 +2,12 @@ package me.snowmii.lumina.frame
 
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
-import me.snowmii.lumina.vk.commands.ImageTransition
-import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.commands.memoryBarrier
-import me.snowmii.lumina.vk.memory.VulkanMemory
+import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.vk.pipeline.PushComputeLayout
 import me.snowmii.lumina.vk.pipeline.combinedImage
-import me.snowmii.lumina.vk.pipeline.createPipelineLayout
-import me.snowmii.lumina.vk.pipeline.createPushDescriptorSetLayout
+import me.snowmii.lumina.vk.pipeline.createSampler
 import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import me.snowmii.lumina.vk.pipeline.pushDescriptors
@@ -18,19 +16,18 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkImageCopy
-import org.lwjgl.vulkan.VkSamplerCreateInfo
 
 internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
     private val device = context.requireVkDevice()
-    private val descriptorLayout = context.createPushDescriptorSetLayout(
-        VK10.VK_SHADER_STAGE_COMPUTE_BIT,
+    private val layout = PushComputeLayout(
+        context,
         listOf(0, 1),
         listOf(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+        PUSH_BYTES,
     )
-    private val layout = context.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, PUSH_BYTES, descriptorLayout)
-    private val pq10Pipeline = ComputePipeline(context, "assets/lumina/shaders/hdr_encode.spv", layout, VK10.VK_NULL_HANDLE)
-    private val uiPq8Pipeline = ComputePipeline(context, "assets/lumina/shaders/hdr_encode_ui.spv", layout, VK10.VK_NULL_HANDLE)
-    private val linearSampler = createSampler()
+    private val pq10Pipeline = ComputePipeline(context, "assets/lumina/shaders/hdr_encode.spv", layout.handle, VK10.VK_NULL_HANDLE)
+    private val uiPq8Pipeline = ComputePipeline(context, "assets/lumina/shaders/hdr_encode_ui.spv", layout.handle, VK10.VK_NULL_HANDLE)
+    private val linearSampler = context.createSampler(VK10.VK_FILTER_LINEAR)
     private var staging: GpuImage? = null
     private var stagingWidth = 0
     private var stagingHeight = 0
@@ -45,7 +42,10 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
         dither: Boolean = true,
     ) {
         val target = ensureStaging(command, width, height)
-        encodePq10(command, sourceView, target.view, width, height, paperWhiteNits, dither)
+        dispatch(
+            command, pq10Pipeline, sourceView, target.view, width, height, paperWhiteNits, if (dither) 1 else 0,
+            dstStage = VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, dstAccess = VK10.VK_ACCESS_TRANSFER_READ_BIT,
+        )
         MemoryStack.stackPush().use { stack ->
             val region = VkImageCopy.calloc(1, stack)
             region[0].srcSubresource().set(VK10.VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1)
@@ -60,6 +60,21 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
                 region,
             )
         }
+    }
+
+    fun encodeToSwapchainView(
+        command: VkCommandBuffer,
+        sourceView: Long,
+        swapchainView: Long,
+        width: Int,
+        height: Int,
+        paperWhiteNits: Float,
+        dither: Boolean = true,
+    ) {
+        dispatch(
+            command, pq10Pipeline, sourceView, swapchainView, width, height, paperWhiteNits, if (dither) 1 else 0,
+            dstStage = 0, dstAccess = 0,
+        )
     }
 
     fun releaseStaging() {
@@ -80,18 +95,10 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
             HdrDisplay.HDR_SWAPCHAIN_FORMAT,
             VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         )
-        command.imageBarriers(
-            VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        command.transitionToGeneral(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            listOf(
-                ImageTransition(
-                    created.image,
-                    VK10.VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK10.VK_IMAGE_LAYOUT_GENERAL,
-                    0,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT,
-                ),
-            ),
+            VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            created.image,
         )
         staging = created
         stagingWidth = width
@@ -131,6 +138,8 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
         height: Int,
         paperWhiteNits: Float,
         ditherFlag: Int,
+        dstStage: Int = VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        dstAccess: Int = VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT,
     ) {
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -139,39 +148,27 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         )
         pipeline.bind(command)
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, null) { stack, writes ->
+        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle, 2, null) { stack, writes ->
             writes.get().combinedImage(stack, 0, sourceView, linearSampler)
             writes.get().storageImage(stack, 1, destinationView)
         }
         MemoryStack.stackPush().use { stack ->
             command.pushComputeConstants(
-                layout,
+                layout.handle,
                 stack.malloc(PUSH_BYTES)
                     .putFloat(0, paperWhiteNits)
                     .putInt(4, ditherFlag),
             )
         }
         command.dispatchGroups((width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE)
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT,
-        )
-    }
-
-    private fun createSampler(): Long = MemoryStack.stackPush().use { stack ->
-        val createInfo = VkSamplerCreateInfo.calloc(stack)
-            .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-            .magFilter(VK10.VK_FILTER_LINEAR)
-            .minFilter(VK10.VK_FILTER_LINEAR)
-            .mipmapMode(VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-            .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-            .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-            .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-        val handle = stack.mallocLong(1)
-        VulkanMemory.checkVk(VK10.vkCreateSampler(device, createInfo, null, handle), "vkCreateSampler")
-        handle[0]
+        if (dstStage != 0) {
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                dstStage,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                dstAccess,
+            )
+        }
     }
 
     override fun close() {
@@ -179,8 +176,7 @@ internal class HdrOutputPass(context: VulkanContext) : AutoCloseable {
         VK10.vkDestroySampler(device, linearSampler, null)
         uiPq8Pipeline.close()
         pq10Pipeline.close()
-        VK10.vkDestroyPipelineLayout(device, layout, null)
-        VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
+        layout.close()
     }
 
     private companion object {

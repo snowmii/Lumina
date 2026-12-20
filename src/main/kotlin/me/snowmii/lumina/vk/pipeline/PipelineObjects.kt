@@ -10,6 +10,7 @@ import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
 import org.lwjgl.vulkan.VkPipelineCacheCreateInfo
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
+import org.lwjgl.vulkan.VkSamplerCreateInfo
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import java.nio.ByteBuffer
 
@@ -56,16 +57,59 @@ internal fun VulkanContext.createPushDescriptorSetLayout(stage: Int, bindings: L
 
 internal fun VulkanContext.createPipelineLayout(stage: Int, pushBytes: Int, vararg setLayouts: Long): Long =
     MemoryStack.stackPush().use { stack ->
-        val range = VkPushConstantRange.calloc(1, stack).stageFlags(stage).offset(0).size(pushBytes)
         val info = VkPipelineLayoutCreateInfo.calloc(stack)
             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-            .pPushConstantRanges(range)
+        if (pushBytes > 0) {
+            info.pPushConstantRanges(VkPushConstantRange.calloc(1, stack).stageFlags(stage).offset(0).size(pushBytes))
+        }
         if (setLayouts.isNotEmpty()) info.pSetLayouts(stack.longs(*setLayouts))
         val handle = stack.mallocLong(1)
         val result = VK10.vkCreatePipelineLayout(requireVkDevice(), info, null, handle)
         VulkanMemory.checkVk(result, "vkCreatePipelineLayout")
         handle[0]
     }
+
+internal fun VulkanContext.createSampler(
+    filter: Int,
+    mipmapMode: Int = VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    addressMode: Int = VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    maxLod: Float = 0f,
+    addressModeW: Int = VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+): Long = MemoryStack.stackPush().use { stack ->
+    val createInfo = VkSamplerCreateInfo.calloc(stack)
+        .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
+        .magFilter(filter)
+        .minFilter(filter)
+        .mipmapMode(mipmapMode)
+        .maxLod(maxLod)
+        .addressModeU(addressMode)
+        .addressModeV(addressMode)
+        .addressModeW(addressModeW)
+    val handle = stack.mallocLong(1)
+    VulkanMemory.checkVk(VK10.vkCreateSampler(requireVkDevice(), createInfo, null, handle), "vkCreateSampler")
+    handle[0]
+}
+
+internal class PushComputeLayout(
+    context: VulkanContext,
+    bindings: List<Int>,
+    types: List<Int>,
+    pushBytes: Int = 0,
+) : AutoCloseable {
+    private val device = context.requireVkDevice()
+    private val descriptorLayout = context.createPushDescriptorSetLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, bindings, types)
+    val handle: Long = try {
+        context.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, pushBytes, descriptorLayout)
+    } catch (failure: Throwable) {
+        VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
+        throw failure
+    }
+
+    override fun close() {
+        VK10.vkDestroyPipelineLayout(device, handle, null)
+        VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
+    }
+}
 
 internal fun VulkanContext.createPipelineCache(): Long = MemoryStack.stackPush().use { stack ->
     val info = VkPipelineCacheCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO)

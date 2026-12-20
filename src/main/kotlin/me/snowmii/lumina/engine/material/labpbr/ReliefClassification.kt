@@ -11,10 +11,14 @@ internal const val DEFAULT_FALLBACK_RELIEF_DEPTH = 0.25f
 
 private const val FULL_SPRITE_TEXEL_EPS = 0.01f
 
-data class ReliefAnalysis(val mode: Int, val authoredDepth: Float)
+data class ReliefAnalysis(val mode: Int, val authoredDepth: Float) {
+    companion object {
+        val NONE = ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+    }
+}
 
 fun analyzeReliefSurface(normalAoPixels: IntArray, stride: Int, width: Int, height: Int): ReliefAnalysis {
-    if (width <= 0 || height <= 0) return ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+    if (width <= 0 || height <= 0) return ReliefAnalysis.NONE
     var minH = 255
     var maxH = 0
     for (y in 0..<height) {
@@ -25,7 +29,7 @@ fun analyzeReliefSurface(normalAoPixels: IntArray, stride: Int, width: Int, heig
             if (h > maxH) maxH = h
         }
     }
-    if (minH == maxH) return ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+    if (minH == maxH) return ReliefAnalysis.NONE
 
     val scaleU = width * 0.5 / 255.0
     val scaleV = height * 0.5 / 255.0
@@ -87,12 +91,10 @@ fun calibratePackReliefDepth(authoredDepths: List<Float>): Float {
 data class ReliefSprite(val x: Int, val y: Int, val width: Int, val height: Int, val mode: Int)
 
 class ReliefSpriteTable(
-    val atlasWidth: Int,
-    val atlasHeight: Int,
+    private val atlasWidth: Int,
+    private val atlasHeight: Int,
     private val sprites: Long2ObjectOpenHashMap<ReliefSprite>,
 ) {
-    val size: Int get() = sprites.size
-
     fun lookupFullSprite(uMin: Float, vMin: Float, uMax: Float, vMax: Float): ReliefSprite? {
         if (sprites.isEmpty() || atlasWidth <= 0 || atlasHeight <= 0) return null
         val tx0 = uMin * atlasWidth

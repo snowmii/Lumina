@@ -1,14 +1,10 @@
 package me.snowmii.lumina.engine.gi
 
-import it.unimi.dsi.fastutil.longs.LongSet
 import me.snowmii.lumina.debug.LuminaFrameProfiler
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.transferBetweenShaders
-import me.snowmii.lumina.vk.commands.updateBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import net.minecraft.core.SectionPos
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
@@ -19,7 +15,6 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
     )
     private var needsClear = true
-    private var editsOnGpu = false
 
     var frame = 0
         private set
@@ -30,32 +25,12 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         needsClear = true
     }
 
-    /** Clears the grid when invalidated, else hands the resolve pass the [edits] whose cells must relearn. */
-    fun prepare(command: VkCommandBuffer, edits: LongSet) {
+    /** Clears the grid when invalidated and advances the cell-age frame counter. */
+    fun prepare(command: VkCommandBuffer) {
         frame++
-        if (needsClear || edits.size > EDIT_CAPACITY) {
+        if (needsClear) {
             transfer(command, "g-world-grid-clear") { command.fillBuffer(buffer.handle(), 0L, BYTE_SIZE, 0) }
-            editsOnGpu = false
-        } else if (edits.isNotEmpty() || editsOnGpu) {
-            transfer(command, "g-world-grid-edits") { uploadEdits(command, edits) }
-            editsOnGpu = edits.isNotEmpty()
-        }
-        needsClear = false
-        edits.clear()
-    }
-
-    private fun uploadEdits(command: VkCommandBuffer, edits: LongSet) {
-        val words = MemoryUtil.memAllocInt((edits.size + 1) * EDIT_WORDS)
-        try {
-            words.put(edits.size).put(0).put(0).put(0)
-            val iterator = edits.iterator()
-            while (iterator.hasNext()) {
-                val key = iterator.nextLong()
-                words.put(SectionPos.x(key)).put(SectionPos.y(key)).put(SectionPos.z(key)).put(0)
-            }
-            command.updateBuffer(buffer.handle(), EDITS_OFFSET, words.flip())
-        } finally {
-            MemoryUtil.memFree(words)
+            needsClear = false
         }
     }
 
@@ -72,26 +47,15 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
         private const val KEY_BYTES = Long.SIZE_BYTES
         private const val BITSET_BYTES = (CELLS / 32) * Int.SIZE_BYTES
         private const val CELL_LIGHTS = 16
-        private const val CELL_STAGE_LIGHTS = 24
-        private const val CELL_READ_BYTES = CELL_LIGHTS * Int.SIZE_BYTES
-        private const val SCALAR_WORDS_PER_CELL = 6
-        private const val STAGE_WORDS_PER_LIGHT = 2
-        private const val HISTORY_WORDS_PER_LIGHT = 1
-        private const val IRRADIANCE_READ_BYTES = Long.SIZE_BYTES
-        private const val STAGE_IRRADIANCE_WORDS = 4
-        private const val HISTORY_IRRADIANCE_WORDS = 3
-        private const val RECENT_WORDS = 2
-        private const val CELL_READ_TOTAL_BYTES = CELL_READ_BYTES + IRRADIANCE_READ_BYTES
-        private const val CELL_NON_VISITED_BYTES = KEY_BYTES + CELL_READ_TOTAL_BYTES + Int.SIZE_BYTES * (
-            SCALAR_WORDS_PER_CELL +
-                CELL_LIGHTS * HISTORY_WORDS_PER_LIGHT +
-                CELL_STAGE_LIGHTS * STAGE_WORDS_PER_LIGHT +
-                STAGE_IRRADIANCE_WORDS + HISTORY_IRRADIANCE_WORDS + RECENT_WORDS
-        )
-        private const val EDITS_OFFSET = 2L * BITSET_BYTES + CELLS.toLong() * CELL_NON_VISITED_BYTES
-        private const val EDIT_WORDS = 4
-        private const val UPDATE_BUFFER_MAX_BYTES = 65536
-        private const val EDIT_CAPACITY = UPDATE_BUFFER_MAX_BYTES / (EDIT_WORDS * Int.SIZE_BYTES) - 1
-        const val BYTE_SIZE = EDITS_OFFSET + (EDIT_CAPACITY + 1L) * EDIT_WORDS * Int.SIZE_BYTES
+        private const val CELL_DISCOVER_LIGHTS = 8
+        private const val SHARED_CELL_BYTES = KEY_BYTES + Int.SIZE_BYTES
+        private const val LIST_READ_BYTES = CELL_LIGHTS * Int.SIZE_BYTES + 2 * Int.SIZE_BYTES
+        private const val LIST_STATE_BYTES = CELL_LIGHTS * 3 * Int.SIZE_BYTES + 2 * Int.SIZE_BYTES
+        private const val LIST_STAGE_BYTES =
+            (CELL_LIGHTS * 2 + CELL_DISCOVER_LIGHTS * 3 + 3) * Int.SIZE_BYTES
+        private const val IRRADIANCE_BYTES = Long.SIZE_BYTES + (3 + 1 + 3 + 4) * Int.SIZE_BYTES
+        private const val CELL_NON_VISITED_BYTES =
+            SHARED_CELL_BYTES + LIST_READ_BYTES + LIST_STATE_BYTES + LIST_STAGE_BYTES + IRRADIANCE_BYTES
+        const val BYTE_SIZE = 3L * BITSET_BYTES + CELLS.toLong() * CELL_NON_VISITED_BYTES
     }
 }

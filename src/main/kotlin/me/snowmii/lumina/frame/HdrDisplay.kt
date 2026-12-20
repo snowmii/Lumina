@@ -147,6 +147,25 @@ object HdrDisplay {
     }
 
     @JvmStatic
+    fun encodeToSwapchainView(
+        commandBuffer: VkCommandBuffer,
+        sourceImageView: Long,
+        swapchainView: Long,
+        width: Int,
+        height: Int,
+    ) {
+        requireOutputPass().encodeToSwapchainView(
+            commandBuffer,
+            sourceImageView,
+            swapchainView,
+            width,
+            height,
+            effectivePaperWhiteNits(),
+            dither = true,
+        )
+    }
+
+    @JvmStatic
     fun onSwapchainDestroyed() {
         outputPass?.releaseStaging()
     }

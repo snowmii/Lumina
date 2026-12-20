@@ -12,7 +12,6 @@ import me.snowmii.lumina.engine.material.EmissionTexels
 import me.snowmii.lumina.engine.material.GLOW_SHIFT
 import me.snowmii.lumina.engine.material.glowTexel
 import me.snowmii.lumina.engine.material.labpbr.DEFAULT_FALLBACK_RELIEF_DEPTH
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
 import me.snowmii.lumina.engine.material.labpbr.EmissionInferenceScratch
 import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
 import me.snowmii.lumina.engine.material.labpbr.MaterialMips
@@ -72,7 +71,8 @@ object PbrMaterialAtlases {
     private var companionSpriteIds: Set<Identifier>? = null
     @Volatile
     private var companionFileIds: Set<Identifier>? = null
-    private val waterBounds = ArrayList<FloatArray>()
+    @Volatile
+    private var waterBounds = FloatArray(0)
     private var animatedBounds = emptyList<AnimatedBounds>()
     @Volatile
     internal var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY
@@ -89,9 +89,11 @@ object PbrMaterialAtlases {
         animatedBounds.any { b -> b.x0 < x + width && x < b.x1 && b.y0 < y + height && y < b.y1 }
 
     fun isWater(u: Float, v: Float): Boolean {
-        for (i in 0..<waterBounds.size) {
-            val b = waterBounds[i]
-            if (u >= b[0] && u <= b[2] && v >= b[1] && v <= b[3]) return true
+        val bounds = waterBounds
+        var i = 0
+        while (i < bounds.size) {
+            if (u >= bounds[i] && u <= bounds[i + 2] && v >= bounds[i + 1] && v <= bounds[i + 3]) return true
+            i += 4
         }
         return false
     }
@@ -129,7 +131,7 @@ object PbrMaterialAtlases {
             val y0 = (sprite.v0 * blocks.height()).roundToInt()
             animated.add(AnimatedBounds(x0, y0, x0 + sprite.contents().width(), y0 + sprite.contents().height()))
         }
-        waterBounds.clear()
+        val collectedWater = ArrayList<Float>()
 
         val entries = blocks.regions().entries.toList()
         val maxMip = blocks.mipLevel()
@@ -140,7 +142,10 @@ object PbrMaterialAtlases {
             translateSpritesInParallel(resources, entries, maxMip) { id, baseSprite, translated ->
                 if (baseSprite.isAnimated) addAnimated(baseSprite)
                 if (isWaterSprite(id)) {
-                    waterBounds.add(floatArrayOf(baseSprite.u0, baseSprite.v0, baseSprite.u1, baseSprite.v1))
+                    collectedWater.add(baseSprite.u0)
+                    collectedWater.add(baseSprite.v0)
+                    collectedWater.add(baseSprite.u1)
+                    collectedWater.add(baseSprite.v1)
                 }
                 val position = packing?.positions?.get(id)
                 if (translated.relief.mode != TriangleRecord.RELIEF_MODE_NONE) {
@@ -180,6 +185,7 @@ object PbrMaterialAtlases {
                 }
             }
         }
+        waterBounds = collectedWater.toFloatArray()
         animatedBounds = animated.toList()
         reliefSprites = ReliefSpriteTable.of(blocks.width(), blocks.height(), reliefEntries)
         reliefDepth = calibratePackReliefDepth(reliefDepths)
@@ -196,7 +202,7 @@ object PbrMaterialAtlases {
             logger.warn("Could not pack {} block sprites; material atlases use the {}x{} block atlas layout",
                 footprints.size, blocks.width(), blocks.height())
         }
-        val uploadedSprites = packing?.positions?.size ?: blocks.regions().size
+        val uploadedSprites = entries.size
         val sharpCount = reliefEntries.count { it.mode == TriangleRecord.RELIEF_MODE_SHARP }
         val smoothCount = reliefEntries.size - sharpCount
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -239,15 +245,15 @@ object PbrMaterialAtlases {
                         val (id, baseSprite) = entries[i]
                         val translated = runCatching {
                             translateSprite(resources, id, baseSprite.contents(), scratch).also {
-                                generateMaterialMips(it.normalAo, maxMip, MaterialMips.NORMAL_AO, mipScratch)
+                                generateMaterialMips(it.normalAo, maxMip, MaterialMips.NORMAL_AO, mipScratch, it.constantNormal)
                                 generateMaterialMips(it.material, maxMip, MaterialMips.LINEAR, mipScratch)
                             }
                         }.onFailure {
                             logger.warn("Unable to translate PBR sprite {}; using unmaterialled defaults", id, it)
                         }.getOrElse {
                             defaultSprite(id, baseSprite.contents().width(), baseSprite.contents().height()).also {
-                                generateMaterialMips(it.normalAo, maxMip, MaterialMips.NORMAL_AO, mipScratch)
-                                generateMaterialMips(it.material, maxMip, MaterialMips.LINEAR, mipScratch)
+                                generateMaterialMips(it.normalAo, maxMip, MaterialMips.NORMAL_AO, mipScratch, constant = true)
+                                generateMaterialMips(it.material, maxMip, MaterialMips.LINEAR, mipScratch, constant = true)
                             }
                         }
                         val item = PreparedSprite(id, baseSprite, translated)
@@ -317,7 +323,7 @@ object PbrMaterialAtlases {
         reloadRevision++
         clearGlassTranslucent = null
         AtlasAlphaMask.current = AtlasAlphaMask.EMPTY
-        waterBounds.clear()
+        waterBounds = FloatArray(0)
     }
 
     private fun hasTranslucentAlpha(sprite: TextureAtlasSprite?): Boolean {
@@ -329,23 +335,50 @@ object PbrMaterialAtlases {
     }
 
     private fun areAllFramesIdentical(
-        image: NativeImage,
+        pixels: IntArray,
+        stride: Int,
         frameWidth: Int,
         frameHeight: Int,
         frameCount: Int,
     ): Boolean {
         if (frameCount <= 1) return true
         for (frame in 1 until frameCount) {
-            val yOffset = frame * frameHeight
+            val frameBase = frame * frameHeight * stride
             for (y in 0 until frameHeight) {
+                val row0 = y * stride
+                val rowF = frameBase + row0
                 for (x in 0 until frameWidth) {
-                    if (image.getPixel(x, yOffset + y) != image.getPixel(x, y)) {
-                        return false
-                    }
+                    if (pixels[rowF + x] != pixels[row0 + x]) return false
                 }
             }
         }
         return true
+    }
+
+    private fun buildSpriteContents(
+        id: Identifier,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        frameWidth: Int,
+        frameHeight: Int,
+        animation: AnimationMetadataSection?,
+        constant: Boolean = false,
+    ): SpriteContents {
+        val frameCount = if (frameHeight > 0) height / frameHeight else 1
+        val singleFrame = frameCount <= 1 || constant || areAllFramesIdentical(pixels, width, frameWidth, frameHeight, frameCount)
+        val outW = if (singleFrame) frameWidth else width
+        val outH = if (singleFrame) frameHeight else height
+        val image = NativeImage(outW, outH, false)
+        for (y in 0..<outH) {
+            val row = y * width
+            for (x in 0..<outW) image.setPixel(x, y, pixels[row + x])
+        }
+        return if (!singleFrame && animation != null) {
+            SpriteContents(id, FrameSize(frameWidth, frameHeight), image, Optional.of(animation), emptyList(), Optional.empty())
+        } else {
+            SpriteContents(id, FrameSize(frameWidth, frameHeight), image)
+        }
     }
 
     private fun translateSprite(
@@ -354,83 +387,34 @@ object PbrMaterialAtlases {
         base: SpriteContents,
         scratch: TranslationScratch,
     ): TranslatedSprite {
-        val translated = translateImages(resources, id, base, scratch)
-        val frameWidth = base.width()
-        val frameHeight = base.height()
-        val normalOut = buildSpriteContents(id, translated.normalAo, frameWidth, frameHeight, translated.animation)
-        val materialOut = buildSpriteContents(id, translated.material, frameWidth, frameHeight, translated.animation)
-        return TranslatedSprite(normalOut, materialOut, translated.emission, translated.animation, translated.relief)
-    }
-
-    private fun buildSpriteContents(
-        id: Identifier,
-        image: NativeImage,
-        frameWidth: Int,
-        frameHeight: Int,
-        animation: AnimationMetadataSection?,
-    ): SpriteContents {
-        val frameCount = if (frameHeight > 0) image.height / frameHeight else 1
-        if (frameCount <= 1) return SpriteContents(id, FrameSize(frameWidth, frameHeight), image)
-        if (areAllFramesIdentical(image, frameWidth, frameHeight, frameCount)) {
-            val staticImage = NativeImage(frameWidth, frameHeight, true)
-            for (y in 0 until frameHeight) for (x in 0 until frameWidth) {
-                staticImage.setPixel(x, y, image.getPixel(x, y))
-            }
-            image.close()
-            return SpriteContents(id, FrameSize(frameWidth, frameHeight), staticImage)
-        }
-        return if (animation != null) {
-            SpriteContents(id, FrameSize(frameWidth, frameHeight), image, Optional.of(animation), emptyList(), Optional.empty())
-        } else {
-            SpriteContents(id, FrameSize(frameWidth, frameHeight), image)
-        }
-    }
-
-    private class TranslatedImages(
-        val normalAo: NativeImage,
-        val material: NativeImage,
-        val emission: IntArray,
-        val animation: AnimationMetadataSection?,
-        val relief: ReliefAnalysis,
-    ) : AutoCloseable {
-        override fun close() {
-            normalAo.close()
-            material.close()
-        }
-    }
-
-    private fun translateImages(
-        resources: ResourceManager,
-        id: Identifier,
-        base: SpriteContents,
-        scratch: TranslationScratch,
-    ): TranslatedImages {
         val frameWidth = base.width()
         val frameHeight = base.height()
         val original = (base as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
 
         val width: Int
         val height: Int
-        val normalImage: NativeImage
-        if (original != null) {
+        var fallbackBase: NativeImage? = null
+        val baseImage = if (original != null) {
             width = original.width
             height = original.height
-            normalImage = NativeImage(width, height, false)
+            original
         } else {
             val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
             val img = resource?.let { readImage(it, id) } ?: NativeImage(frameWidth, frameHeight, true)
             width = img.width
             height = img.height
-            normalImage = img
+            fallbackBase = img
+            img
         }
         val pixelCount = width * height
         scratch.ensureCapacity(pixelCount)
         val basePixels = scratch.base
-        val baseImage = original ?: normalImage
-        var baseIdx = 0
-        for (y in 0..<height) for (x in 0..<width) basePixels[baseIdx++] = baseImage.getPixel(x, y)
-
-        val materialImage = NativeImage(width, height, false)
+        try {
+            var baseIdx = 0
+            for (y in 0..<height) for (x in 0..<width) basePixels[baseIdx++] = baseImage.getPixel(x, y)
+        } finally {
+            fallbackBase?.close()
+        }
 
         val animMetadata = if (height > frameHeight) {
             resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
@@ -465,13 +449,13 @@ object PbrMaterialAtlases {
                     materialPixels[index] = withEmissionByte(materialPixels[index], encodeEmissionByte(pbrWeights[index]))
                 }
             }
-            var outIdx = 0
-            for (y in 0..<height) {
-                for (x in 0..<width) {
-                    normalImage.setPixel(x, y, normalPixels[outIdx])
-                    materialImage.setPixel(x, y, materialPixels[outIdx])
-                    outIdx++
-                }
+            val constantNormal = normalSource == null
+            val normalOut = buildSpriteContents(id, normalPixels, width, height, frameWidth, frameHeight, nonInterpolatedAnim, constantNormal)
+            val materialOut = try {
+                buildSpriteContents(id, materialPixels, width, height, frameWidth, frameHeight, nonInterpolatedAnim)
+            } catch (failure: Throwable) {
+                normalOut.close()
+                throw failure
             }
             val flags = ATLAS_EMISSION_MASKED or (if (authoredPbr) ATLAS_EMISSION_AUTHORED else 0)
             val emission = IntArray(frameWidth * frameHeight)
@@ -488,9 +472,9 @@ object PbrMaterialAtlases {
             val relief = if (normalSource != null && !isWaterSprite(id)) {
                 analyzeReliefSurface(normalPixels, width, frameWidth, frameHeight)
             } else {
-                ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+                ReliefAnalysis.NONE
             }
-            TranslatedImages(normalImage, materialImage, emission, nonInterpolatedAnim, relief)
+            TranslatedSprite(normalOut, materialOut, emission, nonInterpolatedAnim, relief, constantNormal)
         }
     }
 
@@ -527,8 +511,7 @@ object PbrMaterialAtlases {
             val resource = companionResource(resources, baseFile, file) ?: return null
             val image = resource.open().use(NativeImage::read)
             val (imageWidth, imageHeight) = image.width to image.height
-            val kind = if (suffix == "_s") CompanionKind.SPECULAR else CompanionKind.NORMAL_AO
-            fitCompanion(image, width, height, frameWidth, frameHeight, kind).also {
+            fitCompanion(image, width, height, frameWidth, frameHeight, isSpecular = suffix == "_s").also {
                 if (it == null) logger.warn(
                     "Ignoring LabPBR texture {}: {}x{} does not fit {}x{}",
                     file,
@@ -562,15 +545,13 @@ object PbrMaterialAtlases {
         }
     }
 
-    internal enum class CompanionKind { NORMAL_AO, SPECULAR, COLOR }
-
-    internal fun fitCompanion(
+    private fun fitCompanion(
         image: NativeImage,
         width: Int,
         height: Int,
         frameWidth: Int,
         frameHeight: Int,
-        kind: CompanionKind,
+        isSpecular: Boolean,
     ): NativeImage? {
         if (image.width == width && image.height == height) return image
         try {
@@ -578,7 +559,7 @@ object PbrMaterialAtlases {
                 frameWidth % image.width == 0 && frameHeight % image.height == 0 &&
                 width % frameWidth == 0 && height % frameHeight == 0
             ) {
-                val repeated = NativeImage(width, height, true)
+                val repeated = NativeImage(width, height, false)
                 for (y in 0..<height) for (x in 0..<width) {
                     val frameX = x % frameWidth
                     val frameY = y % frameHeight
@@ -592,16 +573,16 @@ object PbrMaterialAtlases {
             }
             val sheetScale = image.width / width
             if (image.width % width == 0 && sheetScale > 1 && image.height == sheetScale * height) {
-                return downsampleBlocks(image, sheetScale, width, height, kind)
+                return downsampleBlocks(image, sheetScale, width, height, isSpecular)
             }
             val frameScale = image.width / frameWidth
             if (
                 image.width % frameWidth == 0 && frameScale > 1 && image.height == frameScale * frameHeight &&
                 width % frameWidth == 0 && height % frameHeight == 0
             ) {
-                val frame = downsampleBlocks(image, frameScale, frameWidth, frameHeight, kind)
+                val frame = downsampleBlocks(image, frameScale, frameWidth, frameHeight, isSpecular)
                 try {
-                    val tiled = NativeImage(width, height, true)
+                    val tiled = NativeImage(width, height, false)
                     for (y in 0..<height) for (x in 0..<width) {
                         tiled.setPixel(x, y, frame.getPixel(x % frameWidth, y % frameHeight))
                     }
@@ -616,42 +597,22 @@ object PbrMaterialAtlases {
         }
     }
 
-    private fun downsampleBlocks(source: NativeImage, scale: Int, width: Int, height: Int, kind: CompanionKind): NativeImage {
-        val output = NativeImage(width, height, true)
+    private fun downsampleBlocks(source: NativeImage, scale: Int, width: Int, height: Int, isSpecular: Boolean): NativeImage {
+        val output = NativeImage(width, height, false)
         val pixels = IntArray(scale * scale)
         for (y in 0..<height) for (x in 0..<width) {
             for (i in pixels.indices) pixels[i] = source.getPixel(x * scale + i % scale, y * scale + i / scale)
             output.setPixel(
                 x,
                 y,
-                when (kind) {
-                    CompanionKind.SPECULAR -> downsampleSpecularPixel(pixels)
-                    CompanionKind.NORMAL_AO -> materialMipPixel(pixels, MaterialMips.NORMAL_AO)
-                    CompanionKind.COLOR -> downsampleColorPixel(pixels)
-                },
+                if (isSpecular) downsampleSpecularPixel(pixels) else materialMipPixel(pixels, MaterialMips.NORMAL_AO),
             )
         }
         return output
     }
 
-    private fun downsampleColorPixel(pixels: IntArray): Int {
-        var a = 0
-        var r = 0
-        var g = 0
-        var b = 0
-        for (pixel in pixels) {
-            a += pixel ushr 24 and 0xFF
-            r += pixel ushr 16 and 0xFF
-            g += pixel ushr 8 and 0xFF
-            b += pixel and 0xFF
-        }
-        val count = pixels.size
-        val half = count / 2
-        return argb((a + half) / count, (r + half) / count, (g + half) / count, (b + half) / count)
-    }
-
     private fun defaultSprite(id: Identifier, width: Int, height: Int): TranslatedSprite {
-        fun image(pixel: Int) = NativeImage(width, height, true).also { output ->
+        fun image(pixel: Int) = NativeImage(width, height, false).also { output ->
             for (y in 0..<height) for (x in 0..<width) output.setPixel(x, y, pixel)
         }
         return TranslatedSprite(
@@ -663,7 +624,7 @@ object PbrMaterialAtlases {
 
     private val DEFAULT_NORMAL_AO = argb(255, 128, 128, 255)
     private val defaultMaterialPixel: Int = unmappedEmissionPixel(
-        LabPbr13Adapter.packMaterialArgb(0, hasSpec = false, isWater = false, EMISSION_AUTHORED_MAX),
+        LabPbr13Adapter.packMaterialArgb(0, hasSpec = false, isWater = false),
     )
 
     internal class FeatureMaterialImages(
@@ -868,9 +829,7 @@ object PbrMaterialAtlases {
                 DEFAULT_NORMAL_AO
             }
             val specArgb = if (specularSource != null) specularSource.getPixel(x, y) else 0
-            val mat = LabPbr13Adapter.packMaterialArgb(
-                specArgb, specularSource != null, isWater, EMISSION_AUTHORED_MAX,
-            )
+            val mat = LabPbr13Adapter.packMaterialArgb(specArgb, specularSource != null, isWater)
             materialOut[index] = mat
             val emissionByte = mat shr 8 and 255
             if (emissionByte > maxEmission) maxEmission = emissionByte
@@ -927,13 +886,16 @@ object PbrMaterialAtlases {
         contents: SpriteContents,
         maxLevel: Int,
         kind: MaterialMips,
-        pixels: IntArray = IntArray(4),
+        pixels: IntArray,
+        constant: Boolean = false,
     ) {
         val levels = arrayOfNulls<NativeImage>(maxLevel + 1)
-        levels[0] = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
+        val level0 = (contents as SpriteContentsAccessor).`lumina$getOriginalImage`()
+        levels[0] = level0
         val id = contents.name()
-        val water = kind == MaterialMips.NORMAL_AO && isWaterSprite(id)
-        if (water) centerWaterNormalFrames(requireNotNull(levels[0]), contents.width(), contents.height())
+        val water = !constant && kind == MaterialMips.NORMAL_AO && isWaterSprite(id)
+        if (water) centerWaterNormalFrames(level0, contents.width(), contents.height())
+        val constantPixel = if (constant) level0.getPixel(0, 0) else 0
         try {
             for (level in 1..maxLevel) {
                 val source = requireNotNull(levels[level - 1])
@@ -941,18 +903,22 @@ object PbrMaterialAtlases {
                 val outH = source.height shr 1
                 val output = NativeImage(outW, outH, false)
                 levels[level] = output
-                for (y in 0..<outH) {
-                    val sy = y shl 1
-                    for (x in 0..<outW) {
-                        val sx = x shl 1
-                        pixels[0] = source.getPixel(sx, sy)
-                        pixels[1] = source.getPixel(sx + 1, sy)
-                        pixels[2] = source.getPixel(sx, sy + 1)
-                        pixels[3] = source.getPixel(sx + 1, sy + 1)
-                        output.setPixel(x, y, materialMipPixel(pixels, kind))
+                if (constant) {
+                    for (y in 0..<outH) for (x in 0..<outW) output.setPixel(x, y, constantPixel)
+                } else {
+                    for (y in 0..<outH) {
+                        val sy = y shl 1
+                        for (x in 0..<outW) {
+                            val sx = x shl 1
+                            pixels[0] = source.getPixel(sx, sy)
+                            pixels[1] = source.getPixel(sx + 1, sy)
+                            pixels[2] = source.getPixel(sx, sy + 1)
+                            pixels[3] = source.getPixel(sx + 1, sy + 1)
+                            output.setPixel(x, y, materialMipPixel(pixels, kind))
+                        }
                     }
+                    if (water) centerWaterNormalFrames(output, contents.width() shr level, contents.height() shr level)
                 }
-                if (water) centerWaterNormalFrames(output, contents.width() shr level, contents.height() shr level)
             }
             contents.`lumina$setMipLevels`(levels.requireNoNulls())
         } catch (failure: Throwable) {
@@ -983,7 +949,8 @@ object PbrMaterialAtlases {
         val material: SpriteContents,
         val emission: IntArray,
         val animation: AnimationMetadataSection? = null,
-        val relief: ReliefAnalysis = ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f),
+        val relief: ReliefAnalysis = ReliefAnalysis.NONE,
+        val constantNormal: Boolean = false,
     )
 
     private class TranslationScratch {

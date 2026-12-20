@@ -4,8 +4,6 @@ import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.ATLAS_EMISSION_LIT
 import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
 import me.snowmii.lumina.engine.material.Emission
-import me.snowmii.lumina.engine.material.ATLAS_EMISSION_LIT
-import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
 import me.snowmii.lumina.engine.material.EmissionTexels
 import me.snowmii.lumina.engine.material.glowTexel
 import net.minecraft.client.renderer.block.BlockAndTintGetter
@@ -80,6 +78,7 @@ class FaceFlagsCaptureTest {
     private fun region(
         states: Map<BlockPos, BlockState>,
         skyAt: (BlockPos) -> Int = { 0 },
+        blockAt: (BlockPos) -> Int = { 0 },
     ): BlockAndTintGetter =
         Proxy.newProxyInstance(
             BlockAndTintGetter::class.java.classLoader,
@@ -87,9 +86,10 @@ class FaceFlagsCaptureTest {
         ) { _, method, args ->
             when (method.name) {
                 "getBlockState" -> states[(args[0] as BlockPos).immutable()] ?: Blocks.AIR.defaultBlockState()
-                "getBrightness" -> {
-                    check(args[0] == LightLayer.SKY) { "unexpected layer ${args[0]}" }
-                    skyAt(args[1] as BlockPos)
+                "getBrightness" -> when (args[0]) {
+                    LightLayer.SKY -> skyAt(args[1] as BlockPos)
+                    LightLayer.BLOCK -> blockAt(args[1] as BlockPos)
+                    else -> error("unexpected layer ${args[0]}")
                 }
                 else -> error("unexpected ${method.name}")
             }
@@ -399,6 +399,31 @@ class FaceFlagsCaptureTest {
         }
         assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, single, Emission.FULL_LEVEL_FACE_RADIANCE * 1e-3f)
         assertEquals(single, duplicated)
+    }
+
+    @Test
+    fun capturesSkyAndBlockLightIntoTintTopByte() {
+        val colors = floatArrayOf(
+            0.5f, 0.25f, 1.0f,
+            0.5f, 0.25f, 1.0f,
+            0.5f, 0.25f, 1.0f,
+            0.5f, 0.25f, 1.0f,
+        )
+        var tintWord = 0
+        captureSectionQuads(
+            region(emptyMap(), skyAt = { 3 }, blockAt = { 14 }),
+            BlockPos.ZERO,
+            publish = { borrowed ->
+                val accel = packHwSectionAccel(borrowed)
+                tintWord = TriangleRecord.tint(accel.attrs, accel.recordOffset(0))
+            },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.SOLID, faceQuad.copyOf(), faceUvs.copyOf(), colors, 0)
+        }
+        assertEquals(TriangleRecord.packLightLevel(3, 14), (tintWord ushr 24) and 0xFF)
+        assertEquals(128, tintWord and 0xFF)
+        assertEquals(64, (tintWord ushr 8) and 0xFF)
+        assertEquals(255, (tintWord ushr 16) and 0xFF)
     }
 
     private fun PackedTriangles.copyForTest() = PackedTriangles(

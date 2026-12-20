@@ -50,7 +50,7 @@ internal fun effectiveEyeInView(
 class LuminaRenderer {
     private val featureCapture = FeatureCapture()
     private val terrain = TerrainSections()
-    private val features = FeatureScene(terrain.lightArena.slots)
+    private val features = FeatureScene(terrain.lightArena.ids)
     private val mc get() = Minecraft.getInstance()
     private var width = 0
     private var height = 0
@@ -91,7 +91,9 @@ class LuminaRenderer {
     fun copyOverlayDepth(target: RenderTarget): Boolean {
         if (!overlayDepthReady) return false
         val depth = target.depthTextureView ?: return false
-        return HardwarePathTracer.copyOverlayDepth(depth, overlayDepthJitterX, overlayDepthJitterY)
+        return LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_OVERLAY_DEPTH).use {
+            HardwarePathTracer.copyOverlayDepth(depth, overlayDepthJitterX, overlayDepthJitterY)
+        }
     }
 
     fun captureProjection(projectionMatrix: Matrix4f) {
@@ -118,7 +120,8 @@ class LuminaRenderer {
         val replaceRaster = Lumina.skipsWorldRaster()
         val outputWidth = if (Lumina.dlssLoaded) DLSSIntegration.upscalingOutputWidth() else null
         val upscaling = outputWidth != null
-        val sceneDepth = target.depthTextureView.takeIf { upscaling && replaceRaster }
+        val directRrOutput = upscaling && replaceRaster && DLSSIntegration.rayReconstructionActive()
+        val sceneDepth = target.depthTextureView.takeIf { upscaling && replaceRaster && !directRrOutput }
         val currentTargets = ensureTargets(color.getWidth(0), color.getHeight(0))
         val levelState = mc.gameRenderer.gameRenderState().levelRenderState
         val hasSkyLight = mc.level?.dimensionType()?.hasSkyLight() ?: true
@@ -234,6 +237,7 @@ class LuminaRenderer {
                         upscaling = upscaling,
                     ),
                     overlayDepth = overlayDepthRequested || sceneDepth != null,
+                    copyOutput = !directRrOutput,
                     captureRadiance = ReferenceScenario.wantsRadiance(),
                     onRendered = ReferenceScenario::rendered,
                 )
@@ -246,11 +250,15 @@ class LuminaRenderer {
             pendingHistoryReset.set(true)
             if (replaceRaster) clearColor(color.texture())
         } else if (replaceRaster) {
-            if (sceneDepth != null) HardwarePathTracer.copyOverlayDepth(sceneDepth)
+            if (sceneDepth != null) LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_OVERLAY_DEPTH).use {
+                HardwarePathTracer.copyOverlayDepth(sceneDepth)
+            }
             if (upscaling && consumeHistoryReset()) DLSSIntegration.requestHistoryReset()
-            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use {
-                LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
-                    compositeToMain(color, noisy)
+            if (!directRrOutput || HardwarePathTracer.lastDirectGuides == null) {
+                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.COMPOSITE).use {
+                    LuminaFrameProfiler.gpu(LuminaFrameProfiler.Zone.GPU_COMPOSITE).use {
+                        compositeToMain(color, noisy)
+                    }
                 }
             }
         }
