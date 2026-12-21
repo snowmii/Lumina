@@ -6,296 +6,16 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
-import me.snowmii.lumina.engine.accel.features.DirectMaterialBucket
-import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.scene.EmitterFace
+import me.snowmii.lumina.scene.EmissiveQuads
+import me.snowmii.lumina.scene.LightSink
+import me.snowmii.lumina.scene.SectionEmitters
+import me.snowmii.lumina.scene.SurfaceLight
 import net.minecraft.core.BlockPos
-import net.minecraft.core.SectionPos
-import org.joml.Vector2f
-import org.joml.Vector3f
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.sqrt
-
-internal class EmissiveQuads {
-    val faces = ArrayList<EmitterFace>()
-    private val p = FloatArray(18)
-    private val t = FloatArray(12)
-
-    fun clear() = faces.clear()
-
-    fun recordCorner(index: Int, vertices: FloatArray, base: Int, packedUv: Int, dx: Float = 0f, dy: Float = 0f, dz: Float = 0f) {
-        p[index * 3] = vertices[base] + dx; p[index * 3 + 1] = vertices[base + 1] + dy; p[index * 3 + 2] = vertices[base + 2] + dz
-        t[index * 2] = TriangleRecord.u(packedUv); t[index * 2 + 1] = TriangleRecord.v(packedUv)
-    }
-
-    /** Corners 0..2 form one triangle. */
-    fun lone(level: Float, tint: Int, texInfo: Int, cutout: Boolean) = emit(0, 1, 2, true, level, tint, texInfo, cutout)
-
-    /** Corners 0..2 and 3..5 are two triangles; merged into one parallelogram when they form one exactly. */
-    fun pair(level: Float, tint: Int, texInfo: Int, cutout: Boolean) {
-        var own = -1
-        for (a in 0..2) {
-            if (!same(a, 3) && !same(a, 4) && !same(a, 5)) { own = a; break }
-        }
-        var other = -1
-        if (own >= 0) {
-            for (b in 3..5) {
-                if (!same(0, b) && !same(1, b) && !same(2, b)) { other = b; break }
-            }
-        }
-        if (own >= 0 && other >= 0) {
-            val s1 = (own + 1) % 3
-            val s2 = (own + 2) % 3
-            val o3 = own * 3; val s13 = s1 * 3; val s23 = s2 * 3; val ot3 = other * 3
-            val o2 = own * 2; val s12 = s1 * 2; val s22 = s2 * 2; val ot2 = other * 2
-            if (p[ot3] == p[s13] + p[s23] - p[o3] &&
-                p[ot3 + 1] == p[s13 + 1] + p[s23 + 1] - p[o3 + 1] &&
-                p[ot3 + 2] == p[s13 + 2] + p[s23 + 2] - p[o3 + 2] &&
-                t[ot2] == t[s12] + t[s22] - t[o2] &&
-                t[ot2 + 1] == t[s12 + 1] + t[s22 + 1] - t[o2 + 1]
-            ) {
-                emit(own, s1, s2, false, level, tint, texInfo, cutout)
-                return
-            }
-        }
-        emit(0, 1, 2, true, level, tint, texInfo, cutout)
-        emit(3, 4, 5, true, level, tint, texInfo, cutout)
-    }
-
-    private fun same(a: Int, b: Int): Boolean {
-        val a3 = a * 3; val b3 = b * 3
-        return p[a3] == p[b3] && p[a3 + 1] == p[b3 + 1] && p[a3 + 2] == p[b3 + 2]
-    }
-
-    private fun emit(o: Int, s1: Int, s2: Int, lone: Boolean, level: Float, tint: Int, texInfo: Int, cutout: Boolean) {
-        val o3 = o * 3; val s13 = s1 * 3; val s23 = s2 * 3
-        val e1x = p[s13] - p[o3]; val e1y = p[s13 + 1] - p[o3 + 1]; val e1z = p[s13 + 2] - p[o3 + 2]
-        val e2x = p[s23] - p[o3]; val e2y = p[s23 + 1] - p[o3 + 1]; val e2z = p[s23 + 2] - p[o3 + 2]
-        val nx = e1y * e2z - e1z * e2y
-        val ny = e1z * e2x - e1x * e2z
-        val nz = e1x * e2y - e1y * e2x
-        val area = sqrt(nx * nx + ny * ny + nz * nz)
-        val o2 = o * 2; val s12 = s1 * 2; val s22 = s2 * 2
-        val du1 = t[s12] - t[o2]; val dv1 = t[s12 + 1] - t[o2 + 1]
-        val du2 = t[s22] - t[o2]; val dv2 = t[s22 + 1] - t[o2 + 1]
-        val det = du1 * dv2 - dv1 * du2
-        if (!(area > 0f) || !area.isFinite() || det == 0f || !det.isFinite()) return
-        faces += EmitterFace(
-            Vector3f(p[o3], p[o3 + 1], p[o3 + 2]), Vector3f(e1x, e1y, e1z), Vector3f(e2x, e2y, e2z),
-            Vector2f(t[o2], t[o2 + 1]), Vector2f(du1, dv1), Vector2f(du2, dv2),
-            level, tint, texInfo, (if (cutout) CUTOUT else 0) or (if (lone) LONE else 0),
-        )
-    }
-
-    companion object {
-        const val LONE = 1 shl 4
-        const val CUTOUT = 1 shl 5
-        const val HAS_PIXELS = 1 shl 6
-        const val GRAYSCALE_TEX = 1 shl 24
-        const val PARTICLE_TEX = 1 shl 25
-        const val MATERIAL_TEXTURES_TEX = 1 shl 26
-        const val BLOCK_ATLAS_MATERIAL_TEX = 1 shl 27
-        const val CUTOUT_TEX = 1 shl 28
-        const val TERRAIN_TEX = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX or BLOCK_ATLAS_MATERIAL_TEX
-    }
-}
-
-internal fun emitterCutout(records: IntArray, base: Int) =
-    TriangleRecord.flags(records, base) and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
-
-/** Block models are authored on a 1/16 grid, so half a model pixel pushes a face's centroid into its own block. */
-private const val HALF_MODEL_PIXEL = 1f / 32f
-
-internal data class EmitterFace(
-    val origin: Vector3f,
-    val e1: Vector3f,
-    val e2: Vector3f,
-    val uv: Vector2f,
-    val uvE1: Vector2f,
-    val uvE2: Vector2f,
-    val emission: Float,
-    val tint: Int,
-    val texture: Int,
-    val flags: Int,
-) {
-    val lone: Boolean get() = flags and EmissiveQuads.LONE != 0
-
-    fun block(anchor: BlockPos): BlockPos {
-        val normal = e1.cross(e2, Vector3f()).normalize()
-        val centroid = Vector3f(e1).add(e2).mul(if (lone) 1f / 3f else 0.5f).add(origin)
-            .fma(-HALF_MODEL_PIXEL, normal)
-        return anchor.offset(floor(centroid.x).toInt(), floor(centroid.y).toInt(), floor(centroid.z).toInt())
-    }
-
-    /** The same face with its origin re-expressed relative to [block] instead of [anchor]. */
-    fun relativeTo(anchor: BlockPos, block: BlockPos) = copy(
-        origin = Vector3f(origin).add(
-            (anchor.x - block.x).toFloat(), (anchor.y - block.y).toFloat(), (anchor.z - block.z).toFloat(),
-        ),
-    )
-}
-
-/** The glowing faces of one block, positioned relative to [origin]. */
-internal data class SurfaceLight(val origin: BlockPos, val quads: List<EmitterFace>) {
-    val quadCount: Int get() = quads.size
-}
-
-/** Collects glowing faces by the block they belong to, with a way to stamp each face's triangles with its light. */
-private class BlockFaces(private val anchor: BlockPos) {
-    class Group {
-        val faces = ArrayList<EmitterFace>()
-        val stamps = ArrayList<(Int) -> Unit>()
-    }
-
-    val groups = LinkedHashMap<BlockPos, Group>()
-
-    fun add(faces: List<EmitterFace>, stamp: (Int) -> Unit) {
-        val block = faces.firstOrNull()?.block(anchor) ?: return
-        val group = groups.getOrPut(block) { Group() }
-        group.faces += faces
-        group.stamps += stamp
-    }
-
-    /** One light per block; triangles get their 1-based ordinal within the section. */
-    fun lights(): SectionLights {
-        if (groups.isEmpty()) return SectionLights.EMPTY
-        return SectionLights(groups.entries.mapIndexed { index, (block, group) ->
-            group.stamps.forEach { it(index + 1) }
-            SurfaceLight(block, group.faces.map { it.relativeTo(anchor, block) })
-        })
-    }
-}
-
-internal class SectionLights(val lights: List<SurfaceLight>) {
-    companion object {
-        val EMPTY = SectionLights(emptyList())
-
-        /** Terrain emitters of a meshed section; stamps each glowing triangle in [accel] with its light. */
-        fun collect(key: Long, accel: SectionAccelArrays): SectionLights {
-            val blocks = BlockFaces(SectionPos.of(key).origin())
-            val quads = EmissiveQuads()
-            var triangle = 0
-            while (triangle < accel.triangleCount) {
-                val first = triangle++
-                val record = accel.recordOffset(first)
-                val emission = TriangleRecord.emission(accel.attrs, record)
-                if (!glows(emission)) continue
-
-                val tint = TriangleRecord.tint(accel.attrs, record)
-                val cutout = emitterCutout(accel.attrs, record)
-                val paired = isEmitterPair(accel, triangle, emission, tint, cutout)
-                val secondRecord = if (paired) accel.recordOffset(triangle++) else record
-                val shared = paired && accel.sharedSecond(first + 1)
-                val corners = if (paired) 6 else 3
-                for (corner in 0 until corners) {
-                    val second = corner >= 3
-                    val uv = TriangleRecord.packedUv(accel.attrs, if (second) secondRecord else record,
-                        corner % 3, second && shared)
-                    quads.recordCorner(corner, accel.vertices, (first * 3 + corner) * 3, uv)
-                }
-                quads.clear()
-                if (paired) quads.pair(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
-                else quads.lone(emission, tint, EmissiveQuads.TERRAIN_TEX, cutout)
-                blocks.add(quads.faces) { ordinal ->
-                    TriangleRecord.setEmitterOrdinal(accel.attrs, record, ordinal)
-                    if (secondRecord != record) TriangleRecord.setEmitterOrdinal(accel.attrs, secondRecord, ordinal)
-                }
-            }
-            return blocks.lights()
-        }
-
-        fun collect(key: Long, stream: DirectFeatureStream): SectionLights {
-            if (!stream.hasEmission) return EMPTY
-            val blocks = BlockFaces(SectionPos.of(key).origin())
-            val quads = EmissiveQuads()
-            fun visitBucket(bucket: DirectMaterialBucket) = forEachEmitter(bucket, 0f, 0f, 0f, quads) { stamp ->
-                if (quads.faces.isNotEmpty()) blocks.add(quads.faces, stamp)
-            }
-            visitBucket(stream.opaque)
-            visitBucket(stream.nonOpaque)
-            return blocks.lights()
-        }
-
-        private fun isEmitterPair(
-            accel: SectionAccelArrays, second: Int, emission: Float, tint: Int, cutout: Boolean,
-        ): Boolean {
-            if (second >= accel.triangleCount || second == accel.opaqueTriCount) return false
-            if (accel.flags(second) and TriangleRecord.FLAG_QUAD_SECOND_TRI == 0) return false
-            val record = accel.recordOffset(second)
-            return TriangleRecord.emission(accel.attrs, record) == emission &&
-                TriangleRecord.tint(accel.attrs, record) == tint && emitterCutout(accel.attrs, record) == cutout
-        }
-    }
-}
-
-private fun glows(level: Float) = level > 0f && level.isFinite()
-
-private fun texInfo(packedMaterial: Int): Int {
-    val texIndex = TriangleRecord.featureTextureIndex(packedMaterial)
-    val flags = TriangleRecord.featureMaterialFlags(packedMaterial)
-    var info = texIndex
-    if (flags and TerrainLayout.GRAYSCALE_TEXTURE_FLAG != 0) info = info or EmissiveQuads.GRAYSCALE_TEX
-    if (flags and TerrainLayout.VERTEX_ALPHA_FLAG != 0) info = info or EmissiveQuads.PARTICLE_TEX
-    if (flags and TerrainLayout.MATERIAL_TEXTURES_FLAG != 0) {
-        info = info or EmissiveQuads.MATERIAL_TEXTURES_TEX
-    } else if (texIndex == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX &&
-        flags and (TerrainLayout.PARTICLE_FLAG or TerrainLayout.GRAYSCALE_TEXTURE_FLAG) == 0
-    ) {
-        info = info or EmissiveQuads.BLOCK_ATLAS_MATERIAL_TEX
-    }
-    return info
-}
-
-private fun directRadiance(packedMaterial: Int): Boolean =
-    TriangleRecord.featureMaterialFlags(packedMaterial) and TerrainLayout.DIRECT_RADIANCE_FLAG != 0
-
-/**
- * Calls [visit] for every glowing quad or lone triangle of [bucket], with [quads] holding its faces offset by
- * ([dx], [dy], [dz]). [visit] gets the quad or tail index, whether it is a tail, and a way to stamp its light.
- */
-private fun forEachEmitter(
-    bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float, quads: EmissiveQuads,
-    quadStart: Int = 0, tailStart: Int = 0,
-    visit: (stamp: (Int) -> Unit) -> Unit,
-) {
-    if (bucket.isEmpty) return
-    val records = bucket.quadRecords
-    val vertices = bucket.quadVertices
-    for (q in quadStart until bucket.quadCount) {
-        val rb = q * TriangleRecord.UINTS
-        val level = TriangleRecord.emission(records, rb)
-        val material = records[rb + TriangleRecord.FLAGS_WORD]
-        if (!glows(level) || directRadiance(material)) continue
-        val vb = q * DirectMaterialBucket.FLOATS_PER_QUAD
-        for (corner in 0..5) {
-            quads.recordCorner(corner, vertices, vb + corner * 3,
-                TriangleRecord.packedUv(records, rb, corner % 3, corner >= 3), dx, dy, dz)
-        }
-        quads.clear()
-        quads.pair(level, TriangleRecord.tint(records, rb), texInfo(material), emitterCutout(records, rb))
-        visit { TriangleRecord.setEmitterOrdinal(records, rb, it) }
-    }
-    val tailRecords = bucket.tailRecords
-    val tailVertices = bucket.tailVertices
-    for (t in tailStart until bucket.tailCount) {
-        val rb = t * TriangleRecord.UINTS
-        val level = TriangleRecord.emission(tailRecords, rb)
-        val material = tailRecords[rb + TriangleRecord.FLAGS_WORD]
-        if (!glows(level) || directRadiance(material)) continue
-        val vb = t * DirectMaterialBucket.FLOATS_PER_TRIANGLE
-        for (corner in 0..2) {
-            quads.recordCorner(corner, tailVertices, vb + corner * 3,
-                TriangleRecord.packedUv(tailRecords, rb, corner, false), dx, dy, dz)
-        }
-        quads.clear()
-        quads.lone(level, TriangleRecord.tint(tailRecords, rb), texInfo(material), emitterCutout(tailRecords, rb))
-        visit { TriangleRecord.setEmitterOrdinal(tailRecords, rb, it) }
-    }
-}
 
 private const val SUN_AND_MOON = 2
 internal const val SKY_OCTANTS = 1 shl 3
@@ -392,14 +112,14 @@ internal class StaticLightIds {
  * section's other lights come and go; the section's `SECTION_MAP` block lists its ids by triangle ordinal.
  */
 class StaticLightArena internal constructor(internal val ids: StaticLightIds) {
-    internal class Section(val mapBlock: BlockAllocator.Block, val lightIds: IntArray, val source: SectionLights) {
+    internal class Section(val mapBlock: BlockAllocator.Block, val lightIds: IntArray, val source: SectionEmitters) {
         val lightBase: Int get() = mapBlock.first + 1
     }
 
     internal val sections = Long2ObjectOpenHashMap<Section>()
     internal val changed = LongOpenHashSet()
 
-    internal fun replace(key: Long, lights: SectionLights): Int {
+    internal fun replace(key: Long, lights: SectionEmitters): Int {
         val previous = sections[key]
         val list = lights.lights
         if (previous != null && previous.source.lights == list) return previous.lightBase
@@ -440,6 +160,8 @@ class StaticLightArena internal constructor(internal val ids: StaticLightIds) {
 }
 
 internal const val TEX_INDEX_MASK = EmissiveQuads.GRAYSCALE_TEX - 1
+private const val HAS_PIXELS = 1 shl 6
+private const val CUTOUT_TEX = 1 shl 28
 internal const val GPU_QUAD_WORDS = 16
 internal const val GPU_PIXEL_WORDS = 3
 internal const val GPU_BAKE_WORDS = 9
@@ -453,7 +175,7 @@ internal data class SpritePixels(
     val entries: Int get() = count + 1
 
     fun bakeAt(target: IntArray, offset: Int, pool: Int) {
-        target[offset] = if (cutout) texture or EmissiveQuads.CUTOUT_TEX else texture
+        target[offset] = if (cutout) texture or CUTOUT_TEX else texture
         target[offset + 1] = size
         target[offset + 2] = x
         target[offset + 3] = y
@@ -501,7 +223,7 @@ internal object QuadPixels {
         val width = size ushr Short.SIZE_BITS
         val height = size and HALF_MASK
         target[offset + 10] = pool
-        target[offset + 11] = face.flags or EmissiveQuads.HAS_PIXELS or
+        target[offset + 11] = face.flags or HAS_PIXELS or
             (minOf(sprite.count, HALF_MASK) shl Short.SIZE_BITS)
         val a = face.uvE1
         val b = face.uvE2
@@ -579,11 +301,8 @@ class DynamicEmitters {
         var hash: Long,
     )
 
-    private val quads = EmissiveQuads()
     private val slots = LightSlots(FIRST_DYNAMIC_LIGHT, FIRST_STATIC_LIGHT)
     private val owners = Long2ObjectOpenHashMap<Entry>()
-    private val particleOwners = Long2ObjectOpenHashMap<Entry>()
-    private val seenParticleBlocks = LongOpenHashSet()
     internal val byId = Int2ObjectOpenHashMap<Entry>()
     internal val dirtyIds = IntOpenHashSet()
     internal var activeChanged = false
@@ -593,41 +312,46 @@ class DynamicEmitters {
     internal fun generation(id: Int): Int = slots.generation(id)
     internal fun drainReleased(): IntArray = slots.drainReleased()
 
-    internal fun updateSlice(
-        ownerKey: Long,
-        stream: DirectFeatureStream,
-        dx: Float,
-        dy: Float,
-        dz: Float,
-        blockX: Int,
-        blockY: Int,
-        blockZ: Int,
-        hash: Long,
-    ): Int {
-        if (!stream.sliceEmitted) {
-            remove(ownerKey)
-            return 0
-        }
-        val existing = owners[ownerKey]
-        if (existing != null && existing.hash == hash &&
-            existing.surface.origin.x == blockX && existing.surface.origin.y == blockY && existing.surface.origin.z == blockZ
-        ) {
-            stampSlice(stream.opaque, existing.id)
-            stampSlice(stream.nonOpaque, existing.id)
-            return existing.id
-        }
-        val faces = ArrayList<EmitterFace>()
-        collectSlice(stream.opaque, dx, dy, dz, faces)
-        collectSlice(stream.nonOpaque, dx, dy, dz, faces)
+    internal fun upsertOwner(ownerKey: Long, origin: BlockPos, faces: List<EmitterFace>): Int {
         if (faces.isEmpty()) {
             remove(ownerKey)
             return 0
         }
         val capped = if (faces.size <= UShort.MAX_VALUE.toInt()) faces else faces.subList(0, UShort.MAX_VALUE.toInt())
-        val id = upsert(owners, ownerKey, SurfaceLight(BlockPos(blockX, blockY, blockZ), capped), hash)
-        stampSlice(stream.opaque, id)
-        stampSlice(stream.nonOpaque, id)
-        return id
+        val hash = hashFaces(capped)
+        val existing = owners[ownerKey]
+        if (existing != null && existing.hash == hash && existing.surface.origin == origin) {
+            return existing.id
+        }
+        return upsert(ownerKey, SurfaceLight(origin, capped), hash)
+    }
+
+    private fun hashFaces(faces: List<EmitterFace>): Long {
+        var h = -0x517cc1b727220a95L
+        fun mix(v: Long) { h = ((h xor v) * -0x61c8864680b583ebL).let { it xor (it ushr 31) } }
+        mix(faces.size.toLong())
+        for (face in faces) {
+            mix(face.origin.x.toRawBits().toLong())
+            mix(face.origin.y.toRawBits().toLong())
+            mix(face.origin.z.toRawBits().toLong())
+            mix(face.e1.x.toRawBits().toLong())
+            mix(face.e1.y.toRawBits().toLong())
+            mix(face.e1.z.toRawBits().toLong())
+            mix(face.e2.x.toRawBits().toLong())
+            mix(face.e2.y.toRawBits().toLong())
+            mix(face.e2.z.toRawBits().toLong())
+            mix(face.uv.x.toRawBits().toLong())
+            mix(face.uv.y.toRawBits().toLong())
+            mix(face.uvE1.x.toRawBits().toLong())
+            mix(face.uvE1.y.toRawBits().toLong())
+            mix(face.uvE2.x.toRawBits().toLong())
+            mix(face.uvE2.y.toRawBits().toLong())
+            mix(face.emission.toRawBits().toLong())
+            mix(face.tint.toLong())
+            mix(face.texture.toLong())
+            mix(face.flags.toLong())
+        }
+        return h
     }
 
     internal fun remove(ownerKey: Long) {
@@ -635,89 +359,16 @@ class DynamicEmitters {
     }
 
     internal fun clear() {
-        if (owners.isEmpty() && particleOwners.isEmpty()) return
+        if (owners.isEmpty()) return
         owners.values.forEach { slots.free(it.id) }
-        particleOwners.values.forEach { slots.free(it.id) }
         owners.clear()
-        particleOwners.clear()
         byId.clear()
         dirtyIds.clear()
         activeChanged = true
     }
 
-    internal fun clearParticles() {
-        if (particleOwners.isEmpty()) return
-        particleOwners.values.forEach(::freeEntry)
-        particleOwners.clear()
-    }
-
-    internal fun updateParticles(bucket: DirectMaterialBucket, originX: Int, originY: Int, originZ: Int) {
-        val count = bucket.particleCount
-        if (count == 0) { clearParticles(); return }
-        val words = bucket.particleWords
-        var blocks: BlockFaces? = null
-        val anchor = BlockPos(originX, originY, originZ)
-        for (i in 0 until count) {
-            val w = i * DirectMaterialBucket.PARTICLE_WORDS
-            val emissionWord = words[w + DirectMaterialBucket.PARTICLE_EMISSION]
-            val level = java.lang.Float.float16ToFloat(emissionWord.toShort())
-            if (!glows(level)) continue
-            val px = Float.fromBits(words[w]); val py = Float.fromBits(words[w + 1]); val pz = Float.fromBits(words[w + 2])
-            val scale = Float.fromBits(words[w + 3])
-            val qx = Float.fromBits(words[w + 4]); val qy = Float.fromBits(words[w + 5])
-            val qz = Float.fromBits(words[w + 6]); val qw = Float.fromBits(words[w + 7])
-            val u0 = Float.fromBits(words[w + 8]).coerceIn(0f, 1f); val u1 = Float.fromBits(words[w + 9]).coerceIn(0f, 1f)
-            val v0 = Float.fromBits(words[w + 10]).coerceIn(0f, 1f); val v1 = Float.fromBits(words[w + 11]).coerceIn(0f, 1f)
-            val rx = (1f - 2f * (qy * qy + qz * qz)) * scale
-            val ry = (2f * (qx * qy + qw * qz)) * scale
-            val rz = (2f * (qx * qz - qw * qy)) * scale
-            val ux = (2f * (qx * qy - qw * qz)) * scale
-            val uy = (1f - 2f * (qx * qx + qz * qz)) * scale
-            val uz = (2f * (qy * qz + qw * qx)) * scale
-            val material = words[w + DirectMaterialBucket.PARTICLE_MATERIAL]
-            val tint = words[w + DirectMaterialBucket.PARTICLE_TINT]
-            val e1x = 2f * ux; val e1y = 2f * uy; val e1z = 2f * uz
-            val e2x = -2f * rx; val e2y = -2f * ry; val e2z = -2f * rz
-            val nx = e1y * e2z - e1z * e2y
-            val ny = e1z * e2x - e1x * e2z
-            val nz = e1x * e2y - e1y * e2x
-            val area = sqrt(nx * nx + ny * ny + nz * nz)
-            val du = u0 - u1; val dv = v0 - v1
-            if (!(area > 0f) || !area.isFinite() || du == 0f || dv == 0f) continue
-            val face = EmitterFace(
-                Vector3f(px + rx - ux, py + ry - uy, pz + rz - uz),
-                Vector3f(e1x, e1y, e1z), Vector3f(e2x, e2y, e2z),
-                Vector2f(u1, v1), Vector2f(0f, dv), Vector2f(du, 0f),
-                level, tint, texInfo(material), EmissiveQuads.CUTOUT,
-            )
-            val target = blocks ?: BlockFaces(anchor).also { blocks = it }
-            target.add(listOf(face)) { id ->
-                words[w + DirectMaterialBucket.PARTICLE_EMISSION] = TriangleRecord.withEmitterOrdinal(emissionWord, id)
-            }
-        }
-        val collected = blocks
-        if (collected == null) { clearParticles(); return }
-        seenParticleBlocks.clear()
-        for ((blockPos, group) in collected.groups) {
-            val key = blockPos.asLong()
-            seenParticleBlocks.add(key)
-            val faces = group.faces.map { it.relativeTo(anchor, blockPos) }
-            val capped = if (faces.size <= UShort.MAX_VALUE.toInt()) faces else faces.subList(0, UShort.MAX_VALUE.toInt())
-            val id = upsert(particleOwners, key, SurfaceLight(blockPos, capped), 0L)
-            for (stamp in group.stamps) stamp(id)
-        }
-        val iter = particleOwners.long2ObjectEntrySet().fastIterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (seenParticleBlocks.contains(entry.longKey)) continue
-            val removed = entry.value
-            iter.remove()
-            freeEntry(removed)
-        }
-    }
-
-    private fun upsert(map: Long2ObjectOpenHashMap<Entry>, key: Long, surface: SurfaceLight, hash: Long): Int {
-        val existing = map[key]
+    private fun upsert(key: Long, surface: SurfaceLight, hash: Long): Int {
+        val existing = owners[key]
         if (existing != null) {
             existing.surface = surface
             existing.hash = hash
@@ -726,7 +377,7 @@ class DynamicEmitters {
         }
         val allocated = slots.allocate()
         val entry = Entry(allocated, surface, hash)
-        map.put(key, entry)
+        owners.put(key, entry)
         byId.put(allocated, entry)
         dirtyIds.add(allocated)
         activeChanged = true
@@ -739,33 +390,36 @@ class DynamicEmitters {
         slots.free(entry.id)
         activeChanged = true
     }
+}
 
-    private fun collectSlice(
-        bucket: DirectMaterialBucket, dx: Float, dy: Float, dz: Float,
-        out: MutableList<EmitterFace>,
-    ) = forEachEmitter(bucket, dx, dy, dz, quads, bucket.sliceQuadStart, bucket.sliceTailStart) { _ ->
-        if (quads.faces.isNotEmpty()) {
-            out += quads.faces
-            quads.clear()
-        }
+class SceneLightSink : LightSink {
+    private val ids = StaticLightIds()
+    internal val terrainArena = StaticLightArena(ids)
+    internal val featureArena = StaticLightArena(ids)
+    internal val dynamicEmitters = DynamicEmitters()
+
+    override fun putTerrainSection(key: Long, emitters: SectionEmitters): Int =
+        terrainArena.replace(key, emitters)
+
+    override fun removeTerrainSection(key: Long) {
+        terrainArena.replace(key, SectionEmitters.EMPTY)
     }
 
-    private fun stampSlice(bucket: DirectMaterialBucket, id: Int) {
-        val quadStart = bucket.sliceQuadStart
-        val tailStart = bucket.sliceTailStart
-        val quadRecords = bucket.quadRecords
-        for (q in quadStart until bucket.quadCount) {
-            val rb = q * TriangleRecord.UINTS
-            if (glows(TriangleRecord.emission(quadRecords, rb)) && !directRadiance(quadRecords[rb + TriangleRecord.FLAGS_WORD])) {
-                TriangleRecord.setEmitterOrdinal(quadRecords, rb, id)
-            }
-        }
-        val tailRecords = bucket.tailRecords
-        for (t in tailStart until bucket.tailCount) {
-            val rb = t * TriangleRecord.UINTS
-            if (glows(TriangleRecord.emission(tailRecords, rb)) && !directRadiance(tailRecords[rb + TriangleRecord.FLAGS_WORD])) {
-                TriangleRecord.setEmitterOrdinal(tailRecords, rb, id)
-            }
-        }
+    override fun clearTerrain() = terrainArena.clear()
+
+    override fun putFeatureSection(key: Long, emitters: SectionEmitters): Int =
+        featureArena.replace(key, emitters)
+
+    override fun removeFeatureSection(key: Long) {
+        featureArena.replace(key, SectionEmitters.EMPTY)
     }
+
+    override fun clearFeatures() = featureArena.clear()
+
+    override fun putDynamicEmitter(ownerKey: Long, origin: BlockPos, faces: List<EmitterFace>): Int =
+        dynamicEmitters.upsertOwner(ownerKey, origin, faces)
+
+    override fun removeDynamicEmitter(ownerKey: Long) = dynamicEmitters.remove(ownerKey)
+
+    override fun clearDynamic() = dynamicEmitters.clear()
 }

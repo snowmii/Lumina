@@ -222,7 +222,7 @@ void main() {
                 }
                 STEP_LAP(STEP_DECODE);
 
-                submerged = s.submerged = r.inMedium && (submerged || (geom.flags & GEOM_INDEXED_TEXTURE) != 0u);
+                submerged = s.submerged = r.inMedium && (submerged || geometryIsIndexed(geom));
                 if (submerged) {
                     vec3 wt = waterBeerLambert(hit.t);
                     r.throughput *= wt;

@@ -1,7 +1,6 @@
 package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.backend.vulkan.VulkanFeatureSets
-import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue
@@ -146,8 +145,6 @@ fun withTestGpu(verify: (TestGpu) -> Unit) {
                 finish()
                 uploads.forEach { it.close() }
             }
-            BlasSizer.setContext(device)
-            teardown.addFirst { BlasSizer.clear() }
 
             lateinit var gpu: TestGpu
             val context = VulkanContext.fromCapturedDevice(

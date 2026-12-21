@@ -49,9 +49,11 @@ bool stepInterface(
     vec3 rawN = decodeOctDirection(rec.frame.x);
     st.coneWidth += hit.t * coneSpread;
 
-    if ((geom.flags & GEOM_INDEXED_TEXTURE) != 0u) {
-        st.throughput *= translucentTint(featureColor(rec, featureMaterialFlags(geom, rec.uvFlags.w), uv));
-        st.origin = offsetRayOrigin(outEv.hitPos, rawN, st.dir);
+    if (geometryIsIndexed(geom)) {
+        uint matFlags = featureMaterialFlags(rec.uvFlags.w);
+        vec3 pushN = (matFlags & GEOM_PARTICLE) != 0u ? st.dir : rawN;
+        st.throughput *= translucentTint(featureColor(rec, matFlags, uv));
+        st.origin = offsetRayOrigin(outEv.hitPos, pushN, st.dir);
         return aliveThroughput(st.throughput);
     }
 
@@ -185,7 +187,7 @@ vec3 shadowTransmittance(
         uint flags = rec.uvFlags.w;
 
         if (isFeature) {
-            uint mf = featureMaterialFlags(geom, flags);
+            uint mf = featureMaterialFlags(flags);
             vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
             vec4 c = featureColor(rec, mf, uv);
             if ((mf & GEOM_PARTICLE) == 0u && (flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {

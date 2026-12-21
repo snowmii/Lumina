@@ -1,8 +1,8 @@
 package me.snowmii.lumina.scene.terrain
 
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.materials.AtlasAlphaMask
+import me.snowmii.lumina.scene.MeshBucket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.random.Random
@@ -97,7 +97,7 @@ class OpacityMicromapDataTest {
             val layer = if (i == 2) TriangleRecord.LAYER_TRANSLUCENT else TriangleRecord.LAYER_CUTOUT
             writeRecord(attrs, i * TriangleRecord.UINTS, layer)
         }
-        val fallback = SectionAccelArrays(FloatArray(27), attrs, 0, 3)
+        val fallback = MeshBucket(FloatArray(27), attrs, 0, 3)
         val opacity = OpacityMicromapData.bake(fallback,
             mask { x, _ -> if (x < 8) 255 else 0 }, DEVICE_MAX_LEVEL)
         assertEquals(OpacityMicromapData.UNKNOWN, opacity.indices[2], "translucent glass")
@@ -107,7 +107,7 @@ class OpacityMicromapDataTest {
     fun uniformOnlyPacketsSkipOpacityMicromaps() {
         val attrs = IntArray(TriangleRecord.UINTS)
         writeRecord(attrs, 0, TriangleRecord.LAYER_CUTOUT)
-        val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
+        val fallback = MeshBucket(FloatArray(9), attrs, 0, 1)
         for (alpha in listOf(0, 255, 256)) {
             assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(fallback, mask { _, _ -> alpha }, DEVICE_MAX_LEVEL))
         }
@@ -118,7 +118,7 @@ class OpacityMicromapDataTest {
         val attrs = IntArray(TriangleRecord.UINTS).apply {
             writeRecord(this, 0, TriangleRecord.LAYER_CUTOUT)
         }
-        val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
+        val fallback = MeshBucket(FloatArray(9), attrs, 0, 1)
         val atlas = mask { x, _ -> if (x < 8) 255 else 0 }
         Executors.newFixedThreadPool(4).use { workers ->
             val start = CountDownLatch(1)
@@ -148,8 +148,8 @@ class OpacityMicromapDataTest {
             TriangleRecord.write(this, 0, TriangleRecord.LAYER_CUTOUT, 1f, 1f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
             TriangleRecord.write(this, TriangleRecord.UINTS, TriangleRecord.LAYER_CUTOUT, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f)
         }
-        val first = OpacityMicromapData.bake(SectionAccelArrays(FloatArray(9), firstAttrs, 0, 1), atlas, DEVICE_MAX_LEVEL)
-        val second = OpacityMicromapData.bake(SectionAccelArrays(FloatArray(18), secondAttrs, 0, 2), atlas, DEVICE_MAX_LEVEL)
+        val first = OpacityMicromapData.bake(MeshBucket(FloatArray(9), firstAttrs, 0, 1), atlas, DEVICE_MAX_LEVEL)
+        val second = OpacityMicromapData.bake(MeshBucket(FloatArray(18), secondAttrs, 0, 2), atlas, DEVICE_MAX_LEVEL)
 
         assertEquals(0, first.indices[0])
         assertEquals(1, first.layout.requiredTriangles)

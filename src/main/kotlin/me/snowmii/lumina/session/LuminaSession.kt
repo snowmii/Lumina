@@ -16,13 +16,14 @@ import me.snowmii.lumina.display.ExposureState
 import me.snowmii.lumina.display.HdrDisplay
 import me.snowmii.lumina.display.OverlayDepth
 import me.snowmii.lumina.display.PostProcessPass
-import me.snowmii.lumina.engine.accel.TerrainAccel
-import me.snowmii.lumina.engine.accel.features.FeatureCapture
-import me.snowmii.lumina.engine.accel.features.FeatureScene
-import me.snowmii.lumina.engine.accel.features.FeatureShapes
-import me.snowmii.lumina.engine.accel.terrain.TerrainSections
+import me.snowmii.lumina.scene.TerrainAccel
+import me.snowmii.lumina.scene.features.FeatureCapture
+import me.snowmii.lumina.scene.features.FeatureScene
+import me.snowmii.lumina.scene.features.FeatureShapes
+import me.snowmii.lumina.scene.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
+import me.snowmii.lumina.engine.gi.SceneLightSink
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.EmissiveSprites
@@ -64,9 +65,10 @@ internal fun effectiveEyeInView(
 ): Vector3f = scratch.set(baseProjection).invert().mul(renderedProjection).invert().transformPosition(target.set(0f, 0f, 0f))
 
 class LuminaSession : DisplayFrameSource, AutoCloseable {
+    private val lightSink = SceneLightSink()
     private val featureCapture = FeatureCapture()
-    private val terrain = TerrainSections()
-    private val features = FeatureScene(terrain.lightArena.ids)
+    private val terrain = TerrainSections(lightSink)
+    private val features = FeatureScene(lightSink)
     private val mc get() = Minecraft.getInstance()
     private var frameIndex = 0
     var tracedLastFrame = false
@@ -336,7 +338,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             textureArray?.retireClosedViews()?.let(features::retireTextures)
             textureArray?.pollPendingUploads()?.let(features::retireTextures)
             TerrainAccel.readRequests(terrain)
-            FrameInstrumentation.cpu(FrameInstrumentation.Zone.UPLOAD).use { terrain.update(cameraPosition) }
+            FrameInstrumentation.cpu(FrameInstrumentation.Zone.UPLOAD).use { terrain.update(cameraPosition, TerrainAccel.maxMicromapLevel()) }
             textureArray?.let { featureCapture.frame(mc, cameraPosition, it) }
         } else null
 
@@ -359,6 +361,8 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                 terrain, cameraPosition, renderDistanceBlocks,
                 features = features, capture = capture,
                 worldFeaturesVisible = ReferenceScenario.worldFeaturesVisible,
+                textureUsed = HardwarePathTracer.textureUsed(),
+                textureCapacity = HardwarePathTracer.textureCapacity(),
             )
         }
         val anchor = TerrainAccel.worldAnchor()
@@ -406,8 +410,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                         russianRoulette = LuminaConfig.russianRoulette,
                         specularReprojection = if (upscaling) DLSSIntegration.specularReprojection() else null,
                         neeAtScene = terrain,
-                        featureLightArena = features.lightArena,
-                        dynamicEmitters = features.dynamicEmitters,
+                        lights = lightSink,
                         featureTextureSize = features.textureSize,
                         closedFeatureTextures = features.drainClosedTextures(),
                         visualRevision = TerrainAccel.visualRevision(),
@@ -503,16 +506,6 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         if (level == null || mc.level !== level) return
         val immutable = pos.immutable()
         whenLive { features.onBlockEvent(immutable) }
-    }
-
-    fun markEntityChanged(level: ClientLevel?, entityId: Int) {
-        if (level == null || mc.level !== level) return
-        whenLive { features.onEntityWake(entityId) }
-    }
-
-    fun markMapDataChanged(level: ClientLevel?, mapId: Int) {
-        if (level == null || mc.level !== level) return
-        whenLive { features.onMapDataChanged(mapId) }
     }
 
     fun loadColumn(level: ClientLevel, x: Int, z: Int) = whenLive {

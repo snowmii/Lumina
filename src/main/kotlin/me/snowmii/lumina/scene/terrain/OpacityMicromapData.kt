@@ -1,8 +1,8 @@
 package me.snowmii.lumina.scene.terrain
 
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.materials.AtlasAlphaMask
+import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.vk.accel.MICROMAP_TRIANGLE_BYTES
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleExtension
@@ -139,10 +139,10 @@ internal class OpacityMicromapData(
         const val CUTOUT_OPACITY = 128
         val EMPTY = OpacityMicromapData(IntArray(0), OpacityLayout.EMPTY)
 
-        fun bake(accel: SectionAccelArrays, mask: AtlasAlphaMask, maxLevel: Int): OpacityMicromapData {
-            if (accel.nonOpaqueTriCount == 0) return EMPTY
-            val geometries = accel.geometries
-            val indices = IntArray(accel.triangleCount) { UNKNOWN }
+        fun bake(mesh: MeshBucket, mask: AtlasAlphaMask, maxLevel: Int): OpacityMicromapData {
+            if (mesh.nonOpaqueTriCount == 0) return EMPTY
+            val geometries = mesh.geometries
+            val indices = IntArray(mesh.triangleCount) { UNKNOWN }
             val localCache = HashMap<UvTriangle, AtlasOpacityRegistry.Entry>()
             val probe = UvTriangle()
             val registry = AtlasOpacityRegistry.forMask(mask, maxLevel)
@@ -157,11 +157,11 @@ internal class OpacityMicromapData(
                     continue
                 }
                 repeat(geometry.triangleCount) {
-                    val offset = accel.recordOffset(primitive)
-                    val flags = TriangleRecord.flags(accel.attrs, offset)
+                    val offset = mesh.recordOffset(primitive)
+                    val flags = TriangleRecord.flags(mesh.records, offset)
                     if (flags and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT) {
                         enabled[g] = true
-                        probe.read(accel.attrs, offset, accel.sharedSecond(primitive))
+                        probe.read(mesh.records, offset, mesh.sharedSecond(primitive))
                         val entry = localCache[probe] ?: registry.lookup(probe).also { localCache[probe.copy()] = it }
                         indices[primitive] = entry.index
                         if (entry.index >= 0) {

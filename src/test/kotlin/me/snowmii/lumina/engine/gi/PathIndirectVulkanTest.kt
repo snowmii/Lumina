@@ -5,18 +5,19 @@ import me.snowmii.lumina.gi.PathTraceDescriptorSet
 import me.snowmii.lumina.gi.StorageBufferBinding
 import me.snowmii.lumina.vk.commands.ResizableImage
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.engine.accel.RasterInputs
-import me.snowmii.lumina.engine.accel.StationaryWorldAnchor
-import me.snowmii.lumina.engine.accel.AccelBuilder
-import me.snowmii.lumina.engine.accel.features.FeatureScene
-import me.snowmii.lumina.engine.accel.terrain.MeshResult
-import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.accel.terrain.SectionState
-import me.snowmii.lumina.engine.accel.terrain.TerrainSections
-import me.snowmii.lumina.engine.accel.terrain.packSectionBuild
+import me.snowmii.lumina.scene.RasterInputs
+import me.snowmii.lumina.scene.StationaryWorldAnchor
+import me.snowmii.lumina.scene.AccelBuilder
+import me.snowmii.lumina.scene.features.FeatureScene
+import me.snowmii.lumina.scene.terrain.MeshResult
+import me.snowmii.lumina.scene.MeshBucketBuilder
+import me.snowmii.lumina.scene.NoOpLightSink
+import me.snowmii.lumina.scene.terrain.SectionState
+import me.snowmii.lumina.scene.terrain.TerrainSections
+import me.snowmii.lumina.scene.terrain.packSectionBuild
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.memoryBarrier
@@ -165,10 +166,10 @@ class PathIndirectVulkanTest {
             VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT or VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
         )
 
-        fun buildFloorSection(camera: Vec3, geometry: PackedTrianglesBuilder.() -> Unit): Pair<Long, me.snowmii.lumina.engine.accel.TerrainAccel.Bindings> {
+        fun buildFloorSection(camera: Vec3, geometry: MeshBucketBuilder.() -> Unit): Pair<Long, me.snowmii.lumina.scene.TerrainAccel.Bindings> {
             val gpuAccel = AccelBuilder(context).also { cleanup.addFirst { it.close() } }
-            val sections = TerrainSections()
-            val features = FeatureScene(sections.lightArena.ids)
+            val sections = TerrainSections(NoOpLightSink)
+            val features = FeatureScene(NoOpLightSink)
             val floorSection = SectionPos.asLong(0, 0, 0)
             sections.refresh(floorSection, onlyAir = false)
             val anchor = StationaryWorldAnchor.at(0.0, 0.0, 0.0)
@@ -176,14 +177,14 @@ class PathIndirectVulkanTest {
             gpuAccel.readRequests(sections)
             sections.acceptResults()
             assertTrue(gpuAccel.update(sections, anchor, camera, features))
-            val packed = PackedTrianglesBuilder(6).apply(geometry).borrowHw()
+            val mesh = MeshBucketBuilder(6).apply(geometry).build()
             val section = requireNotNull(sections.section(floorSection))
             sections.requestHit(section.slot, sections.sceneRevision)
             gpuAccel.resources.reclaimCompleted()
             gpuAccel.readRequests(sections)
             sections.acceptResults()
             assertTrue(gpuAccel.update(sections, anchor, camera, features))
-            sections.post(MeshResult(floorSection, section.request, packSectionBuild(floorSection, packed)))
+            sections.post(MeshResult(floorSection, section.request, packSectionBuild(floorSection, mesh)))
             gpuAccel.resources.reclaimCompleted()
             gpuAccel.readRequests(sections)
             sections.acceptResults()
@@ -198,7 +199,7 @@ class PathIndirectVulkanTest {
 
         fun prepareFrame(
             cmd: VkCommandBuffer,
-            bindings: me.snowmii.lumina.engine.accel.TerrainAccel.Bindings,
+            bindings: me.snowmii.lumina.scene.TerrainAccel.Bindings,
             view: Matrix4f,
             cameraOffset: Vec3,
             frameSeed: Int,
@@ -321,15 +322,15 @@ class PathIndirectVulkanTest {
                 val colors = FloatArray(12) { 1f }
                 appendQuad(
                     floatArrayOf(0f, 0f, 0f, 0f, 0f, 16f, 16f, 0f, 16f, 16f, 0f, 0f),
-                    uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                    uv, colors, true, false, 0f, false, false, 0, 0,
                 )
                 appendQuad(
                     floatArrayOf(0f, 8f, 0f, 8f, 8f, 0f, 8f, 8f, 16f, 0f, 8f, 16f),
-                    uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                    uv, colors, true, false, 0f, false, false, 0, 0,
                 )
                 appendQuad(
                     floatArrayOf(7f, 2f, 0f, 7f, 2f, 16f, 16f, 2f, 16f, 16f, 2f, 0f),
-                    uv, colors, false, true, 0f, 0, false, false, 0, 0,
+                    uv, colors, false, true, 0f, false, false, 0, 0,
                 )
             }
 
@@ -391,15 +392,15 @@ class PathIndirectVulkanTest {
                 val colors = FloatArray(12) { 1f }
                 appendQuad(
                     floatArrayOf(0f, 1f, 0f, 0f, 1f, 16f, 16f, 1f, 16f, 16f, 1f, 0f),
-                    uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                    uv, colors, true, false, 0f, false, false, 0, 0,
                 )
                 appendQuad(
                     floatArrayOf(0f, 8f, 0f, 8f, 8f, 0f, 8f, 8f, 16f, 0f, 8f, 16f),
-                    uv, colors, true, false, 0f, 0, false, false, 0, 0,
+                    uv, colors, true, false, 0f, false, false, 0, 0,
                 )
                 appendQuad(
                     floatArrayOf(7f, 2f, 0f, 7f, 2f, 16f, 16f, 2f, 16f, 16f, 2f, 0f),
-                    uv, colors, false, true, 0f, 0, false, false, 0, 0,
+                    uv, colors, false, true, 0f, false, false, 0, 0,
                 )
             }
 

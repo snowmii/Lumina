@@ -187,8 +187,8 @@ vec3 snapReliefPosition(TriangleRecord rec, vec3 pos, vec3 dir) {
 }
 
 void applyParticleSurface(GeometryInfo geom, uint flags, float emStr, inout Surface s) {
-    if ((geom.flags & GEOM_INDEXED_TEXTURE) == 0u) return;
-    if ((featureMaterialFlags(geom, flags) & GEOM_PARTICLE) == 0u) return;
+    if (!geometryIsIndexed(geom)) return;
+    if ((featureMaterialFlags(flags) & GEOM_PARTICLE) == 0u) return;
     s.geometricNormal = vec3(0.0, 1.0, 0.0);
     s.shadingNormal = vec3(0.0, 1.0, 0.0);
     s.outgoing.y = abs(s.outgoing.y);

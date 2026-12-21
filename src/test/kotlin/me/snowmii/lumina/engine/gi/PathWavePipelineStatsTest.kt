@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory

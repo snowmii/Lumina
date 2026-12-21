@@ -4,8 +4,17 @@
 
 layout(local_size_x = 64) in;
 
-struct GeometryInfo { uint64_t recordsAddress; uint textureIndex, lightBase, quadCount, flags; };
-struct SlotRow { int blockX, blockY, blockZ; uint customIndexAndMask; uint64_t blas; GeometryInfo geometry[2]; };
+const uint CUSTOM_INDEX_FEATURE_FLAG = 1u << 23;
+const uint CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1u;
+
+struct GeometryInfo { uint64_t recordsAddress; uint lightBase, quadCountAndFlags; };
+struct SlotRow {
+    int blockX, blockY, blockZ;
+    uint customIndexAndMask;
+    uint64_t blas;
+    uint geomCount, _pad;
+    GeometryInfo geometry[2];
+};
 struct Instance { vec4 transform[3]; uint customIndexAndMask, sbtOffsetAndFlags; uint64_t blas; };
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Rows { SlotRow rows[]; };
@@ -18,18 +27,19 @@ layout(push_constant) uniform InstancePass {
     Instances target;
     Geometries table;
     int anchorX, anchorY, anchorZ;
-    uint terrainCount, featureCount;
+    uint terrainCount, featureCount, terrainGeomCount;
 };
 
 void main() {
     uint slot = gl_GlobalInvocationID.x;
     if (slot >= terrainCount + featureCount) return;
-    SlotRow row = slot < terrainCount ? terrainRows.rows[slot] : featureRows.rows[slot - terrainCount];
+    bool isFeature = slot >= terrainCount;
+    SlotRow row = isFeature ? featureRows.rows[slot - terrainCount] : terrainRows.rows[slot];
     vec3 offset = vec3(row.blockX - anchorX, row.blockY - anchorY, row.blockZ - anchorZ);
-    uint geometries = uint(row.geometry.length());
-    uint word = row.customIndexAndMask + slot * geometries;
+    uint base = (row.customIndexAndMask & CUSTOM_INDEX_GEOM_MASK) + (isFeature ? terrainGeomCount : 0u);
+    uint word = (row.customIndexAndMask & ~CUSTOM_INDEX_GEOM_MASK) | base;
     target.instances[slot] = Instance(
         vec4[3](vec4(1.0, 0.0, 0.0, offset.x), vec4(0.0, 1.0, 0.0, offset.y), vec4(0.0, 0.0, 1.0, offset.z)),
         word, 0u, row.blas);
-    for (uint g = 0u; g < geometries; g++) table.geometry[slot * geometries + g] = row.geometry[g];
+    for (uint g = 0u; g < row.geomCount; g++) table.geometry[base + g] = row.geometry[g];
 }

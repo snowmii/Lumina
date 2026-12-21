@@ -9,7 +9,8 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.scene.SurfaceLight
+import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
@@ -135,9 +136,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun prepare(command: VkCommandBuffer, frame: PathTraceFrame, skyChanged: Boolean): Long {
-        val terrainArena = frame.neeAtScene.lightArena
-        val featureArena = frame.featureLightArena
-        val emitters = frame.dynamicEmitters
+        val terrainArena = frame.lights.terrainArena
+        val featureArena = frame.lights.featureArena
+        val emitters = frame.lights.dynamicEmitters
         val ids = terrainArena.ids
         val slots = ids.slots
         check(featureArena.ids === ids) { "Static arenas must share one StaticLightIds" }

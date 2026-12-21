@@ -7,10 +7,10 @@ import me.snowmii.lumina.gi.PathTraceDescriptorSet
 import me.snowmii.lumina.gi.StorageBufferBinding
 import me.snowmii.lumina.vk.commands.ResizableImage
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.engine.accel.RasterInputs
+import me.snowmii.lumina.scene.RasterInputs
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.tlasSizes

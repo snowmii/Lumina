@@ -4,7 +4,7 @@ import me.snowmii.lumina.debug.CaptureKey
 import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.debug.overlay.DebugOverlay
-import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.scene.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.session.LuminaSession

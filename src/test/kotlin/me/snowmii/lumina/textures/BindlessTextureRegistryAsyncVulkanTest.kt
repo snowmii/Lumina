@@ -2,8 +2,8 @@ package me.snowmii.lumina.textures
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.textures.CompositeTextureData
 import me.snowmii.lumina.textures.PatchedTextureSpec

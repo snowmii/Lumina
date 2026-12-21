@@ -6,7 +6,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import me.snowmii.lumina.engine.accel.terrain.RayOnlySectionCompiler;
+import me.snowmii.lumina.scene.terrain.RayOnlySectionCompiler;
 import me.snowmii.lumina.scene.terrain.TerrainBlockRules;
 import me.snowmii.lumina.scene.terrain.TerrainLayerOutput;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;

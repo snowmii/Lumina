@@ -13,13 +13,13 @@ import me.snowmii.lumina.setting.WaterNormalMode
 import me.snowmii.lumina.engine.water.WaveSpectrum
 import me.snowmii.lumina.debug.GpuCaptureSettings
 import me.snowmii.lumina.debug.FrameInstrumentation
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.gi.PathTraceDescriptorSet
 import me.snowmii.lumina.gi.StorageBufferBinding
 import me.snowmii.lumina.frame.Skylight
-import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.scene.TerrainAccel
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.MAX_RELIEF_DEPTH
 import me.snowmii.lumina.materials.UNPACKED_GRID_SHIFT

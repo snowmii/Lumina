@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.accessor;
 
-import me.snowmii.lumina.engine.accel.features.ParticleLayerReader;
-import me.snowmii.lumina.engine.accel.features.ParticleStorageReader;
+import me.snowmii.lumina.scene.features.ParticleLayerReader;
+import me.snowmii.lumina.scene.features.ParticleStorageReader;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 import org.spongepowered.asm.mixin.Final;

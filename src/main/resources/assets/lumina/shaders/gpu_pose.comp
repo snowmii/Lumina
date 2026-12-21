@@ -108,14 +108,9 @@ void main() {
             outPos.words[w + 2u] = pt.z;
         }
         uint flags = 2u | p.material;
-        uint first = idx * 2u;
-        outRec.records[first] = TriangleRecord(
+        outRec.records[idx] = TriangleRecord(
             uvec4(uvs.xyz, flags),
-            uvec4(encodeNormal(corners[0], corners[1], corners[2]), 0u, p.tint, p.emission)
-        );
-        outRec.records[first + 1u] = TriangleRecord(
-            uvec4(uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI),
-            uvec4(encodeNormal(corners[2], corners[3], corners[0]), 0u, p.tint, p.emission)
+            uvec4(0u, 0u, p.tint, p.emission)
         );
         return;
     }
@@ -144,10 +139,8 @@ void main() {
     }
     uint flags = pl.flags;
     uint tangent = encodeTangent(p[0], p[1], p[2], f.uvs.xyz, flags);
-    uint first = face * 2u;
-    pl.records.records[first] = TriangleRecord(uvec4(f.uvs.xyz, flags), uvec4(encodeNormal(p[0], p[1], p[2]), tangent, pl.tint, pl.emission));
-    pl.records.records[first + 1u] = TriangleRecord(
-        uvec4(f.uvs.zwx, flags | TRI_FLAG_QUAD_SECOND_TRI),
-        uvec4(encodeNormal(p[2], p[3], p[0]), tangent, pl.tint, pl.emission)
+    pl.records.records[face] = TriangleRecord(
+        uvec4(f.uvs.xyz, flags),
+        uvec4(encodeNormal(p[0], p[1], p[2]), tangent, pl.tint, pl.emission)
     );
 }

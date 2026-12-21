@@ -13,10 +13,11 @@ layout(set = 0, binding = 6) uniform sampler tracerTextureSampler;
 layout(set = 1, binding = 0) uniform texture2D textures[];
 layout(buffer_reference, std430, buffer_reference_align = 32) readonly buffer TriangleRecordBuffer { TriangleRecord records[]; };
 
-struct GeometryInfo { uvec2 recordsAddress; uint textureIndex, lightBase, quadCount, flags; };
+struct GeometryInfo { uvec2 recordsAddress; uint lightBase, quadCountAndFlags; };
 layout(std430, set = 0, binding = 7) readonly buffer GeometryTable { GeometryInfo geometry[]; };
 
-const uint GEOM_INDEXED_TEXTURE = 1u, GEOM_VERTEX_ALPHA = 2u, GEOM_GRAYSCALE = 4u, GEOM_MATERIAL_TEXTURES = 8u, GEOM_PARTICLE = 16u;
+const uint GEOM_INDEXED_TEXTURE_BIT = 1u << 31, GEOM_QUAD_COUNT_MASK = GEOM_INDEXED_TEXTURE_BIT - 1u;
+const uint GEOM_VERTEX_ALPHA = 2u, GEOM_GRAYSCALE = 4u, GEOM_MATERIAL_TEXTURES = 8u, GEOM_PARTICLE = 16u;
 const uint CUSTOM_INDEX_FEATURE_FLAG = 1u << 23, CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1u;
 const uint INSTANCE_MASK_PROXY = 0x20u, INSTANCE_MASK_BOUNCE = 0xFFu & ~INSTANCE_MASK_PROXY;
 const uint INSTANCE_MASK_VIEWER = 0x80u, INSTANCE_MASK_CAMERA = 0xFFu & ~INSTANCE_MASK_VIEWER;
@@ -24,9 +25,11 @@ const float VISIBLE_ALPHA = 0.01, CUTOUT_ALPHA = 0.5, FEATURE_OPAQUE_ALPHA = 127
 // Pure water absorption per metre (one block) at 650/550/450 nm, Pope & Fry 1997.
 const vec3 WATER_ABSORPTION = vec3(0.340, 0.0565, 0.00922);
 
+bool geometryIsIndexed(GeometryInfo geom) { return (geom.quadCountAndFlags & GEOM_INDEXED_TEXTURE_BIT) != 0u; }
+uint geometryQuadCount(GeometryInfo geom) { return geom.quadCountAndFlags & GEOM_QUAD_COUNT_MASK; }
 vec4 blockTexel(vec2 uv) { return textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0); }
 vec3 waterBeerLambert(float dist) { return exp(-WATER_ABSORPTION * max(dist, 0.0)); }
-uint featureMaterialFlags(GeometryInfo geom, uint f) { return geom.flags | ((f >> TRI_FEATURE_MATERIAL_SHIFT) & TRI_FEATURE_MATERIAL_MASK); }
+uint featureMaterialFlags(uint f) { return (f >> TRI_FEATURE_MATERIAL_SHIFT) & TRI_FEATURE_MATERIAL_MASK; }
 
 vec4 featureTexel(uint flags, uint matFlags, vec2 uv) {
     vec4 t = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler)), uv, 0.0);
@@ -40,7 +43,7 @@ vec4 featureColor(TriangleRecord rec, uint matFlags, vec2 uv) {
 }
 
 TriangleRecord loadTriangleRecord(GeometryInfo geom, uint prim, out bool sharedSecond) {
-    uint idx = recordIndexOf(prim, geom.quadCount, sharedSecond);
+    uint idx = recordIndexOf(prim, geometryQuadCount(geom), sharedSecond);
     TriangleRecord rec = TriangleRecordBuffer(packUint2x32(geom.recordsAddress)).records[idx];
     rec.uvFlags = adjustUvFlags(rec.uvFlags, sharedSecond);
     return rec;

@@ -143,7 +143,7 @@ void main() {
                 r.dir, footprint, ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, true, emStr
             );
             applyParticleSurface(geom, rec.uvFlags.w, emStr, s);
-            s.submerged = r.inMedium && (s.submerged || (geom.flags & GEOM_INDEXED_TEXTURE) != 0u);
+            s.submerged = r.inMedium && (s.submerged || geometryIsIndexed(geom));
             if (!debugMode && s.submerged) r.throughput *= waterBeerLambert(hitT);
 
             if (writeGuides) {

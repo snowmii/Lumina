@@ -20,8 +20,8 @@ vec3 orientNormalToView(vec3 n, vec3 gn, vec3 wo) {
 }
 
 uint resolveMaterialTexture(GeometryInfo geom, uint flags) {
-    if ((geom.flags & GEOM_INDEXED_TEXTURE) == 0u) return 0u;
-    uint texIdx = flags >> TRI_FEATURE_TEXTURE_SHIFT, matFlags = featureMaterialFlags(geom, flags);
+    if (!geometryIsIndexed(geom)) return 0u;
+    uint texIdx = flags >> TRI_FEATURE_TEXTURE_SHIFT, matFlags = featureMaterialFlags(flags);
     if ((matFlags & GEOM_MATERIAL_TEXTURES) != 0u) return texIdx + 1u;
     return (texIdx == 0u && (matFlags & (GEOM_PARTICLE | GEOM_GRAYSCALE)) == 0u) ? 0u : NO_MATERIAL_TEXTURE;
 }
@@ -47,7 +47,7 @@ vec3 decodeEmissionOnly(
 ) {
     TriangleRecord rec = loadTriangleRecord(geom, prim);
     uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
-    bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u;
+    bool isFeature = geometryIsIndexed(geom);
     submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
     float lightScale = max(cameraOffset.w, 0.0), level = unpackHalf2x16(rec.frame.w).x;
     if (lightScale <= 0.0 || ((matTex == 0u || matTex == NO_MATERIAL_TEXTURE) && level <= 0.0)) return vec3(0.0);
@@ -69,7 +69,7 @@ vec3 decodeEmissionOnly(
     float atlasEm = sm.mapped ? sm.props.g : 1.0;
     float strength = emissionStrengthOf(atlasEm, level, lightScale);
     if (strength <= EMISSION_MIN) return vec3(0.0);
-    vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0) : featureTexel(flags, featureMaterialFlags(geom, flags), uv);
+    vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0) : featureTexel(flags, featureMaterialFlags(flags), uv);
     return texelEmission(texel, unpackUnorm4x8(rec.frame.z).rgb, strength);
 }
 
@@ -85,8 +85,8 @@ Surface decodeSurface(
     bool frontFace = dot(rawN, outgoing) >= 0.0;
     vec3 lidN = frontFace ? rawN : -rawN;
     uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
-    bool isFeature = (geom.flags & GEOM_INDEXED_TEXTURE) != 0u, submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
-    uint matFlags = isFeature ? featureMaterialFlags(geom, flags) : geom.flags;
+    bool isFeature = geometryIsIndexed(geom), submerged = !isFeature && (flags & TRI_FLAG_SUBMERGED) != 0u;
+    uint matFlags = isFeature ? featureMaterialFlags(flags) : 0u;
 
     float lod = 0.0;
     vec4 texel;
@@ -119,7 +119,7 @@ Surface decodeSurface(
     uint pProps = uint(round(props.a * 255.0)), metalCode = uint(round(props.b * 255.0));
     bool porosityKind = (pProps & 128u) != 0u, isMetal = metalCode >= 230u;
     float pAmt = float(pProps & 63u) / 63.0;
-    bool thin = !isFeature && (flags & TRI_FLAG_THIN) != 0u && (samplingInfo.x & 4) != 0;
+    bool thin = !isFeature && (flags & TRI_LAYER_MASK) != TRI_LAYER_TRANSLUCENT && (flags & TRI_FLAG_THIN) != 0u && (samplingInfo.x & 4) != 0;
     Material mat = Material(
         normalAo.a < 0.999 ? baseColor * clamp(normalAo.a, 0.15, 1.0) : baseColor,
         matTex == NO_MATERIAL_TEXTURE ? vec3(0.04) : clamp(decodeMetalF0(metalCode, baseColor), 0.0, 1.0),

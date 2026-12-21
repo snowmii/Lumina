@@ -1,18 +1,19 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.scene.EmissiveQuads
+import me.snowmii.lumina.scene.EmitterFace
+import me.snowmii.lumina.scene.MeshBucketBuilder
+import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
-import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
-import me.snowmii.lumina.engine.accel.features.FeatureMaterial
-import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
-import me.snowmii.lumina.engine.accel.terrain.cornerRainReach
-import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
+import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
+import org.joml.Vector2f
+import org.joml.Vector3f
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FlatLightCatalogTest {
@@ -20,11 +21,11 @@ class FlatLightCatalogTest {
     private val uv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
     private val colors = FloatArray(12) { 1f }
 
-    private fun PackedTrianglesBuilder.face(x: Int, y: Float = 1f, z: Int = 0) {
+    private fun MeshBucketBuilder.face(x: Int, y: Float = 1f, z: Int = 0) {
         val a = x.toFloat()
         val c = z.toFloat()
         appendQuad(floatArrayOf(a, y, c, a, y, c + 1f, a + 1f, y, c + 1f, a + 1f, y, c),
-            uv, colors, opaque = true, translucent = false, emissionLevel = 2f, cellIndex = 0,
+            uv, colors, opaque = true, translucent = false, emissionLevel = 2f,
             cutout = false, thin = false, faceFlags = 0, cornerRainReach = 0)
     }
 
@@ -33,23 +34,23 @@ class FlatLightCatalogTest {
     private fun StaticLightArena.lightIds(key: Long = section) = sections[key]!!.lightIds.toList()
 
     private fun lightsAt(vararg xs: Int) =
-        SectionLights.collect(section, packHwSectionAccel(PackedTrianglesBuilder().apply { xs.forEach { face(it) } }.borrowHw()))
+        SectionEmitters.collect(section, MeshBucketBuilder().apply { xs.forEach { face(it) } }.build())
 
     @Test
     fun eachGlowingBlockIsOneLightItsTrianglesPointAt() {
-        val builder = PackedTrianglesBuilder()
+        val builder = MeshBucketBuilder()
         for (x in 0..2) builder.face(x)
         builder.face(0, 0.5f)
-        val accel = packHwSectionAccel(builder.borrowHw())
-        val lights = SectionLights.collect(section, accel)
+        val mesh = builder.build()
+        val lights = SectionEmitters.collect(section, mesh)
         val origin = SectionPos.of(section).origin()
         assertEquals((0..2).map { origin.offset(it, 0, 0) }, lights.lights.map { it.origin })
         assertEquals(listOf(2, 1, 1), lights.lights.map { it.quadCount })
 
         arena().replace(section, lights)
         val expected = listOf(0, 0, 1, 1, 2, 2, 0, 0)
-        for (triangle in 0 until accel.triangleCount) {
-            val ordinal = TriangleRecord.emitterOrdinal(accel.attrs, accel.recordOffset(triangle))
+        for (triangle in 0 until mesh.triangleCount) {
+            val ordinal = TriangleRecord.emitterOrdinal(mesh.records, mesh.recordOffset(triangle))
             assertEquals(expected[triangle], ordinal - 1)
         }
     }
@@ -84,12 +85,12 @@ class FlatLightCatalogTest {
         val lights = lightsAt(0)
         arena.replace(section, lights)
         val id = arena.lightIds().single()
-        arena.replace(section, SectionLights.EMPTY)
+        arena.replace(section, SectionEmitters.EMPTY)
         assertContentEquals(intArrayOf(id), ids.slots.drainReleased())
         assertContentEquals(intArrayOf(), ids.slots.drainReleased())
 
         arena.replace(section, lights)
-        arena.replace(section, SectionLights.EMPTY)
+        arena.replace(section, SectionEmitters.EMPTY)
         arena.replace(section + 1, lights)
         assertEquals(id, arena.lightIds(section + 1).single())
         assertContentEquals(intArrayOf(), ids.slots.drainReleased())
@@ -136,30 +137,18 @@ class FlatLightCatalogTest {
     @Test
     fun featureSectionOrdinalsStayStampedByCollectAcrossRebuilds() {
         val arena = arena()
-        val sink = DirectFeatureSink()
-        fun emit(stream: DirectFeatureStream, vararg xs: Float) {
-            stream.clear()
-            sink.beginOwner(stream)
-            val v = sink.select(FeatureMaterial(3, cutout = false), emissionLevel = 2f)
-            for (x in xs) {
-                v.addVertex(x, 1f, 0f).setUv(0f, 0f)
-                v.addVertex(x, 1f, 1f).setUv(0f, 1f)
-                v.addVertex(x + 1f, 1f, 1f).setUv(1f, 1f)
-                v.addVertex(x + 1f, 1f, 0f).setUv(1f, 0f)
-            }
-            sink.flush()
-        }
+        fun emit(vararg xs: Int) = MeshBucketBuilder().apply { xs.forEach { face(it) } }.build()
 
-        val initial = DirectFeatureStream().also { emit(it, 0f, 2f, 4f) }
-        val initialLights = SectionLights.collect(section, initial)
+        val initial = emit(0, 2, 4)
+        val initialLights = SectionEmitters.collect(section, initial)
         arena.replace(section, initialLights)
         assertEquals(3, initialLights.lights.size)
-        for (i in 0..2) assertEquals(i + 1, TriangleRecord.emitterOrdinal(initial.opaque.quadRecords, i * TriangleRecord.UINTS))
+        for (i in 0..2) assertEquals(i + 1, TriangleRecord.emitterOrdinal(initial.records, initial.recordOffset(i * 2)))
         val initialIds = arena.lightIds()
 
-        val edited = DirectFeatureStream().also { emit(it, 4f, 6f) }
-        arena.replace(section, SectionLights.collect(section, edited))
-        for (i in 0..1) assertEquals(i + 1, TriangleRecord.emitterOrdinal(edited.opaque.quadRecords, i * TriangleRecord.UINTS))
+        val edited = emit(4, 6)
+        arena.replace(section, SectionEmitters.collect(section, edited))
+        for (i in 0..1) assertEquals(i + 1, TriangleRecord.emitterOrdinal(edited.records, edited.recordOffset(i * 2)))
         assertEquals(initialIds[2], arena.lightIds()[0])
     }
 
@@ -192,44 +181,29 @@ class FlatLightCatalogTest {
     @Test
     fun dynamicEmittersTrackDirtyIdsIncrementallyAndReuseStableIdWhenHashMatches() {
         val emitters = DynamicEmitters()
-        val sink = DirectFeatureSink()
-        val stream = DirectFeatureStream()
+        fun emitterFace(x: Float) = EmitterFace(
+            Vector3f(x, 1f, 0f), Vector3f(0f, 0f, 1f), Vector3f(1f, 0f, 0f),
+            Vector2f(0f, 0f), Vector2f(0f, 1f), Vector2f(1f, 0f),
+            emission = 2f, tint = -1, texture = 3, flags = 0,
+        )
+        val origin = BlockPos(10, 20, 30)
 
-        fun emitInto(x: Float) {
-            stream.sliceEmitted = false
-            sink.beginOwner(stream)
-            val v = sink.select(FeatureMaterial(3, cutout = false), emissionLevel = 2f)
-            v.addVertex(x, 1f, 0f).setUv(0f, 0f)
-            v.addVertex(x, 1f, 1f).setUv(0f, 1f)
-            v.addVertex(x + 1f, 1f, 1f).setUv(1f, 1f)
-            v.addVertex(x + 1f, 1f, 0f).setUv(1f, 0f)
-            sink.flush()
-        }
-
-        stream.clear()
-        emitInto(0f)
-        val id1 = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 42L)
+        val id1 = emitters.upsertOwner(100L, origin, listOf(emitterFace(0f)))
         assertTrue(id1 >= FIRST_DYNAMIC_LIGHT)
-        assertEquals(id1, TriangleRecord.emitterOrdinal(stream.opaque.quadRecords, 0))
         assertTrue(emitters.dirtyIds.contains(id1))
         assertTrue(emitters.activeChanged)
 
         emitters.dirtyIds.clear()
         emitters.activeChanged = false
-        stream.clear()
-        emitInto(0f)
-        val idSame = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 42L)
+        val idSame = emitters.upsertOwner(100L, origin, listOf(emitterFace(0f)))
         assertEquals(id1, idSame)
-        assertEquals(id1, TriangleRecord.emitterOrdinal(stream.opaque.quadRecords, 0))
         assertTrue(emitters.dirtyIds.isEmpty())
-        assertTrue(!emitters.activeChanged)
+        assertFalse(emitters.activeChanged)
 
-        stream.clear()
-        emitInto(0.5f)
-        val idChanged = emitters.updateSlice(100L, stream, 0f, 0f, 0f, 10, 20, 30, hash = 99L)
+        val idChanged = emitters.upsertOwner(100L, origin, listOf(emitterFace(0.5f)))
         assertEquals(id1, idChanged)
         assertTrue(emitters.dirtyIds.contains(id1))
-        assertTrue(!emitters.activeChanged)
+        assertFalse(emitters.activeChanged)
 
         emitters.remove(100L)
         assertTrue(emitters.activeChanged)

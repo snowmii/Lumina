@@ -1,14 +1,15 @@
 package me.snowmii.lumina.scene.terrain
 
-import me.snowmii.lumina.engine.accel.BlasSizer
-import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.queryBlasSizing
+import me.snowmii.lumina.scene.BlasGeometry
 import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.attachOpacityMicromap
 import me.snowmii.lumina.vk.accel.buildOpacityMicromaps
 import me.snowmii.lumina.vk.accel.fillTriangleGeometry
+import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
@@ -128,7 +129,7 @@ class OpacityMicromapVulkanTest {
                 }
                 val atlas = AtlasAlphaMask(16, 16, alpha)
                 val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
-                val level = OpacityMicromapData.levelFor(atlas, uv, BlasSizer.maxMicromapLevel)
+                val level = OpacityMicromapData.levelFor(atlas, uv, maxOpacityMicromapLevel(device))
                 val baked = OpacityMicromapData.bakeTriangle(atlas, uv, level)
                 val levelUsage = IntArray(level + 1).also { it[level] = 1 }
                 val snapshot = AtlasOpacitySnapshot(listOf(baked), level)
@@ -139,7 +140,7 @@ class OpacityMicromapVulkanTest {
                 val geometryLayout = listOf(BlasGeometry(1, opaque = false))
                 val sharedMicromap = OpacityMicromap.create(device, snapshot.levelUsage)
                     .also { cleanup.addFirst(it::close) }
-                val sizing = BlasSizer.querySizing(geometryLayout, opacity = opacity.layout, micromapHandle = sharedMicromap.handle)
+                val sizing = queryBlasSizing(device, geometryLayout, opacity = opacity.layout, micromapHandle = sharedMicromap.handle)
                 val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), scratchAlignment)
                 val micromapSizes = queryMicromapSizing(device, snapshot.levelUsage)
                 val micromapScratch = alloc(maxOf(micromapSizes.scratchBytes, 1L), scratchAlignment)

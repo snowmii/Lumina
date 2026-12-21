@@ -3,7 +3,7 @@ package me.snowmii.lumina.debug.overlay
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.TimingNode
-import me.snowmii.lumina.engine.accel.TerrainAccel
+import me.snowmii.lumina.scene.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.ui.LuminaUi
