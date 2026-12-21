@@ -298,6 +298,37 @@ class MaterialTranslationTest {
         assertNull(BlockAtlasIngest.prepareFeatureMaterialTask(resources, nonResource, pixelTexture()))
     }
 
+    @Test
+    fun inferredEmissionWritesLayer1GreenChannelForVanillaAndPbrEmitters() {
+        val weights = floatArrayOf(0f, 0.5f, 1f)
+        val vanillaOut = BlockAtlasIngest.applyInferredEmissionToMaterial(null, weights)
+        val defaultMat = LabPbrAdapter.packMaterialArgb(0, hasSpec = false)
+        for (i in weights.indices) {
+            val expectedEm = encodeEmissionByte(weights[i])
+            assertEquals(expectedEm, vanillaOut[i] ushr 8 and 255)
+            assertEquals(defaultMat ushr 24 and 255, vanillaOut[i] ushr 24 and 255)
+            assertEquals(defaultMat ushr 16 and 255, vanillaOut[i] ushr 16 and 255)
+            assertEquals(defaultMat and 255, vanillaOut[i] and 255)
+        }
+        assertEquals(0, vanillaOut[0] ushr 8 and 255)
+        assertEquals(EMISSION_AUTHORED_MAX, vanillaOut[2] ushr 8 and 255)
+
+        val pbrBase = intArrayOf(
+            LabPbrAdapter.packMaterialArgb(argb(255, 200, 235, 32), hasSpec = true),
+            LabPbrAdapter.packMaterialArgb(argb(255, 120, 40, 20), hasSpec = true),
+            LabPbrAdapter.packMaterialArgb(argb(255, 40, 10, 180), hasSpec = true),
+        )
+        val pbrOut = BlockAtlasIngest.applyInferredEmissionToMaterial(pbrBase, weights)
+        for (i in weights.indices) {
+            assertEquals(encodeEmissionByte(weights[i]), pbrOut[i] ushr 8 and 255)
+            assertEquals(pbrBase[i] ushr 24 and 255, pbrOut[i] ushr 24 and 255)
+            assertEquals(pbrBase[i] ushr 16 and 255, pbrOut[i] ushr 16 and 255)
+            assertEquals(pbrBase[i] and 255, pbrOut[i] and 255)
+        }
+        val mip = materialMipPixel(intArrayOf(pbrOut[2], pbrOut[2], pbrOut[2], pbrOut[2]), MaterialMips.LINEAR)
+        assertEquals(EMISSION_AUTHORED_MAX, mip ushr 8 and 255)
+    }
+
     private fun png(vararg pixels: Int): ByteArray {
         val file = Files.createTempFile("lumina-texture", ".png")
         try {

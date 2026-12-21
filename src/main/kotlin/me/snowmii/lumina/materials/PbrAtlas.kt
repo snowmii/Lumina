@@ -31,6 +31,7 @@ internal const val LOOKUP_OFFSET_BIAS = 32768
 private const val LOOKUP_MAX_DIM = 32767
 private const val LOOKUP_MAX_ANISOTROPY = 16
 private const val PBR_BUFFER_ALIGN = 16L
+private const val MAX_REGIONS_PER_BATCH = 256
 internal const val PBR_UPLOAD_BYTES_PER_SUBMIT = 32L * 1024L * 1024L
 
 internal data class PbrAnimationFrame(val index: Int, val time: Int)
@@ -321,7 +322,15 @@ internal fun copyPbrAtlasBufferFrames(
     copies: List<PbrAtlasBufferCopy>,
 ) {
     if (copies.isEmpty()) return
-    val totalRegions = copies.sumOf { it.mipLevels }
+    var batchCap = 0
+    for (copy in copies) {
+        batchCap += copy.mipLevels
+        if (batchCap >= MAX_REGIONS_PER_BATCH) {
+            batchCap = MAX_REGIONS_PER_BATCH
+            break
+        }
+    }
+    if (batchCap == 0) return
     MemoryStack.stackPush().use { stack ->
         commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -331,12 +340,20 @@ internal fun copyPbrAtlasBufferFrames(
         )
         val byDestination = HashMap<Long, MutableList<PbrAtlasBufferCopy>>()
         for (copy in copies) byDestination.getOrPut(copy.destination) { ArrayList() }.add(copy)
-        val regions = VkBufferImageCopy.calloc(totalRegions, stack)
+        val regions = VkBufferImageCopy.calloc(batchCap, stack)
         for ((destination, group) in byDestination) {
             var count = 0
+            fun flushBatch() {
+                if (count == 0) return
+                regions.limit(count)
+                VK10.vkCmdCopyBufferToImage(commandBuffer, srcBuffer, destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
+                regions.limit(batchCap)
+                count = 0
+            }
             for (copy in group) {
                 var offset = copy.bufferOffset
                 for (level in 0..<copy.mipLevels) {
+                    if (count == batchCap) flushBatch()
                     val mipW = maxOf(1, copy.width shr level)
                     val mipH = maxOf(1, copy.height shr level)
                     val region = regions[count++]
@@ -349,9 +366,7 @@ internal fun copyPbrAtlasBufferFrames(
                     offset += mipW.toLong() * mipH.toLong() * copy.bytesPerPixel.toLong()
                 }
             }
-            regions.limit(count)
-            VK10.vkCmdCopyBufferToImage(commandBuffer, srcBuffer, destination, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
-            regions.limit(totalRegions)
+            flushBatch()
         }
         commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -366,7 +381,25 @@ internal fun copyPbrAtlasBufferFrames(
 
 private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and (alignment - 1L).inv()
 
-private fun transitionImageMipsToGeneral(cmd: VkCommandBuffer, image: Long, mipLevels: Int) {
+private fun writePbrFrameMips(
+    chain: RawMipChain,
+    frameIndex: Int,
+    padding: Int,
+    mipLevels: Int,
+    scratch: ByteArray,
+): Int {
+    var cursor = 0
+    for (level in 0..<mipLevels) {
+        val fw = maxOf(1, chain.frameWidth shr level)
+        val fh = maxOf(1, chain.frameHeight shr level)
+        val mp = padding shr level
+        writePaddedPbrFrame(chain.levels[level], chain.levelWidths[level], fw, fh, frameIndex, mp, scratch, cursor)
+        cursor += (fw + mp * 2) * (fh + mp * 2) * 4
+    }
+    return cursor
+}
+
+private fun transitionImageMipsToGeneral(cmd: VkCommandBuffer, image: Long, mipLevels: Int, layerCount: Int = 1) {
     MemoryStack.stackPush().use { stack ->
         val barrier = VkImageMemoryBarrier.calloc(1, stack)
             .sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
@@ -376,7 +409,7 @@ private fun transitionImageMipsToGeneral(cmd: VkCommandBuffer, image: Long, mipL
             .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
             .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
             .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        barrier[0].subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(mipLevels).layerCount(1)
+        barrier[0].subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(mipLevels).layerCount(layerCount)
         VK10.vkCmdPipelineBarrier(
             cmd, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             0, null, null, barrier,
@@ -483,18 +516,29 @@ internal class PbrAtlas : AutoCloseable {
             }
             waitForRenderPearl()
 
-            if (sprites.isNotEmpty()) {
-                check(destination is VulkanGpuTexture)
-                val dstImage = destination.vkImage()
+            check(destination is VulkanGpuTexture)
+            val dstImage = destination.vkImage()
+            if (sprites.isEmpty()) {
+                val cmd = context.allocateRecordingCommandBuffer()
+                transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2)
+                cmd.memoryBarrier(
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK10.VK_ACCESS_SHADER_READ_BIT or
+                        VK10.VK_ACCESS_TRANSFER_READ_BIT or
+                        VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                )
+                context.enqueueOnEngineEncoder(cmd)
+            } else {
                 class FrameWrite(
                     val x: Int, val y: Int, val paddedW: Int, val paddedH: Int, val padding: Int,
-                    val layer: Int, val chain: RawMipChain, val frameIndex: Int, val offset: Long,
+                    val layer: Int, val chain: RawMipChain, val frameIndex: Int, val bytes: Long, var offset: Long,
                 )
                 val animatedWrites = ArrayList<FrameWrite>()
+                val animInitialCopies = ArrayList<PbrAtlasBufferCopy>()
                 val staticWrites = ArrayList<FrameWrite>()
-                val initialCopies = ArrayList<PbrAtlasBufferCopy>(sprites.size * 2)
                 var animCursor = 0L
-                var staticCursor = 0L
                 fun mipBytes(pw: Int, ph: Int): Long {
                     var b = 0L
                     for (level in 0..<mipLevels) b += maxOf(1, pw shr level).toLong() * maxOf(1, ph shr level).toLong() * 4L
@@ -513,58 +557,83 @@ internal class PbrAtlas : AutoCloseable {
                         for (index in anim.frames.map { it.index }.distinct()) {
                             val offset = alignUp(animCursor, PBR_BUFFER_ALIGN)
                             offsets[index] = offset
-                            animatedWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, index, offset)
+                            animatedWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, index, bytes, offset)
                             animCursor = offset + bytes
                         }
-                        initialCopies += PbrAtlasBufferCopy(offsets.getValue(initialIndex), dstImage, sprite.x, sprite.y, pw, ph, mipLevels, layer, 4)
+                        animInitialCopies += PbrAtlasBufferCopy(offsets.getValue(initialIndex), dstImage, sprite.x, sprite.y, pw, ph, mipLevels, layer, 4)
                         animations += AnimatedRegion(sprite.x, sprite.y, pw, ph, mipLevels, layer, anim, offsets)
                     } else {
-                        val offset = alignUp(staticCursor, PBR_BUFFER_ALIGN)
-                        staticWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, initialIndex, offset)
-                        initialCopies += PbrAtlasBufferCopy(offset, dstImage, sprite.x, sprite.y, pw, ph, mipLevels, layer, 4)
-                        staticCursor = offset + bytes
+                        staticWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, initialIndex, bytes, 0L)
                     }
                 }
                 for (sprite in sprites) {
                     scheduleLayer(sprite, sprite.normalAo, 0)
                     scheduleLayer(sprite, sprite.material, 1)
                 }
-                val animBytes = animCursor
-                val totalBytes = alignUp(animBytes, PBR_BUFFER_ALIGN) + staticCursor
-                val adjustedInitialCopies = initialCopies.mapIndexed { idx, copy ->
-                    val isAnim = animatedWrites.any { it.x == copy.x && it.y == copy.y && it.layer == copy.layer }
-                    if (isAnim) copy else copy.copy(bufferOffset = copy.bufferOffset + alignUp(animBytes, PBR_BUFFER_ALIGN))
-                }
-                val maxFrameBytes = (animatedWrites.asSequence() + staticWrites.asSequence()).maxOf {
-                    mipBytes(it.paddedW, it.paddedH).toInt()
-                }
-                val staticBase = alignUp(animBytes, PBR_BUFFER_ALIGN)
-                val (strip, token) = uploadStripBuffer(
-                    context, animBytes, totalBytes,
-                    fillStaging = { mapped ->
-                        val scratch = ByteArray(maxFrameBytes)
-                        fun writeList(list: List<FrameWrite>, base: Long) {
-                            for (w in list) {
-                                var cursor = 0
-                                for (level in 0..<mipLevels) {
-                                    val fw = maxOf(1, w.chain.frameWidth shr level)
-                                    val fh = maxOf(1, w.chain.frameHeight shr level)
-                                    val mp = w.padding shr level
-                                    writePaddedPbrFrame(w.chain.levels[level], w.chain.levelWidths[level], fw, fh, w.frameIndex, mp, scratch, cursor)
-                                    cursor += (fw + mp * 2) * (fh + mp * 2) * 4
-                                }
-                                mapped.position((base + w.offset).toInt())
-                                mapped.put(scratch, 0, cursor)
+                var scratch = ByteArray(0)
+                var transitioned = false
+                if (animCursor > 0L) {
+                    val maxAnimFrame = animatedWrites.maxOf { it.bytes.toInt() }
+                    scratch = ByteArray(maxAnimFrame)
+                    val (strip, token) = uploadStripBuffer(
+                        context, animCursor, animCursor,
+                        fillStaging = { mapped ->
+                            for (w in animatedWrites) {
+                                val written = writePbrFrameMips(w.chain, w.frameIndex, w.padding, mipLevels, scratch)
+                                mapped.position(w.offset.toInt())
+                                mapped.put(scratch, 0, written)
                             }
-                        }
-                        writeList(animatedWrites, 0L)
-                        writeList(staticWrites, staticBase)
-                    },
-                    transition = null,
-                    initialCopies = adjustedInitialCopies,
-                )
-                animationBuffer = strip
-                animationToken = token
+                        },
+                        transition = { cmd -> transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2) },
+                        initialCopies = animInitialCopies,
+                    )
+                    animationBuffer = strip
+                    animationToken = token
+                    transitioned = true
+                }
+                var i = 0
+                while (i < staticWrites.size) {
+                    val chunkStart = i
+                    var chunkBytes = 0L
+                    var maxChunkFrame = 0
+                    while (i < staticWrites.size) {
+                        val w = staticWrites[i]
+                        val offset = alignUp(chunkBytes, PBR_BUFFER_ALIGN)
+                        val end = offset + w.bytes
+                        if (i > chunkStart && end > PBR_UPLOAD_BYTES_PER_SUBMIT) break
+                        w.offset = offset
+                        chunkBytes = end
+                        val frameBytes = w.bytes.toInt()
+                        if (frameBytes > maxChunkFrame) maxChunkFrame = frameBytes
+                        i++
+                    }
+                    if (scratch.size < maxChunkFrame) scratch = ByteArray(maxChunkFrame)
+                    val chunkEnd = i
+                    val chunkCopies = ArrayList<PbrAtlasBufferCopy>(chunkEnd - chunkStart)
+                    for (idx in chunkStart..<chunkEnd) {
+                        val w = staticWrites[idx]
+                        chunkCopies += PbrAtlasBufferCopy(w.offset, dstImage, w.x, w.y, w.paddedW, w.paddedH, mipLevels, w.layer, 4)
+                    }
+                    val chunkTransition: ((VkCommandBuffer) -> Unit)? = if (!transitioned) {
+                        transitioned = true
+                        { cmd -> transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2) }
+                    } else null
+                    uploadStripBuffer(
+                        context,
+                        animBytes = 0L,
+                        totalBytes = chunkBytes,
+                        fillStaging = { mapped ->
+                            for (idx in chunkStart..<chunkEnd) {
+                                val w = staticWrites[idx]
+                                val written = writePbrFrameMips(w.chain, w.frameIndex, w.padding, mipLevels, scratch)
+                                mapped.position(w.offset.toInt())
+                                mapped.put(scratch, 0, written)
+                            }
+                        },
+                        transition = chunkTransition,
+                        initialCopies = chunkCopies,
+                    )
+                }
             }
             lookupView = device.createTextureView(lookupTexture!!)
             textureView = device.createTextureView(destination)

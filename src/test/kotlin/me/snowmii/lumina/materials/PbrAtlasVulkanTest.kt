@@ -129,6 +129,85 @@ class PbrAtlasVulkanTest {
         }
     }
 
+    @Test
+    fun chunkedCopyHandlesMoreThanStackLimitRegionsAccurately() {
+        withTestGpu { shared ->
+            val cols = 32
+            val rows = 16
+            val tileSize = 16
+            val mips = 5
+            val copyCount = 500
+            val atlasW = cols * tileSize
+            val atlasH = rows * tileSize
+            val cmd = shared.context.allocateRecordingCommandBuffer()
+            val destination = GpuImage.create2D(
+                shared.device, atlasW, atlasH, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                mipLevels = mips, layers = 1,
+            )
+            shared.cleanup.addFirst { destination.close() }
+            transitionAndClear(cmd, destination.image, mips, 1, 0f)
+
+            val frameBytes = (0..<mips).sumOf { level ->
+                val s = tileSize shr level
+                s.toLong() * s.toLong() * 4L
+            }
+            val strip = DeviceBuffer.createStaging(shared.device, frameBytes * copyCount)
+            shared.cleanup.addFirst { strip.close() }
+            val mapped = strip.mapped().order(ByteOrder.LITTLE_ENDIAN)
+            val copies = ArrayList<PbrAtlasBufferCopy>(copyCount)
+            val frameTexels = (frameBytes / 4L).toInt()
+            for (i in 0..<copyCount) {
+                val r = (i and 255).toByte()
+                val g = ((i ushr 8) and 255).toByte()
+                val b = ((i * 7 + 13) and 255).toByte()
+                val a = 255.toByte()
+                repeat(frameTexels) {
+                    mapped.put(r).put(g).put(b).put(a)
+                }
+                copies.add(
+                    PbrAtlasBufferCopy(
+                        i * frameBytes, destination.image,
+                        (i % cols) * tileSize, (i / cols) * tileSize,
+                        tileSize, tileSize, mips, 0, 4,
+                    ),
+                )
+            }
+            copyPbrAtlasBufferFrames(cmd, strip.handle(), copies)
+
+            val readbackSize = (0..<mips).sumOf { level ->
+                (atlasW shr level).toLong() * (atlasH shr level).toLong() * 4L
+            }
+            val readback = DeviceBuffer.createHostVisible(shared.device, readbackSize, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+            shared.cleanup.addFirst { readback.close() }
+            recordReadback(cmd, destination.image, atlasW, atlasH, mips, 1, 4, readback.handle())
+            cmd.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_HOST_BIT,
+                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_HOST_READ_BIT,
+            )
+            shared.context.enqueueOnEngineEncoder(cmd)
+            val result = ByteBuffer.allocateDirect(readbackSize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+            readback.read(result)
+
+            var mipOffset = 0
+            for (level in 0..<mips) {
+                val w = atlasW shr level
+                val h = atlasH shr level
+                val s = tileSize shr level
+                for (i in 0..<copyCount) {
+                    val x = (i % cols) * s
+                    val y = (i / cols) * s
+                    val px = mipOffset + (y * w + x) * 4
+                    assertEquals(i and 255, result.get(px).toInt() and 255, "copy $i mip $level r")
+                    assertEquals((i ushr 8) and 255, result.get(px + 1).toInt() and 255, "copy $i mip $level g")
+                    assertEquals((i * 7 + 13) and 255, result.get(px + 2).toInt() and 255, "copy $i mip $level b")
+                    assertEquals(255, result.get(px + 3).toInt() and 255, "copy $i mip $level a")
+                }
+                mipOffset += w * h * 4
+            }
+        }
+    }
+
     private fun transitionAndClear(cmd: org.lwjgl.vulkan.VkCommandBuffer, image: Long, mips: Int, layers: Int, value: Float) {
         MemoryStack.stackPush().use { stack ->
             val barrier = VkImageMemoryBarrier.calloc(1, stack)

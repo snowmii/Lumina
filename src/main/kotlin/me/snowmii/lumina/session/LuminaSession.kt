@@ -180,7 +180,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     fun latchFrameState() {
         worldRasterSkipped = LuminaConfig.enabled &&
             tracedLastFrame && TerrainAccel.worldAnchor() != null &&
-            BlockAtlasIngest.textureView != null && BlockAtlasIngest.lookupView != null
+            BlockAtlasIngest.isUploaded
     }
 
     fun skipsWorldRaster(): Boolean = worldRasterSkipped
