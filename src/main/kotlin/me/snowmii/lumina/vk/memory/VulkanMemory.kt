@@ -4,14 +4,9 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.util.vma.Vma
 import org.lwjgl.util.vma.VmaAllocatorCreateInfo
 import org.lwjgl.util.vma.VmaVulkanFunctions
-import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VK10
-import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkDevice
-import org.lwjgl.vulkan.VkPhysicalDevice
-import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructurePropertiesKHR
-import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 import java.util.concurrent.ConcurrentHashMap
 
 object VulkanMemory {
@@ -48,18 +43,6 @@ object VulkanMemory {
 
     fun destroyAllocator(device: VkDevice) {
         allocators.remove(device.address())?.let(Vma::vmaDestroyAllocator)
-    }
-
-    @JvmStatic
-    fun scratchAlignment(physicalDevice: VkPhysicalDevice): Long = MemoryStack.stackPush().use { stack ->
-        val acceleration = VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(stack).sType(
-            KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
-        )
-        val properties = VkPhysicalDeviceProperties2.calloc(stack)
-            .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2)
-            .pNext(acceleration.address())
-        VK11.vkGetPhysicalDeviceProperties2(physicalDevice, properties)
-        maxOf(acceleration.minAccelerationStructureScratchOffsetAlignment().toLong(), 1L)
     }
 
     @JvmStatic

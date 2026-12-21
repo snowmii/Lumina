@@ -1,6 +1,5 @@
 package me.snowmii.lumina.vk.accel
 
-import me.snowmii.lumina.vk.memory.GrowableStack
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR
@@ -110,10 +109,10 @@ fun triangleBlasSizes(
     querySizes(device, frame, blasInfo(frame, filled, flags), counts)
 }
 
-fun VkCommandBuffer.buildTriangleBlases(builds: List<TriangleBlasBuild>, vertexStride: Long, stack: GrowableStack) {
+fun VkCommandBuffer.buildTriangleBlases(builds: List<TriangleBlasBuild>, vertexStride: Long, stackOf: (Int) -> MemoryStack) {
     for (batch in builds.chunked(BUILD_BATCH_SIZE)) {
         val bytes = batch.sumOf { BUILD_STACK_BYTES + it.geometries.size * GEOMETRY_STACK_BYTES }
-        stack.ofAtLeast(bytes).push().use { frame -> buildBatch(frame, batch, vertexStride) }
+        stackOf(bytes).push().use { frame -> buildBatch(frame, batch, vertexStride) }
     }
 }
 

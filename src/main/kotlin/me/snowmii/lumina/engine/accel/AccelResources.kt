@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
@@ -9,8 +9,8 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.FrameArena
 import me.snowmii.lumina.vk.memory.GpuBufferPool
-import me.snowmii.lumina.vk.memory.GrowableStack
 import me.snowmii.lumina.vk.memory.VulkanMemory
+import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.EXTOpacityMicromap
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 import org.lwjgl.vulkan.VK10
@@ -72,13 +72,15 @@ internal class UploadArenas(
 internal class NewBlas(val storage: GpuBufferPool.Slice, val acceleration: AccelerationStructure)
 
 internal class AccelResources(val context: VulkanContext) : AutoCloseable {
-    val device = context.requireVkDevice()
-    val scratchAlignment = VulkanMemory.scratchAlignment(context.requireVkPhysicalDevice())
+    val device = context.vkDevice
+    val scratchAlignment = context.scratchAlignment
     val sharedQueueFamilies = context.sharedComputeQueueFamilies
     init { BlasSizer.setContext(device) }
 
     val frame = FrameCounters()
-    val buildStack = GrowableStack()
+    private var reusableStack: MemoryStack? = null
+    fun buildStackOfAtLeast(bytes: Int): MemoryStack =
+        reusableStack?.takeIf { it.size >= bytes } ?: MemoryStack.create(bytes).also { reusableStack = it }
     val blases = HashSet<PooledBlas>()
     val recordUsage = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
         VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
@@ -96,7 +98,7 @@ internal class AccelResources(val context: VulkanContext) : AutoCloseable {
     private var pressured = false
 
     private fun timedGrowth(arena: String, create: (Long) -> DeviceBuffer): (Long) -> DeviceBuffer = { bytes ->
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_GROW).use { create(bytes) }.also {
+        FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_GROW).use { create(bytes) }.also {
             frame.grownBytes += bytes
             MemoryLog.mark("terrain.$arena.grew")
         }

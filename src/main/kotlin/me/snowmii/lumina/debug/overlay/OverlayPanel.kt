@@ -1,7 +1,7 @@
 package me.snowmii.lumina.debug.overlay
 
-import me.snowmii.lumina.setting.ConfigPanel
-import me.snowmii.lumina.setting.roundedRect
+import me.snowmii.lumina.ui.LuminaUi
+import me.snowmii.lumina.ui.roundedRect
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import kotlin.math.roundToInt
@@ -58,10 +58,10 @@ internal class OverlayPanel(
         val top = y
         val right = left + width
 
-        graphics.roundedRect(left, top, right, top + height, ConfigPanel.PANEL)
+        graphics.roundedRect(left, top, right, top + height, LuminaUi.PANEL)
         graphics.fill(left + 1, top, right - 1, top + headerHeight, HEADER)
-        chevron(graphics, left + PAD, top + (headerHeight - CHEVRON) / 2, !state.collapsed, ConfigPanel.TEXT_DIM)
-        graphics.text(font, title, left + PAD + CHEVRON + CHEVRON_GAP, top + PAD / 2 + 1, ConfigPanel.TEXT, false)
+        chevron(graphics, left + PAD, top + (headerHeight - CHEVRON) / 2, !state.collapsed, LuminaUi.TEXT_DIM)
+        graphics.text(font, title, left + PAD + CHEVRON + CHEVRON_GAP, top + PAD / 2 + 1, LuminaUi.TEXT, false)
         foldTargets = emptyList()
         if (body == null) return
 
@@ -78,8 +78,8 @@ internal class OverlayPanel(
         val columnWidth = if (body.columns == null) 0 else font.width(COLUMN_SAMPLE) + COLUMN_GAP
         val valueRight = inner - columnWidth
         body.columns?.let {
-            graphics.text(font, it.value, valueRight - font.width(it.value), cursor, ConfigPanel.TEXT_DIM, false)
-            graphics.text(font, it.secondary, inner - font.width(it.secondary), cursor, ConfigPanel.TEXT_DIM, false)
+            graphics.text(font, it.value, valueRight - font.width(it.value), cursor, LuminaUi.TEXT_DIM, false)
+            graphics.text(font, it.secondary, inner - font.width(it.secondary), cursor, LuminaUi.TEXT_DIM, false)
             cursor += rowHeight
         }
         val targets = ArrayList<FoldTarget>()
@@ -101,10 +101,10 @@ internal class OverlayPanel(
             val barWidth = ((right - left) * node.share.coerceAtMost(1.0)).roundToInt()
             graphics.fill(left, top, left + barWidth, top + rowHeight - ROW_GAP, node.color and COLOR_MASK or SHARE_ALPHA)
         }
-        val color = if (depth == 0) ConfigPanel.TEXT else ConfigPanel.TEXT_DIM
+        val color = if (depth == 0) LuminaUi.TEXT else LuminaUi.TEXT_DIM
         val indent = left + depth * INDENT
         if (node.children.isNotEmpty()) {
-            chevron(graphics, indent, top + (rowHeight - CHEVRON) / 2, isExpanded(node), ConfigPanel.TEXT_DIM)
+            chevron(graphics, indent, top + (rowHeight - CHEVRON) / 2, isExpanded(node), LuminaUi.TEXT_DIM)
         }
         var labelLeft = indent + CHEVRON + CHEVRON_GAP
         if (node.swatch) {
@@ -116,12 +116,12 @@ internal class OverlayPanel(
         graphics.text(font, label, labelLeft, top, color, false)
         graphics.text(font, node.value, valueLeft, top, color, false)
         if (node.secondary.isNotEmpty()) {
-            graphics.text(font, node.secondary, right - font.width(node.secondary), top, ConfigPanel.TEXT_DIM, false)
+            graphics.text(font, node.secondary, right - font.width(node.secondary), top, LuminaUi.TEXT_DIM, false)
         }
     }
 
     private fun drawBar(graphics: GuiGraphicsExtractor, segments: List<BarSegment>, left: Int, right: Int, top: Int) {
-        graphics.fill(left, top, right, top + BAR_HEIGHT, ConfigPanel.TRACK)
+        graphics.fill(left, top, right, top + BAR_HEIGHT, LuminaUi.TRACK)
         val span = right - left
         var consumed = 0.0
         for (segment in segments) {

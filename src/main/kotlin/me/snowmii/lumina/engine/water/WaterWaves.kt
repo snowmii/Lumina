@@ -9,11 +9,8 @@ import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.PushComputeLayout
+import me.snowmii.lumina.vk.pipeline.PushLayout
 import me.snowmii.lumina.vk.pipeline.createSampler
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
-import me.snowmii.lumina.vk.pipeline.pushComputeConstants
-import me.snowmii.lumina.vk.pipeline.pushDescriptors
 import me.snowmii.lumina.vk.pipeline.storageBuffer
 import me.snowmii.lumina.vk.pipeline.storageImage
 import org.lwjgl.system.MemoryStack
@@ -22,7 +19,7 @@ import org.lwjgl.vulkan.VkCommandBuffer
 
 /** Each frame, turns [WaveSpectrum]'s modes into one mipmapped slope tile per cascade. */
 internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     private val grid = WaveSpectrum.GRID
     private val cascades = WaveSpectrum.cascades
     private val mipLevels = Integer.numberOfTrailingZeros(grid) + 1
@@ -41,8 +38,9 @@ internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
         addressMode = VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT,
         maxLod = VK10.VK_LOD_CLAMP_NONE,
     )
-    private val layout = PushComputeLayout(
-        context, listOf(0, 1, 2, 3, 4, 5),
+    private val layout = PushLayout(
+        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT,
+        listOf(0, 1, 2, 3, 4, 5),
         listOf(STORAGE_BUFFER, STORAGE_BUFFER, STORAGE_IMAGE, STORAGE_IMAGE, STORAGE_IMAGE, STORAGE_IMAGE),
         PUSH_BYTES,
     )
@@ -59,7 +57,7 @@ internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
         val command = context.allocateRecordingCommandBuffer()
         command.copyBuffer(staging.handle(), modes.handle(), bytes)
         command.transitionToGeneral(
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or context.shaderStages,
+            context.shaderStages,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
             slopes.image,
         )
@@ -99,7 +97,7 @@ internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
         val out0 = if (mode == MODE_MIP_3) levelViews[sourceLevel + 1] else levelViews[0]
         val out1 = levelViews[minOf(sourceLevel + 2, mipLevels - 1)]
         val out2 = levelViews[minOf(sourceLevel + 3, mipLevels - 1)]
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle, 6, null) { stack, writes ->
+        layout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 6) { stack, writes ->
             writes.get().storageBuffer(stack, 0, modes.handle(), 0L, modes.size())
             writes.get().storageBuffer(stack, 1, rows.handle(), 0L, rows.size())
             writes.get().storageImage(stack, 2, levelViews[sourceLevel])
@@ -108,8 +106,8 @@ internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
             writes.get().storageImage(stack, 5, out2)
         }
         MemoryStack.stackPush().use { stack ->
-            command.pushComputeConstants(
-                layout.handle,
+            layout.pushConstants(
+                command,
                 stack.malloc(PUSH_BYTES)
                     .putInt(0, mode)
                     .putInt(4, wholeTicks)
@@ -117,7 +115,7 @@ internal class WaterWaves(private val context: VulkanContext) : AutoCloseable {
                     .putInt(12, count),
             )
         }
-        command.dispatchGroups(groupsX, groupsY, groupsZ)
+        VK10.vkCmdDispatch(command, groupsX, groupsY, groupsZ)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             if (finalStep) context.shaderStages else VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

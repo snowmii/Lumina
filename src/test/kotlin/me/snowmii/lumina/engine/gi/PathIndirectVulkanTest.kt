@@ -1,11 +1,13 @@
 package me.snowmii.lumina.engine.gi
 
 import com.mojang.blaze3d.buffers.Std140Builder
-import me.snowmii.lumina.engine.HardwareComputePipeline
-import me.snowmii.lumina.engine.HardwareRayOutput
-import me.snowmii.lumina.engine.HardwareRayTracingPipeline
-import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.gi.PathTraceDescriptorSet
+import me.snowmii.lumina.gi.StorageBufferBinding
+import me.snowmii.lumina.vk.commands.ResizableImage
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.engine.accel.RasterInputs
 import me.snowmii.lumina.engine.accel.StationaryWorldAnchor
 import me.snowmii.lumina.engine.accel.AccelBuilder
@@ -57,6 +59,8 @@ import org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT
 import org.lwjgl.vulkan.VK10.VK_IMAGE_VIEW_TYPE_2D_ARRAY
 import org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+import org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_STORAGE_BIT
+import org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
 import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_HOST_BIT
@@ -91,24 +95,32 @@ private const val GLOBAL_DISCOVERY_FLOOR = 0.10f
 
 class PathIndirectVulkanTest {
     private inner class Harness(val context: VulkanContext, val cleanup: ArrayDeque<() -> Unit>) {
-        val device = context.requireVkDevice()
+        val device = context.vkDevice
         val inputs = RasterInputs(context, cleanup).also { it.initialize() }
         val materialAtlas = createDiffuseMaterialArray(context, cleanup)
-        val textures = TracerTextureArray(
+        val textures = BindlessTextureRegistry(
             context,
             PathTraceLayout.DESCRIPTOR_COUNT - PathTraceLayout.OMITTED_BINDINGS.size,
+            TriangleRecord.FEATURE_TEXTURE_CAPACITY,
+            TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
         ).also { tex ->
             cleanup.addFirst { tex.close() }
             tex.setBlockAtlas(inputs.diffuse, RasterInputs.SIZE, RasterInputs.SIZE)
         }
-        val output = HardwareRayOutput(context).also { out -> cleanup.addFirst { out.close() } }
-        val guideOutputs = PathTraceLayout.GUIDE_FORMATS.mapValues { (_, format) -> HardwareRayOutput(context, format) }
-            .also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
+        val outputUsage = VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
+        val output = ResizableImage(
+            context, VK_FORMAT_R16G16B16A16_SFLOAT, outputUsage,
+            dstStage = context.shaderStages, dstAccess = access,
+        ).also { out -> cleanup.addFirst { out.close() } }
+        val guideOutputs = PathTraceLayout.GUIDE_FORMATS.mapValues { (_, format) ->
+            ResizableImage(context, format, outputUsage, dstStage = context.shaderStages, dstAccess = access)
+        }.also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
         val state = PathTraceState(context).also { st -> cleanup.addFirst { st.close() } }
-        val stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-            if (context.rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
+        val stages = context.shaderStages
+        val descriptors: PathTraceDescriptorSet
         val wave: PathWave
-        val sky: HardwareComputePipeline
+        val sky: ComputePipeline
         val width = 256
         val height = 256
         val patchSide = 8
@@ -121,27 +133,25 @@ class PathIndirectVulkanTest {
         ).also { cleanup.addFirst { it.close() } }
         val projection = Matrix4f().perspective((PI / 2.0).toFloat(), 1f, 0.05f, 256f, true)
         val invProj = Matrix4f(projection).invert()
-        val settingsBuf = MemoryUtil.memAlloc(HardwareComputePipeline.SETTINGS_SIZE).also { buf ->
+        val settingsBuf = MemoryUtil.memAlloc(PathTraceDescriptorSet.SETTINGS_SIZE).also { buf ->
             cleanup.addFirst { MemoryUtil.memFree(buf) }
         }
 
         init {
             assumeTrue(context.rayTracingPipelineEnabled)
+            descriptors = PathTraceLayout.createDescriptorSet(context, textures.layout) { textures.set }
+                .also { d -> cleanup.addFirst { d.close() } }
             wave = PathWave(
-                createPipeline = { shader, source -> createPipeline(shader, source) },
-                createRtPipeline = { owner -> HardwareRayTracingPipeline(context, owner, textures) },
+                context = context,
+                descriptors = descriptors,
                 barrier = ::barrier,
                 indirectBarrier = ::indirectBarrier,
             ).also { w -> cleanup.addFirst { w.close() } }
-            sky = createPipeline("sky_cache_build", wave.bindingOwner).also { s -> cleanup.addFirst { s.close() } }
+            sky = createPipeline("sky_cache_build").also { s -> cleanup.addFirst { s.close() } }
         }
 
-        fun createPipeline(shader: String, source: HardwareComputePipeline?) = HardwareComputePipeline(
-            context = context,
-            shaderResource = "assets/lumina/shaders/$shader.spv",
-            textureArray = textures,
-            bindingSource = source,
-        )
+        fun createPipeline(shader: String): ComputePipeline =
+            descriptors.createCompute("assets/lumina/shaders/$shader.spv")
 
         fun barrier(cmd: VkCommandBuffer) = cmd.memoryBarrier(
             stages, stages,
@@ -214,20 +224,21 @@ class PathIndirectVulkanTest {
                 .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
                 .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, GLOBAL_DISCOVERY_FLOOR)
                 .get()
-            val outImg = output.ensure(width, height)
-            output.transitionLayoutIfNeeded(cmd)
+            output.ensure(cmd, width, height)
+            val outImg = checkNotNull(output.binding)
             val guides = guideOutputs.mapValues { (_, g) ->
-                g.ensure(width, height).also { g.transitionLayoutIfNeeded(cmd) }
+                g.ensure(cmd, width, height)
+                checkNotNull(g.binding)
             }
             val primaryHits = state.primaryHits(width, height)
             state.worldGrid.prepare(cmd)
-            val owner = wave.bindingOwner
-            owner.writeSettings(settingsBuf)
-            owner.updateFrameBindings(
+            val waterTexture = state.recordWaterTexture(cmd, enabled = false, waveTicks = 0f)
+            descriptors.writeSettings(settingsBuf)
+            descriptors.updateFrameBindings(
                 outImg,
                 tlas = bindings.tlasHandle,
                 geometryTable = bindings.geometryTableHandle,
-                extraTextures = listOf(state.waterWaves.texture, materialAtlas, inputs.diffuse),
+                extraTextures = listOf(waterTexture, materialAtlas, inputs.diffuse),
                 extraStorageBuffers = mapOf(
                     PathTraceLayout.ACCUMULATION_BINDING to StorageBufferBinding(state.unusedStorage.handle()),
                     PathTraceLayout.SKY_CACHE_BINDING to StorageBufferBinding(state.skyCache.handle()),
@@ -337,7 +348,7 @@ class PathIndirectVulkanTest {
                 val (outImg, guides) = h.prepareFrame(
                     cmd, bindings, c.view, Vec3(4.0, 4.0, 8.0), 1, 8, 0, h.state.unusedStorage.handle(),
                 )
-                h.sky.dispatchGroups(cmd, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
+                h.descriptors.dispatchGroups(cmd, h.sky, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
                 h.barrier(cmd)
                 val waveFrame = PathWaveFrame(h.width, h.height, spec = c.spec)
                 h.state.recordQueueReset(cmd)
@@ -373,8 +384,8 @@ class PathIndirectVulkanTest {
             SharedConstants.tryDetectVersion()
             Bootstrap.bootStrap()
             val h = Harness(gpu.context, gpu.cleanup)
-            val neePrepare = h.createPipeline("nee_at_prepare", h.wave.bindingOwner).also { h.cleanup.addFirst { it.close() } }
-            val worldGridResolve = h.createPipeline("world_grid_resolve", h.wave.bindingOwner).also { h.cleanup.addFirst { it.close() } }
+            val neePrepare = h.createPipeline("nee_at_prepare").also { h.cleanup.addFirst { it.close() } }
+            val worldGridResolve = h.createPipeline("world_grid_resolve").also { h.cleanup.addFirst { it.close() } }
             val (_, bindings) = h.buildFloorSection(Vec3(8.0, 4.0, 8.0)) {
                 val uv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
                 val colors = FloatArray(12) { 1f }
@@ -431,9 +442,9 @@ class PathIndirectVulkanTest {
                     cmd, bindings, lookFloor, Vec3(8.0, 4.0, 8.0), frameIdx, flags, 1, neeBuffer.handle(),
                 )
                 if (frameIdx == 1) {
-                    h.sky.dispatchGroups(cmd, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
+                    h.descriptors.dispatchGroups(cmd, h.sky, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
                     h.barrier(cmd)
-                    neePrepare.dispatchGroups(cmd, 1, 1, phase = 5, spec = 5)
+                    h.descriptors.dispatchGroups(cmd, neePrepare, 1, 1, phase = 5, spec = 5)
                     h.barrier(cmd)
                 }
                 val waveFrame = PathWaveFrame(h.width, h.height, spec = stepSpec)
@@ -449,8 +460,9 @@ class PathIndirectVulkanTest {
                 val bucketGroups = WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE
                 val cellGroups = WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE
                 for (phase in 0..2) {
-                    worldGridResolve.dispatchGroups(
+                    h.descriptors.dispatchGroups(
                         cmd,
+                        worldGridResolve,
                         if (phase == 0) bucketGroups else cellGroups,
                         1,
                         phase = h.state.worldGrid.frame,
@@ -477,7 +489,7 @@ class PathIndirectVulkanTest {
 
     private fun createDiffuseMaterialArray(context: VulkanContext, cleanup: ArrayDeque<() -> Unit>): ImageBinding =
         MemoryStack.stackPush().use { stack ->
-            val device = context.requireVkDevice()
+            val device = context.vkDevice
             val vma = VulkanMemory.allocatorOf(device)
             val format = VK_FORMAT_R8G8B8A8_UNORM
             val info = VkImageCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)

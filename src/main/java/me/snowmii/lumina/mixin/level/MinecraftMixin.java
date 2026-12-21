@@ -7,7 +7,7 @@ import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.debug.FrameInstrumentation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.spongepowered.asm.mixin.Mixin;
@@ -24,7 +24,7 @@ public abstract class MinecraftMixin {
 
     @WrapMethod(method = "tick")
     private void lumina$probeClientTick(Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.CLIENT_TICK)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.CLIENT_TICK)) {
             original.call();
         }
     }
@@ -34,7 +34,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;pick(F)V")
     )
     private void lumina$probeTickPick(Minecraft minecraft, float partialTick, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.TICK_PICK)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.TICK_PICK)) {
             original.call(minecraft, partialTick);
         }
     }
@@ -42,7 +42,7 @@ public abstract class MinecraftMixin {
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void lumina$beginFrameProbe(boolean advanceGameTime, CallbackInfo ci) {
         Lumina.latchFrameState();
-        LuminaFrameProfiler.beginFrame();
+        FrameInstrumentation.beginFrame();
     }
 
     @WrapOperation(
@@ -50,7 +50,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/device/GpuSurface;acquireNextTexture()V")
     )
     private void lumina$probeAcquire(GpuSurface surface, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACQUIRE)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACQUIRE)) {
             original.call(surface);
         }
     }
@@ -60,7 +60,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;pauseIfInactive()V")
     )
     private void lumina$beginGpuFrameProbe(boolean advanceGameTime, CallbackInfo ci) {
-        LuminaFrameProfiler.beginGpuFrame();
+        FrameInstrumentation.beginGpuFrame();
     }
 
     @Inject(
@@ -68,7 +68,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;update()V")
     )
     private void lumina$beginUpdateProbe(boolean advanceGameTime, CallbackInfo ci) {
-        LuminaFrameProfiler.beginUpdate();
+        FrameInstrumentation.beginUpdate();
     }
 
     @Inject(
@@ -76,7 +76,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;pick(F)V", shift = At.Shift.AFTER)
     )
     private void lumina$endUpdateProbe(boolean advanceGameTime, CallbackInfo ci) {
-        LuminaFrameProfiler.endUpdate();
+        FrameInstrumentation.endUpdate();
     }
 
     @WrapOperation(
@@ -84,7 +84,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;executePendingTasks()V")
     )
     private void lumina$probeTasks(Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.TASKS)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.TASKS)) {
             original.call();
         }
     }
@@ -94,7 +94,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/device/GpuSurface;blitFromTexture(Lcom/mojang/renderpearl/api/commands/CommandEncoder;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V")
     )
     private void lumina$probeSwapchainBlit(GpuSurface surface, CommandEncoder encoder, GpuTextureView texture, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.SWAPCHAIN_BLIT)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.SWAPCHAIN_BLIT)) {
             original.call(surface, encoder, texture);
         }
     }
@@ -104,8 +104,8 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;submit()V")
     )
     private void lumina$probeSubmit(CommandEncoder encoder, Operation<Void> original) {
-        LuminaFrameProfiler.endGpuFrame();
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.SUBMIT)) {
+        FrameInstrumentation.endGpuFrame();
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.SUBMIT)) {
             original.call(encoder);
         }
     }
@@ -115,7 +115,7 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/device/GpuSurface;present()V")
     )
     private void lumina$probePresent(GpuSurface surface, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.PRESENT)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.PRESENT)) {
             original.call(surface);
         }
     }
@@ -125,13 +125,13 @@ public abstract class MinecraftMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/FramerateLimiter;limitDisplayFPS(I)V")
     )
     private void lumina$probeLimiter(int limit, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.LIMITER)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.LIMITER)) {
             original.call(limit);
         }
     }
 
     @Inject(method = "renderFrame", at = @At("RETURN"))
     private void lumina$endFrameProbe(boolean advanceGameTime, CallbackInfo ci) {
-        LuminaFrameProfiler.endFrame();
+        FrameInstrumentation.endFrame();
     }
 }

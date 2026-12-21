@@ -4,7 +4,6 @@ import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import org.lwjgl.vulkan.KHRRayTracingPipeline
@@ -19,7 +18,7 @@ internal class BounceStepTiming(private val context: VulkanContext) : AutoClosea
     class Totals(val nanos: LongArray, val lanes: LongArray)
 
     private val counters = DeviceBuffer.createDeviceLocal(
-        context.requireVkDevice(), BYTES,
+        context.vkDevice, BYTES,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or
             VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         false,
@@ -35,7 +34,7 @@ internal class BounceStepTiming(private val context: VulkanContext) : AutoClosea
 
     fun clearOnce(commandBuffer: VkCommandBuffer) {
         if (cleared) return
-        commandBuffer.fillBuffer(counters.handle(), 0L, BYTES, 0)
+        VK10.vkCmdFillBuffer(commandBuffer, counters.handle(), 0L, BYTES, 0)
         commandBuffer.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,

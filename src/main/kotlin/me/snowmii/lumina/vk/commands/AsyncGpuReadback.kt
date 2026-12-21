@@ -53,7 +53,7 @@ internal class AsyncGpuReadback(private val context: VulkanContext, private val 
 
     private fun replace(size: Long) {
         require(size in 1..Int.MAX_VALUE) { "readback size $size exceeds a mapped ByteBuffer" }
-        val replacement = DeviceBuffer.createHostVisible(context.requireVkDevice(), size, usage, preferCached = true)
+        val replacement = DeviceBuffer.createHostVisible(context.vkDevice, size, usage, preferCached = true)
         val replacementBytes = replacement.mapped().order(ByteOrder.nativeOrder())
         val previous = buffer
         buffer = replacement

@@ -59,7 +59,7 @@ import kotlin.test.assertTrue
 
 class TestGpu(val context: VulkanContext, val cleanup: ArrayDeque<() -> Unit>, private val finish: () -> Unit) {
     private var held = false
-    val device: VkDevice get() = context.requireVkDevice()
+    val device: VkDevice get() = context.vkDevice
 
     fun holdCompletions(hold: Boolean) {
         held = hold

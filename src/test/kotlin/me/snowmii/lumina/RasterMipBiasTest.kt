@@ -1,5 +1,6 @@
 package me.snowmii.lumina
 
+import me.snowmii.lumina.session.rasterMipBias
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

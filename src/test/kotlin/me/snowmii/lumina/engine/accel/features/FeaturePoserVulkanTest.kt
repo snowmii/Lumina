@@ -44,7 +44,7 @@ class FeaturePoserVulkanTest {
         assertEquals(0, expected.tailCount)
         assertEquals(expected.triangleCount, posed.triangleCount)
 
-        val device = gpu.context.requireVkDevice()
+        val device = gpu.context.vkDevice
         fun visible(bytes: Long) = DeviceBuffer.createHostVisible(device, bytes, VK.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceAddress = true)
         val triangles = posed.triangleCount
         AccelResources(gpu.context).use { resources ->
@@ -60,7 +60,7 @@ class FeaturePoserVulkanTest {
                         )
                         val token = gpu.context.enqueueOnEngineEncoder(command)
                         resources.seal(token)
-                        poser.markSubmitted(token)
+                        poser.retirePending { action -> gpu.context.retire(token, action) }
                         gpu.context.waitForDeviceIdle()
 
                         val actualPositions = positions.mapped().asFloatBuffer()

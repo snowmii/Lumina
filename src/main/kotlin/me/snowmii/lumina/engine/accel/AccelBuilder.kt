@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.debug.AccelCaptureStats
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.engine.accel.features.DynamicBlasSlot
 import me.snowmii.lumina.engine.accel.features.FeatureBlases
 import me.snowmii.lumina.engine.accel.features.FeatureCapture
@@ -96,7 +96,7 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
         if (!features.prepare(capture, camera, sections, dynamicPlaced, viewerPlaced) && !(anchorMoved && (dynamicPlaced || viewerPlaced))) {
             return null
         }
-        val sync = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_BLAS).use {
+        val sync = FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_BLAS).use {
             featureBlases.sync(features, capture, origin, sections)
         }
         if (!sync.exhausted) resources.relievePressure()
@@ -111,7 +111,7 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
         publicationPending = true
         var write: TlasWrite? = null
         val recorded = runCatching {
-            LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL).use {
+            FrameInstrumentation.gpu(commandBuffer, FrameInstrumentation.Zone.GPU_ACCEL).use {
                 val proxy = proxyBlas ?: ProxyAabbBlas.record(resources, commandBuffer).also { proxyBlas = it }
                 if (asyncVisibilityPending) {
                     commandBuffer.memoryBarrier(
@@ -122,7 +122,7 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
                     )
                     asyncVisibilityPending = false
                 }
-                if (tlasDirty) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_TLAS).use {
+                if (tlasDirty) FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_TLAS).use {
                     write = recordTlas(commandBuffer, sections, anchor, featuresActive, key, previous, proxy.address)
                 }
             }
@@ -181,9 +181,9 @@ internal class AccelBuilder(private val context: VulkanContext) : AutoCloseable 
     }
 
     private fun recordFrameAccelStats(sections: TerrainSections) {
-        if (!LuminaFrameProfiler.isObserving()) return
+        if (!FrameInstrumentation.isObserving()) return
         val frame = resources.frame
-        LuminaFrameProfiler.recordAccel(
+        FrameInstrumentation.recordAccel(
             AccelCaptureStats(
                 blases = frame.blases,
                 stagedBytes = frame.stagedBytes,

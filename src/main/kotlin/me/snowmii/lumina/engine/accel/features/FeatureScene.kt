@@ -8,7 +8,7 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.DynamicEmitters
@@ -293,14 +293,14 @@ internal class FeatureScene(lightIds: StaticLightIds) {
             lastFloatingTextMode = LuminaConfig.floatingTextMode
             invalidateAll()
         }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
+        FrameInstrumentation.cpu(FrameInstrumentation.Zone.BLOCK_ENTITY_CAPTURE).use {
             if (!seededColumns) { seededColumns = true; seedLoadedColumns(current, camera) }
             refreshDirtyColumns(current, capture, terrainSections)
             pollCompositeWaits(capture)
             wakeProximityBlockEntities(camera)
             syncGlobalBlockEntities(current)
         }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
+        FrameInstrumentation.cpu(FrameInstrumentation.Zone.ENTITY_CAPTURE).use {
             syncWorldEntities(current, camera, terrainSections)
         }
         hasParticles = Minecraft.getInstance().gameRenderer.gameRenderState().levelRenderState
@@ -316,10 +316,10 @@ internal class FeatureScene(lightIds: StaticLightIds) {
         val gameTime = current.gameTime
         val nee = LuminaConfig.neeAt
 
-        if (pendingEntityRecheck.isNotEmpty()) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
+        if (pendingEntityRecheck.isNotEmpty()) FrameInstrumentation.cpu(FrameInstrumentation.Zone.ENTITY_CAPTURE).use {
             recheckWokenEntities(current, capture, gameTime)
         }
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
+        FrameInstrumentation.cpu(FrameInstrumentation.Zone.BLOCK_ENTITY_CAPTURE).use {
             rebuildDirtyStaticSections(current, capture, chunkSource, nee, scratchPos, blases)
         }
         collectActive(current, capture, chunkSource, origin, gameTime, nee, terrainSections, scratchPos, blases)
@@ -496,7 +496,7 @@ internal class FeatureScene(lightIds: StaticLightIds) {
             capture.beginWorld(stream)
             try {
                 if (!activeBeKeys.isEmpty) {
-                    LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.BLOCK_ENTITY_CAPTURE).use {
+                    FrameInstrumentation.cpu(FrameInstrumentation.Zone.BLOCK_ENTITY_CAPTURE).use {
                         for (i in 0..<activeBeKeys.size) {
                             dynamicHash = captureActiveBlockEntity(
                                 activeBeKeys.getLong(i), capture, chunkSource, originX, originY, originZ,
@@ -506,7 +506,7 @@ internal class FeatureScene(lightIds: StaticLightIds) {
                     }
                 }
                 if (!activeEntityKeys.isEmpty) {
-                    LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
+                    FrameInstrumentation.cpu(FrameInstrumentation.Zone.ENTITY_CAPTURE).use {
                         for (i in 0..<activeEntityKeys.size) {
                             dynamicHash = captureActiveEntity(
                                 activeEntityKeys.getLong(i), current, capture, deltaTracker, tickRates, floatingMode,
@@ -515,7 +515,7 @@ internal class FeatureScene(lightIds: StaticLightIds) {
                         }
                     }
                 }
-                if (hasParticles) LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.PARTICLE_CAPTURE).use {
+                if (hasParticles) FrameInstrumentation.cpu(FrameInstrumentation.Zone.PARTICLE_CAPTURE).use {
                     stream.beginSlice()
                     capture.captureParticles(originX, originY, originZ)
                     if (nee && stream.sliceEmitted) {
@@ -653,7 +653,7 @@ internal class FeatureScene(lightIds: StaticLightIds) {
         val partial = Minecraft.getInstance().deltaTracker.getGameTimeDeltaPartialTick(!current.tickRateManager().isEntityFrozen(viewer))
         val stream = viewerTail.stream
         stream.clear()
-        LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ENTITY_CAPTURE).use {
+        FrameInstrumentation.cpu(FrameInstrumentation.Zone.ENTITY_CAPTURE).use {
             capture.beginWorld(stream)
             try {
                 capture.captureEntity(viewer, partial, originX, originY, originZ, viewer = true)
@@ -1083,7 +1083,6 @@ internal class FeatureScene(lightIds: StaticLightIds) {
     }
 
     private companion object {
-        val EMPTY_LONGS = LongArray(0)
         fun entityOwnerKey(id: Int): Long = (id.toLong() shl 12) or ENTITY_KEY_TAG
         fun isEntityKey(key: Long): Boolean = (key and ENTITY_KEY_MASK) == ENTITY_KEY_TAG
         fun entityId(key: Long): Int = (key ushr 12).toInt()

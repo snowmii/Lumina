@@ -5,7 +5,6 @@
   "client": [
     "accessor.DynamicTextureAtlasAccessor",
     "accessor.EntityRendererInvoker",
-    "accessor.FrontendGpuDeviceAccessor",
     "accessor.QuadParticleRenderStateAccessor",
     "accessor.QuadParticleStorageAccessor",
     "accessor.RenderSectionRegionAccessor",
@@ -32,7 +31,6 @@
     "material.TextureAtlasMixin",
     "terrain.AltModelBlockRendererMixin",
     "terrain.BlockRenderMixin",
-    "terrain.BufferBuilderMixin",
     "terrain.CardinalLightingMixin",
     "terrain.ClientChunkCacheMixin",
     "terrain.ClientLevelTerrainMixin",

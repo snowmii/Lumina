@@ -3,15 +3,17 @@ package me.snowmii.lumina.engine.gi
 import com.mojang.blaze3d.buffers.Std140Builder
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import me.snowmii.lumina.engine.HardwareComputePipeline
-import me.snowmii.lumina.engine.HardwareRayOutput
-import me.snowmii.lumina.engine.StorageBufferBinding
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.gi.PathTraceDescriptorSet
+import me.snowmii.lumina.gi.StorageBufferBinding
+import me.snowmii.lumina.vk.commands.ResizableImage
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.engine.accel.RasterInputs
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.tlasSizes
-import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
@@ -46,7 +48,7 @@ class LightSamplingVulkanTest {
         cleanup: ArrayDeque<() -> Unit>,
         lights: List<MockLight>,
     ): Triple<DeviceBuffer, Int, Int> {
-        val device = context.requireVkDevice()
+        val device = context.vkDevice
         val staticLights = lights.filter { it.id >= FIRST_STATIC_LIGHT }
         val maxStaticOffset = (staticLights.maxOfOrNull { it.id - FIRST_STATIC_LIGHT + 1 } ?: 0).coerceAtLeast(1)
         val lightCount = lights.size
@@ -198,8 +200,8 @@ class LightSamplingVulkanTest {
             worldGrid: WorldGrid,
             ioBuffer: DeviceBuffer,
             ioStaging: DeviceBuffer,
-            testPipe: HardwareComputePipeline,
-            resolvePipe: HardwareComputePipeline,
+            testPipe: ComputePipeline,
+            resolvePipe: ComputePipeline,
             barrier: (VkCommandBuffer) -> Unit,
             writeIo: (IntArray) -> Unit,
             readIo: () -> IntArray,
@@ -209,17 +211,26 @@ class LightSamplingVulkanTest {
     ) = withTestGpu { gpu ->
         val context = gpu.context
         val cleanup = gpu.cleanup
-        val device = context.requireVkDevice()
+        val device = context.vkDevice
         val inputs = RasterInputs(context, cleanup).also { it.initialize() }
-        val textures = TracerTextureArray(
-            context, PathTraceLayout.DESCRIPTOR_COUNT - PathTraceLayout.OMITTED_BINDINGS.size,
+        val textures = BindlessTextureRegistry(
+            context,
+            PathTraceLayout.DESCRIPTOR_COUNT - PathTraceLayout.OMITTED_BINDINGS.size,
+            TriangleRecord.FEATURE_TEXTURE_CAPACITY,
+            TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
         ).also { tex ->
             cleanup.addFirst { tex.close() }
             tex.setBlockAtlas(inputs.diffuse, RasterInputs.SIZE, RasterInputs.SIZE)
         }
-        val output = HardwareRayOutput(context).also { out -> cleanup.addFirst { out.close() } }
-        val guideOutputs = PathTraceLayout.GUIDE_FORMATS.mapValues { (_, format) -> HardwareRayOutput(context, format) }
-            .also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
+        val outputUsage = VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
+        val output = ResizableImage(
+            context, VK_FORMAT_R16G16B16A16_SFLOAT, outputUsage,
+            dstStage = context.shaderStages, dstAccess = access,
+        ).also { out -> cleanup.addFirst { out.close() } }
+        val guideOutputs = PathTraceLayout.GUIDE_FORMATS.mapValues { (_, format) ->
+            ResizableImage(context, format, outputUsage, dstStage = context.shaderStages, dstAccess = access)
+        }.also { guides -> cleanup.addFirst { guides.values.forEach { it.close() } } }
         val skyCache = DeviceBuffer.createDeviceLocal(
             device, PathTraceLayout.SKY_CACHE_BYTES,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
@@ -249,18 +260,20 @@ class LightSamplingVulkanTest {
             device, ioBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true,
         ).also { cleanup.addFirst { it.close() } }
 
-        val testPipe = HardwareComputePipeline(context, "light_sampling_test.spv", textures)
+        val descriptors = PathTraceLayout.createDescriptorSet(context, textures.layout) { textures.set }
             .also { cleanup.addFirst { it.close() } }
-        val skyPipe = HardwareComputePipeline(context, "assets/lumina/shaders/sky_cache_build.spv", textures, testPipe)
+        val testPipe = descriptors.createCompute("light_sampling_test.spv")
             .also { cleanup.addFirst { it.close() } }
-        val neePrepare = HardwareComputePipeline(context, "assets/lumina/shaders/nee_at_prepare.spv", textures, testPipe)
+        val skyPipe = descriptors.createCompute("assets/lumina/shaders/sky_cache_build.spv")
             .also { cleanup.addFirst { it.close() } }
-        val resolvePipe = HardwareComputePipeline(context, "assets/lumina/shaders/world_grid_resolve.spv", textures, testPipe)
+        val neePrepare = descriptors.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
+            .also { cleanup.addFirst { it.close() } }
+        val resolvePipe = descriptors.createCompute("assets/lumina/shaders/world_grid_resolve.spv")
             .also { cleanup.addFirst { it.close() } }
 
         val projection = Matrix4f().perspective((PI / 2.0).toFloat(), 1f, 0.05f, 256f, true)
         val invProj = Matrix4f(projection).invert()
-        val settingsBuf = MemoryUtil.memAlloc(HardwareComputePipeline.SETTINGS_SIZE)
+        val settingsBuf = MemoryUtil.memAlloc(PathTraceDescriptorSet.SETTINGS_SIZE)
         try {
             Std140Builder.intoBuffer(settingsBuf)
                 .putVec4(256f, 4f, 3f, 1.5f)
@@ -279,7 +292,7 @@ class LightSamplingVulkanTest {
                 .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
                 .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, globalDiscoveryFloor)
                 .get()
-            testPipe.writeSettings(settingsBuf)
+            descriptors.writeSettings(settingsBuf)
         } finally {
             MemoryUtil.memFree(settingsBuf)
         }
@@ -293,14 +306,15 @@ class LightSamplingVulkanTest {
         }
 
         val initCmd = context.allocateRecordingCommandBuffer()
-        val outImg = output.ensure(64, 64)
-        output.transitionLayoutIfNeeded(initCmd)
+        output.ensure(initCmd, 64, 64)
+        val outImg = checkNotNull(output.binding)
         val guides = guideOutputs.mapValues { (_, g) ->
-            g.ensure(64, 64).also { g.transitionLayoutIfNeeded(initCmd) }
+            g.ensure(initCmd, 64, 64)
+            checkNotNull(g.binding)
         }
         worldGrid.prepare(initCmd)
         val bindFrame: () -> Unit = {
-            testPipe.updateFrameBindings(
+            descriptors.updateFrameBindings(
                 outImg,
                 tlas = tlas.handle(),
                 geometryTable = unused.handle(),
@@ -318,19 +332,19 @@ class LightSamplingVulkanTest {
             )
         }
         bindFrame()
-        skyPipe.dispatchGroups(initCmd, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
+        descriptors.dispatchGroups(initCmd, skyPipe, PathTraceLayout.SKY_CACHE_GROUPS_X, PathTraceLayout.SKY_CACHE_GROUPS_Y)
         barrier(initCmd)
         val lightGroups = neeAtGroups(lights.size)
-        neePrepare.dispatchGroups(initCmd, 1, 1, phase = 5, spec = 5)
+        descriptors.dispatchGroups(initCmd, neePrepare, 1, 1, phase = 5, spec = 5)
         barrier(initCmd)
-        neePrepare.dispatchGroups(initCmd, lightGroups, 1, phase = 2, spec = 2)
+        descriptors.dispatchGroups(initCmd, neePrepare, lightGroups, 1, phase = 2, spec = 2)
         barrier(initCmd)
-        neePrepare.dispatchGroups(initCmd, 1, 1, phase = 3, spec = 3)
+        descriptors.dispatchGroups(initCmd, neePrepare, 1, 1, phase = 3, spec = 3)
         barrier(initCmd)
-        neePrepare.dispatchGroups(initCmd, lightGroups, 1, phase = 4, spec = 4)
+        descriptors.dispatchGroups(initCmd, neePrepare, lightGroups, 1, phase = 4, spec = 4)
         barrier(initCmd)
         if (sectionCount > 0) {
-            neePrepare.dispatchGroups(initCmd, sectionCount, 1, phase = 6, spec = 6)
+            descriptors.dispatchGroups(initCmd, neePrepare, sectionCount, 1, phase = 6, spec = 6)
             barrier(initCmd)
         }
         context.enqueueOnEngineEncoder(initCmd)
@@ -384,7 +398,7 @@ class LightSamplingVulkanTest {
         val runTest: (Int) -> Unit = { mode ->
             bindFrame()
             val cmd = context.allocateRecordingCommandBuffer()
-            testPipe.dispatchGroups(cmd, 1, 1, phase = mode)
+            descriptors.dispatchGroups(cmd, testPipe, 1, 1, phase = mode)
             barrier(cmd)
             context.enqueueOnEngineEncoder(cmd)
         }
@@ -392,9 +406,9 @@ class LightSamplingVulkanTest {
         val runResolve: (Int) -> Unit = { phaseSpec ->
             bindFrame()
             val cmd = context.allocateRecordingCommandBuffer()
-            resolvePipe.dispatchGroups(cmd, WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE, 1, phase = worldGrid.frame, spec = 0)
+            descriptors.dispatchGroups(cmd, resolvePipe, WorldGrid.BUCKETS / WorldGrid.RESOLVE_GROUP_SIZE, 1, phase = worldGrid.frame, spec = 0)
             barrier(cmd)
-            resolvePipe.dispatchGroups(cmd, WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE, 1, phase = worldGrid.frame, spec = phaseSpec)
+            descriptors.dispatchGroups(cmd, resolvePipe, WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE, 1, phase = worldGrid.frame, spec = phaseSpec)
             barrier(cmd)
             context.enqueueOnEngineEncoder(cmd)
         }
@@ -556,7 +570,7 @@ class LightSamplingVulkanTest {
 
             val killCmd = context.allocateRecordingCommandBuffer()
             val lightBFluxByteOffset = (staticOffsetWords + 1 * GPU_LIGHT_WORDS + 5).toLong() * 4L
-            killCmd.fillBuffer(neeBuffer.handle(), lightBFluxByteOffset, 4L, 0)
+            org.lwjgl.vulkan.VK10.vkCmdFillBuffer(killCmd, neeBuffer.handle(), lightBFluxByteOffset, 4L, 0)
             killCmd.memoryBarrier(
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,

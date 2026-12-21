@@ -8,7 +8,7 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.debug.FrameInstrumentation;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;
@@ -47,19 +47,19 @@ public abstract class GameRendererMixin {
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V")
     )
     private void lumina$probeGuiRender(net.minecraft.client.gui.render.GuiRenderer instance, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.GUI)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.GUI)) {
             original.call(instance);
         }
     }
 
     @Inject(method = "extract", at = @At("HEAD"))
     private void lumina$beginExtractProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.beginExtract();
+        FrameInstrumentation.beginExtract();
     }
 
     @Inject(method = "extract", at = @At("RETURN"))
     private void lumina$endExtractProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.endExtract();
+        FrameInstrumentation.endExtract();
     }
 
     @WrapOperation(
@@ -68,7 +68,7 @@ public abstract class GameRendererMixin {
     )
     private void lumina$probeLevelExtraction(LevelExtractor extractor, DeltaTracker deltaTracker, Camera camera,
                                              float worldPartialTicks, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.EXTRACT_LEVEL)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.EXTRACT_LEVEL)) {
             original.call(extractor, deltaTracker, camera, worldPartialTicks);
         }
     }
@@ -79,19 +79,19 @@ public abstract class GameRendererMixin {
     )
     private void lumina$probeGuiExtraction(Gui gui, DeltaTracker deltaTracker, boolean shouldRenderLevel,
                                            boolean resourcesLoaded, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.EXTRACT_GUI)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.EXTRACT_GUI)) {
             original.call(gui, deltaTracker, shouldRenderLevel, resourcesLoaded);
         }
     }
 
     @Inject(method = "render", at = @At("HEAD"))
     private void lumina$beginRenderProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.beginRender();
+        FrameInstrumentation.beginRender();
     }
 
     @Inject(method = "render", at = @At("RETURN"))
     private void lumina$endRenderProbe(CallbackInfo ci) {
-        LuminaFrameProfiler.endRender();
+        FrameInstrumentation.endRender();
     }
 
     @Inject(method = "renderLevel", at = @At("HEAD"))
@@ -110,7 +110,7 @@ public abstract class GameRendererMixin {
                                     boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky,
                                     boolean keepGizmoDepth, Operation<Void> original
     ) {
-        LuminaFrameProfiler.beginWorld();
+        FrameInstrumentation.beginWorld();
         try {
             if (Lumina.skipsWorldRaster()) {
                 ((WorldOverlayRenderer) renderer).lumina$renderTracedWorld();
@@ -118,7 +118,7 @@ public abstract class GameRendererMixin {
                 original.call(renderer, allocator, outline, camera, fog, fogColor, sky, keepGizmoDepth);
             }
         } finally {
-            LuminaFrameProfiler.endWorld();
+            FrameInstrumentation.endWorld();
         }
         Lumina.renderWorldIfNeeded();
     }
@@ -127,7 +127,7 @@ public abstract class GameRendererMixin {
         target = "Lnet/minecraft/client/renderer/GameRenderer;render3dHud(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
         var target = ((GameRenderer) (Object) this).mainRenderTarget();
-        Lumina.luminaRenderer.clearMainIfWorldLinear(target);
+        Lumina.session.clearMainIfWorldLinear(target);
         if (!Lumina.skipsWorldRaster()) return;
         ((WorldOverlayRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
     }

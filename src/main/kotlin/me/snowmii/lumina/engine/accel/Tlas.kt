@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel
 
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.engine.accel.features.FeatureBlases
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
 import me.snowmii.lumina.engine.accel.terrain.SectionState
@@ -10,14 +10,12 @@ import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.buildTlas
 import me.snowmii.lumina.vk.accel.tlasSizes
-import me.snowmii.lumina.vk.commands.GpuUse
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import net.minecraft.core.SectionPos
 import net.minecraft.util.Mth
@@ -64,9 +62,13 @@ internal class TlasSlot(
     var sceneRevision = 0L
     var featureCount = 0
     var hasProxies = false
-    val use = GpuUse()
+    private var lastUse: CompletionToken? = null
 
-    fun markUsed(token: CompletionToken) = use.mark(token)
+    fun markUsed(token: CompletionToken) {
+        if (lastUse?.let { it < token } != false) lastUse = token
+    }
+
+    fun isBusy(completed: CompletionToken): Boolean = lastUse?.let { it > completed } == true
 
     override fun close() {
         tlas.close(); storage.close(); instances.close(); geometryTable.close(); scratch.close()
@@ -81,7 +83,7 @@ internal class TlasRing(private val resources: AccelResources) : AutoCloseable {
         var index = -1
         for (i in slots.indices) {
             val candidate = slots[i]
-            if (candidate === committed || candidate.use.isBusy(completed)) continue
+            if (candidate === committed || candidate.isBusy(completed)) continue
             if (candidate.capacity >= capacity) return candidate
             if (index < 0) index = i
         }
@@ -142,7 +144,7 @@ internal class SlotRows(private val resources: AccelResources) : AutoCloseable {
         if (rows > 0) {
             val staged = resources.arenas.staging.allocate(rows.toLong() * ROW_BYTES, Long.SIZE_BYTES.toLong())
             val mapped = staged.mapped()
-            resources.buildStack.ofAtLeast(runs * VkBufferCopy.SIZEOF + VkBufferCopy.ALIGNOF).push().use { stack ->
+            resources.buildStackOfAtLeast(runs * VkBufferCopy.SIZEOF + VkBufferCopy.ALIGNOF).push().use { stack ->
                 val copies = VkBufferCopy.malloc(runs, stack)
                 var row = 0
                 var run = 0
@@ -151,7 +153,7 @@ internal class SlotRows(private val resources: AccelResources) : AutoCloseable {
                         .dstOffset(first.toLong() * ROW_BYTES).size((end - first).toLong() * ROW_BYTES)
                     for (index in first until end) fill(index, mapped, row++ * ROW_BYTES)
                 }
-                commandBuffer.copyBuffer(staged.buffer.handle(), requireNotNull(buffer).handle(), copies)
+                VK10.vkCmdCopyBuffer(commandBuffer, staged.buffer.handle(), requireNotNull(buffer).handle(), copies)
             }
         }
         rewriteAll = false
@@ -217,7 +219,7 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
         val count = terrainCount + featureCount
         val writesRows = terrainRows.hasWrites(terrainCount, sections.changed) ||
             (features != null && featureRows.hasWrites(featureCount, features.changed))
-        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_METADATA).use {
+        FrameInstrumentation.gpu(commandBuffer, FrameInstrumentation.Zone.GPU_ACCEL_METADATA).use {
             if (writesRows) commandBuffer.memoryBarrier(
                 VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -304,7 +306,7 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
             )
             resources.frame.tlasMetadataBytes += bytes
         }
-        LuminaFrameProfiler.gpu(commandBuffer, LuminaFrameProfiler.Zone.GPU_ACCEL_TLAS).use {
+        FrameInstrumentation.gpu(commandBuffer, FrameInstrumentation.Zone.GPU_ACCEL_TLAS).use {
             commandBuffer.buildTlas(
                 slot.tlas.handle(), slot.instancesAddress, count, slot.scratchAddress, TLAS_BUILD_FLAGS, updateSourceTlas,
             )
@@ -334,7 +336,7 @@ internal class TlasWriter(private val resources: AccelResources) : AutoCloseable
             .flip()
         instancePass.bind(commandBuffer)
         commandBuffer.pushComputeConstants(instancePass.layout, push)
-        commandBuffer.dispatchGroups(Mth.positiveCeilDiv(terrainCount + featureCount, INSTANCE_PASS_GROUP), 1)
+        VK10.vkCmdDispatch(commandBuffer, Mth.positiveCeilDiv(terrainCount + featureCount, INSTANCE_PASS_GROUP), 1, 1)
     }
 
     override fun close() {

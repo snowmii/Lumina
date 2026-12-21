@@ -1,6 +1,6 @@
 package me.snowmii.lumina.display
 
-import me.snowmii.lumina.TRANSPARENT_CLEAR_COLOR
+import me.snowmii.lumina.session.TRANSPARENT_CLEAR_COLOR
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.commands.GpuImage

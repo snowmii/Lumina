@@ -16,7 +16,7 @@ public abstract class ClientLevelTerrainMixin {
     @Inject(method = "setBlocksDirty", at = @At("HEAD"))
     private void lumina$blockChanged(BlockPos pos, BlockState previous, BlockState current, CallbackInfo ci) {
         if (previous != current) {
-            Lumina.luminaRenderer.markBlockChanged(
+            Lumina.session.markBlockChanged(
                 (ClientLevel) (Object) this, pos, previous.hasBlockEntity() || current.hasBlockEntity()
             );
         }
@@ -24,11 +24,11 @@ public abstract class ClientLevelTerrainMixin {
 
     @Inject(method = "onChunkLoaded", at = @At("TAIL"))
     private void lumina$columnLoaded(ChunkPos pos, CallbackInfo ci) {
-        Lumina.luminaRenderer.loadColumn((ClientLevel) (Object) this, pos.x(), pos.z());
+        Lumina.session.loadColumn((ClientLevel) (Object) this, pos.x(), pos.z());
     }
 
     @Inject(method = "unload", at = @At("HEAD"))
     private void lumina$columnUnloaded(LevelChunk chunk, CallbackInfo ci) {
-        Lumina.luminaRenderer.unloadColumn((ClientLevel) (Object) this, chunk.getPos().x(), chunk.getPos().z());
+        Lumina.session.unloadColumn((ClientLevel) (Object) this, chunk.getPos().x(), chunk.getPos().z());
     }
 }

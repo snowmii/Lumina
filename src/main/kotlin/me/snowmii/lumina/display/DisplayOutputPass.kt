@@ -5,12 +5,9 @@ import me.snowmii.lumina.vk.commands.ResizableImage
 import me.snowmii.lumina.vk.commands.copyImage
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.PushComputeLayout
+import me.snowmii.lumina.vk.pipeline.PushLayout
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.createSampler
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
-import me.snowmii.lumina.vk.pipeline.pushComputeConstants
-import me.snowmii.lumina.vk.pipeline.pushDescriptors
 import me.snowmii.lumina.vk.pipeline.storageImage
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
@@ -32,9 +29,10 @@ class DisplayOutputPass(private val context: VulkanContext) : AutoCloseable {
         FG_UI_HDR(5, pq10Destination = false),
     }
 
-    private val device = context.requireVkDevice()
-    private val layout = PushComputeLayout(
+    private val device = context.vkDevice
+    private val layout = PushLayout(
         context,
+        VK10.VK_SHADER_STAGE_COMPUTE_BIT,
         listOf(0, 1, 2),
         listOf(
             VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -75,21 +73,21 @@ class DisplayOutputPass(private val context: VulkanContext) : AutoCloseable {
         )
         val pipeline = if (mode.pq10Destination) pq10Pipeline else rgba8Pipeline
         pipeline.bind(command, mode.specId)
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle, 3, null) { stack, writes ->
+        layout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().combinedImage(stack, 0, worldLinearView.orElse(uiView), linearSampler)
             writes.get().combinedImage(stack, 1, uiView.orElse(worldLinearView), linearSampler)
             writes.get().storageImage(stack, 2, destinationView)
         }
         MemoryStack.stackPush().use { stack ->
-            command.pushComputeConstants(
-                layout.handle,
+            layout.pushConstants(
+                command,
                 stack.malloc(PUSH_BYTES)
                     .putFloat(0, paperWhiteNits)
                     .putFloat(4, headroom)
                     .putInt(8, (if (dither) FLAG_DITHER else 0) or (if (swapRedBlue) FLAG_SWAP_RB else 0)),
             )
         }
-        command.dispatchGroups((width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE)
+        VK10.vkCmdDispatch(command, (width + GROUP_SIZE - 1) / GROUP_SIZE, (height + GROUP_SIZE - 1) / GROUP_SIZE, 1)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,

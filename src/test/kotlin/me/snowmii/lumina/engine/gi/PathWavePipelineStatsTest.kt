@@ -1,6 +1,8 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.junit.Assume.assumeTrue
@@ -179,7 +181,11 @@ class PathWavePipelineStatsTest {
                     physical, device, pointer[0], family, { error("Pipeline creation records no commands") }, {}, {},
                 )
                 val bindings = (0..<PathTraceLayout.DESCRIPTOR_COUNT).filterNot { it in PathTraceLayout.OMITTED_BINDINGS }
-                val textureArray = TracerTextureArray(context, bindings.size)
+                val textureArray = BindlessTextureRegistry(
+                    context, bindings.size,
+                    TriangleRecord.FEATURE_TEXTURE_CAPACITY,
+                    TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+                )
                 cleanup.addFirst { textureArray.close() }
                 val storageBufferBindings = PathTraceLayout.STORAGE_BINDINGS + 7
                 val storageImageBindings = PathTraceLayout.STORAGE_IMAGE_BINDINGS + 4

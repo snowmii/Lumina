@@ -148,20 +148,30 @@ object GpuMemoryLedger {
         return VkPhysicalDeviceMemoryProperties.create(pointer[0])
     }
 
-    private fun callerOwner(): String = stackWalker.walk { frames ->
-        frames.filter { !it.declaringClass.packageName.startsWith(vulkanLayerPackage) }.findFirst()
-            .map { frame ->
-                val type = frame.declaringClass.simpleName.ifEmpty { frame.declaringClass.name.substringAfterLast('.') }
-                    .substringBefore('$')
-                val lambda = frame.methodName.substringBefore("\$lambda", "")
-                if (lambda.isEmpty()) type else "$type.$lambda"
-            }.orElse("unknown")
+    private fun callerOwner(): String {
+        if (!trackOwners) return UNTRACKED_OWNER
+        val walker = stackWalker ?: StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+            .also { stackWalker = it }
+        return walker.walk { frames ->
+            frames.filter { !it.declaringClass.packageName.startsWith(vulkanLayerPackage) }.findFirst()
+                .map { frame ->
+                    val type = frame.declaringClass.simpleName.ifEmpty { frame.declaringClass.name.substringAfterLast('.') }
+                        .substringBefore('$')
+                    val lambda = frame.methodName.substringBefore("\$lambda", "")
+                    if (lambda.isEmpty()) type else "$type.$lambda"
+                }.orElse("unknown")
+        }
     }
 
     private fun mib(bytes: Long) = bytes shr 20
 
     private val DIGITS = Regex("\\d+")
-    private val stackWalker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+    @Volatile
+    var trackOwners: Boolean = java.lang.Boolean.getBoolean("lumina.debug.memory") ||
+        System.getProperty("lumina.profile.directory") != null
+    @Volatile
+    private var stackWalker: StackWalker? = null
+    private const val UNTRACKED_OWNER = "untracked"
     private val vulkanLayerPackage = GpuMemoryLedger::class.java.packageName.substringBeforeLast('.')
     private const val TEXTURE_LABELS_SHOWN = 8
     private const val BREAKDOWN_SLICES_SHOWN = 4

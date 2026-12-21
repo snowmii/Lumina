@@ -2,10 +2,9 @@
 package me.snowmii.lumina.setting
 
 import com.mojang.blaze3d.platform.InputConstants
-import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.debug.overlay.DebugOverlay
-import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.frame.DLSSIntegration
+import me.snowmii.lumina.ui.LuminaUi
+import me.snowmii.lumina.ui.OverlayMouseHandler
+import me.snowmii.lumina.ui.roundedRect
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.minecraft.client.KeyMapping
@@ -17,7 +16,7 @@ import net.minecraft.network.chat.Component
 import kotlin.math.roundToInt
 
 class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
-    private val allRows = LuminaConfig.rows() + if (Lumina.dlssLoaded) DLSSIntegration.panelRows() else emptyList()
+    private val allRows = LuminaConfig.rows() + extraRowsProvider()
     private val rows: List<PanelRow> get() = allRows.filter { it.visible() }
     private val closeHint = Component.translatable("options.lumina.panel.close", OPEN_KEY.translatedKeyMessage)
     private var scroll = 0
@@ -55,9 +54,9 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     override fun extractBackground(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) = Unit
 
     override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
-        graphics.roundedRect(left, MARGIN, right, height - MARGIN, PANEL)
-        graphics.text(font, title, left + PAD, MARGIN + PAD, TEXT, false)
-        graphics.text(font, closeHint, right - PAD - font.width(closeHint), MARGIN + PAD, TEXT_DIM, false)
+        graphics.roundedRect(left, MARGIN, right, height - MARGIN, LuminaUi.PANEL)
+        graphics.text(font, title, left + PAD, MARGIN + PAD, LuminaUi.TEXT, false)
+        graphics.text(font, closeHint, right - PAD - font.width(closeHint), MARGIN + PAD, LuminaUi.TEXT_DIM, false)
 
         scroll = scroll.coerceAtMost(maxScroll)
         val hovered = rowAt(mouseX.toDouble(), mouseY.toDouble())
@@ -78,23 +77,23 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
             cardTop,
             cardRight,
             cardTop + lines.size * font.lineHeight + PAD * 2,
-            PANEL,
+            LuminaUi.PANEL,
         )
         lines.forEachIndexed { i, line ->
-            graphics.text(font, line, cardRight - PANEL_WIDTH + PAD, cardTop + PAD + i * font.lineHeight, TEXT_DIM, false)
+            graphics.text(font, line, cardRight - PANEL_WIDTH + PAD, cardTop + PAD + i * font.lineHeight, LuminaUi.TEXT_DIM, false)
         }
     }
 
     private fun drawRow(graphics: GuiGraphicsExtractor, row: PanelRow, top: Int, hovered: Boolean) {
-        if (hovered) graphics.roundedRect(left + PAD / 2, top, right - PAD / 2, top + heightOf(row), HOVER)
-        val valueColor = if (hovered) TEXT else TEXT_DIM
+        if (hovered) graphics.roundedRect(left + PAD / 2, top, right - PAD / 2, top + heightOf(row), LuminaUi.HOVER)
+        val valueColor = if (hovered) LuminaUi.TEXT else LuminaUi.TEXT_DIM
         when (row) {
             is PanelRow.Section -> graphics.text(
                 font,
                 row.label,
                 left + PAD,
                 top + SECTION_HEIGHT - font.lineHeight - 1,
-                ACCENT,
+                LuminaUi.ACCENT,
                 false,
             )
 
@@ -115,7 +114,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
 
     private fun drawLabel(graphics: GuiGraphicsExtractor, row: PanelRow, top: Int, controlWidth: Int) {
         val label = font.plainSubstrByWidth(row.label.string, trackRight - trackLeft - controlWidth - PAD)
-        graphics.text(font, label, trackLeft, textY(top), TEXT, false)
+        graphics.text(font, label, trackLeft, textY(top), LuminaUi.TEXT, false)
     }
 
     private fun drawValue(graphics: GuiGraphicsExtractor, row: PanelRow, top: Int, value: String, color: Int) {
@@ -125,27 +124,27 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
 
     private fun drawSwitch(graphics: GuiGraphicsExtractor, on: Boolean, top: Int) {
         val switchLeft = trackRight - SWITCH_HEIGHT * 2
-        graphics.roundedRect(switchLeft, top, trackRight, top + SWITCH_HEIGHT, if (on) ACCENT else TRACK)
+        graphics.roundedRect(switchLeft, top, trackRight, top + SWITCH_HEIGHT, if (on) LuminaUi.ACCENT else LuminaUi.TRACK)
         val knobLeft = if (on) trackRight - SWITCH_HEIGHT + 2 else switchLeft + 2
         graphics.roundedRect(
             knobLeft,
             top + 2,
             knobLeft + SWITCH_HEIGHT - 4,
             top + SWITCH_HEIGHT - 2,
-            if (on) KNOB_ON else TEXT_DIM,
+            if (on) LuminaUi.KNOB_ON else LuminaUi.TEXT_DIM,
         )
     }
 
     private fun drawTrack(graphics: GuiGraphicsExtractor, position: Double, y: Int) {
         val knobX = trackLeft + (position * (trackRight - trackLeft)).roundToInt()
-        graphics.fill(trackLeft, y, trackRight, y + TRACK_THICKNESS, TRACK)
-        graphics.fill(trackLeft, y, knobX, y + TRACK_THICKNESS, ACCENT)
+        graphics.fill(trackLeft, y, trackRight, y + TRACK_THICKNESS, LuminaUi.TRACK)
+        graphics.fill(trackLeft, y, knobX, y + TRACK_THICKNESS, LuminaUi.ACCENT)
         graphics.roundedRect(
             knobX - TRACK_THICKNESS,
             y - TRACK_THICKNESS,
             knobX + TRACK_THICKNESS,
             y + TRACK_THICKNESS * 2,
-            TEXT,
+            LuminaUi.TEXT,
         )
     }
 
@@ -153,7 +152,9 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
         row.setPosition(((x - trackLeft) / (trackRight - trackLeft)).coerceIn(0.0, 1.0))
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
-        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && DebugOverlay.mouseClicked(event.x(), event.y())) return true
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && overlayMouseHandler?.mouseClicked(event.x(), event.y()) == true) {
+            return true
+        }
         val row = rowAt(event.x(), event.y())?.first ?: return super.mouseClicked(event, doubleClick)
         val direction = if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) -1 else 1
         when (row) {
@@ -170,14 +171,14 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
     }
 
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
-        if (DebugOverlay.mouseDragged(event.x(), event.y())) return true
+        if (overlayMouseHandler?.mouseDragged(event.x(), event.y()) == true) return true
         val row = dragging ?: return super.mouseDragged(event, dragX, dragY)
         slideTo(row, event.x())
         return true
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
-        DebugOverlay.mouseReleased()
+        overlayMouseHandler?.mouseReleased()
         dragging = null
         return super.mouseReleased(event)
     }
@@ -208,7 +209,7 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
 
     override fun removed() {
         LuminaConfig.saveConfig()
-        HardwarePathTracer.precompileForConfig()
+        onClosedCallback()
         super.removed()
     }
 
@@ -222,21 +223,22 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
         private const val SWITCH_HEIGHT = 8
         private const val TRACK_THICKNESS = 2
 
-        internal const val PANEL = 0xD8202024.toInt()
-        private const val HOVER = 0x14FFFFFF
-        internal const val TRACK = 0x40FFFFFF
-        internal const val TEXT = 0xFFF2F2F2.toInt()
-        internal const val TEXT_DIM = 0xFFA0A4AA.toInt()
-        internal const val ACCENT = 0xFF60CDFF.toInt()
-        private const val KNOB_ON = 0xFF101418.toInt()
-
-        internal val KEY_CATEGORY = KeyMapping.Category.register(Lumina.id("main"))
+        private var extraRowsProvider: () -> List<PanelRow> = { emptyList() }
+        private var onClosedCallback: () -> Unit = {}
+        private var overlayMouseHandler: OverlayMouseHandler? = null
 
         private val OPEN_KEY = KeyMapping(
-            "key.lumina.panel", InputConstants.KEY_DELETE, KEY_CATEGORY,
+            "key.lumina.panel", InputConstants.KEY_DELETE, LuminaUi.KEY_CATEGORY,
         )
 
-        fun install() {
+        fun install(
+            extraRows: () -> List<PanelRow> = { emptyList() },
+            onClosed: () -> Unit = {},
+            overlayMouse: OverlayMouseHandler? = null,
+        ) {
+            extraRowsProvider = extraRows
+            onClosedCallback = onClosed
+            overlayMouseHandler = overlayMouse
             KeyMappingHelper.registerKeyMapping(OPEN_KEY)
             ClientTickEvents.END_CLIENT_TICK.register { minecraft ->
                 while (OPEN_KEY.consumeClick()) {
@@ -245,10 +247,4 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
             }
         }
     }
-}
-
-internal fun GuiGraphicsExtractor.roundedRect(x0: Int, y0: Int, x1: Int, y1: Int, color: Int) {
-    fill(x0 + 1, y0, x1 - 1, y1, color)
-    fill(x0, y0 + 1, x0 + 1, y1 - 1, color)
-    fill(x1 - 1, y0 + 1, x1, y1 - 1, color)
 }

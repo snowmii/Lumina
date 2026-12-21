@@ -29,7 +29,7 @@ internal class TextureTable(
 ) : AutoCloseable {
     private class Allocation(val pool: Long, val set: Long, val capacity: Int)
 
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     val maxCapacity = descriptorCapacity(pushedDescriptors, requestedMaxCapacity, reservedMinimum)
     val layout = createLayout()
     private var allocation: Allocation? = null
@@ -97,10 +97,7 @@ internal class TextureTable(
 
     private fun createLayout(): Long = MemoryStack.stackPush().use { stack ->
         val stages = VK10.VK_SHADER_STAGE_COMPUTE_BIT or if (context.rayTracingPipelineEnabled) {
-            KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR or
-                KHRRayTracingPipeline.VK_SHADER_STAGE_ANY_HIT_BIT_KHR or
-                KHRRayTracingPipeline.VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR or
-                KHRRayTracingPipeline.VK_SHADER_STAGE_MISS_BIT_KHR
+            KHRRayTracingPipeline.VK_SHADER_STAGE_RAYGEN_BIT_KHR
         } else 0
         val binding = VkDescriptorSetLayoutBinding.calloc(1, stack)
             .binding(0).descriptorType(VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
@@ -133,7 +130,7 @@ internal class TextureTable(
             .pNext(maintenance.address())
         val properties = VkPhysicalDeviceProperties2.calloc(stack)
             .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(indexing.address())
-        VK11.vkGetPhysicalDeviceProperties2(context.requireVkPhysicalDevice(), properties)
+        VK11.vkGetPhysicalDeviceProperties2(context.vkPhysicalDevice, properties)
         minOf(
             indexing.maxDescriptorSetUpdateAfterBindSampledImages().toUInt().toLong() - pushedDescriptors,
             indexing.maxPerStageDescriptorUpdateAfterBindSampledImages().toUInt().toLong() - pushedDescriptors,

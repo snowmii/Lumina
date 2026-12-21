@@ -7,17 +7,14 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.debug.FrameInstrumentation
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transferBetweenShaders
-import me.snowmii.lumina.vk.commands.updateBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.core.SectionPos
@@ -59,7 +56,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         var listDirty: Boolean = true,
     )
 
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     private val terrainSections = Long2ObjectOpenHashMap<Allocation>()
     private val featureSections = Long2ObjectOpenHashMap<Allocation>()
     private val animatedTerrain = LongOpenHashSet()
@@ -144,7 +141,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val ids = terrainArena.ids
         val slots = ids.slots
         check(featureArena.ids === ids) { "Static arenas must share one StaticLightIds" }
-        val size = TracerTextureArray.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
+        val size = BindlessTextureRegistry.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
         val reloadRevision = PbrMaterialAtlases.reloadRevision
         val writes = frameWrites.also { it.clear() }
         val dirty = frameDirty.also { it.clear() }
@@ -317,7 +314,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 val buf = stack.mallocInt(FRAME_HEADER_WORDS)
                 buf.put(frameWords).flip()
                 command.transferBetweenShaders(context.shaderStages) {
-                    command.updateBuffer(target.handle(), FRAME_HEADER_START.toLong() * Int.SIZE_BYTES, buf)
+                    VK10.vkCmdUpdateBuffer(command, target.handle(), FRAME_HEADER_START.toLong() * Int.SIZE_BYTES, buf)
                 }
             }
             frameWords.copyInto(lastFrameWords)
@@ -658,7 +655,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                 VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             false,
         )
-        command.fillBuffer(target.handle(), 0L, bytes, 0)
+        VK10.vkCmdFillBuffer(command, target.handle(), 0L, bytes, 0)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -677,7 +674,7 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
                             .dstOffset(nextOffsets[i].toLong() * Int.SIZE_BYTES)
                             .size(capacity[i].toLong() * region.words * Int.SIZE_BYTES)
                     }
-                    command.copyBuffer(previous.handle(), target.handle(), copies)
+                    VK10.vkCmdCopyBuffer(command, previous.handle(), target.handle(), copies)
                 }
                 command.memoryBarrier(
                     VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -712,9 +709,9 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             writes.forEachIndexed { index, write ->
                 copy(index + 1, offsets[write.region.ordinal] + write.index * write.region.words, write.words.size)
             }
-            LuminaFrameProfiler.captureGpu(command, "g-nee-light-upload") {
+            FrameInstrumentation.captureGpu(command, "g-nee-light-upload") {
                 command.transferBetweenShaders(context.shaderStages) {
-                    command.copyBuffer(upload.buffer, target.handle(), copies)
+                    VK10.vkCmdCopyBuffer(command, upload.buffer, target.handle(), copies)
                 }
             }
         }

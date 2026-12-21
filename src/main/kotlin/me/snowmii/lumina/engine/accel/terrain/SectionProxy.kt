@@ -11,7 +11,6 @@ import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.bufferBarrier
 import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import net.minecraft.core.SectionPos.SECTION_SIZE
 import net.minecraft.util.Mth
@@ -46,7 +45,7 @@ internal class ProxyAabbBlas private constructor(
 }
 
 internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCloseable {
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     private val slots = ArrayList<Slot>()
     private var closed = false
     private var generation = 0L
@@ -95,7 +94,7 @@ internal class ProxyRequestReadback(private val context: VulkanContext) : AutoCl
 
         fun clear(command: VkCommandBuffer) {
             check(live)
-            command.fillBuffer(bufferHandle, 0L, sizeBytes, 0)
+            VK10.vkCmdFillBuffer(command, bufferHandle, 0L, sizeBytes, 0)
             command.bufferBarrier(bufferHandle, sizeBytes, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT)
         }

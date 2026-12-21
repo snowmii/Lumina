@@ -41,7 +41,7 @@ object DisplayScreenshot {
         require(downscale > 0 && width > 0 && height > 0 && width % downscale == 0 && height % downscale == 0) {
             "Image size ${width}x$height is not divisible by downscale factor $downscale"
         }
-        val device = context.requireVkDevice()
+        val device = context.vkDevice
         val encoded = GpuImage.create2D(
             device,
             width,

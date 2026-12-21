@@ -61,7 +61,6 @@ class DeviceBuffer private constructor(
         val allocationToFree = allocation
         buffer = 0L
         allocation = 0L
-        if (mapped != null && allocationToFree != 0L) Vma.vmaUnmapMemory(vma, allocationToFree)
         mapped = null
         if (bufferToDestroy != 0L && trackAddresses) {
             liveAddresses.remove(bufferToDestroy)?.let { range ->
@@ -199,14 +198,12 @@ class DeviceBuffer private constructor(
                 "vmaCreateBuffer",
             )
             GpuMemoryLedger.record(vma, allocation[0], info.size(), info.memoryType())
-            val mapped = if (info.pMappedData() != 0L && size <= Int.MAX_VALUE) map(vma, allocation[0], size, stack) else null
+            val mapped = if (info.pMappedData() != 0L && size <= Int.MAX_VALUE) {
+                stack.pointers(info.pMappedData()).getByteBuffer(Math.toIntExact(size))
+            } else {
+                null
+            }
             DeviceBuffer(vma, buffer[0], allocation[0], size, deviceAddress, mapped)
-        }
-
-        private fun map(vma: Long, allocation: Long, size: Long, stack: MemoryStack): ByteBuffer {
-            val pointer = stack.mallocPointer(1)
-            VulkanMemory.checkVk(Vma.vmaMapMemory(vma, allocation, pointer), "vmaMapMemory")
-            return pointer.getByteBuffer(Math.toIntExact(size))
         }
     }
 }

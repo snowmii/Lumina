@@ -20,7 +20,7 @@ fun readShader(resource: String): ByteArray {
 }
 
 internal class ShaderModule(context: VulkanContext, spirv: ByteArray) : AutoCloseable {
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     val handle: Long = create(spirv)
 
     override fun close() = VK10.vkDestroyShaderModule(device, handle, null)
@@ -50,7 +50,7 @@ internal fun VulkanContext.createPushDescriptorSetLayout(stage: Int, bindings: L
             .flags(KHRPushDescriptor.VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)
             .pBindings(entries)
         val handle = stack.mallocLong(1)
-        val result = VK10.vkCreateDescriptorSetLayout(requireVkDevice(), info, null, handle)
+        val result = VK10.vkCreateDescriptorSetLayout(vkDevice, info, null, handle)
         VulkanMemory.checkVk(result, "vkCreateDescriptorSetLayout")
         handle[0]
     }
@@ -64,7 +64,7 @@ internal fun VulkanContext.createPipelineLayout(stage: Int, pushBytes: Int, vara
         }
         if (setLayouts.isNotEmpty()) info.pSetLayouts(stack.longs(*setLayouts))
         val handle = stack.mallocLong(1)
-        val result = VK10.vkCreatePipelineLayout(requireVkDevice(), info, null, handle)
+        val result = VK10.vkCreatePipelineLayout(vkDevice, info, null, handle)
         VulkanMemory.checkVk(result, "vkCreatePipelineLayout")
         handle[0]
     }
@@ -86,34 +86,13 @@ internal fun VulkanContext.createSampler(
         .addressModeV(addressMode)
         .addressModeW(addressModeW)
     val handle = stack.mallocLong(1)
-    VulkanMemory.checkVk(VK10.vkCreateSampler(requireVkDevice(), createInfo, null, handle), "vkCreateSampler")
+    VulkanMemory.checkVk(VK10.vkCreateSampler(vkDevice, createInfo, null, handle), "vkCreateSampler")
     handle[0]
-}
-
-internal class PushComputeLayout(
-    context: VulkanContext,
-    bindings: List<Int>,
-    types: List<Int>,
-    pushBytes: Int = 0,
-) : AutoCloseable {
-    private val device = context.requireVkDevice()
-    private val descriptorLayout = context.createPushDescriptorSetLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, bindings, types)
-    val handle: Long = try {
-        context.createPipelineLayout(VK10.VK_SHADER_STAGE_COMPUTE_BIT, pushBytes, descriptorLayout)
-    } catch (failure: Throwable) {
-        VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
-        throw failure
-    }
-
-    override fun close() {
-        VK10.vkDestroyPipelineLayout(device, handle, null)
-        VK10.vkDestroyDescriptorSetLayout(device, descriptorLayout, null)
-    }
 }
 
 internal fun VulkanContext.createPipelineCache(): Long = MemoryStack.stackPush().use { stack ->
     val info = VkPipelineCacheCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO)
     val handle = stack.mallocLong(1)
-    VulkanMemory.checkVk(VK10.vkCreatePipelineCache(requireVkDevice(), info, null, handle), "vkCreatePipelineCache")
+    VulkanMemory.checkVk(VK10.vkCreatePipelineCache(vkDevice, info, null, handle), "vkCreatePipelineCache")
     handle[0]
 }

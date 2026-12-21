@@ -1,50 +1,54 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.debug.LuminaFrameProfiler
-import me.snowmii.lumina.engine.HardwareComputePipeline
-import me.snowmii.lumina.engine.HardwareRayTracingPipeline
-import me.snowmii.lumina.engine.SpirvShader
+import me.snowmii.lumina.debug.FrameInstrumentation
+import me.snowmii.lumina.gi.PathTraceDescriptorSet
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.vk.pipeline.RayGenPipeline
+import me.snowmii.lumina.vk.pipeline.ShaderPipeline
 import org.lwjgl.vulkan.VkCommandBuffer
 
 internal class PathWave(
-    createPipeline: (String, HardwareComputePipeline?) -> HardwareComputePipeline,
-    createRtPipeline: (HardwareComputePipeline) -> HardwareRayTracingPipeline,
+    context: VulkanContext,
+    private val descriptors: PathTraceDescriptorSet,
     private val barrier: (VkCommandBuffer) -> Unit,
     private val indirectBarrier: (VkCommandBuffer) -> Unit,
 ) : AutoCloseable {
-    private class Step(val pipeline: HardwareComputePipeline, val zone: String, val specializationMask: Int)
+    private class Step(val pipeline: ComputePipeline, val zone: String, val specializationMask: Int)
 
     private val camera = Step(
-        createPipeline("path_camera", null),
+        descriptors.createCompute("assets/lumina/shaders/path_camera.spv"),
         "g-wave-camera",
         RR_GUIDES_MODE or REFLECTION_ALWAYS_MODE or NO_BOUNCES_MODE or MULTI_SAMPLE_MODE or RELIEF_MODE or DEPTH_ONLY_MODE,
     )
-    val bindingOwner: HardwareComputePipeline get() = camera.pipeline
     private val primary = Step(
-        createPipeline("path_primary", camera.pipeline),
+        descriptors.createCompute("assets/lumina/shaders/path_primary.spv"),
         "g-wave-primary",
         NEE_AT_MODE or RR_GUIDES_MODE or NO_BOUNCES_MODE or MULTI_SAMPLE_MODE or DEBUG_MODE,
     )
     private val shadow = Step(
-        createPipeline("path_shadow", camera.pipeline),
+        descriptors.createCompute("assets/lumina/shaders/path_shadow.spv"),
         "g-wave-shadow-primary",
         0,
     )
     private val resolve = Step(
-        createPipeline("path_resolve", camera.pipeline),
+        descriptors.createCompute("assets/lumina/shaders/path_resolve.spv"),
         "g-wave-resolve",
         MULTI_SAMPLE_MODE,
     )
     private val steps = listOf(camera, primary, shadow, resolve)
-    private val rtPipeline: HardwareRayTracingPipeline = try {
-        createRtPipeline(camera.pipeline)
+    val serActive: Boolean =
+        context.invocationReorderEnabled &&
+            System.getProperty("lumina.ser", "true") != "false" &&
+            System.getenv("LUMINA_SER") != "0"
+    private val rtPipeline: RayGenPipeline = try {
+        descriptors.createRayGen(selectBounceShader(serActive), RT_SPEC_MASK)
     } catch (failure: Throwable) {
         steps.asReversed().forEach { it.pipeline.close() }
         throw failure
     }
 
     val maxDispatchPixels: Long get() = rtPipeline.maxDispatchWidth
-    val serActive: Boolean get() = rtPipeline.serActive
 
     fun ensureCompiled(spec: Int) {
         if (rtPipeline.isCompiled(spec) &&
@@ -56,7 +60,6 @@ internal class PathWave(
         precompile(listOf(spec))
     }
 
-    /** Builds every missing pipeline for [specs] across all cores and returns once they exist. Thread-safe. */
     fun precompile(specs: List<Int>) {
         val builds = ArrayList<() -> Unit>()
         steps.forEach { step ->
@@ -69,14 +72,14 @@ internal class PathWave(
         if (builds.isNotEmpty()) builds.parallelStream().forEach { it() }
     }
 
-    val shaders: List<SpirvShader> get() = steps.map { it.pipeline } + rtPipeline
+    val shaders: List<ShaderPipeline<*>> get() = steps.map { it.pipeline } + rtPipeline
 
     fun traceCamera(commandBuffer: VkCommandBuffer, wave: PathWaveFrame, sample: Int) =
         dispatchWithBarrier(commandBuffer, camera, wave, sample, indirectBarrier)
 
     fun traceDepthOnly(commandBuffer: VkCommandBuffer, wave: PathWaveFrame) =
-        LuminaFrameProfiler.gpu(commandBuffer, "g-primary-depth").use {
-            camera.pipeline.dispatch(commandBuffer, wave.width, wave.height, spec = DEPTH_ONLY_MODE)
+        FrameInstrumentation.gpu(commandBuffer, "g-primary-depth").use {
+            descriptors.dispatch(commandBuffer, camera.pipeline, wave.width, wave.height, spec = DEPTH_ONLY_MODE)
             barrier(commandBuffer)
         }
 
@@ -99,8 +102,8 @@ internal class PathWave(
         argsOffset: Long,
     ) {
         if (wave.spec and NEE_AT_MODE == 0) return
-        LuminaFrameProfiler.gpu(commandBuffer, "g-wave-shadow-primary").use {
-            shadow.pipeline.dispatchIndirect(commandBuffer, argsBuffer, argsOffset, phase = 0, spec = 0)
+        FrameInstrumentation.gpu(commandBuffer, "g-wave-shadow-primary").use {
+            descriptors.dispatchIndirect(commandBuffer, shadow.pipeline, argsBuffer, argsOffset, phase = 0, spec = 0)
             indirectBarrier(commandBuffer)
         }
     }
@@ -111,10 +114,10 @@ internal class PathWave(
         sample: Int,
         bounceLimit: Int,
         hopArgsAddress: (Int) -> Long,
-    ) = LuminaFrameProfiler.gpu(commandBuffer, "g-wave-bounce").use {
+    ) = FrameInstrumentation.gpu(commandBuffer, "g-wave-bounce").use {
         for (hop in 1..bounceLimit) {
-            LuminaFrameProfiler.gpu(commandBuffer, HOP_ZONES[hop - 1]).use {
-                rtPipeline.traceIndirect(commandBuffer, wave.spec, hopArgsAddress(hop), sample or (hop shl 16))
+            FrameInstrumentation.gpu(commandBuffer, HOP_ZONES[hop - 1]).use {
+                descriptors.traceIndirect(commandBuffer, rtPipeline, wave.spec, hopArgsAddress(hop), sample or (hop shl 16))
                 indirectBarrier(commandBuffer)
             }
         }
@@ -129,8 +132,8 @@ internal class PathWave(
         wave: PathWaveFrame,
         sample: Int,
         sync: (VkCommandBuffer) -> Unit,
-    ) = LuminaFrameProfiler.gpu(commandBuffer, step.zone).use {
-        step.pipeline.dispatch(commandBuffer, wave.width, wave.height, phase = sample, spec = wave.spec and step.specializationMask)
+    ) = FrameInstrumentation.gpu(commandBuffer, step.zone).use {
+        descriptors.dispatch(commandBuffer, step.pipeline, wave.width, wave.height, phase = sample, spec = wave.spec and step.specializationMask)
         sync(commandBuffer)
     }
 
@@ -141,6 +144,14 @@ internal class PathWave(
 
     internal companion object {
         val HOP_ZONES: Array<String> = Array(PathTraceState.MAX_BOUNCE_HOPS) { "g-wave-hop-${it + 1}" }
+        private const val RT_SPEC_MASK = NEE_AT_MODE or BOUNCE_NEE_MODE or MULTI_SAMPLE_MODE
+
+        private fun selectBounceShader(serEnabled: Boolean): String = when {
+            BounceStepTiming.enabled && serEnabled -> "assets/lumina/shaders/path_bounce_profile_ser_rgen.spv"
+            BounceStepTiming.enabled -> "assets/lumina/shaders/path_bounce_profile_rgen.spv"
+            serEnabled -> "assets/lumina/shaders/path_bounce_ser_rgen.spv"
+            else -> "assets/lumina/shaders/path_bounce_rgen.spv"
+        }
     }
 }
 

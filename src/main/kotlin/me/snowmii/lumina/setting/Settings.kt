@@ -51,8 +51,6 @@ abstract class Settings {
 
     fun rows(): List<PanelRow> = layout.map { it() }
 
-    fun intRange(property: KProperty<Int>) = declared.getValue(property.name).range as IntRange
-
     @Suppress("UNCHECKED_CAST")
     fun doubleRange(property: KProperty<Double>) = declared.getValue(property.name).range as ClosedFloatingPointRange<Double>
 

@@ -2,7 +2,11 @@ package me.snowmii.lumina.engine
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases.FeatureMaterialImages
+import me.snowmii.lumina.engine.accel.TerrainLayout
+import me.snowmii.lumina.engine.accel.TriangleRecord
+import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.textures.CompositeTextureData
+import me.snowmii.lumina.textures.PatchedTextureSpec
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.Rgba8Patch
@@ -29,33 +33,35 @@ class TracerTextureArrayAsyncVulkanTest {
                 VK10.VK_FORMAT_R8G8B8A8_UNORM,
             )
             val queued = ArrayDeque<Runnable>()
-            TracerTextureArray(context, 4, backgroundExecutor = queued::addLast).use { array ->
+            BindlessTextureRegistry(
+                context, 4, TriangleRecord.FEATURE_TEXTURE_CAPACITY, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+                backgroundExecutor = queued::addLast,
+            ).use { array ->
                 val epoch0 = array.invalidationEpoch
                 val validView = FakeView()
                 val emptyView = FakeView()
 
                 val normalBytes = byteArrayOf(0x80.toByte(), 0x80.toByte(), 0xFF.toByte(), 0xFF.toByte())
                 val materialBytes = byteArrayOf(0x0A, 0xFF.toByte(), 0x0A, 0x80.toByte())
-                val validImages = FeatureMaterialImages(
-                    1, 1, 0xFF8080FF.toInt(), 0x93FFFF0A.toInt(),
-                    listOf(Rgba8Patch(0, 0, 1, 1, normalBytes)),
-                    listOf(Rgba8Patch(0, 0, 1, 1, materialBytes)),
+                val validSpecs = listOf(
+                    PatchedTextureSpec(1, 1, 0xFF8080FF.toInt(), listOf(Rgba8Patch(0, 0, 1, 1, normalBytes))),
+                    PatchedTextureSpec(1, 1, 0x93FFFF0A.toInt(), listOf(Rgba8Patch(0, 0, 1, 1, materialBytes))),
                 )
 
-                val validIndex = array.register(validView, binding) { { validImages } }
-                val emptyIndex = array.register(emptyView, binding) { { null } }
+                val validIndex = array.register(validView, binding, sidecarCount = 2) { { validSpecs } }
+                val emptyIndex = array.register(emptyView, binding, sidecarCount = 2) { { null } }
 
-                assertFalse(array.hasMaterialTextures(validIndex))
-                assertFalse(array.hasMaterialTextures(emptyIndex))
-                assertTrue(array.pollPendingMaterials().isEmpty())
+                assertFalse(array.hasSidecarTextures(validIndex))
+                assertFalse(array.hasSidecarTextures(emptyIndex))
+                assertTrue(array.pollPendingUploads().isEmpty())
                 assertEquals(epoch0, array.invalidationEpoch)
 
                 while (queued.isNotEmpty()) queued.removeFirst().run()
 
                 val updated = array.pollAfterUpload(context)
                 assertContentEquals(intArrayOf(validIndex), updated)
-                assertTrue(array.hasMaterialTextures(validIndex))
-                assertFalse(array.hasMaterialTextures(emptyIndex))
+                assertTrue(array.hasSidecarTextures(validIndex))
+                assertFalse(array.hasSidecarTextures(emptyIndex))
                 assertEquals(epoch0 + 1, array.invalidationEpoch)
 
                 val reusedA = array.register(FakeView(), binding)
@@ -68,7 +74,7 @@ class TracerTextureArrayAsyncVulkanTest {
                 assertEquals(setOf(validIndex, validIndex + 1, validIndex + 2), closed.toSet())
                 shared.holdCompletions(false)
 
-                val reusedRun = array.register(FakeView(), binding) { { validImages } }
+                val reusedRun = array.register(FakeView(), binding, sidecarCount = 2) { { validSpecs } }
                 assertEquals(validIndex, reusedRun)
             }
         }
@@ -86,26 +92,23 @@ class TracerTextureArrayAsyncVulkanTest {
                 sampleTexture.image,
                 VK10.VK_FORMAT_R8G8B8A8_UNORM,
             )
-            TracerTextureArray(context, 4, backgroundExecutor = Runnable::run).use { array ->
+            BindlessTextureRegistry(
+                context, 4, TriangleRecord.FEATURE_TEXTURE_CAPACITY, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+                backgroundExecutor = Runnable::run,
+            ).use { array ->
                 val patchPixels = ByteArray(64 * 64 * 4) { 0x80.toByte() }
-                val sparseAtlas = FeatureMaterialImages(
-                    width = 4096,
-                    height = 2048,
-                    normalAoClearArgb = 0xFF8080FF.toInt(),
-                    materialClearArgb = 0x93FFFF0A.toInt(),
-                    normalAoPatches = listOf(
-                        Rgba8Patch(0, 0, 64, 64, patchPixels),
-                        Rgba8Patch(1024, 512, 64, 64, patchPixels),
-                    ),
-                    materialPatches = listOf(
-                        Rgba8Patch(0, 0, 64, 64, patchPixels),
-                        Rgba8Patch(1024, 512, 64, 64, patchPixels),
-                    ),
+                val patches = listOf(
+                    Rgba8Patch(0, 0, 64, 64, patchPixels),
+                    Rgba8Patch(1024, 512, 64, 64, patchPixels),
                 )
-                val index = array.register(FakeView(), binding) { { sparseAtlas } }
-                assertFalse(array.hasMaterialTextures(index))
+                val sparseSpecs = listOf(
+                    PatchedTextureSpec(4096, 2048, 0xFF8080FF.toInt(), patches),
+                    PatchedTextureSpec(4096, 2048, 0x93FFFF0A.toInt(), patches),
+                )
+                val index = array.register(FakeView(), binding, sidecarCount = 2) { { sparseSpecs } }
+                assertFalse(array.hasSidecarTextures(index))
                 assertContentEquals(intArrayOf(index), array.pollAfterUpload(context))
-                assertTrue(array.hasMaterialTextures(index))
+                assertTrue(array.hasSidecarTextures(index))
             }
         }
     }
@@ -115,10 +118,13 @@ class TracerTextureArrayAsyncVulkanTest {
         withTestGpu { shared ->
             val context = shared.context
             val queued = ArrayDeque<Runnable>()
-            TracerTextureArray(context, 4, backgroundExecutor = queued::addLast).use { array ->
+            BindlessTextureRegistry(
+                context, 4, TriangleRecord.FEATURE_TEXTURE_CAPACITY, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+                backgroundExecutor = queued::addLast,
+            ).use { array ->
                 val key = "banner-key"
                 val rgba = ByteArray(4 * 4 * 4) { 0x7F.toByte() }
-                assertEquals(null, array.registerComposite(key) { { (4 to 4) to rgba } })
+                assertEquals(null, array.registerComposite(key) { { CompositeTextureData(4, 4, rgba) } })
                 assertFalse(array.isCompositeReady(key))
                 assertEquals(listOf(key), array.takeCompositeMisses())
 
@@ -127,8 +133,8 @@ class TracerTextureArrayAsyncVulkanTest {
 
                 assertTrue(array.isCompositeReady(key))
                 val index = array.registerComposite(key) { error("cached composite should not re-snapshot") }
-                assertTrue(index != null && index >= TracerTextureArray.WHITE_TEXTURE_INDEX)
-                assertEquals(TracerTextureArray.packSize(4, 4), array.packedSize(index))
+                assertTrue(index != null && index >= array.whiteTextureIndex)
+                assertEquals(BindlessTextureRegistry.packSize(4, 4), array.packedSize(index))
             }
         }
     }
@@ -145,8 +151,8 @@ class TracerTextureArrayAsyncVulkanTest {
     }
 }
 
-private fun TracerTextureArray.pollAfterUpload(context: VulkanContext): IntArray {
-    val published = pollPendingMaterials()
+private fun BindlessTextureRegistry.pollAfterUpload(context: VulkanContext): IntArray {
+    val published = pollPendingUploads()
     context.asyncCompute().waitIdle()
-    return published + pollPendingMaterials()
+    return published + pollPendingUploads()
 }

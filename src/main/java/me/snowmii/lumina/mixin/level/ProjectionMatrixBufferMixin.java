@@ -22,6 +22,6 @@ public abstract class ProjectionMatrixBufferMixin {
 
     @Inject(method = "getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;", at = @At("HEAD"))
     private void lumina$captureLevelProjection(Matrix4f projectionMatrix, CallbackInfoReturnable<?> cir) {
-        if (lumina$levelBuffer) Lumina.luminaRenderer.captureProjection(projectionMatrix);
+        if (lumina$levelBuffer) Lumina.session.captureProjection(projectionMatrix);
     }
 }

@@ -9,6 +9,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView
 import me.snowmii.lumina.vk.commands.AsyncComputeQueue
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRPushDescriptor
 import org.lwjgl.vulkan.KHRRayTracingPipeline
 import org.lwjgl.vulkan.VK10
@@ -17,6 +18,7 @@ import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.lwjgl.vulkan.VkDevice
 import org.lwjgl.vulkan.VkPhysicalDevice
+import org.lwjgl.vulkan.VkPhysicalDeviceAccelerationStructurePropertiesKHR
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 import org.lwjgl.vulkan.VkPhysicalDevicePushDescriptorPropertiesKHR
 import org.slf4j.LoggerFactory
@@ -39,129 +41,15 @@ data class CompletionToken(val contextId: Long, val value: Long) : Comparable<Co
     }
 }
 
-@JvmRecord
-data class BufferSlice(val buffer: Long, val offset: Long, val size: Long)
-
-@JvmRecord
-data class ImageBinding(
-    val view: Long,
-    val image: Long,
-    val format: Int,
-    /** Sampled with the pipeline's own sampler when null. */
-    val sampler: Long = VK10.VK_NULL_HANDLE,
-)
-
-fun imageBindingOf(view: GpuTextureView?): ImageBinding? {
-    val vulkan = view as? VulkanGpuTextureView ?: return null
-    return ImageBinding(vulkan.vkImageView(), vulkan.texture().vkImage(), VulkanConst.toVk(vulkan.texture().format))
-}
-
-class VulkanContext private constructor(
-    val vkPhysicalDevice: VkPhysicalDevice?,
-    private val vkDevice: VkDevice?,
-    val graphicsQueueHandle: Long,
-    val graphicsQueueFamily: Int,
-    val timestampPeriod: Double,
-    private val recordingCommandBufferSource: Supplier<out VkCommandBuffer?>,
-    private val submittedCommandBufferSink: Consumer<VkCommandBuffer?>,
-    private val completedSubmitRetirementSink: Consumer<Runnable>?,
-    private val transientMemory: Supplier<TransientMemory>? = null,
-    private val transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
-    val computeQueueHandle: Long = 0L,
-    val computeQueueFamily: Int = -1,
-    private val waitSemaphoreSink: ((Long, Long, Long) -> Unit)? = null,
-) {
-    init {
-        require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
-    }
-
-    val hasAsyncCompute: Boolean
-        get() = computeQueueHandle != 0L && computeQueueHandle != graphicsQueueHandle && computeQueueFamily >= 0
-
-    fun waitOnEngineEncoder(semaphore: Long, value: Long, stageMask: Long) {
-        checkNotNull(waitSemaphoreSink) { "VulkanContext has no engine semaphore wait sink" }(semaphore, value, stageMask)
-    }
-
-    val sharedComputeQueueFamilies: IntArray? =
-        if (hasAsyncCompute && computeQueueFamily != graphicsQueueFamily) intArrayOf(graphicsQueueFamily, computeQueueFamily)
-        else null
-
-    private val contextId = nextContextId.incrementAndGet()
+internal class CompletionQueue(val contextId: Long) {
     private val submittedToken = AtomicLong()
     private val completedToken = AtomicLong()
     private val retirements = TreeMap<Long, ArrayList<Runnable>>()
-    private var asyncComputeQueue: AsyncComputeQueue? = null
 
-    internal fun asyncCompute(): AsyncComputeQueue {
-        check(hasAsyncCompute) { "Lumina needs a compute queue separate from the graphics queue; this device has none" }
-        return asyncComputeQueue ?: AsyncComputeQueue(requireVkDevice(), computeQueueHandle, computeQueueFamily)
-            .also { asyncComputeQueue = it }
-    }
+    fun issueToken(): CompletionToken = CompletionToken(contextId, submittedToken.incrementAndGet())
 
-    fun closeAsyncCompute() {
-        asyncComputeQueue?.close()
-        asyncComputeQueue = null
-    }
-
-    fun requireVkDevice(): VkDevice =
-        checkNotNull(vkDevice) { "VulkanContext has no live VkDevice (handle-only context)" }
-
-    fun requireVkPhysicalDevice(): VkPhysicalDevice =
-        checkNotNull(vkPhysicalDevice) { "VulkanContext has no live VkPhysicalDevice (handle-only context)" }
-
-    val rayTracingPipelineEnabled: Boolean
-        get() = vkDevice?.capabilities?.VK_KHR_ray_tracing_pipeline == true
-
-    val invocationReorderEnabled: Boolean
-        get() = rayTracingPipelineEnabled &&
-            vkDevice?.capabilities?.VK_NV_ray_tracing_invocation_reorder == true
-
-    val shaderStages: Int
-        get() = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-            if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
-
-    val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
-    val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors
-    val maxStorageBufferRange: Long get() = deviceLimits.maxStorageBufferRange
-    val maxComputeWorkGroupCountX: Long get() = deviceLimits.maxComputeWorkGroupCountX
-
-    private data class DeviceLimits(
-        val minUniformBufferOffsetAlignment: Long,
-        val maxPushDescriptors: Int,
-        val maxStorageBufferRange: Long,
-        val maxComputeWorkGroupCountX: Long,
-    )
-
-    private val deviceLimits: DeviceLimits by lazy {
-        MemoryStack.stackPush().use { stack ->
-            val push = VkPhysicalDevicePushDescriptorPropertiesKHR.calloc(stack)
-                .sType(KHRPushDescriptor.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)
-            val properties = VkPhysicalDeviceProperties2.calloc(stack)
-                .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(push.address())
-            VK11.vkGetPhysicalDeviceProperties2(requireVkPhysicalDevice(), properties)
-            val limits = properties.properties().limits()
-            DeviceLimits(
-                limits.minUniformBufferOffsetAlignment(), push.maxPushDescriptors(),
-                Integer.toUnsignedLong(limits.maxStorageBufferRange()),
-                Integer.toUnsignedLong(limits.maxComputeWorkGroupCount(0)),
-            )
-        }
-    }
-
-    fun uploadTransient(data: ByteBuffer, alignment: Long, usage: Int): BufferSlice {
-        transientUploader?.let { return it(data, alignment, usage) }
-        val memory = checkNotNull(transientMemory) { "VulkanContext has no engine transient memory" }.get()
-        val slice = memory.uploadStaging(data, alignment, usage)
-        return BufferSlice((slice.buffer() as VulkanGpuBuffer).vkBuffer(), slice.offset(), slice.length())
-    }
-
-    fun allocateRecordingCommandBuffer(): VkCommandBuffer =
-        checkNotNull(recordingCommandBufferSource.get()) { "VulkanContext did not supply a command buffer" }
-
-    fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): CompletionToken {
-        submittedCommandBufferSink.accept(commandBuffer)
-        val value = submittedToken.incrementAndGet()
-        completedSubmitRetirementSink?.accept { complete(value) }
+    fun advanceSubmitted(value: Long): CompletionToken {
+        submittedToken.accumulateAndGet(value, ::maxOf)
         return CompletionToken(contextId, value)
     }
 
@@ -174,16 +62,13 @@ class VulkanContext private constructor(
         return completedToken.get() >= token.value
     }
 
-    private fun requireOwnToken(token: CompletionToken) {
+    fun requireOwnToken(token: CompletionToken) {
         require(token.contextId == contextId) { "Completion token belongs to another Vulkan context" }
         require(token.value <= submittedToken.get()) { "Completion token has not been submitted" }
     }
 
     fun retire(token: CompletionToken, destroy: Runnable) {
         requireOwnToken(token)
-        check(completedSubmitRetirementSink != null || isComplete(token)) {
-            "VulkanContext has no engine completion source"
-        }
         val runNow = synchronized(retirements) {
             val complete = completedToken.get() >= token.value
             if (!complete) retirements.computeIfAbsent(token.value) { ArrayList() }.add(destroy)
@@ -192,7 +77,7 @@ class VulkanContext private constructor(
         if (runNow) destroy.run()
     }
 
-    private fun complete(value: Long) {
+    fun complete(value: Long) {
         completedToken.accumulateAndGet(value, ::maxOf)
         val ready = synchronized(retirements) {
             val token = completedToken.get()
@@ -215,12 +100,166 @@ class VulkanContext private constructor(
         if (failure != null) throw failure
     }
 
+    fun completeAll() {
+        complete(submittedToken.get())
+    }
+}
+
+@JvmRecord
+data class BufferSlice(val buffer: Long, val offset: Long, val size: Long)
+
+@JvmRecord
+data class ImageBinding(
+    val view: Long,
+    val image: Long,
+    val format: Int,
+    /** Sampled with the pipeline's own sampler when null. */
+    val sampler: Long = VK10.VK_NULL_HANDLE,
+)
+
+fun imageBindingOf(view: GpuTextureView?): ImageBinding? {
+    val vulkan = view as? VulkanGpuTextureView ?: return null
+    return ImageBinding(vulkan.vkImageView(), vulkan.texture().vkImage(), VulkanConst.toVk(vulkan.texture().format))
+}
+
+class VulkanContext private constructor(
+    val vkPhysicalDevice: VkPhysicalDevice,
+    val vkDevice: VkDevice,
+    val graphicsQueueHandle: Long,
+    val graphicsQueueFamily: Int,
+    timestampPeriodHint: Double,
+    private val recordingCommandBufferSource: Supplier<out VkCommandBuffer?>,
+    private val submittedCommandBufferSink: Consumer<VkCommandBuffer?>,
+    private val completedSubmitRetirementSink: Consumer<Runnable>?,
+    val vulkanDevice: VulkanDevice? = null,
+    private val transientMemory: Supplier<TransientMemory>? = null,
+    private val transientUploader: ((ByteBuffer, Long, Int) -> BufferSlice)? = null,
+    val computeQueueHandle: Long = 0L,
+    val computeQueueFamily: Int = -1,
+    private val waitSemaphoreSink: ((Long, Long, Long) -> Unit)? = null,
+) {
+    init {
+        require(graphicsQueueHandle != 0L) { "Vulkan graphics queue handle must be non-zero" }
+    }
+
+    val hasAsyncCompute: Boolean
+        get() = computeQueueHandle != 0L && computeQueueHandle != graphicsQueueHandle && computeQueueFamily >= 0
+
+    fun waitOnEngineEncoder(semaphore: Long, value: Long, stageMask: Long) {
+        checkNotNull(waitSemaphoreSink) { "VulkanContext has no engine semaphore wait sink" }(semaphore, value, stageMask)
+    }
+
+    val sharedComputeQueueFamilies: IntArray? =
+        if (hasAsyncCompute && computeQueueFamily != graphicsQueueFamily) intArrayOf(graphicsQueueFamily, computeQueueFamily)
+        else null
+
+    private val completions = CompletionQueue(nextContextId.incrementAndGet())
+    private var asyncComputeQueue: AsyncComputeQueue? = null
+
+    internal fun asyncCompute(): AsyncComputeQueue {
+        check(hasAsyncCompute) { "Lumina needs a compute queue separate from the graphics queue; this device has none" }
+        return asyncComputeQueue ?: AsyncComputeQueue(
+            vkDevice, computeQueueHandle, computeQueueFamily, nextContextId.incrementAndGet(),
+        ).also { asyncComputeQueue = it }
+    }
+
+    fun closeAsyncCompute() {
+        asyncComputeQueue?.close()
+        asyncComputeQueue = null
+    }
+
+
+    val rayTracingPipelineEnabled: Boolean = vkDevice.capabilities.VK_KHR_ray_tracing_pipeline
+
+    val invocationReorderEnabled: Boolean =
+        rayTracingPipelineEnabled && vkDevice.capabilities.VK_NV_ray_tracing_invocation_reorder
+
+    val shaderStages: Int =
+        VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
+            if (rayTracingPipelineEnabled) KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR else 0
+
+    private val deviceLimits: DeviceLimits = MemoryStack.stackPush().use { stack ->
+        val push = VkPhysicalDevicePushDescriptorPropertiesKHR.calloc(stack)
+            .sType(KHRPushDescriptor.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)
+        val acceleration = VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(stack)
+            .sType(KHRAccelerationStructure.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR)
+            .pNext(push.address())
+        val properties = VkPhysicalDeviceProperties2.calloc(stack)
+            .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2)
+            .pNext(acceleration.address())
+        VK11.vkGetPhysicalDeviceProperties2(vkPhysicalDevice, properties)
+        val limits = properties.properties().limits()
+        DeviceLimits(
+            minUniformBufferOffsetAlignment = limits.minUniformBufferOffsetAlignment(),
+            maxPushDescriptors = push.maxPushDescriptors(),
+            maxStorageBufferRange = Integer.toUnsignedLong(limits.maxStorageBufferRange()),
+            maxComputeWorkGroupCountX = Integer.toUnsignedLong(limits.maxComputeWorkGroupCount(0)),
+            scratchAlignment = maxOf(acceleration.minAccelerationStructureScratchOffsetAlignment().toLong(), 1L),
+            timestampPeriod = if (timestampPeriodHint > 0.0) timestampPeriodHint else limits.timestampPeriod().toDouble(),
+        )
+    }
+
+    val minUniformBufferOffsetAlignment: Long get() = deviceLimits.minUniformBufferOffsetAlignment
+    val maxPushDescriptors: Int get() = deviceLimits.maxPushDescriptors
+    val maxStorageBufferRange: Long get() = deviceLimits.maxStorageBufferRange
+    val maxComputeWorkGroupCountX: Long get() = deviceLimits.maxComputeWorkGroupCountX
+    val scratchAlignment: Long get() = deviceLimits.scratchAlignment
+    val timestampPeriod: Double get() = deviceLimits.timestampPeriod
+
+    private data class DeviceLimits(
+        val minUniformBufferOffsetAlignment: Long,
+        val maxPushDescriptors: Int,
+        val maxStorageBufferRange: Long,
+        val maxComputeWorkGroupCountX: Long,
+        val scratchAlignment: Long,
+        val timestampPeriod: Double,
+    )
+
+    fun uploadTransient(data: ByteBuffer, alignment: Long, usage: Int): BufferSlice {
+        transientUploader?.let { return it(data, alignment, usage) }
+        val memory = checkNotNull(transientMemory) { "VulkanContext has no engine transient memory" }.get()
+        val slice = memory.uploadStaging(data, alignment, usage)
+        return BufferSlice((slice.buffer() as VulkanGpuBuffer).vkBuffer(), slice.offset(), slice.length())
+    }
+
+    fun allocateRecordingCommandBuffer(): VkCommandBuffer =
+        checkNotNull(recordingCommandBufferSource.get()) { "VulkanContext did not supply a command buffer" }
+
+    fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): CompletionToken {
+        submittedCommandBufferSink.accept(commandBuffer)
+        val token = completions.issueToken()
+        completedSubmitRetirementSink?.accept { completions.complete(token.value) }
+        return token
+    }
+
+    fun lastSubmittedToken(): CompletionToken = completions.lastSubmittedToken()
+
+    fun completedToken(): CompletionToken = completions.completedToken()
+
+    fun isComplete(token: CompletionToken): Boolean {
+        val async = asyncComputeQueue
+        return if (async != null && token.contextId == async.tokenContextId) async.isComplete(token)
+        else completions.isComplete(token)
+    }
+
+    fun retire(token: CompletionToken, destroy: Runnable) {
+        val async = asyncComputeQueue
+        if (async != null && token.contextId == async.tokenContextId) {
+            async.retire(token, destroy::run)
+            return
+        }
+        check(completedSubmitRetirementSink != null || completions.isComplete(token)) {
+            "VulkanContext has no engine completion source"
+        }
+        completions.retire(token, destroy)
+    }
+
     fun waitForDeviceIdle() {
-        VulkanMemory.checkVk(VK10.vkDeviceWaitIdle(requireVkDevice()), "vkDeviceWaitIdle")
+        VulkanMemory.checkVk(VK10.vkDeviceWaitIdle(vkDevice), "vkDeviceWaitIdle")
     }
 
     fun completeAfterDeviceIdle() {
-        complete(submittedToken.get())
+        completions.completeAll()
     }
 
     companion object {
@@ -276,7 +315,8 @@ class VulkanContext private constructor(
                     encoder.execute(commandBuffer)
                 },
                 { destroy -> encoder.queueForDestroy(destroy::run) },
-                encoder::transientMemory,
+                vulkanDevice = device,
+                transientMemory = encoder::transientMemory,
                 computeQueueHandle = computeQueue.vkQueue().address(),
                 computeQueueFamily = computeQueue.queueFamilyIndex(),
                 waitSemaphoreSink = encoder::waitSemaphore,
@@ -301,18 +341,6 @@ class VulkanContext private constructor(
             commandBufferSource, { commandBuffer -> commandBufferSink.accept(requireNotNull(commandBuffer)) },
             completedSubmitRetirementSink, transientUploader = transientUploader,
             computeQueueHandle = computeQueue, computeQueueFamily = computeQueueFamily,
-        )
-
-        @JvmStatic
-        fun fromNativeHandles(
-            vkQueue: Long,
-            graphicsQueueFamily: Int,
-            commandBufferSource: Supplier<out VkCommandBuffer?>,
-            commandBufferSink: Consumer<VkCommandBuffer?>,
-            completedSubmitRetirementSink: Consumer<Runnable>?,
-        ): VulkanContext = VulkanContext(
-            null, null, vkQueue, graphicsQueueFamily, 0.0,
-            commandBufferSource, commandBufferSink, completedSubmitRetirementSink,
         )
     }
 }

@@ -1,16 +1,15 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.debug.overlay.DebugOverlay
 import me.snowmii.lumina.debug.CaptureKey
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.MemoryLog
+import me.snowmii.lumina.debug.overlay.DebugOverlay
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
 import me.snowmii.lumina.frame.DLSSIntegration
-import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.session.LuminaSession
 import me.snowmii.lumina.setting.ConfigPanel
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.setting.LuminaConfig
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
 import net.fabricmc.fabric.api.client.screen.v1.Screens
@@ -21,44 +20,32 @@ import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
-import org.slf4j.LoggerFactory
-
 
 object Lumina : ClientModInitializer {
-
     const val MOD_ID = "lumina"
     val mc get() = Minecraft.getInstance()
 
     @JvmField
     val dlssLoaded: Boolean = FabricLoader.getInstance().isModLoaded("mc-dlss")
 
-    @Volatile
-    private var worldRasterSkipped = false
-
-    @JvmStatic
-    fun latchFrameState() {
-        worldRasterSkipped = LuminaConfig.enabled &&
-            luminaRenderer.tracedLastFrame && TerrainAccel.worldAnchor() != null &&
-            PbrMaterialAtlases.textureView != null && PbrMaterialAtlases.lookupView != null
-    }
-
-    @JvmStatic
-    fun skipsWorldRaster(): Boolean = worldRasterSkipped
-
     @JvmField
-    var luminaRenderer: LuminaRenderer = LuminaRenderer()
-
+    var session: LuminaSession = LuminaSession()
 
     override fun onInitializeClient() {
+        session.bindConfig()
         LuminaConfig.loadConfig()
         TerrainAccel.install()
         HardwarePathTracer.install()
-        luminaRenderer.install()
-        LuminaFrameProfiler.install()
+        session.install()
+        FrameInstrumentation.install()
         MemoryLog.install()
         DebugOverlay.install()
         if (dlssLoaded) DLSSIntegration.install()
-        ConfigPanel.install()
+        ConfigPanel.install(
+            extraRows = { if (dlssLoaded) DLSSIntegration.panelRows() else emptyList() },
+            onClosed = HardwarePathTracer::precompileForConfig,
+            overlayMouse = DebugOverlay,
+        )
         CaptureKey.install()
 
         ScreenEvents.AFTER_INIT.register { client, screen, width, _ ->
@@ -73,33 +60,24 @@ object Lumina : ClientModInitializer {
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
     @JvmStatic
-    fun resetWorldRender() {
-        luminaRenderer.beginWorldFrame()
-    }
+    fun latchFrameState() = session.latchFrameState()
+
+    @JvmStatic
+    fun skipsWorldRaster(): Boolean = session.skipsWorldRaster()
+
+    @JvmStatic
+    fun resetWorldRender() = session.beginWorldFrame()
 
     @JvmStatic
     fun onLevelChange(newLevel: ClientLevel?) {
         MemoryLog.mark(if (newLevel == null) "world.leave" else "world.enter")
-        if (newLevel == null) LuminaFrameProfiler.finishCaptureOnWorldExit()
-        if (newLevel != null && LuminaConfig.referenceMode) {
-            LuminaConfig.referenceMode = false
-            LuminaConfig.saveConfig()
-        }
-        worldRasterSkipped = false
-        luminaRenderer.onLevelChange(newLevel)
+        session.onLevelChange(newLevel)
         if (newLevel == null) MemoryLog.mark("world.leave.reclaimed")
     }
 
     @JvmStatic
-    fun renderWorldIfNeeded() {
-        if (Minecraft.getInstance().level == null || !LuminaConfig.enabled) return
-        luminaRenderer.render()
-    }
+    fun renderWorldIfNeeded() = session.renderWorldFrame()
 
     @JvmStatic
-    fun closeGpu() {
-        for (close in listOf(luminaRenderer::closeGpu, HardwarePathTracer::close, TerrainAccel::close, LuminaFrameProfiler::close, { VulkanContext.getCurrent()?.closeAsyncCompute() })) {
-            runCatching(close).onFailure { LoggerFactory.getLogger("lumina").warn("GPU teardown step failed", it) }
-        }
-    }
+    fun closeGpu() = session.close()
 }

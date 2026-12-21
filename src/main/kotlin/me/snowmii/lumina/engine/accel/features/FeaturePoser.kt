@@ -5,13 +5,11 @@ import me.snowmii.lumina.engine.accel.AccelResources
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.UploadArenas
-import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.barrierAfterComputeWrites
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10 as VK
@@ -112,7 +110,7 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
                     val groups = minOf(maxGroups, (chunkCount - first).toLong()).toInt()
                     push.putInt(PUSH_FIRST_CHUNK, first)
                     cb.pushComputeConstants(pipeline.layout, push)
-                    cb.dispatchGroups(groups, 1)
+                    VK.vkCmdDispatch(cb, groups, 1, 1)
                     first += groups
                 }
             }
@@ -128,7 +126,7 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
                     val count = minOf(maxPerDispatch, batch.count - first)
                     push.putInt(PUSH_FIRST_CHUNK, first)
                     cb.pushComputeConstants(pipeline.layout, push)
-                    cb.dispatchGroups((count + FACES_PER_CHUNK - 1) / FACES_PER_CHUNK, 1)
+                    VK.vkCmdDispatch(cb, (count + FACES_PER_CHUNK - 1) / FACES_PER_CHUNK, 1, 1)
                     first += count
                 }
             }
@@ -143,8 +141,6 @@ internal class FeaturePoser(private val resources: AccelResources) : AutoCloseab
         particleCount = 0
         particleBatches.clear()
     }
-
-    fun markSubmitted(token: CompletionToken) = retirePending { action -> resources.context.retire(token, action) }
 
     fun retirePending(schedule: (() -> Unit) -> Unit) {
         for (old in retired) schedule(old::close)

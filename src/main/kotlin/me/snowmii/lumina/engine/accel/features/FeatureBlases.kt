@@ -1,7 +1,7 @@
 package me.snowmii.lumina.engine.accel.features
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.engine.accel.AS_STORAGE_ALIGNMENT
 import me.snowmii.lumina.engine.accel.AccelResources
 import me.snowmii.lumina.engine.accel.BlasKind
@@ -19,7 +19,6 @@ import me.snowmii.lumina.vk.accel.TriangleBlasBuild
 import me.snowmii.lumina.vk.accel.buildTriangleBlases
 import me.snowmii.lumina.vk.accel.triangleBlasSizingStackBytes
 import me.snowmii.lumina.vk.commands.AsyncComputeQueue
-import me.snowmii.lumina.vk.commands.GpuUse
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
@@ -43,7 +42,13 @@ internal class DynamicBlasSlot : AutoCloseable {
         private set
     var geometries: List<BlasGeometry> = emptyList()
     var triangleCount = 0
-    val use = GpuUse()
+    private var lastUse: CompletionToken? = null
+
+    fun markUsed(token: CompletionToken) {
+        if (lastUse?.let { it < token } != false) lastUse = token
+    }
+
+    fun isBusy(completed: CompletionToken): Boolean = lastUse?.let { it > completed } == true
     val handle: Long get() = blas?.handle() ?: VK10.VK_NULL_HANDLE
     val address: Long get() = blas?.deviceAddress() ?: 0L
 
@@ -70,7 +75,6 @@ internal class DynamicBlasSlot : AutoCloseable {
         }
     }
 
-    fun markUsed(token: CompletionToken) = use.mark(token)
 
     override fun close() {
         blas?.close(); blas = null
@@ -88,7 +92,7 @@ internal class DynamicBlasRing(private val resources: AccelResources) : AutoClos
     fun acquire(committed: DynamicBlasSlot?): DynamicBlasSlot {
         val completed = resources.context.completedToken()
         for (candidate in slots) {
-            if (candidate !== committed && !candidate.use.isBusy(completed)) return candidate
+            if (candidate !== committed && !candidate.isBusy(completed)) return candidate
         }
         return DynamicBlasSlot().also { slots += it }
     }
@@ -138,16 +142,16 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         val token = asyncQueue.submitIfNonEmpty { cb ->
             this.commandBuffer = cb
             try {
-                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_FEATURES).use {
+                FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_FEATURES).use {
                     if (capture != null) scene.collectFrame(capture, origin, terrainSections, this)
                     for (section in scene.removed) if (!section.placed) remove(section)
                     scene.removed.clear()
                     poser.record(cb, resources.asyncArenas)
                 }
                 if (builds.isEmpty()) return@submitIfNonEmpty false
-                LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_RECORD).use {
+                FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_RECORD).use {
                     cb.barrierAfterTransfer()
-                    cb.buildTriangleBlases(builds, TerrainLayout.VERTEX_BYTES, resources.buildStack)
+                    cb.buildTriangleBlases(builds, TerrainLayout.VERTEX_BYTES, resources::buildStackOfAtLeast)
                     cb.barrierAfterAccelerationStructureBuild()
                 }
                 true
@@ -340,7 +344,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         if (kind != BlasKind.STATIC_FEATURE) {
             return BlasSizer.querySizing(
                 geometries, kind,
-                stack = resources.buildStack.ofAtLeast(triangleBlasSizingStackBytes(geometries.size)),
+                stack = resources.buildStackOfAtLeast(triangleBlasSizingStackBytes(geometries.size)),
             )
         }
         var opaque = 0; var nonOpaque = 0
@@ -349,7 +353,7 @@ internal class FeatureBlases(private val resources: AccelResources) : AutoClosea
         sizingCache[key]?.let { return it }
         return BlasSizer.querySizing(
             geometries, kind,
-            stack = resources.buildStack.ofAtLeast(triangleBlasSizingStackBytes(geometries.size)),
+            stack = resources.buildStackOfAtLeast(triangleBlasSizingStackBytes(geometries.size)),
         ).also { sizingCache.put(key, it) }
     }
 

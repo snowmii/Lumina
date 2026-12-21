@@ -1,5 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
+import me.snowmii.lumina.gi.PathTraceDescriptorSet
+import me.snowmii.lumina.vk.VulkanContext
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VK10
 
@@ -64,4 +66,21 @@ object PathTraceLayout {
         }
     }
     val TEXTURE_SLOT_COUNT: Int = BINDING_TYPES.count { it == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER }
+
+    fun createDescriptorSet(
+        context: VulkanContext,
+        textureSetLayout: Long,
+        textureSet: () -> Long,
+    ): PathTraceDescriptorSet = PathTraceDescriptorSet(
+        context = context,
+        bindings = PRESENT_BINDINGS,
+        bindingTypes = BINDING_TYPES,
+        textureSetLayout = textureSetLayout,
+        textureSet = textureSet,
+        outputBinding = OUTPUT_BINDING,
+        geometryTableBinding = GEOMETRY_TABLE_BINDING,
+        textureSlotCount = TEXTURE_SLOT_COUNT,
+        storageBindingCount = STORAGE_BINDINGS.size,
+        storageImageBindingCount = STORAGE_IMAGE_BINDINGS.size,
+    )
 }

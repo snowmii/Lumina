@@ -1,12 +1,12 @@
 package me.snowmii.lumina.debug.overlay
 
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.TimingNode
 import me.snowmii.lumina.engine.accel.TerrainAccel
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
-import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.ui.LuminaUi
 import me.snowmii.lumina.vk.VulkanContext
 import java.util.*
 
@@ -25,23 +25,23 @@ internal object TimingPanel {
     )
 
     private fun content(): OverlayContent? {
-        val report = LuminaFrameProfiler.timingReport() ?: return null
+        val report = FrameInstrumentation.timingReport() ?: return null
         val frame = report.frameMeanNanos
         val bound = if (report.gpuBound) "GPU-bound" else "CPU-bound"
         val subtitles = buildList {
-            add(OverlayText("Lumina RT: ${rayTracingStatus()}", ConfigPanel.TEXT_DIM))
+            add(OverlayText("Lumina RT: ${rayTracingStatus()}", LuminaUi.TEXT_DIM))
             if (LuminaConfig.referenceMode) {
                 add(
                     OverlayText(
                         "Reference ${HardwarePathTracer.referenceSamples()} / ${LuminaConfig.referenceSamples} spp",
-                        ConfigPanel.TEXT_DIM,
+                        LuminaUi.TEXT_DIM,
                     ),
                 )
             }
             add(
                 OverlayText(
                     String.format(Locale.ROOT, "%.0f FPS  %s", report.fps, bound),
-                    if (report.gpuBound) BOUND_COLOR else ConfigPanel.ACCENT,
+                    if (report.gpuBound) BOUND_COLOR else LuminaUi.ACCENT,
                 ),
             )
         }
@@ -77,7 +77,7 @@ internal object TimingPanel {
         !LuminaConfig.enabled -> "disabled"
         VulkanContext.getCurrent() == null -> "waiting for Vulkan"
         TerrainAccel.failure != null -> "disabled (${TerrainAccel.failure})"
-        Lumina.luminaRenderer.tracedLastFrame -> if (HardwarePathTracer.serActive) "HW (SER)" else "HW"
+        Lumina.session.tracedLastFrame -> if (HardwarePathTracer.serActive) "HW (SER)" else "HW"
         else -> "unavailable"
     }
 }

@@ -5,7 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.backend.vulkan.*;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
-import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.debug.FrameInstrumentation;
 import me.snowmii.lumina.vk.debug.GpuBreadcrumbs;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -31,7 +31,7 @@ public abstract class VulkanCommandEncoderMixin {
     )
     private boolean lumina$probeSubmitWait(VulkanCommandEncoder encoder, long submitIndex, long timeoutNS,
                                            Operation<Boolean> original) {
-        try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.SUBMIT_WAIT)) {
+        try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.SUBMIT_WAIT)) {
             return original.call(encoder, submitIndex, timeoutNS);
         } catch (GpuDeviceLossException e) {
             GpuBreadcrumbs.report();
@@ -44,7 +44,7 @@ public abstract class VulkanCommandEncoderMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanQueue$Submission;close()V")
     )
     private void lumina$probeQueueSubmit(VulkanQueue.Submission submission, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.SUBMIT_QUEUE)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.SUBMIT_QUEUE)) {
             original.call(submission);
         }
     }
@@ -54,7 +54,7 @@ public abstract class VulkanCommandEncoderMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanCommandPool;reset()V")
     )
     private void lumina$probePoolReset(VulkanCommandPool pool, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.SUBMIT_POOL_RESET)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.SUBMIT_POOL_RESET)) {
             original.call(pool);
         }
     }
@@ -64,7 +64,7 @@ public abstract class VulkanCommandEncoderMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/DestructionQueue;rotate()Z")
     )
     private boolean lumina$probeRetirement(DestructionQueue<?> queue, Operation<Boolean> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.SUBMIT_RETIRE)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.SUBMIT_RETIRE)) {
             return original.call(queue);
         }
     }
@@ -74,7 +74,7 @@ public abstract class VulkanCommandEncoderMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanTransientMemory;beginSubmit()V")
     )
     private void lumina$probeTransientMemory(VulkanTransientMemory memory, Operation<Void> original) {
-        try (var ignored = LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.SUBMIT_TRANSIENT)) {
+        try (var ignored = FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.SUBMIT_TRANSIENT)) {
             original.call(memory);
         }
     }

@@ -47,9 +47,9 @@ internal object ReferenceScenario {
         "prismarine" to "-34.011,-47.0,50.578,-3.7,0.8",
         "dim" to "21.298,-59.0,45.113,114.1,6.9",
     )
-    private val GPU_FRAME = LuminaFrameProfiler.Zone.GPU_FRAME.text
-    private val GPU_GI = LuminaFrameProfiler.Zone.GPU_GI.text
-    private val GPU_NEE_AT = LuminaFrameProfiler.Zone.GPU_NEE_AT.text
+    private val GPU_FRAME = FrameInstrumentation.Zone.GPU_FRAME.text
+    private val GPU_GI = FrameInstrumentation.Zone.GPU_GI.text
+    private val GPU_NEE_AT = FrameInstrumentation.Zone.GPU_NEE_AT.text
     var worldFeaturesVisible = true
         private set
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
@@ -439,7 +439,7 @@ internal object ReferenceScenario {
 
     private fun setConfig(config: Map<String, String>) {
         for ((key, knob) in knobs) knob.second(config[key] ?: original.getValue(key))
-        Lumina.luminaRenderer.requestHistoryReset()
+        Lumina.session.requestHistoryReset()
     }
 
     private fun begin(next: Phase, now: Long) {

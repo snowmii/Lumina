@@ -10,7 +10,6 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.debug.MemoryLog
-import me.snowmii.lumina.mixin.accessor.FrontendGpuDeviceAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.copyMipChain
@@ -105,8 +104,9 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
         val height = packing?.height ?: preparations.height()
         var uploaded = false
         try {
-            // Only the frontend rejects arrays; the Vulkan backend already allocates all layers.
-            val backend = (device as FrontendGpuDeviceAccessor).`lumina$getBackend`() as VulkanDevice
+            val backend = checkNotNull(VulkanContext.getCurrent()?.vulkanDevice) {
+                "VulkanContext has no captured VulkanDevice"
+            }
             val destination = backend.createTexture(
                 id.toString(),
                 GpuTexture.USAGE_COPY_DST or GpuTexture.USAGE_COPY_SRC or GpuTexture.USAGE_TEXTURE_BINDING,
@@ -125,7 +125,7 @@ internal class PbrAtlas(private val id: Identifier) : AutoCloseable {
             }
             upload.build()
             MemoryLog.mark("atlas.material.upload_recorded")
-            Lumina.luminaRenderer.waitForRenderPearl()
+            Lumina.session.waitForRenderPearl()
             MemoryLog.mark("atlas.material.wait_returned")
             lookupView = device.createTextureView(lookup)
             textureView = device.createTextureView(destination)

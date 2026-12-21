@@ -1,6 +1,6 @@
 package me.snowmii.lumina.vk.device
 
-import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.CompletionQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -11,60 +11,49 @@ class GpuCompletionTokenTest {
     @Test
     fun completionAdvancesOnlyWhenEngineCallbackRuns() {
         val callbacks = ArrayList<Runnable>()
-        val context = context(callbacks)
+        val queue = CompletionQueue(1L)
 
-        val first = context.enqueueOnEngineEncoder(null)
-        val second = context.enqueueOnEngineEncoder(null)
+        val first = queue.issueToken().also { token -> callbacks += Runnable { queue.complete(token.value) } }
+        val second = queue.issueToken().also { token -> callbacks += Runnable { queue.complete(token.value) } }
 
         assertTrue(first < second)
-        assertFalse(context.isComplete(first))
+        assertFalse(queue.isComplete(first))
         callbacks.removeFirst().run()
-        assertTrue(context.isComplete(first))
-        assertFalse(context.isComplete(second))
+        assertTrue(queue.isComplete(first))
+        assertFalse(queue.isComplete(second))
         callbacks.removeFirst().run()
-        assertEquals(second, context.completedToken())
+        assertEquals(second, queue.completedToken())
     }
 
     @Test
     fun deviceIdleCompletionFlushesTokenRetirements() {
-        val context = context(ArrayList())
-        val token = context.enqueueOnEngineEncoder(null)
+        val queue = CompletionQueue(2L)
+        val token = queue.issueToken()
         var retired = false
-        context.retire(token) { retired = true }
+        queue.retire(token) { retired = true }
 
-        context.completeAfterDeviceIdle()
+        queue.completeAll()
 
         assertTrue(retired)
-        assertTrue(context.isComplete(token))
+        assertTrue(queue.isComplete(token))
     }
 
     @Test
-    fun rejectedEnqueueDoesNotIssueSubmissionToken() {
-        val context = VulkanContext.fromNativeHandles(
-            4L, 0,
-            { null },
-            { error("enqueue rejected") },
-            { },
-        )
+    fun unissuedTokenIsRejected() {
+        val queue = CompletionQueue(3L)
+        val foreign = CompletionQueue(4L).issueToken()
 
-        assertFailsWith<IllegalStateException> { context.enqueueOnEngineEncoder(null) }
-        assertEquals(0L, context.lastSubmittedToken().value)
+        assertFailsWith<IllegalArgumentException> { queue.isComplete(foreign) }
+        assertEquals(0L, queue.lastSubmittedToken().value)
     }
 
     @Test
     fun tokensFromDifferentContextsCannotMix() {
-        val left = context(ArrayList()).lastSubmittedToken()
-        val rightContext = context(ArrayList())
-        val right = rightContext.lastSubmittedToken()
+        val left = CompletionQueue(5L).lastSubmittedToken()
+        val rightQueue = CompletionQueue(6L)
+        val right = rightQueue.lastSubmittedToken()
 
         assertFailsWith<IllegalArgumentException> { left.compareTo(right) }
-        assertFailsWith<IllegalArgumentException> { rightContext.isComplete(left) }
+        assertFailsWith<IllegalArgumentException> { rightQueue.isComplete(left) }
     }
-
-    private fun context(callbacks: MutableList<Runnable>): VulkanContext = VulkanContext.fromNativeHandles(
-        4L, 0,
-        { null },
-        { },
-        { callbacks += it },
-    )
 }

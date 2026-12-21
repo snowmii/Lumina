@@ -1,5 +1,6 @@
 package me.snowmii.lumina
 
+import me.snowmii.lumina.session.effectiveEyeInView
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import kotlin.test.Test

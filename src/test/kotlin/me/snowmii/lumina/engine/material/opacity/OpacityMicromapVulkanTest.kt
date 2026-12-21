@@ -88,7 +88,7 @@ class OpacityMicromapVulkanTest {
             val context = gpu.context
             val device = gpu.device
             val cleanup = gpu.cleanup
-            val scratchAlignment = VulkanMemory.scratchAlignment(context.requireVkPhysicalDevice())
+            val scratchAlignment = context.scratchAlignment
             val cmd = context.allocateRecordingCommandBuffer()
             MemoryStack.stackPush().use { stack ->
                 val handle = stack.mallocLong(1)

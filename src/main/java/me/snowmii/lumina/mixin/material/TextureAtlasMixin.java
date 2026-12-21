@@ -15,7 +15,7 @@ public abstract class TextureAtlasMixin {
     @Inject(method = "cycleAnimationFrames", at = @At("TAIL"))
     private void lumina$tickPbrAtlases(CallbackInfo ci) {
         if ((Object) this == Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS)
-            && !Lumina.luminaRenderer.isReferenceFrozen()) {
+            && !Lumina.session.isReferenceFrozen()) {
             PbrMaterialAtlases.tick();
         }
     }

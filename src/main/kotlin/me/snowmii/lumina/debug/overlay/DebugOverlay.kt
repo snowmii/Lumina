@@ -1,8 +1,9 @@
 package me.snowmii.lumina.debug.overlay
 
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.ui.LuminaUi
+import me.snowmii.lumina.ui.OverlayMouseHandler
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement
@@ -12,7 +13,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-object DebugOverlay : HudElement {
+object DebugOverlay : HudElement, OverlayMouseHandler {
     private const val DRAG_SLOP = 3.0
 
     private val panels = mutableListOf(VramPanel.panel, TimingPanel.panel)
@@ -35,7 +36,7 @@ object DebugOverlay : HudElement {
         }
     }
 
-    fun mouseClicked(mouseX: Double, mouseY: Double): Boolean {
+    override fun mouseClicked(mouseX: Double, mouseY: Double): Boolean {
         val panel = panels.lastOrNull { it.enabled() && it.contains(mouseX, mouseY) } ?: return false
         panels.remove(panel)
         panels.add(panel)
@@ -52,14 +53,14 @@ object DebugOverlay : HudElement {
         return true
     }
 
-    fun mouseDragged(mouseX: Double, mouseY: Double): Boolean {
+    override fun mouseDragged(mouseX: Double, mouseY: Double): Boolean {
         val panel = dragged ?: return false
         if (abs(mouseX - pressX) + abs(mouseY - pressY) > DRAG_SLOP) moved = true
         if (moved) panel.moveTo((mouseX - grabX).roundToInt(), (mouseY - grabY).roundToInt())
         return true
     }
 
-    fun mouseReleased(): Boolean {
+    override fun mouseReleased(): Boolean {
         val panel = dragged ?: return false
         dragged = null
         if (moved) OverlayLayout.save() else panel.toggleCollapsed()
@@ -84,10 +85,10 @@ internal object VramPanel {
     )
 
     private fun content(): OverlayContent? {
-        val vram = VulkanContext.getCurrent()?.requireVkDevice()?.let(GpuMemoryLedger::breakdown) ?: return null
+        val vram = VulkanContext.getCurrent()?.vkDevice?.let(GpuMemoryLedger::breakdown) ?: return null
         val budget = vram.budget.coerceAtLeast(1L).toDouble()
         return OverlayContent(
-            subtitles = listOf(OverlayText("${mib(vram.usage)} / ${mib(vram.budget)} MiB", ConfigPanel.ACCENT)),
+            subtitles = listOf(OverlayText("${mib(vram.usage)} / ${mib(vram.budget)} MiB", LuminaUi.ACCENT)),
             columns = null,
             bar = vram.groups.filter { it.name != VMA_FREE }
                 .map { BarSegment(it.bytes / budget, groupColors.getValue(it.name)) },

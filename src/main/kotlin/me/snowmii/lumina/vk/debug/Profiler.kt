@@ -6,7 +6,6 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkPhysicalDeviceProperties
 import org.lwjgl.vulkan.VkQueryPoolCreateInfo
 import org.lwjgl.vulkan.VkQueueFamilyProperties
 import java.nio.ByteOrder
@@ -71,11 +70,6 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         init {
             require(gpuSpanCapacity >= 1) { "gpuSpanCapacity must be >= 1" }
         }
-
-        companion object {
-            @JvmField
-            val DEFAULT = Config(1024)
-        }
     }
 
     fun interface Scope : AutoCloseable {
@@ -95,18 +89,10 @@ class Profiler private constructor(private val context: VulkanContext, config: C
     private val completedCpu = ConcurrentLinkedQueue<ProfileSpan>()
     private val cpuStack = ThreadLocal.withInitial { ArrayDeque<CpuState>() }
     private val gpuStack = ThreadLocal.withInitial { ArrayDeque<GpuState>() }
-    private val timestampPeriod = if (context.timestampPeriod > 0.0) {
-        context.timestampPeriod
-    } else {
-        MemoryStack.stackPush().use { stack ->
-            val properties = VkPhysicalDeviceProperties.calloc(stack)
-            VK10.vkGetPhysicalDeviceProperties(context.requireVkPhysicalDevice(), properties)
-            properties.limits().timestampPeriod().toDouble()
-        }
-    }
+    private val timestampPeriod = context.timestampPeriod
     private val timestampMask = MemoryStack.stackPush().use { stack ->
         val count = stack.callocInt(1)
-        val physicalDevice = context.requireVkPhysicalDevice()
+        val physicalDevice = context.vkPhysicalDevice
         VK10.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, count, null)
         val families = VkQueueFamilyProperties.calloc(count[0], stack)
         VK10.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, count, families)
@@ -115,9 +101,6 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         if (validBits == Long.SIZE_BITS) -1L else (1L shl validBits) - 1L
     }
     private val queryPool = createQueryPool(config.gpuSpanCapacity)
-
-    @Volatile
-    private var snapshot = ProfileSnapshot(0L, timestampPeriod, emptyList(), 0, 0L)
 
     @Volatile
     private var frame = 0L
@@ -133,20 +116,13 @@ class Profiler private constructor(private val context: VulkanContext, config: C
             .queryType(VK10.VK_QUERY_TYPE_TIMESTAMP)
             .queryCount(gpuSpanCapacity * 2)
         val output = stack.mallocLong(1)
-        VulkanMemory.checkVk(VK10.vkCreateQueryPool(context.requireVkDevice(), info, null, output), "vkCreateQueryPool")
+        VulkanMemory.checkVk(VK10.vkCreateQueryPool(context.vkDevice, info, null, output), "vkCreateQueryPool")
         output[0]
     }
 
     fun label(name: String?): ProfileLabel {
         require(!name.isNullOrBlank()) { "name must not be blank" }
         return labels.computeIfAbsent(name) { ProfileLabel(nextLabel.getAndIncrement(), it) }
-    }
-
-    @Synchronized
-    fun beginFrame(frame: Long) {
-        checkOpen()
-        this.frame = frame
-        collect()
     }
 
     internal fun advanceFrame(frame: Long) {
@@ -168,7 +144,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
             frames.remove()
         }
         val pending = queryState.count { it != QUERY_FREE }
-        return ProfileSnapshot(++sequence, timestampPeriod, completed, pending, droppedGpuSpans).also { snapshot = it }
+        return ProfileSnapshot(++sequence, timestampPeriod, completed, pending, droppedGpuSpans)
     }
 
     fun cpu(label: ProfileLabel): Scope {
@@ -203,12 +179,10 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         queryState[slot] = QUERY_OPEN
         stack.addLast(state)
         val firstQuery = slot * 2
-        VK12.vkResetQueryPool(context.requireVkDevice(), queryPool, firstQuery, 2)
+        VK12.vkResetQueryPool(context.vkDevice, queryPool, firstQuery, 2)
         VK10.vkCmdWriteTimestamp(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool, firstQuery)
         return state
     }
-
-    fun snapshot(): ProfileSnapshot = snapshot
 
     fun gpuElapsedNanos(beginTick: Long, endTick: Long): Long =
         (((endTick - beginTick) and timestampMask) * timestampPeriod).toLong()
@@ -228,7 +202,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
                 }
                 results.clear().limit((slot - first) * GPU_RESULT_BYTES)
                 val result = VK10.vkGetQueryPoolResults(
-                    context.requireVkDevice(), queryPool, first * 2, (slot - first) * 2, results,
+                    context.vkDevice, queryPool, first * 2, (slot - first) * 2, results,
                     2L * Long.SIZE_BYTES,
                     VK10.VK_QUERY_RESULT_64_BIT or VK10.VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
                 )
@@ -263,7 +237,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         if (closed) return
         closed = true
         context.waitForDeviceIdle()
-        VK10.vkDestroyQueryPool(context.requireVkDevice(), queryPool, null)
+        VK10.vkDestroyQueryPool(context.vkDevice, queryPool, null)
     }
 
     private inner class CpuState(

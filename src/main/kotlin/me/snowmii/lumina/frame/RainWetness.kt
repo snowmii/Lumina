@@ -6,6 +6,11 @@ class RainWetness {
     private var value = 0f
     private var lastGameTick = Long.MIN_VALUE
 
+    fun reset() {
+        value = 0f
+        lastGameTick = Long.MIN_VALUE
+    }
+
     fun update(rainLevel: Float, gameTick: Long, wettingSeconds: Float, dryingSeconds: Float): Float {
         val target = rainLevel.coerceIn(0f, 1f)
         val ticks = if (lastGameTick == Long.MIN_VALUE) 0L else (gameTick - lastGameTick).coerceAtLeast(0L)

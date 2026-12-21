@@ -2,7 +2,7 @@ package me.snowmii.lumina.engine.accel
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory.checkVk
@@ -17,11 +17,11 @@ import kotlin.test.assertTrue
 
 internal class TracerTextureArrayGrowth(
     private val context: VulkanContext,
-    private val textures: TracerTextureArray,
+    private val textures: BindlessTextureRegistry,
     sceneTexture: ImageBinding,
     private val fillerTexture: ImageBinding,
 ) : AutoCloseable {
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     private val sceneView = createView(sceneTexture)
     private var sceneViewDestroyed = false
     private val owner = TestView {

@@ -7,17 +7,16 @@ import me.snowmii.lumina.vk.commands.AsyncGpuReadback
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.PushComputeLayout
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
-import me.snowmii.lumina.vk.pipeline.pushDescriptors
+import me.snowmii.lumina.vk.pipeline.PushLayout
 import me.snowmii.lumina.vk.pipeline.storageBuffer
 import me.snowmii.lumina.vk.pipeline.storageImage
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 
 class ExposureMeter(context: VulkanContext) : AutoCloseable {
-    private val layout = PushComputeLayout(
+    private val layout = PushLayout(
         context,
+        VK10.VK_SHADER_STAGE_COMPUTE_BIT,
         listOf(RADIANCE_BINDING, HISTOGRAM_BINDING, RESULT_BINDING),
         listOf(
             VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -29,7 +28,7 @@ class ExposureMeter(context: VulkanContext) : AutoCloseable {
         context, "assets/lumina/shaders/exposure_meter.spv", layout.handle, VK10.VK_NULL_HANDLE,
     ).also { it.compile(PASS_REDUCE) }
     private val histogram = DeviceBuffer.createDeviceLocal(
-        context.requireVkDevice(),
+        context.vkDevice,
         HISTOGRAM_BYTES,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         deviceAddress = false,
@@ -73,19 +72,19 @@ class ExposureMeter(context: VulkanContext) : AutoCloseable {
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         )
         pipeline.bind(command, PASS_HISTOGRAM)
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle, 3, null) { stack, writes ->
+        layout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, RADIANCE_BINDING, radiance.view)
             writes.get().storageBuffer(stack, HISTOGRAM_BINDING, histogram.handle(), 0L, HISTOGRAM_BYTES)
             writes.get().storageBuffer(stack, RESULT_BINDING, slot.readback.handle, 0L, RESULT_BYTES)
         }
-        command.dispatchGroups(METER_WIDTH, METER_HEIGHT)
+        VK10.vkCmdDispatch(command, METER_WIDTH, METER_HEIGHT, 1)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         )
         pipeline.bind(command, PASS_REDUCE)
-        command.dispatchGroups(1, 1)
+        VK10.vkCmdDispatch(command, 1, 1, 1)
         slot.readback.recordHostBarrier(
             command, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_ACCESS_SHADER_WRITE_BIT, RESULT_BYTES,
         )

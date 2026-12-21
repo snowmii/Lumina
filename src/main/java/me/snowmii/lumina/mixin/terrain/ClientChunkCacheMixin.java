@@ -18,6 +18,6 @@ public abstract class ClientChunkCacheMixin {
 
     @Inject(method = "updateViewRadius", at = @At("TAIL"))
     private void lumina$dropOutOfRangeColumns(int viewRange, CallbackInfo ci) {
-        Lumina.luminaRenderer.dropUnloadedColumns(level);
+        Lumina.session.dropUnloadedColumns(level);
     }
 }

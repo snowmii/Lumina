@@ -1,6 +1,5 @@
 package me.snowmii.lumina
 
-import com.mojang.blaze3d.systems.RenderSystem
 import me.snowmii.lumina.engine.material.Emission
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.world.level.block.state.BlockState
@@ -15,18 +14,17 @@ object LuminaRenderState {
 
     private val state = ThreadLocal.withInitial(::State)
 
-    /** True while geometry is being built for the ray tracer rather than for vanilla's raster. */
     @JvmStatic
-    fun buildingForRays(): Boolean =
-        (RenderSystem.isOnRenderThread() && Lumina.skipsWorldRaster()) || state.get().buildingForRays
+    fun buildingForRays(): Boolean = state.get().buildingForRays
 
     fun <T> buildForRays(build: () -> T): T {
         val current = state.get()
+        val previous = current.buildingForRays
         current.buildingForRays = true
         try {
             return build()
         } finally {
-            current.buildingForRays = false
+            current.buildingForRays = previous
         }
     }
 

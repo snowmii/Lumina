@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.accel.terrain
 
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.engine.accel.AccelResources
 import me.snowmii.lumina.engine.accel.BlasKind
 import me.snowmii.lumina.engine.accel.BlasSizer
@@ -298,7 +298,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
         var exhausted = false
         var queries: CompactedSizeQueries.Batch? = null
         val token = try {
-            LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.ACCEL_LAND).use {
+            FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL_LAND).use {
                 resolvedOpacity = atlasOpacity.resolve(nonEmpty)
                 asyncQueue.submit { cb ->
                     for (item in toCompact) {
@@ -335,7 +335,7 @@ internal class TerrainBlases(private val resources: AccelResources) : AutoClosea
                         recordPendingMicromaps(cb, transient, resolvedOpacity.pending, micromaps, submittedStaging)
                         cb.barrierAfterTransfer()
                         if (micromaps.isNotEmpty()) cb.buildOpacityMicromaps(micromaps)
-                        cb.buildTriangleBlases(inputs, TerrainLayout.VERTEX_BYTES, resources.buildStack)
+                        cb.buildTriangleBlases(inputs, TerrainLayout.VERTEX_BYTES, resources::buildStackOfAtLeast)
                     }
                     if (entries.isNotEmpty() || builds.isNotEmpty()) {
                         cb.barrierAfterAccelerationStructureBuild()

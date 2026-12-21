@@ -25,6 +25,12 @@ class ResizableImage(
     val binding: ImageBinding?
         get() = current?.let { ImageBinding(it.view, it.image, format) }
 
+    fun bindingOrCreateDummy(command: VkCommandBuffer): ImageBinding =
+        binding ?: run {
+            ensure(command, 1, 1)
+            checkNotNull(binding)
+        }
+
     fun ensure(
         command: VkCommandBuffer,
         width: Int,
@@ -40,7 +46,7 @@ class ResizableImage(
             return existing
         }
         val created = GpuImage.create2D(
-            context.requireVkDevice(), width, height, format, usage, requiredMemory = requiredMemory,
+            context.vkDevice, width, height, format, usage, requiredMemory = requiredMemory,
         )
         retire()
         current = created

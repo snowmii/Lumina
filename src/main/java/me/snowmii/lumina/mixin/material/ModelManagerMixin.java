@@ -21,6 +21,6 @@ public abstract class ModelManagerMixin {
     @Inject(method = "apply", at = @At("RETURN"))
     private void lumina$indexEmissiveSprites(CallbackInfo ci) {
         EmissiveSprites.rebuild(blockStateModelSet, fluidStateModelSet);
-        Lumina.luminaRenderer.invalidateGeometryEpoch();
+        Lumina.session.invalidateGeometryEpoch();
     }
 }

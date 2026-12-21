@@ -53,19 +53,29 @@ class HdrPipelineVulkanTest {
                 assertTrue(metrics.peakNits in 200f..10_000f, "Unexpected peak luminance: ${metrics.peakNits}")
             }
 
-            LuminaConfig.hdrManualCalibration = true
-            LuminaConfig.hdrPaperWhiteNits = 200
-            LuminaConfig.hdrPeakNits = 1000
+            HdrDisplay.configure(
+                enabled = LuminaConfig.hdrEnabled,
+                manualCalibration = true,
+                paperWhiteNits = 200f,
+                peakNits = 1000f,
+            )
             assertEquals(200f, HdrDisplay.effectivePaperWhiteNits(), 1e-4f)
             assertEquals(1000f, HdrDisplay.effectivePeakNits(), 1e-4f)
 
-            LuminaConfig.hdrPaperWhiteNits = 400
-            LuminaConfig.hdrPeakNits = 200
+            HdrDisplay.configure(
+                enabled = LuminaConfig.hdrEnabled,
+                manualCalibration = true,
+                paperWhiteNits = 400f,
+                peakNits = 200f,
+            )
             assertTrue(HdrDisplay.headroomRatio() >= 1f)
         } finally {
-            LuminaConfig.hdrManualCalibration = prevManual
-            LuminaConfig.hdrPaperWhiteNits = prevPaper
-            LuminaConfig.hdrPeakNits = prevPeak
+            HdrDisplay.configure(
+                enabled = LuminaConfig.hdrEnabled,
+                manualCalibration = prevManual,
+                paperWhiteNits = prevPaper.toFloat(),
+                peakNits = prevPeak.toFloat(),
+            )
         }
     }
 

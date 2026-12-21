@@ -9,7 +9,7 @@ import me.snowmii.dlss.api.RayReconstruction
 import org.lwjgl.vulkan.VK10
 import me.snowmii.dlss.client.ClientRuntime
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.display.HdrDisplay
 import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
@@ -26,13 +26,13 @@ internal object DLSSIntegration {
         updateReferenceMode()
         GpuProfiling.begin = { buffer, label ->
             if (label == "g-dlss-total") {
-                val cpu = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.DLSS)
-                val gpu = LuminaFrameProfiler.gpu(buffer, label)
+                val cpu = FrameInstrumentation.cpu(FrameInstrumentation.Zone.DLSS)
+                val gpu = FrameInstrumentation.gpu(buffer, label)
                 AutoCloseable {
                     cpu.use { gpu.close() }
                 }
             } else {
-                LuminaFrameProfiler.gpu(buffer, label)
+                FrameInstrumentation.gpu(buffer, label)
             }
         }
         RayReconstruction.guides = { HardwarePathTracer.lastDirectGuides.takeIf { Lumina.skipsWorldRaster() } }
@@ -51,7 +51,7 @@ internal object DLSSIntegration {
         if (hdrActive) {
             FrameGeneration.hudlessFormat = HdrDisplay.HDR_SWAPCHAIN_FORMAT
             FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, src, dst, w, h ->
-                val worldLinearView = Lumina.luminaRenderer.worldLinearView()
+                val worldLinearView = Lumina.session.worldLinearView()
                 if (worldLinearView != 0L) {
                     displayOutput().encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_HDR, dst.view(), w, h, worldLinearView = worldLinearView)
                 } else {
@@ -65,7 +65,7 @@ internal object DLSSIntegration {
             FrameGeneration.hudlessFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM
             FrameGeneration.hudlessEncoder = if (useSdrWorldLinear) {
                 FgColorEncoder { cmd, src, dst, w, h ->
-                    val worldLinearView = Lumina.luminaRenderer.worldLinearView()
+                    val worldLinearView = Lumina.session.worldLinearView()
                     if (worldLinearView != 0L) {
                         displayOutput().encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_SDR, dst.view(), w, h, worldLinearView = worldLinearView)
                     } else {
@@ -77,7 +77,7 @@ internal object DLSSIntegration {
         }
     }
 
-    private fun displayOutput() = checkNotNull(Lumina.luminaRenderer.displayOutput) { "Display output pass is not created" }
+    private fun displayOutput() = checkNotNull(Lumina.session.displayOutput) { "Display output pass is not created" }
 
     fun upscalingOutputWidth(): Int? {
         val runtime = ClientRuntime.active()

@@ -1,6 +1,5 @@
 package me.snowmii.lumina.vk.commands
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
@@ -20,7 +19,6 @@ import org.lwjgl.vulkan.VkImageCreateInfo
 import org.lwjgl.vulkan.VkImageSubresourceLayers
 import org.lwjgl.vulkan.VkImageSubresourceRange
 import org.lwjgl.vulkan.VkImageViewCreateInfo
-import java.nio.ByteBuffer
 
 /** A 2D colour image with a view over all its mips and layers, and its memory. */
 class GpuImage private constructor(
@@ -165,10 +163,6 @@ internal fun VulkanContext.createWhiteSampledTexture(): GpuImage = createSampled
     makeSampled(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL)
 }.first
 
-internal fun VulkanContext.createSampledRgba8Texture(width: Int, height: Int, rgba: ByteArray): GpuImage =
-    createPatchedRgba8Texture(width, height, 0, listOf(Rgba8Patch(0, 0, width, height, rgba)))
-
-private const val TRANSIENT_IMAGE_UPLOAD_BYTES = 4L * 1024L * 1024L
 private const val IMAGE_COPY_REGION_BATCH = 256
 
 internal class StagedRgba8Texture(
@@ -222,52 +216,6 @@ internal fun VkCommandBuffer.recordPatchedRgba8Upload(
         staged.texture.image, staged.clearArgb, staged.patches, staged.fullCover,
         staged.staging?.handle() ?: VK10.VK_NULL_HANDLE, 0L, dstStageMask, dstAccessMask,
     )
-}
-
-internal fun VulkanContext.createPatchedRgba8Texture(
-    width: Int,
-    height: Int,
-    clearArgb: Int,
-    patches: List<Rgba8Patch>,
-): GpuImage {
-    val totalBytes = validateRgba8Patches(width, height, patches)
-    val fullCover = isFullCover(width, height, patches)
-    val staging = if (totalBytes > TRANSIENT_IMAGE_UPLOAD_BYTES) {
-        DeviceBuffer.createStaging(requireVkDevice(), totalBytes).also { buffer ->
-            val target = buffer.mapped()
-            for (patch in patches) target.put(patch.rgba)
-        }
-    } else {
-        null
-    }
-    val (texture, token) = try {
-        createSampledRgba8Image(width, height) { command, image ->
-            val srcBuffer: Long
-            val baseOffset: Long
-            if (patches.isEmpty()) {
-                srcBuffer = VK10.VK_NULL_HANDLE
-                baseOffset = 0L
-            } else if (staging != null) {
-                srcBuffer = staging.handle()
-                baseOffset = 0L
-            } else {
-                val temp = ByteBuffer.allocateDirect(totalBytes.toInt())
-                for (patch in patches) temp.put(patch.rgba)
-                val upload = uploadTransient(temp.flip(), Int.SIZE_BYTES.toLong(), GpuBuffer.USAGE_COPY_SRC)
-                srcBuffer = upload.buffer
-                baseOffset = upload.offset
-            }
-            command.recordPatchedRgba8Copy(
-                image, clearArgb, patches, fullCover, srcBuffer, baseOffset,
-                shaderStages, VK10.VK_ACCESS_SHADER_READ_BIT,
-            )
-        }
-    } catch (failure: Throwable) {
-        staging?.close()
-        throw failure
-    }
-    if (staging != null) retire(token) { staging.close() }
-    return texture
 }
 
 private fun validateRgba8Patches(width: Int, height: Int, patches: List<Rgba8Patch>): Long {
@@ -377,7 +325,7 @@ private inline fun VulkanContext.createSampledRgba8Image(
     height: Int,
     recordUpload: (VkCommandBuffer, Long) -> Unit,
 ): Pair<GpuImage, CompletionToken> {
-    val device = requireVkDevice()
+    val device = vkDevice
     val texture = GpuImage.create2D(
         device, width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
         VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,

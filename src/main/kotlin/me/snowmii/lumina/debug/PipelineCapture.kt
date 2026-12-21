@@ -1,7 +1,14 @@
 package me.snowmii.lumina.debug
 
+import com.mojang.blaze3d.platform.InputConstants
+import me.snowmii.lumina.ui.LuminaUi
 import me.snowmii.lumina.vk.debug.Profiler.ProfileSnapshot
 import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
+import net.minecraft.client.KeyMapping
+import net.minecraft.client.Minecraft
+import net.minecraft.network.chat.Component
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -341,6 +348,92 @@ private fun captureSpanCsv(frames: List<GpuCaptureFrame>, cpu: Boolean): String 
         }
         for (span in spans) {
             appendLine("${frame.id},${span.id},${span.parent},${span.name},${span.offsetNs},${span.durationNs}")
+        }
+    }
+}
+
+internal object CaptureController {
+    @Volatile
+    private var capture: PipelineCapture? = System.getProperty("lumina.profile.directory")?.let {
+        PipelineCapture(
+            Path.of(it),
+            Integer.getInteger("lumina.profile.frames", 600).coerceIn(1, MAX_CAPTURE_FRAMES),
+            Integer.getInteger("lumina.profile.warmup", 120).coerceIn(0, MAX_CAPTURE_FRAMES),
+            BenchmarkRunner.joinServers.size.coerceAtLeast(1),
+        )
+    }
+
+    val isActive: Boolean get() = capture?.isActive == true
+    val isRecording: Boolean get() = capture?.isRecording == true
+    val isFinished: Boolean get() = capture?.isFinished == true
+
+    fun status(): String? = capture?.status()
+
+    fun toggle(profilerAvailable: Boolean): String {
+        val running = capture?.takeIf { it.isActive }
+        if (running != null) {
+            running.finish("Stopped by user")
+            capture = null
+            return "Profile capture stopped, saving"
+        }
+        if (!profilerAvailable) return "Profiler unavailable"
+        val directory = Minecraft.getInstance().gameDirectory.toPath()
+            .resolve("profiles")
+            .resolve(java.time.LocalDateTime.now().format(CAPTURE_DIRECTORY_FORMAT))
+        capture = PipelineCapture(directory, MAX_CAPTURE_FRAMES, warmup = 0, delayNanos = 0L)
+        return "Profile capture started"
+    }
+
+    fun finish(reason: String) {
+        capture?.finish(reason)
+    }
+
+    fun finishOnStop() {
+        capture?.finish("Client stopped before capture completed")
+    }
+
+    fun finishOnWorldExit() {
+        capture?.finishOnWorldExit()
+    }
+
+    fun clear() {
+        capture = null
+    }
+
+    fun recordFrameInterval(frame: Long, nanos: Long) {
+        capture?.recordFrameInterval(frame, nanos)
+    }
+
+    fun recordSettings(frame: Long, settings: GpuCaptureSettings) {
+        capture?.recordSettings(frame, settings)
+    }
+
+    fun recordAccel(frame: Long, stats: AccelCaptureStats) {
+        capture?.recordAccel(frame, stats)
+    }
+
+    fun recordFrameAlloc(frame: Long, bytes: Long) {
+        capture?.recordFrameAlloc(frame, bytes)
+    }
+
+    fun accept(snapshot: ProfileSnapshot, elapsedNanos: (Long, Long) -> Long) {
+        capture?.accept(snapshot, elapsedNanos)
+    }
+
+    fun pendingRejoin(): PipelineCapture? = capture?.takeIf { it.rejoinRequested }
+}
+
+internal object CaptureKey {
+    private val key = KeyMapping(
+        "key.lumina.capture", InputConstants.KEY_F8, LuminaUi.KEY_CATEGORY,
+    )
+
+    fun install() {
+        KeyMappingHelper.registerKeyMapping(key)
+        ClientTickEvents.END_CLIENT_TICK.register { minecraft ->
+            while (key.consumeClick()) {
+                minecraft.player?.sendSystemMessage(Component.literal(FrameInstrumentation.toggleCapture()))
+            }
         }
     }
 }

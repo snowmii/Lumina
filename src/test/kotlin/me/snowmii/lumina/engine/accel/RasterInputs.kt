@@ -17,7 +17,7 @@ import java.nio.ByteOrder
 import kotlin.test.assertEquals
 
 internal class RasterInputs(private val context: VulkanContext, private val cleanup: ArrayDeque<() -> Unit>) {
-    private val device = context.requireVkDevice()
+    private val device = context.vkDevice
     val depth = image()
     val diffuse = image()
     private val staging = DeviceBuffer.createHostVisible(device,

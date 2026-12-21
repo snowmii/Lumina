@@ -36,7 +36,7 @@ internal object MemoryLog {
                 val now = System.nanoTime()
                 if (now - nextGpuSample >= 0L && tickPending.compareAndSet(false, true)) {
                     nextGpuSample = now + 1_000_000_000L
-                    LuminaFrameProfiler.captureCpu(LuminaFrameProfiler.Zone.MEMORY_SNAPSHOT).use {
+                    FrameInstrumentation.captureCpu(FrameInstrumentation.Zone.MEMORY_SNAPSHOT).use {
                         enqueue("tick", tickPending)
                     }
                 }
@@ -65,12 +65,12 @@ internal object MemoryLog {
             val timestamp = Instant.now()
             val renderThread = RenderSystem.isOnRenderThread()
             val heaps = if (renderThread) {
-                VulkanContext.getCurrent()?.requireVkDevice()?.let(GpuMemoryLedger::sampleHeaps)
+                VulkanContext.getCurrent()?.vkDevice?.let(GpuMemoryLedger::sampleHeaps)
             } else null
             val terrain = if (heaps != null) TerrainAccel.memorySummary() else null
             val textureCapacity = if (heaps != null) HardwarePathTracer.textureCapacity() else 0
             val scratch = if (renderThread) RequestedSectionMesher.retainedScratchBytes() else 0L
-            val packets = if (renderThread) Lumina.luminaRenderer.terrainQueuedPacketBytes() else 0L
+            val packets = if (renderThread) Lumina.session.terrainQueuedPacketBytes() else 0L
             worker.execute {
                 try {
                     val sampleTime = Instant.now()

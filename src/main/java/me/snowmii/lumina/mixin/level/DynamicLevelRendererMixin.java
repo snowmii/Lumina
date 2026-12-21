@@ -5,7 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.debug.LuminaFrameProfiler;
+import me.snowmii.lumina.debug.FrameInstrumentation;
 import me.snowmii.lumina.display.WorldOverlays;
 import me.snowmii.lumina.frame.DLSSIntegration;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
@@ -92,10 +92,10 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         RenderSystem.isRenderingLevel = true;
         try {
             submitNodeStorage.setUseImprovedTransparency(gameRenderer.useImprovedTransparency());
-            try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_FEATURES)) {
+            try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.WORLD_FEATURES)) {
                 lumina$submitOverlays();
             }
-            try (var ignored = LuminaFrameProfiler.cpu(LuminaFrameProfiler.Zone.WORLD_PREPARE)) {
+            try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.WORLD_PREPARE)) {
                 lumina$prepareOverlays();
             }
             currentFrameRendersEntityOutline = false;
@@ -130,13 +130,13 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         }
         lumina$overlayFrame = frame;
         lumina$overlayProjection = Lumina.dlssLoaded ? DLSSIntegration.worldOverlayProjection() : null;
-        Lumina.luminaRenderer.requestOverlayDepth();
+        Lumina.session.requestOverlayDepth();
     }
 
     @Unique
     private void lumina$reportPlayerSectionReady() {
         var callback = levelRenderState.playerCompiledSectionCallback;
-        if (callback != null && Lumina.luminaRenderer.isSectionTraceable(levelRenderState.cameraRenderState.blockPos)) {
+        if (callback != null && Lumina.session.isSectionTraceable(levelRenderState.cameraRenderState.blockPos)) {
             callback.run();
         }
     }
@@ -155,7 +155,7 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
             fog,
             projection,
             lumina$hasOnTopGizmos,
-            () -> Lumina.luminaRenderer.copyOverlayDepth(target),
+            () -> Lumina.session.copyOverlayDepth(target),
             Lumina.dlssLoaded ? DLSSIntegration::renderNativeSeeThrough : null,
             this::executeSeeThrough
         );

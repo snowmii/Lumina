@@ -10,12 +10,9 @@ import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
-import me.snowmii.lumina.vk.pipeline.PushComputeLayout
+import me.snowmii.lumina.vk.pipeline.PushLayout
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.createSampler
-import me.snowmii.lumina.vk.pipeline.dispatchGroups
-import me.snowmii.lumina.vk.pipeline.pushComputeConstants
-import me.snowmii.lumina.vk.pipeline.pushDescriptors
 import me.snowmii.lumina.vk.pipeline.storageImage
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
@@ -23,9 +20,10 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import kotlin.math.min
 
 class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
-    private val device = context.requireVkDevice()
-    private val tonemapLayout = PushComputeLayout(
-        context, listOf(0, 1, 2), listOf(STORAGE_IMAGE, STORAGE_IMAGE, SAMPLED_IMAGE), TONEMAP_PUSH_BYTES,
+    private val device = context.vkDevice
+    private val tonemapLayout = PushLayout(
+        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT,
+        listOf(0, 1, 2), listOf(STORAGE_IMAGE, STORAGE_IMAGE, SAMPLED_IMAGE), TONEMAP_PUSH_BYTES,
     )
     private val linearPipeline = ComputePipeline(
         context, "assets/lumina/shaders/tonemap_hdr.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE,
@@ -33,8 +31,9 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     private val sdrPipeline = ComputePipeline(
         context, "assets/lumina/shaders/tonemap.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE,
     )
-    private val bloomLayout = PushComputeLayout(
-        context, listOf(0, 1, 2), listOf(STORAGE_IMAGE, SAMPLED_IMAGE, STORAGE_IMAGE), BLOOM_PUSH_BYTES,
+    private val bloomLayout = PushLayout(
+        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT,
+        listOf(0, 1, 2), listOf(STORAGE_IMAGE, SAMPLED_IMAGE, STORAGE_IMAGE), BLOOM_PUSH_BYTES,
     )
     private val bloomPipeline = ComputePipeline(
         context, "assets/lumina/shaders/bloom.spv", bloomLayout.handle, VK10.VK_NULL_HANDLE,
@@ -147,14 +146,14 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
             bloomLevelCount = 1
         }
         (if (linearOutput) linearPipeline else sdrPipeline).bind(command)
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, tonemapLayout.handle, 3, null) { stack, writes ->
+        tonemapLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
             writes.get().storageImage(stack, 1, outputView)
             writes.get().combinedImage(stack, 2, bloomView, linearSampler)
         }
         MemoryStack.stackPush().use { stack ->
-            command.pushComputeConstants(
-                tonemapLayout.handle,
+            tonemapLayout.pushConstants(
+                command,
                 stack.malloc(TONEMAP_PUSH_BYTES)
                     .putFloat(0, exposure)
                     .putInt(4, tonemapOperator)
@@ -163,7 +162,7 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
                     .putFloat(16, headroom),
             )
         }
-        command.dispatchGroups(groups(width), groups(height))
+        VK10.vkCmdDispatch(command, groups(width), groups(height), 1)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or
@@ -197,18 +196,18 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
         mode: Int,
         exposure: Float,
     ) {
-        command.pushDescriptors(VK10.VK_PIPELINE_BIND_POINT_COMPUTE, bloomLayout.handle, 3, null) { stack, writes ->
+        bloomLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
             writes.get().combinedImage(stack, 1, sourceView, linearSampler)
             writes.get().storageImage(stack, 2, levels[target].view)
         }
         MemoryStack.stackPush().use { stack ->
-            command.pushComputeConstants(
-                bloomLayout.handle,
+            bloomLayout.pushConstants(
+                command,
                 stack.malloc(BLOOM_PUSH_BYTES).putInt(0, mode).putFloat(4, exposure),
             )
         }
-        command.dispatchGroups(groups(levelSize(levelsWidth, target)), groups(levelSize(levelsHeight, target)))
+        VK10.vkCmdDispatch(command, groups(levelSize(levelsWidth, target)), groups(levelSize(levelsHeight, target)), 1)
         command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT,

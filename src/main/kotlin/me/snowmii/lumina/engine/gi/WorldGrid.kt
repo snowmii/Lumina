@@ -1,8 +1,7 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.debug.LuminaFrameProfiler
+import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.commands.fillBuffer
 import me.snowmii.lumina.vk.commands.transferBetweenShaders
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import org.lwjgl.vulkan.VK10
@@ -11,7 +10,7 @@ import org.lwjgl.vulkan.VkCommandBuffer
 /** World-space hash grid of surface cells, shared by every path vertex; layout in `light/world_grid.glsl`. */
 internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
     private val buffer = DeviceBuffer.createDeviceLocal(
-        context.requireVkDevice(), BYTE_SIZE,
+        context.vkDevice, BYTE_SIZE,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false,
     )
     private var needsClear = true
@@ -29,13 +28,13 @@ internal class WorldGrid(private val context: VulkanContext) : AutoCloseable {
     fun prepare(command: VkCommandBuffer) {
         frame++
         if (needsClear) {
-            transfer(command, "g-world-grid-clear") { command.fillBuffer(buffer.handle(), 0L, BYTE_SIZE, 0) }
+            transfer(command, "g-world-grid-clear") { VK10.vkCmdFillBuffer(command, buffer.handle(), 0L, BYTE_SIZE, 0) }
             needsClear = false
         }
     }
 
     private inline fun transfer(command: VkCommandBuffer, zone: String, record: () -> Unit) =
-        LuminaFrameProfiler.captureGpu(command, zone) { command.transferBetweenShaders(context.shaderStages, record) }
+        FrameInstrumentation.captureGpu(command, zone) { command.transferBetweenShaders(context.shaderStages, record) }
 
     override fun close() = buffer.close()
 

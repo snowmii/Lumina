@@ -7,7 +7,10 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.LuminaRenderState
+import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.textures.CompositeTextureData
+import me.snowmii.lumina.textures.PatchedTextureSpec
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.material.Emission
@@ -85,12 +88,20 @@ internal class FeatureCapture {
     private val sink = DirectFeatureSink()
     private val patterns = FeaturePatternCapture(
         textureIndex = { captureMaterial(it).material?.textureIndex },
-        compositeTexture = { key, build -> textures?.registerComposite(key, build) },
+        compositeTexture = { key, build ->
+            textures?.registerComposite(key) {
+                val fn = build() ?: return@registerComposite null
+                return@registerComposite {
+                    val (dimensions, rgba) = fn()
+                    CompositeTextureData(dimensions.first, dimensions.second, rgba)
+                }
+            }
+        },
     )
     private lateinit var mc: Minecraft
     private lateinit var camera: Vec3
-    private var textures: TracerTextureArray? = null
-    private var materialCacheTextures: TracerTextureArray? = null
+    private var textures: BindlessTextureRegistry? = null
+    private var materialCacheTextures: BindlessTextureRegistry? = null
     private var materialCacheEpoch = -1L
     private var movingBlockRenderer: ModelBlockRenderer? = null
     private var movingBlockColors: BlockColors? = null
@@ -169,7 +180,7 @@ internal class FeatureCapture {
         return if (renderer.shouldRenderOffScreen()) Int.MAX_VALUE else renderer.viewDistance
     }
 
-    fun frame(mc: Minecraft, camera: Vec3, textures: TracerTextureArray): FeatureCapture {
+    fun frame(mc: Minecraft, camera: Vec3, textures: BindlessTextureRegistry): FeatureCapture {
         this.mc = mc; this.camera = camera; this.textures = textures
         if (materialCacheTextures !== textures || materialCacheEpoch != textures.invalidationEpoch) {
             resolvedMaterials.clear()
@@ -297,11 +308,21 @@ internal class FeatureCapture {
         val view = textureObject?.textureView
         val tex = checkNotNull(textures)
         val index = when {
-            view == null -> TracerTextureArray.WHITE_TEXTURE_INDEX
+            view == null -> tex.whiteTextureIndex
             view.isClosed -> NO_TEXTURE.also {
                 if (resolvedMaterials[type]?.view !== view) logger.warn("Not tracing {}: texture {} is closed", type, texture)
             }
-            else -> tex.register(view) { PbrMaterialAtlases.prepareFeatureMaterialTask(mc.resourceManager, texture, textureObject) }
+            else -> tex.register(view, sidecarCount = FEATURE_MATERIAL_SIDECARS) {
+                val task = PbrMaterialAtlases.prepareFeatureMaterialTask(mc.resourceManager, texture, textureObject)
+                    ?: return@register null
+                return@register {
+                    val images = task()
+                    if (images == null) null else listOf(
+                        PatchedTextureSpec(images.width, images.height, images.normalAoClearArgb, images.normalAoPatches),
+                        PatchedTextureSpec(images.width, images.height, images.materialClearArgb, images.materialPatches),
+                    )
+                }
+            }
         }
         val blended = type.hasBlending()
         val unlit = matFlags and MAT_UNLIT != 0
@@ -309,7 +330,7 @@ internal class FeatureCapture {
         val cutout = !translucent && (matFlags and MAT_CUTOUT != 0 || blended || pipeline.shaderDefines.values().containsKey(ALPHA_CUTOUT))
         val base = if (index == NO_TEXTURE) null else FeatureMaterial(
             index, cutout = cutout, grayscale = matFlags and MAT_GRAYSCALE != 0,
-            translucent = translucent, materialTextures = tex.hasMaterialTextures(index),
+            translucent = translucent, materialTextures = tex.hasSidecarTextures(index),
         )
         val alphaBase = base?.copy(flags = TerrainLayout.VERTEX_ALPHA_FLAG)
         return ResolvedCaptureMaterial(
@@ -451,7 +472,9 @@ internal class FeatureCapture {
         movingBlockState = blockState
         modelPose.setIdentity(); modelPose.mulPose(pose.last().pose())
         try {
-            renderer.tesselateBlock(movingBlockOutput, 0f, 0f, 0f, state, state.blockPos, blockState, model, blockState.getSeed(state.randomSeedPos))
+            LuminaRenderState.buildForRays {
+                renderer.tesselateBlock(movingBlockOutput, 0f, 0f, 0f, state, state.blockPos, blockState, model, blockState.getSeed(state.randomSeedPos))
+            }
         } finally {
             movingBlockState = null
         }
@@ -639,6 +662,7 @@ internal class FeatureCapture {
     )
 
     companion object {
+        private const val FEATURE_MATERIAL_SIDECARS = 2
         private const val COLOR_TEXTURE = "Sampler0"
         private const val ALPHA_CUTOUT = "ALPHA_CUTOUT"
         private const val FLAME_SCALE = 1.4f

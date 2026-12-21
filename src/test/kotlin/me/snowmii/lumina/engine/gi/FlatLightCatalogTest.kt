@@ -1,6 +1,6 @@
 package me.snowmii.lumina.engine.gi
 
-import me.snowmii.lumina.engine.TracerTextureArray
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
@@ -166,7 +166,7 @@ class FlatLightCatalogTest {
     @Test
     fun spritePixelPoolDeduplicatesAndRebakesOnlyClosedTextureIndices() {
         val pool = SpritePixelTablePool()
-        val size = TracerTextureArray.packSize(16, 16)
+        val size = BindlessTextureRegistry.packSize(16, 16)
         val blockSprite = SpritePixels(EmissiveQuads.TERRAIN_TEX, size, 0, 0, 16, 16, -1, 1f, false)
         val tex3 = SpritePixels(3 or EmissiveQuads.PARTICLE_TEX, size, 0, 0, 8, 8, -1, 1f, true)
         val tex4 = SpritePixels(4 or EmissiveQuads.PARTICLE_TEX, size, 0, 0, 8, 8, -1, 1f, true)

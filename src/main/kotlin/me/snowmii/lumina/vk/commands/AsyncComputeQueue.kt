@@ -1,5 +1,6 @@
 package me.snowmii.lumina.vk.commands
 
+import me.snowmii.lumina.vk.CompletionQueue
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
@@ -21,9 +22,10 @@ internal class AsyncComputeQueue(
     private val device: VkDevice,
     queueHandle: Long,
     queueFamily: Int,
+    val tokenContextId: Long = nextContextId.incrementAndGet(),
 ) : AutoCloseable {
     private val queue = VkQueue(queueHandle, device)
-    private val tokenContextId = nextContextId.incrementAndGet()
+    private val completions = CompletionQueue(tokenContextId)
     val semaphore: Long = MemoryStack.stackPush().use { stack ->
         val typeInfo = VkSemaphoreTypeCreateInfo.calloc(stack)
             .sType(VK12.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
@@ -52,28 +54,26 @@ internal class AsyncComputeQueue(
     }
     private val inFlight = ArrayDeque<Slot>()
     private val free = ArrayDeque<Slot>()
-    private val retirements = ArrayDeque<Pair<Long, () -> Unit>>()
     private var nextValue = 0L
-    private var completedValue = 0L
 
     private class Slot(val commandBuffer: VkCommandBuffer) {
         var value = 0L
     }
 
-    fun completedToken(): CompletionToken = CompletionToken(tokenContextId, completedValue)
+    fun completedToken(): CompletionToken = completions.completedToken()
 
-    fun retire(token: CompletionToken, action: () -> Unit) {
-        if (completedValue >= token.value) action() else retirements.addLast(token.value to action)
-    }
+    fun isComplete(token: CompletionToken): Boolean = completions.isComplete(token)
+
+    fun retire(token: CompletionToken, action: () -> Unit) = completions.retire(token, action)
 
     fun pollCompleted(): CompletionToken {
         if (inFlight.isNotEmpty()) {
-            completedValue = MemoryStack.stackPush().use { stack ->
+            val completed = MemoryStack.stackPush().use { stack ->
                 val out = stack.mallocLong(1)
                 VulkanMemory.checkVk(VK12.vkGetSemaphoreCounterValue(device, semaphore, out), "vkGetSemaphoreCounterValue")
                 out[0]
             }
-            recycleCompleted()
+            recycleCompleted(completed)
         }
         return completedToken()
     }
@@ -116,18 +116,17 @@ internal class AsyncComputeQueue(
         nextValue = value
         slot.value = value
         inFlight.addLast(slot)
-        return CompletionToken(tokenContextId, value)
+        return completions.advanceSubmitted(value)
     }
 
     fun waitIdle() {
         VulkanMemory.checkVk(VK10.vkQueueWaitIdle(queue), "vkQueueWaitIdle")
-        completedValue = nextValue
-        recycleCompleted()
+        recycleCompleted(nextValue)
     }
 
-    private fun recycleCompleted() {
+    private fun recycleCompleted(completedValue: Long) {
         while (inFlight.firstOrNull()?.let { it.value <= completedValue } == true) free.addLast(inFlight.removeFirst())
-        while (retirements.firstOrNull()?.let { it.first <= completedValue } == true) retirements.removeFirst().second()
+        completions.complete(completedValue)
     }
 
     override fun close() {
