@@ -20,9 +20,9 @@ import me.snowmii.lumina.gi.PathTraceDescriptorSet
 import me.snowmii.lumina.gi.StorageBufferBinding
 import me.snowmii.lumina.frame.Skylight
 import me.snowmii.lumina.engine.accel.TerrainAccel
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
-import me.snowmii.lumina.engine.material.atlas.UNPACKED_GRID_SHIFT
-import me.snowmii.lumina.engine.material.labpbr.MAX_RELIEF_DEPTH
+import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.materials.MAX_RELIEF_DEPTH
+import me.snowmii.lumina.materials.UNPACKED_GRID_SHIFT
 import me.snowmii.lumina.frame.toDlss
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.commands.ResizableImage
@@ -618,19 +618,18 @@ object HardwarePathTracer : AutoCloseable {
             0
         } else {
             val maxDepth = MAX_RELIEF_DEPTH.toDouble()
-            val depth = (PbrMaterialAtlases.reliefDepth * LuminaConfig.reliefScale).coerceIn(0.0, maxDepth)
+            val depth = (BlockAtlasIngest.reliefDepth * LuminaConfig.reliefScale).coerceIn(0.0, maxDepth)
             (depth * (255.0 / maxDepth)).roundToInt().coerceIn(0, 255)
         }
         val matWidth = frame.materialAtlas.getWidth(0).coerceAtLeast(1)
         val matHeight = frame.materialAtlas.getHeight(0).coerceAtLeast(1)
-        val matInfo = PbrMaterialAtlases.atlasInfo
+        val matInfo = BlockAtlasIngest.atlasInfo
         val invMatW = matInfo?.invAtlasWidth ?: (1f / matWidth)
         val invMatH = matInfo?.invAtlasHeight ?: (1f / matHeight)
         val matMaxLod = matInfo?.maxLod ?: (frame.materialAtlas.mipLevels() - 1).coerceAtLeast(0).toFloat()
         val gridW = matInfo?.gridWidth ?: matWidth
         val gridH = matInfo?.gridHeight ?: matHeight
         val gridShift = matInfo?.gridShift ?: UNPACKED_GRID_SHIFT
-        val lookupW = 0
         val blockW = frame.blockAtlas.getWidth(0).coerceAtLeast(1).toFloat()
         val blockH = frame.blockAtlas.getHeight(0).coerceAtLeast(1).toFloat()
         val maxBlockLod = minOf((frame.blockAtlas.mipLevels() - 1).coerceAtLeast(0).toFloat(), matMaxLod)
@@ -686,7 +685,7 @@ object HardwarePathTracer : AutoCloseable {
             )
             .putMat4f(inverseProjection.set(frame.projection).invert())
             .putVec4(LuminaConfig.cacheTolerance.toFloat(), invMatW, invMatH, matMaxLod)
-            .putIVec4(gridW, gridH, gridShift, lookupW)
+            .putIVec4(gridW, gridH, gridShift, 0)
             .putVec4(blockW, blockH, maxBlockLod, LuminaConfig.globalDiscoveryFloor.toFloat())
             .get()
     }

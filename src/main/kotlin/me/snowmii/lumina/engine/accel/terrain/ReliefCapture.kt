@@ -1,7 +1,10 @@
 package me.snowmii.lumina.engine.accel.terrain
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.labpbr.ReliefSpriteTable
+import me.snowmii.lumina.materials.RELIEF_NONE
+import me.snowmii.lumina.materials.RELIEF_SHARP
+import me.snowmii.lumina.materials.RELIEF_SMOOTH
+import me.snowmii.lumina.materials.ReliefSpriteTable
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.core.BlockPos
@@ -25,10 +28,10 @@ internal fun reliefFaceFlags(
     val mode = when (reliefMode) {
         ReliefMode.OFF -> return 0
         ReliefMode.AUTO -> sprite.mode
-        ReliefMode.SHARP -> TriangleRecord.RELIEF_MODE_SHARP
-        ReliefMode.SMOOTH -> TriangleRecord.RELIEF_MODE_SMOOTH
+        ReliefMode.SHARP -> RELIEF_SHARP
+        ReliefMode.SMOOTH -> RELIEF_SMOOTH
     }
-    if (mode == TriangleRecord.RELIEF_MODE_NONE) return 0
+    if (mode == RELIEF_NONE) return 0
     if (abs((u0 + u2) - (u1 + u3)) > 1e-4f || abs((v0 + v2) - (v1 + v3)) > 1e-4f) return 0
     for (a in 0..2) if (abs((vertices[a] + vertices[6 + a]) - (vertices[3 + a] + vertices[9 + a])) > UNIT_EPS) return 0
     val d1 = unitCardinal(vertices[3] - vertices[0], vertices[4] - vertices[1], vertices[5] - vertices[2]) ?: return 0

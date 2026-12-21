@@ -1,16 +1,13 @@
-package me.snowmii.lumina.material
+package me.snowmii.lumina.materials
 
-import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
-import me.snowmii.lumina.engine.material.labpbr.MaterialMips
-import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-class LabPbr13AdapterTest {
+class LabPbrAdapterTest {
     @Test
     fun missingMapsProduceDefaultPorosityAndZeroEmission() {
-        val mat = LabPbr13Adapter.packMaterialArgb(0, hasSpec = false, isWater = false)
+        val mat = LabPbrAdapter.packMaterialArgb(0, hasSpec = false)
         assertEquals(255, mat shr 16 and 255)
         assertEquals(0, mat shr 8 and 255)
         assertEquals(10, mat and 255)
@@ -19,13 +16,13 @@ class LabPbr13AdapterTest {
 
     @Test
     fun packsLabPbrNormalAoHeightAndSpecularChannels() {
-        val normalAo = LabPbr13Adapter.packNormalAoArgb(argb(128, 255, 0, 64))
+        val normalAo = LabPbrAdapter.packNormalAoArgb(argb(128, 255, 0, 64))
         assertTrue((normalAo shr 16 and 255) > 128)
         assertTrue((normalAo shr 8 and 255) > 128)
         assertEquals(64, normalAo ushr 24 and 255)
         assertEquals(128, normalAo and 255)
 
-        val mat = LabPbr13Adapter.packMaterialArgb(argb(127, 128, 51, 0), hasSpec = true, isWater = false)
+        val mat = LabPbrAdapter.packMaterialArgb(argb(127, 128, 51, 0), hasSpec = true)
         assertEquals(255 - 128, mat shr 16 and 255)
         assertEquals(51, mat and 255)
         assertEquals(127, mat shr 8 and 255)
@@ -33,8 +30,8 @@ class LabPbr13AdapterTest {
 
     @Test
     fun preservesMetalCodesAndAuthoredEmission() {
-        val metal = LabPbr13Adapter.packMaterialArgb(argb(255, 200, 238, 0), hasSpec = true, isWater = false)
-        val glowing = LabPbr13Adapter.packMaterialArgb(argb(213, 128, 0, 0), hasSpec = true, isWater = false)
+        val metal = LabPbrAdapter.packMaterialArgb(argb(255, 200, 238, 0), hasSpec = true)
+        val glowing = LabPbrAdapter.packMaterialArgb(argb(213, 128, 0, 0), hasSpec = true)
 
         assertEquals(238, metal and 255)
         assertEquals(0, metal shr 8 and 255)
@@ -43,8 +40,8 @@ class LabPbr13AdapterTest {
 
     @Test
     fun porosityAndSubsurfaceShareBlueByRange() {
-        val porous = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 32), hasSpec = true, isWater = false)
-        val scattering = LabPbr13Adapter.packMaterialArgb(argb(255, 0, 10, 160), hasSpec = true, isWater = false)
+        val porous = LabPbrAdapter.packMaterialArgb(argb(255, 0, 10, 32), hasSpec = true)
+        val scattering = LabPbrAdapter.packMaterialArgb(argb(255, 0, 10, 160), hasSpec = true)
         assertTrue((porous ushr 24 and 128) != 0)
         assertEquals(32, porous ushr 24 and 63)
         assertEquals(0, scattering ushr 24 and 128)
@@ -68,8 +65,8 @@ class LabPbr13AdapterTest {
 
     @Test
     fun heightSurvivesWithoutSpecularAndDoesNotAffectNormalMips() {
-        val low = LabPbr13Adapter.packNormalAoArgb(argb(0, 128, 128, 64))
-        val high = LabPbr13Adapter.packNormalAoArgb(argb(255, 128, 128, 64))
+        val low = LabPbrAdapter.packNormalAoArgb(argb(0, 128, 128, 64))
+        val high = LabPbrAdapter.packNormalAoArgb(argb(255, 128, 128, 64))
         assertEquals(0, low and 255)
         assertEquals(255, high and 255)
         assertEquals(64, low ushr 24)
@@ -82,13 +79,11 @@ class LabPbr13AdapterTest {
 
     @Test
     fun decodesSubsurfaceScatteringFromSpecularBlue() {
-        assertEquals(0f, LabPbr13Adapter.subsurface(false, 0))
-        assertEquals(0f, LabPbr13Adapter.subsurface(false, 64))
-        assertEquals(0f, LabPbr13Adapter.subsurface(false, 65))
-        assertEquals(0.5f, LabPbr13Adapter.subsurface(false, 160), 1e-4f)
-        assertEquals(1f, LabPbr13Adapter.subsurface(false, 255), 1e-4f)
-        assertEquals(0f, LabPbr13Adapter.subsurface(true, 255))
+        assertEquals(0f, LabPbrAdapter.subsurface(false, 0))
+        assertEquals(0f, LabPbrAdapter.subsurface(false, 64))
+        assertEquals(0f, LabPbrAdapter.subsurface(false, 65))
+        assertEquals(0.5f, LabPbrAdapter.subsurface(false, 160), 1e-4f)
+        assertEquals(1f, LabPbrAdapter.subsurface(false, 255), 1e-4f)
+        assertEquals(0f, LabPbrAdapter.subsurface(true, 255))
     }
-
-    private fun argb(a: Int, r: Int, g: Int, b: Int) = a shl 24 or (r shl 16) or (g shl 8) or b
 }

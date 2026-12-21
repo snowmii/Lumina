@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.scene.terrain
 
 import com.mojang.blaze3d.vertex.QuadInstance
 import net.minecraft.client.renderer.block.BlockQuadOutput
@@ -15,7 +15,6 @@ import kotlin.test.assertTrue
 
 class TerrainBlockRulesTest {
     companion object {
-        /** Block states need Minecraft's version and registries bootstrapped first. */
         init {
             net.minecraft.SharedConstants.tryDetectVersion()
             net.minecraft.server.Bootstrap.bootStrap()
@@ -69,7 +68,6 @@ class TerrainBlockRulesTest {
         assertEquals(translucent.position0(), seen[0].position0())
         assertEquals(translucent.packedUV2(), seen[0].packedUV2())
         assertEquals(ChunkSectionLayer.SOLID, seen[1].materialInfo().layer())
-
     }
 
     private inline fun <reified T : Any> unread(): T =

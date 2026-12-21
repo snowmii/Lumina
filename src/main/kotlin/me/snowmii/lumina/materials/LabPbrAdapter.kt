@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material.labpbr
+package me.snowmii.lumina.materials
 
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -15,14 +15,12 @@ internal fun withEmissionByte(material: Int, emissionByte: Int): Int =
 internal fun unmappedEmissionPixel(material: Int): Int =
     withEmissionByte(material, EMISSION_UNMAPPED)
 
-object LabPbr13Adapter {
+object LabPbrAdapter {
     private const val CHANNEL_MAX = 255f
     const val DEFAULT_POROSITY = 0.3f
     const val METAL_CODE_MIN = 230
     const val POROSITY_BLUE_MAX = 64
     private const val DEFAULT_DIELECTRIC_CODE = 10
-    private const val DEFAULT_WATER_CODE = 238
-    private const val WATER_KIND_FLAG = 64
     private const val POROSITY_KIND_FLAG = 128
 
     private const val SUBSURFACE_RANGE = (255 - POROSITY_BLUE_MAX - 1).toFloat()
@@ -57,16 +55,13 @@ object LabPbr13Adapter {
         return (ao shl 24) or (r shl 16) or (g shl 8) or height
     }
 
-    internal fun packMaterialArgb(
-        specArgb: Int,
-        hasSpec: Boolean,
-        isWater: Boolean,
-    ): Int {
+    internal fun packMaterialArgb(specArgb: Int, hasSpec: Boolean): Int {
         val roughnessByte: Int
         val emissionByte: Int
         val metalCode: Int
         val subsurfaceValue: Float
         val porosityValue: Float
+        val porosityKind: Boolean
         if (hasSpec) {
             val sr = specArgb shr 16 and 255
             val sg = specArgb shr 8 and 255
@@ -78,21 +73,17 @@ object LabPbr13Adapter {
             val metallic = sg >= METAL_CODE_MIN
             subsurfaceValue = subsurface(metallic, sb)
             porosityValue = porosity(metallic, sb)
+            porosityKind = metallic || sb <= POROSITY_BLUE_MAX
         } else {
             roughnessByte = 255
             emissionByte = 0
-            metalCode = if (isWater) DEFAULT_WATER_CODE else DEFAULT_DIELECTRIC_CODE
+            metalCode = DEFAULT_DIELECTRIC_CODE
             subsurfaceValue = 0f
             porosityValue = DEFAULT_POROSITY
+            porosityKind = true
         }
-        val porosityKind = !isWater && subsurfaceValue <= 0f
-        val extraValue = when {
-            isWater -> 1f
-            porosityKind -> porosityValue
-            else -> subsurfaceValue
-        }
+        val extraValue = if (porosityKind) porosityValue else subsurfaceValue
         val packedExtra = (extraValue.coerceIn(0f, 1f) * 63f).roundToInt() or
-            (if (isWater) WATER_KIND_FLAG else 0) or
             (if (porosityKind) POROSITY_KIND_FLAG else 0)
         return (packedExtra shl 24) or (roughnessByte shl 16) or (emissionByte shl 8) or metalCode
     }

@@ -1,11 +1,11 @@
 package me.snowmii.lumina.engine.accel.terrain
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.ATLAS_EMISSION_LIT
-import me.snowmii.lumina.engine.material.ATLAS_EMISSION_MASKED
-import me.snowmii.lumina.engine.material.Emission
-import me.snowmii.lumina.engine.material.EmissionTexels
-import me.snowmii.lumina.engine.material.glowTexel
+import me.snowmii.lumina.materials.ATLAS_EMISSION_LIT
+import me.snowmii.lumina.materials.ATLAS_EMISSION_MASKED
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissionTexels
+import me.snowmii.lumina.materials.glowTexel
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.core.BlockPos
@@ -317,16 +317,16 @@ class FaceFlagsCaptureTest {
             4f, topY, 5f,
         )
         val outwardSide = floatArrayOf(
-            4f, 4f, 4f,
-            4f, topY, 4f,
-            4f, topY, 5f,
             4f, 4f, 5f,
+            4f, topY, 5f,
+            4f, topY, 4f,
+            4f, 4f, 4f,
         )
         val inwardInsetSide = floatArrayOf(
-            4.001f, 4f, 5f,
-            4.001f, topY, 5f,
-            4.001f, topY, 4f,
             4.001f, 4f, 4f,
+            4.001f, topY, 4f,
+            4.001f, topY, 5f,
+            4.001f, 4f, 5f,
         )
         val floatingBottom = floatArrayOf(
             4f, 4f, 4f,
@@ -340,7 +340,6 @@ class FaceFlagsCaptureTest {
             region(states),
             BlockPos.ZERO,
             publish = { shallowPacked = it.copyForTest() },
-            isWaterUv = { _, _ -> true },
         ) { consumer ->
             consumer.accept(ChunkSectionLayer.TRANSLUCENT, upwardTop.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
             consumer.accept(ChunkSectionLayer.TRANSLUCENT, backwardUnderside.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
@@ -358,11 +357,45 @@ class FaceFlagsCaptureTest {
             region(mapOf(waterPos to water)),
             BlockPos.ZERO,
             publish = { floatingPacked = it.copyForTest() },
-            isWaterUv = { _, _ -> true },
         ) { consumer ->
             consumer.accept(ChunkSectionLayer.TRANSLUCENT, floatingBottom.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
         }
         assertEquals(2, floatingPacked.count, "boundary bottom face of floating water facing air must be kept")
+    }
+
+    @Test
+    fun waterloggedCutoutKeepsSolidLayerSeparateFromWaterFluidFace() {
+        val kelp = Blocks.KELP.defaultBlockState()
+        val states = mapOf(BlockPos(4, 4, 4) to kelp)
+        val topY = 4f + 8f / 9f
+        val upwardTop = floatArrayOf(
+            4f, topY, 4f,
+            4f, topY, 5f,
+            5f, topY, 5f,
+            5f, topY, 4f,
+        )
+        val cutoutLeaf = floatArrayOf(
+            4.5f, 4f, 4f,
+            4.5f, 5f, 4f,
+            4.5f, 5f, 5f,
+            4.5f, 4f, 5f,
+        )
+        lateinit var packed: PackedTriangles
+        captureSectionQuads(
+            region(states),
+            BlockPos.ZERO,
+            publish = { packed = it.copyForTest() },
+        ) { consumer ->
+            consumer.accept(ChunkSectionLayer.TRANSLUCENT, upwardTop.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+            consumer.accept(ChunkSectionLayer.CUTOUT, cutoutLeaf.copyOf(), faceUvs.copyOf(), FloatArray(12) { 1f }, 0)
+        }
+        val accel = packHwSectionAccel(packed)
+        assertTrue(packed.count >= 4, "expected water quad and cutout quad")
+        assertEquals(TriangleRecord.FLAG_WATER, accel.flags(0) and TriangleRecord.FLAG_WATER)
+        assertEquals(TriangleRecord.FLAG_WATER, accel.flags(1) and TriangleRecord.FLAG_WATER)
+        for (tri in 2 until packed.count) {
+            assertEquals(0, accel.flags(tri) and TriangleRecord.FLAG_WATER, "cutout face of waterlogged block must not be FLAG_WATER")
+        }
     }
 
     @Test

@@ -5,8 +5,8 @@ import me.snowmii.lumina.engine.accel.terrain.PackedTrianglesBuilder
 import me.snowmii.lumina.engine.accel.terrain.cornerRainReach
 import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
 import me.snowmii.lumina.engine.gi.SectionLights
-import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.materials.AtlasAlphaMask
+import me.snowmii.lumina.scene.terrain.OpacityMicromapData
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

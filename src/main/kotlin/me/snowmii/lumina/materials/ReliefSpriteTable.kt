@@ -1,10 +1,13 @@
-package me.snowmii.lumina.engine.material.labpbr
+package me.snowmii.lumina.materials
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
-import me.snowmii.lumina.engine.accel.TriangleRecord
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+const val RELIEF_NONE = 0
+const val RELIEF_SHARP = 1
+const val RELIEF_SMOOTH = 2
 
 internal const val MAX_RELIEF_DEPTH = 0.5f
 internal const val DEFAULT_FALLBACK_RELIEF_DEPTH = 0.25f
@@ -13,7 +16,7 @@ private const val FULL_SPRITE_TEXEL_EPS = 0.01f
 
 data class ReliefAnalysis(val mode: Int, val authoredDepth: Float) {
     companion object {
-        val NONE = ReliefAnalysis(TriangleRecord.RELIEF_MODE_NONE, 0f)
+        val NONE = ReliefAnalysis(RELIEF_NONE, 0f)
     }
 }
 
@@ -67,11 +70,7 @@ fun analyzeReliefSurface(normalAoPixels: IntArray, stride: Int, width: Int, heig
         }
     }
 
-    val mode = if (gradientCoherence > 0L) {
-        TriangleRecord.RELIEF_MODE_SMOOTH
-    } else {
-        TriangleRecord.RELIEF_MODE_SHARP
-    }
+    val mode = if (gradientCoherence > 0L) RELIEF_SMOOTH else RELIEF_SHARP
     val authoredDepth = if (depthDen > 0.0 && depthNum > 0.0) (depthNum / depthDen).toFloat() else 0f
     return ReliefAnalysis(mode, authoredDepth)
 }

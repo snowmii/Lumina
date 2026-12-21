@@ -1,7 +1,5 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.materials
 
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
 import net.minecraft.util.LightCoordsUtil
 import kotlin.math.PI
 import kotlin.math.pow

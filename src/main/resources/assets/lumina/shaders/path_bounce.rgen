@@ -213,6 +213,7 @@ void main() {
                         geom, hit.primIndex, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
                         ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, !likelyCacheEnd && (primarySurface || r.diffuseEvents == 0)
                     );
+                    applyParticleSurface(geom, hit.primIndex, s);
                     emission = s.emission;
                     submerged = s.submerged;
                 }

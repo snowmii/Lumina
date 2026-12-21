@@ -13,7 +13,7 @@ import me.snowmii.lumina.engine.accel.features.DirectFeatureSink
 import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
 import me.snowmii.lumina.engine.accel.features.DirectMaterialBucket
 import me.snowmii.lumina.engine.accel.features.FeatureMaterial
-import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.materials.Emission
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer

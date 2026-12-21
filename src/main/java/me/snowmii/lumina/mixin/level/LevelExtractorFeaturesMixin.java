@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.level;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.material.Emission;
+import me.snowmii.lumina.materials.Emission;
 import me.snowmii.lumina.setting.FloatingTextMode;
 import me.snowmii.lumina.setting.LuminaConfig;
 import net.minecraft.client.Camera;

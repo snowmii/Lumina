@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.material;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases;
+import me.snowmii.lumina.materials.BlockAtlasIngest;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.data.AtlasIds;
@@ -16,7 +16,7 @@ public abstract class TextureAtlasMixin {
     private void lumina$tickPbrAtlases(CallbackInfo ci) {
         if ((Object) this == Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS)
             && !Lumina.session.isReferenceFrozen()) {
-            PbrMaterialAtlases.tick();
+            BlockAtlasIngest.tick();
         }
     }
 }

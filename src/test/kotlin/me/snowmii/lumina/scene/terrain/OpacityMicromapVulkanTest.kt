@@ -1,8 +1,9 @@
-package me.snowmii.lumina.engine.material.opacity
+package me.snowmii.lumina.scene.terrain
 
 import me.snowmii.lumina.engine.accel.BlasSizer
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
+import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.attachOpacityMicromap
@@ -12,10 +13,8 @@ import me.snowmii.lumina.vk.accel.queryMicromapSizing
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuBufferPool
-import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.system.MemoryUtil
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT
 import org.lwjgl.vulkan.KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR
@@ -73,6 +72,7 @@ import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
 import org.lwjgl.vulkan.VkPushConstantRange
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -112,12 +112,10 @@ class OpacityMicromapVulkanTest {
                     val slice = alloc(size, 256L)
                     val staging = DeviceBuffer.createStaging(device, size)
                     cleanup.addFirst { staging.close() }
-                    val host = MemoryUtil.memCalloc(size.toInt())
-                    try {
-                        fill(host)
-                        host.position(0).limit(size.toInt())
-                        staging.write(host)
-                    } finally { MemoryUtil.memFree(host) }
+                    val host = ByteBuffer.allocateDirect(size.toInt()).order(ByteOrder.nativeOrder())
+                    fill(host)
+                    host.position(0).limit(size.toInt())
+                    staging.write(host)
                     val copy = VkBufferCopy.calloc(1, stack)
                     copy[0].srcOffset(0).dstOffset(0L).size(size)
                     vkCmdCopyBuffer(cmd, staging.handle(), slice.handle, copy)
@@ -205,11 +203,9 @@ class OpacityMicromapVulkanTest {
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceAddress = true)
                 cleanup.addFirst { output.close() }
                 val bytes = Files.readAllBytes(shader)
-                val spirv = MemoryUtil.memAlloc(bytes.size).put(bytes).flip()
-                try {
-                    val moduleInfo = VkShaderModuleCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO).pCode(spirv)
-                    assertEquals(VK_SUCCESS, vkCreateShaderModule(device, moduleInfo, null, handle))
-                } finally { MemoryUtil.memFree(spirv) }
+                val spirv = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).flip()
+                val moduleInfo = VkShaderModuleCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO).pCode(spirv)
+                assertEquals(VK_SUCCESS, vkCreateShaderModule(device, moduleInfo, null, handle))
                 val module = handle[0]
                 cleanup.addFirst { vkDestroyShaderModule(device, module, null) }
                 val constants = VkPushConstantRange.calloc(1, stack)
@@ -240,27 +236,25 @@ class OpacityMicromapVulkanTest {
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                     0, hostBarrier, null, null)
                 context.enqueueOnEngineEncoder(cmd)
-                val readback = MemoryUtil.memAlloc(output.size().toInt())
-                try {
-                    output.read(readback)
-                    val candidates = IntArray(scenes.size)
-                    for (i in 0 until rays) {
-                        val rayBase = i * bytesPerRay
-                        val expected = readback.getInt(scenes.lastIndex * bytesPerScene + rayBase)
-                        for (scene in scenes.indices) {
-                            val record = scene * bytesPerScene + rayBase
-                            assertEquals(expected, readback.getInt(record), "coverage at ray $i in scene $scene")
-                            candidates[scene] += readback.getInt(record + Int.SIZE_BYTES)
-                        }
+                val readback = ByteBuffer.allocateDirect(output.size().toInt()).order(ByteOrder.nativeOrder())
+                output.read(readback)
+                val candidates = IntArray(scenes.size)
+                for (i in 0 until rays) {
+                    val rayBase = i * bytesPerRay
+                    val expected = readback.getInt(scenes.lastIndex * bytesPerScene + rayBase)
+                    for (scene in scenes.indices) {
+                        val record = scene * bytesPerScene + rayBase
+                        assertEquals(expected, readback.getInt(record), "coverage at ray $i in scene $scene")
+                        candidates[scene] += readback.getInt(record + Int.SIZE_BYTES)
                     }
-                    val baselineCandidates = candidates.last()
-                    assertTrue(baselineCandidates > 0)
-                    for (scene in 0 until scenes.lastIndex) {
-                        assertTrue(candidates[scene] < baselineCandidates,
-                            "${candidates[scene]} vs $baselineCandidates callbacks in scene $scene")
-                    }
-                    println("Opacity micromap GPU: $rays rays, exact coverage; candidates ${candidates.toList()}")
-                } finally { MemoryUtil.memFree(readback) }
+                }
+                val baselineCandidates = candidates.last()
+                assertTrue(baselineCandidates > 0)
+                for (scene in 0 until scenes.lastIndex) {
+                    assertTrue(candidates[scene] < baselineCandidates,
+                        "${candidates[scene]} vs $baselineCandidates callbacks in scene $scene")
+                }
+                println("Opacity micromap GPU: $rays rays, exact coverage; candidates ${candidates.toList()}")
             }
         }
     }

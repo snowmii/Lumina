@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.terrain;
 
 import me.snowmii.lumina.LuminaRenderState;
-import me.snowmii.lumina.engine.material.Emission;
+import me.snowmii.lumina.materials.Emission;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidRenderer;
 import net.minecraft.core.BlockPos;

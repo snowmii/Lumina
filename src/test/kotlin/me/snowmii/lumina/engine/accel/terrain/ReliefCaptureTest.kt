@@ -4,8 +4,8 @@ import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
 import me.snowmii.lumina.engine.accel.terrain.captureSectionQuads
 import me.snowmii.lumina.engine.accel.terrain.packHwSectionAccel
-import me.snowmii.lumina.engine.material.labpbr.ReliefSprite
-import me.snowmii.lumina.engine.material.labpbr.ReliefSpriteTable
+import me.snowmii.lumina.materials.ReliefSprite
+import me.snowmii.lumina.materials.ReliefSpriteTable
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer

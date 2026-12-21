@@ -1,10 +1,8 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.materials
 
-import me.snowmii.lumina.engine.material.labpbr.SRGB_TO_LINEAR
-import me.snowmii.lumina.engine.material.opacity.SparseAtlasTexels
 import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker
-import me.snowmii.lumina.setting.LuminaConfig
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView
+import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.block.BlockStateModelSet
 import net.minecraft.client.renderer.block.FluidModel
 import net.minecraft.client.renderer.block.FluidStateModelSet
@@ -14,10 +12,12 @@ import net.minecraft.client.renderer.entity.DisplayRenderer
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher
 import net.minecraft.client.renderer.entity.state.DisplayEntityRenderState
 import net.minecraft.client.renderer.entity.state.EntityRenderState
+import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.resources.Identifier
 import net.minecraft.util.LightCoordsUtil
 import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.Entity
@@ -26,9 +26,7 @@ import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.material.FluidState
-import java.util.*
-import net.minecraft.client.model.geom.builders.UVPair
-import net.minecraft.client.renderer.texture.TextureAtlas
+import java.util.IdentityHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -110,8 +108,13 @@ object Emission {
     const val DEFAULT_AREA_SCALING = 0.65f
     private const val QUAD_COVERAGE_MAX_SAMPLES = 16
 
-    @JvmField
-    var probingZeroAmbient: Boolean = false
+    @Volatile
+    var emitterAreaScaling: Double = DEFAULT_AREA_SCALING.toDouble()
+
+    private val probingZeroAmbientLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+
+    @JvmStatic
+    fun isProbingZeroAmbient(): Boolean = probingZeroAmbientLocal.get()
 
     @Volatile
     private var emissionAtlas = EmissionAtlas.EMPTY
@@ -163,7 +166,7 @@ object Emission {
     internal fun normalizedRadiance(
         level: Int,
         projectedFlux: Float,
-        areaExponent: Float = LuminaConfig.emitterAreaScaling.toFloat(),
+        areaExponent: Float = emitterAreaScaling.toFloat(),
     ): Float {
         val base = levelFaceRadiance(level)
         if (projectedFlux <= 0f || areaExponent <= 0f) return base
@@ -212,7 +215,6 @@ object Emission {
         return out
     }
 
-    /** Irradiance over radiance at distance d on the axis of a uniformly glowing square of half side s facing the point. */
     private fun squareIrradiancePerRadiance(halfSide: Double, distance: Double): Double {
         val a = halfSide / distance
         val c = a / sqrt(1.0 + a * a)
@@ -224,16 +226,15 @@ object Emission {
 
     @JvmStatic
     fun withZeroAmbient(action: Runnable) {
-        val previous = probingZeroAmbient
-        probingZeroAmbient = true
+        val previous = probingZeroAmbientLocal.get()
+        probingZeroAmbientLocal.set(true)
         try {
             action.run()
         } finally {
-            probingZeroAmbient = previous
+            probingZeroAmbientLocal.set(previous)
         }
     }
 
-    /** Paper white over π, scaled by a 0..1 light level: a subtle glow that stays below lit surfaces. */
     @JvmStatic
     fun diffuseGlow(level: Float): Float = level / PI.toFloat()
 
@@ -324,12 +325,6 @@ object Emission {
 class StateSprites<K>(val emitting: Boolean, val sprites: Set<K>)
 
 object EmissiveSpriteRule {
-    fun <K> emissiveSprites(states: List<StateSprites<K>>): List<Set<K>> {
-        val shared = HashSet<K>()
-        for (state in states) if (!state.emitting) shared += state.sprites
-        return emissiveSprites(states, shared)
-    }
-
     internal fun <K> emissiveSprites(states: List<StateSprites<K>>, nonEmitting: Set<K>): List<Set<K>> =
         states.map { state ->
             if (!state.emitting) {
@@ -407,6 +402,13 @@ object EmissiveSprites {
             if (!emitting) nonEmitting += sprites
         }
         val glowing = EmissiveSpriteRule.emissiveSprites(states, nonEmitting)
+        val emittingSpriteIds = HashSet<Identifier>()
+        for (id in 0 until count) {
+            if (lightLevels[id] > 0) {
+                for (sprite in glowing[id]) emittingSpriteIds.add(sprite.contents().name())
+            }
+        }
+        BlockAtlasIngest.applyInferredEmissions(emittingSpriteIds)
         val spriteEmission = IdentityHashMap<TextureAtlasSprite, Int>()
         val spriteFlux = IdentityHashMap<TextureAtlasSprite, Float>()
         val fluxes = FloatArray(count)

@@ -1,6 +1,6 @@
 package me.snowmii.lumina
 
-import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.materials.Emission
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.world.level.block.state.BlockState
 

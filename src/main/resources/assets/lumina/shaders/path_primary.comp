@@ -133,10 +133,13 @@ void main() {
             float hitT = uintBitsToFloat(primaryHits[PRIMARY_T * stride + pixelSlot]);
             float footprint = r.coneWidth + hitT * ctx.baseConeSpread;
 
+            vec3 hitPos = crossed ? dielPos : hitPoint(r.origin, r.dir, hitT);
+            if (hitRelief != NO_RELIEF_NORMAL) hitPos = snapReliefPosition(geom, hitPrim, hitPos, r.dir);
             s = decodeSurface(
-                geom, hitPrim, hitBary, hitRelief, crossed ? dielPos : hitPoint(r.origin, r.dir, hitT),
+                geom, hitPrim, hitBary, hitRelief, hitPos,
                 r.dir, footprint, ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, true
             );
+            applyParticleSurface(geom, hitPrim, s);
             s.submerged = r.inMedium && (s.submerged || (geom.flags & GEOM_INDEXED_TEXTURE) != 0u);
             if (!debugMode && s.submerged) r.throughput *= waterBeerLambert(hitT);
 

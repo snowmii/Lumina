@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material.labpbr
+package me.snowmii.lumina.materials
 
 import kotlin.math.cbrt
 import kotlin.math.pow
@@ -54,12 +54,6 @@ internal class EmissionInferenceScratch {
     val triB = FloatArray(3)
     val triCount = IntArray(3)
 }
-
-internal fun inferEmissionWeights(
-    argb: IntArray,
-    pixelCount: Int = argb.size,
-    scratch: EmissionInferenceScratch = EmissionInferenceScratch(),
-): FloatArray = FloatArray(pixelCount).also { inferEmissionWeights(argb, it, pixelCount, scratch) }
 
 internal fun inferEmissionWeights(
     argb: IntArray,

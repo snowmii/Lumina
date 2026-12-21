@@ -2,10 +2,10 @@ package me.snowmii.lumina.engine.accel.terrain
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.Emission
-import me.snowmii.lumina.engine.material.TerrainBlockRules
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
-import me.snowmii.lumina.engine.material.labpbr.ReliefSpriteTable
+import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.ReliefSpriteTable
+import me.snowmii.lumina.scene.terrain.TerrainBlockRules
 import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReliefMode
@@ -115,34 +115,33 @@ fun interface SectionQuadConsumer {
 fun captureSectionQuads(
     region: BlockAndTintGetter, origin: BlockPos, publish: (PackedTriangles) -> Unit,
     rain: RainProbe = RainProbe.NEVER, reliefMode: ReliefMode = LuminaConfig.reliefMode,
-    reliefSprites: ReliefSpriteTable = PbrMaterialAtlases.reliefSprites,
-    isWaterUv: (Float, Float) -> Boolean = PbrMaterialAtlases::isWater,
+    reliefSprites: ReliefSpriteTable = BlockAtlasIngest.reliefSprites,
     walkQuads: (SectionQuadConsumer) -> Unit,
-) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, reliefMode, reliefSprites, isWaterUv, walkQuads)
+) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, reliefMode, reliefSprites, walkQuads)
 
 private fun captureSectionQuads(
     region: BlockAndTintGetter, origin: BlockPos, scratch: CaptureScratch, publish: (PackedTriangles) -> Unit,
     rain: RainProbe, reliefMode: ReliefMode, reliefSprites: ReliefSpriteTable,
-    isWaterUv: (Float, Float) -> Boolean, walkQuads: (SectionQuadConsumer) -> Unit,
+    walkQuads: (SectionQuadConsumer) -> Unit,
 ) {
     val builder = scratch.builder.also { it.clear() }
     walkQuads(SectionQuadConsumer { layer, vertices, uvs, colors, meshEmission ->
         val opaque = layer == ChunkSectionLayer.SOLID
         val translucent = layer == ChunkSectionLayer.TRANSLUCENT
+        val cutout = layer == ChunkSectionLayer.CUTOUT
         val cells = scratch.cells.of(vertices)
         val cell = cells.emitterCell
         val emits = Emission.quadEmits(uvs, meshEmission)
-        val water = translucent && (isWaterUv(uvs[0], uvs[1]) || isWaterUv(uvs[4], uvs[5]))
+        if (cutout && isInsetFacingOccluder(region, origin, cells, scratch.pos, checkOpposite = false)) return@SectionQuadConsumer
+        val quadState = if (inCaptureRegion(cells.bx, cells.by, cells.bz)) {
+            region.getBlockState(scratch.pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
+        } else null
+        val water = translucent && quadState != null && TerrainBlockRules.isWater(quadState)
         if (water) {
             val front = frontState(region, origin, cells, true, scratch.pos)
             if (front != null && (TerrainBlockRules.isGlassCube(front) || TerrainBlockRules.isWater(front))) return@SectionQuadConsumer
             colors.fill(1f)
         }
-        val cutout = layer == ChunkSectionLayer.CUTOUT
-        if (cutout && isInsetFacingOccluder(region, origin, cells, scratch.pos, checkOpposite = false)) return@SectionQuadConsumer
-        val quadState = if (inCaptureRegion(cells.bx, cells.by, cells.bz)) {
-            region.getBlockState(scratch.pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
-        } else null
         val front = if (water) null else frontState(region, origin, cells, false, scratch.pos)
         if (translucent && !water && isOccupiedGlassFace(cells, quadState, front)) return@SectionQuadConsumer
         val thin = quadState != null && TerrainBlockRules.isThinSheet(quadState)
@@ -214,7 +213,7 @@ private fun isInsetFacingOccluder(
 internal fun inCaptureRegion(x: Int, y: Int, z: Int) = x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
 
 private fun isTranslucentGlassCube(state: BlockState): Boolean =
-    TerrainBlockRules.isGlassCube(state) && (state.block != Blocks.GLASS || (PbrMaterialAtlases.clearGlassTranslucent ?: true))
+    TerrainBlockRules.isGlassCube(state) && (state.block != Blocks.GLASS || (BlockAtlasIngest.clearGlassTranslucent ?: true))
 
 private fun directionFromStep(dx: Int, dy: Int, dz: Int): Direction? = when {
     dx == 1 && dy == 0 && dz == 0 -> Direction.EAST; dx == -1 && dy == 0 && dz == 0 -> Direction.WEST
@@ -342,7 +341,7 @@ internal fun captureSectionMeshes(
     if (results.renderedLayers.isEmpty()) return publish(PackedTriangles.EMPTY)
     val rain = scratch.prepareRain((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
     try {
-        captureSectionQuads(region, origin, scratch, publish, rain, LuminaConfig.reliefMode, PbrMaterialAtlases.reliefSprites, PbrMaterialAtlases::isWater) { consumer ->
+        captureSectionQuads(region, origin, scratch, publish, rain, LuminaConfig.reliefMode, BlockAtlasIngest.reliefSprites) { consumer ->
             walkMeshQuads(results, scratch, consumer::accept)
         }
     } finally {

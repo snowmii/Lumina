@@ -11,7 +11,7 @@ import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.features.DirectFeatureStream
 import me.snowmii.lumina.engine.accel.features.DirectMaterialBucket
 import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.materials.BlockAtlasIngest
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import org.joml.Vector2f
@@ -541,7 +541,7 @@ internal class SpritePixelTablePool {
             return existing
         }
         val blockAtlas = (pixels.texture and TEX_INDEX_MASK) == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
-        val isAnimated = !blockAtlas || PbrMaterialAtlases.animatesPixels(pixels.x, pixels.y, pixels.width, pixels.height)
+        val isAnimated = !blockAtlas || BlockAtlasIngest.animatesPixels(pixels.x, pixels.y, pixels.width, pixels.height)
         val table = Table(pixels, allocator.allocate(pixels.entries), isAnimated)
         tables[pixels] = table
         added.add(table)

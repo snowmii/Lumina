@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.terrain;
 
 import me.snowmii.lumina.LuminaRenderState;
-import me.snowmii.lumina.engine.material.TerrainBlockRules;
+import me.snowmii.lumina.scene.terrain.TerrainBlockRules;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.IronBarsBlock;

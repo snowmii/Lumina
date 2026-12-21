@@ -10,7 +10,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.engine.accel.TerrainLayout
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.memoryBarrier
@@ -142,14 +142,14 @@ internal class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val slots = ids.slots
         check(featureArena.ids === ids) { "Static arenas must share one StaticLightIds" }
         val size = BindlessTextureRegistry.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
-        val reloadRevision = PbrMaterialAtlases.reloadRevision
+        val reloadRevision = BlockAtlasIngest.reloadRevision
         val writes = frameWrites.also { it.clear() }
         val dirty = frameDirty.also { it.clear() }
         val fullSync = needsFullSync || size != atlasSize || reloadRevision != atlasRevision
         val terrainChanged = fullSync || !terrainArena.changed.isEmpty()
         val featureChanged = fullSync || !featureArena.changed.isEmpty()
         val staticChanged = terrainChanged || featureChanged
-        val tick = PbrMaterialAtlases.animationTick
+        val tick = BlockAtlasIngest.animationTick
         val tickChanged = tick != animationTick
 
         if (fullSync) {

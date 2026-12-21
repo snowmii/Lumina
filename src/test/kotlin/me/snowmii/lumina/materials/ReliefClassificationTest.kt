@@ -1,13 +1,5 @@
-package me.snowmii.lumina.material
+package me.snowmii.lumina.materials
 
-import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.labpbr.DEFAULT_FALLBACK_RELIEF_DEPTH
-import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
-import me.snowmii.lumina.engine.material.labpbr.MAX_RELIEF_DEPTH
-import me.snowmii.lumina.engine.material.labpbr.ReliefSprite
-import me.snowmii.lumina.engine.material.labpbr.ReliefSpriteTable
-import me.snowmii.lumina.engine.material.labpbr.analyzeReliefSurface
-import me.snowmii.lumina.engine.material.labpbr.calibratePackReliefDepth
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -23,14 +15,14 @@ class ReliefClassificationTest {
         val r = ((nx * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).roundToInt()
         val g = (((-nyUp) * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).roundToInt()
         val argb = (height.coerceIn(0, 255) shl 24) or (r shl 16) or (g shl 8) or 255
-        return LabPbr13Adapter.packNormalAoArgb(argb)
+        return LabPbrAdapter.packNormalAoArgb(argb)
     }
 
     @Test
     fun uniformHeightClassifiesAsNone() {
         val pixels = IntArray(16 * 16) { labNormalPixel(0f, 0f, 200) }
         val analysis = analyzeReliefSurface(pixels, 16, 16, 16)
-        assertEquals(TriangleRecord.RELIEF_MODE_NONE, analysis.mode)
+        assertEquals(RELIEF_NONE, analysis.mode)
         assertEquals(0f, analysis.authoredDepth)
     }
 
@@ -40,7 +32,7 @@ class ReliefClassificationTest {
             labNormalPixel(0f, 0f, if (idx % 16 < 8) 255 else 128)
         }
         val step = analyzeReliefSurface(stepPixels, 16, 16, 16)
-        assertEquals(TriangleRecord.RELIEF_MODE_SHARP, step.mode)
+        assertEquals(RELIEF_SHARP, step.mode)
         assertEquals(0f, step.authoredDepth)
 
         val mortarPixels = IntArray(16 * 16) { idx ->
@@ -49,7 +41,7 @@ class ReliefClassificationTest {
             val h = if (x % 8 == 0 || y % 4 == 0) 207 else 255
             labNormalPixel(0f, 0f, h)
         }
-        assertEquals(TriangleRecord.RELIEF_MODE_SHARP, analyzeReliefSurface(mortarPixels, 16, 16, 16).mode)
+        assertEquals(RELIEF_SHARP, analyzeReliefSurface(mortarPixels, 16, 16, 16).mode)
     }
 
     @Test
@@ -73,7 +65,7 @@ class ReliefClassificationTest {
             labNormalPixel(gx * inv, gy * inv, (heights[idx] * 255f).roundToInt())
         }
         val analysis = analyzeReliefSurface(pixels, n, n, n)
-        assertEquals(TriangleRecord.RELIEF_MODE_SMOOTH, analysis.mode)
+        assertEquals(RELIEF_SMOOTH, analysis.mode)
         assertEquals(authoredD, analysis.authoredDepth, 0.01f)
     }
 
@@ -99,11 +91,11 @@ class ReliefClassificationTest {
     fun spriteTableMatchesFullSpriteAndRejectsSubRectangles() {
         val table = ReliefSpriteTable.of(
             256, 256,
-            listOf(ReliefSprite(32, 64, 16, 16, TriangleRecord.RELIEF_MODE_SMOOTH)),
+            listOf(ReliefSprite(32, 64, 16, 16, RELIEF_SMOOTH)),
         )
         val full = table.lookupFullSprite(32f / 256f, 64f / 256f, 48f / 256f, 80f / 256f)
         assertNotNull(full)
-        assertEquals(TriangleRecord.RELIEF_MODE_SMOOTH, full.mode)
+        assertEquals(RELIEF_SMOOTH, full.mode)
 
         assertNull(table.lookupFullSprite(32f / 256f, 64f / 256f, 48f / 256f, 72f / 256f))
         assertNull(table.lookupFullSprite(36f / 256f, 64f / 256f, 48f / 256f, 80f / 256f))

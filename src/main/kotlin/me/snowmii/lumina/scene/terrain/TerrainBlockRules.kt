@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.scene.terrain
 
 import com.mojang.blaze3d.vertex.QuadInstance
 import net.minecraft.client.renderer.block.BlockQuadOutput
@@ -21,7 +21,6 @@ import net.minecraft.world.level.block.WaterloggedTransparentBlock
 import net.minecraft.world.level.block.WebBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.material.Fluids
-
 
 object TerrainBlockRules {
     @JvmStatic

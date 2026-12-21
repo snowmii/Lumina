@@ -1,7 +1,8 @@
-package me.snowmii.lumina.engine.material.opacity
+package me.snowmii.lumina.scene.terrain
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.materials.AtlasAlphaMask
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.random.Random
@@ -107,7 +108,6 @@ class OpacityMicromapDataTest {
         val attrs = IntArray(TriangleRecord.UINTS)
         writeRecord(attrs, 0, TriangleRecord.LAYER_CUTOUT)
         val fallback = SectionAccelArrays(FloatArray(9), attrs, 0, 1)
-        // A null-micromap special-index buffer faulted NVIDIA BLAS builds; these fall back to the shader alpha test.
         for (alpha in listOf(0, 255, 256)) {
             assertSame(OpacityMicromapData.EMPTY, OpacityMicromapData.bake(fallback, mask { _, _ -> alpha }, DEVICE_MAX_LEVEL))
         }
@@ -132,7 +132,7 @@ class OpacityMicromapDataTest {
             for (future in pending) assertEquals(0, future.get())
             val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
             val expected = OpacityMicromapData.bakeTriangle(atlas, uv, OpacityMicromapData.levelFor(atlas, uv, DEVICE_MAX_LEVEL))
-            assertContentEquals(expected, atlas.opacityRegistry(DEVICE_MAX_LEVEL).snapshot().triangles.single())
+            assertContentEquals(expected, AtlasOpacityRegistry.forMask(atlas, DEVICE_MAX_LEVEL).snapshot().triangles.single())
         }
         val replacement = OpacityMicromapData.bake(fallback, mask { _, _ -> 255 }, DEVICE_MAX_LEVEL)
         assertSame(OpacityMicromapData.EMPTY, replacement)
@@ -157,7 +157,7 @@ class OpacityMicromapDataTest {
         assertEquals(0, second.indices[1])
         assertEquals(2, second.layout.requiredTriangles)
         assertSame(first.layout.registry, second.layout.registry)
-        assertEquals(2, atlas.opacityRegistry(DEVICE_MAX_LEVEL).snapshot().triangleCount)
+        assertEquals(2, AtlasOpacityRegistry.forMask(atlas, DEVICE_MAX_LEVEL).snapshot().triangleCount)
     }
 
     private companion object {

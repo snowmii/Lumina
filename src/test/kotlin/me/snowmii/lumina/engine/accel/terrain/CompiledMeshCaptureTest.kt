@@ -4,7 +4,7 @@ import com.mojang.blaze3d.vertex.BufferBuilder
 import com.mojang.blaze3d.vertex.ByteBufferBuilder
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.engine.accel.terrain.walkMeshQuads
-import me.snowmii.lumina.engine.material.Emission
+import me.snowmii.lumina.materials.Emission
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import kotlin.test.Test

@@ -8,11 +8,11 @@ import me.snowmii.lumina.engine.accel.PooledBlas
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.closingOnFailure
-import me.snowmii.lumina.engine.material.opacity.AtlasOpacityRegistry
-import me.snowmii.lumina.engine.material.opacity.AtlasOpacitySnapshot
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
-import me.snowmii.lumina.engine.material.opacity.build
-import me.snowmii.lumina.engine.material.opacity.opacityExtension
+import me.snowmii.lumina.scene.terrain.AtlasOpacityRegistry
+import me.snowmii.lumina.scene.terrain.AtlasOpacitySnapshot
+import me.snowmii.lumina.scene.terrain.OpacityMicromapData
+import me.snowmii.lumina.scene.terrain.build
+import me.snowmii.lumina.scene.terrain.opacityExtension
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.CompactedSizeQueries

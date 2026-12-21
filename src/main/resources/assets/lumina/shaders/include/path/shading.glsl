@@ -1,6 +1,18 @@
 #ifndef LUMINA_PATH_SHADING_GLSL
 #define LUMINA_PATH_SHADING_GLSL
 
+#include "core/math.glsl"
+
+bool survivesRussianRoulette(bool enabled, inout vec3 tp, inout uint seed) {
+    float s = max(max(tp.r, tp.g), tp.b);
+    float surv = max(s, 0.05);
+    if (!enabled || s >= 1.0) return true;
+    if (nextFloat(seed) >= surv) return false;
+    tp /= surv;
+    return true;
+}
+
+#ifndef LUMINA_RR_ONLY
 #include "light/sampling.glsl"
 #include "path/pass.glsl"
 #include "material/dielectric.glsl"
@@ -178,9 +190,29 @@ vec3 cacheReflectance(Material m) {
     return m.specularF0 + (1.0 - m.specularF0) * m.diffuseAlbedo * m.diffuseWeight;
 }
 
+vec3 snapReliefPosition(GeometryInfo geom, uint prim, vec3 pos, vec3 dir) {
+    TriangleRecord rec = loadTriangleRecord(geom, prim);
+    vec3 rawN = decodeOctDirection(rec.frame.x);
+    vec3 lidN = dot(rawN, -dir) >= 0.0 ? rawN : -rawN;
+    float h = dot(pos, lidN);
+    return offsetRayOrigin(pos + lidN * (round(h + 0.5 * MAX_RELIEF_DEPTH) - h), lidN, lidN);
+}
+
+void applyParticleSurface(GeometryInfo geom, uint prim, inout Surface s) {
+    if ((geom.flags & GEOM_INDEXED_TEXTURE) == 0u) return;
+    uint flags = loadTriangleRecord(geom, prim).uvFlags.w;
+    if ((featureMaterialFlags(geom, flags) & GEOM_PARTICLE) == 0u) return;
+    s.geometricNormal = vec3(0.0, 1.0, 0.0);
+    s.shadingNormal = vec3(0.0, 1.0, 0.0);
+    s.outgoing.y = abs(s.outgoing.y);
+    s.material.specularF0 = vec3(0.0);
+    if (dot(s.emission, s.emission) <= 0.0) s.material.transmissionWeight = 1.0;
+}
+
 bool vertexSamplesLights(Surface s, int hop, bool primarySurface) {
     return neeEnabled && (lightParams.x & 1) != 0 && !isExactDelta(s.material)
         && (primarySurface || (bounceNee && hop <= lightParams.z));
 }
 
+#endif
 #endif

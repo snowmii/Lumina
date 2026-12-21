@@ -7,8 +7,8 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.Emission
-import me.snowmii.lumina.engine.material.EmissiveSprites
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissiveSprites
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.entity.ItemFrameRenderer

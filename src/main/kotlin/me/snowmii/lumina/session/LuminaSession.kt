@@ -23,8 +23,9 @@ import me.snowmii.lumina.engine.accel.features.FeatureShapes
 import me.snowmii.lumina.engine.accel.terrain.TerrainSections
 import me.snowmii.lumina.engine.gi.HardwarePathTracer
 import me.snowmii.lumina.engine.gi.PathTraceFrame
-import me.snowmii.lumina.engine.material.EmissiveSprites
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.frame.DLSSIntegration
 import me.snowmii.lumina.frame.RainWetness
 import me.snowmii.lumina.frame.Skylight
@@ -127,8 +128,12 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                 syncHdrDisplay()
                 HdrDisplay.onSettingChanged()
             }
-            LuminaConfig.Change.HDR_CALIBRATION, LuminaConfig.Change.LOADED -> syncHdrDisplay()
+            LuminaConfig.Change.HDR_CALIBRATION, LuminaConfig.Change.LOADED -> {
+                syncHdrDisplay()
+                Emission.emitterAreaScaling = LuminaConfig.emitterAreaScaling
+            }
             LuminaConfig.Change.EMITTER_AREA_SCALING -> {
+                Emission.emitterAreaScaling = LuminaConfig.emitterAreaScaling
                 EmissiveSprites.refreshRadiances()
                 invalidateGeometryEpoch()
             }
@@ -140,6 +145,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         LuminaConfig.hdrSupported = { HdrDisplay.supported }
         LuminaConfig.hdrActive = { HdrDisplay.active }
         syncHdrDisplay()
+        Emission.emitterAreaScaling = LuminaConfig.emitterAreaScaling
         LuminaConfig.addChangeListener(configListener)
     }
 
@@ -174,7 +180,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     fun latchFrameState() {
         worldRasterSkipped = LuminaConfig.enabled &&
             tracedLastFrame && TerrainAccel.worldAnchor() != null &&
-            PbrMaterialAtlases.textureView != null && PbrMaterialAtlases.lookupView != null
+            BlockAtlasIngest.textureView != null && BlockAtlasIngest.lookupView != null
     }
 
     fun skipsWorldRaster(): Boolean = worldRasterSkipped
@@ -213,7 +219,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     }
 
     fun beginResourceReload() {
-        PbrMaterialAtlases.close()
+        BlockAtlasIngest.close()
         waitForRenderPearl()
         requestHistoryReset()
         HardwarePathTracer.clearTexturesAfterAtlasDrain()
@@ -221,11 +227,11 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
     fun onResourceReload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
         waitForRenderPearl()
-        PbrMaterialAtlases.reload(resources, blocks)
+        BlockAtlasIngest.reload(resources, blocks, ::waitForRenderPearl)
     }
 
     fun closeResourceAtlases() {
-        PbrMaterialAtlases.close()
+        BlockAtlasIngest.close()
         waitForRenderPearl()
         HardwarePathTracer.clearTexturesAfterAtlasDrain()
     }
@@ -346,8 +352,8 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             overlayDepthJitterX = 0f
             overlayDepthJitterY = 0f
         }
-        val materialAtlas = PbrMaterialAtlases.textureView
-        val materialLookup = PbrMaterialAtlases.lookupView
+        val materialAtlas = BlockAtlasIngest.textureView
+        val materialLookup = BlockAtlasIngest.lookupView
         if (terrainReady && !frozen) FrameInstrumentation.cpu(FrameInstrumentation.Zone.ACCEL).use {
             TerrainAccel.frame(
                 terrain, cameraPosition, renderDistanceBlocks,

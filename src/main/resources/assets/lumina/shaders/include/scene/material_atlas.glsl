@@ -3,15 +3,33 @@
 
 #include "core/math.glsl"
 #include "core/settings.glsl"
+#include "scene/geometry.glsl"
 
 layout(set = 0, binding = 10) uniform sampler2DArray materialAtlas;
 layout(set = 0, binding = 11) uniform sampler2D materialLookup;
 
-const float FLAT_NORMAL_BYTE = 128.0 / 255.0, DEFAULT_DIELECTRIC = 10.0 / 255.0;
+const uint NO_MATERIAL_TEXTURE = 0xFFFFFFFFu;
+const float DEFAULT_DIELECTRIC = 10.0 / 255.0;
 const float DEFAULT_POROSITY = 147.0 / 255.0, EMISSION_MIN = 0.001;
 const float EMISSION_AUTHORED_MAX = 254.0, EMISSION_UNMAPPED = 255.0;
 
 struct MaterialAtlasInfo { uvec4 grid; vec2 invAtlasSize; float maxLod; };
+
+struct SampledMaterial {
+    vec4 normalAo;
+    vec4 props;
+    bool mapped;
+    ivec2 delta;
+};
+
+SampledMaterial defaultMaterial() {
+    return SampledMaterial(
+        vec4(0.5, 0.5, 1.0, 1.0),
+        vec4(1.0, 1.0, DEFAULT_DIELECTRIC, DEFAULT_POROSITY),
+        false,
+        ivec2(0)
+    );
+}
 
 uvec4 lookupBytes(ivec2 xy) { return uvec4(round(texelFetch(materialLookup, xy, 0) * 255.0)); }
 
@@ -33,14 +51,30 @@ vec2 mapMaterialUv(MaterialAtlasInfo info, vec2 uv, ivec2 delta) {
     return (uv * vec2(info.grid.xy) + vec2(delta)) * info.invAtlasSize;
 }
 
-void sampleBlockAtlas(MaterialAtlasInfo info, vec2 uv, float lod, bool wantNormal, inout vec4 normalAo, inout vec4 props) {
-    ivec2 delta;
-    if (!lookupMaterialDelta(info, uv, delta)) return;
-    vec2 mUv = mapMaterialUv(info, uv, delta);
-    float mip = clamp(lod, 0.0, info.maxLod);
-    if (wantNormal) normalAo = textureLod(materialAtlas, vec3(mUv, 0.0), mip);
-    props = textureLod(materialAtlas, vec3(mUv, 1.0), mip);
-    props.r *= props.r;
+SampledMaterial sampleMaterial(
+    MaterialAtlasInfo info, uint matTex, vec2 lookupUv, vec2 sampleUv, float lod, bool wantNormal
+) {
+    SampledMaterial sm = defaultMaterial();
+    if (matTex == 0u) {
+        ivec2 delta;
+        if (!lookupMaterialDelta(info, lookupUv, delta)) return sm;
+        vec2 mUv = mapMaterialUv(info, sampleUv, delta);
+        float mip = clamp(lod, 0.0, info.maxLod);
+        if (wantNormal) sm.normalAo = textureLod(materialAtlas, vec3(mUv, 0.0), mip);
+        sm.props = textureLod(materialAtlas, vec3(mUv, 1.0), mip);
+        sm.props.r *= sm.props.r;
+        sm.mapped = true;
+        sm.delta = delta;
+        return sm;
+    }
+    if (matTex == NO_MATERIAL_TEXTURE) return sm;
+    if (wantNormal) {
+        sm.normalAo = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex)], tracerTextureSampler)), sampleUv, 0.0);
+    }
+    sm.props = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(matTex + 1u)], tracerTextureSampler)), sampleUv, 0.0);
+    sm.props.r *= sm.props.r;
+    sm.mapped = true;
+    return sm;
 }
 
 float sampleBlockEmission(MaterialAtlasInfo info, vec2 uv, float lod, ivec2 delta) {

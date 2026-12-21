@@ -6,9 +6,9 @@ import me.snowmii.lumina.engine.accel.BlasSizing
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.gi.SectionLights
-import me.snowmii.lumina.engine.material.opacity.AtlasAlphaMask
-import me.snowmii.lumina.engine.material.opacity.OpacityLayout
-import me.snowmii.lumina.engine.material.opacity.OpacityMicromapData
+import me.snowmii.lumina.materials.AtlasAlphaMask
+import me.snowmii.lumina.scene.terrain.OpacityLayout
+import me.snowmii.lumina.scene.terrain.OpacityMicromapData
 import me.snowmii.lumina.vk.accel.TriangleRange
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import java.util.BitSet

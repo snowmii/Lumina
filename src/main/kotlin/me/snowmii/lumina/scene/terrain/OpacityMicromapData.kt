@@ -1,7 +1,8 @@
-package me.snowmii.lumina.engine.material.opacity
+package me.snowmii.lumina.scene.terrain
 
 import me.snowmii.lumina.engine.accel.TriangleRecord
 import me.snowmii.lumina.engine.accel.terrain.SectionAccelArrays
+import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.vk.accel.MICROMAP_TRIANGLE_BYTES
 import me.snowmii.lumina.vk.accel.OpacityMicromap
 import me.snowmii.lumina.vk.accel.TriangleExtension
@@ -10,6 +11,7 @@ import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT
 import org.lwjgl.vulkan.VK10
 import java.nio.ByteBuffer
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -89,6 +91,14 @@ internal class AtlasOpacityRegistry(
     fun snapshot(): AtlasOpacitySnapshot = synchronized(this) {
         AtlasOpacitySnapshot(triangles.toList(), maxLevel)
     }
+
+    companion object {
+        private val byMask = WeakHashMap<AtlasAlphaMask, HashMap<Int, AtlasOpacityRegistry>>()
+
+        fun forMask(mask: AtlasAlphaMask, maxLevel: Int): AtlasOpacityRegistry = synchronized(byMask) {
+            byMask.getOrPut(mask) { HashMap() }.getOrPut(maxLevel) { AtlasOpacityRegistry(mask, maxLevel) }
+        }
+    }
 }
 
 internal class OpacityLayout(
@@ -135,7 +145,7 @@ internal class OpacityMicromapData(
             val indices = IntArray(accel.triangleCount) { UNKNOWN }
             val localCache = HashMap<UvTriangle, AtlasOpacityRegistry.Entry>()
             val probe = UvTriangle()
-            val registry = mask.opacityRegistry(maxLevel)
+            val registry = AtlasOpacityRegistry.forMask(mask, maxLevel)
             val usage = List(geometries.size) { IntArray(maxLevel + 1) }
             val enabled = BooleanArray(usage.size)
             var maxIndex = -1
@@ -162,7 +172,6 @@ internal class OpacityMicromapData(
                     primitive++
                 }
             }
-            // Uniform-only packets skip the micromap: a null-micromap index buffer faulted NVIDIA BLAS builds.
             if (maxIndex < 0) return EMPTY
             return OpacityMicromapData(indices, OpacityLayout(registry, maxIndex + 1, usage, enabled, indices.size))
         }
@@ -177,13 +186,15 @@ internal class OpacityMicromapData(
         // TextureAtlasSprite.getU/getV in 26.3 map sprite edges directly with float multiply and add.
         internal fun texelTolerance(atlasSize: Int): Double = Math.ulp(1f).toDouble() * atlasSize
 
-        /** The level whose microtriangle edges are at most one texel long, so a texel-aligned triangle needs no shader test. */
         internal fun levelFor(mask: AtlasAlphaMask, uv: FloatArray, maxLevel: Int): Int {
             var span = 1.0
             for (i in 0..2) {
                 val j = (i + 1) % 3
-                span = maxOf(span, abs(uv[2 * j] - uv[2 * i]) * mask.width.toDouble(),
-                    abs(uv[2 * j + 1] - uv[2 * i + 1]) * mask.height.toDouble())
+                span = maxOf(
+                    span,
+                    abs(uv[2 * j] - uv[2 * i]) * mask.width.toDouble(),
+                    abs(uv[2 * j + 1] - uv[2 * i + 1]) * mask.height.toDouble(),
+                )
             }
             if (!span.isFinite()) return maxLevel
             return ceil(log2(span)).toInt().coerceIn(1, maxLevel)

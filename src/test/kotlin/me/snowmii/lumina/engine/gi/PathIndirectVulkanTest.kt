@@ -221,7 +221,7 @@ class PathIndirectVulkanTest {
                 .putIVec4(neeAt, 0, 1, state.worldGrid.frame + 1)
                 .putMat4f(invProj)
                 .putVec4(CACHE_TOLERANCE, 1f / RasterInputs.SIZE, 1f / RasterInputs.SIZE, 0f)
-                .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
+                .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 0)
                 .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, GLOBAL_DISCOVERY_FLOOR)
                 .get()
             output.ensure(cmd, width, height)

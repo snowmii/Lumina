@@ -77,28 +77,29 @@ bool stepInterface(
     }
 
     MaterialAtlasInfo atlas = hasAtlas ? matAtlas : loadMaterialAtlasInfo();
-    ivec2 matDelta;
     float gIor = activeGlassIor();
     vec3 normal = facing;
     if (water && waterWaveNormals()) {
         vec3 n = waterWaveNormal(outEv.hitPos, rawN, st.dir, st.coneWidth) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
         if (dot(n, -st.dir) > 0.0) normal = n;
-    } else if (lookupMaterialDelta(atlas, uv, matDelta)) {
-        vec2 mUv = mapMaterialUv(atlas, uv, matDelta);
+    } else {
         float mip = clamp(log2(max(st.coneWidth * 16.0, 1.0)), 0.0, atlas.maxLod);
-        vec2 xy = textureLod(materialAtlas, vec3(mUv, 0.0), mip).rg * 2.0 - 1.0;
-        if (dot(xy, xy) >= 0.0001) {
-            vec3 gn, tg, bt;
-            buildFaceFrame(rec.frame, flags, rawN, gn, tg, bt);
-            vec3 m = normalize(vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0))));
-            vec3 n = normalize(tg * m.x + bt * m.y + gn * m.z) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
-            if (dot(n, -st.dir) > 0.0) normal = n;
-        }
-        if (!water) {
-            uint f0 = uint(round(textureLod(materialAtlas, vec3(mUv, 1.0), mip).b * 255.0));
-            if (f0 != 0u && f0 != 10u && f0 < 230u) {
-                float s = sqrt(clamp(float(f0) / 255.0, 0.001, 0.99));
-                gIor = clamp((1.0 + s) / (1.0 - s), 1.05, 3.0);
+        SampledMaterial sm = sampleMaterial(atlas, 0u, uv, uv, mip, true);
+        if (sm.mapped) {
+            vec2 xy = sm.normalAo.rg * 2.0 - 1.0;
+            if (dot(xy, xy) >= 0.0001) {
+                vec3 gn, tg, bt;
+                buildFaceFrame(rec.frame, flags, rawN, gn, tg, bt);
+                vec3 m = normalize(vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0))));
+                vec3 n = normalize(tg * m.x + bt * m.y + gn * m.z) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
+                if (dot(n, -st.dir) > 0.0) normal = n;
+            }
+            if (!water) {
+                uint f0 = uint(round(sm.props.b * 255.0));
+                if (f0 != 0u && f0 != 10u && f0 < 230u) {
+                    float s = sqrt(clamp(float(f0) / 255.0, 0.001, 0.99));
+                    gIor = clamp((1.0 + s) / (1.0 - s), 1.05, 3.0);
+                }
             }
         }
     }

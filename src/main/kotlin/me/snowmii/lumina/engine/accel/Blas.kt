@@ -1,8 +1,8 @@
 package me.snowmii.lumina.engine.accel
 
 import me.snowmii.lumina.engine.accel.terrain.BlasGeometry
-import me.snowmii.lumina.engine.material.opacity.OpacityLayout
-import me.snowmii.lumina.engine.material.opacity.opacityExtension
+import me.snowmii.lumina.scene.terrain.OpacityLayout
+import me.snowmii.lumina.scene.terrain.opacityExtension
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.accel.triangleBlasSizes

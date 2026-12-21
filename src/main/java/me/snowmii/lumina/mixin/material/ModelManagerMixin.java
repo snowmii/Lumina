@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.material;
 
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.engine.material.EmissiveSprites;
+import me.snowmii.lumina.materials.EmissiveSprites;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
 import net.minecraft.client.renderer.block.FluidStateModelSet;
 import net.minecraft.client.resources.model.ModelManager;

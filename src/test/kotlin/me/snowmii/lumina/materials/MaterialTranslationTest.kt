@@ -1,19 +1,7 @@
-package me.snowmii.lumina.engine.material
+package me.snowmii.lumina.materials
 
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_AUTHORED_MAX
-import me.snowmii.lumina.engine.material.labpbr.EMISSION_UNMAPPED
-import me.snowmii.lumina.engine.material.labpbr.LabPbr13Adapter
-import me.snowmii.lumina.engine.material.labpbr.MaterialMips
-import me.snowmii.lumina.engine.material.labpbr.argb
-import me.snowmii.lumina.engine.material.labpbr.downsampleSpecularPixel
-import me.snowmii.lumina.engine.material.labpbr.inferEmissionWeights
-import me.snowmii.lumina.engine.material.labpbr.materialMipPixel
-import me.snowmii.lumina.engine.material.labpbr.mergeMetalCodes
-import me.snowmii.lumina.engine.material.labpbr.neutralizeTransparentTexels
-import me.snowmii.lumina.engine.material.labpbr.unmappedEmissionPixel
 import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.PackResources
@@ -24,10 +12,17 @@ import java.nio.file.Files
 import java.util.Optional
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MaterialTranslationTest {
+    private fun infer(argb: IntArray): FloatArray =
+        FloatArray(argb.size).also { inferEmissionWeights(argb, it, argb.size) }
+
+    private fun translateThenMip(rawSpec: IntArray): Int =
+        materialMipPixel(IntArray(rawSpec.size) { LabPbrAdapter.packMaterialArgb(rawSpec[it], hasSpec = true) }, MaterialMips.LINEAR)
+
     @Test
     fun metalCodesMergeByMajorityNotAverage() {
         assertEquals(10, mergeMetalCodes(intArrayOf(231, 10, 10, 10)))
@@ -44,34 +39,30 @@ class MaterialTranslationTest {
     }
 
     @Test
-    fun companionSpecularDownsampleMergesMetalCodeAndAveragesOtherChannels() {
-        val pixel = downsampleSpecularPixel(
+    fun translatedSpecularMipMergesMetalCodeAndAveragesRoughness() {
+        val pixel = translateThenMip(
             intArrayOf(argb(255, 200, 231, 0), argb(255, 200, 10, 0), argb(255, 200, 10, 0), argb(255, 200, 10, 0)),
         )
-        assertEquals(200, pixel shr 16 and 255)
-        assertEquals(10, pixel shr 8 and 255)
-        assertEquals(255, pixel ushr 24)
+        assertEquals(255 - 200, pixel shr 16 and 255)
+        assertEquals(10, pixel and 255)
+        assertEquals(0, pixel shr 8 and 255)
     }
 
     @Test
     fun atlasEncodingPreservesAllLabPbrRoughnessBytes() {
         for (red in 0..255) {
-            val atlasPixel = LabPbr13Adapter.packMaterialArgb(
-                argb(255, red, 10, 0),
-                hasSpec = true,
-                isWater = false,
-            )
+            val atlasPixel = LabPbrAdapter.packMaterialArgb(argb(255, red, 10, 0), hasSpec = true)
             assertEquals(255 - red, atlasPixel ushr 16 and 255, "LabPBR red $red")
         }
     }
 
     @Test
-    fun companionResizeAndAtlasMipsAverageTheSameLinearRoughness() {
+    fun translatedSpecularAndAtlasMipsAverageTheSameLinearRoughness() {
         val mirror = argb(255, 255, 10, 0)
         val rough = argb(255, 0, 10, 0)
-        val fitted = downsampleSpecularPixel(intArrayOf(mirror, rough, mirror, rough))
+        val translatedMip = translateThenMip(intArrayOf(mirror, rough, mirror, rough))
         val mip = materialMipPixel(intArrayOf(0, 255 shl 16, 0, 255 shl 16), MaterialMips.LINEAR)
-        assertEquals(mip ushr 16 and 255, 255 - (fitted ushr 16 and 255))
+        assertEquals(mip ushr 16 and 255, translatedMip ushr 16 and 255)
     }
 
     @Test
@@ -83,12 +74,14 @@ class MaterialTranslationTest {
     }
 
     @Test
-    fun companionResizeFiltersBlueWithinTheMajorityPropertyKind() {
+    fun translatedSpecularFiltersExtraWithinMajorityPropertyKind() {
         val porous = argb(255, 128, 10, 64)
         val scattering = argb(255, 128, 10, 255)
         val weakScattering = argb(255, 128, 10, 65)
-        assertEquals(64, downsampleSpecularPixel(intArrayOf(porous, scattering)) and 255)
-        assertEquals(160, downsampleSpecularPixel(intArrayOf(porous, weakScattering, scattering)) and 255)
+        val twoMixed = translateThenMip(intArrayOf(porous, scattering))
+        assertTrue((twoMixed ushr 24 and 128) != 0)
+        val majoritySss = translateThenMip(intArrayOf(porous, weakScattering, scattering))
+        assertEquals(0, majoritySss ushr 24 and 128)
     }
 
     @Test
@@ -119,16 +112,16 @@ class MaterialTranslationTest {
     }
 
     @Test
-    fun companionSpecularDownsampleDecodesLabPbrEmissionAlphaBeforeAveraging() {
-        val mixedOff = downsampleSpecularPixel(
+    fun translatedSpecularMipDecodesLabPbrEmissionAlphaBeforeAveraging() {
+        val mixedOff = translateThenMip(
             intArrayOf(argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(0, 0, 10, 0)),
         )
-        assertEquals(255, mixedOff ushr 24)
+        assertEquals(0, mixedOff shr 8 and 255)
 
-        val quarterMax = downsampleSpecularPixel(
+        val quarterMax = translateThenMip(
             intArrayOf(argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(255, 0, 10, 0), argb(254, 0, 10, 0)),
         )
-        assertEquals(64, quarterMax ushr 24)
+        assertEquals(64, quarterMax shr 8 and 255)
     }
 
     @Test
@@ -151,10 +144,158 @@ class MaterialTranslationTest {
             Identifier.withDefaultNamespace("textures/entity/zombie/zombie_n.png") to png(tiltedTowardPlusU),
             plain to png(argb(255, 240, 160, 160)),
         )
-        val images = PbrMaterialAtlases.translateFeatureMaterials(resources, zombie, pixelTexture())!!
+        val images = assertNotNull(BlockAtlasIngest.prepareFeatureMaterialTask(resources, zombie, pixelTexture())?.invoke())
         val flat = 128
-        assertTrue((images.normalAoPixel(0) shr 16 and 255) > flat)
-        assertNull(PbrMaterialAtlases.translateFeatureMaterials(resources, plain, pixelTexture()))
+        assertTrue((images.normalAoPatches[0].rgba[0].toInt() and 255) > flat)
+        assertNull(BlockAtlasIngest.prepareFeatureMaterialTask(resources, plain, pixelTexture()))
+    }
+
+    @Test
+    fun aDarkTextureGlowsOnlyWhereItIsBright() {
+        val stone = argb(255, 20, 10, 30)
+        val stoneShade = argb(255, 30, 15, 45)
+        val tear = argb(255, 160, 60, 240)
+        val clear = argb(0, 0, 0, 0)
+        val weights = infer(intArrayOf(stone, stoneShade, stone, tear, clear))
+        assertEquals(listOf(false, false, false, true, false), weights.map { it > 0f })
+        assertTrue(infer(intArrayOf(stone, stone)).all { it == 1f })
+    }
+
+    @Test
+    fun chromaticEmittersSeparateFromHigherLumaNeutralHost() {
+        val obsidian = argb(255, 59, 39, 84)
+        val darkObsidian = argb(255, 16, 12, 28)
+        val purpleTear = argb(255, 96, 6, 171)
+        val crying = infer(intArrayOf(darkObsidian, darkObsidian, obsidian, purpleTear, purpleTear))
+        assertEquals(listOf(false, false, false, true, true), crying.map { it > 0f })
+
+        val stone = argb(255, 125, 125, 125)
+        val redstone = argb(255, 230, 15, 15)
+        val ore = infer(intArrayOf(stone, stone, stone, redstone, redstone))
+        assertEquals(listOf(false, false, false, true, true), ore.map { it > 0f })
+
+        val stick = argb(255, 149, 117, 70)
+        val darkStick = argb(255, 85, 69, 46)
+        val redHalo = argb(255, 253, 0, 0)
+        val midPink = argb(255, 255, 119, 119)
+        val pinkCore = argb(255, 255, 215, 215)
+        val redstoneTorch = infer(intArrayOf(stick, darkStick, stick, darkStick, redHalo, midPink, pinkCore))
+        assertEquals(listOf(false, false, false, false, true, true, true), redstoneTorch.map { it > 0f })
+    }
+
+    @Test
+    fun triMaterialNeutralTrimStaysDarkBesideSmallChromaticEmitter() {
+        val darkIron = argb(255, 52, 52, 52)
+        val lightStone = argb(255, 170, 170, 170)
+        val fire = argb(255, 250, 145, 25)
+        val pixels = IntArray(20) { i ->
+            when {
+                i < 10 -> darkIron
+                i < 18 -> lightStone
+                else -> fire
+            }
+        }
+        val weights = infer(pixels)
+        for (i in 0..<18) assertEquals(0f, weights[i], "neutral frame texel $i")
+        for (i in 18..<20) assertTrue(weights[i] > 0.9f, "fire texel $i")
+    }
+
+    @Test
+    fun incandescentCoolingGradientKeepsOuterFlameLitSmoothly() {
+        val orangeRim = argb(255, 230, 105, 15)
+        val yellowMid = argb(255, 250, 185, 45)
+        val whiteCore = argb(255, 255, 250, 225)
+        val weights = infer(intArrayOf(orangeRim, orangeRim, orangeRim, yellowMid, whiteCore, whiteCore))
+        assertTrue(weights[0] > 0.2f && weights[0] < weights[4])
+        assertEquals(1f, weights[5], 1e-3f)
+    }
+
+    @Test
+    fun oppositeHueHostAndEmitterSeparateEvenWhenBrightnessIsClose() {
+        val oxidizedCopper = argb(255, 92, 165, 140)
+        val warmBulb = argb(255, 225, 165, 80)
+        val weights = infer(intArrayOf(oxidizedCopper, oxidizedCopper, oxidizedCopper, warmBulb, warmBulb))
+        assertEquals(listOf(false, false, false, true, true), weights.map { it > 0f })
+    }
+
+    @Test
+    fun hueShiftedSmallEmitterExcludesColoredHostLeaves() {
+        val darkVine = argb(255, 82, 86, 46)
+        val brightLeaf = argb(255, 90, 126, 44)
+        val glowBerry = argb(255, 245, 180, 62)
+        val pixels = IntArray(30) { i ->
+            when {
+                i < 9 -> darkVine
+                i < 27 -> brightLeaf
+                else -> glowBerry
+            }
+        }
+        val weights = infer(pixels)
+        for (i in 0..<27) assertEquals(0f, weights[i], "vine leaf texel $i")
+        for (i in 27..<30) assertTrue(weights[i] > 0.9f, "glow berry texel $i")
+    }
+
+    @Test
+    fun continuousSameHueLuminanceGradientStaysSmoothWithoutLightingBimodalEndRodBase() {
+        val darkTeal = argb(255, 102, 134, 126)
+        val midTeal = argb(255, 152, 186, 178)
+        val brightTeal = argb(255, 212, 236, 228)
+        val gradient = infer(intArrayOf(darkTeal, darkTeal, midTeal, brightTeal, brightTeal))
+        assertTrue(gradient[0] > 0.1f && gradient[0] < gradient[2] && gradient[2] < gradient[3])
+
+        val rodBase = argb(255, 142, 138, 146)
+        val rodShaft = argb(255, 245, 242, 236)
+        val rod = infer(intArrayOf(rodBase, rodBase, rodShaft, rodShaft, rodShaft))
+        assertEquals(0f, rod[0])
+        assertEquals(1f, rod[2], 1e-3f)
+    }
+
+    @Test
+    fun torchIncludesOrangeFlameEdgeAndUnimodalLavaStaysWhole() {
+        val wood = argb(255, 149, 117, 70)
+        val darkWood = argb(255, 85, 69, 46)
+        val orangeFlame = argb(255, 255, 143, 0)
+        val yellowFlame = argb(255, 255, 216, 0)
+        val whiteFlame = argb(255, 255, 255, 255)
+        val torch = infer(intArrayOf(wood, darkWood, wood, darkWood, orangeFlame, yellowFlame, whiteFlame))
+        assertEquals(listOf(false, false, false, false, true, true, true), torch.map { it > 0f })
+
+        val lavaRim = argb(255, 220, 112, 28)
+        val lavaCore = argb(255, 248, 175, 58)
+        assertTrue(infer(intArrayOf(lavaRim, lavaRim, lavaCore, lavaCore)).all { it == 1f })
+    }
+
+    @Test
+    fun splitGlowMipsStayEitherFollowingTheLevelOrDark() {
+        fun mip(vararg emission: Int) =
+            materialMipPixel(emission.map { it shl 8 }.toIntArray(), MaterialMips.LINEAR) shr 8 and 255
+        assertEquals(EMISSION_UNMAPPED, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0))
+        assertEquals(0, mip(EMISSION_UNMAPPED, 0, 0, 0))
+        assertEquals(0, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0, 0))
+    }
+
+    @Test
+    fun authoredEntitySpecularMasksOnlyGlowingTexelsAndMipNeverBecomesUnmapped() {
+        val mob = Identifier.withDefaultNamespace("textures/entity/mob.png")
+        val mobSpec = Identifier.withDefaultNamespace("textures/entity/mob_s.png")
+        val resources = packOf(
+            mob to png(argb(255, 80, 80, 80), argb(255, 255, 180, 40)),
+            mobSpec to png(argb(255, 0, 10, 0), argb(254, 0, 10, 0)),
+        )
+        val images = assertNotNull(BlockAtlasIngest.prepareFeatureMaterialTask(resources, mob, pixelTexture(2, 1))?.invoke())
+        val patch = images.materialPatches[0].rgba
+        assertEquals(0, patch[1].toInt() and 255)
+        assertEquals(EMISSION_AUTHORED_MAX, patch[5].toInt() and 255)
+        val pixel1 = argb(patch[7].toInt() and 255, patch[4].toInt() and 255, patch[5].toInt() and 255, patch[6].toInt() and 255)
+        val mip = materialMipPixel(intArrayOf(pixel1, pixel1, pixel1, pixel1), MaterialMips.LINEAR)
+        assertEquals(EMISSION_AUTHORED_MAX, mip shr 8 and 255)
+    }
+
+    @Test
+    fun featureMaterialRequestSkipsNonFileTextures() {
+        val nonResource = Identifier.withDefaultNamespace("dynamic/skin")
+        val resources = packOf()
+        assertNull(BlockAtlasIngest.prepareFeatureMaterialTask(resources, nonResource, pixelTexture()))
     }
 
     private fun png(vararg pixels: Int): ByteArray {
@@ -198,151 +339,4 @@ class MaterialTranslationTest {
         Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args ->
             answer(method.name, args ?: emptyArray())
         } as T
-
-    @Test
-    fun aDarkTextureGlowsOnlyWhereItIsBright() {
-        val stone = argb(255, 20, 10, 30)
-        val stoneShade = argb(255, 30, 15, 45)
-        val tear = argb(255, 160, 60, 240)
-        val clear = argb(0, 0, 0, 0)
-        val weights = inferEmissionWeights(intArrayOf(stone, stoneShade, stone, tear, clear))
-        assertEquals(listOf(false, false, false, true, false), weights.map { it > 0f })
-        assertTrue(inferEmissionWeights(intArrayOf(stone, stone)).all { it == 1f })
-    }
-
-    @Test
-    fun chromaticEmittersSeparateFromHigherLumaNeutralHost() {
-        val obsidian = argb(255, 59, 39, 84)
-        val darkObsidian = argb(255, 16, 12, 28)
-        val purpleTear = argb(255, 96, 6, 171)
-        val crying = inferEmissionWeights(intArrayOf(darkObsidian, darkObsidian, obsidian, purpleTear, purpleTear))
-        assertEquals(listOf(false, false, false, true, true), crying.map { it > 0f })
-
-        val stone = argb(255, 125, 125, 125)
-        val redstone = argb(255, 230, 15, 15)
-        val ore = inferEmissionWeights(intArrayOf(stone, stone, stone, redstone, redstone))
-        assertEquals(listOf(false, false, false, true, true), ore.map { it > 0f })
-
-        val stick = argb(255, 149, 117, 70)
-        val darkStick = argb(255, 85, 69, 46)
-        val redHalo = argb(255, 253, 0, 0)
-        val midPink = argb(255, 255, 119, 119)
-        val pinkCore = argb(255, 255, 215, 215)
-        val redstoneTorch = inferEmissionWeights(intArrayOf(stick, darkStick, stick, darkStick, redHalo, midPink, pinkCore))
-        assertEquals(listOf(false, false, false, false, true, true, true), redstoneTorch.map { it > 0f })
-    }
-
-    @Test
-    fun triMaterialNeutralTrimStaysDarkBesideSmallChromaticEmitter() {
-        val darkIron = argb(255, 52, 52, 52)
-        val lightStone = argb(255, 170, 170, 170)
-        val fire = argb(255, 250, 145, 25)
-        val pixels = IntArray(20) { i ->
-            when {
-                i < 10 -> darkIron
-                i < 18 -> lightStone
-                else -> fire
-            }
-        }
-        val weights = inferEmissionWeights(pixels)
-        for (i in 0..<18) assertEquals(0f, weights[i], "neutral frame texel $i")
-        for (i in 18..<20) assertTrue(weights[i] > 0.9f, "fire texel $i")
-    }
-
-    @Test
-    fun incandescentCoolingGradientKeepsOuterFlameLitSmoothly() {
-        val orangeRim = argb(255, 230, 105, 15)
-        val yellowMid = argb(255, 250, 185, 45)
-        val whiteCore = argb(255, 255, 250, 225)
-        val weights = inferEmissionWeights(intArrayOf(orangeRim, orangeRim, orangeRim, yellowMid, whiteCore, whiteCore))
-        assertTrue(weights[0] > 0.2f && weights[0] < weights[4])
-        assertEquals(1f, weights[5], 1e-3f)
-    }
-
-    @Test
-    fun oppositeHueHostAndEmitterSeparateEvenWhenBrightnessIsClose() {
-        val oxidizedCopper = argb(255, 92, 165, 140)
-        val warmBulb = argb(255, 225, 165, 80)
-        val weights = inferEmissionWeights(intArrayOf(oxidizedCopper, oxidizedCopper, oxidizedCopper, warmBulb, warmBulb))
-        assertEquals(listOf(false, false, false, true, true), weights.map { it > 0f })
-    }
-
-    @Test
-    fun hueShiftedSmallEmitterExcludesColoredHostLeaves() {
-        val darkVine = argb(255, 82, 86, 46)
-        val brightLeaf = argb(255, 90, 126, 44)
-        val glowBerry = argb(255, 245, 180, 62)
-        val pixels = IntArray(30) { i ->
-            when {
-                i < 9 -> darkVine
-                i < 27 -> brightLeaf
-                else -> glowBerry
-            }
-        }
-        val weights = inferEmissionWeights(pixels)
-        for (i in 0..<27) assertEquals(0f, weights[i], "vine leaf texel $i")
-        for (i in 27..<30) assertTrue(weights[i] > 0.9f, "glow berry texel $i")
-    }
-
-    @Test
-    fun continuousSameHueLuminanceGradientStaysSmoothWithoutLightingBimodalEndRodBase() {
-        val darkTeal = argb(255, 102, 134, 126)
-        val midTeal = argb(255, 152, 186, 178)
-        val brightTeal = argb(255, 212, 236, 228)
-        val gradient = inferEmissionWeights(intArrayOf(darkTeal, darkTeal, midTeal, brightTeal, brightTeal))
-        assertTrue(gradient[0] > 0.1f && gradient[0] < gradient[2] && gradient[2] < gradient[3])
-
-        val rodBase = argb(255, 142, 138, 146)
-        val rodShaft = argb(255, 245, 242, 236)
-        val rod = inferEmissionWeights(intArrayOf(rodBase, rodBase, rodShaft, rodShaft, rodShaft))
-        assertEquals(0f, rod[0])
-        assertEquals(1f, rod[2], 1e-3f)
-    }
-
-    @Test
-    fun torchIncludesOrangeFlameEdgeAndUnimodalLavaStaysWhole() {
-        val wood = argb(255, 149, 117, 70)
-        val darkWood = argb(255, 85, 69, 46)
-        val orangeFlame = argb(255, 255, 143, 0)
-        val yellowFlame = argb(255, 255, 216, 0)
-        val whiteFlame = argb(255, 255, 255, 255)
-        val torch = inferEmissionWeights(intArrayOf(wood, darkWood, wood, darkWood, orangeFlame, yellowFlame, whiteFlame))
-        assertEquals(listOf(false, false, false, false, true, true, true), torch.map { it > 0f })
-
-        val lavaRim = argb(255, 220, 112, 28)
-        val lavaCore = argb(255, 248, 175, 58)
-        assertTrue(inferEmissionWeights(intArrayOf(lavaRim, lavaRim, lavaCore, lavaCore)).all { it == 1f })
-    }
-
-    @Test
-    fun splitGlowMipsStayEitherFollowingTheLevelOrDark() {
-        fun mip(vararg emission: Int) =
-            materialMipPixel(emission.map { it shl 8 }.toIntArray(), MaterialMips.LINEAR) shr 8 and 255
-        assertEquals(EMISSION_UNMAPPED, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0))
-        assertEquals(0, mip(EMISSION_UNMAPPED, 0, 0, 0))
-        assertEquals(0, mip(EMISSION_UNMAPPED, EMISSION_UNMAPPED, 0, 0))
-    }
-
-    @Test
-    fun authoredEntitySpecularMasksOnlyGlowingTexelsAndMipNeverBecomesUnmapped() {
-        val mob = Identifier.withDefaultNamespace("textures/entity/mob.png")
-        val mobSpec = Identifier.withDefaultNamespace("textures/entity/mob_s.png")
-        val resources = packOf(
-            mob to png(argb(255, 80, 80, 80), argb(255, 255, 180, 40)),
-            mobSpec to png(argb(255, 0, 10, 0), argb(254, 0, 10, 0)),
-        )
-        val images = PbrMaterialAtlases.translateFeatureMaterials(resources, mob, pixelTexture(2, 1))!!
-        assertEquals(0, images.materialPixel(0) shr 8 and 255)
-        assertEquals(EMISSION_AUTHORED_MAX, images.materialPixel(1) shr 8 and 255)
-        val pixel = images.materialPixel(1)
-        val mip = materialMipPixel(intArrayOf(pixel, pixel, pixel, pixel), MaterialMips.LINEAR)
-        assertEquals(EMISSION_AUTHORED_MAX, mip shr 8 and 255)
-    }
-
-    @Test
-    fun featureMaterialRequestSkipsNonFileTextures() {
-        val nonResource = Identifier.withDefaultNamespace("dynamic/skin")
-        val resources = packOf()
-        assertNull(PbrMaterialAtlases.prepareFeatureMaterialTask(resources, nonResource, pixelTexture()))
-    }
 }

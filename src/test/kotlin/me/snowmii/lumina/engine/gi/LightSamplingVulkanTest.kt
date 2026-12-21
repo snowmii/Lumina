@@ -289,7 +289,7 @@ class LightSamplingVulkanTest {
                 .putIVec4(1, 0, 1, 1)
                 .putMat4f(invProj)
                 .putVec4(cacheTolerance, 1f / RasterInputs.SIZE, 1f / RasterInputs.SIZE, 0f)
-                .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 1)
+                .putIVec4(RasterInputs.SIZE, RasterInputs.SIZE, 32, 0)
                 .putVec4(RasterInputs.SIZE.toFloat(), RasterInputs.SIZE.toFloat(), 0f, globalDiscoveryFloor)
                 .get()
             descriptors.writeSettings(settingsBuf)

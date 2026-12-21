@@ -13,8 +13,8 @@ import me.snowmii.lumina.textures.CompositeTextureData
 import me.snowmii.lumina.textures.PatchedTextureSpec
 import me.snowmii.lumina.engine.accel.TerrainLayout
 import me.snowmii.lumina.engine.accel.TriangleRecord
-import me.snowmii.lumina.engine.material.Emission
-import me.snowmii.lumina.engine.material.atlas.PbrMaterialAtlases
+import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.mixin.accessor.RenderSetupAccessor
 import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
 import me.snowmii.lumina.mixin.accessor.TextureBindingAccessor
@@ -313,7 +313,7 @@ internal class FeatureCapture {
                 if (resolvedMaterials[type]?.view !== view) logger.warn("Not tracing {}: texture {} is closed", type, texture)
             }
             else -> tex.register(view, sidecarCount = FEATURE_MATERIAL_SIDECARS) {
-                val task = PbrMaterialAtlases.prepareFeatureMaterialTask(mc.resourceManager, texture, textureObject)
+                val task = BlockAtlasIngest.prepareFeatureMaterialTask(mc.resourceManager, texture, textureObject)
                     ?: return@register null
                 return@register {
                     val images = task()
