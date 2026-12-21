@@ -74,11 +74,9 @@ vec3 decodeEmissionOnly(
 }
 
 Surface decodeSurface(
-    GeometryInfo geom, uint prim, vec2 bary, uint reliefNormal, vec3 pos, vec3 dir, float footprint,
-    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool detailed
+    GeometryInfo geom, TriangleRecord rec, bool sharedSecond, vec2 bary, uint reliefNormal, vec3 pos, vec3 dir, float footprint,
+    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool detailed, out float emStr
 ) {
-    bool sharedSecond;
-    TriangleRecord rec = loadTriangleRecord(geom, prim, sharedSecond);
     vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 rawUv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
     vec2 uvMin = min(uv0, min(uv1, uv2)), uvMax = max(uv0, max(uv1, uv2));
@@ -153,7 +151,7 @@ Surface decodeSurface(
         emAtlas = sm.mapped ? sampleBlockEmission(matAtlas, emUv, 0.0, sm.delta) : 1.0;
         emTexel = textureLod(sampler2D(textures[0], tracerTextureSampler), emUv, 0.0);
     }
-    float emStr = mayEmit ? emissionStrengthOf(emAtlas, triLevel, lightScale) : 0.0;
+    emStr = mayEmit ? emissionStrengthOf(emAtlas, triLevel, lightScale) : 0.0;
     uint lightLevel = isFeature ? 0xFFu : (rec.frame.z >> 24u);
     return Surface(pos, geomN, shadingN, outgoing, texelEmission(emTexel, tint, emStr), mat, submerged, lightLevel);
 }

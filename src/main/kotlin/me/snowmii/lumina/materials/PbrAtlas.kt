@@ -8,10 +8,11 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.client.renderer.texture.Stitcher
 import net.minecraft.client.renderer.texture.StitcherException
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -21,8 +22,6 @@ import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferImageCopy
 import org.lwjgl.vulkan.VkCommandBuffer
-import org.lwjgl.vulkan.VkImageMemoryBarrier
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 internal const val LOOKUP_MAX_LOG2_DIM = 14
@@ -104,7 +103,6 @@ internal class PbrAtlasPacking private constructor(
     companion object {
         fun create(
             baseWidth: Int, baseHeight: Int, mip: Int, sprites: List<PbrSpriteFootprint>,
-            sparse: Boolean = true,
         ): PbrAtlasPacking? {
             if (mip !in 0..LOOKUP_MAX_LOG2_DIM || baseWidth !in 1..LOOKUP_MAX_DIM || baseHeight !in 1..LOOKUP_MAX_DIM ||
                 Integer.bitCount(baseWidth) != 1 || Integer.bitCount(baseHeight) != 1) return null
@@ -112,7 +110,7 @@ internal class PbrAtlasPacking private constructor(
             if (alignment > minOf(baseWidth, baseHeight)) return null
             if (4L * (baseWidth shr mip) * (baseHeight shr mip) > PBR_UPLOAD_BYTES_PER_SUBMIT) return null
             if (sprites.isEmpty()) {
-                return if (sparse) PbrAtlasPacking(alignment, alignment, emptyMap(), baseWidth, baseHeight, mip, emptyList()) else null
+                return PbrAtlasPacking(alignment, alignment, emptyMap(), baseWidth, baseHeight, mip, emptyList())
             }
             val padding = sprites[0].padding
             val anisotropy = padding / alignment
@@ -133,7 +131,6 @@ internal class PbrAtlasPacking private constructor(
             val width = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.width, alignment))
             val height = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.height, alignment))
             if (width > limit || height > limit) return null
-            if (!sparse && 3L * width * height >= 2L * baseWidth * baseHeight) return null
             val positions = HashMap<Identifier, Position>(sprites.size)
             stitcher.gatherSprites { sprite, x, y, border -> positions[sprite.id] = Position(x, y, border) }
             return PbrAtlasPacking(width, height, positions, baseWidth, baseHeight, mip, sprites)
@@ -148,16 +145,6 @@ internal data class MaterialAtlasUniform(
     val invAtlasWidth: Float,
     val invAtlasHeight: Float,
     val maxLod: Float,
-)
-
-data class EmissionRegion(
-    val id: Identifier,
-    val x: Int,
-    val y: Int,
-    val width: Int,
-    val height: Int,
-    val mipLevels: Int,
-    val animated: Boolean,
 )
 
 internal class RawMipChain(
@@ -180,16 +167,6 @@ internal class PreparedPbrSprite(
     val material: RawMipChain,
     val animation: AnimationMetadataSection?,
 )
-
-internal class PreparedEmissionSprite(
-    val id: Identifier,
-    val frameWidth: Int,
-    val frameHeight: Int,
-    val frames: Array<Array<ShortArray>>,
-    val animation: AnimationMetadataSection?,
-) {
-    val mipLevels: Int get() = if (frames.isNotEmpty()) frames[0].size else 1
-}
 
 internal fun writePaddedPbrFrame(
     source: IntArray,
@@ -219,89 +196,6 @@ internal fun writePaddedPbrFrame(
             out[cursor++] = (pixel ushr 24).toByte()
         }
     }
-}
-
-internal fun emissionMipLevels(width: Int, height: Int): Int {
-    val dim = maxOf(width, height).coerceAtLeast(1)
-    return 32 - Integer.numberOfLeadingZeros(dim)
-}
-
-internal fun bakeEmissionPyramidMips(baseHalf: ShortArray, width: Int, height: Int, mipLevels: Int): Array<ShortArray> {
-    val levels = Array(mipLevels) { ShortArray(0) }
-    levels[0] = baseHalf
-    var prevW = width
-    var prevH = height
-    var prev = baseHalf
-    for (level in 1..<mipLevels) {
-        val outW = maxOf(1, prevW shr 1)
-        val outH = maxOf(1, prevH shr 1)
-        val out = ShortArray(outW * outH)
-        for (y in 0..<outH) {
-            val sy0 = minOf(y * 2, prevH - 1)
-            val sy1 = minOf(sy0 + 1, prevH - 1)
-            for (x in 0..<outW) {
-                val sx0 = minOf(x * 2, prevW - 1)
-                val sx1 = minOf(sx0 + 1, prevW - 1)
-                val sum = java.lang.Float.float16ToFloat(prev[sy0 * prevW + sx0]) +
-                    java.lang.Float.float16ToFloat(prev[sy0 * prevW + sx1]) +
-                    java.lang.Float.float16ToFloat(prev[sy1 * prevW + sx0]) +
-                    java.lang.Float.float16ToFloat(prev[sy1 * prevW + sx1])
-                out[y * outW + x] = java.lang.Float.floatToFloat16(sum * 0.25f)
-            }
-        }
-        levels[level] = out
-        prev = out
-        prevW = outW
-        prevH = outH
-    }
-    return levels
-}
-
-internal data class EmissionPackLayout(val width: Int, val height: Int, val positions: Map<Identifier, Pair<Int, Int>>)
-
-internal fun packPowerOfTwoTiles(sprites: List<PreparedEmissionSprite>): EmissionPackLayout {
-    if (sprites.isEmpty()) return EmissionPackLayout(1, 1, emptyMap())
-    val sorted = sprites.sortedByDescending { maxOf(it.frameWidth, it.frameHeight) }
-    val firstSize = Mth.smallestEncompassingPowerOfTwo(maxOf(sorted[0].frameWidth, sorted[0].frameHeight).coerceAtLeast(1))
-    val area = sorted.sumOf {
-        val s = Mth.smallestEncompassingPowerOfTwo(maxOf(it.frameWidth, it.frameHeight).coerceAtLeast(1)).toLong()
-        s * s
-    }
-    var atlasDim = maxOf(firstSize, Mth.smallestEncompassingPowerOfTwo(kotlin.math.ceil(kotlin.math.sqrt(area.toDouble())).toInt().coerceAtLeast(1)))
-    data class Slot(val x: Int, val y: Int, val size: Int)
-    val free = ArrayList<Slot>()
-    free.add(Slot(0, 0, atlasDim))
-    val positions = HashMap<Identifier, Pair<Int, Int>>(sorted.size)
-    for (sprite in sorted) {
-        val needed = Mth.smallestEncompassingPowerOfTwo(maxOf(sprite.frameWidth, sprite.frameHeight).coerceAtLeast(1))
-        var bestIdx = -1
-        var bestSize = Int.MAX_VALUE
-        for (i in free.indices) {
-            val s = free[i].size
-            if (s in needed..<bestSize) {
-                bestSize = s
-                bestIdx = i
-            }
-        }
-        if (bestIdx < 0) {
-            val old = atlasDim
-            atlasDim = old * 2
-            free.add(Slot(old, 0, old))
-            free.add(Slot(0, old, old))
-            free.add(Slot(old, old, old))
-            bestIdx = free.lastIndex
-        }
-        var slot = free.removeAt(bestIdx)
-        while (slot.size > needed) {
-            val half = slot.size ushr 1
-            free.add(Slot(slot.x + half, slot.y, half))
-            free.add(Slot(slot.x, slot.y + half, half))
-            free.add(Slot(slot.x + half, slot.y + half, half))
-            slot = Slot(slot.x, slot.y, half)
-        }
-        positions[sprite.id] = slot.x to slot.y
-    }
-    return EmissionPackLayout(atlasDim, atlasDim, positions)
 }
 
 internal data class PbrAtlasBufferCopy(
@@ -379,8 +273,6 @@ internal fun copyPbrAtlasBufferFrames(
     }
 }
 
-private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) and (alignment - 1L).inv()
-
 private fun writePbrFrameMips(
     chain: RawMipChain,
     frameIndex: Int,
@@ -399,67 +291,6 @@ private fun writePbrFrameMips(
     return cursor
 }
 
-private fun transitionImageMipsToGeneral(cmd: VkCommandBuffer, image: Long, mipLevels: Int, layerCount: Int = 1) {
-    MemoryStack.stackPush().use { stack ->
-        val barrier = VkImageMemoryBarrier.calloc(1, stack)
-            .sType(VK10.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
-            .image(image)
-            .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
-            .newLayout(VK10.VK_IMAGE_LAYOUT_GENERAL)
-            .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
-            .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
-            .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
-        barrier[0].subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(mipLevels).layerCount(layerCount)
-        VK10.vkCmdPipelineBarrier(
-            cmd, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, null, null, barrier,
-        )
-    }
-}
-
-private fun uploadStripBuffer(
-    context: VulkanContext,
-    animBytes: Long,
-    totalBytes: Long,
-    fillStaging: (ByteBuffer) -> Unit,
-    transition: ((VkCommandBuffer) -> Unit)?,
-    initialCopies: List<PbrAtlasBufferCopy>,
-): Pair<DeviceBuffer?, CompletionToken> {
-    val staging = DeviceBuffer.createStaging(context.vkDevice, totalBytes)
-    val deviceStrip = if (animBytes > 0L) {
-        try {
-            DeviceBuffer.createDeviceLocal(
-                context.vkDevice, animBytes,
-                VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                deviceAddress = false,
-            )
-        } catch (failure: Throwable) {
-            staging.close()
-            throw failure
-        }
-    } else null
-    try {
-        fillStaging(staging.mapped().order(ByteOrder.LITTLE_ENDIAN))
-        val cmd = context.allocateRecordingCommandBuffer()
-        transition?.invoke(cmd)
-        if (deviceStrip != null) {
-            cmd.copyBuffer(staging.handle(), deviceStrip.handle(), animBytes)
-            cmd.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_TRANSFER_READ_BIT,
-            )
-        }
-        copyPbrAtlasBufferFrames(cmd, staging.handle(), initialCopies)
-        val token = context.enqueueOnEngineEncoder(cmd)
-        context.retire(token) { staging.close() }
-        return deviceStrip to token
-    } catch (failure: Throwable) {
-        deviceStrip?.close()
-        staging.close()
-        throw failure
-    }
-}
-
 internal class PbrAtlas : AutoCloseable {
     private var texture: GpuTexture? = null
     var textureView: GpuTextureView? = null
@@ -469,19 +300,10 @@ internal class PbrAtlas : AutoCloseable {
         private set
     var atlasInfo: MaterialAtlasUniform? = null
         private set
-    var emissionPyramid: GpuImage? = null
-        private set
-    private var emissionRegions: Map<Identifier, EmissionRegion> = emptyMap()
     private var animationBuffer: DeviceBuffer? = null
     private var animationToken: CompletionToken? = null
-    private var emissionAnimBuffer: DeviceBuffer? = null
-    private var emissionToken: CompletionToken? = null
     private val animations = ArrayList<AnimatedRegion>()
-    private val emissionAnimations = ArrayList<AnimatedRegion>()
     private val pendingCopies = ArrayList<PbrAtlasBufferCopy>()
-    private val pendingEmissionCopies = ArrayList<PbrAtlasBufferCopy>()
-
-    fun emissionRegion(id: Identifier): EmissionRegion? = emissionRegions[id]
 
     fun upload(
         baseWidth: Int,
@@ -520,7 +342,10 @@ internal class PbrAtlas : AutoCloseable {
             val dstImage = destination.vkImage()
             if (sprites.isEmpty()) {
                 val cmd = context.allocateRecordingCommandBuffer()
-                transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2)
+                cmd.transitionToGeneral(
+                    VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    dstImage, levelCount = mipLevels, layerCount = 2,
+                )
                 cmd.memoryBarrier(
                     VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -533,10 +358,10 @@ internal class PbrAtlas : AutoCloseable {
             } else {
                 class FrameWrite(
                     val x: Int, val y: Int, val paddedW: Int, val paddedH: Int, val padding: Int,
-                    val layer: Int, val chain: RawMipChain, val frameIndex: Int, val bytes: Long, var offset: Long,
+                    val layer: Int, val chain: RawMipChain, val frameIndex: Int, val bytes: Long,
+                    var offset: Long = 0L, val isInitial: Boolean = true,
                 )
                 val animatedWrites = ArrayList<FrameWrite>()
-                val animInitialCopies = ArrayList<PbrAtlasBufferCopy>()
                 val staticWrites = ArrayList<FrameWrite>()
                 var animCursor = 0L
                 fun mipBytes(pw: Int, ph: Int): Long {
@@ -555,15 +380,17 @@ internal class PbrAtlas : AutoCloseable {
                     if (anim != null) {
                         val offsets = HashMap<Int, Long>()
                         for (index in anim.frames.map { it.index }.distinct()) {
-                            val offset = alignUp(animCursor, PBR_BUFFER_ALIGN)
+                            val offset = VulkanMemory.alignUp(animCursor, PBR_BUFFER_ALIGN)
                             offsets[index] = offset
-                            animatedWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, index, bytes, offset)
+                            animatedWrites += FrameWrite(
+                                sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, index, bytes,
+                                offset = offset, isInitial = index == initialIndex,
+                            )
                             animCursor = offset + bytes
                         }
-                        animInitialCopies += PbrAtlasBufferCopy(offsets.getValue(initialIndex), dstImage, sprite.x, sprite.y, pw, ph, mipLevels, layer, 4)
                         animations += AnimatedRegion(sprite.x, sprite.y, pw, ph, mipLevels, layer, anim, offsets)
                     } else {
-                        staticWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, initialIndex, bytes, 0L)
+                        staticWrites += FrameWrite(sprite.x, sprite.y, pw, ph, sprite.padding, layer, chain, initialIndex, bytes)
                     }
                 }
                 for (sprite in sprites) {
@@ -572,24 +399,95 @@ internal class PbrAtlas : AutoCloseable {
                 }
                 var scratch = ByteArray(0)
                 var transitioned = false
-                if (animCursor > 0L) {
-                    val maxAnimFrame = animatedWrites.maxOf { it.bytes.toInt() }
-                    scratch = ByteArray(maxAnimFrame)
-                    val (strip, token) = uploadStripBuffer(
-                        context, animCursor, animCursor,
-                        fillStaging = { mapped ->
-                            for (w in animatedWrites) {
-                                val written = writePbrFrameMips(w.chain, w.frameIndex, w.padding, mipLevels, scratch)
-                                mapped.position(w.offset.toInt())
-                                mapped.put(scratch, 0, written)
+                fun uploadChunk(
+                    writes: List<FrameWrite>,
+                    chunkStart: Int,
+                    chunkEnd: Int,
+                    chunkBytes: Long,
+                    offsetOf: (FrameWrite) -> Long,
+                    stripTarget: DeviceBuffer?,
+                    stripDstOffset: Long,
+                ): CompletionToken {
+                    val staging = DeviceBuffer.createStaging(context.vkDevice, chunkBytes)
+                    try {
+                        val mapped = staging.mapped().order(ByteOrder.LITTLE_ENDIAN)
+                        val chunkCopies = ArrayList<PbrAtlasBufferCopy>(chunkEnd - chunkStart)
+                        for (idx in chunkStart..<chunkEnd) {
+                            val w = writes[idx]
+                            val stagingOffset = offsetOf(w)
+                            val written = writePbrFrameMips(w.chain, w.frameIndex, w.padding, mipLevels, scratch)
+                            mapped.position(stagingOffset.toInt())
+                            mapped.put(scratch, 0, written)
+                            if (w.isInitial) {
+                                chunkCopies += PbrAtlasBufferCopy(
+                                    stagingOffset, dstImage, w.x, w.y, w.paddedW, w.paddedH, mipLevels, w.layer, 4,
+                                )
                             }
-                        },
-                        transition = { cmd -> transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2) },
-                        initialCopies = animInitialCopies,
+                        }
+                        val cmd = context.allocateRecordingCommandBuffer()
+                        if (!transitioned) {
+                            transitioned = true
+                            cmd.transitionToGeneral(
+                                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                                dstImage, levelCount = mipLevels, layerCount = 2,
+                            )
+                        }
+                        if (stripTarget != null) {
+                            cmd.copyBuffer(
+                                staging.handle(), stripTarget.handle(), chunkBytes,
+                                sourceOffset = 0L, destinationOffset = stripDstOffset,
+                            )
+                        }
+                        if (chunkCopies.isNotEmpty()) {
+                            copyPbrAtlasBufferFrames(cmd, staging.handle(), chunkCopies)
+                        } else if (stripTarget != null) {
+                            cmd.memoryBarrier(
+                                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                                VK10.VK_ACCESS_SHADER_READ_BIT or
+                                    VK10.VK_ACCESS_TRANSFER_READ_BIT or
+                                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                            )
+                        }
+                        val token = context.enqueueOnEngineEncoder(cmd)
+                        context.retire(token) { staging.close() }
+                        return token
+                    } catch (failure: Throwable) {
+                        staging.close()
+                        throw failure
+                    }
+                }
+                if (animCursor > 0L) {
+                    val deviceStrip = DeviceBuffer.createDeviceLocal(
+                        context.vkDevice, animCursor,
+                        VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        deviceAddress = false,
                     )
-                    animationBuffer = strip
-                    animationToken = token
-                    transitioned = true
+                    animationBuffer = deviceStrip
+                    var i = 0
+                    while (i < animatedWrites.size) {
+                        val chunkStart = i
+                        val chunkBase = animatedWrites[i].offset
+                        var maxChunkFrame = 0
+                        while (i < animatedWrites.size) {
+                            val w = animatedWrites[i]
+                            val end = w.offset + w.bytes - chunkBase
+                            if (i > chunkStart && end > PBR_UPLOAD_BYTES_PER_SUBMIT) break
+                            val frameBytes = w.bytes.toInt()
+                            if (frameBytes > maxChunkFrame) maxChunkFrame = frameBytes
+                            i++
+                        }
+                        if (scratch.size < maxChunkFrame) scratch = ByteArray(maxChunkFrame)
+                        val last = animatedWrites[i - 1]
+                        val chunkBytes = (last.offset + last.bytes) - chunkBase
+                        animationToken = uploadChunk(
+                            animatedWrites, chunkStart, i, chunkBytes,
+                            offsetOf = { it.offset - chunkBase },
+                            stripTarget = deviceStrip,
+                            stripDstOffset = chunkBase,
+                        )
+                    }
                 }
                 var i = 0
                 while (i < staticWrites.size) {
@@ -598,7 +496,7 @@ internal class PbrAtlas : AutoCloseable {
                     var maxChunkFrame = 0
                     while (i < staticWrites.size) {
                         val w = staticWrites[i]
-                        val offset = alignUp(chunkBytes, PBR_BUFFER_ALIGN)
+                        val offset = VulkanMemory.alignUp(chunkBytes, PBR_BUFFER_ALIGN)
                         val end = offset + w.bytes
                         if (i > chunkStart && end > PBR_UPLOAD_BYTES_PER_SUBMIT) break
                         w.offset = offset
@@ -608,30 +506,11 @@ internal class PbrAtlas : AutoCloseable {
                         i++
                     }
                     if (scratch.size < maxChunkFrame) scratch = ByteArray(maxChunkFrame)
-                    val chunkEnd = i
-                    val chunkCopies = ArrayList<PbrAtlasBufferCopy>(chunkEnd - chunkStart)
-                    for (idx in chunkStart..<chunkEnd) {
-                        val w = staticWrites[idx]
-                        chunkCopies += PbrAtlasBufferCopy(w.offset, dstImage, w.x, w.y, w.paddedW, w.paddedH, mipLevels, w.layer, 4)
-                    }
-                    val chunkTransition: ((VkCommandBuffer) -> Unit)? = if (!transitioned) {
-                        transitioned = true
-                        { cmd -> transitionImageMipsToGeneral(cmd, dstImage, mipLevels, layerCount = 2) }
-                    } else null
-                    uploadStripBuffer(
-                        context,
-                        animBytes = 0L,
-                        totalBytes = chunkBytes,
-                        fillStaging = { mapped ->
-                            for (idx in chunkStart..<chunkEnd) {
-                                val w = staticWrites[idx]
-                                val written = writePbrFrameMips(w.chain, w.frameIndex, w.padding, mipLevels, scratch)
-                                mapped.position(w.offset.toInt())
-                                mapped.put(scratch, 0, written)
-                            }
-                        },
-                        transition = chunkTransition,
-                        initialCopies = chunkCopies,
+                    uploadChunk(
+                        staticWrites, chunkStart, i, chunkBytes,
+                        offsetOf = { it.offset },
+                        stripTarget = null,
+                        stripDstOffset = 0L,
                     )
                 }
             }
@@ -651,148 +530,29 @@ internal class PbrAtlas : AutoCloseable {
         }
     }
 
-    fun uploadEmissionPyramid(sprites: List<PreparedEmissionSprite>) {
-        closeEmissionPyramid()
-        if (sprites.isEmpty()) return
-        val context = VulkanContext.getCurrent() ?: return
-        val layout = packPowerOfTwoTiles(sprites)
-        val maxDim = sprites.maxOf { maxOf(it.frameWidth, it.frameHeight) }.coerceAtLeast(1)
-        val mipLevels = emissionMipLevels(maxDim, maxDim)
-        val image = GpuImage.create2D(
-            context.vkDevice, layout.width, layout.height, VK10.VK_FORMAT_R16_SFLOAT,
-            VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-            mipLevels = mipLevels,
-            sharedQueueFamilies = context.sharedComputeQueueFamilies,
-        )
-        val regions = HashMap<Identifier, EmissionRegion>(sprites.size)
-        class EmWrite(val sprite: PreparedEmissionSprite, val frameIndex: Int, val offset: Long)
-        val animWrites = ArrayList<EmWrite>()
-        val staticWrites = ArrayList<EmWrite>()
-        val initialCopies = ArrayList<PbrAtlasBufferCopy>(sprites.size)
-        var animCursor = 0L
-        var staticCursor = 0L
-        for (sprite in sprites) {
-            val (x, y) = layout.positions.getValue(sprite.id)
-            val mips = sprite.mipLevels.coerceAtMost(mipLevels)
-            val anim = if (sprite.frames.size > 1 && sprite.animation != null) {
-                PbrAnimation.create(sprite.animation, sprite.frames.size)
-            } else null
-            regions[sprite.id] = EmissionRegion(sprite.id, x, y, sprite.frameWidth, sprite.frameHeight, mips, anim != null)
-            val bytes = (0..<mips).sumOf { maxOf(1, sprite.frameWidth shr it).toLong() * maxOf(1, sprite.frameHeight shr it).toLong() * 2L }
-            val initialIdx = anim?.currentIndex ?: 0
-            if (anim != null) {
-                val offsets = HashMap<Int, Long>()
-                for (idx in anim.frames.map { it.index }.distinct()) {
-                    val offset = alignUp(animCursor, PBR_BUFFER_ALIGN)
-                    offsets[idx] = offset
-                    animWrites += EmWrite(sprite, idx, offset)
-                    animCursor = offset + bytes
-                }
-                initialCopies += PbrAtlasBufferCopy(offsets.getValue(initialIdx), image.image, x, y, sprite.frameWidth, sprite.frameHeight, mips, 0, 2)
-                emissionAnimations += AnimatedRegion(x, y, sprite.frameWidth, sprite.frameHeight, mips, 0, anim, offsets)
-            } else {
-                val offset = alignUp(staticCursor, PBR_BUFFER_ALIGN)
-                staticWrites += EmWrite(sprite, initialIdx, offset)
-                initialCopies += PbrAtlasBufferCopy(offset, image.image, x, y, sprite.frameWidth, sprite.frameHeight, mips, 0, 2)
-                staticCursor = offset + bytes
-            }
-        }
-        val staticBase = alignUp(animCursor, PBR_BUFFER_ALIGN)
-        val totalBytes = staticBase + staticCursor
-        val adjustedInitial = initialCopies.map { copy ->
-            val animated = emissionAnimations.any { it.x == copy.x && it.y == copy.y }
-            if (animated) copy else copy.copy(bufferOffset = copy.bufferOffset + staticBase)
-        }
-        try {
-            val (strip, token) = uploadStripBuffer(
-                context, animCursor, totalBytes,
-                fillStaging = { mapped ->
-                    val shorts = mapped.asShortBuffer()
-                    fun writeList(list: List<EmWrite>, base: Long) {
-                        for (w in list) {
-                            val mips = w.sprite.mipLevels.coerceAtMost(mipLevels)
-                            var shortPos = ((base + w.offset) ushr 1).toInt()
-                            for (level in 0..<mips) {
-                                val data = w.sprite.frames[w.frameIndex][level]
-                                shorts.position(shortPos)
-                                shorts.put(data)
-                                shortPos += data.size
-                            }
-                        }
-                    }
-                    writeList(animWrites, 0L)
-                    writeList(staticWrites, staticBase)
-                },
-                transition = { cmd -> transitionImageMipsToGeneral(cmd, image.image, mipLevels) },
-                initialCopies = adjustedInitial,
-            )
-            emissionPyramid = image
-            emissionRegions = regions
-            emissionAnimBuffer = strip
-            emissionToken = token
-        } catch (failure: Throwable) {
-            image.close()
-            emissionAnimations.clear()
-            throw failure
-        }
-    }
-
     fun tick() {
         val context = VulkanContext.getCurrent() ?: return
-        var cmd: VkCommandBuffer? = null
-        val matDest = texture
-        val matBuf = animationBuffer
-        if (matDest is VulkanGpuTexture && matBuf != null && animations.isNotEmpty()) {
-            pendingCopies.clear()
-            for (sprite in animations) {
-                if (!sprite.animation.tick()) continue
-                pendingCopies += PbrAtlasBufferCopy(
-                    sprite.frameOffsets.getValue(sprite.animation.currentIndex),
-                    matDest.vkImage(), sprite.x, sprite.y, sprite.width, sprite.height, sprite.mipLevels, sprite.layer, 4,
-                )
-            }
-            if (pendingCopies.isNotEmpty()) {
-                val c = cmd ?: context.allocateRecordingCommandBuffer().also { cmd = it }
-                copyPbrAtlasBufferFrames(c, matBuf.handle(), pendingCopies)
-            }
+        val matDest = texture as? VulkanGpuTexture ?: return
+        val matBuf = animationBuffer ?: return
+        if (animations.isEmpty()) return
+        pendingCopies.clear()
+        for (sprite in animations) {
+            if (!sprite.animation.tick()) continue
+            pendingCopies += PbrAtlasBufferCopy(
+                sprite.frameOffsets.getValue(sprite.animation.currentIndex),
+                matDest.vkImage(), sprite.x, sprite.y, sprite.width, sprite.height, sprite.mipLevels, sprite.layer, 4,
+            )
         }
-        val emDest = emissionPyramid
-        val emBuf = emissionAnimBuffer
-        if (emDest != null && emBuf != null && emissionAnimations.isNotEmpty()) {
-            pendingEmissionCopies.clear()
-            for (sprite in emissionAnimations) {
-                if (!sprite.animation.tick()) continue
-                pendingEmissionCopies += PbrAtlasBufferCopy(
-                    sprite.frameOffsets.getValue(sprite.animation.currentIndex),
-                    emDest.image, sprite.x, sprite.y, sprite.width, sprite.height, sprite.mipLevels, 0, 2,
-                )
-            }
-            if (pendingEmissionCopies.isNotEmpty()) {
-                val c = cmd ?: context.allocateRecordingCommandBuffer().also { cmd = it }
-                copyPbrAtlasBufferFrames(c, emBuf.handle(), pendingEmissionCopies)
-            }
-        }
-        cmd?.let { recorded ->
-            val token = context.enqueueOnEngineEncoder(recorded)
-            if (pendingCopies.isNotEmpty()) animationToken = token
-            if (pendingEmissionCopies.isNotEmpty()) emissionToken = token
-        }
-    }
-
-    private fun closeEmissionPyramid() {
-        emissionAnimations.clear()
-        emissionRegions = emptyMap()
-        val context = VulkanContext.getCurrent()
-        val token = emissionToken
-        emissionToken = null
-        emissionAnimBuffer?.let { retireOrClose(context, token, it) }
-        emissionAnimBuffer = null
-        emissionPyramid?.let { retireOrClose(context, token, it) }
-        emissionPyramid = null
+        if (pendingCopies.isEmpty()) return
+        val cmd = context.allocateRecordingCommandBuffer()
+        copyPbrAtlasBufferFrames(cmd, matBuf.handle(), pendingCopies)
+        animationToken = context.enqueueOnEngineEncoder(cmd)
+        pendingCopies.clear()
     }
 
     private fun closeMaterials() {
         animations.clear()
+        pendingCopies.clear()
         val context = VulkanContext.getCurrent()
         val token = animationToken
         animationToken = null
@@ -814,7 +574,6 @@ internal class PbrAtlas : AutoCloseable {
     }
 
     override fun close() {
-        closeEmissionPyramid()
         closeMaterials()
     }
 

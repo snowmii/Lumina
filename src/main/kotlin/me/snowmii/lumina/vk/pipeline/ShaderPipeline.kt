@@ -297,7 +297,10 @@ class RayGenPipeline(
         }
 
     private fun withBindingTable(pipeline: Long): Program {
-        val rayGenBlock = alignUp(alignUp(handleSize.toLong(), handleAlignment.toLong()), baseAlignment.toLong())
+        val rayGenBlock = VulkanMemory.alignUp(
+            VulkanMemory.alignUp(handleSize.toLong(), handleAlignment.toLong()),
+            baseAlignment.toLong(),
+        )
         val table = DeviceBuffer.createHostVisible(
             device,
             rayGenBlock + baseAlignment,
@@ -312,7 +315,7 @@ class RayGenPipeline(
                     "vkGetRayTracingShaderGroupHandlesKHR",
                 )
                 val rawAddress = table.deviceAddress(device)
-                val alignedAddress = alignUp(rawAddress, baseAlignment.toLong())
+                val alignedAddress = VulkanMemory.alignUp(rawAddress, baseAlignment.toLong())
                 val block = table.mapped(alignedAddress - rawAddress, rayGenBlock)
                 block.put(ByteArray(Math.toIntExact(rayGenBlock))).put(0, handles, 0, handleSize)
                 return Program(device, pipeline, table, alignedAddress, rayGenBlock)
@@ -325,7 +328,5 @@ class RayGenPipeline(
 
     companion object {
         const val BIND_POINT = KHRRayTracingPipeline.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR
-
-        private fun alignUp(value: Long, alignment: Long): Long = (value + alignment - 1L) / alignment * alignment
     }
 }

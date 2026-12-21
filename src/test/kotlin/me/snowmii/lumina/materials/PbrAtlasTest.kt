@@ -14,7 +14,7 @@ class PbrAtlasTest {
     @Test
     fun sparsePackingLeavesUnmappedCellsZeroAndPreservesMappedOffsets() {
         val sprite = PbrSpriteFootprint(Identifier.withDefaultNamespace("test"), 32, 20, 16, 16, 4)
-        val packing = checkNotNull(PbrAtlasPacking.create(64, 64, 2, listOf(sprite), sparse = true))
+        val packing = checkNotNull(PbrAtlasPacking.create(64, 64, 2, listOf(sprite)))
         val position = packing.positions.getValue(sprite.id)
         assertEquals(sprite.padding, position.padding)
         assertEquals(0, position.x % 4)
@@ -23,42 +23,9 @@ class PbrAtlasTest {
             assertEquals(0, lookup.getPixel(0, 0))
             assertTrue(lookup.getPixel(sprite.x shr 2, sprite.y shr 2) != 0)
         }
-        val empty = checkNotNull(PbrAtlasPacking.create(64, 64, 2, emptyList(), sparse = true))
+        val empty = checkNotNull(PbrAtlasPacking.create(64, 64, 2, emptyList()))
         empty.lookup().use { lookup ->
             for (y in 0..<lookup.height) for (x in 0..<lookup.width) assertEquals(0, lookup.getPixel(x, y))
-        }
-    }
-
-    @Test
-    fun emissionMipPyramidAveragesDownToOneByOne() {
-        val base = ShortArray(16) { idx ->
-            java.lang.Float.floatToFloat16(if (idx % 4 == 0) 4f else 0f)
-        }
-        val mips = bakeEmissionPyramidMips(base, 4, 4, emissionMipLevels(4, 4))
-        assertEquals(3, mips.size)
-        assertEquals(16, mips[0].size)
-        assertEquals(4, mips[1].size)
-        assertEquals(1, mips[2].size)
-        assertEquals(1f, java.lang.Float.float16ToFloat(mips[2][0]), 1e-3f)
-    }
-
-    @Test
-    fun powerOfTwoTilePackerAlignsMixedSizesWithoutGlobalInflation() {
-        fun sprite(name: String, w: Int, h: Int) = PreparedEmissionSprite(
-            Identifier.withDefaultNamespace(name), w, h, arrayOf(arrayOf(ShortArray(w * h))), null,
-        )
-        val layout = packPowerOfTwoTiles(listOf(
-            sprite("big", 64, 64),
-            sprite("small_a", 16, 16),
-            sprite("small_b", 16, 16),
-            sprite("rect", 16, 8),
-        ))
-        assertEquals(128, layout.width)
-        assertEquals(128, layout.height)
-        for ((name, tile) in listOf("big" to 64, "small_a" to 16, "small_b" to 16, "rect" to 16)) {
-            val (x, y) = layout.positions.getValue(Identifier.withDefaultNamespace(name))
-            assertEquals(0, x % tile, "$name x=$x not aligned to $tile")
-            assertEquals(0, y % tile, "$name y=$y not aligned to $tile")
         }
     }
 

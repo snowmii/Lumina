@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine
+package me.snowmii.lumina.textures
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
@@ -19,7 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class TracerTextureArrayAsyncVulkanTest {
+class BindlessTextureRegistryAsyncVulkanTest {
     @Test
     fun pendingMaterialsUpgradeWithoutBlockingAndReclaimSlots() {
         withTestGpu { shared ->

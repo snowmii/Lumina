@@ -2,8 +2,7 @@
 layout(local_size_x = 1, local_size_y = 1) in;
 
 #include "material/bsdf.glsl"
-#define LUMINA_RR_ONLY
-#include "path/shading.glsl"
+#include "path/russian_roulette.glsl"
 
 struct BsdfCase {
     vec4 albedoAndDiffWeight;

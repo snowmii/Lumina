@@ -1,6 +1,5 @@
 package me.snowmii.lumina.vk.commands
 
-import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
@@ -29,7 +28,7 @@ class GpuImage private constructor(
     companion object {
         fun create2D(
             device: VkDevice, width: Int, height: Int, format: Int, usage: Int, requiredMemory: Int = 0,
-            mipLevels: Int = 1, layers: Int = 1, sharedQueueFamilies: IntArray? = null,
+            mipLevels: Int = 1, layers: Int = 1, sharedQueueFamilies: IntArray? = null, arrayView: Boolean = false,
         ): GpuImage =
             MemoryStack.stackPush().use { stack ->
                 val vma = VulkanMemory.allocatorOf(device)
@@ -56,7 +55,7 @@ class GpuImage private constructor(
                 val image = handle[0]
                 try {
                     GpuMemoryLedger.record(vma, allocation[0], info.size(), info.memoryType())
-                    GpuImage(device, image, createImageView(device, image, format, 0, mipLevels, layers), allocation[0])
+                    GpuImage(device, image, createImageView(device, image, format, 0, mipLevels, layers, arrayView), allocation[0])
                 } catch (failure: Throwable) {
                     destroyImage(device, VK10.VK_NULL_HANDLE, image, allocation[0])
                     throw failure
@@ -72,11 +71,13 @@ class GpuImage private constructor(
 }
 
 /** A view of [levels] mips from [baseLevel]; an array view when the image has more than one layer. */
-fun createImageView(device: VkDevice, image: Long, format: Int, baseLevel: Int, levels: Int, layers: Int): Long =
+fun createImageView(
+    device: VkDevice, image: Long, format: Int, baseLevel: Int, levels: Int, layers: Int, arrayView: Boolean = false,
+): Long =
     MemoryStack.stackPush().use { stack ->
         val view = VkImageViewCreateInfo.calloc(stack).sType(VK10.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
             .image(image).format(format)
-            .viewType(if (layers > 1) VK10.VK_IMAGE_VIEW_TYPE_2D_ARRAY else VK10.VK_IMAGE_VIEW_TYPE_2D)
+            .viewType(if (arrayView || layers > 1) VK10.VK_IMAGE_VIEW_TYPE_2D_ARRAY else VK10.VK_IMAGE_VIEW_TYPE_2D)
         view.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
             .baseMipLevel(baseLevel).levelCount(levels).layerCount(layers)
         val handle = stack.mallocLong(1)
@@ -149,19 +150,31 @@ fun VkCommandBuffer.clearColorImage(
 
 internal class Rgba8Patch(val x: Int, val y: Int, val width: Int, val height: Int, val rgba: ByteArray)
 
-internal fun VulkanContext.createWhiteSampledTexture(): GpuImage = createSampledRgba8Image(1, 1) { command, image ->
-    command.imageBarriers(
-        VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-        listOf(
-            ImageTransition(
-                image, VK10.VK_IMAGE_LAYOUT_UNDEFINED, VK10.VK_IMAGE_LAYOUT_GENERAL,
-                0, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-            ),
-        ),
+internal fun VulkanContext.createWhiteSampledTexture(): GpuImage {
+    val texture = GpuImage.create2D(
+        vkDevice, 1, 1, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+        VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     )
-    command.clearColorImage(image, 1f)
-    makeSampled(command, image, VK10.VK_IMAGE_LAYOUT_GENERAL)
-}.first
+    try {
+        val command = allocateRecordingCommandBuffer()
+        command.transitionToGeneral(VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, texture.image)
+        command.clearColorImage(texture.image, 1f)
+        command.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
+            listOf(
+                ImageTransition(
+                    texture.image, VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
+                ),
+            ),
+        )
+        enqueueOnEngineEncoder(command)
+    } catch (failure: Throwable) {
+        texture.close()
+        throw failure
+    }
+    return texture
+}
 
 private const val IMAGE_COPY_REGION_BATCH = 256
 
@@ -214,7 +227,7 @@ internal fun VkCommandBuffer.recordPatchedRgba8Upload(
 ) {
     recordPatchedRgba8Copy(
         staged.texture.image, staged.clearArgb, staged.patches, staged.fullCover,
-        staged.staging?.handle() ?: VK10.VK_NULL_HANDLE, 0L, dstStageMask, dstAccessMask,
+        staged.staging?.handle() ?: VK10.VK_NULL_HANDLE, dstStageMask, dstAccessMask,
     )
 }
 
@@ -240,7 +253,6 @@ private fun VkCommandBuffer.recordPatchedRgba8Copy(
     patches: List<Rgba8Patch>,
     fullCover: Boolean,
     srcBuffer: Long,
-    baseOffset: Long,
     dstStageMask: Int,
     dstAccessMask: Int,
 ) {
@@ -276,7 +288,7 @@ private fun VkCommandBuffer.recordPatchedRgba8Copy(
         }
     }
     if (patches.isNotEmpty()) {
-        var offset = baseOffset
+        var offset = 0L
         var start = 0
         while (start < patches.size) {
             val count = minOf(IMAGE_COPY_REGION_BATCH, patches.size - start)
@@ -306,37 +318,4 @@ private fun VkCommandBuffer.recordPatchedRgba8Copy(
             ),
         ),
     )
-}
-
-private fun VulkanContext.makeSampled(command: VkCommandBuffer, image: Long, from: Int) {
-    command.imageBarriers(
-        VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStages,
-        listOf(
-            ImageTransition(
-                image, from, VK10.VK_IMAGE_LAYOUT_GENERAL,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
-            ),
-        ),
-    )
-}
-
-private inline fun VulkanContext.createSampledRgba8Image(
-    width: Int,
-    height: Int,
-    recordUpload: (VkCommandBuffer, Long) -> Unit,
-): Pair<GpuImage, CompletionToken> {
-    val device = vkDevice
-    val texture = GpuImage.create2D(
-        device, width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
-        VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-    )
-    val token = try {
-        val command = allocateRecordingCommandBuffer()
-        recordUpload(command, texture.image)
-        enqueueOnEngineEncoder(command)
-    } catch (failure: Throwable) {
-        texture.close()
-        throw failure
-    }
-    return texture to token
 }

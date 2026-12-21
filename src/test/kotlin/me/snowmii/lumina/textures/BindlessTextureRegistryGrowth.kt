@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.accel
+package me.snowmii.lumina.textures
 
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
@@ -15,7 +15,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
-internal class TracerTextureArrayGrowth(
+internal class BindlessTextureRegistryGrowth(
     private val context: VulkanContext,
     private val textures: BindlessTextureRegistry,
     sceneTexture: ImageBinding,
@@ -69,7 +69,7 @@ internal class TracerTextureArrayGrowth(
             .image(binding.image).viewType(VK10.VK_IMAGE_VIEW_TYPE_2D).format(binding.format)
         info.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1)
         val handle = stack.mallocLong(1)
-        checkVk(VK10.vkCreateImageView(device, info, null, handle), "vkCreateImageView (tracer growth test)")
+        checkVk(VK10.vkCreateImageView(device, info, null, handle), "vkCreateImageView (bindless texture growth test)")
         binding.copy(view = handle[0])
     }
 

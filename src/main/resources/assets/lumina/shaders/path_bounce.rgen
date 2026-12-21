@@ -209,11 +209,14 @@ void main() {
                         ctx.blockAtlasSize, ctx.matAtlas, submerged
                     );
                 } else {
+                    bool sharedSecond;
+                    TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex, sharedSecond);
+                    float emStr;
                     s = decodeSurface(
-                        geom, hit.primIndex, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
-                        ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, !likelyCacheEnd && (primarySurface || r.diffuseEvents == 0)
+                        geom, rec, sharedSecond, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
+                        ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, !likelyCacheEnd && (primarySurface || r.diffuseEvents == 0), emStr
                     );
-                    applyParticleSurface(geom, hit.primIndex, s);
+                    applyParticleSurface(geom, rec.uvFlags.w, emStr, s);
                     emission = s.emission;
                     submerged = s.submerged;
                 }

@@ -77,59 +77,6 @@ class PbrAtlasVulkanTest {
     }
 
     @Test
-    fun emissionMipPyramidUploadsR16FAndTicksFromSingleStripBuffer() {
-        withTestGpu { shared ->
-            val cmd = shared.context.allocateRecordingCommandBuffer()
-            val mips = emissionMipLevels(4, 4)
-            val pyramid = GpuImage.create2D(
-                shared.device, 4, 4, VK10.VK_FORMAT_R16_SFLOAT,
-                VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                mipLevels = mips, layers = 1,
-            )
-            shared.cleanup.addFirst { pyramid.close() }
-            transitionAndClear(cmd, pyramid.image, mips, 1, 0f)
-
-            val frame0 = bakeEmissionPyramidMips(
-                ShortArray(16) { java.lang.Float.floatToFloat16(if (it < 4) 4f else 0f) }, 4, 4, mips,
-            )
-            val frame1 = bakeEmissionPyramidMips(
-                ShortArray(16) { java.lang.Float.floatToFloat16(2f) }, 4, 4, mips,
-            )
-            val frameBytes = frame0.sumOf { it.size * 2L }
-            val strip = DeviceBuffer.createStaging(shared.device, frameBytes * 2L)
-            shared.cleanup.addFirst { strip.close() }
-            val mapped = strip.mapped().order(ByteOrder.LITTLE_ENDIAN)
-            for (level in frame0) for (s in level) mapped.putShort(s)
-            for (level in frame1) for (s in level) mapped.putShort(s)
-
-            copyPbrAtlasBufferFrames(
-                cmd, strip.handle(), listOf(PbrAtlasBufferCopy(0L, pyramid.image, 0, 0, 4, 4, mips, 0, 2)),
-            )
-            val readbackSize = frameBytes
-            val readback0 = DeviceBuffer.createHostVisible(shared.device, readbackSize, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            val readback1 = DeviceBuffer.createHostVisible(shared.device, readbackSize, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
-            shared.cleanup.addFirst { readback0.close() }
-            shared.cleanup.addFirst { readback1.close() }
-            recordReadback(cmd, pyramid.image, 4, 4, mips, 1, 2, readback0.handle())
-            copyPbrAtlasBufferFrames(
-                cmd, strip.handle(), listOf(PbrAtlasBufferCopy(frameBytes, pyramid.image, 0, 0, 4, 4, mips, 0, 2)),
-            )
-            recordReadback(cmd, pyramid.image, 4, 4, mips, 1, 2, readback1.handle())
-            cmd.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_HOST_BIT,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_HOST_READ_BIT,
-            )
-            shared.context.enqueueOnEngineEncoder(cmd)
-            val out0 = ByteBuffer.allocateDirect(readbackSize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-            val out1 = ByteBuffer.allocateDirect(readbackSize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-            readback0.read(out0)
-            readback1.read(out1)
-            assertEquals(1f, java.lang.Float.float16ToFloat(out0.getShort((16 + 4) * 2)), 1e-3f)
-            assertEquals(2f, java.lang.Float.float16ToFloat(out1.getShort((16 + 4) * 2)), 1e-3f)
-        }
-    }
-
-    @Test
     fun chunkedCopyHandlesMoreThanStackLimitRegionsAccurately() {
         withTestGpu { shared ->
             val cols = 32

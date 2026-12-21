@@ -69,7 +69,13 @@ fun VkCommandBuffer.imageBarriers(srcStage: Int, dstStage: Int, transitions: Lis
     }
 }
 
-fun VkCommandBuffer.transitionToGeneral(dstStage: Int, dstAccess: Int, vararg images: Long) {
+fun VkCommandBuffer.transitionToGeneral(
+    dstStage: Int,
+    dstAccess: Int,
+    vararg images: Long,
+    levelCount: Int = VK10.VK_REMAINING_MIP_LEVELS,
+    layerCount: Int = VK10.VK_REMAINING_ARRAY_LAYERS,
+) {
     MemoryStack.stackPush().use { stack ->
         val barriers = VkImageMemoryBarrier.calloc(images.size, stack)
         for (index in images.indices) {
@@ -79,7 +85,7 @@ fun VkCommandBuffer.transitionToGeneral(dstStage: Int, dstAccess: Int, vararg im
                 .srcAccessMask(0).dstAccessMask(dstAccess)
                 .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
             barrier.subresourceRange().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                .levelCount(VK10.VK_REMAINING_MIP_LEVELS).layerCount(VK10.VK_REMAINING_ARRAY_LAYERS)
+                .levelCount(levelCount).layerCount(layerCount)
         }
         VK10.vkCmdPipelineBarrier(this, VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, dstStage, 0, null, null, barriers)
     }

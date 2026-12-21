@@ -5,7 +5,6 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.mixin.accessor.DynamicTextureAtlasAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.SpriteLoader
@@ -74,8 +73,6 @@ object BlockAtlasIngest {
             flushStagedUploadIfNeeded()
             return atlas.atlasInfo
         }
-    val emissionPyramid: GpuImage? get() = atlas.emissionPyramid
-    fun emissionRegion(id: Identifier): EmissionRegion? = atlas.emissionRegion(id)
 
     fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations, waitForRenderPearl: () -> Unit) {
         val startNs = System.nanoTime()
@@ -114,8 +111,8 @@ object BlockAtlasIngest {
         val reliefDepths = ArrayList<Float>()
         val footprints = ArrayList<PbrSpriteFootprint>()
         val pbrSprites = ArrayList<PreparedPbrSprite>()
-        val authoredEmissions = ArrayList<PreparedEmissionSprite>()
         val pending = HashMap<Identifier, PendingVanillaSprite>()
+        var authoredEmitterCount = 0
         var glassTranslucent: Boolean? = null
 
         fun addAnimated(sprite: TextureAtlasSprite) {
@@ -139,8 +136,9 @@ object BlockAtlasIngest {
                 for (x in 0..<fw) alphaTexels[ax0 + x, ty] = result.alpha[aIdx++].toInt() and 0xFFFF
             }
             if (result.authoredEmission != null) {
-                copyEmissionToTexels(result.authoredEmission, ax0, ay0, emissionPixels)
-                authoredEmissions.add(result.authoredEmission)
+                val em = result.authoredEmission
+                writeEmissionTexels(emissionPixels, ax0, ay0, em.width, em.width, em.height, em.pixels, em.weights, authored = true)
+                authoredEmitterCount++
             } else if (result.pendingVanilla != null) {
                 pending[id] = result.pendingVanilla
             }
@@ -165,13 +163,14 @@ object BlockAtlasIngest {
         clearGlassTranslucent = glassTranslucent
         AtlasAlphaMask.current = AtlasAlphaMask(alphaTexels)
         stagedReload = StagedReload(
+            resources = resources,
             spriteCount = entries.size,
             atlasW = atlasW,
             atlasH = atlasH,
             maxMip = maxMip,
             pbrSprites = pbrSprites,
             footprints = footprints,
-            authoredEmissions = authoredEmissions,
+            authoredEmitterCount = authoredEmitterCount,
             emissionPixels = emissionPixels,
             pendingVanilla = pending,
             reliefCount = reliefEntries.size,
@@ -185,8 +184,9 @@ object BlockAtlasIngest {
         stagedReload = null
         val pending = staged.pendingVanilla
         val emissionPixels = staged.emissionPixels
-        val inferredSprites = ArrayList<PreparedEmissionSprite>()
+        var inferredEmitterCount = 0
         if (emittingSpriteIds.isNotEmpty()) {
+            val pixelScratch = TranslationScratch()
             val scratch = EmissionInferenceScratch()
             val mipScratch = IntArray(4)
             var weights = FloatArray(0)
@@ -194,28 +194,23 @@ object BlockAtlasIngest {
             var animatedUpdated: LinkedHashSet<AnimatedBounds>? = null
             for (id in emittingSpriteIds) {
                 val sprite = pending[id] ?: continue
-                val pixelCount = sprite.pixels.size
+                val (sheetW, sheetH) = loadSpritePixels(
+                    staged.resources, id, sprite.sprite, sprite.frameWidth, sprite.frameHeight, pixelScratch,
+                )
+                val pixelCount = sheetW * sheetH
+                if (pixelCount <= 0) continue
+                val pixels = pixelScratch.base
                 if (weights.size < pixelCount) weights = FloatArray(pixelCount)
                 if (materialOut.size < pixelCount) materialOut = IntArray(pixelCount)
-                inferEmissionWeights(sprite.pixels, weights, pixelCount, scratch)
-                val prepared = bakeEmissionSprite(
-                    id, sprite.pixels, weights, sprite.sheetWidth, sprite.sheetHeight,
-                    sprite.frameWidth, sprite.frameHeight, sprite.animation,
+                inferEmissionWeights(pixels, weights, pixelCount, scratch)
+                writeEmissionTexels(
+                    emissionPixels, sprite.atlasX, sprite.atlasY,
+                    sheetW, sprite.frameWidth, sprite.frameHeight, pixels, weights, authored = false,
                 )
-                val baseHalf = prepared.frames[0][0]
-                for (y in 0..<sprite.frameHeight) {
-                    val srcRow = y * sprite.sheetWidth
-                    val dstRow = y * sprite.frameWidth
-                    for (x in 0..<sprite.frameWidth) {
-                        val glow = baseHalf[dstRow + x].toInt() and 0xFFFF
-                        val lit = if (weights[srcRow + x] > 0f && (sprite.pixels[srcRow + x] ushr 24) > 0) ATLAS_EMISSION_LIT else 0
-                        emissionPixels.emission[sprite.atlasX + x, sprite.atlasY + y] = ATLAS_EMISSION_MASKED or lit
-                        emissionPixels.glow[sprite.atlasX + x, sprite.atlasY + y] = glow
-                    }
-                }
-                applyInferredEmissionToMaterial(sprite.materialPixels, weights, pixelCount, materialOut)
+                val matPixels = sprite.materialPixels?.takeIf { it.size == pixelCount }
+                applyInferredEmissionToMaterial(matPixels, weights, pixelCount, materialOut)
                 val materialChain = buildRawMipChain(
-                    materialOut, sprite.sheetWidth, sprite.sheetHeight,
+                    materialOut, sheetW, sheetH,
                     sprite.frameWidth, sprite.frameHeight, staged.maxMip,
                     MaterialMips.LINEAR, mipScratch, constant = false, waterNormal = false,
                 )
@@ -248,26 +243,26 @@ object BlockAtlasIngest {
                         )
                     }
                 }
-                inferredSprites.add(prepared)
+                inferredEmitterCount++
             }
             if (animatedUpdated != null) animatedBounds = animatedUpdated.toList()
         }
-        if (inferredSprites.isNotEmpty()) {
+        if (inferredEmitterCount > 0) {
             Emission.setAtlas(emissionPixels)
         }
-        uploadStaged(staged, inferredSprites)
+        uploadStaged(staged, inferredEmitterCount)
     }
 
     private fun flushStagedUploadIfNeeded() {
         val staged = stagedReload ?: return
         stagedReload = null
-        uploadStaged(staged, emptyList())
+        uploadStaged(staged, 0)
     }
 
-    private fun uploadStaged(staged: StagedReload, inferredSprites: List<PreparedEmissionSprite>) {
+    private fun uploadStaged(staged: StagedReload, inferredEmitterCount: Int) {
         if (VulkanContext.getCurrent() == null) return
         val uploadStartNs = System.nanoTime()
-        val packing = PbrAtlasPacking.create(staged.atlasW, staged.atlasH, staged.maxMip, staged.footprints, sparse = true)
+        val packing = PbrAtlasPacking.create(staged.atlasW, staged.atlasH, staged.maxMip, staged.footprints)
         if (packing != null) {
             val positioned = staged.pbrSprites.map { sprite ->
                 val pos = packing.positions[sprite.id]
@@ -277,14 +272,12 @@ object BlockAtlasIngest {
             }
             atlas.upload(staged.atlasW, staged.atlasH, staged.maxMip, packing, positioned, staged.waitForRenderPearl)
         }
-        val allEmissions = if (inferredSprites.isEmpty()) staged.authoredEmissions else staged.authoredEmissions + inferredSprites
-        atlas.uploadEmissionPyramid(allEmissions)
         reloadRevision++
         val uploadMs = (System.nanoTime() - uploadStartNs) / 1_000_000L
         logger.info(
             "Single-pass ingested {} sprites ({} sparse PBR -> {}, vanilla {}x{}, {} authored + {} inferred emitters, {} relief, depth {} m) in {} ms scan + {} ms upload",
             staged.spriteCount, staged.pbrSprites.size, packing?.let { "${it.width}x${it.height}" } ?: "none",
-            staged.atlasW, staged.atlasH, staged.authoredEmissions.size, inferredSprites.size,
+            staged.atlasW, staged.atlasH, staged.authoredEmitterCount, inferredEmitterCount,
             staged.reliefCount, String.format("%.3f", reliefDepth), staged.scanElapsedMs, uploadMs,
         )
     }
@@ -312,13 +305,14 @@ object BlockAtlasIngest {
     }
 
     private class StagedReload(
+        val resources: ResourceManager,
         val spriteCount: Int,
         val atlasW: Int,
         val atlasH: Int,
         val maxMip: Int,
         val pbrSprites: ArrayList<PreparedPbrSprite>,
         val footprints: ArrayList<PbrSpriteFootprint>,
-        val authoredEmissions: List<PreparedEmissionSprite>,
+        val authoredEmitterCount: Int,
         val emissionPixels: EmissionTexels,
         val pendingVanilla: HashMap<Identifier, PendingVanillaSprite>,
         val reliefCount: Int,
@@ -327,13 +321,20 @@ object BlockAtlasIngest {
     )
 
     private class PendingVanillaSprite(
+        val sprite: TextureAtlasSprite,
         val atlasX: Int, val atlasY: Int,
         val x: Int, val y: Int, val padding: Int,
         val frameWidth: Int, val frameHeight: Int,
-        val sheetWidth: Int, val sheetHeight: Int,
-        val pixels: IntArray, val animation: AnimationMetadataSection?,
+        val animation: AnimationMetadataSection?,
         val materialPixels: IntArray?,
         var pbrIndex: Int = -1,
+    )
+
+    private class AuthoredEmissionFrame(
+        val width: Int,
+        val height: Int,
+        val pixels: IntArray,
+        val weights: FloatArray,
     )
 
     private class ScanResult(
@@ -343,50 +344,68 @@ object BlockAtlasIngest {
         val translucentAlpha: Boolean,
         val pbr: PreparedPbrSprite?,
         val relief: ReliefAnalysis,
-        val authoredEmission: PreparedEmissionSprite?,
+        val authoredEmission: AuthoredEmissionFrame?,
         val pendingVanilla: PendingVanillaSprite?,
     )
 
     private fun pendingVanillaOf(
         resources: ResourceManager, id: Identifier, baseSprite: TextureAtlasSprite,
-        atlasW: Int, atlasH: Int, fw: Int, fh: Int, width: Int, height: Int,
-        basePixels: IntArray, pixelCount: Int, anim: AnimationMetadataSection?,
+        atlasW: Int, atlasH: Int, fw: Int, fh: Int, height: Int,
+        pixelCount: Int, anim: AnimationMetadataSection?,
         materialPixels: IntArray? = null,
     ): PendingVanillaSprite? = if (pixelCount > 0) {
         val atlasX = (baseSprite.u0 * atlasW).roundToInt()
         val atlasY = (baseSprite.v0 * atlasH).roundToInt()
         val padding = atlasX - baseSprite.x
         PendingVanillaSprite(
+            baseSprite,
             atlasX, atlasY,
             baseSprite.x, baseSprite.y, padding,
-            fw, fh, width, height, basePixels.copyOf(pixelCount),
+            fw, fh,
             anim ?: loadAnimationMetadata(resources, id, height, fh),
             materialPixels?.copyOf(pixelCount),
         )
     } else null
 
-    private fun bakeEmissionSprite(
-        id: Identifier, pixels: IntArray, weights: FloatArray,
-        sheetW: Int, sheetH: Int, fw: Int, fh: Int, anim: AnimationMetadataSection?,
-    ): PreparedEmissionSprite {
-        val cols = sheetW / fw
-        val frameCount = cols * (sheetH / fh)
-        val mipLevels = emissionMipLevels(fw, fh)
-        val frames = Array(frameCount) { f ->
-            val fx = (f % cols) * fw
-            val fy = (f / cols) * fh
-            val baseHalf = ShortArray(fw * fh)
-            for (y in 0..<fh) {
-                val srcRow = (fy + y) * sheetW + fx
-                val dstRow = y * fw
-                for (x in 0..<fw) {
-                    val srcIdx = srcRow + x
-                    baseHalf[dstRow + x] = glowTexel(pixels[srcIdx], weights[srcIdx]).toShort()
-                }
-            }
-            bakeEmissionPyramidMips(baseHalf, fw, fh, mipLevels)
+    private fun captureAuthoredEmissionFrame(
+        pixels: IntArray, weights: FloatArray, sheetW: Int, fw: Int, fh: Int,
+    ): AuthoredEmissionFrame {
+        val framePixels = IntArray(fw * fh)
+        val frameWeights = FloatArray(fw * fh)
+        for (y in 0..<fh) {
+            val src = y * sheetW
+            val dst = y * fw
+            pixels.copyInto(framePixels, dst, src, src + fw)
+            weights.copyInto(frameWeights, dst, src, src + fw)
         }
-        return PreparedEmissionSprite(id, fw, fh, frames, anim)
+        return AuthoredEmissionFrame(fw, fh, framePixels, frameWeights)
+    }
+
+    private fun loadSpritePixels(
+        resources: ResourceManager, id: Identifier, baseSprite: TextureAtlasSprite,
+        fw: Int, fh: Int, scratch: TranslationScratch,
+    ): Pair<Int, Int> {
+        val original = (baseSprite.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
+        val width: Int
+        val height: Int
+        var fallbackBase: NativeImage? = null
+        val baseImage = if (original != null && !original.isClosed) {
+            width = original.width; height = original.height; original
+        } else {
+            val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
+            val img = resource?.let { readImage(it, id) } ?: NativeImage(fw, fh, true)
+            width = img.width; height = img.height; fallbackBase = img; img
+        }
+        val pixelCount = width * height
+        scratch.ensureCapacity(pixelCount)
+        val basePixels = scratch.base
+        try {
+            var idx = 0
+            for (y in 0..<height) for (x in 0..<width) basePixels[idx++] = baseImage.getPixel(x, y)
+        } finally {
+            fallbackBase?.close()
+        }
+        return width to height
     }
 
     private fun ingestSprite(
@@ -397,29 +416,12 @@ object BlockAtlasIngest {
         val base = baseSprite.contents()
         val fw = base.width()
         val fh = base.height()
-        val original = (base as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
-        val width: Int
-        val height: Int
-        var fallbackBase: NativeImage? = null
-        val baseImage = if (original != null) {
-            width = original.width; height = original.height; original
-        } else {
-            val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
-            val img = resource?.let { readImage(it, id) } ?: NativeImage(fw, fh, true)
-            width = img.width; height = img.height; fallbackBase = img; img
-        }
+        val (width, height) = loadSpritePixels(resources, id, baseSprite, fw, fh, scratch)
         val pixelCount = width * height
-        scratch.ensureCapacity(pixelCount)
         val basePixels = scratch.base
         val alpha = ShortArray(fw * fh)
         var translucentAlpha = false
         val singleFrame = width == fw && height == fh
-        try {
-            var idx = 0
-            for (y in 0..<height) for (x in 0..<width) basePixels[idx++] = baseImage.getPixel(x, y)
-        } finally {
-            fallbackBase?.close()
-        }
         var aIdx = 0
         for (y in 0..<fh) for (x in 0..<fw) {
             val a = if (singleFrame) (basePixels[y * width + x] ushr 24) and 0xFF
@@ -430,13 +432,13 @@ object BlockAtlasIngest {
 
         val water = isWaterSprite(id)
         if (!water && !mayHaveCompanion(resources, id)) {
-            val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, width, height, basePixels, pixelCount, null)
+            val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, null)
             return ScanResult(id, baseSprite, alpha, translucentAlpha, null, ReliefAnalysis.NONE, null, pending)
         }
 
         return withCompanions(resources, id, width, height, fw, fh) { normalSource, specularSource ->
             if (normalSource == null && specularSource == null) {
-                val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, width, height, basePixels, pixelCount, null)
+                val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, null)
                 return@withCompanions ScanResult(id, baseSprite, alpha, translucentAlpha, null, ReliefAnalysis.NONE, null, pending)
             }
             val anim = loadAnimationMetadata(resources, id, height, fh)
@@ -447,9 +449,9 @@ object BlockAtlasIngest {
             val normalChain = buildRawMipChain(normalPixels, width, height, fw, fh, maxMip, MaterialMips.NORMAL_AO, mipScratch, normalSource == null, water)
             val materialChain = buildRawMipChain(materialPixels, width, height, fw, fh, maxMip, MaterialMips.LINEAR, mipScratch, specularSource == null, false)
             val relief = if (normalSource != null && !water) analyzeReliefSurface(normalPixels, width, fw, fh) else ReliefAnalysis.NONE
-            val authoredEm = if (authoredPbr) bakeEmissionSprite(id, basePixels, pbrWeights, width, height, fw, fh, anim) else null
+            val authoredEm = if (authoredPbr) captureAuthoredEmissionFrame(basePixels, pbrWeights, width, fw, fh) else null
             val pending = if (!authoredPbr) {
-                pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, width, height, basePixels, pixelCount, anim, materialPixels)
+                pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, anim, materialPixels)
             } else null
             val pbr = PreparedPbrSprite(
                 id, baseSprite.x, baseSprite.y, (baseSprite.u0 * atlasW - baseSprite.x).roundToInt(),
@@ -459,15 +461,24 @@ object BlockAtlasIngest {
         }
     }
 
-    private fun copyEmissionToTexels(sprite: PreparedEmissionSprite, x0: Int, y0: Int, destination: EmissionTexels) {
-        val base = sprite.frames[0][0]
-        val flags = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED
-        for (y in 0..<sprite.frameHeight) {
-            val row = y * sprite.frameWidth
-            for (x in 0..<sprite.frameWidth) {
-                val glow = base[row + x].toInt() and 0xFFFF
-                destination.emission[x0 + x, y0 + y] = flags or (if (glow != 0) ATLAS_EMISSION_LIT else 0)
-                destination.glow[x0 + x, y0 + y] = glow
+    private fun writeEmissionTexels(
+        destination: EmissionTexels,
+        atlasX: Int, atlasY: Int,
+        sheetW: Int, fw: Int, fh: Int,
+        pixels: IntArray, weights: FloatArray,
+        authored: Boolean,
+    ) {
+        val baseFlags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
+        for (y in 0..<fh) {
+            val srcRow = y * sheetW
+            val dstY = atlasY + y
+            for (x in 0..<fw) {
+                val srcIdx = srcRow + x
+                val argb = pixels[srcIdx]
+                val glow = glowTexel(argb, weights[srcIdx])
+                val lit = if (authored) glow != 0 else weights[srcIdx] > 0f && (argb ushr 24) > 0
+                destination.emission[atlasX + x, dstY] = baseFlags or (if (lit) ATLAS_EMISSION_LIT else 0)
+                destination.glow[atlasX + x, dstY] = glow
             }
         }
     }
