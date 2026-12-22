@@ -38,7 +38,6 @@ import kotlin.math.sqrt
 internal const val ATLAS_EMISSION_LIT = 1
 internal const val ATLAS_EMISSION_AUTHORED = 2
 internal const val ATLAS_EMISSION_MASKED = 4
-internal const val GLOW_SHIFT = 16
 internal val SRGB_TO_LINEAR =
     FloatArray(256) { ch -> (ch / 255f).let { if (it <= 0.04045f) it / 12.92f else ((it + 0.055f) / 1.055f).pow(2.4f) } }
 
@@ -116,12 +115,14 @@ internal class ProjectedRadiantFlux {
 object Emission {
     const val MAX_BLOCK_LIGHT = 15
     const val MAX_BLOCK_LIGHT_F = MAX_BLOCK_LIGHT.toFloat()
-    const val MAX_SMOOTH_BLOCK_LIGHT = 240f
     const val VERTEX_LIGHT_MASK = 0xF
     const val MAX_QUAD_RADIANCE = 65408f
     const val DEFAULT_AREA_SCALING = 0.65f
     @Volatile
     var emitterAreaScaling: Double = DEFAULT_AREA_SCALING.toDouble()
+        set(value) {
+            field = value; EmissiveSprites.refreshRadiances()
+        }
     /** Asking a renderer for its light here gives only what the entity itself emits. */
     @JvmField
     val WITHOUT_AMBIENT_LIGHT: BlockPos = BlockPos(0, Int.MIN_VALUE, 0)
@@ -206,9 +207,6 @@ object Emission {
     fun diffuseGlow(level: Float): Float = level / PI.toFloat()
     @JvmStatic
     fun normalizeBlockLight(level: Int): Float = level / MAX_BLOCK_LIGHT_F
-    @JvmStatic
-    fun normalizeSmoothBlockLight(lightCoords: Int): Float =
-        (LightCoordsUtil.smoothBlock(lightCoords) / MAX_SMOOTH_BLOCK_LIGHT).coerceIn(0f, 1f)
 
     @JvmStatic
     fun packVertexLight(packedLight: Int, emission: Int): Int =
@@ -306,7 +304,7 @@ object EmissiveSprites {
         snapshot = snapshot?.withoutRadiances()
     }
 
-    fun refreshRadiances() {
+    internal fun refreshRadiances() {
         snapshot = snapshot?.withRadiances()
     }
 

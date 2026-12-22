@@ -37,9 +37,6 @@ abstract class Settings {
 
     fun rows(): List<PanelRow> = layout.map { it() }
 
-    @Suppress("UNCHECKED_CAST")
-    fun doubleRange(property: KProperty<Double>) = declared.getValue(property.name).range as ClosedFloatingPointRange<Double>
-
     protected fun section(name: String) {
         layout += { PanelRow.Section(Component.translatable("options.lumina.section.$name")) }
     }

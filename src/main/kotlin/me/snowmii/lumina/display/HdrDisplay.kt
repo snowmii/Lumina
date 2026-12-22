@@ -49,10 +49,6 @@ object HdrDisplay {
         stateListeners.addIfAbsent(listener)
     }
 
-    fun removeStateListener(listener: (Boolean) -> Unit) {
-        stateListeners.remove(listener)
-    }
-
     @JvmStatic
     fun probeSurface(surfaceSupportsHdr10: Boolean, sdlWindowHandle: Long): Boolean {
         this.surfaceSupportsHdr10 = surfaceSupportsHdr10

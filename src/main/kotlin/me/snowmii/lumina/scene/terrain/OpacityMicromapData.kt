@@ -75,7 +75,6 @@ class AtlasOpacityRegistry internal constructor(private val mask: AtlasAlphaMask
     }
 
     internal fun snapshot(): AtlasOpacitySnapshot = synchronized(this) { AtlasOpacitySnapshot(ArrayList(triangles), maxLevel) }
-    internal fun snapshotCount(): Int = synchronized(this) { triangles.size }
     internal fun buildIndices(mesh: MeshBucket): IntArray? {
         if (mesh.nonOpaqueTriCount == 0) return null
         val out = IntArray(mesh.nonOpaqueTriCount)

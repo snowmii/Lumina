@@ -51,8 +51,8 @@ private const val TEX_MASK = EmissiveQuads.GRAYSCALE_TEX - 1
 private const val HAS_PIXELS = 1 shl 6
 private const val CUTOUT_TEX = 1 shl 28
 private const val HALF_MASK = 0xFFFF
-internal const val NEE_AT_PREPARE_LANES = 64
-internal fun neeAtGroups(threads: Int): Int = (threads + 63) / 64
+private const val NEE_AT_PREPARE_LANES = 64
+internal fun neeAtGroups(threads: Int): Int = (threads + NEE_AT_PREPARE_LANES - 1) / NEE_AT_PREPARE_LANES
 
 class WorldGrid(private val context: VulkanContext) : AutoCloseable {
     private val buffer = DeviceBuffer.createDeviceLocal(

@@ -62,6 +62,23 @@ class TerrainSectionsTest {
     }
 
     @Test
+    fun changingWhatMeshesContainRebuildsFinishedAndUnfinishedSections() {
+        val sections = TerrainSections(NoOpLightSink)
+        val built = SectionPos.asLong(1, 0, 0)
+        val meshing = SectionPos.asLong(2, 0, 0)
+        val waiting = SectionPos.asLong(3, 0, 0)
+        val air = SectionPos.asLong(4, 0, 0)
+        for (key in listOf(built, meshing, waiting)) sections.load(key, onlyAir = false)
+        sections.load(air, onlyAir = true)
+        for (key in listOf(built, meshing)) sections.takeRequestToken(key)
+        sections.install(built, StaticBlas(0, 0, 0, 1, 0, 0, 0, 1, true, false, 0, false, emptyList()), 0)
+
+        sections.remeshAll()
+        assertEquals(listOf(built, meshing, waiting), sections.nextToMesh(0, 0, 0, 16) { true }.toList())
+        assertEquals(setOf(built), sections.builtKeys.toSet())
+    }
+
+    @Test
     fun sectionsRaysHitAreMeshedBeforeNearerOnes() {
         val sections = TerrainSections(NoOpLightSink)
         val near = SectionPos.asLong(1, 0, 0)

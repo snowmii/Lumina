@@ -10,6 +10,7 @@ class MeshBucketTest {
         0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f,
     )
     private val unitUv = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+    private fun MeshBucket.recordFlags(tri: Int) = TriangleRecord.flags(records, recordOffset(tri))
 
     @Test
     fun parallelogramQuadSharesSingleRecordWithOpaquePrefix() {

@@ -37,8 +37,6 @@ class MeshBucket internal constructor(
         if (tri < opaqueTriCount) (tri ushr 1) < opaqueQuadCount && (tri and 1) != 0
         else ((tri - opaqueTriCount) ushr 1) < nonOpaqueQuadCount && ((tri - opaqueTriCount) and 1) != 0
 
-    fun recordFlags(tri: Int): Int = TriangleRecord.flags(records, recordOffset(tri))
-
     fun writePositions(out: ByteBuffer) {
         out.asFloatBuffer().put(vertices, 0, triangleCount * 9)
         out.position(out.position() + triangleCount * 36)
@@ -51,7 +49,6 @@ class MeshBucket internal constructor(
     }
 
     companion object {
-        const val CORNER_REACH_BITS = 4
         val EMPTY = MeshBucket(FloatArray(0), IntArray(0), 0, 0, 0, 0, null, false, false)
     }
 }
@@ -62,8 +59,6 @@ class MeshBucketBuilder {
     private val normal = FloatArray(3)
     private var hasWater = false
     private var hasCutout = false
-    private val retained get() = opaque.bytes + nonOpaque.bytes
-    val retainedBytes: Long get() = retained
 
     fun clear() {
         opaque.clear(); nonOpaque.clear()
@@ -167,39 +162,6 @@ class MeshBucketBuilder {
                 lightLevel,
             )
         }
-    }
-
-    fun addTriangle(
-        verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, ua: Int, ub: Int, uc: Int, layer: Int,
-        emission: Float = 0f, tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
-        thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, lightLevel: Int = TriangleRecord.DEFAULT_LIGHT_LEVEL,
-    ) {
-        val part = if (layer == TriangleRecord.LAYER_SOLID) opaque else nonOpaque
-        if (layer == TriangleRecord.LAYER_CUTOUT) hasCutout = true
-        if (faceFlags and TriangleRecord.FLAG_WATER != 0) hasWater = true
-        addTriangleRaw(
-            part,
-            verts,
-            a,
-            b,
-            c,
-            uvs,
-            ua,
-            ub,
-            uc,
-            0f,
-            0f,
-            0f,
-            layer,
-            emission,
-            tintR,
-            tintG,
-            tintB,
-            thin,
-            faceFlags,
-            rainReach,
-            lightLevel,
-        )
     }
 
     fun addFeatureQuad(
@@ -383,7 +345,6 @@ class MeshBucketBuilder {
         var tRecs = IntArray(0)
         var triCount = 0
         var recs: IntArray = qRecs
-        val bytes: Long get() = (qVerts.size + tVerts.size + qRecs.size + tRecs.size) * 4L
 
         fun clear() {
             quadCount = 0; triCount = 0

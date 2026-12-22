@@ -121,7 +121,6 @@ class PathTraceDescriptorSet(
     }
 
     val pipelineLayout: Long get() = pushLayout.handle
-    val pipelineCache: Long get() = pushLayout.cache
     fun createCompute(shaderResource: String) = ComputePipeline(context, shaderResource, pushLayout.handle, pushLayout.cache)
     fun createRayGen(shaderResource: String, specMask: Int) =
         RayGenPipeline(context, shaderResource, pushLayout.handle, pushLayout.cache, specMask)

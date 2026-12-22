@@ -24,10 +24,6 @@ object LuminaConfig : Settings() {
         listeners.addIfAbsent(listener)
     }
 
-    fun removeChangeListener(listener: (Change) -> Unit) {
-        listeners.remove(listener)
-    }
-
     private fun emit(change: Change) {
         for (listener in listeners) listener(change)
     }

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.scene
 
 import it.unimi.dsi.fastutil.longs.LongArrayList
+import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.features.FeatureScene
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
@@ -63,6 +64,10 @@ class SceneAccel internal constructor(
     var anchorZ = 0; private set
     var anchorVersion = 0L; private set
     private var lastHasProxies = false
+    private var meshSettings: MeshSettings? = null
+
+    /** Settings whose effect is stored in the meshes. */
+    private data class MeshSettings(val relief: ReliefMode, val emitterAreaScaling: Double)
 
     private class TerrainRows(val revision: Long, val count: Int, val geometries: Int, val bytes: ByteBuffer)
     private var terrainRows = TerrainRows(-1L, 0, 0, ByteBuffer.allocate(0))
@@ -110,6 +115,11 @@ class SceneAccel internal constructor(
         val completed = context.completedToken()
         arenas.reclaim(completed)
         blasManager.reclaim(completed)
+
+        val settings = MeshSettings(reliefMode, Emission.emitterAreaScaling)
+        if (settings != meshSettings) {
+            meshSettings = settings; sections.remeshAll()
+        }
 
         val newAnchorX = SectionPos.blockToSectionCoord(cameraPos.x) * 16
         val newAnchorY = SectionPos.blockToSectionCoord(cameraPos.y) * 16

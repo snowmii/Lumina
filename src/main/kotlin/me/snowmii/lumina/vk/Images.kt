@@ -154,15 +154,6 @@ class StagedRgba8Texture(
     }
 }
 
-fun stageRgba8Texture(
-    device: VkDevice,
-    sharedQueueFamilies: IntArray?,
-    width: Int,
-    height: Int,
-    rgba: ByteArray,
-): StagedRgba8Texture =
-    stagePatchedRgba8Texture(device, sharedQueueFamilies, width, height, 0, listOf(Rgba8Patch(0, 0, width, height, rgba)))
-
 fun stagePatchedRgba8Texture(
     device: VkDevice,
     sharedQueueFamilies: IntArray?,
@@ -421,26 +412,6 @@ fun VkCommandBuffer.copyImage(src: Long, srcLayout: Int, dst: Long, dstLayout: I
             .set(width, height, 1)
         },
     )
-}
-
-fun VkCommandBuffer.copyMipChain(
-    src: Long,
-    dst: Long,
-    x: Int,
-    y: Int,
-    width: Int,
-    height: Int,
-    mipLevels: Int,
-    layer: Int,
-    regions: VkImageCopy.Buffer,
-) {
-    regions.limit(mipLevels)
-    for (lvl in 0..<mipLevels) regions[lvl].apply {
-        srcSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(lvl).baseArrayLayer(0).layerCount(1)
-        dstSubresource().aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(lvl).baseArrayLayer(layer).layerCount(1)
-        dstOffset().set(x shr lvl, y shr lvl, 0); extent().set(maxOf(1, width shr lvl), maxOf(1, height shr lvl), 1)
-    }
-    VK10.vkCmdCopyImage(this, src, VK10.VK_IMAGE_LAYOUT_GENERAL, dst, VK10.VK_IMAGE_LAYOUT_GENERAL, regions)
 }
 
 fun VkCommandBuffer.copyImageToBuffer(image: Long, buffer: Long, offset: Long, width: Int, height: Int) = withStack { s ->

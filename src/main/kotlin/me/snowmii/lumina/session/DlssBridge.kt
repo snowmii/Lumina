@@ -12,13 +12,10 @@ import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.display.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
-import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 import net.minecraft.network.chat.Component
 import org.lwjgl.vulkan.VK10
-
-fun ImageBinding.toDlss() = me.snowmii.dlss.api.ImageBinding(view, image, format)
 
 object DlssBridge {
     private var lastSyncedHdr: Boolean? = null
@@ -57,15 +54,17 @@ object DlssBridge {
             hdrActive -> {
                 FrameGeneration.swapchainFormat = HdrDisplay.HDR_SWAPCHAIN_FORMAT
                 FrameGeneration.hudlessFormat = HdrDisplay.HDR_SWAPCHAIN_FORMAT
-                FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, _, dst, w, h ->
-                    val world = worldLinearViewSource().takeIf { it != VK10.VK_NULL_HANDLE } ?: return@FgColorEncoder
+                FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, src, dst, w, h ->
+                    val world = worldLinearViewSource()
+                    val traced = world != VK10.VK_NULL_HANDLE
                     displaySource()?.encode(
                         cmd,
-                        DisplayOutputPass.Mode.FG_HUDLESS_HDR,
+                        if (traced) DisplayOutputPass.Mode.FG_HUDLESS_HDR else DisplayOutputPass.Mode.UI_ONLY_HDR,
                         dst.view,
                         w,
                         h,
                         worldLinearView = world,
+                        uiView = if (traced) VK10.VK_NULL_HANDLE else src.view,
                         paperWhiteNits = HdrDisplay.effectivePaperWhiteNits(),
                     )
                 }
@@ -85,9 +84,11 @@ object DlssBridge {
             useSdrWorldLinear -> {
                 FrameGeneration.swapchainFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM
                 FrameGeneration.hudlessFormat = VK10.VK_FORMAT_R8G8B8A8_UNORM
-                FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, _, dst, w, h ->
-                    val world = worldLinearViewSource().takeIf { it != VK10.VK_NULL_HANDLE } ?: return@FgColorEncoder
-                    displaySource()?.encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_SDR, dst.view, w, h, worldLinearView = world)
+                FrameGeneration.hudlessEncoder = FgColorEncoder { cmd, src, dst, w, h ->
+                    val world = worldLinearViewSource()
+                    val display = displaySource() ?: return@FgColorEncoder
+                    if (world == VK10.VK_NULL_HANDLE) display.copySrgbFlipped(cmd, src.image, dst.image, w, h)
+                    else display.encode(cmd, DisplayOutputPass.Mode.FG_HUDLESS_SDR, dst.view, w, h, worldLinearView = world)
                 }
                 FrameGeneration.uiEncoder = null
             }

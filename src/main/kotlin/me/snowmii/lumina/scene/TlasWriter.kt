@@ -13,7 +13,6 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.UploadArenas
-import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import org.lwjgl.vulkan.VK10

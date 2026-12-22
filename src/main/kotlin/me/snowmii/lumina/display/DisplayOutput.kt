@@ -156,8 +156,6 @@ class DisplayOutputPass(private val context: VulkanContext) : AutoCloseable {
             )
         }
 
-    fun retireStaging() = staging.retire()
-
     override fun close() {
         staging.close()
         VK10.vkDestroySampler(context.vkDevice, linearSampler, null)

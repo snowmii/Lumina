@@ -78,6 +78,12 @@ class TerrainSections(private val lightSink: LightSink) {
         waiting.remove(key); seen.add(key)
     }
 
+    /** Every mesh made so far, or being made right now, is out of date. Old geometry stays until its new mesh lands. */
+    internal fun remeshAll() {
+        seen.addAll(builtKeys)
+        unmeshed.forEach { if (it !in waiting) seen.add(it) }
+    }
+
     fun markDirty(pos: BlockPos) = sectionsTouchedBy(pos).forEach(::remesh)
 
     internal fun rayHit(key: Long) {

@@ -8,7 +8,6 @@ object TerrainLayout {
     const val BLOCK_ATLAS_TEXTURE_INDEX = 0
     const val GEOMETRY_INFO_BYTES = 16
     const val GEOM_INDEXED_TEXTURE_BIT = 1 shl 31
-    const val GEOM_QUAD_COUNT_MASK = GEOM_INDEXED_TEXTURE_BIT - 1
     const val VERTEX_ALPHA_FLAG = 2
     const val GRAYSCALE_TEXTURE_FLAG = 4
     const val MATERIAL_TEXTURES_FLAG = 8
@@ -22,8 +21,6 @@ object TerrainLayout {
     const val POSITION_BYTES = 12L
     const val TRIANGLE_VERTEX_BYTES = 36L
     const val SLOT_ROW_BYTES = 64
-    const val SLOT_ROW_GEOM_OFFSET = 32
-    const val MAX_SECTION_GEOMETRIES = 2
     const val MAX_PROXY_REQUESTS = 1 shl 17
 }
 
@@ -71,7 +68,6 @@ object TriangleRecord {
     fun flags(records: IntArray, base: Int): Int = records[base + FLAGS_WORD]
     fun tint(records: IntArray, base: Int): Int = records[base + TINT_WORD]
     fun emission(records: IntArray, base: Int): Float = java.lang.Float.float16ToFloat(records[base + EMISSION_WORD].toShort())
-    fun emitterOrdinal(records: IntArray, base: Int): Int = records[base + EMISSION_WORD] ushr 16
     fun setEmitterOrdinal(records: IntArray, base: Int, ordinal: Int) {
         records[base + EMISSION_WORD] = (records[base + EMISSION_WORD] and HALF_MASK) or ((ordinal and HALF_MASK) shl 16)
     }
@@ -111,7 +107,7 @@ object TriangleRecord {
             LAYER_TRANSLUCENT -> TRANSLUCENT_FLAGS_MASK; LAYER_CUTOUT -> CUTOUT_FLAGS_MASK; else -> SOLID_FLAGS_MASK
         }
         require((faceFlags and allowed.inv()) == 0) { "Face flags 0x${faceFlags.toString(16)} incompatible with layer $ml" }
-        var f = ml or (faceFlags and allowed) or (rainReach shl 16)
+        var f = ml or (faceFlags and allowed) or (rainReach shl RAIN_SHIFT)
         if (thin && ml != LAYER_TRANSLUCENT) f = f or FLAG_THIN
         writePackedTint(
             out,

@@ -55,8 +55,6 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     private var levelsHeight = 0
 
     val worldLinear: ImageBinding? get() = worldLinearTarget.binding
-    val worldLinearWidth: Int get() = worldLinearTarget.width
-    val worldLinearHeight: Int get() = worldLinearTarget.height
 
     fun recordToLinear(
         command: VkCommandBuffer, radiance: ImageBinding, width: Int, height: Int,

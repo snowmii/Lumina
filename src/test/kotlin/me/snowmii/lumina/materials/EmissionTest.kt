@@ -1,6 +1,5 @@
 package me.snowmii.lumina.materials
 
-import net.minecraft.util.LightCoordsUtil
 import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.test.Test
@@ -20,12 +19,9 @@ class EmissionTest {
     }
 
     @Test
-    fun lightNormalizationMapsBlockAndSmoothRangesToUnitInterval() {
+    fun lightNormalizationMapsBlockLightToUnitInterval() {
         assertEquals(0f, Emission.normalizeBlockLight(0))
         assertEquals(1f, Emission.normalizeBlockLight(Emission.MAX_BLOCK_LIGHT))
-        assertEquals(0f, Emission.normalizeSmoothBlockLight(LightCoordsUtil.pack(0, 15)))
-        assertEquals(1f, Emission.normalizeSmoothBlockLight(LightCoordsUtil.FULL_BRIGHT))
-        assertEquals(0.5f, Emission.normalizeSmoothBlockLight(120))
     }
 
     @Test

@@ -31,7 +31,6 @@ import me.snowmii.lumina.scene.terrain.RayOnlySectionCompiler
 import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
-import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.setting.WaterNormalMode
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
