@@ -30,6 +30,7 @@ class BsdfSamplingVulkanTest {
         val f0r: Float = 0f, val f0g: Float = 0f, val f0b: Float = 0f, val roughness: Float = 1f,
         val vx: Float = 0.5f, val vy: Float = 0.8660254f, val vz: Float = 0f, val trans: Float = 0f,
         val diffRem: Int = 4, val bounceRem: Int = 4, val samples: Int = 4096, val seed: Int = 1,
+        val packCode: Int = -1,
     )
 
     private data class Result(
@@ -94,6 +95,15 @@ class BsdfSamplingVulkanTest {
         assertEquals(0.1f, results[1].rrB, 1e-5f)
     }
 
+    @Test
+    fun shinyPackTexturesReflectInTheirOwnColour() {
+        val gold = Case(0.77f, 0.53f, 0.04f, roughness = 0f)
+        val (bell, metal, named, lacquer) = runOnGpu(listOf(228, 255, 230, 61).map { gold.copy(packCode = it, samples = 16384) })
+        for (r in listOf(bell, metal, named)) assertTrue(r.fb < 0.15f * r.fr, "Lost its colour: ${r.fr} ${r.fg} ${r.fb}")
+        assertTrue(bell.fr in 0.9f * metal.fr..metal.fr, "Nearly metallic should look like metal: ${bell.fr} vs ${metal.fr}")
+        assertTrue(lacquer.fb > 0.2f, "A dielectric reflects white: ${lacquer.fb}")
+    }
+
     private fun runOnGpu(cases: List<Case>): List<Result> {
         val spirv = checkNotNull(javaClass.classLoader.getResourceAsStream("bsdf_sampling_test.spv")) {
             "Missing compiled bsdf_sampling_test.spv test resource"
@@ -105,7 +115,7 @@ class BsdfSamplingVulkanTest {
             val cleanup = gpu.cleanup
             MemoryStack.stackPush().use { stack ->
                 val handle = stack.mallocLong(1)
-                val caseBytes = cases.size * 64L
+                val caseBytes = cases.size * 80L
                 val resultBytes = cases.size * 48L
                 val caseBuffer = DeviceBuffer.createHostVisible(device, caseBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
                 val resultBuffer = DeviceBuffer.createHostVisible(device, resultBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
@@ -119,6 +129,7 @@ class BsdfSamplingVulkanTest {
                         hostCases.putFloat(c.f0r).putFloat(c.f0g).putFloat(c.f0b).putFloat(c.roughness)
                         hostCases.putFloat(c.vx).putFloat(c.vy).putFloat(c.vz).putFloat(c.trans)
                         hostCases.putInt(c.diffRem).putInt(c.bounceRem).putInt(c.samples).putInt(c.seed)
+                        hostCases.putInt(c.packCode).putInt(0).putInt(0).putInt(0)
                     }
                     hostCases.flip()
                     caseBuffer.write(hostCases)

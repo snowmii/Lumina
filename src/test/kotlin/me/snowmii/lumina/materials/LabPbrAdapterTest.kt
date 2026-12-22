@@ -79,11 +79,10 @@ class LabPbrAdapterTest {
 
     @Test
     fun decodesSubsurfaceScatteringFromSpecularBlue() {
-        assertEquals(0f, LabPbrAdapter.subsurface(false, 0))
-        assertEquals(0f, LabPbrAdapter.subsurface(false, 64))
-        assertEquals(0f, LabPbrAdapter.subsurface(false, 65))
-        assertEquals(0.5f, LabPbrAdapter.subsurface(false, 160), 1e-4f)
-        assertEquals(1f, LabPbrAdapter.subsurface(false, 255), 1e-4f)
-        assertEquals(0f, LabPbrAdapter.subsurface(true, 255))
+        assertEquals(0f, LabPbrAdapter.subsurface(0))
+        assertEquals(0f, LabPbrAdapter.subsurface(64))
+        assertEquals(0f, LabPbrAdapter.subsurface(65))
+        assertEquals(0.5f, LabPbrAdapter.subsurface(160), 1e-4f)
+        assertEquals(1f, LabPbrAdapter.subsurface(255), 1e-4f)
     }
 }

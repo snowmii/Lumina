@@ -3,6 +3,7 @@
 
 #include "core/settings.glsl"
 #include "material/bsdf.glsl"
+#include "material/pack_material.glsl"
 #include "scene/material_atlas.glsl"
 #include "scene/query.glsl"
 
@@ -116,14 +117,12 @@ Surface decodeSurface(
     } else shadingN = hasDetail ? orientNormalToView(authoredN, geomN, outgoing) : lidN;
 
     vec3 tint = unpackUnorm4x8(rec.frame.z).rgb, baseColor = srgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0));
-    uint pProps = uint(round(props.a * 255.0)), metalCode = uint(round(props.b * 255.0));
-    bool porosityKind = (pProps & 128u) != 0u, isMetal = metalCode >= 230u;
-    float pAmt = float(pProps & 63u) / 63.0;
+    PackMaterial pack = decodePackMaterial(props, baseColor);
     bool thin = !isFeature && (flags & TRI_LAYER_MASK) != TRI_LAYER_TRANSLUCENT && (flags & TRI_FLAG_THIN) != 0u && (samplingInfo.x & 4) != 0;
     Material mat = Material(
         normalAo.a < 0.999 ? baseColor * clamp(normalAo.a, 0.15, 1.0) : baseColor,
-        matTex == NO_MATERIAL_TEXTURE ? vec3(0.04) : clamp(decodeMetalF0(metalCode, baseColor), 0.0, 1.0),
-        props.r, isMetal ? 0.0 : 1.0, thin ? (!porosityKind && pAmt > 0.0 ? pAmt : THIN_SHEET_TRANSMISSION) : 0.0
+        pack.specularF0, props.r, pack.diffuseWeight,
+        thin && !pack.conductor ? (pack.subsurface > 0.0 ? pack.subsurface : THIN_SHEET_TRANSMISSION) : 0.0
     );
 
     float rainW = float((uint(samplingInfo.x) >> 16u) & 255u) * (1.0 / 255.0);
@@ -131,7 +130,7 @@ Surface decodeSurface(
         float facing = geomN.y >= 0.0 ? mix(0.3, 1.0, geomN.y) : 0.3 * (1.0 + geomN.y);
         float reach = isFeature ? 0.0 : quadRainReach(flags, sharedSecond || (flags & TRI_FLAG_QUAD_SECOND_TRI) != 0u, bary);
         applyWetness(mat, shadingN, geomN, Wetness(rainW * facing, reach),
-            porosityKind ? pAmt : 0.0, isMetal, pos + vec3(sceneData.xyz & 63) * 16.0, normalAo.b, detailed && !isFeature);
+            pack.porosity, pack.conductor, pos + vec3(sceneData.xyz & 63) * 16.0, normalAo.b, detailed && !isFeature);
         if (hasDetail) shadingN = orientNormalToView(shadingN, geomN, outgoing);
     }
 

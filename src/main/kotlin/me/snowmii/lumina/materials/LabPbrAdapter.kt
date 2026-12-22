@@ -19,15 +19,14 @@ internal fun unmappedEmissionPixel(material: Int): Int = withEmissionByte(materi
 
 object LabPbrAdapter {
     const val DEFAULT_POROSITY = 0.3f
-    const val METAL_CODE_MIN = 230
     const val POROSITY_BLUE_MAX = 64
     private const val SUBSURFACE_RANGE = (255 - POROSITY_BLUE_MAX - 1).toFloat()
 
     internal fun emissionStrength(alpha: Int): Float =
         if (alpha == EMISSION_UNMAPPED) 0f else alpha / EMISSION_AUTHORED_MAX.toFloat()
 
-    internal fun subsurface(metallic: Boolean, blue: Int): Float =
-        if (!metallic && blue > POROSITY_BLUE_MAX) (blue - POROSITY_BLUE_MAX - 1) / SUBSURFACE_RANGE else 0f
+    internal fun subsurface(blue: Int): Float =
+        if (blue > POROSITY_BLUE_MAX) (blue - POROSITY_BLUE_MAX - 1) / SUBSURFACE_RANGE else 0f
 
     internal fun packNormalAoArgb(normalArgb: Int): Int {
         val nr = normalArgb ushr 16 and 255
@@ -46,9 +45,8 @@ object LabPbrAdapter {
         val sg = specArgb ushr 8 and 255
         val sb = specArgb and 255
         val sa = specArgb ushr 24
-        val metallic = sg >= METAL_CODE_MIN
-        val porosityKind = metallic || sb <= POROSITY_BLUE_MAX
-        val extra = if (porosityKind) (if (!metallic) sb / POROSITY_BLUE_MAX.toFloat() else 0f) else subsurface(metallic, sb)
+        val porosityKind = sb <= POROSITY_BLUE_MAX
+        val extra = if (porosityKind) sb / POROSITY_BLUE_MAX.toFloat() else subsurface(sb)
         val packed = (extra.coerceIn(0f, 1f) * 63f).roundToInt() or (if (porosityKind) POROSITY_KIND_FLAG else 0)
         return argb(packed, 255 - sr, if (sa == EMISSION_UNMAPPED) 0 else sa, sg)
     }

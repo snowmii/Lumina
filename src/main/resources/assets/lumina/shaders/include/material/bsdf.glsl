@@ -68,22 +68,6 @@ vec3 sampleGgxVndf(vec3 wo, float alpha, inout uint seed) {
     return dot(h, h) > 1.0e-12 ? normalize(h) : vec3(0.0, 0.0, 1.0);
 }
 
-vec3 decodeMetalF0(uint code, vec3 baseColor) {
-    if (code >= 238u) return baseColor;
-    if (code < 230u) return vec3(float(code) / 255.0);
-    const vec3 METALS[8] = vec3[8](
-        vec3(0.531229, 0.512357, 0.495829),
-        vec3(0.944230, 0.776102, 0.373402),
-        vec3(0.912298, 0.913851, 0.919681),
-        vec3(0.555597, 0.554537, 0.554779),
-        vec3(0.925952, 0.720902, 0.504154),
-        vec3(0.632484, 0.625937, 0.641479),
-        vec3(0.678849, 0.642401, 0.588410),
-        vec3(0.962000, 0.949468, 0.922073)
-    );
-    return METALS[code - 230u] * baseColor;
-}
-
 float wetNoise(vec2 p) {
     ivec2 c = ivec2(floor(p));
     vec2 f = fract(p);

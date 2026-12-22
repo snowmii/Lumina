@@ -3,6 +3,7 @@
 
 #include "core/settings.glsl"
 #include "material/dielectric.glsl"
+#include "material/pack_material.glsl"
 #include "scene/material_atlas.glsl"
 #include "scene/query.glsl"
 #include "scene/water_waves.glsl"
@@ -96,13 +97,7 @@ bool stepInterface(
                 vec3 n = normalize(tg * m.x + bt * m.y + gn * m.z) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
                 if (dot(n, -st.dir) > 0.0) normal = n;
             }
-            if (!water) {
-                uint f0 = uint(round(sm.props.b * 255.0));
-                if (f0 != 0u && f0 != 10u && f0 < 230u) {
-                    float s = sqrt(clamp(float(f0) / 255.0, 0.001, 0.99));
-                    gIor = clamp((1.0 + s) / (1.0 - s), 1.05, 3.0);
-                }
-            }
+            if (!water) gIor = packGlassIor(sm.props, gIor);
         }
     }
 

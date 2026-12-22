@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 class MaterialTranslationTest {
     @Test
-    fun labPbrPackingHandlesPorositySubsurfaceAndMetal() {
+    fun labPbrPackingHandlesPorosityAndSubsurface() {
         val dielectric = LabPbrAdapter.packMaterialArgb(argb(0, 64, 10, 32), hasSpec = true)
         assertEquals(255 - 64, dielectric ushr 16 and 255)
         assertEquals(10, dielectric and 255)
@@ -14,13 +14,8 @@ class MaterialTranslationTest {
 
         val sss = LabPbrAdapter.packMaterialArgb(argb(0, 128, 10, 65), hasSpec = true)
         assertEquals(0, sss ushr 24 and 0xC0)
-        assertEquals(0f, LabPbrAdapter.subsurface(false, 65), 1e-5f)
-        assertTrue(LabPbrAdapter.subsurface(false, 255) > 0.99f)
-
-        val metal = LabPbrAdapter.packMaterialArgb(argb(0, 32, 230, 180), hasSpec = true)
-        assertEquals(230, metal and 255)
-        assertTrue((metal ushr 24 and 0xC0) == 0x80)
-        assertEquals(0, metal ushr 24 and 0x3F)
+        assertEquals(0f, LabPbrAdapter.subsurface(65), 1e-5f)
+        assertTrue(LabPbrAdapter.subsurface(255) > 0.99f)
     }
 
     @Test
