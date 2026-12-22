@@ -81,7 +81,7 @@ vec3 decodeMetalF0(uint code, vec3 baseColor) {
         vec3(0.678849, 0.642401, 0.588410),
         vec3(0.962000, 0.949468, 0.922073)
     );
-    return METALS[code - 230u];
+    return METALS[code - 230u] * baseColor;
 }
 
 float wetNoise(vec2 p) {
