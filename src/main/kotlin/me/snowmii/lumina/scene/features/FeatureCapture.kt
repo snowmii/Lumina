@@ -4,17 +4,15 @@ import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
-import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.EmissiveSprites
+import me.snowmii.lumina.materials.TextureMaterials
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.session.LuminaRenderState
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.textures.PatchedTextureSpec
-import me.snowmii.lumina.vk.commands.Rgba8Patch
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.Mesh
 import net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedBlockModelSubmit
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder
@@ -27,6 +25,7 @@ import net.minecraft.client.model.`object`.banner.BannerFlagModel
 import net.minecraft.client.model.`object`.equipment.ShieldModel
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector
 import net.minecraft.client.renderer.RenderPipelines
+import net.minecraft.client.renderer.Sheets
 import net.minecraft.client.renderer.SubmitNodeCollector
 import net.minecraft.client.renderer.block.MovingBlockRenderState
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
@@ -49,14 +48,12 @@ import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.client.renderer.state.OptionsRenderState
 import net.minecraft.client.renderer.state.level.CameraRenderState
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
-import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.model.geometry.ItemQuads
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
-import net.minecraft.server.packs.resources.ResourceManager
 import net.minecraft.util.ARGB
 import net.minecraft.util.FormattedCharSequence
 import net.minecraft.util.LightCoordsUtil
@@ -99,7 +96,9 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         )
     }
 
-    fun forgetMaterials() = materials.clear()
+    fun forgetMaterials() {
+        materials.clear(); shapes.forgetItems()
+    }
 
     fun rendererOf(be: BlockEntity): BlockEntityRenderer<BlockEntity, BlockEntityRenderState>? =
         mc.blockEntityRenderDispatcher.getRenderer<BlockEntity, BlockEntityRenderState>(be)
@@ -198,7 +197,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         return FeatureMaterial(
             texture, layer,
             textureFlags = (if (pipeline in GRAYSCALE_TEXT) TerrainLayout.GRAYSCALE_TEXTURE_FLAG else 0) or
-                if (textures.hasSidecarTextures(texture)) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0,
+                materialFlag(texture),
             topology = topology,
             unlit = unlit,
             unculled = !pipeline.isCull,
@@ -213,39 +212,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         val texture = mc.textureManager.getTexture(location)
         val view = texture.textureView
         if (view.isClosed) return null
-        return if (texture is TextureAtlas) textures.register(view)
-        else textures.register(view, MATERIAL_TEXTURES) { loadMaterialTextures(mc.resourceManager, location, texture) }
-    }
-
-    private fun loadMaterialTextures(
-        resources: ResourceManager, id: Identifier, texture: AbstractTexture,
-    ): (() -> List<PatchedTextureSpec>?)? {
-        if (!BlockAtlasIngest.mayHaveCompanion(resources, id)) return null
-        val w = texture.textureView.getWidth(0)
-        val h = texture.textureView.getHeight(0)
-        if (w <= 0 || h <= 0) return null
-        return {
-            val (normal, specular) = BlockAtlasIngest.loadCompanionPair(resources, id, w, h, w, h)
-            try {
-                if (normal == null && specular == null) null else listOf(
-                    materialTexture(w, h, 0xFF8080FF.toInt()) { x, y -> normal?.image?.getPixel(x, y) ?: 0xFF8080FF.toInt() },
-                    materialTexture(w, h, 0xDAFFFF0A.toInt()) { x, y -> specular?.image?.getPixel(x, y) ?: 0xDAFF000A.toInt() },
-                )
-            } finally {
-                normal?.close(); specular?.close()
-            }
-        }
-    }
-
-    private inline fun materialTexture(w: Int, h: Int, clear: Int, pixel: (Int, Int) -> Int): PatchedTextureSpec {
-        val rgba = ByteArray(w * h * 4)
-        for (y in 0..<h) for (x in 0..<w) {
-            val argb = pixel(x, y)
-            val o = (y * w + x) * 4
-            rgba[o] = (argb ushr 16).toByte(); rgba[o + 1] = (argb ushr 8).toByte()
-            rgba[o + 2] = argb.toByte(); rgba[o + 3] = (argb ushr 24).toByte()
-        }
-        return PatchedTextureSpec(w, h, clear, listOf(Rgba8Patch(0, 0, w, h, rgba)))
+        return if (location in PATTERN_SHEETS) textures.register(view)
+        else textures.register(view, TextureMaterials.TEXTURES) { TextureMaterials.of(mc.resourceManager, location, texture) }
     }
 
     private fun drawModel(root: ModelPart, pose: PoseStack, mapping: UvMapping?, light: Int, overlay: Int, color: Int) {
@@ -262,13 +230,15 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         pose.popPose()
     }
 
+    private fun materialFlag(texture: Int) = if (textures.hasSidecarTextures(texture)) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0
+
     private fun flushPatterns() {
         val surface = patterned ?: return
         patterned = null
-        val texture = if (surface.masks.isEmpty()) null else textures.registerComposite(surface.key(), surface::composite)
+        val texture = textures.registerComposite(surface.key()) { surface.composite(mc.resourceManager) }
         val bottom = surface.base ?: surface.masks.first()
         val layer = if (surface.base != null) TriangleRecord.LAYER_SOLID else TriangleRecord.LAYER_CUTOUT
-        select(if (texture != null) FeatureMaterial(texture, layer) else bottom.material)
+        select(if (texture != null) FeatureMaterial(texture, layer, materialFlag(texture)) else bottom.material)
         @Suppress("UNCHECKED_CAST") (surface.model as Model<Any>).setupAnim(surface.state)
         val pose = PoseStack().also { it.last().set(surface.pose) }
         drawModel(
@@ -466,7 +436,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
 
     private companion object {
         val logger = LoggerFactory.getLogger("lumina-capture")
-        const val MATERIAL_TEXTURES = 2
+        /** Banners and shields are drawn as one flattened texture that carries its own material. */
+        val PATTERN_SHEETS = setOf(Sheets.BANNER_SHEET, Sheets.SHIELD_SHEET)
         const val COLOR_TEXTURE = "Sampler0"
         const val ALPHA_CUTOUT = "ALPHA_CUTOUT"
         const val NAME_TAG_HEIGHT = 0.5

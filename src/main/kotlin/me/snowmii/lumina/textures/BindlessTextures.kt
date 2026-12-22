@@ -53,7 +53,7 @@ import kotlin.collections.sumOf
 import kotlin.collections.toList
 
 internal class PatchedTextureSpec(val width: Int, val height: Int, val clearArgb: Int, val patches: List<Rgba8Patch>)
-internal class CompositeTextureData(val width: Int, val height: Int, val rgba: ByteArray)
+internal class CompositeTextureData(val width: Int, val height: Int, val rgba: ByteArray, val sidecars: List<PatchedTextureSpec>)
 
 internal class AsyncTextureUploader<K : Any>(private val context: VulkanContext, private val executor: Executor) :
     AutoCloseable {
@@ -271,20 +271,7 @@ internal class BindlessTextureRegistry(
             sidecarUploader.enqueue(SidecarKey(view, index), "sidecar slot $index") { device, families ->
                 val specs = task() ?: return@enqueue null
                 check(specs.size == sidecarCount) { "Expected $sidecarCount sidecars, got ${specs.size}" }
-                val staged = ArrayList<StagedRgba8Texture>(specs.size)
-                try {
-                    for (s in specs) staged += stagePatchedRgba8Texture(
-                        device,
-                        families,
-                        s.width,
-                        s.height,
-                        s.clearArgb,
-                        s.patches,
-                    )
-                } catch (failure: Throwable) {
-                    staged.forEach(StagedRgba8Texture::close); throw failure
-                }
-                AsyncTextureUploader.StagedBatch(staged)
+                AsyncTextureUploader.StagedBatch(stageAll(device, families, specs))
             }
         }
         indices[view] = index; sizes.put(index, packSize(view.getWidth(0), view.getHeight(0)))
@@ -298,23 +285,22 @@ internal class BindlessTextureRegistry(
             compositeUploader.enqueue(key, "composite $key") { device, families ->
                 val d = build()
                 if (d.width <= 0 || d.height <= 0) return@enqueue null
-                AsyncTextureUploader.StagedBatch(
-                    listOf(
-                        stagePatchedRgba8Texture(
-                            device,
-                            families,
-                            d.width,
-                            d.height,
-                            0,
-                            listOf(Rgba8Patch(0, 0, d.width, d.height, d.rgba)),
-                        ),
-                    ),
-                    d.width, d.height,
-                )
+                val color = PatchedTextureSpec(d.width, d.height, 0, listOf(Rgba8Patch(0, 0, d.width, d.height, d.rgba)))
+                AsyncTextureUploader.StagedBatch(stageAll(device, families, listOf(color) + d.sidecars), d.width, d.height)
             }
         }
         compositeMisses += key
         return null
+    }
+
+    private fun stageAll(device: VkDevice, families: IntArray?, specs: List<PatchedTextureSpec>): List<StagedRgba8Texture> {
+        val staged = ArrayList<StagedRgba8Texture>(specs.size)
+        try {
+            for (s in specs) staged += stagePatchedRgba8Texture(device, families, s.width, s.height, s.clearArgb, s.patches)
+        } catch (failure: Throwable) {
+            staged.forEach(StagedRgba8Texture::close); throw failure
+        }
+        return staged
     }
 
     fun pollPendingUploads(): IntArray {
@@ -346,10 +332,11 @@ internal class BindlessTextureRegistry(
             onCompleted = { b ->
                 if (!pendingComposites.remove(b.key) || b.key in composites) return@poll false
                 ensureDescriptors(); reclaimIndices()
-                val idx = allocateRun(1)
-                val img = b.images.single()
-                table.writeImage(idx, img.view); sizes.put(idx, packSize(b.width, b.height))
-                composites[b.key] = CachedComposite(idx, img, capture); true
+                val idx = allocateRun(b.images.size)
+                b.images.forEachIndexed { o, img -> table.writeImage(idx + o, img.view) }
+                if (b.images.size > 1) sidecars.put(idx, SidecarSlot(b.images.size - 1, b.images.drop(1)))
+                sizes.put(idx, packSize(b.width, b.height))
+                composites[b.key] = CachedComposite(idx, b.images.first(), capture); true
             },
             onFailed = { pendingComposites.remove(it) },
             isStillWanted = { k -> (k in pendingComposites && k !in composites).also { if (!it) pendingComposites.remove(k) } },
@@ -392,8 +379,9 @@ internal class BindlessTextureRegistry(
             val e = it.next()
             if (e.lastCapture == finished || pinned(e.index)) continue
             it.remove(); retired.add(e.index)
-            retiredRuns.addLast(lastUse to FreeRun(e.index, 1))
-            context.retire(lastUse) { e.texture.close() }
+            val materials = sidecars.remove(e.index)?.images.orEmpty()
+            retiredRuns.addLast(lastUse to FreeRun(e.index, 1 + materials.size))
+            context.retire(lastUse) { e.texture.close(); materials.forEach(GpuImage::close) }
         }
         return if (retired.size == 0) EMPTY else retired.toIntArray()
     }

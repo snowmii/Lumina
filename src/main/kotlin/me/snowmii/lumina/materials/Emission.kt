@@ -26,6 +26,7 @@ import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -44,6 +45,15 @@ internal val SRGB_TO_LINEAR =
 internal class EmissionTexels(val width: Int, val height: Int) {
     val emission = SparseAtlasTexels(width, height, 0)
     val glow = SparseAtlasTexels(width, height, 0)
+}
+
+internal fun writeEmissionTexels(dst: EmissionTexels, ax: Int, ay: Int, fw: Int, fh: Int, glow: ShortArray, authored: Boolean) {
+    val flags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
+    for (y in 0..<fh) for (x in 0..<fw) {
+        val g = glow[y * fw + x].toInt() and 0xFFFF
+        dst.emission[ax + x, ay + y] = if (g != 0) flags or ATLAS_EMISSION_LIT else flags
+        dst.glow[ax + x, ay + y] = g
+    }
 }
 
 internal fun glowTexel(argb: Int, pattern: Float): Int {
@@ -118,18 +128,19 @@ object Emission {
     private val uvScratch = ThreadLocal.withInitial { FloatArray(BakedQuad.VERTEX_COUNT * 2) }
     @Volatile
     private var atlas = EmissionAtlas.EMPTY
+    private val otherAtlases = ConcurrentHashMap<Identifier, EmissionAtlas>()
     val FULL_LEVEL_FACE_RADIANCE: Float = (1.0 / sqrt(2.0)).let { c -> (PI / (4.0 * c * atan(c))).toFloat() }
 
-    internal fun setAtlas(texels: EmissionTexels) {
-        atlas = EmissionAtlas(texels)
+    internal fun setAtlas(texels: EmissionTexels, location: Identifier = TextureAtlas.LOCATION_BLOCKS) {
+        if (location == TextureAtlas.LOCATION_BLOCKS) atlas = EmissionAtlas(texels) else otherAtlases[location] = EmissionAtlas(texels)
     }
 
     internal fun clearAtlas() {
-        atlas = EmissionAtlas.EMPTY; EmissiveSprites.clearRadiances()
+        atlas = EmissionAtlas.EMPTY; otherAtlases.clear(); EmissiveSprites.clearRadiances()
     }
 
-    fun quadEmits(uvs: FloatArray, meshEmission: Int): Boolean {
-        val a = atlas
+    fun quadEmits(uvs: FloatArray, meshEmission: Int): Boolean = quadEmits(atlas, uvs, meshEmission)
+    private fun quadEmits(a: EmissionAtlas, uvs: FloatArray, meshEmission: Int): Boolean {
         if (a.width == 0) return meshEmission > 0
         var masked = false
         a.forEachSample(uvs, a.emission) { s ->
@@ -141,7 +152,8 @@ object Emission {
         return meshEmission > 0 && !masked
     }
 
-    internal fun meanQuadGlow(uvs: FloatArray): Float {
+    internal fun meanQuadGlow(uvs: FloatArray): Float = meanQuadGlow(atlas, uvs)
+    private fun meanQuadGlow(atlas: EmissionAtlas, uvs: FloatArray): Float {
         var sum = 0f
         var count = 0
         atlas.forEachSample(uvs, atlas.glow) { sum += java.lang.Float.float16ToFloat(it.toShort()); count++ }
@@ -168,18 +180,21 @@ object Emission {
         return normalizedRadiance(level, meanQuadGlow(uvs))
     }
 
-    fun bakedQuadRadiance(quad: BakedQuad, level: Int, state: BlockState? = null): Float =
-        spriteRadiance(quad.materialInfo().sprite(), unpackBakedQuadUvs(quad, uvScratch.get()), level, state)
+    /** A model part glows as strongly as its model says, or as the glowing block its sprite belongs to. */
+    fun bakedQuadRadiance(quad: BakedQuad): Float = quad.materialInfo().let {
+        spriteRadiance(
+            it.sprite(), unpackBakedQuadUvs(quad, uvScratch.get()),
+            maxOf(it.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(it.sprite())),
+        )
+    }
 
-    internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray, level: Int, state: BlockState? = null): Float {
-        if (sp.atlasLocation() != TextureAtlas.LOCATION_BLOCKS) return if (level > 0) levelFaceRadiance(level) else 0f
-        if (level > 0) {
-            if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
-                ?.let { return it }
-            if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
-                .takeIf { it > 0f }?.let { return it }
-        } else if (atlas.width == 0) return 0f
-        return if (level <= 0) if (quadEmits(uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f else terrainQuadRadiance(uvs, level)
+    internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray, level: Int): Float {
+        val location = sp.atlasLocation()
+        val sheet = if (location == TextureAtlas.LOCATION_BLOCKS) atlas else otherAtlases[location] ?: EmissionAtlas.EMPTY
+        if (level <= 0) return if (quadEmits(sheet, uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f
+        if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
+            .takeIf { it > 0f }?.let { return it }
+        return normalizedRadiance(level, meanQuadGlow(sheet, uvs))
     }
 
     internal fun unpackBakedQuadUvs(quad: BakedQuad, out: FloatArray): FloatArray = out.also {
@@ -328,7 +343,7 @@ object EmissiveSprites {
         val glowing = EmissiveSpriteRule.emissiveSprites(states, nonEm)
         val emIds = HashSet<Identifier>()
         for (id in 0..<count) if (levels[id] > 0) glowing[id].forEach { emIds += it.contents().name() }
-        BlockAtlasIngest.applyInferredEmissions(emIds)
+        BlockAtlasIngest.applyInferredEmissions(emIds, states.flatMapTo(HashSet()) { st -> st.sprites.map { it.contents().name() } })
         val exEm = IdentityHashMap<TextureAtlasSprite, Int>()
         val exFlux = IdentityHashMap<TextureAtlasSprite, Float>()
         val fluxes = FloatArray(count)

@@ -2,7 +2,6 @@ package me.snowmii.lumina.scene.features
 
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.materials.Emission
-import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
@@ -61,6 +60,8 @@ internal class FeatureShapes {
         cubes.clear(); items.clear()
     }
 
+    fun forgetItems() = items.clear()
+
     fun cube(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
         val byMapping = cubes.getOrPut(cube) { Reference2ObjectOpenHashMap(1) }
         if (byMapping.containsKey(mapping)) return byMapping[mapping]
@@ -87,7 +88,7 @@ internal class FeatureShapes {
         val info = quad.materialInfo()
         ItemKey(
             info.itemRenderType(), info.itemGlintRenderType(), info.itemGlintSpecialRenderType(), info.tintIndex(),
-            Emission.bakedQuadRadiance(quad, EmissiveSprites.exclusiveSpriteEmission(info.sprite())),
+            Emission.bakedQuadRadiance(quad),
         )
     }.map { (key, quads) -> ItemShape(key.plain, key.glint, key.special, key.tint, key.radiance, shapeOf(quads) ?: return null) }
 

@@ -2,10 +2,12 @@ package me.snowmii.lumina.scene.features
 
 import com.mojang.blaze3d.vertex.PoseStack
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
+import me.snowmii.lumina.materials.TextureMaterials
 import me.snowmii.lumina.textures.CompositeTextureData
 import net.minecraft.client.model.Model
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.resources.Identifier
+import net.minecraft.server.packs.resources.ResourceManager
 import kotlin.math.roundToInt
 
 /** The layers vanilla draws on top of each other for one banner or shield, collected so they become one texture. */
@@ -19,9 +21,11 @@ internal class PatternedSurface(
 
     fun key(): Any = listOf(base?.key()) + masks.map(PatternLayer::key)
 
-    /** Copies what the background thread needs; null when a sprite's pixels are gone. */
-    fun composite(): (() -> CompositeTextureData)? {
+    /** Copies what the background thread needs; null when a sprite's pixels are gone. The cloth below gives the material. */
+    fun composite(resources: ResourceManager): (() -> CompositeTextureData)? {
         val layers = listOfNotNull(base) + masks
+        val cloth = layers.first().sprite.contents()
+        val material = TextureMaterials.of(resources, cloth.name(), cloth.width(), cloth.height())
         val pixels = layers.map { (it.sprite.contents() as SpriteContentsAccessor).`lumina$getOriginalImage`()?.pixelsABGR ?: return null }
         val strides = layers.map { (it.sprite.contents() as SpriteContentsAccessor).`lumina$getOriginalImage`()!!.width }
         val widths = layers.map { it.sprite.contents().width() }
@@ -47,7 +51,7 @@ internal class PatternedSurface(
                     rgba[o + 3] = unorm8(out[3])
                 }
             }
-            CompositeTextureData(width, height, rgba)
+            CompositeTextureData(width, height, rgba, material?.invoke().orEmpty())
         }
     }
 

@@ -5,7 +5,6 @@ import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.Emission
-import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
@@ -164,8 +163,7 @@ internal class FeatureSink : VertexConsumer {
     override fun putBakedQuad(pose: PoseStack.Pose, quad: BakedQuad, instance: QuadInstance) {
         if (material == null) return
         finishVertex()
-        val sprite = quad.materialInfo().sprite()
-        quadEmission = Emission.bakedQuadRadiance(quad, EmissiveSprites.exclusiveSpriteEmission(sprite))
+        quadEmission = Emission.bakedQuadRadiance(quad)
         super.putBakedQuad(pose, quad, instance)
         finishVertex()
     }

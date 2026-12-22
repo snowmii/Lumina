@@ -24,6 +24,9 @@ object BlockAtlasIngest {
     private val waterIds =
         setOf("water_still", "water_flow", "water_overlay").mapTo(HashSet()) { Identifier.withDefaultNamespace("block/$it") }
     private val generation = AtomicLong()
+    internal val revision: Long get() = generation.get()
+    @Volatile
+    internal var packGlow = PackGlow.NONE; private set
 
     @Volatile
     var clearGlassTranslucent: Boolean? = null; private set
@@ -60,7 +63,13 @@ object BlockAtlasIngest {
     internal fun loadCompanionPair(resources: ResourceManager, id: Identifier, w: Int, h: Int, fw: Int, fh: Int) =
         loadCompanion(resources, id, "_n", w, h, fw, fh) to loadCompanion(resources, id, "_s", w, h, fw, fh)
 
-    internal class CompanionImage(val image: NativeImage, val packed: Boolean) : AutoCloseable {
+    /** A pack's normal or specular image. Whatever its size was, texels come out in Lumina's own layout. */
+    internal class CompanionImage(private val image: NativeImage, private val packed: Boolean, private val specular: Boolean) : AutoCloseable {
+        operator fun get(x: Int, y: Int): Int {
+            val texel = image.getPixel(x, y)
+            return if (packed) texel else if (specular) LabPbrAdapter.packMaterialArgb(texel, true) else LabPbrAdapter.packNormalAoArgb(texel)
+        }
+
         override fun close() = image.close()
     }
 
@@ -80,7 +89,8 @@ object BlockAtlasIngest {
                 files += id; bases += Identifier.fromNamespaceAndPath(id.namespace, id.path.dropLast(2))
             }
         }
-        companionSpriteIds = bases; companionFileIds = files
+        companionSpriteIds = bases; companionFileIds = files; packGlow = PackGlow.of(resources)
+        Emission.clearAtlas()
         val atlasW = blocks.width()
         val atlasH = blocks.height()
         val maxMip = blocks.mipLevel()
@@ -167,23 +177,27 @@ object BlockAtlasIngest {
         )
     }
 
-    internal fun applyInferredEmissions(emittingSpriteIds: Set<Identifier>) {
+    /** Sprites of light-emitting blocks get their glow from the picture, sprites only items use from the pack's glowing opacities. */
+    internal fun applyInferredEmissions(emittingSpriteIds: Set<Identifier>, blockSpriteIds: Set<Identifier>) {
         val staged = stagedReload ?: return; stagedReload = null
         var inferred = 0
-        if (emittingSpriteIds.isNotEmpty()) {
+        val glowing = staged.pending.filter { (id, sprite) -> id in emittingSpriteIds || sprite.glowsByAlpha && id !in blockSpriteIds }
+        if (glowing.isNotEmpty()) {
             val scratch = ScanScratch()
             val inferScratch = EmissionInferenceScratch()
             val mip = IntArray(4)
             var weights = FloatArray(0)
             var matOut = IntArray(0)
             var extraAnim: ArrayList<IntArray>? = null
-            for (id in emittingSpriteIds) {
-                val sp = staged.pending[id] ?: continue
+            for ((id, sp) in glowing) {
                 val (sw, sh) = loadSpritePixels(staged.resources, id, sp.sprite, sp.fw, sp.fh, scratch)
                 val count = sw * sh; if (count <= 0) continue
                 if (weights.size < count) weights = FloatArray(count); if (matOut.size < count) matOut = IntArray(count)
-                inferEmissionWeights(scratch.base, weights, count, inferScratch)
-                writeEmissionTexels(staged.emission, sp.ax, sp.ay, sp.fw, sp.fh, glowAcrossFrames(scratch.base, weights, sw, sh, sp.fw, sp.fh), false)
+                val authored = id !in emittingSpriteIds
+                if (authored) packGlow.alphasOf(staged.resources, id).let { alphas ->
+                    for (i in 0..<count) weights[i] = if (scratch.base[i] ushr 24 in alphas) 1f else 0f
+                } else inferEmissionWeights(scratch.base, weights, count, inferScratch)
+                writeEmissionTexels(staged.emission, sp.ax, sp.ay, sp.fw, sp.fh, glowAcrossFrames(scratch.base, weights, sw, sh, sp.fw, sp.fh), authored)
                 val baseMat = sp.matPixels?.takeIf { it.size == count }
                 for (i in 0..<count) matOut[i] =
                     withEmissionByte(baseMat?.get(i) ?: DEFAULT_MATERIAL, encodeEmissionByte(weights[i]))
@@ -272,7 +286,7 @@ object BlockAtlasIngest {
     }
 
     fun close() {
-        generation.incrementAndGet(); companionSpriteIds = null; companionFileIds = null; stagedReload = null
+        generation.incrementAndGet(); companionSpriteIds = null; companionFileIds = null; stagedReload = null; packGlow = PackGlow.NONE
         atlas.close(); Emission.clearAtlas(); animatedBounds = emptyList(); reliefSprites = ReliefSpriteTable.EMPTY
         reliefDepth = DEFAULT_FALLBACK_RELIEF_DEPTH; clearGlassTranslucent = null; AtlasAlphaMask.current =
             AtlasAlphaMask.EMPTY; reloadRevision++
@@ -306,6 +320,7 @@ object BlockAtlasIngest {
             ) { px, py -> s.base[py * w + px] }
             if (a in 1..254) translucent = true; alpha[aIdx++] = a.toShort()
         }
+        val glowsByAlpha = packGlow.alphasOf(resources, id).let { alphas -> alphas.isNotEmpty() && (0..<count).any { s.base[it] ushr 24 in alphas } }
         val water = id in waterIds
         val (nSrc, sSrc) = if (!water && !mayHaveCompanion(resources, id)) null to null else loadCompanionPair(
             resources,
@@ -324,7 +339,7 @@ object BlockAtlasIngest {
                 null,
                 ReliefAnalysis.NONE,
                 null,
-                pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, null),
+                pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, null, glowsByAlpha),
             )
             val anim = loadAnim(resources, id, h, fh)
             var maxEm = 0
@@ -332,23 +347,22 @@ object BlockAtlasIngest {
                 val x = i % w
                 val y = i / w
                 s.normal[i] =
-                    nSrc?.let { val p = it.image.getPixel(x, y); if (it.packed) p else LabPbrAdapter.packNormalAoArgb(p) }
-                        ?: DEFAULT_NORMAL_AO
+                    nSrc?.get(x, y) ?: DEFAULT_NORMAL_AO
                 val m =
-                    sSrc?.let { val p = it.image.getPixel(x, y); if (it.packed) p else LabPbrAdapter.packMaterialArgb(p, true) }
-                        ?: DEFAULT_MATERIAL
+                    sSrc?.get(x, y) ?: DEFAULT_MATERIAL
                 s.material[i] = m
                 val em = m ushr 8 and 255
                 if (em != EMISSION_UNMAPPED && em > maxEm) maxEm = em
                 s.weights[i] = if (sSrc != null && em != EMISSION_UNMAPPED) em / EMISSION_AUTHORED_MAX.toFloat() else 0f
             }
+            if (maxEm == 0) for (i in 0..<count) s.material[i] = unmappedEmissionPixel(s.material[i])
             neutralizeTransparentTexels(s.normal, s.material, s.base, count)
             val nChain = buildRawMipChain(s.normal, w, h, fw, fh, maxMip, MaterialMips.NORMAL_AO, mip, nSrc == null, water)
             val mChain = buildRawMipChain(s.material, w, h, fw, fh, maxMip, MaterialMips.LINEAR, mip, sSrc == null, false)
             val relief = if (nSrc != null && !water) analyzeReliefSurface(s.normal, w, fw, fh) else ReliefAnalysis.NONE
             val authoredGlow = if (maxEm > 0) glowAcrossFrames(s.base, s.weights, w, h, fw, fh) else null
             val pending =
-                if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, anim, s.material) else null
+                if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, anim, glowsByAlpha, s.material) else null
             return ScanResult(
                 id,
                 sp,
@@ -375,6 +389,7 @@ object BlockAtlasIngest {
         h: Int,
         count: Int,
         anim: AnimationMetadataSection?,
+        glowsByAlpha: Boolean,
         mat: IntArray? = null,
     ) =
         if (count > 0) (sp.u0 * aw).roundToInt().let { ax ->
@@ -389,6 +404,7 @@ object BlockAtlasIngest {
                 fh,
                 anim ?: loadAnim(res, id, h, fh),
                 mat?.copyOf(count),
+                glowsByAlpha,
             )
         } else null
 
@@ -411,23 +427,6 @@ object BlockAtlasIngest {
             fb?.close()
         }
         return img.width to img.height
-    }
-
-    private fun writeEmissionTexels(
-        dst: EmissionTexels,
-        ax: Int,
-        ay: Int,
-        fw: Int,
-        fh: Int,
-        glow: ShortArray,
-        authored: Boolean,
-    ) {
-        val flags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
-        for (y in 0..<fh) for (x in 0..<fw) {
-            val g = glow[y * fw + x].toInt() and 0xFFFF
-            dst.emission[ax + x, ay + y] = if (g != 0) flags or ATLAS_EMISSION_LIT else flags
-            dst.glow[ax + x, ay + y] = g
-        }
     }
 
     private fun loadAnim(res: ResourceManager, id: Identifier, h: Int, fh: Int): AnimationMetadataSection? =
@@ -538,7 +537,7 @@ object BlockAtlasIngest {
     }
 
     private fun fitCompanion(img: NativeImage, w: Int, h: Int, fw: Int, fh: Int, isSpec: Boolean): CompanionImage? {
-        if (img.width == w && img.height == h) return CompanionImage(img, false)
+        if (img.width == w && img.height == h) return CompanionImage(img, false, isSpec)
         try {
             if (fw % img.width == 0 && fh % img.height == 0 && w % fw == 0 && h % fh == 0) {
                 return CompanionImage(
@@ -550,6 +549,7 @@ object BlockAtlasIngest {
                         )
                     },
                     false,
+                    isSpec,
                 )
             }
             val ss = img.width / w; if (img.width % w == 0 && ss > 1 && img.height == ss * h) return CompanionImage(
@@ -561,6 +561,7 @@ object BlockAtlasIngest {
                     isSpec,
                 ),
                 true,
+                isSpec,
             )
             val fs = img.width / fw; if (img.width % fw == 0 && fs > 1 && img.height == fs * fh && w % fw == 0 && h % fh == 0) {
                 downsample(img, fs, fw, fh, isSpec).use { f ->
@@ -571,6 +572,7 @@ object BlockAtlasIngest {
                             false,
                         ).also { t -> for (y in 0..<h) for (x in 0..<w) t.setPixel(x, y, f.getPixel(x % fw, y % fh)) },
                         true,
+                        isSpec,
                     )
                 }
             }
@@ -601,6 +603,7 @@ object BlockAtlasIngest {
         val fh: Int,
         val anim: AnimationMetadataSection?,
         val matPixels: IntArray?,
+        val glowsByAlpha: Boolean,
         var pbrIndex: Int = -1,
     )
 

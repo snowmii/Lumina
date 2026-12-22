@@ -15,6 +15,7 @@ internal fun encodeEmissionByte(value: Float): Int = (value.coerceIn(0f, 1f) * E
 internal fun withEmissionByte(material: Int, emissionByte: Int): Int =
     (material and 0xFFFF00FF.toInt()) or ((emissionByte and 255) shl 8)
 
+internal fun emissionByte(material: Int): Int = material ushr 8 and 255
 internal fun unmappedEmissionPixel(material: Int): Int = withEmissionByte(material, EMISSION_UNMAPPED)
 
 object LabPbrAdapter {
