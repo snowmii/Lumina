@@ -151,84 +151,82 @@ bool stepInterface(
 vec3 shadowTransmittance(
     vec3 origin, vec3 dir, float maxDist, bool inMedium, bool inWater, bool distant, uint instanceMask
 ) {
-    rayQueryEXT query;
-    rayQueryInitializeEXT(
-        query, sceneTlas,
-        gl_RayFlagsTerminateOnFirstHitEXT | (inMedium ? gl_RayFlagsNoneEXT : gl_RayFlagsCullBackFacingTrianglesEXT),
-        instanceMask, origin, 0.0, dir, maxDist
-    );
-
     vec3 trans = vec3(1.0);
     float waterDist = 0.0;
     int waterCrossings = inWater ? 1 : 0;
 
-    while (rayQueryProceedEXT(query)) {
+    // Rays from air skip back faces, so one that met water goes again for the surfaces it left through.
+    uint facing = inMedium ? gl_RayFlagsNoneEXT : gl_RayFlagsCullBackFacingTrianglesEXT;
+    while (true) {
+        rayQueryEXT query;
+        rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsTerminateOnFirstHitEXT | facing, instanceMask, origin, 0.0, dir, maxDist);
+        while (rayQueryProceedEXT(query)) {
 #ifdef TRACE_PROXIES
-        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
-            if (proxyCandidateT(query, 0.0, maxDist) >= 0.0) requestSection(uint(rayQueryGetIntersectionInstanceIdEXT(query, false)));
-            continue;
-        }
-#endif
-        uint customIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false);
-        bool isFeature = (customIndex & CUSTOM_INDEX_FEATURE_FLAG) != 0u;
-        bool front = rayQueryGetIntersectionFrontFaceEXT(query, false);
-        if (!front && isFeature) continue;
-
-        uint geomIndex = (customIndex & CUSTOM_INDEX_GEOM_MASK) + rayQueryGetIntersectionGeometryIndexEXT(query, false);
-        GeometryInfo geom = geometry[geomIndex];
-        if (geom.recordsAddress == uvec2(0u)) continue;
-
-        TriangleRecord rec = loadTriangleRecord(geom, rayQueryGetIntersectionPrimitiveIndexEXT(query, false));
-        uint flags = rec.uvFlags.w;
-
-        if (isFeature) {
-            uint mf = featureMaterialFlags(flags);
-            vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-            vec4 c = featureColor(rec, mf, featureUv(mf, uv));
-            if ((mf & GEOM_PARTICLE) == 0u && (flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
-                if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
-            } else if (c.a >= ((mf & GEOM_PARTICLE) != 0u ? VISIBLE_ALPHA : CUTOUT_ALPHA)) {
-                rayQueryConfirmIntersectionEXT(query);
-            }
-        } else if ((flags & 3u) != 1u) {
-            vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-            if (front && blockTexel(uv).a >= CUTOUT_ALPHA) rayQueryConfirmIntersectionEXT(query);
-        } else if ((flags & TRI_FLAG_WATER) != 0u) {
-            float t = rayQueryGetIntersectionTEXT(query, false);
-            waterDist += front ? -t : t;
-            waterCrossings += front ? 1 : -1;
-            trans *= 1.0 - dielectricFresnel(abs(dot(dir, decodeOctDirection(rec.frame.x))), 1.0, WATER_IOR);
-        } else {
-            bool submerged = (flags & TRI_FLAG_SUBMERGED) != 0u;
-            if (submerged) {
-                float t = rayQueryGetIntersectionTEXT(query, false);
-                waterDist += front ? t : -t;
-                waterCrossings += front ? -1 : 1;
-            }
-            if (!front) continue;
-            vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-            vec4 texel = blockTexel(uv);
-            if (texel.a > GLASS_OPAQUE_ALPHA) {
-                rayQueryConfirmIntersectionEXT(query);
+            if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+                if (proxyCandidateT(query, 0.0, maxDist) >= 0.0) requestSection(uint(rayQueryGetIntersectionInstanceIdEXT(query, false)));
                 continue;
             }
-            float cosN = abs(dot(dir, decodeOctDirection(rec.frame.x)));
-            float gIor = activeGlassIor();
-            float outsideIor = submerged ? WATER_IOR : 1.0;
-            float eta = outsideIor / gIor;
-            float cosT = sqrt(max(1.0 - (1.0 - cosN * cosN) * eta * eta, 0.25));
-            trans *= glassTint(texel, rec, glassRunBlocks(flags) / cosT);
-            if ((flags & TRI_FLAG_GLASS_SEAM) == 0u) {
-                trans *= 1.0 - slabReflectance(dielectricFresnel(cosN, outsideIor, gIor));
-            }
-        }
-        if (all(equal(trans, vec3(0.0)))) rayQueryTerminateEXT(query);
-    }
+#endif
+            uint customIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(query, false);
+            bool isFeature = (customIndex & CUSTOM_INDEX_FEATURE_FLAG) != 0u;
+            bool front = rayQueryGetIntersectionFrontFaceEXT(query, false);
+            if (!front && isFeature) continue;
 
-    bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-    return blocked
-        ? vec3(0.0)
-        : trans * waterBeerLambert(waterDist + (!distant && waterCrossings > 0 ? maxDist : 0.0));
+            uint geomIndex = (customIndex & CUSTOM_INDEX_GEOM_MASK) + rayQueryGetIntersectionGeometryIndexEXT(query, false);
+            GeometryInfo geom = geometry[geomIndex];
+            if (geom.recordsAddress == uvec2(0u)) continue;
+
+            TriangleRecord rec = loadTriangleRecord(geom, rayQueryGetIntersectionPrimitiveIndexEXT(query, false));
+            uint flags = rec.uvFlags.w;
+
+            if (isFeature) {
+                uint mf = featureMaterialFlags(flags);
+                vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
+                vec4 c = featureColor(rec, mf, featureUv(mf, uv));
+                if ((mf & GEOM_PARTICLE) == 0u && (flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
+                    if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
+                } else if (c.a >= ((mf & GEOM_PARTICLE) != 0u ? VISIBLE_ALPHA : CUTOUT_ALPHA)) {
+                    rayQueryConfirmIntersectionEXT(query);
+                }
+            } else if ((flags & 3u) != 1u) {
+                vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
+                if (front && blockTexel(uv).a >= CUTOUT_ALPHA) rayQueryConfirmIntersectionEXT(query);
+            } else if ((flags & TRI_FLAG_WATER) != 0u) {
+                float t = rayQueryGetIntersectionTEXT(query, false);
+                waterDist += front ? -t : t;
+                waterCrossings += front ? 1 : -1;
+                trans *= 1.0 - dielectricFresnel(abs(dot(dir, decodeOctDirection(rec.frame.x))), 1.0, WATER_IOR);
+            } else {
+                bool submerged = (flags & TRI_FLAG_SUBMERGED) != 0u;
+                if (submerged) {
+                    float t = rayQueryGetIntersectionTEXT(query, false);
+                    waterDist += front ? t : -t;
+                    waterCrossings += front ? -1 : 1;
+                }
+                if (!front) continue;
+                vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
+                vec4 texel = blockTexel(uv);
+                if (texel.a > GLASS_OPAQUE_ALPHA) {
+                    rayQueryConfirmIntersectionEXT(query);
+                    continue;
+                }
+                float cosN = abs(dot(dir, decodeOctDirection(rec.frame.x)));
+                float gIor = activeGlassIor();
+                float outsideIor = submerged ? WATER_IOR : 1.0;
+                float eta = outsideIor / gIor;
+                float cosT = sqrt(max(1.0 - (1.0 - cosN * cosN) * eta * eta, 0.25));
+                trans *= glassTint(texel, rec, glassRunBlocks(flags) / cosT);
+                if ((flags & TRI_FLAG_GLASS_SEAM) == 0u) {
+                    trans *= 1.0 - slabReflectance(dielectricFresnel(cosN, outsideIor, gIor));
+                }
+            }
+            if (all(equal(trans, vec3(0.0)))) rayQueryTerminateEXT(query);
+        }
+        if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
+        if (facing != gl_RayFlagsCullBackFacingTrianglesEXT || waterDist == 0.0) break;
+        facing = gl_RayFlagsCullFrontFacingTrianglesEXT | gl_RayFlagsCullOpaqueEXT;
+    }
+    return trans * waterBeerLambert(waterDist + (!distant && waterCrossings > 0 ? maxDist : 0.0));
 }
 
 #endif

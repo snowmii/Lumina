@@ -2,6 +2,7 @@ package me.snowmii.lumina.session
 
 import me.snowmii.lumina.display.ExposureState
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.terrain.TerrainBlockRules
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
 import net.minecraft.SharedConstants
@@ -42,6 +43,8 @@ object LuminaRenderState {
 
     @JvmStatic
     fun buildingForRays(): Boolean = state.get().buildingForRays
+    @JvmStatic
+    fun buildingWater(): Boolean = state.get().blockState?.let(TerrainBlockRules::isWater) == true
     @JvmStatic
     fun lightEmission(): Int = state.get().lightEmission
     @JvmStatic
