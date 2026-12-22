@@ -6,12 +6,6 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import java.lang.management.ManagementFactory
 
 object FrameInstrumentation {
-    class ZoneStat(val label: String, val ms: Double, val isGpu: Boolean)
-    class TimingReport(
-        val frameMs: Double, val gpuFrameMs: Double, val luminaGpuMs: Double, val allocMbPerFrame: Double,
-        val zones: List<ZoneStat>,
-    )
-
     /** [frame] just ended; [spans] also carries GPU spans of earlier frames, each tagged with its own frame. */
     class FrameSample(val frame: Long, val intervalMs: Double, val allocMb: Double, val spans: List<Profiler.ProfileSpan>)
 
@@ -30,10 +24,7 @@ object FrameInstrumentation {
     private var frameStartNanos = 0L
     private var frameStartAlloc = 0L
     private var frameGpu: Profiler.Scope? = null
-    private var smoothedFrameMs = 0.0
-    private var smoothedAllocMb = 0.0
-    private var latestGpuZones = emptyList<ZoneStat>()
-    private var latestReport: TimingReport? = null
+    private var history = ZoneHistory()
 
     var recorder: ((FrameSample) -> Unit)? = null
 
@@ -44,11 +35,11 @@ object FrameInstrumentation {
 
     fun close() {
         val previous = state ?: return
-        state = null; observing = false; frameGpu = null; openCpu.clear()
+        state = null; observing = false; frameGpu = null; openCpu.clear(); history = ZoneHistory()
         previous.profiler.close()
     }
 
-    fun timingReport(): TimingReport? = latestReport.also { lastObservedNanos = System.nanoTime() }
+    fun timingReport(): ZoneHistory.Report? = history.report.also { lastObservedNanos = System.nanoTime() }
 
     @JvmStatic
     fun beginFrame() {
@@ -58,36 +49,17 @@ object FrameInstrumentation {
         val alloc = allocBean?.currentThreadAllocatedBytes ?: 0L
         val ended = frame++
         active.profiler.advanceFrame(frame)
-        if (observing) publish(
-            FrameSample(
+        if (observing) {
+            val sample = FrameSample(
                 ended, (now - frameStartNanos) * 1e-6, (alloc - frameStartAlloc) / BYTES_PER_MIB,
                 active.profiler.collect().spans,
-            ),
-        )
+            )
+            history.add(sample, now)
+            recorder?.invoke(sample)
+        }
         frameStartNanos = now; frameStartAlloc = alloc
         observing = recorder != null || now - lastObservedNanos < OBSERVE_WINDOW_NANOS
         begin("frame")
-    }
-
-    private fun publish(sample: FrameSample) {
-        fun smooth(old: Double, new: Double) = if (old == 0.0) new else old * 0.9 + new * 0.1
-        smoothedFrameMs = smooth(smoothedFrameMs, sample.intervalMs)
-        smoothedAllocMb = smooth(smoothedAllocMb, sample.allocMb)
-        val (gpu, cpu) = sample.spans.partition { it.domain == Profiler.ProfileSpan.Domain.GPU }
-        if (gpu.isNotEmpty()) latestGpuZones = zoneStats(gpu)
-        fun gpuMs(zone: String) = latestGpuZones.firstOrNull { it.label == zone }?.ms ?: 0.0
-        if (latestReport == null || sample.frame % REPORT_INTERVAL == 0L) latestReport = TimingReport(
-            smoothedFrameMs, gpuMs("frame"), gpuMs("lumina"), smoothedAllocMb,
-            (latestGpuZones + zoneStats(cpu)).sortedByDescending { it.ms }.take(MAX_REPORT_ZONES),
-        )
-        recorder?.invoke(sample)
-    }
-
-    private fun zoneStats(spans: List<Profiler.ProfileSpan>): List<ZoneStat> {
-        val frames = spans.distinctBy { it.frame }.size
-        return spans.groupBy { it.label.name }.map { (name, zone) ->
-            ZoneStat(name, zone.sumOf { it.durationNanos } * 1e-6 / frames, zone[0].domain == Profiler.ProfileSpan.Domain.GPU)
-        }
     }
 
     @JvmStatic
@@ -138,7 +110,5 @@ object FrameInstrumentation {
 
     private const val GPU_SPANS = 1024
     private const val OBSERVE_WINDOW_NANOS = 1_500_000_000L
-    private const val REPORT_INTERVAL = 15L
-    private const val MAX_REPORT_ZONES = 14
     private const val BYTES_PER_MIB = 1024.0 * 1024.0
 }

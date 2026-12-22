@@ -7,6 +7,7 @@ import me.snowmii.lumina.ui.OverlayMouseHandler
 import me.snowmii.lumina.ui.roundedRect
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
+import me.snowmii.lumina.vk.debug.ZoneHistory
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry
@@ -20,34 +21,63 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object DebugOverlays : HudElement, OverlayMouseHandler {
+    private class Row(
+        val text: String,
+        val color: Int = LuminaUi.TEXT,
+        val columns: List<String> = emptyList(),
+        val depth: Int = 0,
+        val foldKey: String? = null,
+        val share: Double = 0.0,
+        val barColor: Int = 0,
+    )
+
     private class Panel(
         val enabled: () -> Boolean,
         var x: Int,
         var y: Int,
         val width: Int,
-        val lines: () -> List<Pair<String, Int>>,
+        val rows: () -> List<Row>,
     ) {
-        var lastHeight = 0
+        private var shown = emptyList<Row>()
+        private var rowHeight = 1
+        private val height get() = PAD * 2 + shown.size * rowHeight
 
-        fun contains(mx: Double, my: Double) = mx >= x && mx < x + width && my >= y && my < y + lastHeight
+        fun contains(mx: Double, my: Double) = mx >= x && mx < x + width && my >= y && my < y + height
+
+        fun foldKeyAt(my: Double): String? = shown.getOrNull(Math.floorDiv((my - y).toInt() - PAD, rowHeight))?.foldKey
 
         fun render(graphics: GuiGraphicsExtractor, font: Font, screenW: Int, screenH: Int) {
-            val rows = lines()
-            val h = PAD * 2 + rows.size * (font.lineHeight + LINE_GAP) - LINE_GAP
+            shown = rows()
+            rowHeight = font.lineHeight + ROW_GAP
             x = x.coerceIn(0, (screenW - width).coerceAtLeast(0))
-            y = y.coerceIn(0, (screenH - h).coerceAtLeast(0))
-            lastHeight = h
-            graphics.roundedRect(x, y, x + width, y + h, LuminaUi.PANEL)
-            var cy = y + PAD
-            for ((text, color) in rows) {
-                graphics.text(font, font.plainSubstrByWidth(text, width - PAD * 2), x + PAD, cy, color, false)
-                cy += font.lineHeight + LINE_GAP
+            y = y.coerceIn(0, (screenH - height).coerceAtLeast(0))
+            graphics.roundedRect(x, y, x + width, y + height, LuminaUi.PANEL)
+            shown.forEachIndexed { i, row -> render(row, y + PAD + i * rowHeight, graphics, font) }
+        }
+
+        private fun render(row: Row, top: Int, graphics: GuiGraphicsExtractor, font: Font) {
+            val left = x + PAD + row.depth * INDENT
+            val right = x + width - PAD
+            val bar = ((right - left) * row.share.coerceIn(0.0, 1.0)).roundToInt()
+            if (bar > 0) graphics.fill(left, top, left + bar, top + rowHeight - 1, row.barColor and 0xFFFFFF or BAR_ALPHA)
+            row.columns.asReversed().forEachIndexed { i, value ->
+                graphics.text(font, value, right - i * COLUMN_WIDTH - font.width(value), top + 1, row.color, false)
             }
+            val label = when (row.foldKey) {
+                null -> row.text
+                in folded -> "\u25B8 ${row.text}"
+                else -> "\u25BE ${row.text}"
+            }
+            val room = right - left - row.columns.size * COLUMN_WIDTH
+            graphics.text(font, font.plainSubstrByWidth(label, room), left + 1, top + 1, row.color, false)
         }
     }
 
-    private val vramPanel = Panel({ LuminaConfig.vramOverlay }, 8, 8, 210, ::vramLines)
-    private val timingPanel = Panel({ LuminaConfig.timingOverlay }, 8, 120, 240, ::timingLines)
+    private val folded = HashSet<String>()
+    private val seen = HashSet<String>()
+
+    private val vramPanel = Panel({ LuminaConfig.vramOverlay }, 8, 8, 210, ::vramRows)
+    private val timingPanel = Panel({ LuminaConfig.timingOverlay }, 226, 8, 250, ::timingRows)
     private val panels = listOf(vramPanel, timingPanel)
 
     private var dragged: Panel? = null
@@ -56,7 +86,7 @@ object DebugOverlays : HudElement, OverlayMouseHandler {
     private var pressX = 0.0
     private var pressY = 0.0
     private var moved = false
-    private var cachedVram: List<Pair<String, Int>> = emptyList()
+    private var cachedVram: List<Row> = emptyList()
     private var cachedVramAt = 0L
 
     fun install() {
@@ -91,54 +121,70 @@ object DebugOverlays : HudElement, OverlayMouseHandler {
         return true
     }
 
-    override fun mouseReleased(): Boolean = (dragged != null).also { dragged = null; moved = false }
+    override fun mouseReleased(): Boolean {
+        val panel = dragged ?: return false
+        if (!moved) panel.foldKeyAt(pressY)?.let { if (!folded.add(it)) folded.remove(it) }
+        dragged = null; moved = false
+        return true
+    }
 
-    private fun vramLines(): List<Pair<String, Int>> {
+    private fun vramRows(): List<Row> {
         val now = System.nanoTime()
         if (now - cachedVramAt < VRAM_REFRESH_NANOS && cachedVram.isNotEmpty()) return cachedVram
         cachedVramAt = now
-        val context = VulkanContext.getCurrent() ?: return listOf("VRAM: unavailable" to LuminaUi.TEXT_DIM)
-        val breakdown = GpuMemoryLedger.breakdown(context.vkDevice) ?: return listOf("VRAM: unavailable" to LuminaUi.TEXT_DIM)
-        val lines = ArrayList<Pair<String, Int>>()
-        lines += String.format(
-            Locale.ROOT,
-            "VRAM  %d / %d MiB",
-            breakdown.usage shr 20,
-            breakdown.budget shr 20,
-        ) to LuminaUi.ACCENT
-        for (g in breakdown.groups) {
-            lines += String.format(Locale.ROOT, "%s: %d MiB", g.name, g.bytes shr 20) to LuminaUi.TEXT
-            for (p in g.parts) lines += String.format(Locale.ROOT, "  %s: %d MiB", p.name, p.bytes shr 20) to LuminaUi.TEXT_DIM
+        val breakdown = VulkanContext.getCurrent()?.let { GpuMemoryLedger.breakdown(it.vkDevice) }
+            ?: return listOf(Row("VRAM: unavailable", LuminaUi.TEXT_DIM))
+        cachedVram = buildList {
+            add(Row("VRAM", LuminaUi.ACCENT, listOf("${breakdown.usage shr 20} / ${breakdown.budget shr 20} MiB")))
+            for (g in breakdown.groups) {
+                add(Row(g.name, columns = listOf("${g.bytes shr 20} MiB")))
+                for (p in g.parts) add(Row(p.name, LuminaUi.TEXT_DIM, listOf("${p.bytes shr 20} MiB"), depth = 1))
+            }
         }
-        cachedVram = lines
-        return lines
+        return cachedVram
     }
 
-    private fun timingLines(): List<Pair<String, Int>> {
-        val r = FrameInstrumentation.timingReport() ?: return listOf("Timing: sampling..." to LuminaUi.TEXT_DIM)
-        val lines = ArrayList<Pair<String, Int>>()
-        lines += String.format(Locale.ROOT, "Timing  %.1f fps  %.2f ms", 1000.0 / r.frameMs, r.frameMs) to LuminaUi.ACCENT
-        Capture.status?.let { lines += it to LuminaUi.ACCENT }
-        if (LuminaConfig.referenceMode) {
-            lines += "Reference ${Lumina.session.referenceSamples()} / ${LuminaConfig.referenceSamples} spp" to LuminaUi.TEXT
+    private fun timingRows(): List<Row> {
+        val report = FrameInstrumentation.timingReport() ?: return listOf(Row("Timing: sampling...", LuminaUi.TEXT_DIM))
+        return buildList {
+            val fps = (1000.0 / report.interval.mean).roundToInt()
+            val color = if (report.gpuBound) GPU_COLOR else LuminaUi.ACCENT
+            add(Row("$fps FPS  ${if (report.gpuBound) "GPU" else "CPU"}-bound", color, listOf("avg", "max"), foldKey = "timing"))
+            Capture.status?.let { add(Row(it, LuminaUi.ACCENT)) }
+            if ("timing" in folded) return@buildList
+            if (LuminaConfig.referenceMode) {
+                add(Row("Reference", columns = listOf("${Lumina.session.referenceSamples()} / ${LuminaConfig.referenceSamples} spp")))
+            }
+            addZone(report.interval, report.interval.mean, LuminaUi.ACCENT)
+            addZone(report.cpuWork, report.interval.mean, LuminaUi.ACCENT)
+            addZone(report.waits, report.interval.mean, LuminaUi.TEXT_DIM)
+            addZone(report.gpu, report.interval.mean, GPU_COLOR)
+            add(Row("${report.allocMb.label} MB", LuminaUi.TEXT_DIM, listOf(format(report.allocMb.mean), format(report.allocMb.max))))
         }
-        lines += String.format(Locale.ROOT, "GPU %.2f ms  Lumina %.2f ms", r.gpuFrameMs, r.luminaGpuMs) to LuminaUi.TEXT
-        lines += String.format(Locale.ROOT, "Alloc %.2f MB/f", r.allocMbPerFrame) to LuminaUi.TEXT_DIM
-        for (z in r.zones) {
-            val tag = if (z.isGpu) "G" else "C"
-            lines += String.format(
-                Locale.ROOT,
-                "%s %-16s %5.2f ms",
-                tag,
-                z.label,
-                z.ms,
-            ) to (if (z.isGpu) LuminaUi.TEXT else LuminaUi.TEXT_DIM)
-        }
-        return lines
     }
+
+    private fun MutableList<Row>.addZone(
+        zone: ZoneHistory.Stat, frameMs: Double, barColor: Int, depth: Int = 0, parentKey: String = "",
+    ) {
+        val key = "$parentKey/${zone.label}".takeIf { zone.children.isNotEmpty() }
+        if (key != null && seen.add(key) && depth > 0) folded += key
+        add(
+            Row(
+                zone.label, if (depth == 0) LuminaUi.TEXT else LuminaUi.TEXT_DIM, listOf(format(zone.mean), format(zone.max)),
+                depth, key, zone.mean / frameMs, barColor,
+            ),
+        )
+        if (key != null && key !in folded) zone.children.forEach { addZone(it, frameMs, barColor, depth + 1, key) }
+    }
+
+    private fun format(value: Double) = String.format(Locale.ROOT, "%.2f", value)
 
     private const val PAD = 6
-    private const val LINE_GAP = 2
+    private const val ROW_GAP = 2
+    private const val INDENT = 8
+    private const val COLUMN_WIDTH = 38
+    private const val BAR_ALPHA = 0x48000000
+    private const val GPU_COLOR = 0xFFFFB454.toInt()
     private const val DRAG_SLOP = 3.0
     private const val VRAM_REFRESH_NANOS = 500_000_000L
 }
