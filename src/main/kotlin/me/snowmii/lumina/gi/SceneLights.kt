@@ -80,7 +80,8 @@ class WorldGrid(private val context: VulkanContext) : AutoCloseable {
 
     companion object {
         const val RESOLVE_GROUP_SIZE = 64
-        const val CELLS = 4096 * 16
+        const val BUCKETS = 4096
+        const val CELLS = BUCKETS * 16
         private const val BITSET_BYTES = (CELLS / 32) * 4
         private const val CELL_BYTES = (8 + 4) + (16 * 4 + 8) + (16 * 12 + 8) + ((32 + 24 + 3) * 4) + (8 + 44)
         const val BYTE_SIZE = 3L * BITSET_BYTES + CELLS.toLong() * CELL_BYTES

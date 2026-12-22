@@ -37,7 +37,9 @@ import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 
 class PathTracer : AutoCloseable {
     private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
-    private enum class WorldGridPhase { BUCKETS, RESIZE, MERGE, MERGE_CHECK_ALL }
+    private enum class WorldGridPhase(val count: Int) {
+        BUCKETS(WorldGrid.BUCKETS), RESIZE(WorldGrid.CELLS), MERGE(WorldGrid.CELLS), MERGE_CHECK_ALL(WorldGrid.CELLS)
+    }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
 
@@ -339,8 +341,9 @@ class PathTracer : AutoCloseable {
                     desc.dispatch(cmd, active.specularMotion, frame.width, frame.height); barrier(cmd)
                 }
                 if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "grid-merge").use {
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.BUCKETS, barrier)
                     val mergePhase =
-                        if (lights?.lightRemovalOrResetRequired == true) WorldGridPhase.MERGE_CHECK_ALL else WorldGridPhase.MERGE
+                        if (lights?.lightRemovalOrResetRequired == false) WorldGridPhase.MERGE else WorldGridPhase.MERGE_CHECK_ALL
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, mergePhase, barrier)
                 }
             }
@@ -438,7 +441,7 @@ class PathTracer : AutoCloseable {
         phase: WorldGridPhase,
         barrier: (VkCommandBuffer) -> Unit,
     ) {
-        desc.dispatchGroups(cmd, pipe, WorldGrid.CELLS / WorldGrid.RESOLVE_GROUP_SIZE, 1, frame, phase.ordinal)
+        desc.dispatchGroups(cmd, pipe, phase.count / WorldGrid.RESOLVE_GROUP_SIZE, 1, frame, phase.ordinal)
         barrier(cmd)
     }
 
