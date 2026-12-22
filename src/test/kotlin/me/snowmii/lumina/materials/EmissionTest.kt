@@ -37,6 +37,12 @@ class EmissionTest {
     }
 
     @Test
+    fun texelsLitOnlyInLaterFramesStillGlow() {
+        val glow = glowAcrossFrames(intArrayOf(WHITE, BLACK, WHITE, WHITE), floatArrayOf(0f, 1f, 1f, 0f), 1, 4, 1, 1)
+        assertEquals(0.25f, java.lang.Float.float16ToFloat(glow.single()), 1e-3f)
+    }
+
+    @Test
     fun fullLevelFaceLightsTheNeighbourCentreToPaperWhite() {
         val steps = 400
         var irradiance = 0.0

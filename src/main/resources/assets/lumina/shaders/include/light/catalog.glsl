@@ -28,6 +28,7 @@ float atF(uint word) { return uintBitsToFloat(at[word]); }
 float atCelestialPower(uint light) { return atF(at[AT_SKY] + light); }
 uint atQuadBase(uint quad) { return at[AT_QUADS] + quad * AT_QUAD_WORDS; }
 float atLightFlux(uint lightBase) { return atF(lightBase + 5u); }
+float atQuadLevel(uint flags) { return unpackHalf2x16(flags).y; }
 uint atLightGeneration(uint lightBase) { return at[lightBase + 4u] & AT_GENERATION_MASK; }
 
 uint atSkyOctant(vec3 d) {

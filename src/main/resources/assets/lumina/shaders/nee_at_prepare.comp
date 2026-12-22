@@ -104,7 +104,7 @@ void bakePixels(uint table, uint lane) {
     uvec2 origin = uvec2(at[b + 2u], at[b + 3u]);
     uint width = at[b + 4u];
     vec4 tint = unpackUnorm4x8(at[b + 5u]);
-    float level = atF(b + 6u);
+    float lit = atF(b + 6u);
     uint count = at[b + 7u];
     uint header = at[AT_PIXELS] + at[b + 8u] * AT_PIXEL_WORDS;
     uint first = header + AT_PIXEL_WORDS;
@@ -130,7 +130,7 @@ void bakePixels(uint table, uint lane) {
 
         vec3 rad = ((texInfo & (1u << 28u)) != 0u && texel.a < CUTOUT_ALPHA)
             ? vec3(0.0)
-            : texelEmission(texel, tint.rgb, emissionStrengthOf(atlasEm, level, 1.0));
+            : texelEmission(texel, tint.rgb, emissionStrengthOf(atlasEm, lit, 1.0));
         uint rgb = atPackRgb9e5(rad);
         uint px = first + i * AT_PIXEL_WORDS;
         at[px] = delta.x | (delta.y << 16u);
@@ -166,7 +166,7 @@ float quadFlux(uint quadIndex) {
     vec3 e1 = vec3(atF(qb + 3u), atF(qb + 4u), atF(qb + 5u));
     vec3 e2 = vec3(atF(qb + 6u), atF(qb + 7u), atF(qb + 8u));
     float pixelFlux = atF(at[AT_PIXELS] + at[qb + 10u] * AT_PIXEL_WORDS + 1u);
-    float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux;
+    float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux * atQuadLevel(at[qb + 11u]);
     return f > 0.0 && !isinf(f) ? f : 0.0;
 }
 

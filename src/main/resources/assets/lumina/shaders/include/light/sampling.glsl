@@ -192,7 +192,7 @@ bool atSampleBlockPoint(
 
     uint pool = at[AT_PIXELS] + q2.z * AT_PIXEL_WORDS;
     uint entries = pool + AT_PIXEL_WORDS;
-    uint pixels = q2.w >> 16u;
+    uint pixels = at[pool];
     float pick = nextFloat(seed);
     uint entry;
     if (pixels <= AT_ALIAS_CAPACITY) {
@@ -200,7 +200,7 @@ bool atSampleBlockPoint(
     } else {
         float pt = atF(pool + 1u);
         if (!(pt > 0.0)) return false;
-        entry = atCdfSearch(entries + 1u, AT_PIXEL_WORDS, at[pool], pick * pt);
+        entry = atCdfSearch(entries + 1u, AT_PIXEL_WORDS, pixels, pick * pt);
     }
 
     uint pxBits = at[entries + entry * AT_PIXEL_WORDS];
@@ -220,7 +220,7 @@ bool atSampleBlockPoint(
     s.direction = d * invD;
     s.distance = dist2 * invD;
     float cosL = -dot(normalize(cross(e1, e2)), s.direction);
-    vec3 rawEm = atUnpackRgb9e5(at[entries + entry * AT_PIXEL_WORDS + 2u]);
+    vec3 rawEm = atUnpackRgb9e5(at[entries + entry * AT_PIXEL_WORDS + 2u]) * atQuadLevel(q2.w);
     float emLum = luminance(rawEm);
     if (!(cosL > 0.0) || !(emLum > 0.0) || !(exposure > 0.0)) return false;
 

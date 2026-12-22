@@ -51,6 +51,20 @@ internal fun glowTexel(argb: Int, pattern: Float): Int {
     return java.lang.Float.floatToFloat16(((argb ushr 24 and 0xFF) / 255f) * peak * pattern).toInt() and 0xFFFF
 }
 
+/** Mean glow of each texel over every frame of a sprite sheet, so a texel lit in any frame counts as an emitter. */
+internal fun glowAcrossFrames(pixels: IntArray, pattern: FloatArray, sheetW: Int, sheetH: Int, w: Int, h: Int): ShortArray {
+    val columns = sheetW / w
+    val rows = sheetH / h
+    return ShortArray(w * h) { texel ->
+        var sum = 0f
+        for (row in 0..<rows) for (column in 0..<columns) {
+            val i = (row * h + texel / w) * sheetW + column * w + texel % w
+            sum += java.lang.Float.float16ToFloat(glowTexel(pixels[i], pattern[i]).toShort())
+        }
+        java.lang.Float.floatToFloat16(sum / (rows * columns))
+    }
+}
+
 internal class ProjectedRadiantFlux {
     private var px = 0f
     private var nx = 0f

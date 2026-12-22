@@ -290,14 +290,14 @@ private data class SpritePixels(
     val width: Int,
     val height: Int,
     val tint: Int,
-    val emission: Float,
+    val lit: Boolean,
     val cutout: Boolean,
 ) {
     val count: Int = Math.multiplyExact(width, height)
     val entries: Int get() = count + 1
     fun bakeAt(t: IntArray, o: Int, pool: Int) {
         t[o] = if (cutout) texture or CUTOUT_TEX else texture; t[o + 1] = size; t[o + 2] = x; t[o + 3] = y
-        t[o + 4] = width; t[o + 5] = tint; t[o + 6] = emission.toRawBits(); t[o + 7] = count; t[o + 8] = pool
+        t[o + 4] = width; t[o + 5] = tint; t[o + 6] = (if (lit) 1f else 0f).toRawBits(); t[o + 7] = count; t[o + 8] = pool
     }
 }
 
@@ -334,7 +334,7 @@ private fun spriteOf(face: EmitterFace, size: Int): SpritePixels? {
         x1 - x0 + 1,
         y1 - y0 + 1,
         face.tint,
-        face.emission,
+        face.emission > 0f,
         face.flags and EmissiveQuads.CUTOUT != 0,
     )
 }
@@ -346,7 +346,7 @@ private fun writeQuad(f: EmitterFace, sp: SpritePixels?, size: Int, t: IntArray,
     if (sp == null) return
     val w = size ushr 16
     val h = size and HALF_MASK
-    t[o + 10] = pool; t[o + 11] = f.flags or HAS_PIXELS or (minOf(sp.count, HALF_MASK) shl 16)
+    t[o + 10] = pool; t[o + 11] = f.flags or HAS_PIXELS or (java.lang.Float.floatToFloat16(if (sp.lit) f.emission else 1f).toInt() shl 16)
     val a = f.uvE1
     val b = f.uvE2
     val det = a.x * b.y - a.y * b.x
@@ -378,7 +378,7 @@ private class SpritePixelTablePool {
     }
 
     fun release(t: Table) {
-        if (--t.refs == 0) {
+        if (--t.refs == 0 && t.animated) {
             tables.remove(t.pixels); animated -= t; nonBlock -= t; added -= t; allocator.free(t.block)
         }
     }

@@ -119,7 +119,6 @@ object BlockAtlasIngest {
                     ReliefAnalysis.NONE,
                     null,
                     null,
-                    null,
                 )
             }
         }.toList()
@@ -140,8 +139,8 @@ object BlockAtlasIngest {
             if (sp.isAnimated || r.pbr?.animation != null) animated += intArrayOf(ax, ay, ax + fw, ay + fh)
             if (r.id == clearGlassId) glass = r.translucent
             var idx = 0; for (y in 0..<fh) for (x in 0..<fw) alphaTexels[ax + x, ay + y] = r.alpha[idx++].toInt() and 0xFFFF
-            if (r.authPx != null && r.authW != null) {
-                writeEmissionTexels(emission, ax, ay, fw, fw, fh, r.authPx, r.authW, true); authoredCount++
+            if (r.authoredGlow != null) {
+                writeEmissionTexels(emission, ax, ay, fw, fh, r.authoredGlow, true); authoredCount++
             } else if (r.pending != null) pending[r.id] = r.pending
             if (r.pbr != null) {
                 r.pending?.pbrIndex = pbrSprites.size
@@ -193,7 +192,7 @@ object BlockAtlasIngest {
                 val count = sw * sh; if (count <= 0) continue
                 if (weights.size < count) weights = FloatArray(count); if (matOut.size < count) matOut = IntArray(count)
                 inferEmissionWeights(scratch.base, weights, count, inferScratch)
-                writeEmissionTexels(staged.emission, sp.ax, sp.ay, sw, sp.fw, sp.fh, scratch.base, weights, false)
+                writeEmissionTexels(staged.emission, sp.ax, sp.ay, sp.fw, sp.fh, glowAcrossFrames(scratch.base, weights, sw, sh, sp.fw, sp.fh), false)
                 val baseMat = sp.matPixels?.takeIf { it.size == count }
                 for (i in 0..<count) matOut[i] =
                     withEmissionByte(baseMat?.get(i) ?: DEFAULT_MATERIAL, encodeEmissionByte(weights[i]))
@@ -334,7 +333,6 @@ object BlockAtlasIngest {
                 null,
                 ReliefAnalysis.NONE,
                 null,
-                null,
                 pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, null),
             )
             val anim = loadAnim(resources, id, h, fh)
@@ -357,22 +355,7 @@ object BlockAtlasIngest {
             val nChain = buildRawMipChain(s.normal, w, h, fw, fh, maxMip, MaterialMips.NORMAL_AO, mip, nSrc == null, water)
             val mChain = buildRawMipChain(s.material, w, h, fw, fh, maxMip, MaterialMips.LINEAR, mip, sSrc == null, false)
             val relief = if (nSrc != null && !water) analyzeReliefSurface(s.normal, w, fw, fh) else ReliefAnalysis.NONE
-            val authPx = if (maxEm > 0) IntArray(fw * fh).also {
-                for (y in 0..<fh) s.base.copyInto(
-                    it,
-                    y * fw,
-                    y * w,
-                    y * w + fw,
-                )
-            } else null
-            val authW = if (maxEm > 0) FloatArray(fw * fh).also {
-                for (y in 0..<fh) s.weights.copyInto(
-                    it,
-                    y * fw,
-                    y * w,
-                    y * w + fw,
-                )
-            } else null
+            val authoredGlow = if (maxEm > 0) glowAcrossFrames(s.base, s.weights, w, h, fw, fh) else null
             val pending =
                 if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, anim, s.material) else null
             return ScanResult(
@@ -382,8 +365,7 @@ object BlockAtlasIngest {
                 translucent,
                 PreparedPbrSprite(id, sp.x, sp.y, (sp.u0 * atlasW - sp.x).roundToInt(), nChain, mChain, anim),
                 relief,
-                authPx,
-                authW,
+                authoredGlow,
                 pending,
             )
         } finally {
@@ -444,19 +426,15 @@ object BlockAtlasIngest {
         dst: EmissionTexels,
         ax: Int,
         ay: Int,
-        sw: Int,
         fw: Int,
         fh: Int,
-        px: IntArray,
-        w: FloatArray,
+        glow: ShortArray,
         authored: Boolean,
     ) {
         val flags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
         for (y in 0..<fh) for (x in 0..<fw) {
-            val i = y * sw + x
-            val g = glowTexel(px[i], w[i])
-            dst.emission[ax + x, ay + y] =
-                flags or if (if (authored) g != 0 else w[i] > 0f && (px[i] ushr 24) > 0) ATLAS_EMISSION_LIT else 0
+            val g = glow[y * fw + x].toInt() and 0xFFFF
+            dst.emission[ax + x, ay + y] = if (g != 0) flags or ATLAS_EMISSION_LIT else flags
             dst.glow[ax + x, ay + y] = g
         }
     }
@@ -642,8 +620,7 @@ object BlockAtlasIngest {
         val translucent: Boolean,
         val pbr: PreparedPbrSprite?,
         val relief: ReliefAnalysis,
-        val authPx: IntArray?,
-        val authW: FloatArray?,
+        val authoredGlow: ShortArray?,
         val pending: PendingSprite?,
     )
 
