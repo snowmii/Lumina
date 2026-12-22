@@ -50,6 +50,21 @@ class LightSamplingVulkanTest {
     }
 
     @Test
+    fun aPushedLampThatLandsIsStillTheSameLight() {
+        val sink = SceneLightSink()
+        val lamp = SectionEmitters(listOf(lamp(LightOwner(LightOwner.Kind.BLOCK, 7L), BlockPos.ZERO)))
+        sink.putMoving(lamp)
+        val pushed = sink.identity()
+        sink.putTerrainSection(0L, lamp)
+        sink.putMoving(SectionEmitters(emptyList()))
+        assertEquals(pushed, sink.identity())
+        assertEquals(1, sink.numbers.slots.active.size)
+        assertTrue(sink.numbers.slots.drainDarkened().isEmpty())
+        sink.removeTerrainSection(0L)
+        assertTrue(sink.numbers.slots.active.isEmpty)
+    }
+
+    @Test
     fun aNumberGivenToAnotherLightIsNotMistakenForTheOldOne() {
         val sink = SceneLightSink()
         val seen = HashMap<Pair<Int, Int>, LightOwner>()

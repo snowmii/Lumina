@@ -131,6 +131,11 @@ class TerrainSections(private val lightSink: LightSink) {
         return old
     }
 
+    /** Built geometry sits at new addresses. */
+    internal fun relocated() {
+        revision++
+    }
+
     internal fun proxyKeys(): LongArray = unmeshed.toLongArray()
 
     internal fun clear(): List<StaticBlas> {

@@ -1,6 +1,7 @@
 package me.snowmii.lumina.scene
 
 import me.snowmii.lumina.scene.terrain.AtlasOpacityRegistry
+import me.snowmii.lumina.scene.terrain.OpacityIndices
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
@@ -13,14 +14,13 @@ class MeshBucket internal constructor(
     val opaqueTriCount: Int,
     val nonOpaqueQuadCount: Int,
     val nonOpaqueTriCount: Int,
-    val opacityIndices: IntArray?,
-    val hasWater: Boolean,
-    val hasCutout: Boolean,
+    opacityRegistry: AtlasOpacityRegistry? = null,
 ) {
     val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
     val recordCount: Int get() = opaqueQuadCount + (opaqueTriCount - opaqueQuadCount * 2) + nonOpaqueQuadCount + (nonOpaqueTriCount - nonOpaqueQuadCount * 2)
     val hasSolid: Boolean get() = opaqueTriCount > 0
     val hasNonOpaque: Boolean get() = nonOpaqueTriCount > 0
+    val opacity: OpacityIndices? = opacityRegistry?.buildIndices(this)
 
     fun recordOffset(tri: Int): Int {
         if (tri < opaqueTriCount) {
@@ -49,7 +49,7 @@ class MeshBucket internal constructor(
     }
 
     companion object {
-        val EMPTY = MeshBucket(FloatArray(0), IntArray(0), 0, 0, 0, 0, null, false, false)
+        val EMPTY = MeshBucket(FloatArray(0), IntArray(0), 0, 0, 0, 0)
     }
 }
 
@@ -57,15 +57,12 @@ class MeshBucketBuilder {
     private val opaque = Part()
     private val nonOpaque = Part()
     private val normal = FloatArray(3)
-    private var hasWater = false
-    private var hasCutout = false
     /** Written where the light's number goes later, so triangles stay attributable until lights are numbered. */
     var ownerOrdinal = 0
     val isEmpty: Boolean get() = opaque.isEmpty && nonOpaque.isEmpty
 
     fun clear() {
         opaque.clear(); nonOpaque.clear()
-        hasWater = false; hasCutout = false
     }
 
     fun addQuad(
@@ -75,8 +72,6 @@ class MeshBucketBuilder {
         overlayOffset: Float = 0f,
     ) {
         val part = if (layer == TriangleRecord.LAYER_SOLID) opaque else nonOpaque
-        if (layer == TriangleRecord.LAYER_CUTOUT) hasCutout = true
-        if (faceFlags and TriangleRecord.FLAG_WATER != 0) hasWater = true
         TriangleRecord.geometricNormal(
             verts[0],
             verts[1],
@@ -239,19 +234,7 @@ class MeshBucketBuilder {
         var rc = 0
         opaque.copyTo(verts, vc, recs, rc).let { (nv, nr) -> vc = nv; rc = nr }
         nonOpaque.copyTo(verts, vc, recs, rc)
-        val bucket = MeshBucket(verts, recs, opaque.quadCount, oTri, nonOpaque.quadCount, nTri, null, hasWater, hasCutout)
-        val omm = if (opacityRegistry != null && hasCutout) opacityRegistry.buildIndices(bucket) else null
-        return if (omm == null) bucket else MeshBucket(
-            verts,
-            recs,
-            opaque.quadCount,
-            oTri,
-            nonOpaque.quadCount,
-            nTri,
-            omm,
-            hasWater,
-            hasCutout,
-        )
+        return MeshBucket(verts, recs, opaque.quadCount, oTri, nonOpaque.quadCount, nTri, opacityRegistry)
     }
 
     private fun addTriangleRaw(

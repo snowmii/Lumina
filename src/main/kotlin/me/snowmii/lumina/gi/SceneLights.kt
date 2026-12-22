@@ -7,6 +7,7 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.scene.EmissiveQuads
 import me.snowmii.lumina.scene.EmitterFace
@@ -105,15 +106,17 @@ internal class BlockAllocator {
 }
 
 /**
- * Numbers for lights. An owner whose light goes dark keeps its number until the space is needed, so whatever learned about
- * that light still knows it when it returns. A number passed to another owner gets a new generation.
+ * Numbers for lights. An owner has one number however many meshes show it, so a pushed block that lands stays the same light.
+ * When its light goes dark it keeps the number until the space is needed, so whatever learned about that light still knows it
+ * when it returns. A number passed to another owner gets a new generation.
  */
 internal class LightSlots(private val firstId: Int, private val limit: Int) {
     val active = IntArrayList()
     private var pos = IntArray(0)
     private var gen = ShortArray(0)
+    private val shownBy = Object2IntOpenHashMap<LightOwner>()
+    private val lit = HashMap<LightOwner, Int>()
     private val dormant = LinkedHashMap<LightOwner, Int>()
-    private val vacant = IntArrayList()
     private val darkened = IntOpenHashSet()
     private val moved = IntOpenHashSet()
     private var used = 0
@@ -121,39 +124,39 @@ internal class LightSlots(private val firstId: Int, private val limit: Int) {
     val end: Int get() = firstId + used
 
     fun allocate(owner: LightOwner): Int {
+        shownBy.addTo(owner, 1)
+        lit[owner]?.let { return firstId + it }
         val slot = dormant.remove(owner)?.also { revived = true } ?: freshSlot()
+        lit[owner] = slot
         val id = firstId + slot
         pos[slot] = active.size; moved.add(active.size); active.add(id); darkened.remove(id)
         return id
     }
 
     private fun freshSlot(): Int {
-        if (!vacant.isEmpty) return vacant.popInt()
         if (used < pos.size) return used++
         val capacity = minOf(maxOf(MIN_CAPACITY, used * 2), limit - firstId)
-        if (!dormant.isEmpty() && (dormant.size > active.size || capacity == used)) {
-            return checkNotNull(dormant.pollFirstEntry()).value.also(::renew)
+        if (dormant.isNotEmpty() && (dormant.size > active.size || capacity == used)) {
+            return checkNotNull(dormant.pollFirstEntry()).value.also { gen[it] = ((gen[it] + 1) and GEN_MASK).toShort() }
         }
         check(capacity > used) { "Light slots exhausted" }
         pos = pos.copyOf(capacity); gen = gen.copyOf(capacity)
         return used++
     }
 
-    private fun renew(slot: Int) {
-        gen[slot] = ((gen[slot] + 1) and GEN_MASK).toShort()
-    }
-
-    fun free(owner: LightOwner, id: Int) {
-        val slot = id - firstId
+    fun free(owner: LightOwner) {
+        if (shownBy.addTo(owner, -1) > 1) return
+        shownBy.removeInt(owner)
+        val slot = checkNotNull(lit.remove(owner)) { "$owner has no light" }
+        val id = firstId + slot
         val p = pos[slot]
-        check(p >= 0) { "Light $id not allocated" }
         val last = active.removeInt(active.size - 1)
         if (p < active.size) {
             active.set(p, last); pos[last - firstId] = p; moved.add(p)
         }
         pos[slot] = -1
         darkened.add(id)
-        dormant.put(owner, slot)?.let { renew(it); vacant.add(it) }
+        dormant[owner] = slot
     }
 
     /** The lights that went dark since the last call. */
@@ -189,7 +192,7 @@ internal class LightArena(private val numbers: LightNumbers) {
         val unclaimed = HashMap<LightOwner, Int>()
         prev?.let { for (i in it.lightIds.indices) unclaimed[it.lights[i].owner] = it.lightIds[i] }
         val kept = arrayOfNulls<Int>(lights.size).also { for (i in lights.indices) it[i] = unclaimed.remove(lights[i].owner) }
-        unclaimed.forEach(numbers.slots::free)
+        unclaimed.keys.forEach(numbers.slots::free)
         val lightIds = IntArray(lights.size) { i -> kept[i] ?: numbers.slots.allocate(lights[i].owner) }
         changed.add(key)
         val block = prev?.mapBlock?.takeIf { lights.size in 1..it.size }
@@ -345,7 +348,6 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     )
 
     private class SectionEntry(
-        val key: Long,
         val index: Int,
         val lights: IntOpenHashSet = IntOpenHashSet(4),
         var block: BlockAllocator.Block? = null,
@@ -546,7 +548,6 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     private fun addToSection(sk: Long, id: Int) {
         val e = sectionEntries[sk] ?: SectionEntry(
-            sk,
             if (freeSectionIndices.isEmpty) sectionEnd++ else freeSectionIndices.popInt(),
         ).also {
             clearedSectionIndices.remove(it.index); sectionEntries.put(sk, it); updateHalo(sk, it.index, true); haloDirty = true

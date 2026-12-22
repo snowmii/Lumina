@@ -124,7 +124,6 @@ data class SurfaceLight(val owner: LightOwner, val origin: BlockPos, val quads: 
 
 class SectionEmitters(val lights: List<SurfaceLight>) {
     companion object {
-        val EMPTY = SectionEmitters(emptyList())
         internal fun collect(anchor: BlockPos, collect: EmitterCollector.() -> Unit): SectionEmitters =
             EmitterCollector(anchor).apply(collect).finish()
     }
@@ -140,7 +139,7 @@ internal class EmitterCollector(private val anchor: BlockPos) {
     private val groups = LinkedHashMap<LightOwner, Group>()
     private val quads = EmissiveQuads()
 
-    /** Triangles name their owner by its place in [owners], counted from 1. Without owners each block owns its own faces. */
+    /** Triangles name their owner by its place in [owners], counted from 1. Without owners [anchor] starts a section and each of its blocks owns its own faces. */
     fun add(mesh: MeshBucket, feature: Boolean, owners: List<LightOwner>? = null) {
         val records = mesh.records
         var tri = 0
@@ -164,7 +163,8 @@ internal class EmitterCollector(private val anchor: BlockPos) {
             quads.clear()
             val texture = if (feature) featureEmitterTexInfo(flags) else EmissiveQuads.TERRAIN_TEX
             if (shared) quads.pair(em, tint, texture, cutout) else quads.lone(em, tint, texture, cutout)
-            val block = quads.faces.firstOrNull()?.block(anchor) ?: continue
+            val face = quads.faces.firstOrNull() ?: continue
+            val block = if (owners == null) face.block(anchor).within(SectionPos.of(anchor)) else face.block(anchor)
             val owner = if (owners == null) LightOwner(LightOwner.Kind.BLOCK, block.asLong())
             else if (material and TerrainLayout.REPEAT_V_FLAG == 0) owners[named - 1]
             else owners[named - 1].copy(part = SectionPos.blockToSectionCoord(block.y))
@@ -173,6 +173,12 @@ internal class EmitterCollector(private val anchor: BlockPos) {
             group.stamps += { TriangleRecord.setEmitterOrdinal(records, rec, it) }
         }
     }
+
+    private fun BlockPos.within(section: SectionPos) = BlockPos(
+        x.coerceIn(section.minBlockX(), section.maxBlockX()),
+        y.coerceIn(section.minBlockY(), section.maxBlockY()),
+        z.coerceIn(section.minBlockZ(), section.maxBlockZ()),
+    )
 
     fun finish() = SectionEmitters(
         groups.entries.mapIndexed { i, (owner, group) ->

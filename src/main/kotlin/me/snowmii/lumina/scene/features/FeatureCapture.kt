@@ -63,6 +63,7 @@ import net.minecraft.util.LightCoordsUtil
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.item.ItemDisplayContext
 import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
 import net.minecraft.world.phys.Vec3
 import net.minecraft.world.phys.shapes.VoxelShape
 import org.joml.Matrix4f
@@ -113,7 +114,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     fun blockEntity(be: BlockEntity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream) {
         if (!be.hasLevel() || !be.type.isValid(be.blockState)) return
         val renderer = rendererOf(be) ?: return
-        capture(renderer, stream, LightOwner(LightOwner.Kind.BLOCK_ENTITY, be.blockPos.asLong())) {
+        val kind = if (be is PistonMovingBlockEntity) LightOwner.Kind.BLOCK else LightOwner.Kind.BLOCK_ENTITY
+        capture(renderer, stream, LightOwner(kind, be.blockPos.asLong())) {
             sink.litBelow = (checkNotNull(be.level).maxY + 1 - originY).toFloat()
             val state = renderer.createRenderState()
             renderer.extractRenderState(be, state, partialTick, camera.pos, null)

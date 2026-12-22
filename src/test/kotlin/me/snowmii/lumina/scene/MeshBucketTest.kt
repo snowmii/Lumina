@@ -29,7 +29,6 @@ class MeshBucketTest {
         assertTrue(mesh.sharedSecond(1))
         assertEquals(TriangleRecord.LAYER_SOLID, mesh.recordFlags(0) and TriangleRecord.LAYER_MASK)
         assertEquals(TriangleRecord.LAYER_CUTOUT, mesh.recordFlags(2) and TriangleRecord.LAYER_MASK)
-        assertTrue(mesh.hasCutout)
     }
 
     @Test
@@ -45,11 +44,10 @@ class MeshBucketTest {
     }
 
     @Test
-    fun tracksWaterFlagAndTranslucentRouting() {
+    fun waterIsNotOpaque() {
         val b = MeshBucketBuilder()
         b.addQuad(unitQuad, unitUv, TriangleRecord.LAYER_TRANSLUCENT, faceFlags = TriangleRecord.FLAG_WATER)
         val mesh = b.build()
-        assertTrue(mesh.hasWater)
         assertEquals(0, mesh.opaqueTriCount)
         assertEquals(2, mesh.nonOpaqueTriCount)
         assertEquals(TriangleRecord.LAYER_TRANSLUCENT, mesh.recordFlags(0) and TriangleRecord.LAYER_MASK)

@@ -59,14 +59,14 @@ class OpacityMicromapVulkanTest {
         val ommScratch = DeviceBuffer.createDeviceLocal(ctx.vkDevice, maxOf(1L, ommSizes.scratchBytes), VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)
         val idxBytes = mesh.nonOpaqueTriCount.toLong() * 4L
         val idxStage = DeviceBuffer.createStaging(ctx.vkDevice, idxBytes)
-        idxStage.mapped().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(mesh.opacityIndices!!)
+        idxStage.mapped().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(mesh.opacity!!.values)
         val idxBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, idxBytes, AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)
         val posBytes = mesh.triangleCount.toLong() * TerrainLayout.TRIANGLE_VERTEX_BYTES
         val posStage = DeviceBuffer.createStaging(ctx.vkDevice, posBytes)
         mesh.writePositions(posStage.mapped().order(ByteOrder.LITTLE_ENDIAN))
         val posBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, posBytes, AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)
 
-        val ext = OpacityMicromapData.attach(snap.levelUsage, idxBuf.deviceAddress(ctx.vkDevice), omm)
+        val ext = OpacityMicromapData.attach(mesh.opacity!!.levelUsage, idxBuf.deviceAddress(ctx.vkDevice), omm.handle, cutoutGeometry = 0)
         val ranges = listOf(object : TriangleRange { override val triangleCount = mesh.nonOpaqueTriCount; override val opaque = false })
         val blasFlags = AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
         val blasSizes = MemoryStack.create(triangleBlasSizingStackBytes(1)).let { s ->

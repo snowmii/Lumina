@@ -188,6 +188,7 @@ class SceneAccel internal constructor(
             )
         }
 
+        if (blasManager.compact(cmd, completed)) sections.relocated()
         val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, dynamic) }
         return if (built) bindingsFor(context) else null
     }

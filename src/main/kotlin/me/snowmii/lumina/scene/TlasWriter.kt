@@ -48,7 +48,7 @@ internal object SlotRowWriter {
             out, blockX, blockY, blockZ,
             (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or ((mask and 0xFF) shl 24) or
                 if (blas.feature) TerrainLayout.CUSTOM_INDEX_FEATURE_FLAG else 0,
-            blas.deviceAddress, g0Addr, blas.lightBase, g0 or indexed, g1Addr, blas.lightBase, g1 or indexed, blas.geomCount,
+            blas.built.deviceAddress, g0Addr, blas.lightBase, g0 or indexed, g1Addr, blas.lightBase, g1 or indexed, blas.geomCount,
         )
     }
 

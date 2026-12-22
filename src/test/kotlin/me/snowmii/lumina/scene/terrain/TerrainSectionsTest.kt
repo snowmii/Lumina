@@ -1,6 +1,7 @@
 package me.snowmii.lumina.scene.terrain
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
+import me.snowmii.lumina.scene.BuiltBlas
 import me.snowmii.lumina.scene.NoOpLightSink
 import me.snowmii.lumina.scene.StaticBlas
 import net.minecraft.core.BlockPos
@@ -11,6 +12,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class TerrainSectionsTest {
+    private fun solidBlas() = StaticBlas(BuiltBlas(0, 0, 0, emptyList()), 0, 1, 0, 0, 1, true, false, 0, false, emptyList())
+
     private fun distance(key: Long) = SectionPos.x(key) * SectionPos.x(key) + SectionPos.y(key) * SectionPos.y(key) +
         SectionPos.z(key) * SectionPos.z(key)
 
@@ -46,7 +49,7 @@ class TerrainSectionsTest {
     fun editedSectionKeepsItsGeometryUntilTheNewMeshLands() {
         val sections = TerrainSections(NoOpLightSink)
         val key = SectionPos.asLong(0, 0, 0)
-        val old = StaticBlas(0, 0, 0, 1, 0, 0, 0, 1, true, false, 0, false, emptyList())
+        val old = solidBlas()
         sections.load(key, onlyAir = false)
         val first = sections.takeRequestToken(key)
         assertEquals(listOf(key), sections.proxyKeys().toList())
@@ -71,7 +74,7 @@ class TerrainSectionsTest {
         for (key in listOf(built, meshing, waiting)) sections.load(key, onlyAir = false)
         sections.load(air, onlyAir = true)
         for (key in listOf(built, meshing)) sections.takeRequestToken(key)
-        sections.install(built, StaticBlas(0, 0, 0, 1, 0, 0, 0, 1, true, false, 0, false, emptyList()), 0)
+        sections.install(built, solidBlas(), 0)
 
         sections.remeshAll()
         assertEquals(listOf(built, meshing, waiting), sections.nextToMesh(0, 0, 0, 16) { true }.toList())

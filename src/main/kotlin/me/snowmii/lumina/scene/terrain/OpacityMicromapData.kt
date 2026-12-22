@@ -15,14 +15,29 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log2
+import kotlin.math.roundToInt
 
 data class UvTriangle(val u0: Float, val v0: Float, val u1: Float, val v1: Float, val u2: Float, val v2: Float) {
     fun values() = floatArrayOf(u0, v0, u1, v1, u2, v2)
 }
 
-internal class OpacityLayout(val indexBufferOffset: Long, val bytes: Long, val triangleCount: Int) {
-    companion object {
-        fun of(triangles: Int): OpacityLayout = OpacityLayout(0L, triangles.toLong() * Int.SIZE_BYTES, triangles)
+/** For each cutout triangle of a mesh, its picture in [registry] or one of the uniform states. */
+class OpacityIndices internal constructor(
+    internal val registry: AtlasOpacityRegistry, val values: IntArray, internal val levelUsage: IntArray, internal val highest: Int,
+)
+
+/** The pictures of a registry on the GPU, alive until the last geometry using them is closed. */
+internal class SharedMicromap(val registry: AtlasOpacityRegistry, val triangleCount: Int, private val micromap: OpacityMicromap) {
+    val handle: Long get() = micromap.handle
+    private var users = 1
+
+    fun retain(): AutoCloseable {
+        users++
+        return AutoCloseable(::release)
+    }
+
+    fun release() {
+        if (--users == 0) micromap.close()
     }
 }
 
@@ -75,34 +90,29 @@ class AtlasOpacityRegistry internal constructor(private val mask: AtlasAlphaMask
     }
 
     internal fun snapshot(): AtlasOpacitySnapshot = synchronized(this) { AtlasOpacitySnapshot(ArrayList(triangles), maxLevel) }
-    internal fun buildIndices(mesh: MeshBucket): IntArray? {
-        if (mesh.nonOpaqueTriCount == 0) return null
-        val out = IntArray(mesh.nonOpaqueTriCount)
-        var anyMixed = false
-        for (i in 0..<mesh.nonOpaqueTriCount) {
+    /** Null unless some triangle has a picture: the driver faults on geometry that only has uniform states. */
+    internal fun buildIndices(mesh: MeshBucket): OpacityIndices? {
+        val values = IntArray(mesh.nonOpaqueTriCount)
+        val usage = IntArray(maxLevel + 1)
+        for (i in values.indices) {
             val tri = mesh.opaqueTriCount + i
             val rec = mesh.recordOffset(tri)
-            val layer = TriangleRecord.flags(mesh.records, rec) and TriangleRecord.LAYER_MASK
-            if (layer != TriangleRecord.LAYER_CUTOUT) {
-                out[i] = OpacityMicromapData.UNKNOWN; continue
+            val flags = TriangleRecord.flags(mesh.records, rec)
+            if (flags and TriangleRecord.LAYER_MASK != TriangleRecord.LAYER_CUTOUT || flags and TriangleRecord.FLAG_SUBMERGED != 0) {
+                values[i] = OpacityMicromapData.UNKNOWN; continue
             }
-            val sh = mesh.sharedSecond(tri)
-            val uv0 = TriangleRecord.packedUv(mesh.records, rec, 0, sh)
-            val uv1 = TriangleRecord.packedUv(mesh.records, rec, 1, sh)
-            val uv2 = TriangleRecord.packedUv(mesh.records, rec, 2, sh)
-            val e = lookup(
+            val shared = mesh.sharedSecond(tri)
+            val (a, b, c) = (0..2).map { TriangleRecord.packedUv(mesh.records, rec, it, shared) }
+            val entry = lookup(
                 UvTriangle(
-                    TriangleRecord.u(uv0),
-                    TriangleRecord.v(uv0),
-                    TriangleRecord.u(uv1),
-                    TriangleRecord.v(uv1),
-                    TriangleRecord.u(uv2),
-                    TriangleRecord.v(uv2),
+                    TriangleRecord.u(a), TriangleRecord.v(a), TriangleRecord.u(b), TriangleRecord.v(b), TriangleRecord.u(c), TriangleRecord.v(c),
                 ),
             )
-            out[i] = e.index; if (e.index >= 0) anyMixed = true
+            values[i] = entry.index
+            if (entry.index >= 0) usage[entry.level]++
         }
-        return if (anyMixed) out else out
+        val highest = values.maxOrNull() ?: OpacityMicromapData.UNKNOWN
+        return if (highest >= 0) OpacityIndices(this, values, usage, highest) else null
     }
 
     companion object {
@@ -121,104 +131,79 @@ object OpacityMicromapData {
     private const val STATE_TRANSPARENT = 0
     private const val STATE_OPAQUE = 1
     private const val STATE_UNKNOWN = 2
-    private const val STATE_MIXED = 3
+    private const val STATES_PER_BYTE = 4
     private const val ALPHA_CUTOFF = 128
 
+    /** One small triangle per texel along the longest side. */
     fun levelFor(mask: AtlasAlphaMask, uvs: FloatArray, maxLevel: Int): Int {
-        if (mask.width <= 0 || mask.height <= 0 || maxLevel <= 0) return 0
         val uSpan = (maxOf(uvs[0], uvs[2], uvs[4]) - minOf(uvs[0], uvs[2], uvs[4])) * mask.width
         val vSpan = (maxOf(uvs[1], uvs[3], uvs[5]) - minOf(uvs[1], uvs[3], uvs[5])) * mask.height
-        val span = maxOf(uSpan, vSpan)
-        return if (span <= 1f) 0 else ceil(log2(span.toDouble())).toInt().coerceIn(0, maxLevel)
+        val texels = maxOf(uSpan, vSpan).roundToInt()
+        return ceil(log2(maxOf(texels, 1).toDouble())).toInt().coerceIn(1, maxLevel)
     }
 
-    fun levelOf(data: ByteArray): Int {
-        val states = data.size * 4
-        return if (states <= 1) 0 else Integer.numberOfTrailingZeros(states) / 2
-    }
+    fun levelOf(data: ByteArray): Int = Integer.numberOfTrailingZeros(data.size * STATES_PER_BYTE) / 2
+
+    fun stateAt(data: ByteArray, index: Int): Int = (data[index / STATES_PER_BYTE].toInt() ushr (index % STATES_PER_BYTE * 2)) and 3
 
     fun uniformState(data: ByteArray): Int {
-        val first = data[0].toInt() and 3
-        if (first == STATE_MIXED) return -1
-        for (i in 0..<data.size * 4) if (((data[i ushr 2].toInt() ushr ((i and 3) * 2)) and 3) != first) return -1
-        return first
+        val first = stateAt(data, 0)
+        return if ((1..<data.size * STATES_PER_BYTE).all { stateAt(data, it) == first }) first else -1
     }
 
+    /** The state of each small triangle: one of its texels being different, or animated, leaves the choice to the shader. */
     fun bakeTriangle(mask: AtlasAlphaMask, uvs: FloatArray, level: Int): ByteArray {
-        val count = 1 shl (level * 2)
-        val out = ByteArray(maxOf(1, (count + 3) / 4))
-        for (micro in 0..<count) {
-            val state = sampleMicro(mask, uvs, level, micro)
-            out[micro ushr 2] = (out[micro ushr 2].toInt() or (state shl ((micro and 3) * 2))).toByte()
-        }
-        return out
-    }
-
-    fun attach(levelCounts: IntArray, indicesAddress: Long, micromap: OpacityMicromap): TriangleExtension =
-        TriangleExtension { stack, triangles, _, _ ->
-            triangles.attachOpacityMicromap(
-                stack,
-                levelCounts,
-                micromap.handle,
-                indicesAddress,
+        val n = 1 shl level
+        val data = ByteArray(n * n / STATES_PER_BYTE)
+        for (y in 0..<n) for (x in 0..<n - y) for (upper in listOf(false, true)) {
+            if (upper && x + y == n - 1) continue
+            val near = if (upper) 1 else 0
+            val index = microtriangleIndex(x, y, upper, level)
+            val state = stateWithin(
+                mask,
+                texels(uvs, 0, mask.width, n, intArrayOf(x + near, x + 1, x), intArrayOf(y + near, y, y + 1)),
+                texels(uvs, 1, mask.height, n, intArrayOf(x + near, x + 1, x), intArrayOf(y + near, y, y + 1)),
             )
+            data[index / STATES_PER_BYTE] = (data[index / STATES_PER_BYTE].toInt() or (state shl (index % STATES_PER_BYTE * 2))).toByte()
         }
-
-    private fun sampleMicro(mask: AtlasAlphaMask, uvs: FloatArray, level: Int, micro: Int): Int {
-        var b0u = 0f
-        var b0v = 0f
-        var b1u = 1f
-        var b1v = 0f
-        var b2u = 0f
-        var b2v = 1f
-        for (s in level - 1 downTo 0) {
-            val q = (micro ushr (s * 2)) and 3
-            val m01u = (b0u + b1u) * 0.5f
-            val m01v = (b0v + b1v) * 0.5f
-            val m12u = (b1u + b2u) * 0.5f
-            val m12v = (b1v + b2v) * 0.5f
-            val m20u = (b2u + b0u) * 0.5f
-            val m20v = (b2v + b0v) * 0.5f
-            when (q) {
-                0 -> {
-                    b1u = m01u; b1v = m01v; b2u = m20u; b2v = m20v
-                }
-
-                1 -> {
-                    b0u = m01u; b0v = m01v; b2u = m12u; b2v = m12v
-                }
-
-                2 -> {
-                    b0u = m20u; b0v = m20v; b1u = m12u; b1v = m12v
-                }
-
-                else -> {
-                    b0u = m12u; b0v = m12v; b1u = m20u; b1v = m20v; b2u = m01u; b2v = m01v
-                }
-            }
-        }
-        val uA = uvs[0] + (uvs[2] - uvs[0]) * b0u + (uvs[4] - uvs[0]) * b0v
-        val vA = uvs[1] + (uvs[3] - uvs[1]) * b0u + (uvs[5] - uvs[1]) * b0v
-        val uB = uvs[0] + (uvs[2] - uvs[0]) * b1u + (uvs[4] - uvs[0]) * b1v
-        val vB = uvs[1] + (uvs[3] - uvs[1]) * b1u + (uvs[5] - uvs[1]) * b1v
-        val uC = uvs[0] + (uvs[2] - uvs[0]) * b2u + (uvs[4] - uvs[0]) * b2v
-        val vC = uvs[1] + (uvs[3] - uvs[1]) * b2u + (uvs[5] - uvs[1]) * b2v
-        val x0 = floor(minOf(uA, uB, uC) * mask.width).toInt().coerceIn(0, maxOf(0, mask.width - 1))
-        val x1 = floor(maxOf(uA, uB, uC) * mask.width).toInt().coerceIn(0, maxOf(0, mask.width - 1))
-        val y0 = floor(minOf(vA, vB, vC) * mask.height).toInt().coerceIn(0, maxOf(0, mask.height - 1))
-        val y1 = floor(maxOf(vA, vB, vC) * mask.height).toInt().coerceIn(0, maxOf(0, mask.height - 1))
-        var anyOp = false
-        var anyTr = false
-        var anyDyn = false
-        for (y in y0..y1) for (x in x0..x1) {
-            val op = mask.opacity(x, y)
-            when {
-                op == AtlasAlphaMask.DYNAMIC_ALPHA -> anyDyn = true; op >= ALPHA_CUTOFF -> anyOp = true; else -> anyTr = true
-            }
-            if (anyDyn) return STATE_UNKNOWN
-        }
-        return when {
-            anyOp && anyTr -> STATE_MIXED; anyOp -> STATE_OPAQUE; anyTr -> STATE_TRANSPARENT; else -> STATE_UNKNOWN
-        }
+        return data
     }
+
+    private fun texels(uvs: FloatArray, axis: Int, size: Int, n: Int, bs: IntArray, cs: IntArray): IntRange {
+        val at = bs.indices.map { i ->
+            (uvs[axis] + (uvs[2 + axis] - uvs[axis]) * bs[i] / n + (uvs[4 + axis] - uvs[axis]) * cs[i] / n) * size
+        }
+        return floor(at.min()).toInt().coerceIn(0, maxOf(0, size - 1))..floor(at.max()).toInt().coerceIn(0, maxOf(0, size - 1))
+    }
+
+    private fun stateWithin(mask: AtlasAlphaMask, us: IntRange, vs: IntRange): Int {
+        var opaque = false
+        var transparent = false
+        for (v in vs) for (u in us) {
+            val opacity = mask.opacity(u, v)
+            if (opacity == AtlasAlphaMask.DYNAMIC_ALPHA) return STATE_UNKNOWN
+            if (opacity >= ALPHA_CUTOFF) opaque = true else transparent = true
+            if (opaque && transparent) return STATE_UNKNOWN
+        }
+        return if (opaque) STATE_OPAQUE else STATE_TRANSPARENT
+    }
+
+    /** Integer-grid form of the order in VK_EXT_opacity_micromap, "Micromap barycentric to space filling curve". */
+    private fun microtriangleIndex(x: Int, y: Int, upper: Boolean, level: Int): Int {
+        val w = (x + y).inv() - if (upper) 1 else 0
+        val low = (x xor w).inv() and ((1 shl level) - 1)
+        val both = (x xor y) and low
+        var parity = both
+        for (shift in intArrayOf(1, 2, 4, 8)) parity = parity xor (parity ushr shift)
+        val high = ((parity xor x) and low.inv()) or both
+        return spreadBits(low) or (spreadBits(high) shl 1)
+    }
+
+    private fun spreadBits(bits: Int): Int = (0..<Short.SIZE_BITS).fold(0) { out, bit -> out or (((bits ushr bit) and 1) shl (bit * 2)) }
+
+    /** Cutout triangles are the last geometry of a mesh. */
+    fun attach(levelCounts: IntArray, indicesAddress: Long, micromap: Long, cutoutGeometry: Int): TriangleExtension =
+        TriangleExtension { stack, triangles, geometry, _ ->
+            if (geometry == cutoutGeometry) triangles.attachOpacityMicromap(stack, levelCounts, micromap, indicesAddress)
+        }
 }

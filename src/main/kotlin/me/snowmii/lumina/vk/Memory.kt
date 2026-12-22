@@ -8,8 +8,8 @@ import org.lwjgl.util.vma.VmaAllocationInfo
 import org.lwjgl.util.vma.VmaAllocatorCreateInfo
 import org.lwjgl.util.vma.VmaBudget
 import org.lwjgl.util.vma.VmaPoolCreateInfo
-import org.lwjgl.util.vma.VmaStatistics
 import org.lwjgl.util.vma.VmaVulkanFunctions
+import org.lwjgl.vulkan.EXTOpacityMicromap
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkBufferCreateInfo
@@ -266,7 +266,7 @@ class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (
 class UploadArenas(device: VkDevice, sharedQueueFamilies: IntArray? = null) : AutoCloseable {
     val staging = FrameArena({ DeviceBuffer.createStaging(device, it) }, { 0L })
     val scratch = FrameArena(
-        { DeviceBuffer.createDeviceLocal(device, it, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, sharedQueueFamilies) },
+        { DeviceBuffer.createDeviceLocal(device, it, SCRATCH_USAGE, true, sharedQueueFamilies) },
         { it.deviceAddress(device) },
     )
     fun seal(token: CompletionToken) {
@@ -279,6 +279,11 @@ class UploadArenas(device: VkDevice, sharedQueueFamilies: IntArray? = null) : Au
 
     override fun close() {
         staging.close(); scratch.close()
+    }
+
+    private companion object {
+        const val SCRATCH_USAGE =
+            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
     }
 }
 
@@ -314,11 +319,6 @@ class GpuBufferPool(
     fun allocate(size: Long, alignment: Long = 1L): Slice {
         require(size > 0L && alignment <= minAlignment)
         return Slice(DeviceBuffer.createInPool(device, size, usage, pool, true, sharedQueueFamilies)).also { liveSlices++ }
-    }
-
-    internal fun memorySummary(): String = withStack { s ->
-        VmaStatistics.calloc(s).also { Vma.vmaGetPoolStatistics(vma, pool, it) }
-            .let { "${it.allocationBytes() shr 20}/${it.blockBytes() shr 20} MiB (${it.blockCount()} blocks)" }
     }
 
     override fun close() {
