@@ -38,7 +38,7 @@ import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 class PathTracer : AutoCloseable {
     private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
     private enum class WorldGridPhase(val count: Int) {
-        BUCKETS(WorldGrid.BUCKETS), RESIZE(WorldGrid.CELLS), MERGE(WorldGrid.CELLS), MERGE_CHECK_ALL(WorldGrid.CELLS)
+        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), MERGE_CHECK_ALL(SurfaceCells.CELLS)
     }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
@@ -47,6 +47,7 @@ class PathTracer : AutoCloseable {
         val sky = descriptors.createCompute("assets/lumina/shaders/sky_cache_build.spv")
         val neeAtPrepare = descriptors.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
         val worldGridResolve = descriptors.createCompute("assets/lumina/shaders/world_grid_resolve.spv")
+        val irradianceCacheUpdate = descriptors.createCompute("assets/lumina/shaders/irradiance_cache_update.spv")
         val specularMotion = descriptors.createCompute("assets/lumina/shaders/path_specular_motion.spv")
         val camera = WaveStep(
             descriptors.createCompute("assets/lumina/shaders/path_camera.spv"),
@@ -63,7 +64,7 @@ class PathTracer : AutoCloseable {
             "true",
         ) != "false" && System.getenv("LUMINA_SER") != "0"
         val rt: RayGenPipeline = descriptors.createRayGen(selectBounceShader(serActive), RT_SPEC_MASK)
-        val standalone = listOf(sky, neeAtPrepare, worldGridResolve, specularMotion)
+        val standalone = listOf(sky, neeAtPrepare, worldGridResolve, irradianceCacheUpdate, specularMotion)
         val steps = listOf(camera, primary, shadow, resolve)
 
         fun ensureCompiled(spec: Int) {
@@ -193,13 +194,15 @@ class PathTracer : AutoCloseable {
             extraStorageMap[PathTraceLayout.PROXY_REQUEST_BINDING] =
                 StorageBufferBinding(accel.proxyRequestBufferHandle, 0L, accel.proxyRequestSizeBytes)
             extraStorageMap[PathTraceLayout.SKY_CACHE_BINDING] = StorageBufferBinding(st.skyCache.handle())
-            extraStorageMap[PathTraceLayout.WORLD_GRID_BINDING] = StorageBufferBinding(st.worldGrid.handle())
+            extraStorageMap[PathTraceLayout.WORLD_GRID_BINDING] = StorageBufferBinding(st.worldGrid.handle)
+            extraStorageMap[PathTraceLayout.IRRADIANCE_CACHE_BINDING] = StorageBufferBinding(st.irradianceCache.handle)
             extraStorageMap[PathTraceLayout.PRIMARY_HIT_BINDING] =
                 StorageBufferBinding(st.primaryHits(frame.width, frame.height))
             extraStorageMap[PathTraceLayout.STEP_TIMING_BINDING] =
                 StorageBufferBinding(st.bounceSteps?.handle() ?: st.unusedStorage.handle())
             if (!refComplete && accel.hasProxies) accel.clearProxyRequests(cmd)
             st.worldGrid.prepare(cmd)
+            st.irradianceCache.prepare(cmd)
             st.bounceSteps?.clearOnce(cmd)
             extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] =
                 StorageBufferBinding(
@@ -346,6 +349,12 @@ class PathTracer : AutoCloseable {
                         if (lights?.lightRemovalOrResetRequired == false) WorldGridPhase.MERGE else WorldGridPhase.MERGE_CHECK_ALL
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, mergePhase, barrier)
                 }
+                if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
+                    desc.dispatchGroups(
+                        cmd, active.irradianceCacheUpdate, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, st.irradianceCache.frame,
+                    )
+                    barrier(cmd)
+                }
             }
             st.bounceSteps?.record(cmd)
             if (radianceRequested && radianceReadback == null) {
@@ -441,7 +450,7 @@ class PathTracer : AutoCloseable {
         phase: WorldGridPhase,
         barrier: (VkCommandBuffer) -> Unit,
     ) {
-        desc.dispatchGroups(cmd, pipe, phase.count / WorldGrid.RESOLVE_GROUP_SIZE, 1, frame, phase.ordinal)
+        desc.dispatchGroups(cmd, pipe, phase.count / SurfaceCells.GROUP_SIZE, 1, frame, phase.ordinal)
         barrier(cmd)
     }
 

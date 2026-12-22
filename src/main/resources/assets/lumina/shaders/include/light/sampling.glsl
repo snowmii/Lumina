@@ -334,7 +334,6 @@ bool chooseLight(
     STEP_LAP(STEP_CHOOSE_POINT);
     if (!bsdfDirectionValid(mat, normal, geomN, chosen.direction)) return false;
     STEP_LAP(STEP_CHOOSE_POINT_CHECK);
-    STEP_LAP(STEP_CHOOSE_EMITTED);
     return true;
 }
 
@@ -345,8 +344,8 @@ uint packCellLightId(uint light) {
 }
 
 float hitLightPdf(
-    uint cell, uint lightLevel, GeometryInfo geom, uint prim, vec2 bary, vec3 hitPos, vec3 prev,
-    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out uint hitLight, out float dirPdf
+    uint cell, uint lightLevel, GeometryInfo geom, uint prim, vec3 emission, vec3 hitPos, vec3 prev,
+    out uint hitLight, out float dirPdf
 ) {
     hitLight = AT_NONE;
     dirPdf = 0.0;
@@ -370,10 +369,7 @@ float hitLightPdf(
     float cosL = dot(decodeOctDirection(rec.frame.x), toPrev) * inversesqrt(dist2);
     if (!(pickPdf > 0.0) || !(flux > 0.0) || !(cosL > 0.0)) return 0.0;
 
-    bool submerged;
-    vec3 em = decodeEmissionOnly(geom, prim, bary, blockAtlasSize, matAtlas, submerged);
-    float emLum = luminance(em) / cameraOffset.w;
-    dirPdf = emLum / flux * dist2 / cosL;
+    dirPdf = luminance(emission) / cameraOffset.w / flux * dist2 / cosL;
     return pickPdf * dirPdf;
 }
 

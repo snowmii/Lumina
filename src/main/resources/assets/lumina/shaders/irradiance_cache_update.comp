@@ -1,0 +1,119 @@
+#version 460
+layout(local_size_x = 64) in;
+
+#include "light/irradiance_cache.glsl"
+
+layout(push_constant) uniform Frame { uint frame; };
+
+vec3 takeStagedSum(uint cell) {
+    vec3 sum;
+    for (uint i = 0u; i < 3u; ++i) {
+        float v = irrStagedSum[cell * 3u + i];
+        sum[i] = v > 0.0 && !isinf(v) ? v : 0.0;
+        irrStagedSum[cell * 3u + i] = 0.0;
+    }
+    return sum;
+}
+
+void clearCell(uint cell) {
+    irrKeys[cell] = CELL_EMPTY;
+    irrLastHit[cell] = 0u;
+    irrStagedCount[cell] = 0u;
+    irrRead[cell] = uvec2(0u);
+    irrWatchLong[cell] = vec2(0.0);
+    irrWatch[cell] = vec4(0.0);
+    irrMean[cell] = vec4(0.0);
+    takeStagedSum(cell);
+}
+
+vec4 knownAtAnotherLevel(uint64_t key) {
+    ivec3 c;
+    uint level, face;
+    unpackCellKey(key, c, level, face);
+    ivec3 inPlane = cellInPlane(face);
+    if (level < MAX_CELL_LEVEL) {
+        vec4 parent = cellIrradiance(findIrrCell(packCellKey(c >> inPlane, level + 1u, face), false, false));
+        if (parent.a > 0.0) return vec4(parent.rgb, min(parent.a, irrMinCap()));
+    }
+    if (level <= MIN_CELL_LEVEL) return vec4(0.0);
+    vec4 sum = vec4(0.0);
+    float found = 0.0;
+    uint axis = face >> 1u;
+    for (uint i = 0u; i < 4u; ++i) {
+        ivec3 child = c << inPlane;
+        child[axis == 0u ? 1 : 0] += int(i & 1u);
+        child[axis == 2u ? 1 : 2] += int(i >> 1u);
+        vec4 known = cellIrradiance(findIrrCell(packCellKey(child, level - 1u, face), false, false));
+        if (known.a <= 0.0) continue;
+        sum += known;
+        found += 1.0;
+    }
+    return found > 0.0 ? vec4(sum.rgb / found, min(sum.a, irrMinCap())) : vec4(0.0);
+}
+
+float watchForChange(uint cell, float batchY, float fresh) {
+    vec4 state = irrWatch[cell];
+    float n = state.x, recent = state.y, noise = state.z;
+    vec2 previous = unpackHalf2x16(floatBitsToUint(state.w));
+    float longY = irrWatchLong[cell].x;
+    float minCap = irrMinCap();
+    float recentN = min(n, minCap);
+    float newRecent = mix(recent, batchY, fresh / (recentN + fresh));
+    float step = 0.0;
+    float newNoise = 0.0;
+    if (previous.y > 0.0) {
+        float pair = 2.0 * fresh * previous.y / (fresh + previous.y);
+        step = sqrt(0.25 * PI * pair) * abs(batchY - previous.x);
+        newNoise = mix(noise, step, pair / (recentN + pair));
+    }
+    float level = max(longY, newRecent);
+    float relative = level > 0.0 ? newNoise / (level * cacheTolerance()) : 0.0;
+    float steadyCap = clamp(relative * relative, minCap, IRR_MAX_N);
+    float steady = 1.0;
+    if (n >= irrWarmMin()) {
+        float difference = abs(newRecent - longY);
+        float error = max(newNoise, step) / sqrt(min(recentN + fresh, minCap));
+        float z = error > 0.0 ? difference / error : (difference > 0.0 ? 1.0e3 : 0.0);
+        steady = exp(-0.5 * max(z * z - 4.0, 0.0));
+    }
+    float cap = mix(minCap, steadyCap, steady);
+    float kept = min(n, cap);
+    irrWatchLong[cell] = vec2((kept * longY + batchY * fresh) / (kept + fresh), cap);
+    float batch = uintBitsToFloat(packHalf2x16(vec2(min(batchY, HALF_MAX), min(fresh, HALF_MAX))));
+    irrWatch[cell] = vec4(min(kept + fresh, cap), newRecent, newNoise, batch);
+    return cap;
+}
+
+void updateCell(uint cell) {
+    float fresh = float(irrStagedCount[cell]);
+    irrStagedCount[cell] = 0u;
+    vec3 sum = takeStagedSum(cell);
+    vec4 mean = irrMean[cell];
+    if (mean.a <= 0.0) mean = knownAtAnotherLevel(irrKeys[cell]);
+    bool learning = (frame & 1u) == 0u;
+    if (learning) {
+        float cap = irrWatchLong[cell].y;
+        mean = vec4((mean.a * mean.rgb + sum) / (mean.a + fresh), min(mean.a + fresh, cap > 0.0 ? cap : IRR_MAX_N));
+    } else {
+        mean.a = min(mean.a, watchForChange(cell, luminance(sum) / fresh, fresh));
+    }
+    irrMean[cell] = mean;
+    vec3 e = min(mean.rgb, vec3(HALF_MAX));
+    irrRead[cell] = uvec2(packHalf2x16(e.rg), packHalf2x16(vec2(e.b, mean.a)));
+}
+
+void main() {
+    uint bucket = gl_GlobalInvocationID.x;
+    uint base = bucket * CELL_BUCKET_SLOTS;
+    uint occupied;
+    uint oldest = ageIrrBucket(bucket, frame, occupied);
+    if (oldest != CELL_NONE) {
+        clearCell(oldest);
+        atomicAnd(irrOccupied[oldest >> 5u], ~(1u << (oldest & 31u)));
+        occupied &= ~(1u << (oldest - base));
+    }
+    for (uint s = occupied; s != 0u; s &= s - 1u) {
+        uint cell = base + uint(findLSB(s));
+        if (irrStagedCount[cell] > 0u) updateCell(cell);
+    }
+}

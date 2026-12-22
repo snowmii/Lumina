@@ -75,6 +75,7 @@ val productionShaderTasks = listOf(
     registerPass("compilePathShadowShader", "path_shadow.comp"),
     registerPass("compilePathResolveShader", "path_resolve.comp"),
     registerPass("compileWorldGridResolveShader", "world_grid_resolve.comp"),
+    registerPass("compileIrradianceCacheUpdateShader", "irradiance_cache_update.comp"),
     registerPass("compileSpecularMotionShader", "path_specular_motion.comp"),
     registerPass("compileNeeAtPrepareShader", "nee_at_prepare.comp"),
     registerPass("compileSkyCacheShader", "sky_cache_build.comp"),
@@ -102,7 +103,7 @@ val productionShaderTasks = listOf(
     ),
 )
 
-val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test", "light_sampling_test").map(::registerTestShader)
+val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test", "light_sampling_test", "irradiance_cache_test").map(::registerTestShader)
 
 tasks.named<Copy>("processResources") {
     from(productionShaderTasks) {

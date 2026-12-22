@@ -3,18 +3,9 @@
 
 #include "path/russian_roulette.glsl"
 #include "light/sampling.glsl"
+#include "light/irradiance_cache.glsl"
 #include "path/pass.glsl"
 #include "material/dielectric.glsl"
-
-layout(std430, set = 0, binding = 13) buffer ReferenceStorage { vec4 referenceMean[]; };
-
-void storeOutputColor(ivec2 px, vec3 c) {
-    imageStore(outputColor, px, vec4(clamp(c, vec3(0.0), vec3(HALF_MAX)), 1.0));
-}
-
-uint linearPixelIndex(ivec2 px, ivec2 sz) {
-    return uint(px.y) * uint(sz.x) + uint(px.x);
-}
 
 struct ShadingContext {
     vec2 blockAtlasSize;
@@ -36,14 +27,15 @@ struct PathRay {
 };
 
 struct ShadowRay {
-    vec3 origin, dir, unshadowed, diffuseDirect, taught, listIrr;
-    float dist, listRatio, listShare;
+    vec3 origin, dir, unshadowed, reflected, taught, listIrr;
+    float dist, listRatio;
     bool inMedium, inWater, distant;
     bool listHit, listIsListed, listUnlistedTrain;
     uint cell, listSlot, packedLight;
 };
 
 struct TeachSample {
+    uint slot;
     uint cell;
     float pdf;
     vec3 trans;
@@ -85,20 +77,12 @@ bool scatter(
     return true;
 }
 
-float teachPdf(float cosine) {
-    return cosine * INV_PI;
-}
-
-bool cachesIrradiance(Material m) {
-    return m.transmissionWeight <= 0.0 && !isExactDelta(m);
-}
-
 bool prepareShadowRay(
     Surface s, uint readListCell, uint exactCell, bool trainSlot, int bounceLimit, bool primarySurface,
     inout PathRay r, out ShadowRay sh
 ) {
-    bool onOwnList = exactCell != WORLD_GRID_NONE && readListCell == exactCell;
-    if (trainSlot && exactCell != WORLD_GRID_NONE) countListSample(exactCell);
+    bool onOwnList = exactCell != CELL_NONE && readListCell == exactCell;
+    if (trainSlot && exactCell != CELL_NONE) countListSample(exactCell);
 
     LightSample ch;
     bool ok = chooseLight(readListCell, s.lightLevel, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed);
@@ -109,20 +93,18 @@ bool prepareShadowRay(
     if (!ok) return false;
 
     vec2 lobePdf;
-    vec3 diffuseScattering;
     float lightPdf = ch.pickPdf * ch.solidAnglePdf;
     vec3 scattering = evalLightScattering(
         s.material, s.shadingNormal, s.outgoing, ch.direction,
         diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf,
-        lobePdf, diffuseScattering
+        lobePdf
     );
     float cosL = abs(dot(s.shadingNormal, ch.direction));
     float invLightPdf = cosL / max(lightPdf, 1.0e-30);
     vec3 contrib = ch.emitted * scattering * invLightPdf;
-    vec3 diffuseContrib = ch.emitted * diffuseScattering * invLightPdf;
     STEP_LAP(STEP_CONTRIBUTION);
 
-    float q = teachPdf(cosL);
+    float q = diffuseDirectionPdf(s.material, dot(s.shadingNormal, ch.direction));
     float irrDen = max(lightPdf + q, 1.0e-30);
     float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
     bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
@@ -134,12 +116,11 @@ bool prepareShadowRay(
         offsetRayOrigin(s.position, s.geometricNormal, ch.direction),
         ch.direction,
         r.throughput * contrib,
-        diffuseContrib,
-        trainSlot ? ch.emitted * (cosL / irrDen) : vec3(0.0),
+        contrib,
+        trainSlot ? ch.emitted * (PI * q / irrDen) : vec3(0.0),
         listHit ? ch.emitted * (cosL / listDen) : vec3(0.0),
         min(r.remaining, max(ch.distance * (1.0 - margin), ch.distance - margin)),
         irrDen / listDen,
-        ch.listShare,
         r.inMedium,
         s.submerged,
         ch.light < AT_FIRST_SURFACE,
@@ -155,7 +136,46 @@ bool prepareShadowRay(
 }
 
 TeachSample noTeach() {
-    return TeachSample(WORLD_GRID_NONE, 0.0, vec3(0.0));
+    return TeachSample(TEACH_NONE, CELL_NONE, 0.0, vec3(0.0));
+}
+
+uint teachWord(uint stride, uint slot) {
+    return ARGS_WORDS * stride + TEACH_TABLE_WORD + slot * TEACH_WORDS;
+}
+
+TeachSample loadTeach(uint stride, uint slot) {
+    uint base = teachWord(stride, slot);
+    vec2 bluePdf = unpackHalf2x16(primaryHits[base + 1u]);
+    return TeachSample(slot, primaryHits[base + 2u], bluePdf.y, vec3(unpackHalf2x16(primaryHits[base]), bluePdf.x));
+}
+
+void storeTeach(uint stride, TeachSample t) {
+    uint base = teachWord(stride, t.slot);
+    vec3 trans = clamp(t.trans, vec3(0.0), vec3(HALF_MAX));
+    primaryHits[base] = packHalf2x16(trans.rg);
+    primaryHits[base + 1u] = packHalf2x16(vec2(trans.b, t.pdf));
+    primaryHits[base + 2u] = t.cell;
+}
+
+uint claimTeachSlot(uint stride) {
+    uint capacity = (stride / uint(lightParams.y + 1)) * uint(lightParams.z + 1);
+    uint slot = atomicAdd(primaryHits[ARGS_WORDS * stride + TEACH_COUNT_WORD], 1u);
+    return slot < capacity ? slot : TEACH_NONE;
+}
+
+bool beginTeach(uint64_t key, bool scattered, float pdf, uint stride, out TeachSample t) {
+    t = noTeach();
+    uint cell = findIrrCell(key, true, true);
+    if (cell == CELL_NONE) return false;
+    if (scattered && pdf > 0.0) {
+        uint slot = claimTeachSlot(stride);
+        if (slot == TEACH_NONE) return false;
+        t = TeachSample(slot, cell, pdf, vec3(1.0));
+        storeTeach(stride, t);
+    }
+    t.cell = cell;
+    countIrrSample(cell);
+    return true;
 }
 
 void teachLight(

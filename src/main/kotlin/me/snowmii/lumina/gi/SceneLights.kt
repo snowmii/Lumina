@@ -53,40 +53,6 @@ private const val HALF_MASK = 0xFFFF
 private const val NEE_AT_PREPARE_LANES = 64
 internal fun neeAtGroups(threads: Int): Int = (threads + NEE_AT_PREPARE_LANES - 1) / NEE_AT_PREPARE_LANES
 
-class WorldGrid(private val context: VulkanContext) : AutoCloseable {
-    private val buffer = DeviceBuffer.createDeviceLocal(
-        context.vkDevice,
-        BYTE_SIZE,
-        VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        false,
-    )
-    private var needsClear = true
-    var frame = 0; private set
-    fun handle(): Long = buffer.handle()
-    fun invalidate() {
-        needsClear = true
-    }
-
-    fun prepare(cmd: VkCommandBuffer) {
-        frame++
-        if (needsClear) {
-            cmd.transferBetweenShaders(context.shaderStages) { VK10.vkCmdFillBuffer(cmd, buffer.handle(), 0L, BYTE_SIZE, 0) }
-            needsClear = false
-        }
-    }
-
-    override fun close() = buffer.close()
-
-    companion object {
-        const val RESOLVE_GROUP_SIZE = 64
-        const val BUCKETS = 4096
-        const val CELLS = BUCKETS * 16
-        private const val BITSET_BYTES = (CELLS / 32) * 4
-        private const val CELL_BYTES = (8 + 4) + (16 * 4 + 8) + (16 * 12 + 8) + ((32 + 24 + 3) * 4) + (8 + 44)
-        const val BYTE_SIZE = 3L * BITSET_BYTES + CELLS.toLong() * CELL_BYTES
-    }
-}
-
 internal class BlockAllocator {
     data class Block(val first: Int, val size: Int)
 

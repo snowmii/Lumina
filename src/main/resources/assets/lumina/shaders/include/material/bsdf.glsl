@@ -130,6 +130,11 @@ bool bsdfDirectionValid(Material m, vec3 n, vec3 gn, vec3 wi) {
     return s > 0.0 ? g > 0.0 : (s < 0.0 && g < 0.0 && m.transmissionWeight > 0.0);
 }
 
+float diffuseDirectionPdf(Material mat, float nDotL) {
+    float through = 0.5 * clamp(mat.transmissionWeight, 0.0, 1.0);
+    return (nDotL > 0.0 ? 1.0 - through : through) * INV_PI * abs(nDotL);
+}
+
 BsdfLobes evalBsdfLobes(Material mat, vec3 normal, vec3 outgoing, vec3 incoming) {
     BsdfLobes lobes = BsdfLobes(vec3(0.0), vec3(0.0), 0.0, 0.0);
     float nDotV = dot(normal, outgoing);
@@ -138,7 +143,7 @@ BsdfLobes evalBsdfLobes(Material mat, vec3 normal, vec3 outgoing, vec3 incoming)
 
     float tTrans = 0.5 * clamp(mat.transmissionWeight, 0.0, 1.0);
     float diffScale = (nDotL > 0.0 ? 1.0 - tTrans : tTrans) * INV_PI;
-    lobes.diffusePdf = diffScale * abs(nDotL);
+    lobes.diffusePdf = diffuseDirectionPdf(mat, nDotL);
     lobes.diffuse = mat.diffuseAlbedo * (clamp(mat.diffuseWeight, 0.0, 1.0) * diffScale);
     if (luminance(mat.specularF0) <= 1.0e-8) return lobes;
     if (tTrans > 0.0) lobes.diffuse *= 1.0 - schlickFresnel(mat.specularF0, min(abs(nDotV), abs(nDotL)));
@@ -172,17 +177,15 @@ vec2 lobeProbabilities(Material mat, float nDotV, int diffRem, bool primarySurfa
 
 vec3 evalLightScattering(
     Material mat, vec3 normal, vec3 outgoing, vec3 incoming,
-    int diffRem, int bounceRem, bool primarySurface, float lightPdf, out vec2 lp, out vec3 diffuseScattering
+    int diffRem, int bounceRem, bool primarySurface, float lightPdf, out vec2 lp
 ) {
     BsdfLobes l = evalBsdfLobes(mat, normal, outgoing, incoming);
     lp = lobeProbabilities(mat, dot(normal, outgoing), diffRem, primarySurface) * vec2(l.diffusePdf, l.specularPdf);
     if (diffRem >= bounceRem) {
         float w = lightPdf / max(lightPdf + lp.x + lp.y, 1.0e-30);
-        diffuseScattering = l.diffuse * w;
         return (l.diffuse + l.specular) * w;
     }
-    diffuseScattering = l.diffuse * (lightPdf / max(lightPdf + lp.x, 1.0e-30));
-    return diffuseScattering + l.specular * (lightPdf / max(lightPdf + lp.y, 1.0e-30));
+    return l.diffuse * (lightPdf / max(lightPdf + lp.x, 1.0e-30)) + l.specular * (lightPdf / max(lightPdf + lp.y, 1.0e-30));
 }
 
 BsdfSample sampleBsdf(

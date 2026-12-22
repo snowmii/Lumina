@@ -72,23 +72,6 @@ void clearCellList(uint cell) {
     stageListSamples[cell] = 0u;
 }
 
-void clearCellIrradiance(uint cell) {
-    cellIrrRead[cell] = uvec2(0u);
-    for (uint i = 0u; i < IRR_WORDS; ++i) {
-        stageIrrSum[cell * IRR_WORDS + i] = 0.0;
-        cellIrrMean[cell * IRR_WORDS + i] = 0.0;
-    }
-    stageIrrSamples[cell] = 0u;
-    cellIrrStats[cell] = vec4(0.0);
-}
-
-void evictCell(uint cell) {
-    clearCellList(cell);
-    clearCellIrradiance(cell);
-    worldGridLastHit[cell] = 0u;
-    worldGridKeys[cell] = WORLD_GRID_EMPTY;
-}
-
 void markRetired(uint cell) {
     atomicOr(worldGridVisited[cell >> 5u], 1u << (cell & 31u));
     markCellDirty(cell);
@@ -103,24 +86,15 @@ bool takeRetired(uint cell) {
 }
 
 void removeCell(uint cell) {
-    evictCell(cell);
+    clearCellList(cell);
+    worldGridLastHit[cell] = 0u;
+    worldGridKeys[cell] = CELL_EMPTY;
     atomicAnd(worldGridOccupied[cell >> 5u], ~(1u << (cell & 31u)));
-}
-
-void addIrradianceHistory(uint from, uint to) {
-    float n = sanitizePos(cellIrrStats[from].x);
-    if (to == WORLD_GRID_NONE || !(n > 0.0)) return;
-    uint whole = max(uint(round(n)), 1u);
-    atomicAdd(stageIrrSamples[to], whole);
-    for (uint i = 0u; i < IRR_WORDS; ++i) {
-        atomicAdd(stageIrrSum[to * IRR_WORDS + i], sanitizePos(cellIrrMean[from * IRR_WORDS + i]) * float(whole));
-    }
-    markCellDirty(to);
 }
 
 void addListHistory(uint from, uint to) {
     float listN = cellListMeta[from].y;
-    if (to == WORLD_GRID_NONE || !(listN > 0.0)) return;
+    if (to == CELL_NONE || !(listN > 0.0)) return;
     atomicAdd(stageListSamples[to], max(uint(round(listN)), 1u));
     markCellDirty(to);
     uint fromBase = from * CELL_LIGHTS;
@@ -160,7 +134,7 @@ bool tileSplits(ivec3 c, uint level, uint face, ivec3 eyeUnit, vec3 eyeFrac, flo
 }
 
 void seedSplitChild(uint from, uint to) {
-    if (to == WORLD_GRID_NONE) return;
+    if (to == CELL_NONE) return;
     if (cellListMeta[from].y > 0.0 && !(cellListMeta[to].y > 0.0)) {
         uint srcBase = from * CELL_LIGHTS;
         uint dstBase = to * CELL_LIGHTS;
@@ -177,20 +151,6 @@ void seedSplitChild(uint from, uint to) {
         vec2 unl = cellUnlisted[from];
         cellUnlisted[to] = vec2(sanitizePos(unl.x), min(sanitizePos(unl.y), 1.0));
         cellListMeta[to] = vec2(cellListMeta[from].x, min(cellListMeta[from].y, max(1.0, cellListMeta[from].y * 0.25)));
-    }
-    float parentN = sanitizePos(cellIrrStats[from].x);
-    if (parentN > 0.0 && !(cellIrrStats[to].x > 0.0)) {
-        float childN = min(parentN, irrMinCap());
-        vec3 rgb;
-        for (uint i = 0u; i < IRR_WORDS; ++i) {
-            float v = sanitizePos(cellIrrMean[from * IRR_WORDS + i]);
-            cellIrrMean[to * IRR_WORDS + i] = v;
-            rgb[i] = v;
-        }
-        vec4 anc = cellIrrStats[from];
-        cellIrrStats[to] = vec4(childN, sanitizePos(anc.y), sanitizePos(anc.z), anc.w);
-        vec3 clamped = min(rgb, vec3(HALF_MAX));
-        cellIrrRead[to] = uvec2(packHalf2x16(clamped.rg), packHalf2x16(vec2(clamped.b, min(childN, HALF_MAX))));
     }
 }
 
@@ -220,14 +180,11 @@ void resizeCell(uint cell, vec3 eye, float spread) {
         return;
     }
 
-    bool hasIrr = cellIrrStats[cell].x > 0.0;
-    bool hasList = cellListMeta[cell].y > 0.0;
-    if (hasIrr || hasList) {
+    if (cellListMeta[cell].y > 0.0) {
         if (mergesUp) {
             uint target = findCellSlot(packCellKey(c, top, face), true, false);
-            if (target == WORLD_GRID_NONE) return;
-            if (hasIrr) addIrradianceHistory(cell, target);
-            if (hasList) addListHistory(cell, target);
+            if (target == CELL_NONE) return;
+            addListHistory(cell, target);
             atomicMax(worldGridLastHit[target], worldGridLastHit[cell]);
         } else {
             uint axis = face >> 1u;
@@ -237,7 +194,7 @@ void resizeCell(uint cell, vec3 eye, float spread) {
             for (uint i = 0u; i < 4u; ++i) {
                 ivec3 childC = childBase + u * int(i & 1u) + v * int(i >> 1u);
                 uint child = findCellSlot(packCellKey(childC, level - 1u, face), true, false);
-                if (child != WORLD_GRID_NONE) seedSplitChild(cell, child);
+                if (child != CELL_NONE) seedSplitChild(cell, child);
             }
         }
     }
@@ -422,119 +379,21 @@ void resolveCellList(uint cell, bool onlyIfChanged) {
     cellListMeta[cell] = vec2(share, listN);
 }
 
-void resolveCellIrradiance(uint cell, uint freshCount) {
-    uint base = cell * IRR_WORDS;
-    vec3 stagedRgb = vec3(
-        takeStaged(stageIrrSum[base]),
-        takeStaged(stageIrrSum[base + 1u]),
-        takeStaged(stageIrrSum[base + 2u])
-    );
-    vec3 oldRgb = vec3(
-        sanitizePos(cellIrrMean[base]),
-        sanitizePos(cellIrrMean[base + 1u]),
-        sanitizePos(cellIrrMean[base + 2u])
-    );
-
-    vec4 stats = cellIrrStats[cell];
-    float oldN = sanitizePos(stats.x);
-    float recMean = sanitizePos(stats.y);
-    float noiseStd = sanitizePos(stats.z);
-    vec2 prevBatch = unpackHalf2x16(floatBitsToUint(stats.w));
-    float prevY = sanitizePos(prevBatch.x);
-    float prevFresh = sanitizePos(prevBatch.y);
-
-    float minCap = irrMinCap();
-    float fresh = float(freshCount);
-    float batchY = luminance(stagedRgb) / fresh;
-    float rN = min(oldN, minCap);
-    float alpha = fresh / (rN + fresh);
-    float newRecMean = rN > 0.0 ? mix(recMean, batchY, alpha) : batchY;
-    float stepStd = 0.0;
-    float newNoiseStd = 0.0;
-    if (prevFresh > 0.0) {
-        float kPair = (2.0 * fresh * prevFresh) / (fresh + prevFresh);
-        stepStd = sqrt(0.25 * PI * kPair) * abs(batchY - prevY);
-        newNoiseStd = mix(noiseStd, stepStd, kPair / (rN + kPair));
-    }
-
-    float longY = luminance(oldRgb);
-    float refY = max(longY, newRecMean);
-    float tol = cacheTolerance();
-    float relStd = refY > 0.0 ? newNoiseStd / refY : 0.0;
-    float steadyCap = clamp((relStd * relStd) / (tol * tol), minCap, IRR_MAX_N);
-
-    float contract = 1.0;
-    if (oldN >= irrWarmMin()) {
-        float diff = abs(newRecMean - longY);
-        float newRN = min(rN + fresh, minCap);
-        float se = max(newNoiseStd, stepStd) / sqrt(newRN);
-        float z = se > 0.0 ? diff / se : (diff > 0.0 ? 1.0e3 : 0.0);
-        contract = exp(-0.5 * max(z * z - 4.0, 0.0));
-    }
-    float cap = mix(minCap, steadyCap, contract);
-
-    float mEff = min(oldN, cap);
-    float totalN = mEff + fresh;
-    vec3 newRgb = totalN > 0.0 ? (mEff * oldRgb + stagedRgb) / totalN : vec3(0.0);
-    float newN = min(totalN, cap);
-
-    cellIrrMean[base] = newRgb.r;
-    cellIrrMean[base + 1u] = newRgb.g;
-    cellIrrMean[base + 2u] = newRgb.b;
-    stageIrrSamples[cell] = 0u;
-    float packedPrev = uintBitsToFloat(packHalf2x16(vec2(min(batchY, HALF_MAX), min(fresh, HALF_MAX))));
-    cellIrrStats[cell] = vec4(newN, newRecMean, newNoiseStd, packedPrev);
-    vec3 clamped = min(newRgb, vec3(HALF_MAX));
-    cellIrrRead[cell] = uvec2(packHalf2x16(clamped.rg), packHalf2x16(vec2(clamped.b, min(newN, HALF_MAX))));
-}
-
 void main() {
     uint id = gl_GlobalInvocationID.x;
     if (resolvePhase == RESOLVE_BUCKETS) {
-        if (id >= WORLD_GRID_BUCKETS) return;
-        uint word = id >> 1u;
-        uint shift = (id & 1u) * 16u;
-        uint occ = (worldGridOccupied[word] >> shift) & 0xFFFFu;
-        if (occ == 0u) return;
-        uint visited = (atomicAnd(worldGridVisited[word], ~(0xFFFFu << shift)) >> shift) & 0xFFFFu;
-        if (visited == 0u && occ != 0xFFFFu) return;
-        uint base = id * WORLD_GRID_BUCKET_SLOTS;
-        if (occ != 0xFFFFu) {
-            for (uint s = visited & occ; s != 0u; s &= s - 1u) {
-                worldGridLastHit[base + uint(findLSB(s))] = frame;
-            }
-            return;
-        }
-        uint victim = WORLD_GRID_NONE;
-        uint vSlot = 0u;
-        uint vAge = 0u;
-        for (uint s = occ; s != 0u; s &= s - 1u) {
-            uint i = uint(findLSB(s));
-            uint cell = base + i;
-            uint lastFrame = worldGridLastHit[cell];
-            if ((visited & (1u << i)) != 0u) {
-                lastFrame = frame;
-                worldGridLastHit[cell] = frame;
-            }
-            uint age = frame - lastFrame;
-            if (age > vAge) {
-                victim = cell;
-                vSlot = i;
-                vAge = age;
-            }
-        }
-        if (victim != WORLD_GRID_NONE) {
-            evictCell(victim);
-            atomicAnd(worldGridOccupied[word], ~(1u << (shift + vSlot)));
-        }
+        if (id >= CELL_BUCKETS) return;
+        uint unusedOccupied;
+        uint oldest = ageCellBucket(id, frame, unusedOccupied);
+        if (oldest != CELL_NONE) removeCell(oldest);
         return;
     }
-    if (id >= WORLD_GRID_CELLS) return;
+    if (id >= CELLS) return;
     uint word = id >> 5u;
     uint bit = 1u << (id & 31u);
     if (resolvePhase == RESOLVE_RESIZE) {
         uint occ = worldGridOccupied[word];
-        if ((occ & bit) != 0u && worldGridKeys[id] != WORLD_GRID_EMPTY) {
+        if ((occ & bit) != 0u && worldGridKeys[id] != CELL_EMPTY) {
             resizeCell(id, cameraEye(), cameraConeSpread(imageSize(outputColor)));
         }
         return;
@@ -555,7 +414,7 @@ void main() {
         removeCell(id);
         return;
     }
-    if ((occ & bit) == 0u || worldGridKeys[id] == WORLD_GRID_EMPTY) return;
+    if ((occ & bit) == 0u || worldGridKeys[id] == CELL_EMPTY) return;
 
     bool listActive =
         stageListSamples[id] > 0u ||
@@ -564,7 +423,4 @@ void main() {
     if (listActive || resolvePhase == RESOLVE_MERGE_CHECK_ALL) {
         resolveCellList(id, !listActive);
     }
-
-    uint irrStaged = stageIrrSamples[id];
-    if (irrStaged > 0u) resolveCellIrradiance(id, irrStaged);
 }

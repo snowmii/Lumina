@@ -37,11 +37,13 @@ object PathTraceLayout {
     const val SPECULAR_MOTION_OUTPUT_BINDING = 21
     const val SKY_CACHE_BINDING = 22
     const val WORLD_GRID_BINDING = 23
+    const val IRRADIANCE_CACHE_BINDING = 24
     const val NEE_AT_STORAGE_BINDING = 25
     const val STEP_TIMING_BINDING = 26
     const val PROXY_REQUEST_BINDING = 27
     const val PRIMARY_HIT_BINDING = 28
-    const val PRIMARY_HIT_BYTES_PER_PIXEL = 268L
+    const val PRIMARY_HIT_BYTES_PER_PIXEL = 224L
+    const val TEACH_BYTES = 12L
     const val SPECULAR_HIT_DISTANCE_BINDING = 29
     const val BIAS_CURRENT_COLOR_OUTPUT_BINDING = 30
     const val DESCRIPTOR_COUNT = 31
@@ -52,9 +54,9 @@ object PathTraceLayout {
     const val SKY_CACHE_GROUPS_Y = (SKY_CACHE_HEIGHT + 7) / 8
     const val SKY_CACHE_BYTES = (SKY_CACHE_WIDTH * SKY_CACHE_HEIGHT + 2) * 16L
 
-    val OMITTED_BINDINGS = setOf(2, 3, 8, 9, 12, 14, 15, 16, 24)
+    val OMITTED_BINDINGS = setOf(2, 3, 8, 9, 12, 14, 15, 16)
     val STORAGE_BINDINGS = setOf(
-        ACCUMULATION_BINDING, SKY_CACHE_BINDING, WORLD_GRID_BINDING, NEE_AT_STORAGE_BINDING,
+        ACCUMULATION_BINDING, SKY_CACHE_BINDING, WORLD_GRID_BINDING, IRRADIANCE_CACHE_BINDING, NEE_AT_STORAGE_BINDING,
         PROXY_REQUEST_BINDING, PRIMARY_HIT_BINDING, STEP_TIMING_BINDING,
     )
     val STORAGE_IMAGE_BINDINGS = setOf(
@@ -120,7 +122,6 @@ class PathTraceDescriptorSet(
         }
     }
 
-    val pipelineLayout: Long get() = pushLayout.handle
     fun createCompute(shaderResource: String) = ComputePipeline(context, shaderResource, pushLayout.handle, pushLayout.cache)
     fun createRayGen(shaderResource: String, specMask: Int) =
         RayGenPipeline(context, shaderResource, pushLayout.handle, pushLayout.cache, specMask)

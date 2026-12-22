@@ -110,6 +110,7 @@ class DielectricMathVulkanTest {
             "assets/lumina/shaders/path_primary.spv",
             "assets/lumina/shaders/path_bounce_rgen.spv",
             "assets/lumina/shaders/world_grid_resolve.spv",
+            "assets/lumina/shaders/irradiance_cache_update.spv",
         )
         withTestGpu { gpu ->
             val device = gpu.device

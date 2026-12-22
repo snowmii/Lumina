@@ -8,6 +8,7 @@ layout(local_size_x = 64) in;
 #define PATH_NO_QUEUE_APPEND
 #include "path/pass.glsl"
 #include "light/world_grid.glsl"
+#include "light/irradiance_cache.glsl"
 #include "scene/transmission.glsl"
 
 void main() {
@@ -15,7 +16,7 @@ void main() {
     uint idx = gl_GlobalInvocationID.x;
     if (idx >= primaryHits[primaryShadowArgsCountWord(stride)]) return;
 
-    uint base = primaryShadowQueueBaseU4(stride) + idx * 4u;
+    uint base = primaryShadowQueueBaseU4(stride) + idx * SHADOW_JOB_VECS;
     vec3 trans;
     {
         vec3 origin = uintBitsToFloat(primaryHits4[base].yzw);
@@ -36,7 +37,7 @@ void main() {
         ivec2 size = imageSize(outputColor);
         uint packedPixel = primaryHits4[base].x;
         ivec2 pixel = ivec2(packedPixel & 0xFFFFu, packedPixel >> 16u);
-        uint acc = accumBaseU32(stride) + (uint(pixel.y) * uint(size.x) + uint(pixel.x)) * 3u;
+        uint acc = accumBaseU32(stride) + linearPixelIndex(pixel, size) * 3u;
         atomicAdd(primaryHitsF[acc], direct.r);
         atomicAdd(primaryHitsF[acc + 1u], direct.g);
         atomicAdd(primaryHitsF[acc + 2u], direct.b);
@@ -52,20 +53,14 @@ void main() {
         if (finiteVec3(payload)) {
             float payloadY = luminance(payload);
             float listRatio = uintBitsToFloat(w3.w);
-            if (hasIrrTeach) {
-                stageIrradiance(cell, payload);
-            }
+            if (hasIrrTeach) stageIrradiance(primaryHits4[base + 2u].w, payload);
             if (hasListHit) {
-                float listY = hasIrrTeach ? payloadY * listRatio : payloadY;
-                if ((flags & SHADOW_LIST_IS_LISTED) != 0u) {
-                    stageListedLightHit(cell, (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK, listY);
-                } else {
-                    stageDiscoverLight(cell, primaryHits4[base + 2u].z, listY);
-                    if ((flags & SHADOW_LIST_UNLISTED_TRAIN) != 0u) {
-                        float taughtY = hasIrrTeach ? payloadY : (listRatio > 0.0 ? payloadY / listRatio : 0.0);
-                        stageUnlistedHit(cell, taughtY * (1.0 - cellListShare(cell)));
-                    }
-                }
+                stageShadowHit(
+                    cell, (flags & SHADOW_LIST_IS_LISTED) != 0u, (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK,
+                    primaryHits4[base + 2u].z, (flags & SHADOW_LIST_UNLISTED_TRAIN) != 0u,
+                    hasIrrTeach ? payloadY * listRatio : payloadY,
+                    hasIrrTeach ? payloadY : (listRatio > 0.0 ? payloadY / listRatio : 0.0)
+                );
             }
         }
     }

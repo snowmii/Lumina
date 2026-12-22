@@ -50,13 +50,14 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     val unusedStorage = DeviceBuffer.createDeviceLocal(device, 16L, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
     val skyCache =
         DeviceBuffer.createDeviceLocal(device, PathTraceLayout.SKY_CACHE_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
-    val worldGrid = WorldGrid(context)
+    val worldGrid = SurfaceCells.lightLists(context)
+    val irradianceCache = SurfaceCells.irradiance(context)
     val bounceSteps = if (BounceStepTiming.enabled) BounceStepTiming(context) else null
     val reference = ReferenceAccumulation(context)
     var lastSky: SkyLighting? = null
     private var neeAtLights: NeeAtLights? = null
     private var primaryHits: DeviceBuffer? = null
-    private var primaryHitPixels = 0L
+    private var primaryHitBytes = 0L
     private var queueArgsOffset = 0L
     private var queueArgsAddress = 0L
     private var hasResizePose = false
@@ -92,16 +93,17 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
 
     fun primaryHits(width: Int, height: Int): Long {
         val pixels = paddedPixels(width, height)
-        primaryHits?.let { if (primaryHitPixels == pixels) return it.handle() }
+        val bytes = primaryHitBytes(pixels)
+        primaryHits?.let { if (primaryHitBytes == bytes) return it.handle() }
         val argsOff = Math.multiplyExact(pixels, PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL)
         val next = DeviceBuffer.createDeviceLocal(
             device,
-            Math.addExact(argsOff, QUEUE_ARGS_BYTES),
+            bytes,
             VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             deviceAddress = true,
         )
         primaryHits?.let { old -> context.retire(context.lastSubmittedToken(), old::close) }
-        primaryHits = next; primaryHitPixels = pixels; queueArgsOffset = argsOff; queueArgsAddress =
+        primaryHits = next; primaryHitBytes = bytes; queueArgsOffset = argsOff; queueArgsAddress =
             next.deviceAddress(device) + argsOff
         return next.handle()
     }
@@ -132,18 +134,19 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun invalidate() {
-        lastSky = null; hasResizePose = false; reference.invalidate(); worldGrid.invalidate(); neeAtLights?.invalidate()
+        lastSky = null; hasResizePose = false; reference.invalidate(); worldGrid.invalidate(); irradianceCache.invalidate(); neeAtLights?.invalidate()
     }
 
     override fun close() {
-        neeAtLights?.close(); bounceSteps?.close(); worldGrid.close(); reference.close()
+        neeAtLights?.close(); bounceSteps?.close(); worldGrid.close(); irradianceCache.close(); reference.close()
         primaryHits?.close(); skyCache.close(); unusedStorage.close()
     }
 
     companion object {
         const val MAX_BOUNCE_HOPS = 16
         private const val BOUNCE_ARGS_SLOTS = MAX_BOUNCE_HOPS + 1
-        private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + 1
+        private const val TEACH_COUNT_SLOTS = 1
+        private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + 1 + TEACH_COUNT_SLOTS
         private const val INDIRECT_SLOT_BYTES = 16L
         private const val QUEUE_ARGS_BYTES = QUEUE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
         private const val RESIZE_EPSILON_SQ = 0.02f * 0.02f
@@ -153,7 +156,12 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
             }
 
         fun fitsPrimaryHits(w: Int, h: Int, range: Long): Boolean =
-            paddedPixels(w, h) <= (range - QUEUE_ARGS_BYTES) / PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL
+            primaryHitBytes(paddedPixels(w, h)) <= range
+
+        private fun primaryHitBytes(pixels: Long): Long {
+            val teachingVertices = pixels / LuminaConfig.cellTrainingInterval * (LuminaConfig.neeMaxBounce + 1)
+            return pixels * PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL + QUEUE_ARGS_BYTES + teachingVertices * PathTraceLayout.TEACH_BYTES
+        }
 
         private fun paddedPixels(w: Int, h: Int): Long = ((w + 7L) / 8L) * ((h + 7L) / 8L) * 64L
     }

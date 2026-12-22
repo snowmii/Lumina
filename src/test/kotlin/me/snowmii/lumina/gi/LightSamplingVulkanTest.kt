@@ -6,13 +6,10 @@ import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TerrainLayout
-import me.snowmii.lumina.vk.commands.memoryBarrier
-import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.withTestGpu
 import net.minecraft.core.BlockPos
 import org.joml.Vector2f
 import org.joml.Vector3f
-import org.lwjgl.vulkan.VK10
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -77,24 +74,8 @@ class LightSamplingVulkanTest {
     }
 
     @Test
-    fun worldGridClearsAndLightSamplingShaderCompiles() = withTestGpu { gpu ->
+    fun lightSamplingShaderCompiles() = withTestGpu { gpu ->
         val ctx = gpu.context
-        WorldGrid(ctx).use { grid ->
-            assertTrue(WorldGrid.BYTE_SIZE > 0L)
-            assertEquals(65536, WorldGrid.CELLS)
-            val cmd = ctx.allocateRecordingCommandBuffer()
-            grid.prepare(cmd)
-            assertEquals(1, grid.frame)
-            cmd.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
-            )
-            ctx.enqueueOnEngineEncoder(cmd)
-            ctx.waitForDeviceIdle()
-        }
-        DeviceBuffer.createDeviceLocal(ctx.vkDevice, PathTraceLayout.SKY_CACHE_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false).use { sky ->
-            assertTrue(sky.size() == (256 * 129 + 2) * 16L)
-        }
         me.snowmii.lumina.textures.BindlessTextureRegistry(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX).use { tex ->
             PathTraceLayout.createDescriptorSet(ctx, tex.layout) { tex.set }.use { ds ->
                 val pipeline = ds.createCompute("light_sampling_test.spv")

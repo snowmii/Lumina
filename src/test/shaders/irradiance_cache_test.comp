@@ -1,0 +1,35 @@
+#version 460
+layout(local_size_x = 64) in;
+
+#include "light/irradiance_cache.glsl"
+
+layout(push_constant) uniform Step { uint seedOrReport; };
+layout(std430, set = 0, binding = 28) buffer Report { float learned[]; };
+
+const uint PATCHES = 1024u;
+const uint SAMPLES = 8u;
+const uint REPORT = 0xFFFFFFFFu;
+
+uint64_t patchKey(uint patchIndex, uint link) {
+    return packCellKey(ivec3(patchIndex * 7u, 0, link), MIN_CELL_LEVEL, 2u);
+}
+
+void main() {
+    uint patchIndex = gl_GlobalInvocationID.x, link = gl_GlobalInvocationID.y;
+    uint cell = findIrrCell(patchKey(patchIndex, link), true, true);
+    if (cell == CELL_NONE) return;
+    if (seedOrReport == REPORT) {
+        learned[link * PATCHES + patchIndex] = cellIrradiance(cell).r;
+        return;
+    }
+    uint seed = pcgHash(seedOrReport ^ pcgHash(patchIndex ^ pcgHash(link)));
+    float source = 1.0;
+    if (link > 0u) {
+        uint other = min(uint(nextFloat(seed) * float(PATCHES)), PATCHES - 1u);
+        vec4 known = cellIrradiance(findIrrCell(patchKey(other, link - 1u), false, true));
+        if (!irradianceKnown(known)) return;
+        source = known.r;
+    }
+    atomicAdd(irrStagedCount[cell], SAMPLES);
+    for (uint i = 0u; i < SAMPLES; ++i) stageIrradiance(cell, vec3(source * (nextFloat(seed) < 0.005 ? 160.2 : 0.2)));
+}
