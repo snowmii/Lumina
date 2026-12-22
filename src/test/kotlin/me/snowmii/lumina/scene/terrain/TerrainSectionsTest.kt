@@ -2,6 +2,8 @@ package me.snowmii.lumina.scene.terrain
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.scene.NoOpLightSink
+import me.snowmii.lumina.scene.StaticBlas
+import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
 import kotlin.random.Random
@@ -32,9 +34,29 @@ class TerrainSectionsTest {
         val waiting = SectionPos.asLong(3, 1, -2)
         val kept = SectionPos.asLong(4, 0, -2)
         for (key in listOf(gone, waiting, kept)) sections.request(key)
-        for (key in listOf(gone, kept)) sections.installBuilt(key, sections.takeRequestToken(key), null, 0)
+        for (key in listOf(gone, kept)) {
+            sections.takeRequestToken(key); sections.install(key, null, 0)
+        }
         sections.unloadColumn(ChunkPos(3, -2), -4..19)
         assertEquals(setOf(kept), sections.sections.keys.toSet())
         assertEquals(0, sections.pendingRequests.size)
+    }
+
+    @Test
+    fun editedSectionKeepsItsGeometryUntilTheNewMeshLands() {
+        val sections = TerrainSections(NoOpLightSink)
+        val key = SectionPos.asLong(0, 0, 0)
+        val old = StaticBlas(0, 0, 0, 1, 0, 0, 0, 1, true, false, 0, emptyList())
+        val first = sections.takeRequestToken(key)
+        assertEquals(listOf(key), sections.proxyKeys(key, 1).toList())
+        sections.install(key, old, 0)
+
+        sections.markDirty(BlockPos(8, 8, 8))
+        val second = sections.takeRequestToken(key)
+        assertEquals(emptyList(), sections.proxyKeys(key, 1).toList())
+        assertEquals(setOf(key), sections.builtKeys.toSet())
+        assertEquals(false, sections.isCurrent(MeshResult(key, first, null)))
+        assertEquals(true, sections.isCurrent(MeshResult(key, second, null)))
+        assertEquals(old, sections.install(key, null, 0))
     }
 }

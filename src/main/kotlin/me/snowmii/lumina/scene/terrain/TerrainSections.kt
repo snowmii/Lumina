@@ -10,8 +10,6 @@ import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
 import java.util.concurrent.ConcurrentLinkedQueue
 
-internal enum class SectionState { PROXY, REQUESTED, BUILT, EMPTY }
-
 internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?)
 
 internal fun sectionRequestCapacity(freePacks: Int, poolCapacity: Int, meshing: Int, ready: Int): Int =
@@ -54,12 +52,11 @@ internal inline fun selectNearestRequests(
 }
 
 class TerrainSections(private val lightSink: LightSink) {
-    internal class Section(val key: Long) {
-        var state = SectionState.PROXY
+    internal class Section {
         var request = 0L
+        var meshed = false
         var blas: StaticBlas? = null
         var lightBase = 0
-        var dirty = false
     }
 
     internal val sections = Long2ObjectOpenHashMap<Section>()
@@ -79,15 +76,13 @@ class TerrainSections(private val lightSink: LightSink) {
     }
 
     fun request(key: Long) {
-        val sec = sections.get(key)
-        if (sec != null && (sec.state == SectionState.BUILT || sec.state == SectionState.EMPTY) && !sec.dirty) return
+        if (sections.containsKey(key)) return
         pendingRequests.add(key)
     }
 
     fun markDirty(pos: BlockPos) {
         for (key in sectionsTouchedBy(pos)) {
-            val sec = sections.get(key) ?: continue
-            sec.dirty = true
+            if (!sections.containsKey(key)) continue
             pendingRequests.add(key)
             rebuilt.add(key)
             revision++
@@ -110,24 +105,20 @@ class TerrainSections(private val lightSink: LightSink) {
     }
 
     internal fun takeRequestToken(key: Long): Long {
-        val sec = sections.computeIfAbsent(key) { Section(it) }
-        sec.state = SectionState.REQUESTED
-        val req = nextRequest++
-        sec.request = req
-        sec.dirty = false
+        val request = nextRequest++
+        sections.computeIfAbsent(key) { Section() }.request = request
         pendingRequests.remove(key)
-        return req
+        return request
     }
 
-    internal fun installBuilt(key: Long, request: Long, blas: StaticBlas?, lightBase: Int): StaticBlas? {
-        val sec = sections.get(key) ?: run { blas?.close(); return null }
-        if (sec.request != request) {
-            blas?.close(); return null
-        }
+    internal fun isCurrent(result: MeshResult): Boolean = sections.get(result.key)?.request == result.request
+
+    internal fun install(key: Long, blas: StaticBlas?, lightBase: Int): StaticBlas? {
+        val sec = checkNotNull(sections.get(key))
         val old = sec.blas
         sec.blas = blas
         sec.lightBase = lightBase
-        sec.state = if (blas != null) SectionState.BUILT else SectionState.EMPTY
+        sec.meshed = true
         if (blas != null) builtKeys.add(key) else builtKeys.remove(key)
         rebuilt.add(key)
         revision++
@@ -142,7 +133,7 @@ class TerrainSections(private val lightSink: LightSink) {
         val it = sections.long2ObjectEntrySet().fastIterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (e.value.state != SectionState.PROXY && e.value.state != SectionState.REQUESTED) continue
+            if (e.value.meshed) continue
             val dx = kotlin.math.abs(SectionPos.x(e.longKey) - cx)
             val dz = kotlin.math.abs(SectionPos.z(e.longKey) - cz)
             if (dx <= radius && dz <= radius) out += e.longKey

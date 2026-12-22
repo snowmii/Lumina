@@ -1,5 +1,6 @@
 package me.snowmii.lumina.scene
 
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.scene.features.FeatureScene
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
@@ -114,17 +115,19 @@ class SceneAccel internal constructor(
 
         for (key in proxy.drainRequestedKeys()) sections.request(key)
         val builtBatch = ArrayList<Pair<MeshBucket, Int>>()
-        val builtMeta = ArrayList<Pair<Long, Long>>()
+        val builtKeys = LongArrayList()
+        val replaced = context.lastSubmittedToken()
         FrameInstrumentation.begin("mesh-install")
         for (res in mesher.drain()) {
+            if (!sections.isCurrent(res)) continue
             val pkt = res.packet
             if (pkt == null) {
-                sections.installBuilt(res.key, res.request, null, 0)?.let { blasManager.retire(completed, it) }
+                sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
                 lightSink.removeTerrainSection(res.key)
             } else {
                 val lightBase = lightSink.putTerrainSection(res.key, pkt.emitters)
                 builtBatch += pkt.mesh to lightBase
-                builtMeta += res.key to res.request
+                builtKeys.add(res.key)
             }
         }
         FrameInstrumentation.end()
@@ -133,8 +136,7 @@ class SceneAccel internal constructor(
                 FrameInstrumentation.gpu(cmd, "terrain-blas").use { blasManager.buildBatchStatic(cmd, arenas, builtBatch) }
             }
             for (i in blases.indices) {
-                val (key, req) = builtMeta[i]
-                sections.installBuilt(key, req, blases[i], builtBatch[i].second)?.let { blasManager.retire(completed, it) }
+                sections.install(builtKeys.getLong(i), blases[i], builtBatch[i].second)?.let { blasManager.retire(replaced, it) }
             }
         }
 
@@ -293,7 +295,7 @@ class SceneAccel internal constructor(
     }
 
     fun reset() {
-        val tok = context.completedToken()
+        val tok = context.lastSubmittedToken()
         sections.clear().forEach { blasManager.retire(tok, it) }
         features.clear(tok)
         anchorVersion++
