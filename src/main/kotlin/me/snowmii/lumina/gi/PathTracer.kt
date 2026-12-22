@@ -19,9 +19,9 @@ import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.ResizableImage
 import me.snowmii.lumina.vk.commands.imageBindingOf
 import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.RayGenPipeline
-import me.snowmii.lumina.vk.pipeline.ShaderPipeline
 import net.minecraft.SharedConstants
 import org.joml.Matrix4f
 import org.lwjgl.system.MemoryStack
@@ -30,8 +30,6 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
-import java.nio.file.Files
-import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import kotlin.math.roundToInt
 import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
@@ -64,7 +62,6 @@ class PathTracer : AutoCloseable {
         val rt: RayGenPipeline = descriptors.createRayGen(selectBounceShader(serActive), RT_SPEC_MASK)
         val standalone = listOf(sky, neeAtPrepare, worldGridResolve, specularMotion)
         val steps = listOf(camera, primary, shadow, resolve)
-        val allShaders: List<ShaderPipeline<*>> get() = standalone + steps.map { it.pipeline } + rt
 
         fun ensureCompiled(spec: Int) {
             val builds = ArrayList<() -> Unit>()
@@ -93,15 +90,12 @@ class PathTracer : AutoCloseable {
     private var lastOverlayDepth: ImageBinding? = null
     private var renderedDepth: ImageBinding? = null
     private var precompile: CompletableFuture<Void>? = null
-    private var lastShaderDir: Path? = null
-    private val shaderOverrides = HashSet<String>()
+    private var radianceRequested = false
     private val extraStorageMap = HashMap<Int, StorageBufferBinding>(8)
     private val storageGuidesMap = HashMap<Int, ImageBinding>(8)
     private val inverseProjection = Matrix4f()
     private val identityMatrix = Matrix4f()
     private var skipReason: String? = null
-    @Volatile
-    var profileSeed: Int? = null
     val activeOverlayDepth: ImageBinding? get() = lastOverlayDepth
 
     fun initialize(context: VulkanContext, textureSetLayout: Long, textureSet: () -> Long) {
@@ -124,10 +118,12 @@ class PathTracer : AutoCloseable {
         precompile = CompletableFuture.runAsync { runCatching { specs.forEach(created::ensureCompiled) } }
     }
 
-    fun pollRadianceReadback(): RadianceReadback.Frame? = radianceReadback?.poll()
-    fun discardRadianceReadback() {
-        radianceReadback?.discardCompleted()
+    fun requestRadiance() {
+        radianceRequested = true
     }
+
+    fun pollRadiance(): List<RadianceReadback.Image>? =
+        radianceReadback?.poll()?.also { radianceReadback?.close(); radianceReadback = null }
 
     fun bounceStepTotals(): BounceStepTiming.Totals? = state?.bounceSteps?.totals
     fun referenceSamples(): Int = state?.reference?.progress?.samples ?: 0
@@ -137,34 +133,15 @@ class PathTracer : AutoCloseable {
 
     fun releaseWorldResources() {
         lastOverlayDepth = null; renderedDepth = null
-        radianceReadback?.close(); radianceReadback = null
+        radianceReadback?.close(); radianceReadback = null; radianceRequested = false
         pathOutput?.close(); guideOutputs.values.forEach { it.close() }
         state?.close(); state = null
-    }
-
-    fun reloadShaders(directory: Path?) {
-        if (directory == lastShaderDir || context == null) return
-        precompile?.join()
-        val active = pipelines ?: return
-        val swapped = active.allShaders.mapNotNull { shader ->
-            val name = shader.shaderResource.substringAfterLast('/')
-            val override = directory?.resolve(name)?.takeIf { Files.isRegularFile(it) }
-            if (override == null && name !in shaderOverrides) return@mapNotNull null
-            val bytes = override?.let(Files::readAllBytes)
-                ?: checkNotNull(javaClass.classLoader.getResourceAsStream(shader.shaderResource)).use { it.readAllBytes() }
-            shader.reload(bytes)
-            if (override == null) shaderOverrides.remove(name) else shaderOverrides.add(name)
-            name
-        }
-        lastShaderDir = directory
-        logger.info("Shaders reloaded from {}: {}", directory ?: "classpath", swapped)
     }
 
     fun render(
         sceneAccel: SceneAccel,
         frame: PathTraceFrame,
         overlayDepth: Boolean = false,
-        captureRadiance: Boolean = false,
         rrDisplay: RayReconstructionDisplay? = null,
         resetHistory: Boolean = false,
         onPostTrace: ((VkCommandBuffer, PathTraceOutput) -> Unit)? = null,
@@ -220,7 +197,9 @@ class PathTracer : AutoCloseable {
             st.worldGrid.prepare(cmd)
             st.bounceSteps?.clearOnce(cmd)
             extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] =
-                StorageBufferBinding(lights?.prepare(cmd, frame, skyChanged) ?: st.unusedStorage.handle())
+                StorageBufferBinding(
+                    FrameInstrumentation.cpu("lights").use { lights?.prepare(cmd, frame, skyChanged) } ?: st.unusedStorage.handle(),
+                )
             val textures = listOf(frame.waterTexture, requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup))
 
             MemoryStack.stackPush().use { stack ->
@@ -261,112 +240,119 @@ class PathTracer : AutoCloseable {
                 )
             }
 
-            if (skyChanged) {
-                desc.dispatchGroups(
-                    cmd,
-                    active.sky,
-                    PathTraceLayout.SKY_CACHE_GROUPS_X,
-                    PathTraceLayout.SKY_CACHE_GROUPS_Y,
-                ); barrier(cmd)
-            }
-            if (!refComplete) {
-                st.recordQueueReset(cmd)
-                desc.dispatch(cmd, active.camera.pipeline, frame.width, frame.height, 0, spec and active.camera.specMask)
-                indBarrier(cmd)
-            } else if (refreshRefDepth) {
-                desc.dispatch(cmd, active.camera.pipeline, frame.width, frame.height, 0, MODE_DEPTH_ONLY)
-                barrier(cmd)
-            }
-            if (lights != null && !refComplete) recordNeeAt(cmd, active, lights, ctx.maxComputeWorkGroupCountX, barrier)
-            if (!refComplete && !debugView && st.needsWorldGridResize(frame)) {
-                runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.RESIZE, barrier)
-                runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.MERGE, barrier)
-            }
+            FrameInstrumentation.gpu(cmd, "path-trace").use {
+                if (skyChanged) FrameInstrumentation.gpu(cmd, "sky").use {
+                    desc.dispatchGroups(
+                        cmd,
+                        active.sky,
+                        PathTraceLayout.SKY_CACHE_GROUPS_X,
+                        PathTraceLayout.SKY_CACHE_GROUPS_Y,
+                    )
+                    barrier(cmd)
+                }
+                if (!refComplete) FrameInstrumentation.gpu(cmd, "camera").use {
+                    st.recordQueueReset(cmd)
+                    desc.dispatch(cmd, active.camera.pipeline, frame.width, frame.height, 0, spec and active.camera.specMask)
+                    indBarrier(cmd)
+                } else if (refreshRefDepth) {
+                    desc.dispatch(cmd, active.camera.pipeline, frame.width, frame.height, 0, MODE_DEPTH_ONLY)
+                    barrier(cmd)
+                }
+                if (lights != null && !refComplete) FrameInstrumentation.gpu(cmd, "lights").use {
+                    recordNeeAt(cmd, active, lights, ctx.maxComputeWorkGroupCountX, barrier)
+                }
+                if (!refComplete && !debugView && st.needsWorldGridResize(frame)) FrameInstrumentation.gpu(cmd, "grid-resize").use {
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.RESIZE, barrier)
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.MERGE, barrier)
+                }
 
-            if (refComplete) {
-                val pSpec =
-                    if (debugView) (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG else spec and active.primary.specMask
-                desc.dispatch(cmd, active.primary.pipeline, frame.width, frame.height, 0, pSpec)
-                barrier(cmd)
-            } else {
-                for (s in 0..<samples) {
-                    if (s > 0) {
-                        st.recordQueueReset(cmd)
-                        desc.dispatch(
-                            cmd,
-                            active.camera.pipeline,
-                            frame.width,
-                            frame.height,
-                            s,
-                            spec and active.camera.specMask,
-                        )
-                        indBarrier(cmd)
-                    }
-                    if (debugView) {
-                        desc.dispatch(
-                            cmd,
-                            active.primary.pipeline,
-                            frame.width,
-                            frame.height,
-                            s,
-                            (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG,
-                        )
-                        barrier(cmd)
-                    } else {
-                        desc.dispatch(
-                            cmd,
-                            active.primary.pipeline,
-                            frame.width,
-                            frame.height,
-                            s,
-                            spec and active.primary.specMask,
-                        )
-                        (if (bounceLimit > 0) indBarrier else barrier)(cmd)
-                        if (bounceLimit > 0) {
-                            if (spec and MODE_NEE != 0) {
-                                desc.dispatchIndirect(
+                if (refComplete) {
+                    val pSpec =
+                        if (debugView) (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG else spec and active.primary.specMask
+                    desc.dispatch(cmd, active.primary.pipeline, frame.width, frame.height, 0, pSpec)
+                    barrier(cmd)
+                } else {
+                    for (s in 0..<samples) {
+                        if (s > 0) FrameInstrumentation.gpu(cmd, "camera").use {
+                            st.recordQueueReset(cmd)
+                            desc.dispatch(
+                                cmd,
+                                active.camera.pipeline,
+                                frame.width,
+                                frame.height,
+                                s,
+                                spec and active.camera.specMask,
+                            )
+                            indBarrier(cmd)
+                        }
+                        if (debugView) {
+                            desc.dispatch(
+                                cmd,
+                                active.primary.pipeline,
+                                frame.width,
+                                frame.height,
+                                s,
+                                (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG,
+                            )
+                            barrier(cmd)
+                        } else {
+                            FrameInstrumentation.gpu(cmd, "primary").use {
+                                desc.dispatch(
                                     cmd,
-                                    active.shadow.pipeline,
-                                    st.shadowDispatchArgsBuffer(),
-                                    st.primaryShadowArgsOffset(),
-                                    0,
-                                    0,
+                                    active.primary.pipeline,
+                                    frame.width,
+                                    frame.height,
+                                    s,
+                                    spec and active.primary.specMask,
                                 )
-                                indBarrier(cmd)
+                                (if (bounceLimit > 0) indBarrier else barrier)(cmd)
                             }
-                            for (hop in 1..bounceLimit) {
-                                desc.traceIndirect(cmd, active.rt, spec, st.hopTraceArgsAddress(hop), s or (hop shl 16))
-                                indBarrier(cmd)
+                            if (bounceLimit > 0) {
+                                if (spec and MODE_NEE != 0) FrameInstrumentation.gpu(cmd, "shadow").use {
+                                    desc.dispatchIndirect(
+                                        cmd,
+                                        active.shadow.pipeline,
+                                        st.shadowDispatchArgsBuffer(),
+                                        st.primaryShadowArgsOffset(),
+                                        0,
+                                        0,
+                                    )
+                                    indBarrier(cmd)
+                                }
+                                for (hop in 1..bounceLimit) FrameInstrumentation.gpu(cmd, HOP_ZONES[hop - 1]).use {
+                                    desc.traceIndirect(cmd, active.rt, spec, st.hopTraceArgsAddress(hop), s or (hop shl 16))
+                                    indBarrier(cmd)
+                                }
                             }
                         }
                     }
-                }
-                if (!debugView && bounceLimit > 0 && LuminaConfig.debugView == DebugView.OFF) {
-                    desc.dispatch(cmd, active.resolve.pipeline, frame.width, frame.height, 0, spec and active.resolve.specMask)
-                    barrier(cmd)
-                }
-            }
-            if (!refComplete && accel.hasProxies) accel.recordProxyReadback(cmd)
-            if (rrGuides && !refComplete) {
-                desc.dispatch(cmd, active.specularMotion, frame.width, frame.height); barrier(cmd)
-            }
-            if (!refComplete && !debugView) {
-                val mergePhase =
-                    if (lights?.lightRemovalOrResetRequired == true) WorldGridPhase.MERGE_CHECK_ALL else WorldGridPhase.MERGE
-                runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, mergePhase, barrier)
-            }
-            st.bounceSteps?.record(cmd)
-            if (captureRadiance) {
-                val rb = radianceReadback ?: RadianceReadback(ctx).also { radianceReadback = it }
-                val sources = buildList {
-                    add(color)
-                    if (rrGuides) {
-                        add(guidesMap.getValue(PathTraceLayout.NORMAL_OUTPUT_BINDING))
-                        add(guidesMap.getValue(PathTraceLayout.DIFFUSE_OUTPUT_BINDING))
-                        add(guidesMap.getValue(PathTraceLayout.SPECULAR_OUTPUT_BINDING))
+                    if (!debugView && bounceLimit > 0 && LuminaConfig.debugView == DebugView.OFF) FrameInstrumentation.gpu(cmd, "resolve").use {
+                        desc.dispatch(cmd, active.resolve.pipeline, frame.width, frame.height, 0, spec and active.resolve.specMask)
+                        barrier(cmd)
                     }
                 }
-                rb.record(cmd, sources, frame.width, frame.height)
+                if (!refComplete && accel.hasProxies) accel.recordProxyReadback(cmd)
+                if (rrGuides && !refComplete) FrameInstrumentation.gpu(cmd, "specular-motion").use {
+                    desc.dispatch(cmd, active.specularMotion, frame.width, frame.height); barrier(cmd)
+                }
+                if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "grid-merge").use {
+                    val mergePhase =
+                        if (lights?.lightRemovalOrResetRequired == true) WorldGridPhase.MERGE_CHECK_ALL else WorldGridPhase.MERGE
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, mergePhase, barrier)
+                }
+            }
+            st.bounceSteps?.record(cmd)
+            if (radianceRequested && radianceReadback == null) {
+                radianceRequested = false
+                val sources = buildMap {
+                    put("radiance", color)
+                    if (rrGuides) {
+                        put("normal-roughness", guidesMap.getValue(PathTraceLayout.NORMAL_OUTPUT_BINDING))
+                        put("diffuse-albedo", guidesMap.getValue(PathTraceLayout.DIFFUSE_OUTPUT_BINDING))
+                        put("specular-albedo", guidesMap.getValue(PathTraceLayout.SPECULAR_OUTPUT_BINDING))
+                    }
+                }
+                radianceReadback = RadianceReadback(ctx).also { it.record(cmd, sources, frame.width, frame.height) }
             }
             val guides = if (rrGuides) publishGuides(cmd, color, guidesMap, rrDisplay, resetHistory) else null
             val outOverlay = if (overlayDepth) depthImg else null
@@ -517,9 +503,7 @@ class PathTracer : AutoCloseable {
                     0f,
                     1f,
                 ) * 255f).roundToInt() shl 16),
-                when {
-                    prior >= 0 -> prior; refTarget != null -> frame.frameIndex; else -> profileSeed ?: frame.frameIndex
-                },
+                if (prior >= 0) prior else frame.frameIndex,
                 (if (frame.russianRoulette) 8 else 0) or (if (frame.cameraInWater) 16 else 0) or (if (overlayDepth) 32 else 0) or (if (LuminaConfig.irradianceCache && refTarget == null) 64 else 0) or (if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) frame.waveTileLog2 shl 16 else 0) or (LuminaConfig.debugView.ordinal shl 8),
                 prior,
             )
@@ -592,6 +576,7 @@ class PathTracer : AutoCloseable {
         const val OUTPUT_USAGE =
             VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         const val RW_ACCESS = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT
+        val HOP_ZONES = List(PathTraceState.MAX_BOUNCE_HOPS) { "bounce-${it + 1}" }
         const val MAX_RELIEF_DEPTH = 0.25f
         const val MODE_NEE = 1 shl 0
         const val MODE_RR_GUIDES = 1 shl 1

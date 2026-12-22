@@ -17,6 +17,7 @@ import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.memory.UploadArenas
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -90,17 +91,20 @@ internal class FeatureScene(
         viewerStream.clear()
         lightSink.clearDynamic()
 
+        FrameInstrumentation.begin("entities")
         for (entity in level.entitiesForRendering()) {
             val isViewer = entity === viewer
             if (isViewer && !includeViewer) continue
             capture.captureEntity(entity, anchorX, anchorY, anchorZ, partialTick, if (isViewer) viewerStream else dynamicStream)
         }
-        if (particles != null) {
+        FrameInstrumentation.end()
+        if (particles != null) FrameInstrumentation.cpu("particles").use {
             capture.captureParticles(particles, anchorX, anchorY, anchorZ, cameraPos, dynamicStream)
         }
 
         val builtStill = ArrayList<Pair<MeshBucket, Int>>()
         val stillKeys = ArrayList<Long>()
+        FrameInstrumentation.begin("block-entities")
         val radius = mc.options.effectiveRenderDistance.coerceAtMost(12)
         val camChunkX = SectionPos.blockToSectionCoord(anchorX)
         val camChunkZ = SectionPos.blockToSectionCoord(anchorZ)
@@ -127,6 +131,7 @@ internal class FeatureScene(
                 }
             }
         }
+        FrameInstrumentation.end()
         if (builtStill.isNotEmpty()) {
             val built = blasManager.buildBatchStatic(cmd, arenas, builtStill)
             for (i in built.indices) stillBes.put(stillKeys[i], built[i])
@@ -157,10 +162,12 @@ internal class FeatureScene(
             items += DynamicBlasItem(geoms, dstPos.address, dstRec.address, mask shl 24, anchorX, anchorY, anchorZ, lightBase)
             anyCopied = true
         }
+        FrameInstrumentation.begin("feature-upload")
         uploadMesh(dynamicStream.buildMesh(), TerrainLayout.INSTANCE_MASK_OPAQUE, 0L)
         uploadMesh(viewerStream.buildMesh(), TerrainLayout.INSTANCE_MASK_VIEWER, 1L)
         if (anyCopied) cmd.barrierAfterTransfer()
-        val handles = blasManager.buildDynamicBatch(cmd, arenas, items)
+        FrameInstrumentation.end()
+        val handles = FrameInstrumentation.gpu(cmd, "feature-blas").use { blasManager.buildDynamicBatch(cmd, arenas, items) }
         outDynamicRows.addAll(handles)
         dynamicCount = handles.size
         dynamicGeomCount = handles.sumOf { it.item.geometries.size }

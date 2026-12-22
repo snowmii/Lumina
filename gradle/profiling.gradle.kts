@@ -13,12 +13,6 @@ fun invokeLoomWriteArgFile(task: Task) {
     writeArgFile.invoke(task)
 }
 
-tasks.register("profilePipeline") {
-    group = "verification"
-    description = "Records 6000 world frames from manual world entry to build/reports/gpu"
-    dependsOn("runProfilePipeline")
-}
-
 fun resolveNgfx(): File {
     val explicitHome = providers.gradleProperty("nsight.home").orNull
         ?: System.getenv("NSIGHT_GRAPHICS")
@@ -62,7 +56,7 @@ tasks.register("profileNsight") {
         gradle.includedBuild("mc-dlss").task(":streamline:buildNativeDlss"),
     )
     doLast {
-        val runTask = tasks.named<JavaExec>(providers.gradleProperty("nsight.task").getOrElse("runProfilePipeline")).get()
+        val runTask = tasks.named<JavaExec>(providers.gradleProperty("nsight.task").getOrElse("runClient")).get()
         invokeLoomWriteArgFile(runTask)
 
         val rawArgs = mutableListOf<String>()
@@ -74,7 +68,6 @@ tasks.register("profileNsight") {
                 rawArgs.add(arg)
             }
         }
-        rawArgs.removeIf { it.contains("lumina.profile.directory") }
         rawArgs.removeIf { it.startsWith("-Dlumina.debug.gpuMarkers=") }
         rawArgs.add("-Dlumina.debug.gpuMarkers=true")
         rawArgs.add(runTask.mainClass.get())
@@ -85,8 +78,7 @@ tasks.register("profileNsight") {
         rawArgs.addAll(listOf("--gameDir", gameDir.absolutePath))
 
         val worldName = providers.gradleProperty("nsight.world").orNull
-            ?: providers.gradleProperty("quickPlay").orNull
-            ?: providers.gradleProperty("profile.world").orNull?.trim('"', '\'')
+            ?: providers.gradleProperty("world").orNull
             ?: "ray-tracing-test-place"
         val existingQuickPlayIdx = rawArgs.indexOf("--quickPlaySingleplayer")
         if (existingQuickPlayIdx >= 0 && existingQuickPlayIdx + 1 < rawArgs.size) {
@@ -116,7 +108,6 @@ tasks.register("profileNsight") {
 
         val reportsDir = layout.projectDirectory.dir("docs/reports/$traceName").asFile.apply { mkdirs() }
         val delayMs = providers.gradleProperty("nsight.delayMs").orNull
-            ?: providers.gradleProperty("profile.delaySeconds").map { (it.toLong() * 1000).toString() }.orNull
             ?: "60000"
         val durationMs = providers.gradleProperty("nsight.durationMs").getOrElse("500")
 

@@ -5,8 +5,8 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.dlss.api.RayReconstructionDisplay
 import me.snowmii.dlss.api.RayReconstructionGuides
+import me.snowmii.lumina.debug.Capture
 import me.snowmii.lumina.debug.DebugOverlays
-import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.debug.MemoryLog
 import me.snowmii.lumina.display.DisplayFrameSource
 import me.snowmii.lumina.display.DisplayOutputPass
@@ -29,6 +29,7 @@ import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.terrain.RayOnlySectionCompiler
 import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.PanelRow
 import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.setting.WaterNormalMode
@@ -39,6 +40,7 @@ import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.clearColorImage
 import me.snowmii.lumina.vk.commands.imageBindingOf
 import me.snowmii.lumina.vk.commands.transitionToGeneral
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.pipeline.createSampler
 import me.snowmii.lumina.water.WaterWaves
 import me.snowmii.lumina.water.WaveSpectrum
@@ -61,7 +63,6 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.lwjgl.vulkan.VK10
-import java.nio.file.Path
 
 class LuminaSession : DisplayFrameSource, AutoCloseable {
     private val dlssLoaded = FabricLoader.getInstance().isModLoaded("mc-dlss")
@@ -111,6 +112,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         MemoryLog.install()
         MemoryLog.extraInfo = { textures?.let { "tex=${it.usedCount}/${it.capacity}" }.orEmpty() }
         DebugOverlays.install()
+        Capture.install()
         VulkanContext.onRegistered(::onVulkanReady)
         ClientTickEvents.END_CLIENT_TICK.register(::onClientTick)
         ClientPlayConnectionEvents.DISCONNECT.register { _, _ -> onLevelChange(null) }
@@ -165,7 +167,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             }
         }
         ConfigPanel.install(
-            { if (dlssLoaded) DlssBridge.panelRows() else emptyList() },
+            ::dlssRows,
             { if (dlssLoaded) DlssBridge.syncFrameGeneration() },
             DebugOverlays,
         )
@@ -307,17 +309,21 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         projectionCaptured = false
         val particles =
             levelState.particlesRenderState.particles.firstOrNull { it is QuadParticleRenderState } as? QuadParticleRenderState
-        return renderWorldFrame(
-            level, camera.position(), levelState.worldPartialTicks, scratchViewToWorld, levelProjection,
-            target.width, target.height, blockAtlas, compiler, particles, target,
-        )
+        return FrameInstrumentation.cpu("lumina").use {
+            FrameInstrumentation.gpu("lumina").use {
+                renderWorldFrame(
+                    level, camera.position(), levelState.worldPartialTicks, scratchViewToWorld, levelProjection,
+                    target.width, target.height, blockAtlas, compiler, particles, target,
+                )
+            }
+        }
     }
 
-    fun reloadShaders(directory: Path?) = pathTracer.reloadShaders(directory)
-    fun pollRadiance(): RadianceReadback.Frame? = pathTracer.pollRadianceReadback()
-    fun discardRadiance() = pathTracer.discardRadianceReadback()
+    fun requestRadiance() = pathTracer.requestRadiance()
+    fun pollRadiance(): List<RadianceReadback.Image>? = pathTracer.pollRadiance()
     fun bounceStepTotals(): BounceStepTiming.Totals? = pathTracer.bounceStepTotals()
     fun referenceSamples(): Int = pathTracer.referenceSamples()
+    fun dlssRows(): List<PanelRow> = if (dlssLoaded) DlssBridge.panelRows() else emptyList()
 
     fun clearMainIfWorldLinear(target: RenderTarget) {
         if (!worldLinearValid) return
@@ -353,7 +359,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     fun renderWorldFrame(
         level: ClientLevel, cameraPos: Vec3, partialTick: Float, viewToWorld: Matrix4f, projection: Matrix4f,
         width: Int, height: Int, blockAtlas: GpuTextureView, compiler: SectionCompiler,
-        particles: QuadParticleRenderState? = null, sdrTarget: RenderTarget? = null, captureRadiance: Boolean = false,
+        particles: QuadParticleRenderState? = null, sdrTarget: RenderTarget? = null,
     ): Boolean {
         tracedThisFrame = false; worldLinearValid = false; lastGuides = null
         if (!LuminaConfig.enabled) return false
@@ -369,19 +375,25 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val water = ensureWater(ctx)
         val waveTicks = level.gameTime + partialTick
         val cmd = ctx.allocateRecordingCommandBuffer()
-        if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) waterWaves?.record(cmd, waveTicks)
+        if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) FrameInstrumentation.gpu(cmd, "water-waves").use {
+            waterWaves?.record(cmd, waveTicks)
+        }
         val renderDist = Minecraft.getInstance().options.effectiveRenderDistance
-        val bindings = accel.update(
-            cmd,
-            level,
-            cameraPos,
-            partialTick,
-            compiler,
-            renderDist,
-            LuminaConfig.reliefMode != ReliefMode.OFF,
-            particles,
-            LuminaConfig.selfMode != SelfMode.HIDDEN,
-        )
+        val bindings = FrameInstrumentation.cpu("accel").use {
+            FrameInstrumentation.gpu(cmd, "accel").use {
+                accel.update(
+                    cmd,
+                    level,
+                    cameraPos,
+                    partialTick,
+                    compiler,
+                    renderDist,
+                    LuminaConfig.reliefMode != ReliefMode.OFF,
+                    particles,
+                    LuminaConfig.selfMode != SelfMode.HIDDEN,
+                )
+            }
+        }
         accel.sealFrame(ctx.enqueueOnEngineEncoder(cmd))
         if (bindings == null) return false
 
@@ -449,57 +461,58 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         )
         val reset = historyResetPending.also { historyResetPending = false }
         val rrDisplay = if (rrActive) RayReconstructionDisplay { c, rad, _, w, h ->
-            post.recordToLinear(
-                c,
-                ImageBinding(rad.view, rad.image, rad.format),
-                w,
-                h,
-                exposure,
-                LuminaConfig.tonemapOperator.ordinal,
-                LuminaConfig.bloom.toFloat(),
-                HdrDisplay.headroomRatio(),
-            )
+            FrameInstrumentation.gpu(c, "post").use {
+                post.recordToLinear(
+                    c,
+                    ImageBinding(rad.view, rad.image, rad.format),
+                    w,
+                    h,
+                    exposure,
+                    LuminaConfig.tonemapOperator.ordinal,
+                    LuminaConfig.bloom.toFloat(),
+                    HdrDisplay.headroomRatio(),
+                )
+            }
             worldLinearValid = true
         } else null
-        val ok = pathTracer.render(
-            accel, frame, overlayDepth = overlayDepthRequested, captureRadiance = captureRadiance,
-            rrDisplay = rrDisplay, resetHistory = reset,
-            onPostTrace = { c, out ->
-                meter.record(c, out.color, exposureState.generation)
-                lastGuides = out.guides?.copy(ownsDisplayOutput = true)
-                when {
-                    rrActive -> Unit
-                    srActive && pendingSdrTarget != null -> {
-                        post.recordToSdr(
-                            c,
-                            out.color,
-                            pendingSdrTarget!!,
-                            out.width,
-                            out.height,
-                            exposure,
-                            LuminaConfig.tonemapOperator.ordinal,
-                            LuminaConfig.bloom.toFloat(),
-                        )
-                        worldLinearValid = false
+        val ok = FrameInstrumentation.cpu("path-trace").use {
+            pathTracer.render(
+                accel, frame, overlayDepth = overlayDepthRequested,
+                rrDisplay = rrDisplay, resetHistory = reset,
+                onPostTrace = { c, out ->
+                    FrameInstrumentation.gpu(c, "exposure").use { meter.record(c, out.color, exposureState.generation) }
+                    lastGuides = out.guides?.copy(ownsDisplayOutput = true)
+                    if (!rrActive) FrameInstrumentation.gpu(c, "post").use {
+                        if (srActive && pendingSdrTarget != null) {
+                            post.recordToSdr(
+                                c,
+                                out.color,
+                                pendingSdrTarget!!,
+                                out.width,
+                                out.height,
+                                exposure,
+                                LuminaConfig.tonemapOperator.ordinal,
+                                LuminaConfig.bloom.toFloat(),
+                            )
+                            worldLinearValid = false
+                        } else {
+                            post.recordToLinear(
+                                c,
+                                out.color,
+                                out.width,
+                                out.height,
+                                exposure,
+                                LuminaConfig.tonemapOperator.ordinal,
+                                LuminaConfig.bloom.toFloat(),
+                                HdrDisplay.headroomRatio(),
+                            )
+                            worldLinearValid = true
+                        }
                     }
-
-                    else -> {
-                        post.recordToLinear(
-                            c,
-                            out.color,
-                            out.width,
-                            out.height,
-                            exposure,
-                            LuminaConfig.tonemapOperator.ordinal,
-                            LuminaConfig.bloom.toFloat(),
-                            HdrDisplay.headroomRatio(),
-                        )
-                        worldLinearValid = true
-                    }
-                }
-            },
-            onSubmitted = { token -> meter.submitted(token) },
-        )
+                },
+                onSubmitted = { token -> meter.submitted(token) },
+            )
+        }
         pendingSdrTarget = null
         tracedThisFrame = ok
         if (!ok) {

@@ -10,6 +10,7 @@ import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.memory.UploadArenas
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
@@ -113,6 +114,7 @@ class SceneAccel internal constructor(
         for (key in proxy.drainRequestedKeys()) sections.request(key)
         val builtBatch = ArrayList<Pair<MeshBucket, Int>>()
         val builtMeta = ArrayList<Pair<Long, Long>>()
+        FrameInstrumentation.begin("mesh-install")
         for (res in mesher.drain()) {
             val pkt = res.packet
             if (pkt == null) {
@@ -124,8 +126,11 @@ class SceneAccel internal constructor(
                 builtMeta += res.key to res.request
             }
         }
+        FrameInstrumentation.end()
         if (builtBatch.isNotEmpty()) {
-            val blases = blasManager.buildBatchStatic(cmd, arenas, builtBatch)
+            val blases = FrameInstrumentation.cpu("terrain-blas").use {
+                FrameInstrumentation.gpu(cmd, "terrain-blas").use { blasManager.buildBatchStatic(cmd, arenas, builtBatch) }
+            }
             for (i in blases.indices) {
                 val (key, req) = builtMeta[i]
                 sections.installBuilt(key, req, blases[i], builtBatch[i].second)?.let { blasManager.retire(completed, it) }
@@ -137,32 +142,43 @@ class SceneAccel internal constructor(
             val cx = SectionPos.blockToSectionCoord(cameraPos.x)
             val cy = SectionPos.blockToSectionCoord(cameraPos.y)
             val cz = SectionPos.blockToSectionCoord(cameraPos.z)
-            val nearest = selectNearestRequests(sections.pendingRequests.iterator(), cx, cy, cz, budget) { key ->
-                level.chunkSource.getChunkNow(SectionPos.x(key), SectionPos.z(key)) != null
+            val nearest = FrameInstrumentation.cpu("mesh-select").use {
+                selectNearestRequests(sections.pendingRequests.iterator(), cx, cy, cz, budget) { key ->
+                    level.chunkSource.getChunkNow(SectionPos.x(key), SectionPos.z(key)) != null
+                }
             }
-            val cache = RenderRegionCache()
-            for (key in nearest) {
-                val region = cache.createRegion(level, key)
-                val req = sections.takeRequestToken(key)
-                mesher.submit(key, req, level, region, compiler, reliefEnabled, ommMaxLevel)
+            FrameInstrumentation.cpu("mesh-submit").use {
+                val cache = RenderRegionCache()
+                for (key in nearest) {
+                    val region = cache.createRegion(level, key)
+                    val req = sections.takeRequestToken(key)
+                    mesher.submit(key, req, level, region, compiler, reliefEnabled, ommMaxLevel)
+                }
             }
         }
 
         dynamicHandles.clear()
-        features.recordFrame(
-            cmd,
-            arenas,
-            level,
-            cameraPos,
-            partialTick,
-            anchorX,
-            anchorY,
-            anchorZ,
-            particles,
-            includeViewer,
-            dynamicHandles,
-        )
+        FrameInstrumentation.cpu("features").use {
+            features.recordFrame(
+                cmd,
+                arenas,
+                level,
+                cameraPos,
+                partialTick,
+                anchorX,
+                anchorY,
+                anchorZ,
+                particles,
+                includeViewer,
+                dynamicHandles,
+            )
+        }
 
+        val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, cameraPos, renderDistanceChunks) }
+        return if (built) bindingsFor(context) else null
+    }
+
+    private fun buildTlas(cmd: VkCommandBuffer, cameraPos: Vec3, renderDistanceChunks: Int): Boolean {
         val camSec = SectionPos.asLong(
             SectionPos.blockToSectionCoord(cameraPos.x),
             SectionPos.blockToSectionCoord(cameraPos.y),
@@ -171,7 +187,7 @@ class SceneAccel internal constructor(
         val proxyKeys = sections.proxyKeys(camSec, renderDistanceChunks)
         val terrainCount = sections.builtKeys.size + proxyKeys.size
         val featureCount = features.stillCount() + dynamicHandles.size
-        if (terrainCount + featureCount == 0) return null
+        if (terrainCount + featureCount == 0) return false
 
         val terrainRowsStage = arenas.staging.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
         val terrainRowsDst = arenas.scratch.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
@@ -233,7 +249,8 @@ class SceneAccel internal constructor(
             )
         }
         cmd.barrierAfterTransfer()
-        if (!tlas.build(
+        return FrameInstrumentation.gpu(cmd, "tlas").use {
+            tlas.build(
                 cmd,
                 arenas,
                 terrainRowsDst.address,
@@ -246,8 +263,7 @@ class SceneAccel internal constructor(
                 anchorY,
                 anchorZ,
             )
-        ) return null
-        return bindingsFor(context)
+        }
     }
 
     fun bindingsFor(context: VulkanContext): Bindings? {

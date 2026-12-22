@@ -218,7 +218,10 @@ class ConfigPanel : Screen(Component.translatable("options.lumina.title")) {
             extraRowsProvider = extraRows; onClosedCallback = onClosed; overlayMouseHandler = overlayMouse
             KeyMappingHelper.registerKeyMapping(OPEN_KEY)
             ClientTickEvents.END_CLIENT_TICK.register { mc ->
-                while (OPEN_KEY.consumeClick()) if (mc.gui.screen() == null && mc.level != null) mc.gui.setScreen(ConfigPanel())
+                while (OPEN_KEY.consumeClick()) if (mc.gui.screen() == null && mc.level != null) {
+                    LuminaConfig.loadConfig()
+                    mc.gui.setScreen(ConfigPanel())
+                }
             }
         }
     }

@@ -129,7 +129,9 @@ object LuminaConfig : Settings() {
         val path = configFile
         if (!Files.exists(path)) return
         runCatching {
-            read(JsonParser.parseString(Files.readString(path)).asJsonObject)
+            val stored = JsonParser.parseString(Files.readString(path)).asJsonObject
+            if (stored == write()) return
+            read(stored)
             emit(Change.LOADED)
         }.onFailure { LoggerFactory.getLogger("lumina-config").warn("Could not load {}", path, it) }
     }

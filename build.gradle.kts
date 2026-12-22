@@ -67,13 +67,6 @@ tasks.withType<Test>().configureEach {
     System.getenv("LUMINA_SER")?.let { environment("LUMINA_SER", it) }
 }
 
-loom {
-    runs {
-        create("profilePipeline") { client() }
-        create("reference") { client() }
-    }
-}
-
 // Loom re-fetches missing asset objects on every launch; skip when this MC version's index exists unless forced.
 tasks.matching { it.name == "downloadAssets" }.configureEach {
     val forced = providers.gradleProperty("lumina.downloadAssets").orNull == "true"
@@ -90,7 +83,7 @@ fun JavaExec.forwardProperty(gradleProp: String, sysProp: String = gradleProp) {
 }
 
 tasks.withType<JavaExec>()
-    .matching { it.name.startsWith("runClient") || it.name == "runProfilePipeline" || it.name == "runReference" }
+    .matching { it.name.startsWith("runClient") }
     .configureEach {
         workingDir = layout.projectDirectory.dir("run").asFile
         dependsOn(mcDlssBuild.task(":streamline:provisionStreamlineSdk"))
@@ -115,7 +108,6 @@ tasks.withType<JavaExec>()
         systemProperty("lumina.debug.deviceFault", providers.gradleProperty("lumina.debug.deviceFault").getOrElse("false"))
         systemProperty("lumina.debug.gpuMarkers",
             providers.gradleProperty("lumina.debug.gpuMarkers").getOrElse("false"))
-        forwardProperty("lumina.memoryLog")
         systemProperty("mc.dlss.sdk-path", dlssDataDir.absolutePath)
         systemProperty("mc.dlss.data-path", dlssDataDir.absolutePath)
 
@@ -135,32 +127,6 @@ tasks.withType<JavaExec>()
             forwardProperty("mc.dlss.$dlssProp")
         }
 
-        if (name == "runProfilePipeline") {
-            providers.gradleProperty("profile.server").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
-                args("--quickPlayMultiplayer", it.substringBefore(','))
-                systemProperty("lumina.profile.servers", it)
-            }
-            providers.gradleProperty("profile.world").orNull?.trim('"', '\'')?.takeIf(String::isNotEmpty)?.let {
-                args("--quickPlaySingleplayer", it)
-            }
-            val reportDirectory = providers.gradleProperty("profile.directory").orNull?.let { file(it) }
-                ?: layout.buildDirectory.dir("reports/gpu").get().asFile
-            systemProperty("lumina.profile.directory", reportDirectory.absolutePath)
-            systemProperty("lumina.profile.delaySeconds", providers.gradleProperty("profile.delaySeconds").getOrElse("0"))
-            systemProperty("lumina.profile.warmup", providers.gradleProperty("profile.warmup").getOrElse("0"))
-            systemProperty("lumina.profile.frames", providers.gradleProperty("profile.frames").getOrElse("6000"))
-            forwardProperty("profile.jfr", "lumina.profile.jfr")
-        }
-
-        if (name == "runReference") {
-            val world = providers.gradleProperty("reference.world").orNull?.trim('"', '\'') ?: "ray-tracing-test-place"
-            args("--quickPlaySingleplayer", world)
-            systemProperty("lumina.reference.directory", layout.buildDirectory.dir("reports/reference").get().asFile.absolutePath)
-            for (refProp in listOf(
-                "frames", "measure", "warmup", "settleSeconds", "perf", "time", "views",
-                "configs", "motion", "strafe", "strafeFrames", "freeze", "advanceTime", "showWindow", "saveMovingRaw",
-            )) {
-                forwardProperty("reference.$refProp", "lumina.reference.$refProp")
-            }
-        }
+        providers.gradleProperty("world").orNull?.let { args("--quickPlaySingleplayer", it) }
+        providers.gradleProperty("server").orNull?.let { args("--quickPlayMultiplayer", it) }
     }

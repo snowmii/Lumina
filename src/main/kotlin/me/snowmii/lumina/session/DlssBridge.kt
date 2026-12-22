@@ -8,12 +8,12 @@ import me.snowmii.dlss.api.GpuProfiling
 import me.snowmii.dlss.api.RayReconstruction
 import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.dlss.client.ClientRuntime
-import me.snowmii.lumina.debug.FrameInstrumentation
 import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.display.HdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
 import me.snowmii.lumina.vk.commands.ImageBinding
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 import net.minecraft.network.chat.Component
 import org.lwjgl.vulkan.VK10
@@ -36,7 +36,7 @@ object DlssBridge {
         updateReferenceMode()
         GpuProfiling.begin = { buffer, label ->
             if (label == "g-dlss-total") {
-                val cpu = FrameInstrumentation.cpu(FrameInstrumentation.Zone.DLSS)
+                val cpu = FrameInstrumentation.cpu("dlss")
                 val gpu = FrameInstrumentation.gpu(buffer, label)
                 AutoCloseable { cpu.use { gpu.close() } }
             } else {

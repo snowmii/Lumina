@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.device.GpuDeviceLossException;
 import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
+import me.snowmii.lumina.vk.debug.FrameInstrumentation;
 import me.snowmii.lumina.vk.debug.GpuBreadcrumbs;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,7 +29,7 @@ public abstract class VulkanCommandEncoderMixin {
         at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanCommandEncoder;awaitSubmitCompletion(JJ)Z")
     )
     private boolean lumina$reportLoss(VulkanCommandEncoder encoder, long submitIndex, long timeoutNs, Operation<Boolean> original) {
-        try {
+        try (var ignored = FrameInstrumentation.cpu("submit-wait")) {
             return original.call(encoder, submitIndex, timeoutNs);
         } catch (GpuDeviceLossException e) {
             GpuBreadcrumbs.report();

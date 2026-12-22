@@ -224,28 +224,13 @@ sealed class ShaderPipeline<P : Any>(
     private val specMask: Int,
 ) : AutoCloseable {
     protected val device: VkDevice = context.vkDevice
-    private var module = ShaderModule(device, readShader(shaderResource))
+    private val module = ShaderModule(device, readShader(shaderResource))
     private val variants = ConcurrentHashMap<Int, P>()
 
     protected abstract fun build(shaderHandle: Long, specValue: Int): P
     protected abstract fun destroy(program: P)
     fun isCompiled(spec: Int): Boolean = variants.containsKey(spec and specMask)
     fun compile(spec: Int): P = variants.computeIfAbsent(spec and specMask) { build(module.handle, it) }
-
-    fun reload(spirv: ByteArray) {
-        val next = ShaderModule(device, spirv)
-        val specs = variants.keys.toList()
-        val rebuilt = HashMap<Int, P>(specs.size)
-        try {
-            specs.forEach { rebuilt[it] = build(next.handle, it) }
-        } catch (t: Throwable) {
-            rebuilt.values.forEach(::destroy); next.close(); throw t
-        }
-        val oldMod = module
-        val oldProgs = specs.mapNotNull(variants::remove)
-        module = next; variants.putAll(rebuilt)
-        context.retire(context.lastSubmittedToken()) { oldProgs.forEach(::destroy); oldMod.close() }
-    }
 
     protected fun specStage(
         s: MemoryStack,
@@ -594,10 +579,6 @@ class AsyncGpuReadback(private val context: VulkanContext, private val usage: In
     val handle: Long get() = checkNotNull(buffer) { "readback not prepared" }.handle()
     fun pollIfComplete(): ByteBuffer? {
         val t = pending ?: return null; if (!context.isComplete(t)) return null; pending = null; return mapped?.clear()
-    }
-
-    fun discardCompleted() {
-        pending?.let { if (context.isComplete(it)) pending = null }
     }
 
     fun beginRecord(size: Long): Boolean {

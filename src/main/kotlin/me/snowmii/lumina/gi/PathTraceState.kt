@@ -18,7 +18,6 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.*
 
 data class SkyLighting(
     val sunDirection: Vector3f,
@@ -238,57 +237,38 @@ class ReferenceAccumulation(private val context: VulkanContext) : AutoCloseable 
 }
 
 class RadianceReadback(context: VulkanContext) : AutoCloseable {
-    class Frame(val rgb: FloatArray, val nonFinite: IntArray, val invalidColor: BitSet)
+    class Image(val name: String, val width: Int, val height: Int, val halfFloats: ByteArray)
 
     private val buffer = me.snowmii.lumina.vk.pipeline.AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+    private var names = emptyList<String>()
     private var width = 0
     private var height = 0
-    private var images = 0
-    private var recorded = 0
+    private val imageBytes get() = width * height * PIXEL_BYTES
 
-    fun discardCompleted() = buffer.discardCompleted()
-    fun size() = width to height
     fun submitted(token: CompletionToken) = buffer.onSubmitted(token)
     override fun close() = buffer.close()
 
-    fun poll(): Frame? {
-        val shorts = (buffer.pollIfComplete() ?: return null).asShortBuffer()
-        val pixels = width * height
-        val rgb = FloatArray(pixels * 3)
-        val nf = IntArray(recorded)
-        val bad = BitSet(pixels)
-        for (img in 0..<recorded) {
-            val base = img * pixels * 4
-            for (p in 0..<pixels) for (c in 0..3) {
-                val v = java.lang.Float.float16ToFloat(shorts[base + p * 4 + c])
-                if (!v.isFinite()) {
-                    nf[img]++; if (img == 0) bad.set(p); break
-                }
-                if (img == 0 && c < 3) rgb[p * 3 + c] = v
-            }
-        }
-        return Frame(rgb, nf, bad)
+    fun poll(): List<Image>? {
+        val bytes = buffer.pollIfComplete() ?: return null
+        return names.map { name -> Image(name, width, height, ByteArray(imageBytes).also(bytes::get)) }
     }
 
-    fun record(cmd: VkCommandBuffer, sources: List<ImageBinding>, newWidth: Int, newHeight: Int) {
-        val cap = maxOf(sources.size, images)
-        if (!buffer.beginRecord(newWidth.toLong() * newHeight * 8L * cap)) return
-        width = newWidth; height = newHeight; images = cap; recorded = sources.size
+    fun record(cmd: VkCommandBuffer, sources: Map<String, ImageBinding>, newWidth: Int, newHeight: Int) {
+        width = newWidth; height = newHeight; names = sources.keys.toList()
+        check(buffer.beginRecord(imageBytes.toLong() * sources.size)) { "radiance readback still pending" }
         cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_ACCESS_SHADER_WRITE_BIT,
             VK10.VK_ACCESS_TRANSFER_READ_BIT,
         )
-        sources.forEachIndexed { i, src ->
-            cmd.copyImageToBuffer(
-                src.image,
-                buffer.handle,
-                i.toLong() * width * height * 8L,
-                width,
-                height,
-            )
+        sources.values.forEachIndexed { i, source ->
+            cmd.copyImageToBuffer(source.image, buffer.handle, i.toLong() * imageBytes, width, height)
         }
         buffer.recordHostBarrier(cmd, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+    }
+
+    private companion object {
+        const val PIXEL_BYTES = 8
     }
 }

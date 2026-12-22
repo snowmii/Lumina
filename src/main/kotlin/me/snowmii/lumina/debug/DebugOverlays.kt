@@ -1,10 +1,12 @@
 package me.snowmii.lumina.debug
 
+import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.ui.LuminaUi
 import me.snowmii.lumina.ui.OverlayMouseHandler
 import me.snowmii.lumina.ui.roundedRect
 import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.memory.GpuMemoryLedger
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry
@@ -115,11 +117,13 @@ object DebugOverlays : HudElement, OverlayMouseHandler {
     private fun timingLines(): List<Pair<String, Int>> {
         val r = FrameInstrumentation.timingReport() ?: return listOf("Timing: sampling..." to LuminaUi.TEXT_DIM)
         val lines = ArrayList<Pair<String, Int>>()
-        lines += String.format(Locale.ROOT, "Timing  %.1f fps  %.2f ms", r.fps, r.frameMs) to LuminaUi.ACCENT
-        lines += String.format(Locale.ROOT, "GPU %.2f ms  world %.2f ms", r.gpuFrameMs, r.worldGpuMs) to LuminaUi.TEXT
+        lines += String.format(Locale.ROOT, "Timing  %.1f fps  %.2f ms", 1000.0 / r.frameMs, r.frameMs) to LuminaUi.ACCENT
+        Capture.status?.let { lines += it to LuminaUi.ACCENT }
+        if (LuminaConfig.referenceMode) {
+            lines += "Reference ${Lumina.session.referenceSamples()} / ${LuminaConfig.referenceSamples} spp" to LuminaUi.TEXT
+        }
+        lines += String.format(Locale.ROOT, "GPU %.2f ms  Lumina %.2f ms", r.gpuFrameMs, r.luminaGpuMs) to LuminaUi.TEXT
         lines += String.format(Locale.ROOT, "Alloc %.2f MB/f", r.allocMbPerFrame) to LuminaUi.TEXT_DIM
-        if (r.settingsSummary.isNotEmpty()) lines += r.settingsSummary to LuminaUi.TEXT_DIM
-        if (r.accelSummary.isNotEmpty()) lines += r.accelSummary to LuminaUi.TEXT_DIM
         for (z in r.zones) {
             val tag = if (z.isGpu) "G" else "C"
             lines += String.format(
@@ -127,7 +131,7 @@ object DebugOverlays : HudElement, OverlayMouseHandler {
                 "%s %-16s %5.2f ms",
                 tag,
                 z.label,
-                z.avgMs,
+                z.ms,
             ) to (if (z.isGpu) LuminaUi.TEXT else LuminaUi.TEXT_DIM)
         }
         return lines

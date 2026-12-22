@@ -5,7 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.debug.FrameInstrumentation;
+import me.snowmii.lumina.vk.debug.FrameInstrumentation;
 import me.snowmii.lumina.display.WorldOverlays;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker;
@@ -47,7 +47,7 @@ public abstract class DynamicLevelRendererMixin implements WorldOverlayRenderer 
         RenderSystem.isRenderingLevel = true;
         try {
             submitNodeStorage.setUseImprovedTransparency(gameRenderer.useImprovedTransparency());
-            try (var ignored = FrameInstrumentation.cpu(FrameInstrumentation.Zone.FEATURES)) {
+            try (var ignored = FrameInstrumentation.cpu("world-overlays")) {
                 if (LuminaConfig.INSTANCE.getFloatingTextMode() == FloatingTextMode.RASTERIZED) {
                     var pose = new PoseStack();
                     var camera = levelRenderState.cameraRenderState;

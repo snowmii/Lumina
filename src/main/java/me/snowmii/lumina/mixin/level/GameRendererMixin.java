@@ -8,7 +8,7 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
-import me.snowmii.lumina.debug.FrameInstrumentation;
+import me.snowmii.lumina.vk.debug.FrameInstrumentation;
 import me.snowmii.lumina.frame.WorldOverlayRenderer;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;
@@ -38,28 +38,25 @@ public abstract class GameRendererMixin {
     }
 
     @Inject(method = "extract", at = @At("HEAD"))
-    private void lumina$beginExtract(CallbackInfo ci) { FrameInstrumentation.beginExtract(); }
+    private void lumina$beginExtract(CallbackInfo ci) { FrameInstrumentation.begin("extract"); }
 
     @Inject(method = "extract", at = @At("RETURN"))
-    private void lumina$endExtract(CallbackInfo ci) { FrameInstrumentation.endExtract(); }
+    private void lumina$endExtract(CallbackInfo ci) { FrameInstrumentation.end(); }
 
     @Inject(method = "render", at = @At("HEAD"))
-    private void lumina$beginRender(CallbackInfo ci) { FrameInstrumentation.beginRender(); }
+    private void lumina$beginRender(CallbackInfo ci) { FrameInstrumentation.begin("render"); }
 
     @Inject(method = "render", at = @At("RETURN"))
-    private void lumina$endRender(CallbackInfo ci) { FrameInstrumentation.endRender(); }
+    private void lumina$endRender(CallbackInfo ci) { FrameInstrumentation.end(); }
 
     @WrapOperation(
         method = "renderLevel",
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V")
     )
     private void lumina$renderWorld(LevelRenderer renderer, GraphicsResourceAllocator allocator, boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky, boolean keepGizmoDepth, Operation<Void> original) {
-        FrameInstrumentation.beginWorld();
-        try {
+        try (var cpu = FrameInstrumentation.cpu("world"); var gpu = FrameInstrumentation.gpu("world")) {
             if (Lumina.session.skipsWorldRaster()) ((WorldOverlayRenderer) renderer).lumina$renderTracedWorld();
             else original.call(renderer, allocator, outline, camera, fog, fogColor, sky, keepGizmoDepth);
-        } finally {
-            FrameInstrumentation.endWorld();
         }
         Lumina.session.renderWorldIfNeeded();
     }

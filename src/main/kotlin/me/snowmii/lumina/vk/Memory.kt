@@ -362,8 +362,7 @@ object GpuMemoryLedger {
     private val DIGITS = Regex("\\d+")
     private val vkPkg = GpuMemoryLedger::class.java.packageName.substringBeforeLast('.')
     @Volatile
-    var trackOwners: Boolean =
-        java.lang.Boolean.getBoolean("lumina.debug.memory") || System.getProperty("lumina.profile.directory") != null
+    var trackOwners: Boolean = false
     @Volatile
     private var walker: StackWalker? = null
     @Volatile
