@@ -129,7 +129,7 @@ class SceneAccel internal constructor(
         FrameInstrumentation.begin("mesh-install")
         for (res in mesher.drain()) {
             if (!sections.isCurrent(res)) continue
-            features.refresh(res.key)
+            features.install(res.key, res.blockEntities)
             val pkt = res.packet
             if (pkt == null) {
                 sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
@@ -170,7 +170,7 @@ class SceneAccel internal constructor(
 
         val dynamic = FrameInstrumentation.cpu("features").use {
             features.recordFrame(
-                cmd, arenas, level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), particles, sections::isMeshed, changedTextures,
+                cmd, arenas, level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), particles, changedTextures,
             )
         }
 

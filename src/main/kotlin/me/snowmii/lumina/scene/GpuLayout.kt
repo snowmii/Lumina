@@ -45,6 +45,7 @@ object TriangleRecord {
     const val THICKNESS_SHIFT = 5
     const val THICKNESS_MASK = 15 shl THICKNESS_SHIFT
     const val THICKNESS_PANE = 1
+    const val MAX_THICKNESS_BLOCKS = 14
     const val RELIEF_OPEN_SHIFT = 6
     const val RELIEF_OPEN_MASK = 15 shl RELIEF_OPEN_SHIFT
     const val RELIEF_MODE_SHIFT = 10
@@ -62,9 +63,10 @@ object TriangleRecord {
     const val MAX_UV = 65535f / 32768f
     private const val UV_SCALE = 32768f
     private const val HALF_MASK = 0xFFFF
-    private const val SOLID_FLAGS_MASK = FLAG_SUBMERGED or RELIEF_OPEN_MASK or RELIEF_MODE_MASK
-    private const val CUTOUT_FLAGS_MASK = FLAG_SUBMERGED or FLAG_THIN
-    private const val TRANSLUCENT_FLAGS_MASK = FLAG_GLASS_SEAM or THICKNESS_MASK or FLAG_SUBMERGED or FLAG_WATER
+    private const val SOLID_FLAGS_MASK = FLAG_QUAD_SECOND_TRI or FLAG_SUBMERGED or RELIEF_OPEN_MASK or RELIEF_MODE_MASK
+    private const val CUTOUT_FLAGS_MASK = FLAG_QUAD_SECOND_TRI or FLAG_SUBMERGED or FLAG_THIN
+    private const val TRANSLUCENT_FLAGS_MASK =
+        FLAG_QUAD_SECOND_TRI or FLAG_GLASS_SEAM or THICKNESS_MASK or FLAG_SUBMERGED or FLAG_WATER
 
     fun flags(records: IntArray, base: Int): Int = records[base + FLAGS_WORD]
     fun tint(records: IntArray, base: Int): Int = records[base + TINT_WORD]

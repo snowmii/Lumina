@@ -154,8 +154,10 @@ object Emission {
         return normalizedRadiance(level, meanQuadGlow(uvs))
     }
 
-    fun bakedQuadRadiance(quad: BakedQuad, level: Int, state: BlockState? = null): Float {
-        val sp = quad.materialInfo().sprite()
+    fun bakedQuadRadiance(quad: BakedQuad, level: Int, state: BlockState? = null): Float =
+        spriteRadiance(quad.materialInfo().sprite(), unpackBakedQuadUvs(quad, uvScratch.get()), level, state)
+
+    internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray, level: Int, state: BlockState? = null): Float {
         if (sp.atlasLocation() != TextureAtlas.LOCATION_BLOCKS) return if (level > 0) levelFaceRadiance(level) else 0f
         if (level > 0) {
             if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
@@ -163,7 +165,6 @@ object Emission {
             if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
                 .takeIf { it > 0f }?.let { return it }
         } else if (atlas.width == 0) return 0f
-        val uvs = unpackBakedQuadUvs(quad, uvScratch.get())
         return if (level <= 0) if (quadEmits(uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f else terrainQuadRadiance(uvs, level)
     }
 

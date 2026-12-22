@@ -162,7 +162,7 @@ class MeshBucketBuilder {
                 tintG,
                 tintB,
                 thin,
-                faceFlags,
+                faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI,
                 rainReach,
                 lightLevel,
             )

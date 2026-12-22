@@ -1,6 +1,7 @@
 package me.snowmii.lumina.scene.terrain
 
 import com.mojang.blaze3d.vertex.QuadInstance
+import me.snowmii.lumina.materials.BlockAtlasIngest
 import net.minecraft.client.renderer.block.BlockQuadOutput
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.resources.model.geometry.BakedQuad
@@ -29,6 +30,10 @@ object TerrainBlockRules {
 
     fun isGlassCube(state: BlockState): Boolean =
         (state.block is TransparentBlock && state.block !is WaterloggedTransparentBlock) || state.block is IceBlock
+
+    /** Some packs give clear glass no see-through colour; it then stays a cutout and is no interface. */
+    fun isGlassInterface(state: BlockState): Boolean =
+        isGlassCube(state) && (state.block != Blocks.GLASS || BlockAtlasIngest.clearGlassTranslucent != false)
 
     fun isWater(state: BlockState): Boolean = state.fluidState.type.isSame(Fluids.WATER)
 

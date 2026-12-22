@@ -8,8 +8,9 @@ import me.snowmii.lumina.scene.StaticBlas
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.block.entity.BlockEntity
 
-internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?)
+internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?, val blockEntities: List<BlockEntity>)
 
 internal fun sectionsTouchedBy(pos: BlockPos): List<Long> {
     val sx = SectionPos.blockToSectionCoord(pos.x)

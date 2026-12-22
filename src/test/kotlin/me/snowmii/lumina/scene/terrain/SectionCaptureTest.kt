@@ -1,0 +1,156 @@
+package me.snowmii.lumina.scene.terrain
+
+import com.mojang.blaze3d.vertex.BufferBuilder
+import com.mojang.blaze3d.vertex.ByteBufferBuilder
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.MeshBucket
+import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.setting.ReliefMode
+import net.minecraft.SharedConstants
+import net.minecraft.client.renderer.block.BlockAndTintGetter
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer
+import net.minecraft.client.renderer.chunk.SectionCompiler
+import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
+import net.minecraft.server.Bootstrap
+import net.minecraft.util.LightCoordsUtil
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
+import java.lang.reflect.Proxy
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class SectionCaptureTest {
+    private companion object {
+        init {
+            SharedConstants.tryDetectVersion()
+            Bootstrap.bootStrap()
+        }
+
+        val block = BlockPos(4, 4, 4)
+        val everywhereOpen = rain { _, _ -> 0 }
+        val dry = object : RainProbe {
+            override fun rainsAt(pos: BlockPos) = false
+            override fun lowestOpenY(x: Int, z: Int) = 0
+        }
+
+        fun rain(lowestOpen: (Int, Int) -> Int) = object : RainProbe {
+            override fun rainsAt(pos: BlockPos) = true
+            override fun lowestOpenY(x: Int, z: Int) = lowestOpen(x, z)
+        }
+    }
+
+    private class Face(val layer: ChunkSectionLayer, val corners: FloatArray, val glow: Int = 0)
+
+    private val top = floatArrayOf(4f, 5f, 4f, 4f, 5f, 5f, 5f, 5f, 5f, 5f, 5f, 4f)
+    private val south = floatArrayOf(4f, 5f, 5f, 4f, 4f, 5f, 5f, 4f, 5f, 5f, 5f, 5f)
+    private val uvs = floatArrayOf(0.25f, 0.25f, 0.25f, 0.5f, 0.5f, 0.5f, 0.5f, 0.25f)
+
+    private fun capture(blocks: Map<BlockPos, Block>, vararg faces: Face, rain: RainProbe = dry): MeshBucket {
+        val region = Proxy.newProxyInstance(
+            BlockAndTintGetter::class.java.classLoader, arrayOf(BlockAndTintGetter::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getBlockState" -> (blocks[(args[0] as BlockPos).immutable()] ?: Blocks.AIR).defaultBlockState()
+                "getBrightness" -> 0
+                else -> error("unexpected ${method.name}")
+            }
+        } as BlockAndTintGetter
+        val results = SectionCompiler.Results()
+        val storage = ArrayList<ByteBufferBuilder>()
+        try {
+            for ((layer, quads) in faces.groupBy { it.layer }) {
+                val bytes = ByteBufferBuilder(4096).also { storage += it }
+                val builder = BufferBuilder(bytes, PrimitiveTopology.QUADS, layer.vertexFormat())
+                for (quad in quads) for (c in 0..<4) {
+                    builder.addVertex(quad.corners[c * 3], quad.corners[c * 3 + 1], quad.corners[c * 3 + 2])
+                        .setColor(64, 128, 192, 255).setUv(uvs[c * 2], uvs[c * 2 + 1])
+                        .setLight(Emission.packVertexLight(LightCoordsUtil.pack(0, 0), quad.glow)).setNormal(0f, 1f, 0f)
+                }
+                results.renderedLayers[layer] = builder.buildOrThrow()
+            }
+            return SectionCapture.capture(
+                SectionPos.asLong(0, 0, 0), 0L, region, rain, results, null, ReliefMode.OFF, CaptureScratch(),
+            ).mesh
+        } finally {
+            results.release()
+            storage.forEach(ByteBufferBuilder::close)
+        }
+    }
+
+    private fun MeshBucket.flags(record: Int = 0) = TriangleRecord.flags(records, record * TriangleRecord.INTS)
+    private fun MeshBucket.thickness() = (flags() and TriangleRecord.THICKNESS_MASK) ushr TriangleRecord.THICKNESS_SHIFT
+    private fun MeshBucket.rainReach() = flags() ushr TriangleRecord.RAIN_SHIFT
+
+    @Test
+    fun everyLayerKeepsItsShapeColourAndGlow() {
+        for (layer in ChunkSectionLayer.entries) {
+            val mesh = capture(mapOf(block to Blocks.STONE), Face(layer, top, glow = 7))
+            assertEquals(2, mesh.triangleCount)
+            for (i in 0..<9) assertEquals(top[i], mesh.vertices[i], 1e-3f)
+            assertEquals(0xC08040, TriangleRecord.tint(mesh.records, 0) and 0xFFFFFF)
+            assertTrue(TriangleRecord.emission(mesh.records, 0) > 0f)
+        }
+    }
+
+    @Test
+    fun onlyPlantsAreThin() {
+        val leaf = capture(mapOf(block to Blocks.OAK_LEAVES), Face(ChunkSectionLayer.CUTOUT, top))
+        val stone = capture(mapOf(block to Blocks.STONE), Face(ChunkSectionLayer.SOLID, top))
+        assertTrue(leaf.flags() and TriangleRecord.FLAG_THIN != 0)
+        assertEquals(0, stone.flags() and TriangleRecord.FLAG_THIN)
+    }
+
+    @Test
+    fun anOverlaySitsInFrontOfTheSolidFaceItCovers() {
+        val mesh = capture(
+            mapOf(block to Blocks.GRASS_BLOCK), Face(ChunkSectionLayer.SOLID, south), Face(ChunkSectionLayer.CUTOUT, south),
+        )
+        val solidZ = mesh.vertices[2]
+        val overlayZ = mesh.vertices[mesh.opaqueTriCount * 9 + 2]
+        assertTrue(overlayZ > solidZ)
+        val leaf = capture(mapOf(block to Blocks.OAK_LEAVES), Face(ChunkSectionLayer.CUTOUT, south))
+        assertEquals(5f, leaf.vertices[2])
+    }
+
+    @Test
+    fun rainWetsEveryCornerItReachesAndNoOther() {
+        val face = Face(ChunkSectionLayer.SOLID, top)
+        val stone = mapOf(block to Blocks.STONE)
+        assertEquals(0xFFFF, capture(stone, face, rain = everywhereOpen).rainReach())
+        assertEquals(0, capture(stone, face).rainReach())
+        val roofedWest = capture(stone, face, rain = rain { x, _ -> if (x < 5) 100 else 0 }).rainReach()
+        val (nw, sw, se, ne) = (0..<4).map { roofedWest ushr it * 4 and 15 }
+        assertEquals(listOf(0, 0), listOf(nw, sw))
+        assertTrue(se in 7..8 && ne in 7..8)
+    }
+
+    @Test
+    fun waterAgainstGlassIsOneSurface() {
+        val blocks = mapOf(block to Blocks.WATER, block.above() to Blocks.STAINED_GLASS.white())
+        val lowered = top.copyOf().also { for (c in 0..<4) it[c * 3 + 1] = 4.88f }
+        assertEquals(0, capture(blocks, Face(ChunkSectionLayer.TRANSLUCENT, lowered)).triangleCount)
+        val glassBottom = floatArrayOf(4f, 5f, 4f, 5f, 5f, 4f, 5f, 5f, 5f, 4f, 5f, 5f)
+        val glass = capture(blocks, Face(ChunkSectionLayer.TRANSLUCENT, glassBottom))
+        assertTrue(glass.flags() and TriangleRecord.FLAG_SUBMERGED != 0)
+        val open = capture(mapOf(block to Blocks.WATER), Face(ChunkSectionLayer.TRANSLUCENT, lowered))
+        assertTrue(open.flags() and TriangleRecord.FLAG_WATER != 0)
+    }
+
+    @Test
+    fun glassKnowsItsDepthAndWhereItMeetsOtherGlass() {
+        val red = Blocks.STAINED_GLASS.red()
+        val face = Face(ChunkSectionLayer.TRANSLUCENT, top)
+        val deep = capture(mapOf(block to red, block.below() to red, block.below(2) to red), face)
+        assertEquals(3 + 1, deep.thickness())
+        assertEquals(0, deep.flags() and TriangleRecord.FLAG_GLASS_SEAM)
+        val seam = capture(mapOf(block to red, block.above() to Blocks.STAINED_GLASS.blue()), face)
+        assertTrue(seam.flags() and TriangleRecord.FLAG_GLASS_SEAM != 0)
+        val unknown = capture((-1..4).associate { BlockPos(4, it, 4) to red }, face)
+        assertEquals(0, unknown.thickness())
+        val pane = capture(mapOf(block to Blocks.GLASS_PANE, block.above() to red), face)
+        assertEquals(0, pane.triangleCount)
+    }
+}

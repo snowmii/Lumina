@@ -56,8 +56,8 @@ class TerrainSectionsTest {
         val second = sections.takeRequestToken(key)
         assertEquals(emptyList(), sections.proxyKeys().toList())
         assertEquals(setOf(key), sections.builtKeys.toSet())
-        assertEquals(false, sections.isCurrent(MeshResult(key, first, null)))
-        assertEquals(true, sections.isCurrent(MeshResult(key, second, null)))
+        assertEquals(false, sections.isCurrent(MeshResult(key, first, null, emptyList())))
+        assertEquals(true, sections.isCurrent(MeshResult(key, second, null, emptyList())))
         assertEquals(old, sections.install(key, null, 0))
     }
 

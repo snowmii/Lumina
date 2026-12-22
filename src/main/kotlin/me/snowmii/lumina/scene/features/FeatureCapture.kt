@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.session.LuminaRenderState
@@ -16,6 +17,7 @@ import me.snowmii.lumina.textures.PatchedTextureSpec
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.Mesh
 import net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedBlockModelSubmit
+import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder
 import net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedBlockModelFeatureRenderer
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
@@ -79,6 +81,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private val rayOptions = OptionsRenderState().apply { ambientOcclusion = false }
     private lateinit var vanilla: FeatureFrameContext
     private lateinit var camera: CameraRenderState
+    private lateinit var blockSprites: SpriteFinder
     private var entityGlow = 0f
     private var ownerLight = 0f
     private var floatingText = false
@@ -88,6 +91,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     fun beginFrame() {
         val frame = mc.gameRenderer.gameRenderState()
         camera = frame.levelRenderState.cameraRenderState
+        blockSprites = (mc.textureManager.getTexture(TextureAtlas.LOCATION_BLOCKS) as TextureAtlas).spriteFinder()
         rayOptions.cutoutLeaves = frame.optionsRenderState.cutoutLeaves
         vanilla = FeatureFrameContext(
             rayOptions, mc.font, mc.modelManager.blockStateModelSet, mc.blockColors, mc.textureManager, mc.atlasManager,
@@ -102,7 +106,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             ?.takeIf { !it.shouldRenderOffScreen() || it is BeaconRenderer<*> }
 
     fun blockEntity(be: BlockEntity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream) {
-        if (be.isRemoved || !be.hasLevel() || !be.type.isValid(be.blockState)) return
+        if (!be.hasLevel() || !be.type.isValid(be.blockState)) return
         val renderer = rendererOf(be) ?: return
         capture(renderer, stream) {
             val state = renderer.createRenderState()
@@ -321,12 +325,13 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
 
         override fun submitMovingBlock(pose: PoseStack, state: MovingBlockRenderState, outline: Int) {
             val translucent = vanilla.blockStateModelSet().get(state.blockState).hasMaterialFlag(TRANSLUCENT_BLOCK)
-            sink.movingBlock = state.blockState
-            LuminaRenderState.buildForRays {
-                movingBlocks.draw(MovingBlockFeatureRenderer.Submit(pose.last().pose(), state, 0, translucent))
+            glowing({ uvs, glow ->
+                if (Emission.quadEmits(uvs, glow)) Emission.terrainQuadRadiance(uvs, glow, state.blockState) else 0f
+            }) {
+                LuminaRenderState.buildForRays {
+                    movingBlocks.draw(MovingBlockFeatureRenderer.Submit(pose.last().pose(), state, 0, translucent))
+                }
             }
-            sink.finish()
-            sink.movingBlock = null
         }
 
         override fun submitNameTag(
@@ -395,14 +400,24 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         override fun submitBlockModel(
             pose: PoseStack, renderType: RenderType, parts: List<BlockStateModelPart>,
             tintLayers: IntArray, light: Int, overlay: Int, outline: Int,
-        ) = blockModels.draw(
-            ExtendedBlockModelSubmit(pose.last(), { renderType }, parts, null, tintLayers, light, overlay, -1, null),
-        )
+        ) = drawBlockModel(ExtendedBlockModelSubmit(pose.last(), { renderType }, parts, null, tintLayers, light, overlay, -1, null))
 
         override fun submitBlockModel(
             pose: PoseStack, renderTypes: Function<ChunkSectionLayer, RenderType>, translucent: Boolean, parts: List<BlockStateModelPart>,
             mesh: Mesh?, tintLayers: IntArray, light: Int, overlay: Int, outline: Int,
-        ) = blockModels.draw(ExtendedBlockModelSubmit(pose.last(), renderTypes::apply, parts, mesh, tintLayers, light, overlay, -1, null))
+        ) = drawBlockModel(ExtendedBlockModelSubmit(pose.last(), renderTypes::apply, parts, mesh, tintLayers, light, overlay, -1, null))
+
+        private fun drawBlockModel(submit: ExtendedBlockModelSubmit) = glowing({ uvs, _ ->
+            val sprite = blockSprites.find((uvs[0] + uvs[4]) / 2f, (uvs[1] + uvs[5]) / 2f)
+            Emission.spriteRadiance(sprite, uvs, EmissiveSprites.exclusiveSpriteEmission(sprite))
+        }) { blockModels.draw(submit) }
+
+        private inline fun glowing(noinline radiance: (FloatArray, Int) -> Float, draw: () -> Unit) {
+            sink.quadRadiance = radiance
+            draw()
+            sink.finish()
+            sink.quadRadiance = null
+        }
 
         override fun submitItem(
             pose: PoseStack, displayContext: ItemDisplayContext, light: Int, overlay: Int, outline: Int,

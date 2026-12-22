@@ -1,6 +1,5 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -22,11 +21,6 @@ import org.spongepowered.asm.mixin.injection.ModifyArg;
 
 @Mixin(SectionCompiler.class)
 public abstract class SectionCompilerMixin {
-    @ModifyExpressionValue(method = "compile", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;hasBlockEntity()Z"))
-    private boolean lumina$collectBlockEntities(boolean hasBlockEntity) {
-        return hasBlockEntity && !((Object) this instanceof RayOnlySectionCompiler);
-    }
-
     @ModifyArg(
         method = "compile", index = 0,
         at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/block/ModelBlockRenderer;tesselateBlock(Lnet/minecraft/client/renderer/block/BlockQuadOutput;FFFLnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V")

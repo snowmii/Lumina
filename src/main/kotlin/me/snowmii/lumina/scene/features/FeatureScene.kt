@@ -52,12 +52,19 @@ internal class FeatureScene(
     private val dynamicStream = FeatureStream(posesOnGpu = true)
     private val viewerStream = FeatureStream(posesOnGpu = true)
     private val stillStream = FeatureStream(posesOnGpu = false)
+    private val owners = Long2ObjectOpenHashMap<List<BlockEntity>>()
     private val sections = Long2ObjectOpenHashMap<Section>()
     private val stale = LongOpenHashSet()
     private var dynamicLights = LongOpenHashSet()
     var stillCount = 0; private set
 
-    /** Captures a section's block entities again: its terrain was rebuilt, or the server changed one of them. */
+    /** Draws the block entities a terrain mesh was built with until the next mesh, even once the game has retired them. */
+    fun install(section: Long, blockEntities: List<BlockEntity>) {
+        if (blockEntities.isEmpty()) owners.remove(section) else owners.put(section, blockEntities)
+        refresh(section)
+    }
+
+    /** Captures a section's block entities again after the server changed one of them. */
     fun refresh(section: Long) {
         stale.add(section)
     }
@@ -65,7 +72,7 @@ internal class FeatureScene(
     fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange, token: CompletionToken) {
         for (y in sectionYs) {
             val key = SectionPos.asLong(chunk.x(), y, chunk.z())
-            stale.remove(key)
+            stale.remove(key); owners.remove(key)
             drop(key, token)
         }
     }
@@ -78,12 +85,12 @@ internal class FeatureScene(
 
     fun recordFrame(
         cmd: VkCommandBuffer, arenas: UploadArenas, level: ClientLevel, cameraPos: Vec3, anchor: BlockPos,
-        particles: QuadParticleRenderState?, isMeshed: (Long) -> Boolean, changedTextures: IntArray,
+        particles: QuadParticleRenderState?, changedTextures: IntArray,
     ): List<DynamicBlasHandle> {
         capture.beginFrame()
         val retired = textures.retireUnusedComposites { index -> sections.values.any { index in it.textures } }
         refreshTextures(changedTextures + retired)
-        FrameInstrumentation.cpu("still-features").use { rebuildStale(cmd, arenas, level, isMeshed) }
+        FrameInstrumentation.cpu("still-features").use { rebuildStale(cmd, arenas, level) }
 
         dynamicStream.clear(); viewerStream.clear()
         FrameInstrumentation.cpu("entities").use { captureEntities(level, cameraPos, anchor) }
@@ -102,7 +109,7 @@ internal class FeatureScene(
         }
     }
 
-    private fun rebuildStale(cmd: VkCommandBuffer, arenas: UploadArenas, level: ClientLevel, isMeshed: (Long) -> Boolean) {
+    private fun rebuildStale(cmd: VkCommandBuffer, arenas: UploadArenas, level: ClientLevel) {
         if (stale.isEmpty()) return
         val token = context.lastSubmittedToken()
         val built = ArrayList<Pair<MeshBucket, Int>>()
@@ -111,10 +118,7 @@ internal class FeatureScene(
         stale.clear()
         for (key in keys) {
             drop(key, token)
-            if (!isMeshed(key)) continue
-            val owners = blockEntitiesIn(level, key)
-            if (owners.isEmpty()) continue
-            val (animated, still) = owners.partition { isAnimated(level, it) }
+            val (animated, still) = (owners.get(key) ?: continue).filter { capture.rendererOf(it) != null }.partition { isAnimated(level, it) }
             textures.takeCompositeMisses()
             val mesh = captureStill(still, SectionPos.of(key).origin())
             val used = IntOpenHashSet()
@@ -128,10 +132,6 @@ internal class FeatureScene(
         blasManager.buildBatchStatic(cmd, arenas, built, feature = true).forEachIndexed { i, blas -> builtSections[i].still = blas }
         stillCount += built.size
     }
-
-    private fun blockEntitiesIn(level: ClientLevel, key: Long): List<BlockEntity> =
-        level.chunkSource.getChunkNow(SectionPos.x(key), SectionPos.z(key))?.blockEntities?.values.orEmpty()
-            .filter { SectionPos.asLong(it.blockPos) == key && capture.rendererOf(it) != null }
 
     /** Vanilla ticks it, or it looks different half a tick later. */
     private fun isAnimated(level: ClientLevel, be: BlockEntity): Boolean {
@@ -261,7 +261,7 @@ internal class FeatureScene(
 
     fun clear(token: CompletionToken) {
         sections.values.forEach { section -> section.still?.let { blasManager.retire(token, it) } }
-        sections.clear(); stale.clear(); dynamicLights.clear(); stillCount = 0
+        sections.clear(); owners.clear(); stale.clear(); dynamicLights.clear(); stillCount = 0
         capture.forgetMaterials(); shapes.clear(); poser.forgetShapes()
         lightSink.clearFeatures(); lightSink.clearDynamic()
     }

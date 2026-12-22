@@ -12,7 +12,6 @@ import net.minecraft.client.renderer.entity.ItemFrameRenderer
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
-import net.minecraft.world.level.block.state.BlockState
 import org.joml.Matrix4fc
 import kotlin.math.floor
 
@@ -54,10 +53,11 @@ internal class FeatureSink : VertexConsumer {
     private var corners = 0
     private var openVertex = false
     private var reverseStrip = false
-    var movingBlock: BlockState? = null
+    /** The light a finished quad gives off, from its texture coordinates and the glow packed in its vertices. */
+    var quadRadiance: ((FloatArray, Int) -> Float)? = null
 
     fun begin(target: FeatureStream) {
-        stream = target; material = null; corners = 0; openVertex = false; reverseStrip = false; movingBlock = null; quadEmission = 0f
+        stream = target; material = null; corners = 0; openVertex = false; reverseStrip = false; quadRadiance = null; quadEmission = 0f
     }
 
     fun select(
@@ -114,7 +114,7 @@ internal class FeatureSink : VertexConsumer {
 
     private fun quad() {
         val color = colors[0]
-        movingBlock?.let { if (Emission.quadEmits(uvs, blockGlow)) quadEmission = Emission.terrainQuadRadiance(uvs, blockGlow, it) }
+        quadRadiance?.let { quadEmission = it(uvs, blockGlow) }
         if (color == colors[1] && color == colors[2] && color == colors[3]) {
             val m = checkNotNull(material)
             val alpha = ARGB.alpha(color) != OPAQUE
@@ -186,7 +186,7 @@ internal class FeatureSink : VertexConsumer {
     }
 
     override fun setUv2(u: Int, v: Int): VertexConsumer {
-        if (movingBlock != null) blockGlow = Emission.unpackVertexLight(u.toShort())
+        blockGlow = Emission.unpackVertexLight(u.toShort())
         val light = u or (v shl Short.SIZE_BITS)
         fullBright = fullBrightGlows && (light == LightCoordsUtil.FULL_BRIGHT || light == GLOWING_MAP)
         return this

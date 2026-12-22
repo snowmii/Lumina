@@ -16,6 +16,7 @@ import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.SectionBufferBuilderPack
+import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
@@ -25,8 +26,11 @@ import net.minecraft.core.SectionPos
 import net.minecraft.util.LightCoordsUtil
 import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.biome.Biome
+import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
+import net.minecraft.world.level.lighting.LightEngine
 import org.slf4j.LoggerFactory
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -114,15 +118,32 @@ internal object ReliefCapture {
         region.getBlockState(pos).let { it.canOcclude() && !it.occlusionShape.isEmpty }
 }
 
+/** Where rain falls, asked from mesher threads. */
+internal interface RainProbe {
+    fun rainsAt(pos: BlockPos): Boolean
+    fun lowestOpenY(x: Int, z: Int): Int
+}
+
+internal class LevelRain(private val level: Level) : RainProbe {
+    override fun rainsAt(pos: BlockPos): Boolean =
+        level.getBiome(pos).value().getPrecipitationAt(pos, level.seaLevel) == Biome.Precipitation.RAIN
+
+    override fun lowestOpenY(x: Int, z: Int): Int = level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
+}
+
 internal object SectionCapture {
     private const val FACE_PROBE = 1f / 32f
+    private const val OVERLAY_OFFSET = 2e-4f
+    private const val RAIN_DRIFT_BLOCKS = 8f
+    private const val FULL_REACH = 15
+    private const val REACH_BITS = 4
     private val LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
     fun capture(
         key: Long,
         request: Long,
-        level: ClientLevel,
-        region: BlockGetter,
+        region: BlockAndTintGetter,
+        rain: RainProbe,
         results: SectionCompiler.Results,
         opacityRegistry: AtlasOpacityRegistry?,
         reliefMode: ReliefMode,
@@ -190,22 +211,28 @@ internal object SectionCapture {
                 owner.set(origin.x + floor(cx - px).toInt(), origin.y + floor(cy - py).toInt(), origin.z + floor(cz - pz).toInt())
                 front.set(origin.x + floor(cx + px).toInt(), origin.y + floor(cy + py).toInt(), origin.z + floor(cz + pz).toInt())
                 val state = region.getBlockState(owner)
-                val isWater = TerrainBlockRules.isWater(state)
-                val thin = TerrainBlockRules.isThinSheet(state)
-                val submerged = !(isWater && triLayer == TriangleRecord.LAYER_TRANSLUCENT) &&
-                    TerrainBlockRules.isWater(region.getBlockState(front))
-                var faceFlags = if (submerged) TriangleRecord.FLAG_SUBMERGED else 0
-                if (isWater && triLayer == TriangleRecord.LAYER_TRANSLUCENT) faceFlags = faceFlags or TriangleRecord.FLAG_WATER
-                if (triLayer == TriangleRecord.LAYER_TRANSLUCENT && TerrainBlockRules.isGlassPane(state)) {
-                    faceFlags = faceFlags or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
+                val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
+                val translucent = triLayer == TriangleRecord.LAYER_TRANSLUCENT
+                val isWater = translucent && TerrainBlockRules.isWater(state)
+                if (isWater && face == Direction.UP) front.setWithOffset(owner, face)
+                val frontState = region.getBlockState(front)
+                if (translucent && isInnerInterface(state, isWater, frontState, front != owner)) {
+                    v += 4
+                    continue
                 }
+                val thin = TerrainBlockRules.isThinSheet(state)
+                var faceFlags = when {
+                    isWater -> TriangleRecord.FLAG_WATER
+                    TerrainBlockRules.isWater(frontState) -> TriangleRecord.FLAG_SUBMERGED
+                    else -> 0
+                }
+                if (translucent && !isWater) faceFlags = faceFlags or glassFlags(region, origin, state, frontState, owner, face)
                 if (triLayer == TriangleRecord.LAYER_SOLID && reliefMode != ReliefMode.OFF) {
                     for (i in verts.indices) scratch.localVerts[i] = verts[i] - when (i % 3) {
                         0 -> owner.x - origin.x
                         1 -> owner.y - origin.y
                         else -> owner.z - origin.z
                     }
-                    val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
                     faceFlags = faceFlags or ReliefCapture.flags(
                         region, owner, face, scratch.localVerts, scratch.uvs, reliefMode, BlockAtlasIngest.reliefSprites,
                     )
@@ -215,9 +242,12 @@ internal object SectionCapture {
                     meshEm,
                     state,
                 ) else 0f
-                val rain = if (rainsAbove(level, owner)) 15 else 0
+                val overlay = triLayer == TriangleRecord.LAYER_CUTOUT && front != owner && state.isSolidRender
                 val lightLevel = LightCoordsUtil.sky(packedLight) or (LightCoordsUtil.block(packedLight) shl 4)
-                builder.addQuad(scratch.verts, scratch.uvs, triLayer, emRad, r, g, b, thin, faceFlags, rain, lightLevel)
+                builder.addQuad(
+                    scratch.verts, scratch.uvs, triLayer, emRad, r, g, b, thin, faceFlags,
+                    cornerRainReach(region, rain, origin, verts, face, front), lightLevel, if (overlay) OVERLAY_OFFSET else 0f,
+                )
                 v += 4
             }
         }
@@ -226,10 +256,64 @@ internal object SectionCapture {
         return SectionBuildPacket(key, request, bucket, emitters)
     }
 
-    private fun rainsAbove(level: Level, pos: BlockPos): Boolean {
-        val topY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.x, pos.z)
-        return pos.y >= topY - 1 && level.getBiome(pos).value()
-            .getPrecipitationAt(pos, level.seaLevel) == Biome.Precipitation.RAIN
+    /** Light crosses one surface where two see-through blocks touch, so only one of the two faces is kept. */
+    private fun isInnerInterface(own: BlockState, ownWater: Boolean, front: BlockState, acrossCells: Boolean): Boolean = when {
+        !acrossCells -> false
+        ownWater -> TerrainBlockRules.isWater(front) || TerrainBlockRules.isGlassInterface(front)
+        else -> TerrainBlockRules.isGlassPane(own) && TerrainBlockRules.isGlassInterface(front)
+    }
+
+    private fun glassFlags(
+        region: BlockGetter, origin: BlockPos, own: BlockState, front: BlockState, owner: BlockPos, face: Direction,
+    ): Int {
+        if (TerrainBlockRules.isGlassPane(own)) return TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT
+        if (!TerrainBlockRules.isGlassCube(own)) return 0
+        val seam = if (TerrainBlockRules.isGlassInterface(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
+        val pos = owner.mutable()
+        var blocks = 0
+        do {
+            blocks++
+            pos.move(face, -1)
+            if (!remeshedWith(origin, pos)) return seam
+        } while (region.getBlockState(pos).`is`(own.block))
+        return seam or (minOf(blocks, TriangleRecord.MAX_THICKNESS_BLOCKS) + 1 shl TriangleRecord.THICKNESS_SHIFT)
+    }
+
+    /** An edit re-meshes the sections touching it, so a mesh may only depend on blocks up to one outside its own section. */
+    private fun remeshedWith(origin: BlockPos, pos: BlockPos): Boolean =
+        pos.x - origin.x in -1..SectionPos.SECTION_SIZE && pos.y - origin.y in -1..SectionPos.SECTION_SIZE &&
+            pos.z - origin.z in -1..SectionPos.SECTION_SIZE
+
+    /** How much rain reaches each corner: the mean over the open cells that meet there, in front of the face. */
+    private fun cornerRainReach(
+        region: BlockAndTintGetter, rain: RainProbe, origin: BlockPos, verts: FloatArray, face: Direction, front: BlockPos,
+    ): Int {
+        if (!rain.rainsAt(front)) return 0
+        val cell = BlockPos.MutableBlockPos()
+        fun cells(axis: Direction.Axis, corner: Int): IntRange {
+            if (axis == face.axis) return front.get(axis)..front.get(axis)
+            val at = verts[corner * 3 + axis.ordinal]
+            return origin.get(axis) + floor(at - FACE_PROBE).toInt()..origin.get(axis) + floor(at + FACE_PROBE).toInt()
+        }
+        var reach = 0
+        for (corner in 0..<4) {
+            var sum = 0f
+            var open = 0
+            for (x in cells(Direction.Axis.X, corner)) for (y in cells(Direction.Axis.Y, corner)) for (z in cells(Direction.Axis.Z, corner)) {
+                if (region.getBlockState(cell.set(x, y, z)).canOcclude()) continue
+                sum += rainAt(region, rain, cell)
+                open++
+            }
+            val mean = if (open > 0) sum / open else rainAt(region, rain, front)
+            reach = reach or ((mean * FULL_REACH).roundToInt() shl corner * REACH_BITS)
+        }
+        return reach
+    }
+
+    private fun rainAt(region: BlockAndTintGetter, rain: RainProbe, pos: BlockPos): Float {
+        if (rain.lowestOpenY(pos.x, pos.z) <= pos.y) return 1f
+        val shade = LightEngine.MAX_LEVEL - region.getBrightness(LightLayer.SKY, pos)
+        return if (shade <= 0) 0f else (1f - shade / RAIN_DRIFT_BLOCKS).coerceAtLeast(0f)
     }
 }
 
@@ -284,12 +368,12 @@ internal class RequestedSectionMesher : AutoCloseable {
             try {
                 val pack = packLocal.get()
                 val results = compiler.compile(SectionPos.of(key), region, VertexSorting.ORTHOGRAPHIC_Z, pack)
-                val packet = SectionCapture.capture(key, request, level, region, results, omm, reliefMode, scratchLocal.get())
+                val packet = SectionCapture.capture(key, request, region, LevelRain(level), results, omm, reliefMode, scratchLocal.get())
                 results.release(); pack.clearAll()
-                ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null))
+                ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null, results.blockEntities))
             } catch (failure: Exception) {
                 if (!pool.isShutdown) logger.warn("Section {} left empty: meshing failed", SectionPos.of(key), failure)
-                ready.add(MeshResult(key, request, null))
+                ready.add(MeshResult(key, request, null, emptyList()))
             } finally {
                 inFlight.decrementAndGet()
             }
