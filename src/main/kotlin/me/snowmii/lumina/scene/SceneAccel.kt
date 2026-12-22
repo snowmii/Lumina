@@ -20,6 +20,7 @@ import net.minecraft.client.renderer.state.level.QuadParticleRenderState
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.phys.Vec3
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -69,18 +70,17 @@ class SceneAccel internal constructor(
         for (sy in level.minSectionY..level.maxSectionY) sections.request(SectionPos.asLong(cx, sy, cz))
     }
 
-    fun onChunkUnload(chunk: ChunkPos) {
+    fun onChunkUnload(chunk: LevelChunk) {
         val tok = context.lastSubmittedToken()
-        sections.onChunkUnload(chunk).forEach { blasManager.retire(tok, it) }
-        features.unloadColumn(chunk, tok)
+        val sectionYs = chunk.minSectionY..chunk.maxSectionY
+        sections.unloadColumn(chunk.pos, sectionYs).forEach { blasManager.retire(tok, it) }
+        for (pos in chunk.blockEntities.keys) features.invalidateBlock(pos, tok)
     }
 
     fun markDirty(pos: BlockPos) {
         sections.markDirty(pos)
         features.invalidateBlock(pos, context.lastSubmittedToken())
     }
-
-    fun markSectionDirty(sx: Int, sy: Int, sz: Int) = sections.markSectionDirty(sx, sy, sz)
 
     fun update(
         cmd: VkCommandBuffer,

@@ -136,7 +136,7 @@ void main() {
             vec3 hitPos = crossed ? dielPos : hitPoint(r.origin, r.dir, hitT);
             bool sharedSecond;
             TriangleRecord rec = loadTriangleRecord(geom, hitPrim, sharedSecond);
-            if (hitRelief != NO_RELIEF_NORMAL) hitPos = snapReliefPosition(rec, hitPos, r.dir);
+            if (hitRelief != NO_RELIEF_NORMAL) hitPos = liftOffReliefFace(rec, hitPos, r.dir);
             float emStr;
             s = decodeSurface(
                 geom, rec, sharedSecond, hitBary, hitRelief, hitPos,

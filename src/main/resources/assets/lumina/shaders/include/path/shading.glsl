@@ -179,11 +179,10 @@ vec3 cacheReflectance(Material m) {
     return m.specularF0 + (1.0 - m.specularF0) * m.diffuseAlbedo * m.diffuseWeight;
 }
 
-vec3 snapReliefPosition(TriangleRecord rec, vec3 pos, vec3 dir) {
-    vec3 rawN = decodeOctDirection(rec.frame.x);
-    vec3 lidN = dot(rawN, -dir) >= 0.0 ? rawN : -rawN;
-    float h = dot(pos, lidN);
-    return offsetRayOrigin(pos + lidN * (round(h + 0.5 * MAX_RELIEF_DEPTH) - h), lidN, lidN);
+vec3 liftOffReliefFace(TriangleRecord rec, vec3 entry, vec3 dir) {
+    vec3 n = decodeOctDirection(rec.frame.x);
+    vec3 faceN = faceforward(n, dir, n);
+    return offsetRayOrigin(entry, faceN, faceN);
 }
 
 void applyParticleSurface(GeometryInfo geom, uint flags, float emStr, inout Surface s) {

@@ -94,26 +94,16 @@ class TerrainSections(private val lightSink: LightSink) {
         }
     }
 
-    fun markSectionDirty(sx: Int, sy: Int, sz: Int) {
-        val key = SectionPos.asLong(sx, sy, sz)
-        sections.get(key)?.let { it.dirty = true }
-        pendingRequests.add(key)
-        rebuilt.add(key)
-        revision++
-    }
-
-    internal fun onChunkUnload(chunk: ChunkPos): List<StaticBlas> {
+    internal fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange): List<StaticBlas> {
         val removed = ArrayList<StaticBlas>()
-        pendingRequests.removeIf { SectionPos.x(it) == chunk.x() && SectionPos.z(it) == chunk.z() }
-        val it = sections.long2ObjectEntrySet().fastIterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (SectionPos.x(e.longKey) != chunk.x() || SectionPos.z(e.longKey) != chunk.z()) continue
-            e.value.blas?.let { removed += it }
-            lightSink.removeTerrainSection(e.longKey)
-            builtKeys.remove(e.longKey)
-            rebuilt.add(e.longKey)
-            it.remove()
+        for (sy in sectionYs) {
+            val key = SectionPos.asLong(chunk.x(), sy, chunk.z())
+            pendingRequests.remove(key)
+            val section = sections.remove(key) ?: continue
+            section.blas?.let { removed += it }
+            lightSink.removeTerrainSection(key)
+            builtKeys.remove(key)
+            rebuilt.add(key)
             revision++
         }
         return removed

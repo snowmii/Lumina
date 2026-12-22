@@ -44,7 +44,7 @@ void packRw(inout uvec3 c, vec3 v) {
     c.z = (c.z & 0xFFFFu) | (packHalf2x16(vec2(0.0, k.z)) & 0xFFFF0000u);
 }
 
-bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float coneSpread, float maxReliefD) {
+bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float coneSpread, float maxReliefD, inout float carvedDt) {
     if (hit.kind != HIT_TRIANGLE || hit.isFeature || hit.dielectric) return false;
     GeometryInfo geom = geometry[hit.geomIndex];
     if (geom.recordsAddress == uvec2(0u)) return false;
@@ -99,8 +99,7 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
         : reliefWallNormal(rHit.wallCode, tangent, vAxis, lidN);
     hit.reliefNormal = encodeOctDirection(hitNormal);
     hit.bary = inverse(mat2(uv1 - uv0, uv2 - uv0)) * (mix(uvMin, uvMax, rHit.texel / vec2(mipSz)) - uv0);
-    float faceExit = reliefEdgeExit(localUv * vec2(mipSz), rStep.xy, vec2(mipSz), TRI_RELIEF_OPEN_MASK);
-    hit.t += rHit.dt <= faceExit ? rHit.dt : max(faceExit - RAY_ORIGIN_EPSILON / length(rStep.xy / vec2(mipSz)), 0.0);
+    carvedDt = rHit.dt;
     return false;
 }
 
@@ -200,6 +199,7 @@ void main() {
         );
 
         SceneHit hit;
+        float carvedDt = 0.0;
         bool hasAtlas = false;
         MaterialAtlasInfo matAtlas;
         for (;;) {
@@ -207,7 +207,7 @@ void main() {
             bool inMed = (st.bits & DIEL_IN_MEDIUM) != 0u;
             hit = queryNearest(st.origin, st.dir, 0.0, st.maxDist, inMed, mask);
             if (reliefEnabled && maxReliefD > 0.0) {
-                while (reliefPassesThrough(hit, st.dir, st.coneWidth, coneSpread, maxReliefD)) {
+                while (reliefPassesThrough(hit, st.dir, st.coneWidth, coneSpread, maxReliefD, carvedDt)) {
                     hit = queryNearest(st.origin, st.dir, uintBitsToFloat(floatBitsToUint(hit.t) + 1u), st.maxDist, inMed, mask);
                 }
             }
@@ -270,12 +270,13 @@ void main() {
 
         if (stepSample() == 0u && (rrGuides || overlayDepthEnabled())) {
             float d = -1.0;
+            float surfaceT = hit.t + carvedDt;
             if (!crossed) {
-                d = hit.kind == HIT_TRIANGLE ? hit.t : -1.0;
+                d = hit.kind == HIT_TRIANGLE ? surfaceT : -1.0;
             } else if ((st.bits & DIEL_HAD_TIR) != 0u) {
-                d = hit.kind == HIT_TRIANGLE ? min(st.unfolded + hit.t, SPECULAR_SKY_DISTANCE) : SPECULAR_SKY_DISTANCE;
+                d = hit.kind == HIT_TRIANGLE ? min(st.unfolded + surfaceT, SPECULAR_SKY_DISTANCE) : SPECULAR_SKY_DISTANCE;
             } else if (hit.kind == HIT_TRIANGLE) {
-                d = min(st.apparent + hit.t * (inWater ? WATER_IOR : 1.0) / iorLum.x, SPECULAR_SKY_DISTANCE);
+                d = min(st.apparent + surfaceT * (inWater ? WATER_IOR : 1.0) / iorLum.x, SPECULAR_SKY_DISTANCE);
             }
             imageStore(outputDepth, pixel, vec4(d >= 0.0 ? viewZToClipDepth(viewEyeOffset.z + viewDirZ * d) : 0.0));
         }

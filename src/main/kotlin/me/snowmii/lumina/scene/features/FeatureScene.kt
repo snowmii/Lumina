@@ -52,26 +52,6 @@ internal class FeatureScene(
         stillBes.remove(key)?.let { blasManager.retire(token, it); lightSink.removeFeatureSection(key) }
     }
 
-    fun unloadColumn(chunk: ChunkPos, token: CompletionToken) {
-        val cx = chunk.x()
-        val cz = chunk.z()
-        val it = stillBes.long2ObjectEntrySet().fastIterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            val p = BlockPos.of(e.longKey)
-            if (SectionPos.blockToSectionCoord(p.x) == cx && SectionPos.blockToSectionCoord(p.z) == cz) {
-                blasManager.retire(token, e.value)
-                lightSink.removeFeatureSection(e.longKey)
-                it.remove()
-            }
-        }
-        val eit = emptyStillBes.iterator()
-        while (eit.hasNext()) {
-            val p = BlockPos.of(eit.nextLong())
-            if (SectionPos.blockToSectionCoord(p.x) == cx && SectionPos.blockToSectionCoord(p.z) == cz) eit.remove()
-        }
-    }
-
     fun recordFrame(
         cmd: VkCommandBuffer,
         arenas: UploadArenas,

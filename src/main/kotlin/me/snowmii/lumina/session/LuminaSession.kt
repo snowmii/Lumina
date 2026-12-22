@@ -58,6 +58,7 @@ import net.minecraft.data.AtlasIds
 import net.minecraft.server.packs.resources.ResourceManager
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.attribute.EnvironmentAttributes
+import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
@@ -272,16 +273,12 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     }
 
     fun isSectionTraceable(pos: BlockPos): Boolean = sceneAccel?.sections?.sections?.containsKey(SectionPos.asLong(pos)) == true
-    fun onChunkUnload(chunk: ChunkPos) {
+    fun onChunkUnload(chunk: LevelChunk) {
         sceneAccel?.onChunkUnload(chunk)
     }
 
     fun markDirty(pos: BlockPos) {
         sceneAccel?.markDirty(pos)
-    }
-
-    fun markSectionDirty(sx: Int, sy: Int, sz: Int) {
-        sceneAccel?.markSectionDirty(sx, sy, sz)
     }
 
     fun renderWorldIfNeeded(): Boolean {

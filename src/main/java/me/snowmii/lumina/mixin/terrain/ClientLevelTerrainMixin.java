@@ -25,6 +25,6 @@ public abstract class ClientLevelTerrainMixin {
 
     @Inject(method = "unload", at = @At("HEAD"))
     private void lumina$columnUnloaded(LevelChunk chunk, CallbackInfo ci) {
-        Lumina.session.onChunkUnload(chunk.getPos());
+        Lumina.session.onChunkUnload(chunk);
     }
 }

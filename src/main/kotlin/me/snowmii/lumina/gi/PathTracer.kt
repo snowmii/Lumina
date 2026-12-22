@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.dlss.api.RayReconstructionDisplay
 import me.snowmii.dlss.api.RayReconstructionGuides
 import me.snowmii.lumina.materials.BlockAtlasIngest
+import me.snowmii.lumina.materials.MAX_RELIEF_DEPTH
 import me.snowmii.lumina.materials.UNPACKED_GRID_SHIFT
 import me.snowmii.lumina.scene.SceneAccel
 import me.snowmii.lumina.setting.DebugView
@@ -577,7 +578,6 @@ class PathTracer : AutoCloseable {
             VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         const val RW_ACCESS = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT
         val HOP_ZONES = List(PathTraceState.MAX_BOUNCE_HOPS) { "bounce-${it + 1}" }
-        const val MAX_RELIEF_DEPTH = 0.25f
         const val MODE_NEE = 1 shl 0
         const val MODE_RR_GUIDES = 1 shl 1
         const val MODE_REFLECTION_ALWAYS = 1 shl 2
