@@ -4,7 +4,7 @@ import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import org.joml.Matrix4fc
 
-/** Shapes for the GPU to pose, [WORDS] each: a row-major 3x4 matrix, then flags, tint and emission. */
+/** Shapes for the GPU to pose, [WORDS] each: a row-major 3x4 matrix, then flags and tint. */
 internal class Placements {
     var words = IntArray(0); private set
     val shapes = ArrayList<FeatureShape>()
@@ -14,13 +14,13 @@ internal class Placements {
         shapes.clear(); faces = 0
     }
 
-    fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int, emission: Int) {
+    fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int) {
         val base = shapes.size * WORDS
         if (words.size < base + WORDS) words = words.copyOf(maxOf(base + WORDS, words.size * 2))
         row(base, m.m00(), m.m10(), m.m20(), m.m30())
         row(base + 4, m.m01(), m.m11(), m.m21(), m.m31())
         row(base + 8, m.m02(), m.m12(), m.m22(), m.m32())
-        words[base + 12] = flags; words[base + 13] = tint; words[base + 14] = emission
+        words[base + 12] = flags; words[base + 13] = tint
         shapes += shape
         faces += shape.faceCount
     }
@@ -30,7 +30,7 @@ internal class Placements {
     }
 
     companion object {
-        const val WORDS = 15
+        const val WORDS = 14
     }
 }
 
@@ -53,6 +53,11 @@ internal class FeatureStream(val posesOnGpu: Boolean) {
     fun startOwner(owner: LightOwner) {
         owners += owner
         builder.ownerOrdinal = owners.size; blocks.ownerOrdinal = owners.size
+    }
+
+    /** Whether what glows from here on is the owner's light, or only looks bright. */
+    fun givesLight(gives: Boolean) {
+        builder.ownerOrdinal = if (gives) owners.size else 0
     }
 
     fun addParticle(

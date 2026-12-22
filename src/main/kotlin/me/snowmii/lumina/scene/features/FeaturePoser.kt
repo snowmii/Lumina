@@ -47,7 +47,6 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
             ints.put(placed.words, src, 12).put(firstFaceOf(shape)).put(shape.faceCount)
                 .put(placed.words[src + 12]).put(placed.words[src + 13])
                 .put(position.toInt()).put((position ushr 32).toInt()).put(record.toInt()).put((record ushr 32).toInt())
-                .put(placed.words[src + 14]).put(0)
             position += shape.faceCount * 2 * TerrainLayout.TRIANGLE_VERTEX_BYTES
             record += shape.faceCount.toLong() * TriangleRecord.BYTES
         }
@@ -143,7 +142,7 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
 
     companion object {
         private const val FACES_PER_CHUNK = 32
-        private const val PLACEMENT_BYTES = 88L
+        private const val PLACEMENT_BYTES = 80L
         private const val CHUNK_BYTES = 8L
         private const val FACE_BYTES = FeatureShape.FACE_WORDS * 4L
         private const val PUSH_BYTES = 32

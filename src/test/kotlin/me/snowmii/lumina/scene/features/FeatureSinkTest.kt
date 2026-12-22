@@ -53,13 +53,14 @@ class FeatureSinkTest {
     }
 
     @Test
-    fun onlyFullBrightTextGlows() {
+    fun onlyFullBrightTextGlowsAndItIsALight() {
         val mesh = capture {
-            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), direct = true, fullBrightGlows = true)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true)
             quad(-1, torchlight); quad(-1, LightCoordsUtil.FULL_BRIGHT, z = 1f)
         }
         assertEquals(0f, mesh.emission(0))
         assertTrue(mesh.emission(1) > 0f)
+        assertEquals(1, lightsOf(mesh).single().quads.size)
     }
 
     @Test
@@ -80,6 +81,18 @@ class FeatureSinkTest {
 
     private fun lightsOf(mesh: MeshBucket) =
         SectionEmitters.collect(BlockPos.ZERO) { add(mesh, feature = true, listOf(beacon)) }.lights
+
+    @Test
+    fun anOutlineLooksBrightWithoutBeingALight() {
+        val mesh = capture {
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true, givesLight = false)
+            quad(-1, LightCoordsUtil.FULL_BRIGHT)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true, raised = true), fullBrightGlows = true)
+            quad(-1, LightCoordsUtil.FULL_BRIGHT, z = 1f)
+        }
+        assertEquals(listOf(true, true), listOf(0, 1).map { mesh.emission(it) > 0f })
+        assertEquals(1, lightsOf(mesh).single().quads.size)
+    }
 
     private fun beam(scroll: Float, height: Float = 40f, copiesPerBlock: Float = 2.5f): List<SurfaceLight> {
         val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon) }
@@ -104,15 +117,5 @@ class FeatureSinkTest {
             assertEquals(16 * 2.5f, copies, 1e-2f)
             assertTrue(face.tiles >= copies && face.tiles <= copies + 1)
         }
-    }
-
-    @Test
-    fun glowSeenOnlyDirectlyIsNotListedAsALight() {
-        fun lights(direct: Boolean): Int {
-            val mesh = capture { select(FeatureMaterial(1, TriangleRecord.LAYER_SOLID), emission = 5f, direct = direct); quad(-1) }
-            return lightsOf(mesh).size
-        }
-        assertEquals(1, lights(direct = false))
-        assertEquals(0, lights(direct = true))
     }
 }

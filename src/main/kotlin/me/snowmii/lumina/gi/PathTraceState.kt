@@ -155,11 +155,14 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
                 repeat(QUEUE_ARGS_SLOTS) { put(0).put(1).put(1).put(0) }; flip()
             }
 
+        /** Light found only by luck is noise a reference would need millions of samples to settle. */
+        val lastAimedBounce: Int get() = if (LuminaConfig.referenceMode) MAX_BOUNCE_HOPS else LuminaConfig.neeMaxBounce
+
         fun fitsPrimaryHits(w: Int, h: Int, range: Long): Boolean =
             primaryHitBytes(paddedPixels(w, h)) <= range
 
         private fun primaryHitBytes(pixels: Long): Long {
-            val teachingVertices = pixels / LuminaConfig.cellTrainingInterval * (LuminaConfig.neeMaxBounce + 1)
+            val teachingVertices = pixels / LuminaConfig.cellTrainingInterval * (lastAimedBounce + 1)
             return pixels * PathTraceLayout.PRIMARY_HIT_BYTES_PER_PIXEL + QUEUE_ARGS_BYTES + teachingVertices * PathTraceLayout.TEACH_BYTES
         }
 

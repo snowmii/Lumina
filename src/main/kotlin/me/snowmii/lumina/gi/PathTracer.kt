@@ -536,7 +536,7 @@ class PathTracer : AutoCloseable {
                 frame.waveTicks / SharedConstants.TICKS_PER_SECOND,
             )
             .putMat4f(frame.specularReprojection ?: identityMatrix)
-            .putIVec4(if (neeAt) 1 else 0, LuminaConfig.cellTrainingInterval - 1, LuminaConfig.neeMaxBounce, 0)
+            .putIVec4(if (neeAt) 1 else 0, LuminaConfig.cellTrainingInterval - 1, PathTraceState.lastAimedBounce, 0)
             .putMat4f(inverseProjection.set(frame.projection).invert())
             .putVec4(
                 LuminaConfig.cacheTolerance.toFloat(),
@@ -555,7 +555,7 @@ class PathTracer : AutoCloseable {
         if (rrGuides) s = s or MODE_RR_GUIDES
         if (LuminaConfig.reflectionGuides == ReflectionGuideMode.ALWAYS) s = s or MODE_REFLECTION_ALWAYS
         if (bounceLimit <= 0) s = s or MODE_NO_BOUNCES
-        if (nee && bounceLimit > 0 && LuminaConfig.neeMaxBounce > 0) s = s or MODE_BOUNCE_NEE
+        if (nee && bounceLimit > 0 && PathTraceState.lastAimedBounce > 0) s = s or MODE_BOUNCE_NEE
         if (!isRef && LuminaConfig.samplesPerPixel > 1 || isRef) s = s or MODE_MULTI_SAMPLE
         if (LuminaConfig.reliefMode != ReliefMode.OFF) s = s or MODE_RELIEF
         return s

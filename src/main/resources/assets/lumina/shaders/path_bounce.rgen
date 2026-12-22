@@ -227,12 +227,15 @@ void main() {
                     bool mis = neeEnabled && r.bsdfPdf > 0.0;
                     uint light = AT_NONE;
                     float dirPdf = 0.0;
-                    float lPdf = (mis || (teach.cell != CELL_NONE && teach.pdf > 0.0)) ? hitLightPdf(
+                    bool aimed = mis || (teach.cell != CELL_NONE && teach.pdf > 0.0);
+                    float lPdf = aimed ? hitLightPdf(
                         r.lightCell, r.lightLevel, geom, hit.primIndex, emission, r.origin + r.dir * hit.t, r.origin,
                         light, dirPdf
                     ) : 0.0;
                     if (!mis) lPdf = 0.0;
-                    if (teach.cell != CELL_NONE) {
+                    if (aimed && light == AT_NONE) {
+                        emission = vec3(0.0);
+                    } else if (teach.cell != CELL_NONE) {
                         teachLight(
                             teach, emission, lPdf, dirPdf, light,
                             light == AT_NONE ? 0u : packCellLightId(light), mis, r.bsdfPdf

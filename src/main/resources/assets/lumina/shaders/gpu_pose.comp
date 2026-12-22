@@ -14,7 +14,6 @@ struct Placement {
     uint firstFace, faceCount, flags, tint;
     Positions positions;
     Records records;
-    uint emission, _pad;
 };
 
 struct Particle {
@@ -140,6 +139,6 @@ void main() {
     uint tangent = encodeTangent(p[0], p[1], p[2], f.uvs.xyz, flags);
     pl.records.records[face] = TriangleRecord(
         uvec4(f.uvs.xyz, flags),
-        uvec4(encodeNormal(p[0], p[1], p[2]), tangent, pl.tint, pl.emission)
+        uvec4(encodeNormal(p[0], p[1], p[2]), tangent, pl.tint, 0u)
     );
 }

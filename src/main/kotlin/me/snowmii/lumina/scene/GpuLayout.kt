@@ -12,7 +12,6 @@ object TerrainLayout {
     const val GRAYSCALE_TEXTURE_FLAG = 4
     const val MATERIAL_TEXTURES_FLAG = 8
     const val PARTICLE_FLAG = 16
-    const val DIRECT_RADIANCE_FLAG = 32
     const val REPEAT_V_FLAG = 64
     const val REPEAT_V_SCALE = 32f
     const val CUSTOM_INDEX_FEATURE_FLAG = 1 shl 23

@@ -32,10 +32,10 @@ internal class FeatureMaterial(
     val gpuPosable = topology == PrimitiveTopology.QUADS && !text && !raised && !wrapsV && defaultColor == -1
 
     fun isOpaque(alpha: Boolean) = layer == TriangleRecord.LAYER_SOLID && !alpha
-    fun flags(alpha: Boolean, direct: Boolean): Int = layer or TriangleRecord.packFeatureMaterial(
+    fun flags(alpha: Boolean): Int = layer or TriangleRecord.packFeatureMaterial(
         texture,
         textureFlags or (if (wrapsV) TerrainLayout.REPEAT_V_FLAG else 0) or
-            (if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0) or if (direct) TerrainLayout.DIRECT_RADIANCE_FLAG else 0,
+            if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0,
     )
 }
 
@@ -47,7 +47,6 @@ internal class FeatureSink : VertexConsumer {
     private var stream: FeatureStream? = null
     private var material: FeatureMaterial? = null
     private var emission = 0f
-    private var direct = false
     private var fullBrightGlows = false
     private var fullBright = false
     private var quadEmission = 0f
@@ -55,7 +54,6 @@ internal class FeatureSink : VertexConsumer {
     private var corners = 0
     private var openVertex = false
     private var reverseStrip = false
-    private var aboveWorld = false
     /** The light a finished quad gives off, from its texture coordinates. */
     var quadRadiance: ((FloatArray) -> Float)? = null
     /** Nothing can stand above this height, so what glows there is only looked at. */
@@ -67,10 +65,12 @@ internal class FeatureSink : VertexConsumer {
     }
 
     fun select(
-        next: FeatureMaterial?, emission: Float = 0f, direct: Boolean = false, fullBrightGlows: Boolean = false, bothSides: Boolean = false,
+        next: FeatureMaterial?, emission: Float = 0f, fullBrightGlows: Boolean = false, bothSides: Boolean = false,
+        givesLight: Boolean = true,
     ): VertexConsumer {
         finish()
-        material = next; this.emission = emission; this.direct = direct; this.fullBrightGlows = fullBrightGlows; this.bothSides = bothSides
+        material = next; this.emission = emission; this.fullBrightGlows = fullBrightGlows; this.bothSides = bothSides
+        checkNotNull(stream).givesLight(givesLight)
         return this
     }
 
@@ -80,13 +80,13 @@ internal class FeatureSink : VertexConsumer {
     }
 
     val posesOnGpu: Boolean
-        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && (emission == 0f || direct)
+        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && emission == 0f
 
     fun place(shape: FeatureShape, matrix: Matrix4fc, color: Int) {
         val m = checkNotNull(material)
         val alpha = ARGB.alpha(color) != OPAQUE
         val target = checkNotNull(stream).let { if (m.isOpaque(alpha)) it.opaque else it.nonOpaque }
-        target.add(shape, matrix, m.flags(alpha, direct), ARGB.toABGR(color), TriangleRecord.packEmission(emission))
+        target.add(shape, matrix, m.flags(alpha), ARGB.toABGR(color))
     }
 
     override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
@@ -147,11 +147,10 @@ internal class FeatureSink : VertexConsumer {
             }
             val whole = floor(minOf(uvs[1], uvs[3], uvs[5], uvs[7]))
             for (corner in 0..<CORNERS) uvs[corner * 2 + 1] = (uvs[corner * 2 + 1] - whole) / TerrainLayout.REPEAT_V_SCALE
-            aboveWorld = axis == 1 && bottom >= litBelow
+            checkNotNull(stream).givesLight(axis != 1 || bottom < litBelow)
             quad()
             bottom = top
         }
-        aboveWorld = false
     }
 
     private fun quad() {
@@ -161,7 +160,7 @@ internal class FeatureSink : VertexConsumer {
             val m = checkNotNull(material)
             val alpha = ARGB.alpha(color) != OPAQUE
             fun add() = checkNotNull(stream).builder.addFeatureQuad(
-                positions, uvs, m.flags(alpha, isDirect()), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
+                positions, uvs, m.flags(alpha), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
             )
             add()
             if (bothSides) {
@@ -189,7 +188,7 @@ internal class FeatureSink : VertexConsumer {
         val color = mean(colors[a], colors[b], colors[c])
         val alpha = ARGB.alpha(color) != OPAQUE
         checkNotNull(stream).builder.addFeatureTriangle(
-            positions, a, b, c, uvs, m.flags(alpha, isDirect()), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
+            positions, a, b, c, uvs, m.flags(alpha), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
         )
     }
 
@@ -199,7 +198,6 @@ internal class FeatureSink : VertexConsumer {
         return mean
     }
 
-    private fun isDirect() = aboveWorld || direct && quadEmission == 0f
     private fun glow() = maxOf(emission, quadEmission, if (fullBright) Emission.diffuseGlow(1f) else 0f)
     private fun offset(m: FeatureMaterial) = if (m.raised) SURFACE_DEPTH_OFFSET else 0f
 

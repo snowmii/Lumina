@@ -89,6 +89,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private var entityGlow = 0f
     private var ownerLight = 0f
     private var floatingText = false
+    private var outlinedText = false
     private var isViewer = false
     private var patterned: PatternedSurface? = null
 
@@ -163,7 +164,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         stream.startOwner(owner)
         sink.begin(stream)
         pose.setIdentity()
-        entityGlow = 0f; ownerLight = 0f; floatingText = false; isViewer = false; patterned = null
+        entityGlow = 0f; ownerLight = 0f; floatingText = false; outlinedText = false; isViewer = false; patterned = null
         try {
             submit()
             flushPatterns()
@@ -177,13 +178,13 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private fun select(type: RenderType, blockLight: Float = 0f, loose: Boolean = false): VertexConsumer =
         select(material(type), blockLight, loose)
 
-    /** Real block light makes a surface a light source; other glow is only seen directly. Loose surfaces have no inside to hide. */
+    /** Loose surfaces have no inside to hide. */
     private fun select(material: FeatureMaterial?, blockLight: Float = 0f, loose: Boolean = false): VertexConsumer {
         if (material == null) return sink.select(null)
         val source = maxOf(blockLight, if (material.unlit) ownerLight else 0f)
         val glow = Emission.diffuseGlow(maxOf(if (material.unlit) 1f else 0f, entityGlow))
-        val glowingText = material.text && !floatingText
-        return sink.select(material, if (source > 0f) source else glow, source == 0f && (glow > 0f || glowingText), glowingText, loose && material.unculled)
+        return sink.select(material, if (source > 0f) source else glow, material.text && !floatingText, loose && material.unculled,
+            givesLight = !outlinedText || material.raised)
     }
 
     private fun material(type: RenderType): FeatureMaterial? {
@@ -338,12 +339,16 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         override fun submitText(
             pose: PoseStack, x: Float, y: Float, text: FormattedCharSequence, dropShadow: Boolean, displayMode: Font.DisplayMode,
             light: Int, color: Int, backgroundColor: Int, outlineColor: Int,
-        ) = texts.draw(
-            TextFeatureRenderer.Submit(
-                pose.last().pose(), displayMode, light,
-                TextFeatureRenderer.Content.Text(x, y, text, dropShadow, color, backgroundColor, outlineColor),
-            ),
-        )
+        ) {
+            outlinedText = outlineColor != 0
+            texts.draw(
+                TextFeatureRenderer.Submit(
+                    pose.last().pose(), displayMode, light,
+                    TextFeatureRenderer.Content.Text(x, y, text, dropShadow, color, backgroundColor, outlineColor),
+                ),
+            )
+            outlinedText = false
+        }
 
         override fun submitTextBackground(
             pose: PoseStack, x0: Float, y0: Float, x1: Float, y1: Float, color: Int, displayMode: Font.DisplayMode, light: Int,

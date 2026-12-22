@@ -139,7 +139,7 @@ internal class EmitterCollector(private val anchor: BlockPos) {
     private val groups = LinkedHashMap<LightOwner, Group>()
     private val quads = EmissiveQuads()
 
-    /** Triangles name their owner by its place in [owners], counted from 1. Without owners [anchor] starts a section and each of its blocks owns its own faces. */
+    /** Triangles name their owner by its place in [owners], counted from 1; 0 is nobody's light. Without owners [anchor] starts a section and each of its blocks owns its own faces. */
     fun add(mesh: MeshBucket, feature: Boolean, owners: List<LightOwner>? = null) {
         val records = mesh.records
         var tri = 0
@@ -153,7 +153,7 @@ internal class EmitterCollector(private val anchor: BlockPos) {
             val named = TriangleRecord.emitterOrdinal(records, rec)
             TriangleRecord.setEmitterOrdinal(records, rec, 0)
             val material = if (feature) TriangleRecord.featureMaterialFlags(flags) else 0
-            if (!glowsEmitter(em) || material and TerrainLayout.DIRECT_RADIANCE_FLAG != 0) continue
+            if (!glowsEmitter(em) || owners != null && named == 0) continue
             val tint = TriangleRecord.tint(records, rec)
             val cutout = emitterCutout(records, rec)
             for (c in 0..<(if (shared) 6 else 3)) quads.recordCorner(
