@@ -88,10 +88,10 @@ object Skylight {
     private val FULL_MOON_SHARE = MOON_GEOMETRIC_ALBEDO * solidAngle(asin(MOON_RADIUS_KM / EARTH_MOON_DISTANCE_KM)) / PI
     private val SUNLIT_GREY_NITS = SUN_ILLUMINANCE_LUX * ExposureState.MIDDLE_GREY / PI
 
-    fun at(minecraftSunAngle: Float, moonPhase: MoonPhase): SkylightFrame {
+    fun at(sunAngleRadians: Float, moonPhase: MoonPhase): SkylightFrame {
         val az = Math.toRadians(LuminaConfig.sunAzimuthOffsetDegrees)
-        val height = cos(minecraftSunAngle)
-        val horiz = -sin(minecraftSunAngle)
+        val height = cos(sunAngleRadians)
+        val horiz = -sin(sunAngleRadians)
         val mult = LuminaConfig.sunIntensityMultiplier.toFloat()
         return SkylightFrame(
             Vector3f((horiz * cos(az)).toFloat(), height, (horiz * sin(az)).toFloat()),

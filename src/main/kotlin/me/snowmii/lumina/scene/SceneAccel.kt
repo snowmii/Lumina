@@ -6,6 +6,7 @@ import me.snowmii.lumina.scene.terrain.TerrainSections
 import me.snowmii.lumina.scene.terrain.selectNearestRequests
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
+import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
@@ -88,7 +89,7 @@ class SceneAccel internal constructor(
         partialTick: Float,
         compiler: SectionCompiler,
         renderDistanceChunks: Int,
-        reliefEnabled: Boolean,
+        reliefMode: ReliefMode,
         particles: QuadParticleRenderState?,
         includeViewer: Boolean,
     ): Bindings? {
@@ -143,16 +144,14 @@ class SceneAccel internal constructor(
             val cy = SectionPos.blockToSectionCoord(cameraPos.y)
             val cz = SectionPos.blockToSectionCoord(cameraPos.z)
             val nearest = FrameInstrumentation.cpu("mesh-select").use {
-                selectNearestRequests(sections.pendingRequests.iterator(), cx, cy, cz, budget) { key ->
-                    level.chunkSource.getChunkNow(SectionPos.x(key), SectionPos.z(key)) != null
-                }
+                selectNearestRequests(sections.pendingRequests.iterator(), cx, cy, cz, budget) { key -> neighbourhoodLoaded(level, key) }
             }
             FrameInstrumentation.cpu("mesh-submit").use {
                 val cache = RenderRegionCache()
                 for (key in nearest) {
                     val region = cache.createRegion(level, key)
                     val req = sections.takeRequestToken(key)
-                    mesher.submit(key, req, level, region, compiler, reliefEnabled, ommMaxLevel)
+                    mesher.submit(key, req, level, region, compiler, reliefMode, ommMaxLevel)
                 }
             }
         }
@@ -176,6 +175,13 @@ class SceneAccel internal constructor(
 
         val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, cameraPos, renderDistanceChunks) }
         return if (built) bindingsFor(context) else null
+    }
+
+    private fun neighbourhoodLoaded(level: ClientLevel, key: Long): Boolean {
+        for (dz in -1..1) for (dx in -1..1) {
+            level.chunkSource.getChunkNow(SectionPos.x(key) + dx, SectionPos.z(key) + dz) ?: return false
+        }
+        return true
     }
 
     private fun buildTlas(cmd: VkCommandBuffer, cameraPos: Vec3, renderDistanceChunks: Int): Boolean {

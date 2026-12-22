@@ -35,7 +35,9 @@ import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.server.packs.resources.ResourceManager
+import net.minecraft.util.ARGB
 import net.minecraft.util.FormattedCharSequence
+import net.minecraft.util.LightCoordsUtil
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.item.ItemDisplayContext
 import net.minecraft.world.level.block.entity.BlockEntity
@@ -125,27 +127,28 @@ internal class FeatureCapture(
         val dy = (cameraPos.y - originY).toFloat()
         val dz = (cameraPos.z - originZ).toFloat()
         val matFlags = TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG
-        val flags =
-            TriangleRecord.LAYER_CUTOUT or TriangleRecord.packFeatureMaterial(TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, matFlags)
-        val consumer = CaptureVertexConsumer(stream.builder, flags, nonOpaque = true, Matrix4f().translation(dx, dy, dz), 0f)
-        for (layer in particles.layers()) particles.buildLayer(layer, consumer)
+        val toAnchor = Matrix4f().translation(dx, dy, dz)
+        for (layer in particles.layers()) {
+            val flags =
+                TriangleRecord.LAYER_CUTOUT or TriangleRecord.packFeatureMaterial(textureIndex(layer.textureAtlasLocation()), matFlags)
+            val consumer = CaptureVertexConsumer(stream.builder, flags, nonOpaque = true, toAnchor, 0f, lightIsOwnGlow = true)
+            particles.buildLayer(layer, consumer)
+            consumer.finish()
+        }
     }
 
-    private fun resolveTextureIndex(type: RenderType): Int {
-        renderTypeCache[type]?.let { return it }
-        val loc = extractTextureLocation(type)
-        val idx = if (loc == null) {
-            TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
-        } else {
-            val tex = mc.textureManager.getTexture(loc)
-            val view = tex.textureView
-            if (view.isClosed) TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
-            else textures.register(view, if (tex is TextureAtlas) 0 else 2) {
-                if (tex is TextureAtlas) null else loadFeatureSidecars(mc.resourceManager, loc, tex)
-            }
+    private fun resolveTextureIndex(type: RenderType): Int =
+        renderTypeCache.getOrPut(type) {
+            extractTextureLocation(type)?.let(::textureIndex) ?: TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         }
-        renderTypeCache[type] = idx
-        return idx
+
+    private fun textureIndex(location: Identifier): Int {
+        val tex = mc.textureManager.getTexture(location)
+        val view = tex.textureView
+        return if (view.isClosed) TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
+        else textures.register(view, if (tex is TextureAtlas) 0 else 2) {
+            if (tex is TextureAtlas) null else loadFeatureSidecars(mc.resourceManager, location, tex)
+        }
     }
 
     private fun loadFeatureSidecars(
@@ -291,6 +294,7 @@ internal class FeatureCapture(
             val mapped = if (uvMapping != null) uvMapping.wrap(consumer) else consumer
             model.setupAnim(state)
             model.renderToBuffer(pose, mapped, light, overlay, tint)
+            consumer.finish()
         }
 
         override fun submitModelPart(
@@ -301,6 +305,7 @@ internal class FeatureCapture(
             val consumer = consumerFor(renderType) ?: return
             val mapped = if (uvMapping != null) uvMapping.wrap(consumer) else consumer
             part.render(pose, mapped, light, overlay, tint)
+            consumer.finish()
         }
 
         override fun submitBlockModel(
@@ -314,6 +319,7 @@ internal class FeatureCapture(
                 quadInstance.setColor(tintLayers.getOrElse(quad.materialInfo().tintIndex()) { -1 })
                 consumer.putBakedQuad(pose.last(), quad, quadInstance)
             }
+            consumer.finish()
         }
 
         override fun submitItem(
@@ -332,6 +338,7 @@ internal class FeatureCapture(
                 val consumer = consumerFor(rt) ?: continue
                 quadInstance.setColor(tintLayers.getOrElse(info.tintIndex()) { -1 })
                 consumer.putBakedQuad(pose.last(), quad, quadInstance)
+                consumer.finish()
             }
         }
 
@@ -342,6 +349,7 @@ internal class FeatureCapture(
         ) {
             val consumer = consumerFor(renderType) ?: return
             renderer.render(pose.last(), consumer)
+            consumer.finish()
         }
     }
 
@@ -351,6 +359,7 @@ internal class FeatureCapture(
         private val nonOpaque: Boolean,
         private val matrix: Matrix4f,
         private val baseEmission: Float,
+        private val lightIsOwnGlow: Boolean = false,
     ) : VertexConsumer {
         private val verts = FloatArray(12)
         private val uvs = FloatArray(8)
@@ -359,7 +368,8 @@ internal class FeatureCapture(
         private var em = baseEmission
 
         override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
-            val i = count * 3
+            if (count == CORNERS) finish()
+            val i = count++ * 3
             val tx = matrix.m00() * x + matrix.m10() * y + matrix.m20() * z + matrix.m30()
             val ty = matrix.m01() * x + matrix.m11() * y + matrix.m21() * z + matrix.m31()
             val tz = matrix.m02() * x + matrix.m12() * y + matrix.m22() * z + matrix.m32()
@@ -367,28 +377,28 @@ internal class FeatureCapture(
             return this
         }
 
+        fun finish() {
+            if (count == CORNERS) builder.addFeatureQuad(verts, uvs, flags, tint, em, nonOpaque)
+            count = 0; em = baseEmission
+        }
+
         override fun setColor(r: Int, g: Int, b: Int, a: Int): VertexConsumer {
             tint = (a shl 24) or (b shl 16) or (g shl 8) or r; return this
         }
 
         override fun setColor(color: Int): VertexConsumer {
-            tint = color; return this
+            tint = ARGB.toABGR(color); return this
         }
 
         override fun setUv(u: Float, v: Float): VertexConsumer {
-            uvs[count * 2] = u.coerceIn(0f, TriangleRecord.MAX_UV)
-            uvs[count * 2 + 1] = v.coerceIn(0f, TriangleRecord.MAX_UV)
-            if (++count == 4) {
-                builder.addFeatureQuad(verts, uvs, flags, tint, em, nonOpaque)
-                count = 0; em = baseEmission
-            }
+            uvs[count * 2 - 2] = u.coerceIn(0f, TriangleRecord.MAX_UV)
+            uvs[count * 2 - 1] = v.coerceIn(0f, TriangleRecord.MAX_UV)
             return this
         }
 
         override fun setUv1(u: Int, v: Int): VertexConsumer = this
         override fun setUv2(u: Int, v: Int): VertexConsumer {
-            val bl = u and 0xF
-            em = if (bl > 0) maxOf(baseEmission, Emission.levelFaceRadiance(bl)) else baseEmission
+            if (lightIsOwnGlow) em = Emission.levelFaceRadiance(LightCoordsUtil.block(u))
             return this
         }
 
@@ -400,5 +410,6 @@ internal class FeatureCapture(
     private companion object {
         val SIDES: Array<Direction?> = arrayOf(null, *Direction.entries.toTypedArray())
         val IDENTITY = Matrix4f()
+        const val CORNERS = 4
     }
 }

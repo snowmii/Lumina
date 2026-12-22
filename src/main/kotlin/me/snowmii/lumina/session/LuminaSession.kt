@@ -30,7 +30,6 @@ import me.snowmii.lumina.scene.terrain.RayOnlySectionCompiler
 import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
-import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.setting.SelfMode
 import me.snowmii.lumina.setting.WaterNormalMode
 import me.snowmii.lumina.textures.BindlessTextureRegistry
@@ -58,6 +57,7 @@ import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.server.packs.resources.ResourceManager
 import net.minecraft.world.level.ChunkPos
+import net.minecraft.world.attribute.EnvironmentAttributes
 import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
@@ -388,7 +388,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                     partialTick,
                     compiler,
                     renderDist,
-                    LuminaConfig.reliefMode != ReliefMode.OFF,
+                    LuminaConfig.reliefMode,
                     particles,
                     LuminaConfig.selfMode != SelfMode.HIDDEN,
                 )
@@ -404,10 +404,12 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val exposure = exposureState.update(dt, LuminaConfig.autoExposure, LuminaConfig.exposureCompensation.toFloat())
         if (dlssLoaded) DlssBridge.updateExposure(exposure)
 
-        val env = level.environmentAttributes()
-        val sunAngle = env.getValue(net.minecraft.world.attribute.EnvironmentAttributes.SUN_ANGLE, cameraPos)
-        val moonPhase = env.getValue(net.minecraft.world.attribute.EnvironmentAttributes.MOON_PHASE, cameraPos)
-        val skyFrame = Skylight.at(sunAngle, moonPhase)
+        val attributes = Minecraft.getInstance().gameRenderer.mainCamera().attributeProbe()
+        val sunAngle = Math.toRadians(attributes.getValue(EnvironmentAttributes.SUN_ANGLE, partialTick).toDouble()).toFloat()
+        val skyFrame =
+            if (level.dimensionType().hasSkyLight()) {
+                Skylight.at(sunAngle, attributes.getValue(EnvironmentAttributes.MOON_PHASE, partialTick))
+            } else Skylight.NO_SKYLIGHT
         val rain = rainWetness.update(
             level.getRainLevel(partialTick),
             level.gameTime,

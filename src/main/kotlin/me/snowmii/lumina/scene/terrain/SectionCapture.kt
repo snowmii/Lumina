@@ -5,31 +5,36 @@ import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.RELIEF_NONE
+import me.snowmii.lumina.materials.RELIEF_SHARP
+import me.snowmii.lumina.materials.RELIEF_SMOOTH
 import me.snowmii.lumina.materials.ReliefSpriteTable
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.SectionBufferBuilderPack
-import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
+import net.minecraft.util.LightCoordsUtil
+import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.biome.Biome
-import net.minecraft.world.level.block.Block
-import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 internal class SectionBuildPacket(
     val key: Long,
@@ -42,53 +47,93 @@ internal class CaptureScratch {
     val verts = FloatArray(12)
     val uvs = FloatArray(8)
     val builder = MeshBucketBuilder()
-    val pos = BlockPos.MutableBlockPos()
+    val localVerts = FloatArray(12)
+    val normal = FloatArray(3)
+    val owner = BlockPos.MutableBlockPos()
+    val front = BlockPos.MutableBlockPos()
 }
 
 internal object ReliefCapture {
-    fun solidFlags(
-        state: BlockState,
-        level: BlockAndTintGetter,
-        pos: BlockPos,
-        uvs: FloatArray,
-        relief: ReliefSpriteTable,
+    private const val EPS = 1e-3f
+    private const val UV_EPS = 1e-5f
+
+    fun flags(
+        region: BlockGetter, owner: BlockPos, face: Direction, localVerts: FloatArray, uvs: FloatArray,
+        mode: ReliefMode, sprites: ReliefSpriteTable,
     ): Int {
-        if (relief === ReliefSpriteTable.EMPTY || state.isAir || !state.isSolidRender) return 0
-        val u0 = minOf(uvs[0], uvs[2], uvs[4], uvs[6])
-        val u1 = maxOf(uvs[0], uvs[2], uvs[4], uvs[6])
-        val v0 = minOf(uvs[1], uvs[3], uvs[5], uvs[7])
-        val v1 = maxOf(uvs[1], uvs[3], uvs[5], uvs[7])
-        val sp = relief.lookupFullSprite(u0, v0, u1, v1) ?: return 0
-        if (sp.mode == RELIEF_NONE) return 0
-        var open = 0
-        var bit = 0
-        for (dir in arrayOf(Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST)) {
-            if (!Block.shouldRenderFace(state, level.getBlockState(pos.relative(dir)), dir)) {
-                bit++; continue
-            }
-            open = open or (1 shl bit++)
+        if (mode == ReliefMode.OFF || !region.getBlockState(owner).isSolidRender) return 0
+        val sprite = sprites.lookupFullSprite(
+            minOf(uvs[0], uvs[2], uvs[4], uvs[6]), minOf(uvs[1], uvs[3], uvs[5], uvs[7]),
+            maxOf(uvs[0], uvs[2], uvs[4], uvs[6]), maxOf(uvs[1], uvs[3], uvs[5], uvs[7]),
+        ) ?: return 0
+        if (sprite.width != sprite.height) return 0
+        val marchMode = when (mode) {
+            ReliefMode.SHARP -> RELIEF_SHARP
+            ReliefMode.SMOOTH -> RELIEF_SMOOTH
+            else -> sprite.mode
         }
-        return (sp.mode shl TriangleRecord.RELIEF_MODE_SHIFT) or (open shl TriangleRecord.RELIEF_OPEN_SHIFT)
+        if (marchMode == RELIEF_NONE || !coversWholeFace(localVerts, face)) return 0
+
+        var open = 0
+        for (a in 0..<4) {
+            val outward = Direction.getNearest(
+                fromCentre(localVerts, 3, 0, a).roundToInt(),
+                fromCentre(localVerts, 3, 1, a).roundToInt(),
+                fromCentre(localVerts, 3, 2, a).roundToInt(),
+                null,
+            ) ?: return 0
+            val du = fromCentre(uvs, 2, 0, a)
+            val dv = fromCentre(uvs, 2, 1, a)
+            if ((abs(du) > UV_EPS) == (abs(dv) > UV_EPS)) return 0
+            val side = owner.relative(outward)
+            if (occludes(region, side) || occludes(region, side.relative(face))) continue
+            open = open or (1 shl if (du < -UV_EPS) 0 else if (du > UV_EPS) 1 else if (dv < 0f) 2 else 3)
+        }
+        return (marchMode shl TriangleRecord.RELIEF_MODE_SHIFT) or (open shl TriangleRecord.RELIEF_OPEN_SHIFT)
     }
+
+    private fun coversWholeFace(localVerts: FloatArray, face: Direction): Boolean {
+        val plane = if (face.axisDirection == Direction.AxisDirection.POSITIVE) 1f else 0f
+        for (i in localVerts.indices) {
+            val c = localVerts[i]
+            if (i % 3 == face.axis.ordinal) {
+                if (abs(c - plane) > EPS) return false
+            } else if (abs(c) > EPS && abs(c - 1f) > EPS) return false
+        }
+        return true
+    }
+
+    /** Twice the offset from the quad's centre to the middle of the edge that leaves corner [a]. */
+    private fun fromCentre(corners: FloatArray, stride: Int, component: Int, a: Int): Float {
+        fun at(corner: Int) = corners[corner % 4 * stride + component]
+        return (at(a) + at(a + 1) - at(a + 2) - at(a + 3)) * 0.5f
+    }
+
+    private fun occludes(region: BlockGetter, pos: BlockPos): Boolean =
+        region.getBlockState(pos).let { it.canOcclude() && !it.occlusionShape.isEmpty }
 }
 
 internal object SectionCapture {
+    private const val FACE_PROBE = 1f / 32f
     private val LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
     fun capture(
         key: Long,
         request: Long,
         level: ClientLevel,
+        region: BlockGetter,
         results: SectionCompiler.Results,
         opacityRegistry: AtlasOpacityRegistry?,
-        reliefEnabled: Boolean,
+        reliefMode: ReliefMode,
         scratch: CaptureScratch,
     ): SectionBuildPacket {
         val builder = scratch.builder
         builder.clear()
         val origin = SectionPos.of(key).origin()
-        val relief = if (reliefEnabled) BlockAtlasIngest.reliefSprites else ReliefSpriteTable.EMPTY
-        val pos = scratch.pos
+        val verts = scratch.verts
+        val normal = scratch.normal
+        val owner = scratch.owner
+        val front = scratch.front
         for (layer in LAYERS) {
             val mesh = results.renderedLayers[layer] ?: continue
             val buf = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
@@ -127,35 +172,50 @@ internal object SectionCapture {
                         b = (buf.get(base + colOff + 2).toInt() and 0xFF) / 255f
                     }
                     if (lightOff >= 0) {
-                        val lv = buf.getShort(base + lightOff).toInt() and 0xFFFF
-                        if (c == 0) packedLight = lv
-                        meshEm = maxOf(meshEm, Emission.unpackVertexLight(lv.toShort()))
+                        val light = buf.getInt(base + lightOff)
+                        if (c == 0) packedLight = light
+                        meshEm = maxOf(meshEm, Emission.unpackVertexLight(light.toShort()))
                     }
                     scratch.uvs[c * 2] = buf.getFloat(base + uvOff)
                     scratch.uvs[c * 2 + 1] = buf.getFloat(base + uvOff + 4)
                 }
                 cx *= 0.25f; cy *= 0.25f; cz *= 0.25f
-                pos.set(origin.x + cx.toInt(), origin.y + cy.toInt(), origin.z + cz.toInt())
-                val state = level.getBlockState(pos)
+                TriangleRecord.geometricNormal(
+                    verts[0], verts[1], verts[2], verts[3], verts[4], verts[5], verts[6], verts[7], verts[8], normal,
+                )
+                val px = normal[0] * FACE_PROBE
+                val py = normal[1] * FACE_PROBE
+                val pz = normal[2] * FACE_PROBE
+                owner.set(origin.x + floor(cx - px).toInt(), origin.y + floor(cy - py).toInt(), origin.z + floor(cz - pz).toInt())
+                front.set(origin.x + floor(cx + px).toInt(), origin.y + floor(cy + py).toInt(), origin.z + floor(cz + pz).toInt())
+                val state = region.getBlockState(owner)
                 val isWater = TerrainBlockRules.isWater(state)
                 val thin = TerrainBlockRules.isThinSheet(state)
-                val submerged = !isWater && !state.fluidState.isEmpty
+                val submerged = !(isWater && triLayer == TriangleRecord.LAYER_TRANSLUCENT) &&
+                    TerrainBlockRules.isWater(region.getBlockState(front))
                 var faceFlags = if (submerged) TriangleRecord.FLAG_SUBMERGED else 0
                 if (isWater && triLayer == TriangleRecord.LAYER_TRANSLUCENT) faceFlags = faceFlags or TriangleRecord.FLAG_WATER
                 if (triLayer == TriangleRecord.LAYER_TRANSLUCENT && TerrainBlockRules.isGlassPane(state)) {
                     faceFlags = faceFlags or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
                 }
-                if (triLayer == TriangleRecord.LAYER_SOLID && reliefEnabled) {
-                    faceFlags = faceFlags or ReliefCapture.solidFlags(state, level, pos, scratch.uvs, relief)
+                if (triLayer == TriangleRecord.LAYER_SOLID && reliefMode != ReliefMode.OFF) {
+                    for (i in verts.indices) scratch.localVerts[i] = verts[i] - when (i % 3) {
+                        0 -> owner.x - origin.x
+                        1 -> owner.y - origin.y
+                        else -> owner.z - origin.z
+                    }
+                    val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
+                    faceFlags = faceFlags or ReliefCapture.flags(
+                        region, owner, face, scratch.localVerts, scratch.uvs, reliefMode, BlockAtlasIngest.reliefSprites,
+                    )
                 }
                 val emRad = if (Emission.quadEmits(scratch.uvs, meshEm)) Emission.terrainQuadRadiance(
                     scratch.uvs,
                     meshEm,
                     state,
                 ) else 0f
-                val rain = if (rainsAbove(level, pos)) 15 else 0
-                val sky = (packedLight ushr 4) and 0xF
-                val lightLevel = sky or ((packedLight and 0xF) shl 4)
+                val rain = if (rainsAbove(level, owner)) 15 else 0
+                val lightLevel = LightCoordsUtil.sky(packedLight) or (LightCoordsUtil.block(packedLight) shl 4)
                 builder.addQuad(scratch.verts, scratch.uvs, triLayer, emRad, r, g, b, thin, faceFlags, rain, lightLevel)
                 v += 4
             }
@@ -213,7 +273,7 @@ internal class RequestedSectionMesher : AutoCloseable {
         level: ClientLevel,
         region: RenderSectionRegion,
         compiler: SectionCompiler,
-        reliefEnabled: Boolean,
+        reliefMode: ReliefMode,
         ommMaxLevel: Int,
     ) {
         inFlight.incrementAndGet()
@@ -222,7 +282,7 @@ internal class RequestedSectionMesher : AutoCloseable {
             try {
                 val pack = packLocal.get()
                 val results = compiler.compile(SectionPos.of(key), region, VertexSorting.ORTHOGRAPHIC_Z, pack)
-                val packet = SectionCapture.capture(key, request, level, results, omm, reliefEnabled, scratchLocal.get())
+                val packet = SectionCapture.capture(key, request, level, region, results, omm, reliefMode, scratchLocal.get())
                 results.release(); pack.clearAll()
                 ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null))
             } catch (_: Throwable) {

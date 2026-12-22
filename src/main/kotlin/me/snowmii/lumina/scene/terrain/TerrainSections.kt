@@ -34,17 +34,23 @@ internal inline fun selectNearestRequests(
     pending: LongIterator, cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean,
 ): LongArray {
     if (limit <= 0) return LongArray(0)
-    val candidates = ArrayList<Pair<Long, Long>>()
+    val nearest = LongArray(limit)
+    val distances = LongArray(limit)
+    var count = 0
     while (pending.hasNext()) {
         val key = pending.nextLong()
-        if (!eligible(key)) continue
         val dx = (SectionPos.x(key) - cx).toLong()
         val dy = (SectionPos.y(key) - cy).toLong()
         val dz = (SectionPos.z(key) - cz).toLong()
-        candidates += key to (dx * dx + dy * dy + dz * dz)
+        val distance = dx * dx + dy * dy + dz * dz
+        if (count == limit && distance >= distances[limit - 1] || !eligible(key)) continue
+        var slot = if (count < limit) count++ else limit - 1
+        while (slot > 0 && distances[slot - 1] > distance) {
+            nearest[slot] = nearest[slot - 1]; distances[slot] = distances[slot - 1]; slot--
+        }
+        nearest[slot] = key; distances[slot] = distance
     }
-    candidates.sortBy { it.second }
-    return LongArray(minOf(limit, candidates.size)) { candidates[it].first }
+    return nearest.copyOf(count)
 }
 
 class TerrainSections(private val lightSink: LightSink) {
@@ -98,6 +104,7 @@ class TerrainSections(private val lightSink: LightSink) {
 
     internal fun onChunkUnload(chunk: ChunkPos): List<StaticBlas> {
         val removed = ArrayList<StaticBlas>()
+        pendingRequests.removeIf { SectionPos.x(it) == chunk.x() && SectionPos.z(it) == chunk.z() }
         val it = sections.long2ObjectEntrySet().fastIterator()
         while (it.hasNext()) {
             val e = it.next()
@@ -105,7 +112,6 @@ class TerrainSections(private val lightSink: LightSink) {
             e.value.blas?.let { removed += it }
             lightSink.removeTerrainSection(e.longKey)
             builtKeys.remove(e.longKey)
-            pendingRequests.remove(e.longKey)
             rebuilt.add(e.longKey)
             it.remove()
             revision++
