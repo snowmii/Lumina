@@ -134,9 +134,11 @@ class PathTracer : AutoCloseable {
 
     fun releaseWorldResources() {
         lastOverlayDepth = null; renderedDepth = null
-        radianceReadback?.close(); radianceReadback = null; radianceRequested = false
-        pathOutput?.close(); guideOutputs.values.forEach { it.close() }
-        state?.close(); state = null
+        radianceRequested = false
+        val ctx = context ?: return
+        pathOutput?.retire(); guideOutputs.values.forEach(ResizableImage::retire)
+        listOfNotNull(radianceReadback, state).forEach { ctx.retire(ctx.lastSubmittedToken(), it::close) }
+        radianceReadback = null; state = null
     }
 
     fun render(

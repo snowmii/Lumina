@@ -535,7 +535,7 @@ class TextureTable(
             }
         }
         if (prev != null) {
-            try {
+            if (usedEntries > 0) try {
                 withStack { s ->
                     VK10.vkUpdateDescriptorSets(
                         device,

@@ -37,7 +37,7 @@ public abstract class AtlasManagerMixin {
         ResourceManager resources = lumina$resourceManager;
         if (resources == null) return;
         SpriteLoader.Preparations blocks = pending.get(AtlasIds.BLOCKS).join();
-        Lumina.session.onResourceReload(resources, blocks, () -> kotlin.Unit.INSTANCE);
+        Lumina.session.onResourceReload(resources, blocks);
         MemoryLog.mark("atlas.apply.end");
     }
 

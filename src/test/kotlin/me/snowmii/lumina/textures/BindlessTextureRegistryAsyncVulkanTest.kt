@@ -54,7 +54,7 @@ class BindlessTextureRegistryAsyncVulkanTest {
             assertTrue(published)
             assertTrue(reg.hasSidecarTextures(idx1))
             assertFalse(reg.hasSidecarTextures(idx2))
-            reg.clearAfterCompletion()
+            reg.clear()
             assertEquals(reg.blockAtlasIndex + 2, reg.usedCount)
         }
     }

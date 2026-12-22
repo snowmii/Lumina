@@ -24,6 +24,7 @@ import me.snowmii.lumina.gi.SceneLightSink
 import me.snowmii.lumina.gi.SkyLighting
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.scene.SceneAccel
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.terrain.RayOnlySectionCompiler
@@ -48,6 +49,8 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.renderer.block.BlockStateModelSet
+import net.minecraft.client.renderer.block.FluidStateModelSet
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
@@ -56,8 +59,8 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.data.AtlasIds
 import net.minecraft.server.packs.resources.ResourceManager
-import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.attribute.EnvironmentAttributes
+import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.phys.Vec3
@@ -226,14 +229,19 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     }
 
     fun beginResourceReload() {
-        context?.waitForDeviceIdle() ?: return
-        textures?.clearAfterCompletion(); sceneAccel?.reset(); pathTracer.invalidateWorld()
+        textures?.clear(); sceneAccel?.reset(); pathTracer.invalidateWorld()
         latchedBlockAtlas = null; latchedMatAtlas = null; latchedMatLookup = null
         tracedThisFrame = false; worldLinearValid = false; lastGuides = null
     }
 
-    fun onResourceReload(resources: ResourceManager, blocks: SpriteLoader.Preparations, waitForRenderPearl: () -> Unit = {}) {
-        BlockAtlasIngest.reload(resources, blocks, waitForRenderPearl); visualRevision++; requestHistoryReset()
+    fun onResourceReload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
+        BlockAtlasIngest.reload(resources, blocks); visualRevision++; requestHistoryReset()
+    }
+
+    fun onModelsLoaded(blocks: BlockStateModelSet, fluids: FluidStateModelSet) {
+        EmissiveSprites.rebuild(blocks, fluids)
+        sectionCompiler = null
+        requestHistoryReset()
     }
 
     fun closeResourceAtlases() {

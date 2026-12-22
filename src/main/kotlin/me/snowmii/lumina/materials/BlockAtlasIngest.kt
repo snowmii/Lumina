@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
 import net.minecraft.client.renderer.texture.SpriteLoader
+import net.minecraft.client.renderer.texture.StitcherException
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.atlas.SpriteSource
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -41,19 +42,10 @@ object BlockAtlasIngest {
     var reloadRevision = 0L; private set
     private var stagedReload: StagedReload? = null
 
-    internal val isUploaded: Boolean get() = atlas.textureView != null && atlas.lookupView != null
-    val textureView: GpuTextureView?
-        get() {
-            flushStagedUploadIfNeeded(); return atlas.textureView
-        }
-    internal val lookupView: GpuTextureView?
-        get() {
-            flushStagedUploadIfNeeded(); return atlas.lookupView
-        }
-    internal val atlasInfo: MaterialAtlasUniform?
-        get() {
-            flushStagedUploadIfNeeded(); return atlas.atlasInfo
-        }
+    internal val isUploaded: Boolean get() = stagedReload == null && atlas.textureView != null
+    val textureView: GpuTextureView? get() = atlas.textureView
+    internal val lookupView: GpuTextureView? get() = atlas.lookupView
+    internal val atlasInfo: MaterialAtlasUniform? get() = atlas.atlasInfo
 
     internal fun animatesPixels(x: Int, y: Int, w: Int, h: Int): Boolean =
         animatedBounds.any { it[0] < x + w && x < it[2] && it[1] < y + h && y < it[3] }
@@ -74,7 +66,7 @@ object BlockAtlasIngest {
 
     private fun conv(id: Identifier) = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)
 
-    fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations, waitForRenderPearl: () -> Unit) {
+    fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
         val startNs = System.nanoTime(); generation.incrementAndGet()
         if (VulkanContext.getCurrent() == null) {
             close(); return
@@ -172,7 +164,6 @@ object BlockAtlasIngest {
             pending,
             reliefEntries.size,
             (System.nanoTime() - startNs) / 1_000_000L,
-            waitForRenderPearl,
         )
     }
 
@@ -233,17 +224,18 @@ object BlockAtlasIngest {
         if (inferred > 0) Emission.setAtlas(staged.emission); uploadStaged(staged, inferred)
     }
 
-    private fun flushStagedUploadIfNeeded() {
-        stagedReload?.let { stagedReload = null; uploadStaged(it, 0) }
-    }
-
     private fun uploadStaged(s: StagedReload, inferred: Int) {
         if (VulkanContext.getCurrent() == null) return
         val t0 = System.nanoTime()
-        val packing = PbrAtlasPacking.create(s.atlasW, s.atlasH, s.maxMip, s.footprints)
-        if (packing != null) atlas.upload(
+        val packing = try {
+            PbrAtlasPacking.create(s.atlasW, s.atlasH, s.maxMip, s.footprints)
+        } catch (e: StitcherException) {
+            logger.warn("Pack materials do not fit one texture; drawing without them", e)
+            PbrAtlasPacking.create(s.atlasW, s.atlasH, s.maxMip, emptyList())
+        }
+        atlas.upload(
             s.atlasW, s.atlasH, s.maxMip, packing,
-            s.pbrSprites.map { sp ->
+            s.pbrSprites.mapNotNull { sp ->
                 packing.positions[sp.id]?.let {
                     PreparedPbrSprite(
                         sp.id,
@@ -254,16 +246,15 @@ object BlockAtlasIngest {
                         sp.material,
                         sp.animation,
                     )
-                } ?: sp
+                }
             },
-            s.waitForRenderPearl,
         )
         reloadRevision++
         logger.info(
             "Ingested {} sprites ({} PBR -> {}, {}x{}, {} authored + {} inferred, {} relief, depth {} m) in {} + {} ms",
             s.spriteCount,
             s.pbrSprites.size,
-            packing?.let { "${it.width}x${it.height}" } ?: "none",
+            "${packing.width}x${packing.height}",
             s.atlasW,
             s.atlasH,
             s.authoredCount,
@@ -637,7 +628,6 @@ object BlockAtlasIngest {
         val pending: HashMap<Identifier, PendingSprite>,
         val reliefCount: Int,
         val scanMs: Long,
-        val waitForRenderPearl: () -> Unit,
     )
 
     private class ScanScratch {

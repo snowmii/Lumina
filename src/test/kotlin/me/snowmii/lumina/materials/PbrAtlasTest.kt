@@ -1,5 +1,6 @@
 package me.snowmii.lumina.materials
 
+import net.minecraft.client.renderer.texture.Stitcher
 import net.minecraft.client.resources.metadata.animation.AnimationFrame
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
 import net.minecraft.resources.Identifier
@@ -12,19 +13,35 @@ import kotlin.test.assertTrue
 
 class PbrAtlasTest {
     @Test
-    fun sparsePackingLeavesUnmappedCellsZeroAndPreservesMappedOffsets() {
-        val sprite = PbrSpriteFootprint(Identifier.withDefaultNamespace("test"), 32, 20, 16, 16, 4)
-        val packing = checkNotNull(PbrAtlasPacking.create(64, 64, 2, listOf(sprite)))
-        val position = packing.positions.getValue(sprite.id)
-        assertEquals(sprite.padding, position.padding)
-        assertEquals(0, position.x % 4)
-        assertEquals(0, position.y % 4)
-        packing.lookup().use { lookup ->
-            assertEquals(0, lookup.getPixel(0, 0))
-            assertTrue(lookup.getPixel(sprite.x shr 2, sprite.y shr 2) != 0)
+    fun everyTexelLeadsToItsOwnMaterialEvenWhenTinySpritesShiftTheOthers() {
+        for (mip in listOf(0, 2)) {
+            val padding = 4 shl mip
+            val stitcher = Stitcher<PbrSpriteFootprint>(4096, 4096, mip, 3)
+            for ((i, size) in listOf(128 to 128, 1 to 1, 34 to 34, 16 to 16, 8 to 8, 128 to 128, 63 to 121, 16 to 16).withIndex()) {
+                stitcher.registerSprite(PbrSpriteFootprint(Identifier.withDefaultNamespace("s$i"), 0, 0, size.first, size.second, padding))
+            }
+            stitcher.stitch()
+            val placed = ArrayList<PbrSpriteFootprint>()
+            stitcher.gatherSprites { sp, x, y, _ -> placed += sp.copy(x = x, y = y) }
+            val mapped = placed.filterNot { it.width == 8 }
+            val packing = PbrAtlasPacking.create(1024, 1024, mip, mapped)
+            packing.lookup().use { lookup ->
+                for (sp in placed) for (y in 0..<sp.height) for (x in 0..<sp.width) {
+                    val pixel = lookup.getPixel(sp.x + padding + x shr packing.cellShift, sp.y + padding + y shr packing.cellShift)
+                    val position = packing.positions[sp.id]
+                    val expected = position?.let { (it.x - sp.x) to (it.y - sp.y) }
+                    val offset = if (pixel == 0) null else
+                        ((pixel ushr 16 and 255 shl 8) or (pixel ushr 8 and 255)) - LOOKUP_OFFSET_BIAS to
+                            ((pixel and 255 shl 8) or (pixel ushr 24)) - LOOKUP_OFFSET_BIAS
+                    assertEquals(expected, offset, "mip $mip, ${sp.width}x${sp.height} sprite at $x,$y")
+                }
+            }
         }
-        val empty = checkNotNull(PbrAtlasPacking.create(64, 64, 2, emptyList()))
-        empty.lookup().use { lookup ->
+    }
+
+    @Test
+    fun aPackWithoutMaterialsMapsNothing() {
+        PbrAtlasPacking.create(64, 64, 2, emptyList()).lookup().use { lookup ->
             for (y in 0..<lookup.height) for (x in 0..<lookup.width) assertEquals(0, lookup.getPixel(x, y))
         }
     }

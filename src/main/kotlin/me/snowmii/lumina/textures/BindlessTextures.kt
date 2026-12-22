@@ -398,9 +398,14 @@ internal class BindlessTextureRegistry(
         return if (retired.size == 0) EMPTY else retired.toIntArray()
     }
 
-    fun clearAfterCompletion() {
-        check(context.isComplete(context.lastSubmittedToken())) { "Work is in flight during atlas reload" }
-        releaseOwned(includeInFlight = true).forEach(GpuImage::close)
+    /** Starts over with an empty table. Frames in flight keep the old table and its textures until they finish. */
+    fun clear() {
+        val owned = releaseOwned(includeInFlight = true)
+        context.retire(context.lastSubmittedToken()) { owned.forEach(GpuImage::close) }
+        whiteTexture?.let {
+            table.resize(capacity, 0)
+            table.writeImage(whiteTextureIndex, it.view)
+        }
         indices.clear(); retiredRuns.clear(); freeRuns.clear()
         nextIndex = reserved; blockAtlasView = VK10.VK_NULL_HANDLE; invalidationEpoch++
     }

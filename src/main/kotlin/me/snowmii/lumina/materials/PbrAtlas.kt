@@ -14,7 +14,6 @@ import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.client.renderer.texture.Stitcher
-import net.minecraft.client.renderer.texture.StitcherException
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
 import net.minecraft.resources.Identifier
 import net.minecraft.util.Mth
@@ -67,22 +66,25 @@ internal data class PbrSpriteFootprint(
     override fun height() = height
 }
 
+/** Where each sprite's material sits, and a table of cells that leads from a block atlas texel to it. */
 internal class PbrAtlasPacking private constructor(
     val width: Int, val height: Int, val positions: Map<Identifier, Position>,
-    val baseWidth: Int, val baseHeight: Int, val mip: Int, private val sprites: List<PbrSpriteFootprint>,
+    private val baseWidth: Int, private val baseHeight: Int, val cellShift: Int, private val sprites: List<PbrSpriteFootprint>,
 ) {
     data class Position(val x: Int, val y: Int, val padding: Int)
 
-    fun lookup(): NativeImage = NativeImage(baseWidth shr mip, baseHeight shr mip, true).also { img ->
+    fun lookup(): NativeImage = NativeImage(baseWidth shr cellShift, baseHeight shr cellShift, true).also { img ->
         try {
             for (sp in sprites) {
                 val dst = positions.getValue(sp.id)
                 val dx = dst.x - sp.x + LOOKUP_OFFSET_BIAS
                 val dy = dst.y - sp.y + LOOKUP_OFFSET_BIAS
                 val px = ((dy and 255) shl 24) or ((dx ushr 8) shl 16) or ((dx and 255) shl 8) or (dy ushr 8)
-                val xEnd = Mth.positiveCeilDiv(sp.x + sp.width + 2 * sp.padding, 1 shl mip)
-                val yEnd = Mth.positiveCeilDiv(sp.y + sp.height + 2 * sp.padding, 1 shl mip)
-                for (y in (sp.y shr mip)..<yEnd) for (x in (sp.x shr mip)..<xEnd) img.setPixel(x, y, px)
+                val left = sp.x + sp.padding
+                val top = sp.y + sp.padding
+                for (y in (top shr cellShift)..(top + sp.height - 1 shr cellShift)) {
+                    for (x in (left shr cellShift)..(left + sp.width - 1 shr cellShift)) img.setPixel(x, y, px)
+                }
             }
         } catch (t: Throwable) {
             img.close(); throw t
@@ -90,35 +92,30 @@ internal class PbrAtlasPacking private constructor(
     }
 
     companion object {
-        fun create(baseWidth: Int, baseHeight: Int, mip: Int, sprites: List<PbrSpriteFootprint>): PbrAtlasPacking? {
-            if (mip !in 0..LOOKUP_MAX_LOG2_DIM || baseWidth !in 1..32767 || baseHeight !in 1..32767 ||
-                Integer.bitCount(baseWidth) != 1 || Integer.bitCount(baseHeight) != 1
-            ) return null
-            val align = 1 shl mip
-            if (align > minOf(
-                    baseWidth,
-                    baseHeight,
-                ) || 4L * (baseWidth shr mip) * (baseHeight shr mip) > PBR_UPLOAD_BYTES_PER_SUBMIT
-            ) return null
-            if (sprites.isEmpty()) return PbrAtlasPacking(align, align, emptyMap(), baseWidth, baseHeight, mip, emptyList())
-            val pad = sprites[0].padding
-            val aniso = pad / align
-            if (pad % align != 0 || Integer.bitCount(aniso) != 1 || aniso > 16) return null
-            if (sprites.any { it.padding != pad || it.x % align != 0 || it.y % align != 0 || it.x < 0 || it.y < 0 || it.x + it.width + 2 * pad > baseWidth || it.y + it.height + 2 * pad > baseHeight }) return null
-            val limit = maxOf(baseWidth, baseHeight)
-            val stitcher = Stitcher<PbrSpriteFootprint>(limit, limit, mip, Integer.numberOfTrailingZeros(aniso) + 1)
-            sprites.forEach(stitcher::registerSprite)
-            try {
-                stitcher.stitch()
-            } catch (_: StitcherException) {
-                return null
+        fun create(baseWidth: Int, baseHeight: Int, mip: Int, sprites: List<PbrSpriteFootprint>): PbrAtlasPacking {
+            require(Integer.bitCount(baseWidth) == 1 && Integer.bitCount(baseHeight) == 1) { "${baseWidth}x$baseHeight atlas" }
+            if (sprites.isEmpty()) {
+                return PbrAtlasPacking(1 shl mip, 1 shl mip, emptyMap(), baseWidth, baseHeight, Mth.log2(minOf(baseWidth, baseHeight)), sprites)
             }
-            val w = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.width, align))
-            val h = Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.height, align))
-            if (w > limit || h > limit) return null
-            val pos = HashMap<Identifier, Position>(sprites.size)
-            stitcher.gatherSprites { sp, x, y, b -> pos[sp.id] = Position(x, y, b) }
-            return PbrAtlasPacking(w, h, pos, baseWidth, baseHeight, mip, sprites)
+            val padding = sprites[0].padding
+            val limit = maxOf(baseWidth, baseHeight)
+            val stitcher = Stitcher<PbrSpriteFootprint>(limit, limit, mip, Mth.log2(padding shr mip) + 1)
+            sprites.forEach(stitcher::registerSprite)
+            stitcher.stitch()
+            val positions = HashMap<Identifier, Position>(sprites.size)
+            stitcher.gatherSprites { sp, x, y, b -> positions[sp.id] = Position(x, y, b) }
+            return PbrAtlasPacking(
+                Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.width, 1 shl mip)),
+                Mth.smallestEncompassingPowerOfTwo(maxOf(stitcher.height, 1 shl mip)),
+                positions, baseWidth, baseHeight, cellShift(baseWidth, baseHeight, padding), sprites,
+            )
+        }
+
+        /** Sprites sit two borders apart, so a cell that wide never reaches the texels of two of them. */
+        private fun cellShift(baseWidth: Int, baseHeight: Int, padding: Int): Int {
+            var shift = Mth.log2(minOf(2 * padding, baseWidth, baseHeight))
+            while (4L * (baseWidth shr shift) * (baseHeight shr shift) > PBR_UPLOAD_BYTES_PER_SUBMIT) shift++
+            return shift
         }
     }
 }
@@ -258,7 +255,6 @@ internal class PbrAtlas : AutoCloseable {
         maxMip: Int,
         packing: PbrAtlasPacking,
         sprites: List<PreparedPbrSprite>,
-        waitForRenderPearl: () -> Unit,
     ) {
         close()
         val device = RenderSystem.getDevice()
@@ -284,7 +280,6 @@ internal class PbrAtlas : AutoCloseable {
                 )
                     .also { device.createCommandEncoder().writeToTexture(it, img, 0, 0, 0, 0) }
             }
-            waitForRenderPearl()
             val dstImage = (dst as VulkanGpuTexture).vkImage()
             if (sprites.isEmpty()) {
                 val cmd = context.allocateRecordingCommandBuffer()
@@ -308,7 +303,7 @@ internal class PbrAtlas : AutoCloseable {
             atlasInfo = MaterialAtlasUniform(
                 baseWidth,
                 baseHeight,
-                packing.mip,
+                packing.cellShift,
                 1f / packing.width,
                 1f / packing.height,
                 maxMip.toFloat(),
