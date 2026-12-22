@@ -263,9 +263,12 @@ class FrameArena(private val create: (Long) -> DeviceBuffer, private val base: (
     }
 }
 
-class UploadArenas(device: VkDevice, scratchUsage: Int = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) : AutoCloseable {
+class UploadArenas(device: VkDevice, sharedQueueFamilies: IntArray? = null) : AutoCloseable {
     val staging = FrameArena({ DeviceBuffer.createStaging(device, it) }, { 0L })
-    val scratch = FrameArena({ DeviceBuffer.createDeviceLocal(device, it, scratchUsage, true) }, { it.deviceAddress(device) })
+    val scratch = FrameArena(
+        { DeviceBuffer.createDeviceLocal(device, it, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, sharedQueueFamilies) },
+        { it.deviceAddress(device) },
+    )
     fun seal(token: CompletionToken) {
         staging.seal(token); scratch.seal(token)
     }

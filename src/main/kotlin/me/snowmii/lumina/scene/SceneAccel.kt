@@ -24,6 +24,7 @@ import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.phys.Vec3
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class SceneAccel internal constructor(
@@ -54,7 +55,7 @@ class SceneAccel internal constructor(
     private val proxy = ProxyAabbBlas(context)
     private val features = FeatureScene(context, lightSink, blasManager, textures)
     private val mesher = RequestedSectionMesher()
-    private val arenas = UploadArenas(context.vkDevice, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+    private val arenas = UploadArenas(context.vkDevice, context.sharedComputeQueueFamilies)
     private val ommMaxLevel = maxOpacityMicromapLevel(context.vkDevice)
 
     var anchorX = 0; private set
@@ -62,6 +63,9 @@ class SceneAccel internal constructor(
     var anchorZ = 0; private set
     var anchorVersion = 0L; private set
     private var lastHasProxies = false
+
+    private class TerrainRows(val revision: Long, val count: Int, val geometries: Int, val bytes: ByteBuffer)
+    private var terrainRows = TerrainRows(-1L, 0, 0, ByteBuffer.allocate(0))
 
     fun onChunkLoaded(level: ClientLevel, chunk: ChunkPos) {
         for (sy in level.minSectionY..level.maxSectionY) sections.remesh(SectionPos.asLong(chunk.x(), sy, chunk.z()))
@@ -184,42 +188,15 @@ class SceneAccel internal constructor(
     }
 
     private fun buildTlas(cmd: VkCommandBuffer, dynamic: List<DynamicBlasHandle>): Boolean {
-        val proxyKeys = sections.proxyKeys()
-        proxy.instanceKeys = proxyKeys
-        val terrainCount = sections.builtKeys.size + proxyKeys.size
+        if (terrainRows.revision != sections.revision) terrainRows = writeTerrainRows()
+        val terrainCount = terrainRows.count
         val featureCount = features.stillCount + dynamic.size
         if (terrainCount + featureCount == 0) return false
 
         val terrainRowsStage = arenas.staging.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
         val terrainRowsDst = arenas.scratch.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
-        val tBuf = terrainRowsStage.mapped().order(ByteOrder.LITTLE_ENDIAN)
-        var tGeom = 0
-        for (key in proxyKeys) {
-            val o = SectionPos.of(key).origin()
-            SlotRowWriter.write(
-                tBuf,
-                o.x,
-                o.y,
-                o.z,
-                (tGeom and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or (TerrainLayout.INSTANCE_MASK_PROXY shl 24),
-                proxy.deviceAddress,
-                0L,
-                0,
-                0,
-                geomCount = 0,
-            )
-        }
-        val bit = sections.builtKeys.iterator()
-        while (bit.hasNext()) {
-            val key = bit.nextLong()
-            val sec = sections.sections.get(key) ?: continue
-            val blas = sec.blas ?: continue
-            val o = SectionPos.of(key).origin()
-            SlotRowWriter.writeStaticBlas(tBuf, o.x, o.y, o.z, TerrainLayout.INSTANCE_MASK_OPAQUE, tGeom, blas)
-            tGeom += blas.geomCount
-        }
-        lastHasProxies = proxyKeys.isNotEmpty()
-        cmd.copyBuffer(
+        terrainRowsStage.mapped().put(terrainRows.bytes.duplicate())
+        if (terrainCount > 0) cmd.copyBuffer(
             terrainRowsStage.buffer.handle(),
             terrainRowsDst.buffer.handle(),
             terrainCount.toLong() * TerrainLayout.SLOT_ROW_BYTES,
@@ -254,9 +231,10 @@ class SceneAccel internal constructor(
             tlas.build(
                 cmd,
                 arenas,
+                TlasLayout(terrainRows.revision, anchorVersion, features.stillCount, dynamic.size),
                 terrainRowsDst.address,
                 terrainCount,
-                tGeom,
+                terrainRows.geometries,
                 featureRowsDst.address,
                 featureCount,
                 fGeom,
@@ -265,6 +243,29 @@ class SceneAccel internal constructor(
                 anchorZ,
             )
         }
+    }
+
+    private fun writeTerrainRows(): TerrainRows {
+        val proxyKeys = sections.proxyKeys()
+        proxy.instanceKeys = proxyKeys
+        lastHasProxies = proxyKeys.isNotEmpty()
+        val count = proxyKeys.size + sections.builtKeys.size
+        val bytes = ByteBuffer.allocate(count * TerrainLayout.SLOT_ROW_BYTES.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        fun blockX(key: Long) = SectionPos.sectionToBlockCoord(SectionPos.x(key))
+        fun blockY(key: Long) = SectionPos.sectionToBlockCoord(SectionPos.y(key))
+        fun blockZ(key: Long) = SectionPos.sectionToBlockCoord(SectionPos.z(key))
+        for (key in proxyKeys) SlotRowWriter.write(
+            bytes, blockX(key), blockY(key), blockZ(key), TerrainLayout.INSTANCE_MASK_PROXY shl 24, proxy.deviceAddress, 0L, 0, 0, geomCount = 0,
+        )
+        var geometries = 0
+        val built = sections.builtKeys.iterator()
+        while (built.hasNext()) {
+            val key = built.nextLong()
+            val blas = checkNotNull(sections.sections.get(key).blas)
+            SlotRowWriter.writeStaticBlas(bytes, blockX(key), blockY(key), blockZ(key), TerrainLayout.INSTANCE_MASK_OPAQUE, geometries, blas)
+            geometries += blas.geomCount
+        }
+        return TerrainRows(sections.revision, count, geometries, bytes.flip())
     }
 
     fun bindingsFor(context: VulkanContext): Bindings? {

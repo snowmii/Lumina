@@ -74,6 +74,9 @@ internal object SlotRowWriter {
     }
 }
 
+/** Frames that agree on this differ only in what their instances contain, which a refit can absorb. */
+internal data class TlasLayout(val terrainRevision: Long, val anchorVersion: Long, val stillFeatures: Int, val movingFeatures: Int)
+
 internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
     private val device = context.vkDevice
     private val pipeline = ComputePipeline.withPushConstants(context, "assets/lumina/shaders/tlas_instances.spv", PUSH_BYTES)
@@ -88,7 +91,7 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         val tlasBuf: DeviceBuffer, val tlas: AccelerationStructure,
         val instances: DeviceBuffer, val geometry: DeviceBuffer,
         val tlasCapacity: Int, val geomCapacity: Int,
-        var token: CompletionToken? = null,
+        var token: CompletionToken? = null, var layout: TlasLayout? = null,
     ) : AutoCloseable {
         override fun close() {
             tlas.close(); tlasBuf.close(); instances.close(); geometry.close()
@@ -96,7 +99,7 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun build(
-        cmd: VkCommandBuffer, arenas: UploadArenas,
+        cmd: VkCommandBuffer, arenas: UploadArenas, layout: TlasLayout,
         terrainRowsAddr: Long, terrainCount: Int, terrainGeomCount: Int,
         featureRowsAddr: Long, featureCount: Int, featureGeomCount: Int,
         anchorX: Int, anchorY: Int, anchorZ: Int,
@@ -106,7 +109,9 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         if (totalInstances == 0) {
             active = null; return false
         }
-        val flags = AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+        val flags = AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR or
+            AS.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR
+        val refitSource = active?.takeIf { it.layout == layout }?.tlas?.handle() ?: VK10.VK_NULL_HANDLE
         val needSizes = tlasSizes(device, totalInstances, flags)
         var pickedIdx = -1
         for (attempt in 0..<RING_SIZE) {
@@ -148,8 +153,10 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         }
         VK10.vkCmdDispatch(cmd, (totalInstances + 63) / 64, 1, 1)
         cmd.barrierAfterComputeWrites()
-        val scratch = arenas.scratch.allocate(needSizes.buildScratch, context.scratchAlignment)
-        cmd.buildTlas(slot.tlas.handle(), slot.instances.deviceAddress(device), totalInstances, scratch.address, flags)
+        val scratchBytes = if (refitSource == VK10.VK_NULL_HANDLE) needSizes.buildScratch else needSizes.updateScratch
+        val scratch = arenas.scratch.allocate(scratchBytes, context.scratchAlignment)
+        cmd.buildTlas(slot.tlas.handle(), slot.instances.deviceAddress(device), totalInstances, scratch.address, flags, refitSource)
+        slot.layout = layout
         cmd.barrierAfterAccelerationStructureBuild()
         active = slot
         return true
@@ -237,7 +244,6 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
         )
         blas =
             AccelerationStructure.create(device, blasBuf, AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizes.structure)
-        val cmd = context.allocateRecordingCommandBuffer()
         val staging = DeviceBuffer.createStaging(device, 24L)
         staging.mapped().order(ByteOrder.LITTLE_ENDIAN).putFloat(0f).putFloat(0f).putFloat(0f).putFloat(16f).putFloat(16f)
             .putFloat(16f)
@@ -248,12 +254,13 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
             true,
             context.sharedComputeQueueFamilies,
         )
-        cmd.copyBuffer(staging.handle(), aabbBuf.handle(), 24L)
-        cmd.barrierAfterTransfer()
-        box.build(cmd, blas.handle(), scratch.deviceAddress(device))
-        cmd.barrierAfterAccelerationStructureBuild()
-        val tok = context.enqueueOnEngineEncoder(cmd)
-        context.retire(tok) { staging.close(); scratch.close() }
+        val built = context.asyncCompute().submit { cmd ->
+            cmd.copyBuffer(staging.handle(), aabbBuf.handle(), 24L)
+            cmd.barrierAfterTransfer()
+            box.build(cmd, blas.handle(), scratch.deviceAddress(device))
+            cmd.barrierAfterAccelerationStructureBuild()
+        }
+        context.retire(built) { staging.close(); scratch.close() }
     }
 
     fun clearRequests(cmd: VkCommandBuffer) = VK10.vkCmdFillBuffer(cmd, requestBuffer.handle(), 0L, REQUEST_BYTES, 0)

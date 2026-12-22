@@ -260,6 +260,7 @@ class AsyncComputeQueue(
     fun submit(record: (VkCommandBuffer) -> Unit): CompletionToken = checkNotNull(submitIfNonEmpty { record(it); true })
 
     fun submitIfNonEmpty(record: (VkCommandBuffer) -> Boolean): CompletionToken? {
+        pollCompleted()
         val slot = free.removeFirstOrNull() ?: withStack { s ->
             val out = s.mallocPointer(1)
             VulkanMemory.checkVk(
@@ -411,8 +412,13 @@ class VulkanContext private constructor(
         asyncQueue?.close(); asyncQueue = null
     }
 
-    fun waitOnEngineEncoder(semaphore: Long, value: Long, stageMask: Long) =
-        checkNotNull(waitSemaphoreSink)(semaphore, value, stageMask)
+    /** Runs on the compute queue beside the previous frame; this frame's shaders wait for it. Returns the frame's token. */
+    fun submitAheadOfFrame(record: (VkCommandBuffer) -> Unit): CompletionToken {
+        val queue = asyncCompute()
+        val done = queue.submit(record)
+        checkNotNull(waitSemaphoreSink)(queue.semaphore, done.value, shaderStages.toLong())
+        return issueEngineToken()
+    }
 
     fun uploadTransient(data: ByteBuffer, alignment: Long, usage: Int): BufferSlice =
         transientUploader?.invoke(data, alignment, usage)
@@ -422,8 +428,11 @@ class VulkanContext private constructor(
     fun allocateRecordingCommandBuffer(): VkCommandBuffer = checkNotNull(commandSource.get())
     fun enqueueOnEngineEncoder(commandBuffer: VkCommandBuffer?): CompletionToken {
         commandSink.accept(commandBuffer)
-        return completions.issueToken().also { t -> retirementSink?.accept { completions.complete(t.value) } }
+        return issueEngineToken()
     }
+
+    private fun issueEngineToken(): CompletionToken =
+        completions.issueToken().also { t -> retirementSink?.accept { completions.complete(t.value) } }
 
     fun lastSubmittedToken(): CompletionToken = completions.lastSubmittedToken()
     fun completedToken(): CompletionToken = completions.completedToken()

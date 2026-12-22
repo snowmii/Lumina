@@ -70,6 +70,7 @@ class TerrainSections(private val lightSink: LightSink) {
         sections.put(key, Section())
         if (onlyAir) return
         unmeshed.add(key); waiting.add(key)
+        revision++
     }
 
     internal fun remesh(key: Long) {

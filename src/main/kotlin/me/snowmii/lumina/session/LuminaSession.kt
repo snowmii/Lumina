@@ -380,27 +380,31 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val closed = tex.retireClosedViews(); val loaded = tex.pollPendingUploads(); tex.setBlockAtlas(blockAtlas)
         val water = ensureWater(ctx)
         val waveTicks = level.gameTime + partialTick
-        val cmd = ctx.allocateRecordingCommandBuffer()
-        if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) FrameInstrumentation.gpu(cmd, "water-waves").use {
-            waterWaves?.record(cmd, waveTicks)
+        if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) {
+            val cmd = ctx.allocateRecordingCommandBuffer()
+            FrameInstrumentation.gpu(cmd, "water-waves").use { waterWaves?.record(cmd, waveTicks) }
+            ctx.enqueueOnEngineEncoder(cmd)
         }
         val renderDist = Minecraft.getInstance().options.effectiveRenderDistance
-        val bindings = FrameInstrumentation.cpu("accel").use {
-            FrameInstrumentation.gpu(cmd, "accel").use {
-                accel.update(
-                    cmd,
-                    level,
-                    cameraPos,
-                    compiler,
-                    renderDist,
-                    LuminaConfig.reliefMode,
-                    particles,
-                    closed + loaded,
-                )
+        var updated: SceneAccel.Bindings? = null
+        val frameToken = ctx.submitAheadOfFrame { cmd ->
+            updated = FrameInstrumentation.cpu("accel").use {
+                FrameInstrumentation.gpu(cmd, "accel-async").use {
+                    accel.update(
+                        cmd,
+                        level,
+                        cameraPos,
+                        compiler,
+                        renderDist,
+                        LuminaConfig.reliefMode,
+                        particles,
+                        closed + loaded,
+                    )
+                }
             }
         }
-        accel.sealFrame(ctx.enqueueOnEngineEncoder(cmd))
-        if (bindings == null) return false
+        accel.sealFrame(frameToken)
+        val bindings = updated ?: return false
 
         val now = System.nanoTime()
         val dt = if (lastTickNanos > 0L) ((now - lastTickNanos) * 1e-9).toFloat().coerceIn(0f, 0.25f) else 0.016f
