@@ -18,33 +18,17 @@ import org.spongepowered.asm.mixin.injection.At;
 public abstract class VulkanBackendExtensionMixin {
     @WrapOperation(
         method = "createDevice(Lcom/mojang/renderpearl/api/device/GpuDebugOptions;)Lcom/mojang/renderpearl/api/device/GpuDevice;",
-        at = @At(
-            value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanBackend;createDevice(Lcom/mojang/renderpearl/backend/vulkan/init/FeatureSet;Lcom/mojang/renderpearl/backend/vulkan/VulkanPhysicalDevice;)Lorg/lwjgl/vulkan/VkDevice;"
-        )
+        at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanBackend;createDevice(Lcom/mojang/renderpearl/backend/vulkan/init/FeatureSet;Lcom/mojang/renderpearl/backend/vulkan/VulkanPhysicalDevice;)Lorg/lwjgl/vulkan/VkDevice;")
     )
-    private static VkDevice luminaCreateDeviceWithExtensions(
-        final FeatureSet featureSet,
-        final VulkanPhysicalDevice physicalDevice,
-        final Operation<VkDevice> original
-    ) {
-        final FeatureSet merged = featureSet.composite(DeviceFeatures.deviceFeatureSet(physicalDevice.vkPhysicalDevice()));
-        return original.call(merged, physicalDevice);
+    private static VkDevice lumina$createDevice(FeatureSet featureSet, VulkanPhysicalDevice physicalDevice, Operation<VkDevice> original) {
+        return original.call(featureSet.composite(DeviceFeatures.deviceFeatureSet(physicalDevice.vkPhysicalDevice())), physicalDevice);
     }
 
     @WrapOperation(
         method = "createVma",
-        at = @At(
-            value = "INVOKE",
-            target = "Lorg/lwjgl/util/vma/Vma;vmaCreateAllocator(Lorg/lwjgl/util/vma/VmaAllocatorCreateInfo;Lorg/lwjgl/PointerBuffer;)I"
-        )
+        at = @At(value = "INVOKE", target = "Lorg/lwjgl/util/vma/Vma;vmaCreateAllocator(Lorg/lwjgl/util/vma/VmaAllocatorCreateInfo;Lorg/lwjgl/PointerBuffer;)I")
     )
-    private static int luminaCreateVmaWithLuminaFlags(
-        final VmaAllocatorCreateInfo info,
-        final PointerBuffer allocator,
-        final Operation<Integer> original,
-        @Local(argsOnly = true) final VkDevice device
-    ) {
+    private static int lumina$createVma(VmaAllocatorCreateInfo info, PointerBuffer allocator, Operation<Integer> original, @Local(argsOnly = true) VkDevice device) {
         info.flags(info.flags() | VulkanMemory.requiredAllocatorFlags(device));
         return original.call(info, allocator);
     }

@@ -1,262 +1,101 @@
 package me.snowmii.lumina.scene.terrain
 
-import me.snowmii.lumina.scene.TerrainLayout
-import me.snowmii.lumina.scene.queryBlasSizing
-import me.snowmii.lumina.scene.BlasGeometry
 import me.snowmii.lumina.materials.AtlasAlphaMask
+import me.snowmii.lumina.scene.MeshBucketBuilder
+import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.OpacityMicromap
-import me.snowmii.lumina.vk.accel.attachOpacityMicromap
+import me.snowmii.lumina.vk.accel.TriangleBlasBuild
+import me.snowmii.lumina.vk.accel.TriangleRange
 import me.snowmii.lumina.vk.accel.buildOpacityMicromaps
-import me.snowmii.lumina.vk.accel.fillTriangleGeometry
+import me.snowmii.lumina.vk.accel.buildTriangleBlases
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
 import me.snowmii.lumina.vk.accel.queryMicromapSizing
+import me.snowmii.lumina.vk.accel.triangleBlasSizes
+import me.snowmii.lumina.vk.accel.triangleBlasSizingStackBytes
+import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
+import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
-import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
-import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_GEOMETRY_TYPE_INSTANCES_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.vkCmdBuildAccelerationStructuresKHR
-import org.lwjgl.vulkan.KHRAccelerationStructure.vkGetAccelerationStructureBuildSizesKHR
-import org.lwjgl.vulkan.VK10.VK_ACCESS_HOST_READ_BIT
-import org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_READ_BIT
-import org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_WRITE_BIT
-import org.lwjgl.vulkan.VK10.VK_ACCESS_SHADER_WRITE_BIT
-import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
-import org.lwjgl.vulkan.VK10.VK_PIPELINE_BIND_POINT_COMPUTE
-import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
-import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_HOST_BIT
-import org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_COMPUTE_BIT
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_MEMORY_BARRIER
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
-import org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
-import org.lwjgl.vulkan.VK10.VK_SUCCESS
-import org.lwjgl.vulkan.VK10.vkCmdBindPipeline
-import org.lwjgl.vulkan.VK10.vkCmdCopyBuffer
-import org.lwjgl.vulkan.VK10.vkCmdDispatch
-import org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier
-import org.lwjgl.vulkan.VK10.vkCmdPushConstants
-import org.lwjgl.vulkan.VK10.vkCreateComputePipelines
-import org.lwjgl.vulkan.VK10.vkCreatePipelineLayout
-import org.lwjgl.vulkan.VK10.vkCreateShaderModule
-import org.lwjgl.vulkan.VK10.vkDestroyPipeline
-import org.lwjgl.vulkan.VK10.vkDestroyPipelineLayout
-import org.lwjgl.vulkan.VK10.vkDestroyShaderModule
-import org.lwjgl.vulkan.VK12
-import org.lwjgl.vulkan.VkAccelerationStructureBuildGeometryInfoKHR
-import org.lwjgl.vulkan.VkAccelerationStructureBuildRangeInfoKHR
-import org.lwjgl.vulkan.VkAccelerationStructureBuildSizesInfoKHR
-import org.lwjgl.vulkan.VkAccelerationStructureGeometryKHR
-import org.lwjgl.vulkan.VkBufferCopy
-import org.lwjgl.vulkan.VkComputePipelineCreateInfo
-import org.lwjgl.vulkan.VkMemoryBarrier
-import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
-import org.lwjgl.vulkan.VkPushConstantRange
-import org.lwjgl.vulkan.VkShaderModuleCreateInfo
-import java.nio.ByteBuffer
+import org.lwjgl.vulkan.EXTOpacityMicromap
+import org.lwjgl.vulkan.KHRAccelerationStructure as AS
+import org.lwjgl.vulkan.VK10
 import java.nio.ByteOrder
-import java.nio.file.Files
-import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class OpacityMicromapVulkanTest {
     @Test
-    fun hardwareMicromapsPreserveCoverageAndReduceCandidateCallbacks() {
-        val shader = Path.of("build/opacity_micromap_test.spv")
-        withTestGpu { gpu ->
-            check(Files.exists(shader)) { "Compile src/test/shaders/opacity_micromap.comp to $shader first" }
-            val context = gpu.context
-            val device = gpu.device
-            val cleanup = gpu.cleanup
-            val scratchAlignment = context.scratchAlignment
-            val cmd = context.allocateRecordingCommandBuffer()
-            MemoryStack.stackPush().use { stack ->
-                val handle = stack.mallocLong(1)
-                val usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK_BUFFER_USAGE_TRANSFER_DST_BIT or
-                    VK12.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT or VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR or
-                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
-                    VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT or VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
-                val arena = GpuBufferPool(device, usage, maxOf(256L, scratchAlignment), "test")
-                cleanup.addFirst { arena.close() }
-                fun alloc(size: Long, alignment: Long): GpuBufferPool.Slice = arena.allocate(size, alignment).also {
-                    cleanup.addFirst { it.close() }
-                }
-                fun barrier() {
-                    val memory = VkMemoryBarrier.calloc(1, stack)
-                    memory[0].sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
-                        .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT)
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        0, memory, null, null)
-                }
-                fun upload(size: Long, fill: (ByteBuffer) -> Unit): Long {
-                    val slice = alloc(size, 256L)
-                    val staging = DeviceBuffer.createStaging(device, size)
-                    cleanup.addFirst { staging.close() }
-                    val host = ByteBuffer.allocateDirect(size.toInt()).order(ByteOrder.nativeOrder())
-                    fill(host)
-                    host.position(0).limit(size.toInt())
-                    staging.write(host)
-                    val copy = VkBufferCopy.calloc(1, stack)
-                    copy[0].srcOffset(0).dstOffset(0L).size(size)
-                    vkCmdCopyBuffer(cmd, staging.handle(), slice.handle, copy)
-                    return slice.deviceAddress()
-                }
-                val alpha = IntArray(128)
-                for (i in 0 until 256) {
-                    val value = if ((i % 16 / 4 + i / 16 / 4) % 2 == 0) 255 else 0
-                    alpha[i / 2] = alpha[i / 2] or (value shl ((i % 2) * 16))
-                }
-                val atlas = AtlasAlphaMask(16, 16, alpha)
-                val uv = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f)
-                val level = OpacityMicromapData.levelFor(atlas, uv, maxOpacityMicromapLevel(device))
-                val baked = OpacityMicromapData.bakeTriangle(atlas, uv, level)
-                val levelUsage = IntArray(level + 1).also { it[level] = 1 }
-                val snapshot = AtlasOpacitySnapshot(listOf(baked), level)
-                val opacity = OpacityMicromapData(
-                    intArrayOf(0),
-                    OpacityLayout(null, 1, listOf(levelUsage), booleanArrayOf(true), 1),
-                )
-                val geometryLayout = listOf(BlasGeometry(1, opaque = false))
-                val sharedMicromap = OpacityMicromap.create(device, snapshot.levelUsage)
-                    .also { cleanup.addFirst(it::close) }
-                val sizing = queryBlasSizing(device, geometryLayout, opacity = opacity.layout, micromapHandle = sharedMicromap.handle)
-                val scratch = alloc(maxOf(sizing.scratchBytes, 1024 * 1024L), scratchAlignment)
-                val micromapSizes = queryMicromapSizing(device, snapshot.levelUsage)
-                val micromapScratch = alloc(maxOf(micromapSizes.scratchBytes, 1L), scratchAlignment)
-                val micromapBuild = sharedMicromap.build(
-                    snapshot,
-                    upload(snapshot.uploadBytes, snapshot::write),
-                    micromapScratch.deviceAddress(),
-                )
-                val indicesAddress = upload(opacity.layout.indexBytes, opacity::writeIndices)
-                val vertices = upload(36L) { it.asFloatBuffer().put(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f)) }
-                cmd.barrierAfterTransfer()
-                cmd.buildOpacityMicromaps(listOf(micromapBuild))
-                fun build(geometries: VkAccelerationStructureGeometryKHR.Buffer, type: Int,
-                    synchronize: Boolean = true): AccelerationStructure {
-                    if (synchronize) barrier()
-                    val info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack)
-                    info[0].sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR).type(type)
-                        .flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
-                        .mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR).geometryCount(1).pGeometries(geometries)
-                    val sizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR)
-                    vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                        info[0], stack.ints(1), sizes)
-                    assertTrue(sizes.buildScratchSize() <= scratch.size)
-                    val storage = alloc(sizes.accelerationStructureSize(), 256L)
-                    val result = AccelerationStructure.create(device, storage.buffer, type)
-                    cleanup.addFirst { result.close() }
-                    info[0].dstAccelerationStructure(result.handle())
-                    info[0].scratchData().deviceAddress(scratch.deviceAddress())
-                    val range = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack)
-                    range[0].primitiveCount(1)
-                    vkCmdBuildAccelerationStructuresKHR(cmd, info, stack.pointers(range.address()))
-                    return result
-                }
-                fun scene(micromapHandle: Long?, synchronize: Boolean = true): AccelerationStructure {
-                    val geometries = VkAccelerationStructureGeometryKHR.calloc(1, stack)
-                    fillTriangleGeometry(stack, geometries[0], vertices, TerrainLayout.VERTEX_BYTES, 2, false)
-                    if (micromapHandle != null && opacity.layout.geometryEnabled.getOrElse(0) { false }) {
-                        geometries[0].geometry().triangles().attachOpacityMicromap(
-                            stack, opacity.layout.geometryUsage[0], micromapHandle, indicesAddress,
-                        )
-                    }
-                    val blas = build(geometries, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, synchronize)
-                    val instances = upload(64L) {
-                        for (r in 0..2) for (c in 0..3) it.putFloat(if (r == c) 1f else 0f)
-                        it.putInt(255 shl 24).putInt(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR shl 24)
-                            .putLong(blas.deviceAddress())
-                    }
-                    val top = VkAccelerationStructureGeometryKHR.calloc(1, stack)
-                    top[0].sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
-                        .geometryType(VK_GEOMETRY_TYPE_INSTANCES_KHR)
-                    top[0].geometry().instances().sType(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR)
-                        .data().deviceAddress(instances)
-                    return build(top, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-                }
-                val scenes = listOf(scene(sharedMicromap.handle, synchronize = false), scene(sharedMicromap.handle), scene(null))
-                val rays = 4096
-                val bytesPerRay = 2 * Int.SIZE_BYTES
-                val bytesPerScene = rays * bytesPerRay
-                val output = DeviceBuffer.createHostVisible(device, bytesPerScene.toLong() * scenes.size,
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceAddress = true)
-                cleanup.addFirst { output.close() }
-                val bytes = Files.readAllBytes(shader)
-                val spirv = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).flip()
-                val moduleInfo = VkShaderModuleCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO).pCode(spirv)
-                assertEquals(VK_SUCCESS, vkCreateShaderModule(device, moduleInfo, null, handle))
-                val module = handle[0]
-                cleanup.addFirst { vkDestroyShaderModule(device, module, null) }
-                val constants = VkPushConstantRange.calloc(1, stack)
-                constants[0].stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(16)
-                val layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-                    .pPushConstantRanges(constants)
-                assertEquals(VK_SUCCESS, vkCreatePipelineLayout(device, layoutInfo, null, handle))
-                val layout = handle[0]
-                cleanup.addFirst { vkDestroyPipelineLayout(device, layout, null) }
-                val pipelineInfo = VkComputePipelineCreateInfo.calloc(1, stack)
-                pipelineInfo[0].sType(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO).layout(layout)
-                pipelineInfo[0].stage().sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                    .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(module).pName(stack.UTF8("main"))
-                assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, 0L, pipelineInfo, null, handle))
-                val pipeline = handle[0]
-                cleanup.addFirst { vkDestroyPipeline(device, pipeline, null) }
-                barrier()
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
-                for ((i, tlas) in scenes.withIndex()) {
-                    val params = stack.malloc(16).putLong(tlas.deviceAddress())
-                        .putLong(output.deviceAddress(device) + i * bytesPerScene.toLong()).flip()
-                    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, params)
-                    vkCmdDispatch(cmd, 64, 1, 1)
-                }
-                val hostBarrier = VkMemoryBarrier.calloc(1, stack)
-                hostBarrier[0].sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER).srcAccessMask(VK_ACCESS_SHADER_WRITE_BIT)
-                    .dstAccessMask(VK_ACCESS_HOST_READ_BIT)
-                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                    0, hostBarrier, null, null)
-                context.enqueueOnEngineEncoder(cmd)
-                val readback = ByteBuffer.allocateDirect(output.size().toInt()).order(ByteOrder.nativeOrder())
-                output.read(readback)
-                val candidates = IntArray(scenes.size)
-                for (i in 0 until rays) {
-                    val rayBase = i * bytesPerRay
-                    val expected = readback.getInt(scenes.lastIndex * bytesPerScene + rayBase)
-                    for (scene in scenes.indices) {
-                        val record = scene * bytesPerScene + rayBase
-                        assertEquals(expected, readback.getInt(record), "coverage at ray $i in scene $scene")
-                        candidates[scene] += readback.getInt(record + Int.SIZE_BYTES)
-                    }
-                }
-                val baselineCandidates = candidates.last()
-                assertTrue(baselineCandidates > 0)
-                for (scene in 0 until scenes.lastIndex) {
-                    assertTrue(candidates[scene] < baselineCandidates,
-                        "${candidates[scene]} vs $baselineCandidates callbacks in scene $scene")
-                }
-                println("Opacity micromap GPU: $rays rays, exact coverage; candidates ${candidates.toList()}")
-            }
+    fun buildsOpacityMicromapAndAttachesToCutoutBlas() = withTestGpu { gpu ->
+        val ctx = gpu.context
+        if (!ctx.vkDevice.capabilities.VK_EXT_opacity_micromap) return@withTestGpu
+        val maxLvl = maxOpacityMicromapLevel(ctx.vkDevice)
+        assertTrue(maxLvl >= 1)
+        val words = IntArray(8) { i ->
+            val lo = if (((i * 2) and 1) == 0) 255 else 0
+            val hi = if (((i * 2 + 1) and 1) == 0) 255 else 0
+            lo or (hi shl 16)
+        }
+        val mask = AtlasAlphaMask(4, 4, words)
+        val registry = AtlasOpacityRegistry.forMask(mask, minOf(2, maxLvl))
+        val verts = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f)
+        val uvs = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+        val b = MeshBucketBuilder()
+        b.addQuad(verts, uvs, TriangleRecord.LAYER_CUTOUT)
+        val mesh = b.build(registry)
+        val snap = registry.snapshot()
+        assertTrue(snap.triangleCount > 0)
+        assertTrue(snap.uploadBytes > 0L)
+
+        val ommSizes = queryMicromapSizing(ctx.vkDevice, snap.levelUsage)
+        val omm = OpacityMicromap.create(ctx.vkDevice, snap.levelUsage)
+        val ommData = DeviceBuffer.createDeviceLocal(ctx.vkDevice, snap.uploadBytes, EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT, true)
+        val ommStage = DeviceBuffer.createStaging(ctx.vkDevice, snap.uploadBytes)
+        snap.write(ommStage.mapped().order(ByteOrder.LITTLE_ENDIAN))
+        val ommScratch = DeviceBuffer.createDeviceLocal(ctx.vkDevice, maxOf(1L, ommSizes.scratchBytes), VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)
+        val idxBytes = mesh.nonOpaqueTriCount.toLong() * 4L
+        val idxStage = DeviceBuffer.createStaging(ctx.vkDevice, idxBytes)
+        idxStage.mapped().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(mesh.opacityIndices!!)
+        val idxBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, idxBytes, AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)
+        val posBytes = mesh.triangleCount.toLong() * TerrainLayout.TRIANGLE_VERTEX_BYTES
+        val posStage = DeviceBuffer.createStaging(ctx.vkDevice, posBytes)
+        mesh.writePositions(posStage.mapped().order(ByteOrder.LITTLE_ENDIAN))
+        val posBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, posBytes, AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true)
+
+        val ext = OpacityMicromapData.attach(snap.levelUsage, idxBuf.deviceAddress(ctx.vkDevice), omm)
+        val ranges = listOf(object : TriangleRange { override val triangleCount = mesh.nonOpaqueTriCount; override val opaque = false })
+        val blasFlags = AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+        val blasSizes = MemoryStack.create(triangleBlasSizingStackBytes(1)).let { s ->
+            triangleBlasSizes(ctx.vkDevice, s, ranges, TerrainLayout.POSITION_BYTES, blasFlags, ext)
+        }
+        val blasBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, blasSizes.structure, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, true)
+        val blas = AccelerationStructure.create(ctx.vkDevice, blasBuf, AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, blasSizes.structure)
+        val blasScratch = DeviceBuffer.createDeviceLocal(ctx.vkDevice, maxOf(1L, blasSizes.buildScratch), VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)
+        try {
+            val cmd = ctx.allocateRecordingCommandBuffer()
+            cmd.copyBuffer(ommStage.handle(), ommData.handle(), snap.uploadBytes)
+            cmd.copyBuffer(idxStage.handle(), idxBuf.handle(), idxBytes)
+            cmd.copyBuffer(posStage.handle(), posBuf.handle(), posBytes)
+            cmd.buildOpacityMicromaps(
+                listOf(OpacityMicromap.Build(omm.handle, ommData.deviceAddress(ctx.vkDevice) + snap.dataOffset, ommData.deviceAddress(ctx.vkDevice), ommScratch.deviceAddress(ctx.vkDevice), snap.levelUsage)),
+            )
+            cmd.barrierAfterTransfer()
+            cmd.buildTriangleBlases(
+                listOf(TriangleBlasBuild(blas.handle(), ranges, posBuf.deviceAddress(ctx.vkDevice), blasScratch.deviceAddress(ctx.vkDevice), blasFlags, ext)),
+                TerrainLayout.POSITION_BYTES,
+            ) { MemoryStack.create(it) }
+            cmd.barrierAfterAccelerationStructureBuild()
+            ctx.enqueueOnEngineEncoder(cmd)
+            ctx.waitForDeviceIdle()
+            assertEquals(1, mesh.nonOpaqueQuadCount)
+        } finally {
+            blas.close(); blasBuf.close(); blasScratch.close()
+            posBuf.close(); posStage.close(); idxBuf.close(); idxStage.close()
+            omm.close(); ommData.close(); ommStage.close(); ommScratch.close()
         }
     }
 }

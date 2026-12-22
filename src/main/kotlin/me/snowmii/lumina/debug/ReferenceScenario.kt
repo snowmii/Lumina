@@ -1,8 +1,7 @@
 package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.Lumina
-import me.snowmii.lumina.engine.gi.BounceStepTiming
-import me.snowmii.lumina.engine.gi.HardwarePathTracer
+import me.snowmii.lumina.gi.BounceStepTiming
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.SelfMode
@@ -47,9 +46,9 @@ internal object ReferenceScenario {
         "prismarine" to "-34.011,-47.0,50.578,-3.7,0.8",
         "dim" to "21.298,-59.0,45.113,114.1,6.9",
     )
-    private val GPU_FRAME = FrameInstrumentation.Zone.GPU_FRAME.text
-    private val GPU_GI = FrameInstrumentation.Zone.GPU_GI.text
-    private val GPU_NEE_AT = FrameInstrumentation.Zone.GPU_NEE_AT.text
+    private val GPU_FRAME = FrameInstrumentation.Zone.WORLD.text
+    private val GPU_GI = FrameInstrumentation.Zone.PATH_TRACE.text
+    private val GPU_NEE_AT = FrameInstrumentation.Zone.LIGHTS.text
     var worldFeaturesVisible = true
         private set
     private val knobs: Map<String, Pair<() -> Any, (String) -> Unit>> = mapOf(
@@ -69,11 +68,13 @@ internal object ReferenceScenario {
         }),
         "neeBounce" to ({ LuminaConfig.neeMaxBounce } to { v -> LuminaConfig.neeMaxBounce = v.toInt() }),
         "shaderDir" to ({ "classpath" } to { v ->
-            HardwarePathTracer.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) })
+            Lumina.session.reloadShaders(v.takeUnless { it == "classpath" }?.let { Path.of(it) })
         }),
         "subsurface" to ({ LuminaConfig.subsurface.id } to { v -> LuminaConfig.subsurface = enumById<SubsurfaceMode>(v) }),
         "waterNormal" to ({ LuminaConfig.waterNormal.id } to { v -> LuminaConfig.waterNormal = enumById<WaterNormalMode>(v) }),
-        "tonemap" to ({ LuminaConfig.tonemapOperator.id } to { v -> LuminaConfig.tonemapOperator = enumById<TonemapOperator>(v) }),
+        "tonemap" to ({ LuminaConfig.tonemapOperator.id } to { v ->
+            LuminaConfig.tonemapOperator = enumById<TonemapOperator>(v)
+        }),
         "hdr" to ({ LuminaConfig.hdrEnabled } to { v -> LuminaConfig.hdrEnabled = v.flag() }),
     )
     private val retiredKnobs = setOf("tyndall", "lightLines", "tyndallDensity", "waterDensity", "sharc")
@@ -123,7 +124,8 @@ internal object ReferenceScenario {
     private val invalid = LongArray(4)
     private var invalidFrames = 0
     private var invalidHits = IntArray(0)
-    private val gpuMs = linkedMapOf(GPU_FRAME to ArrayList<Double>(), GPU_GI to ArrayList(), GPU_NEE_AT to ArrayList())
+    private val gpuMs =
+        linkedMapOf<String, ArrayList<Double>>(GPU_FRAME to ArrayList(), GPU_GI to ArrayList(), GPU_NEE_AT to ArrayList())
     private val wallMs = ArrayList<Double>()
     private var lastTick = 0L
     private val rows = ArrayList<String>()
@@ -132,6 +134,7 @@ internal object ReferenceScenario {
     private var stepsAtMeasureStart: BounceStepTiming.Totals? = null
     private val shots = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private var motionColumns = ""
+
     @Volatile
     private var shotWidth = 0
     private var original: Map<String, String> = emptyMap()
@@ -154,7 +157,7 @@ internal object ReferenceScenario {
     @JvmStatic
     fun wantsRadiance(): Boolean = active && !perfOnly && (
         phase == Phase.MEASURE ||
-            (phase == Phase.REFERENCE && !(LuminaConfig.referenceMode && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples)) ||
+            (phase == Phase.REFERENCE && !(LuminaConfig.referenceMode && Lumina.session.referenceSamples() < LuminaConfig.referenceSamples)) ||
             (saveMovingRawFlag && phase == Phase.MOTION_MOVE && (count >= MOTION_FRAMES / 2 - 1 || saveMovingRaw))
         )
 
@@ -224,21 +227,21 @@ internal object ReferenceScenario {
 
             Phase.SETTLE -> {
                 hold(mc)
-                HardwarePathTracer.discardRadiance()
+                Lumina.session.discardRadiance()
                 if (now - phaseStart >= settleSeconds * 1_000_000_000L) {
                     setConfig(configs[0].second)
                     if (perfOnly) {
                         config = 0; startConfig(now); return
                     }
                     begin(Phase.REFERENCE, now)
-                    HardwarePathTracer.discardRadiance()
+                    Lumina.session.discardRadiance()
                 }
             }
 
             Phase.REFERENCE -> {
                 hold(mc)
-                if (LuminaConfig.referenceMode && HardwarePathTracer.referenceSamples() < LuminaConfig.referenceSamples) {
-                    HardwarePathTracer.discardRadiance()
+                if (LuminaConfig.referenceMode && Lumina.session.referenceSamples() < LuminaConfig.referenceSamples) {
+                    Lumina.session.discardRadiance()
                     return
                 }
                 val frame = poll() ?: return
@@ -249,17 +252,17 @@ internal object ReferenceScenario {
                 }
                 exposure = 0.18 / reference.average().coerceAtLeast(1e-12)
                 write("v${view}_reference", reference)
-                if (LuminaConfig.referenceMode) logger.info("Saved reference at {} spp", HardwarePathTracer.referenceSamples())
+                if (LuminaConfig.referenceMode) logger.info("Saved reference at {} spp", Lumina.session.referenceSamples())
                 config = 0
                 startConfig(now)
             }
 
             Phase.WARMUP -> {
                 hold(mc)
-                HardwarePathTracer.discardRadiance()
+                Lumina.session.discardRadiance()
                 if (++count >= warmupFrames) {
                     begin(Phase.MEASURE, now)
-                    HardwarePathTracer.discardRadiance()
+                    Lumina.session.discardRadiance()
                 }
             }
 
@@ -447,7 +450,7 @@ internal object ReferenceScenario {
         phaseStart = now
         count = 0
         sum.fill(0.0)
-        if (next == Phase.MEASURE) stepsAtMeasureStart = HardwarePathTracer.bounceStepTotals()
+        if (next == Phase.MEASURE) stepsAtMeasureStart = Lumina.session.bounceStepTotals()
         logger.info("Reference phase {} (view {}, config {})", next, view, configs.getOrNull(config)?.first)
     }
 
@@ -457,7 +460,7 @@ internal object ReferenceScenario {
     }
 
     private fun checkValidity() {
-        HardwarePathTracer.pollRadiance()?.let { (frame, _) ->
+        Lumina.session.pollRadiance()?.let { frame ->
             countInvalid(frame.nonFinite)
             if (saveMovingRaw && frame.rgb.size == width * height * 3) {
                 saveMovingRaw = false
@@ -472,7 +475,8 @@ internal object ReferenceScenario {
     }
 
     private fun poll(): FloatArray? {
-        val (readback, size) = HardwarePathTracer.pollRadiance() ?: return null
+        val readback = Lumina.session.pollRadiance() ?: return null
+        val size = width to height
         if (phase == Phase.MEASURE) {
             countInvalid(readback.nonFinite)
             if (invalidHits.size != readback.rgb.size / 3) invalidHits = IntArray(readback.rgb.size / 3)
@@ -533,7 +537,7 @@ internal object ReferenceScenario {
         logger.info("Reference result {}", row)
         if (LuminaConfig.referenceMode) logger.info(
             "Reference accumulation {}/{} spp",
-            HardwarePathTracer.referenceSamples(),
+            Lumina.session.referenceSamples(),
             LuminaConfig.referenceSamples,
         )
         for ((zone, ms) in gpuMs + ("wall" to wallMs)) {
@@ -545,7 +549,7 @@ internal object ReferenceScenario {
     /** Each bounce step's share of lane time, and the path counters, over the measured frames. */
     private fun recordBounceSteps(view: Int, name: String, frames: Int) {
         val start = stepsAtMeasureStart ?: return
-        val end = HardwarePathTracer.bounceStepTotals() ?: return
+        val end = Lumina.session.bounceStepTotals() ?: return
         val laneNanos = end.nanos[0] - start.nanos[0]
         if (laneNanos <= 0L || frames == 0) return
         for ((step, label) in BounceStepTiming.STEPS) {

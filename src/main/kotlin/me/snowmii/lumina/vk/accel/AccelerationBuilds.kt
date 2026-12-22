@@ -29,13 +29,11 @@ private val GEOMETRY_STACK_BYTES = listOf(
     VkAccelerationStructureTrianglesOpacityMicromapEXT.SIZEOF, VkMicromapUsageEXT.SIZEOF,
 ).sumOf { it + STRUCT_ALIGNMENT }
 
-/** One run of non-indexed triangles inside a bottom-level structure. */
 interface TriangleRange {
     val triangleCount: Int
     val opaque: Boolean
 }
 
-/** Chains extra per-geometry data, such as an opacity micromap, onto a triangle geometry. */
 fun interface TriangleExtension {
     fun attach(
         stack: MemoryStack,
@@ -45,7 +43,6 @@ fun interface TriangleExtension {
     )
 }
 
-/** A bottom-level build whose geometries read consecutive float3 vertices starting at [positions]. */
 class TriangleBlasBuild(
     val destination: Long,
     val geometries: List<TriangleRange>,
@@ -74,14 +71,10 @@ fun fillTriangleGeometry(
         .indexType(AS.VK_INDEX_TYPE_NONE_KHR)
     geometry.sType(AS.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR)
         .geometryType(AS.VK_GEOMETRY_TYPE_TRIANGLES_KHR)
-        .flags(
-            if (opaque) AS.VK_GEOMETRY_OPAQUE_BIT_KHR
-            else AS.VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR,
-        )
+        .flags(if (opaque) AS.VK_GEOMETRY_OPAQUE_BIT_KHR else AS.VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR)
     geometry.geometry().triangles(triangles)
 }
 
-/** Native stack needed by [triangleBlasSizes] for [geometryCount] geometries. */
 fun triangleBlasSizingStackBytes(geometryCount: Int): Int =
     BUILD_STACK_BYTES + VkAccelerationStructureBuildSizesInfoKHR.SIZEOF + STRUCT_ALIGNMENT +
         geometryCount * (GEOMETRY_STACK_BYTES + Int.SIZE_BYTES)
@@ -142,7 +135,6 @@ private fun VkCommandBuffer.buildBatch(stack: MemoryStack, builds: List<Triangle
     AS.vkCmdBuildAccelerationStructuresKHR(this, infos, ranges)
 }
 
-/** A bottom-level structure holding one procedural bounding box read from [address]. */
 class BoxBlas(private val address: Long, private val stride: Long, private val flags: Int) {
     fun sizes(device: VkDevice): AccelerationSizes = MemoryStack.stackPush().use { stack ->
         querySizes(device, stack, info(stack), stack.ints(1))
@@ -175,7 +167,6 @@ fun tlasSizes(device: VkDevice, instanceCount: Int, flags: Int): AccelerationSiz
         querySizes(device, stack, tlasInfo(stack, 0L, flags)[0], stack.ints(instanceCount))
     }
 
-/** Builds a top-level structure, or refits it from [updateSource] when one is given. */
 fun VkCommandBuffer.buildTlas(
     destination: Long,
     instances: Long,

@@ -12,10 +12,9 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 
 @Mixin(EntityRenderer.class)
 public interface EntityRendererInvoker {
-    @Invoker("submitNameDisplay")
-    void lumina$submitNameDisplay(EntityRenderState state, PoseStack pose, SubmitNodeCollector collector,
-                                  CameraRenderState camera);
-
     @Invoker("getBlockLightLevel")
     int lumina$getBlockLightLevel(Entity entity, BlockPos pos);
+
+    @Invoker("submitNameDisplay")
+    void lumina$submitNameDisplay(EntityRenderState state, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera);
 }

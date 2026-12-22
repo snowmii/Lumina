@@ -14,21 +14,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ClientLevel.class)
 public abstract class ClientLevelTerrainMixin {
     @Inject(method = "setBlocksDirty", at = @At("HEAD"))
-    private void lumina$blockChanged(BlockPos pos, BlockState previous, BlockState current, CallbackInfo ci) {
-        if (previous != current) {
-            Lumina.session.markBlockChanged(
-                (ClientLevel) (Object) this, pos, previous.hasBlockEntity() || current.hasBlockEntity()
-            );
-        }
+    private void lumina$blockChanged(BlockPos pos, BlockState prev, BlockState next, CallbackInfo ci) {
+        if (prev != next) Lumina.session.markDirty(pos);
     }
 
     @Inject(method = "onChunkLoaded", at = @At("TAIL"))
     private void lumina$columnLoaded(ChunkPos pos, CallbackInfo ci) {
-        Lumina.session.loadColumn((ClientLevel) (Object) this, pos.x(), pos.z());
+        Lumina.session.loadColumn((ClientLevel) (Object) this, pos);
     }
 
     @Inject(method = "unload", at = @At("HEAD"))
     private void lumina$columnUnloaded(LevelChunk chunk, CallbackInfo ci) {
-        Lumina.session.unloadColumn((ClientLevel) (Object) this, chunk.getPos().x(), chunk.getPos().z());
+        Lumina.session.onChunkUnload(chunk.getPos());
     }
 }

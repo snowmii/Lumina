@@ -12,8 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ProjectionMatrixBuffer.class)
 public abstract class ProjectionMatrixBufferMixin {
-    @Unique
-    private boolean lumina$levelBuffer;
+    @Unique private boolean lumina$levelBuffer;
 
     @Inject(method = "<init>", at = @At("TAIL"))
     private void lumina$markLevelBuffer(String name, CallbackInfo ci) {

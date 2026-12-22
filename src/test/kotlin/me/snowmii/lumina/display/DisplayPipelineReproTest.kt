@@ -1,8 +1,8 @@
 package me.snowmii.lumina.display
 
-import me.snowmii.lumina.session.TRANSPARENT_CLEAR_COLOR
+import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
@@ -19,14 +19,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class DisplayPipelineReproTest {
-    @Test
-    fun transparentClearColorHasZeroAlpha() {
-        assertEquals(0f, TRANSPARENT_CLEAR_COLOR.x)
-        assertEquals(0f, TRANSPARENT_CLEAR_COLOR.y)
-        assertEquals(0f, TRANSPARENT_CLEAR_COLOR.z)
-        assertEquals(0f, TRANSPARENT_CLEAR_COLOR.w)
-    }
-
     @Test
     fun endToEndExposurePostProcessAndPresentEncode() {
         val width = 256
@@ -109,7 +101,7 @@ class DisplayPipelineReproTest {
             val worldLinear = post.recordToLinear(
                 cmd, radBinding, width, height,
                 exposure = 1f, headroom = headroom,
-                tonemapOperator = tonemapLinear, bloomStrength = bloomStrength,
+                operatorOrdinal = tonemapLinear, bloomStrength = bloomStrength,
             )
             present.encode(
                 cmd, DisplayOutputPass.Mode.COMPOSITE_HDR, dst.view, width, height,

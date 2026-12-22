@@ -2,13 +2,9 @@ package me.snowmii.lumina.materials
 
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.renderpearl.api.textures.GpuTextureView
-import me.snowmii.lumina.mixin.accessor.DynamicTextureAtlasAccessor
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.vk.VulkanContext
-import me.snowmii.lumina.vk.commands.Rgba8Patch
-import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.SpriteLoader
-import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.atlas.SpriteSource
 import net.minecraft.client.resources.metadata.animation.AnimationMetadataSection
@@ -24,285 +20,632 @@ object BlockAtlasIngest {
     private val logger = LoggerFactory.getLogger("lumina-pbr")
     private val atlas = PbrAtlas()
     private val clearGlassId = Identifier.withDefaultNamespace("block/glass")
-    private val waterStillId = Identifier.withDefaultNamespace("block/water_still")
-    private val waterFlowId = Identifier.withDefaultNamespace("block/water_flow")
-    private val waterOverlayId = Identifier.withDefaultNamespace("block/water_overlay")
+    private val waterIds =
+        setOf("water_still", "water_flow", "water_overlay").mapTo(HashSet()) { Identifier.withDefaultNamespace("block/$it") }
+    private val generation = AtomicLong()
 
     @Volatile
-    var clearGlassTranslucent: Boolean? = null
-        private set
+    var clearGlassTranslucent: Boolean? = null; private set
 
-    private data class AnimatedBounds(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
-
-    private val generation = AtomicLong()
     @Volatile
     private var companionSpriteIds: Set<Identifier>? = null
     @Volatile
     private var companionFileIds: Set<Identifier>? = null
-    private var animatedBounds = emptyList<AnimatedBounds>()
+    private var animatedBounds = emptyList<IntArray>()
     @Volatile
-    var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY
-        private set
-    @Volatile
-    var reliefDepth: Float = DEFAULT_FALLBACK_RELIEF_DEPTH
-        private set
-    var animationTick = 0L
-        private set
-    var reloadRevision = 0L
-        private set
+    var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY; private set
 
+    @Volatile
+    var reliefDepth: Float = DEFAULT_FALLBACK_RELIEF_DEPTH; private set
+    var animationTick = 0L; private set
+    var reloadRevision = 0L; private set
     private var stagedReload: StagedReload? = null
 
-    internal fun animatesPixels(x: Int, y: Int, width: Int, height: Int): Boolean =
-        animatedBounds.any { b -> b.x0 < x + width && x < b.x1 && b.y0 < y + height && y < b.y1 }
-
     internal val isUploaded: Boolean get() = atlas.textureView != null && atlas.lookupView != null
-
     val textureView: GpuTextureView?
         get() {
-            flushStagedUploadIfNeeded()
-            return atlas.textureView
+            flushStagedUploadIfNeeded(); return atlas.textureView
         }
     internal val lookupView: GpuTextureView?
         get() {
-            flushStagedUploadIfNeeded()
-            return atlas.lookupView
+            flushStagedUploadIfNeeded(); return atlas.lookupView
         }
     internal val atlasInfo: MaterialAtlasUniform?
         get() {
-            flushStagedUploadIfNeeded()
-            return atlas.atlasInfo
+            flushStagedUploadIfNeeded(); return atlas.atlasInfo
         }
 
+    internal fun animatesPixels(x: Int, y: Int, w: Int, h: Int): Boolean =
+        animatedBounds.any { it[0] < x + w && x < it[2] && it[1] < y + h && y < it[3] }
+
+    internal fun mayHaveCompanion(resources: ResourceManager, id: Identifier): Boolean =
+        companionSpriteIds?.let { id in it } ?: (companionResource(
+            resources,
+            conv(id),
+            conv(id.withSuffix("_n")),
+        ) != null || companionResource(resources, conv(id), conv(id.withSuffix("_s"))) != null)
+
+    internal fun loadCompanionPair(resources: ResourceManager, id: Identifier, w: Int, h: Int, fw: Int, fh: Int) =
+        loadCompanion(resources, id, "_n", w, h, fw, fh) to loadCompanion(resources, id, "_s", w, h, fw, fh)
+
+    internal class CompanionImage(val image: NativeImage, val packed: Boolean) : AutoCloseable {
+        override fun close() = image.close()
+    }
+
+    private fun conv(id: Identifier) = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)
+
     fun reload(resources: ResourceManager, blocks: SpriteLoader.Preparations, waitForRenderPearl: () -> Unit) {
-        val startNs = System.nanoTime()
-        generation.incrementAndGet()
+        val startNs = System.nanoTime(); generation.incrementAndGet()
         if (VulkanContext.getCurrent() == null) {
-            close()
-            return
+            close(); return
         }
-        val indexed = indexCompanionSprites(resources)
-        companionSpriteIds = indexed.baseIds
-        companionFileIds = indexed.fileIds
+        val bases = HashSet<Identifier>()
+        val files = HashSet<Identifier>()
+        for (file in resources.listResources("textures") { it.path.endsWith("_n.png") || it.path.endsWith("_s.png") }.keys) {
+            if (!SpriteSource.TEXTURE_ID_CONVERTER.matches(file)) continue
+            val id = SpriteSource.TEXTURE_ID_CONVERTER.fileToId(file)
+            if (id.path.endsWith("_n") || id.path.endsWith("_s")) {
+                files += id; bases += Identifier.fromNamespaceAndPath(id.namespace, id.path.dropLast(2))
+            }
+        }
+        companionSpriteIds = bases; companionFileIds = files
         val atlasW = blocks.width()
         val atlasH = blocks.height()
         val maxMip = blocks.mipLevel()
         val alphaTexels = SparseAtlasTexels(atlasW, atlasH, AtlasAlphaMask.DYNAMIC_ALPHA)
-        val emissionPixels = EmissionTexels(atlasW, atlasH)
-        val entries = blocks.regions().entries.toList()
-        val scratchLocal = ThreadLocal.withInitial(::TranslationScratch)
+        val emission = EmissionTexels(atlasW, atlasH)
+        val scratchLocal = ThreadLocal.withInitial(::ScanScratch)
         val mipLocal = ThreadLocal.withInitial { IntArray(4) }
-        val results = entries.parallelStream().map { (id, baseSprite) ->
+        val results = blocks.regions().entries.toList().parallelStream().map { (id, sp) ->
             runCatching {
-                ingestSprite(resources, id, baseSprite, maxMip, atlasW, atlasH, scratchLocal.get(), mipLocal.get())
+                ingestSprite(
+                    resources,
+                    id,
+                    sp,
+                    maxMip,
+                    atlasW,
+                    atlasH,
+                    scratchLocal.get(),
+                    mipLocal.get(),
+                )
             }.getOrElse {
                 logger.warn("Unable to ingest sprite {}; leaving unmapped", id, it)
-                val fw = baseSprite.contents().width()
-                val fh = baseSprite.contents().height()
                 ScanResult(
-                    id, baseSprite, ShortArray(fw * fh) { AtlasAlphaMask.DYNAMIC_ALPHA.toShort() },
-                    false, null, ReliefAnalysis.NONE, null, null,
+                    id,
+                    sp,
+                    ShortArray(sp.contents().width() * sp.contents().height()) { AtlasAlphaMask.DYNAMIC_ALPHA.toShort() },
+                    false,
+                    null,
+                    ReliefAnalysis.NONE,
+                    null,
+                    null,
+                    null,
                 )
             }
         }.toList()
-
-        val animated = LinkedHashSet<AnimatedBounds>()
+        val animated = ArrayList<IntArray>()
         val reliefEntries = ArrayList<ReliefSprite>()
         val reliefDepths = ArrayList<Float>()
         val footprints = ArrayList<PbrSpriteFootprint>()
         val pbrSprites = ArrayList<PreparedPbrSprite>()
-        val pending = HashMap<Identifier, PendingVanillaSprite>()
-        var authoredEmitterCount = 0
-        var glassTranslucent: Boolean? = null
-
-        fun addAnimated(sprite: TextureAtlasSprite) {
-            val x0 = (sprite.u0 * atlasW).roundToInt()
-            val y0 = (sprite.v0 * atlasH).roundToInt()
-            animated.add(AnimatedBounds(x0, y0, x0 + sprite.contents().width(), y0 + sprite.contents().height()))
-        }
-
-        for (result in results) {
-            val sprite = result.baseSprite
-            val id = result.id
-            if (sprite.isAnimated) addAnimated(sprite)
-            if (id == clearGlassId) glassTranslucent = result.translucentAlpha
-            val ax0 = (sprite.u0 * atlasW).roundToInt()
-            val ay0 = (sprite.v0 * atlasH).roundToInt()
-            val fw = sprite.contents().width()
-            val fh = sprite.contents().height()
-            var aIdx = 0
-            for (y in 0..<fh) {
-                val ty = ay0 + y
-                for (x in 0..<fw) alphaTexels[ax0 + x, ty] = result.alpha[aIdx++].toInt() and 0xFFFF
-            }
-            if (result.authoredEmission != null) {
-                val em = result.authoredEmission
-                writeEmissionTexels(emissionPixels, ax0, ay0, em.width, em.width, em.height, em.pixels, em.weights, authored = true)
-                authoredEmitterCount++
-            } else if (result.pendingVanilla != null) {
-                pending[id] = result.pendingVanilla
-            }
-            if (result.pbr != null) {
-                val padding = (sprite.u0 * atlasW - sprite.x).roundToInt()
-                val pbrIndex = pbrSprites.size
-                footprints.add(PbrSpriteFootprint(id, sprite.x, sprite.y, fw, fh, padding))
-                pbrSprites.add(result.pbr)
-                result.pendingVanilla?.pbrIndex = pbrIndex
-                if (result.relief.mode != RELIEF_NONE) {
-                    reliefEntries.add(ReliefSprite(ax0, ay0, fw, fh, result.relief.mode))
-                    if (result.relief.authoredDepth > 0f) reliefDepths.add(result.relief.authoredDepth)
+        val pending = HashMap<Identifier, PendingSprite>()
+        var authoredCount = 0
+        var glass: Boolean? = null
+        for (r in results) {
+            val sp = r.sp
+            val fw = sp.contents().width()
+            val fh = sp.contents().height()
+            val ax = (sp.u0 * atlasW).roundToInt()
+            val ay = (sp.v0 * atlasH).roundToInt()
+            if (sp.isAnimated || r.pbr?.animation != null) animated += intArrayOf(ax, ay, ax + fw, ay + fh)
+            if (r.id == clearGlassId) glass = r.translucent
+            var idx = 0; for (y in 0..<fh) for (x in 0..<fw) alphaTexels[ax + x, ay + y] = r.alpha[idx++].toInt() and 0xFFFF
+            if (r.authPx != null && r.authW != null) {
+                writeEmissionTexels(emission, ax, ay, fw, fw, fh, r.authPx, r.authW, true); authoredCount++
+            } else if (r.pending != null) pending[r.id] = r.pending
+            if (r.pbr != null) {
+                r.pending?.pbrIndex = pbrSprites.size
+                footprints += PbrSpriteFootprint(r.id, sp.x, sp.y, fw, fh, ax - sp.x); pbrSprites += r.pbr
+                if (r.relief.mode != RELIEF_NONE) {
+                    reliefEntries += ReliefSprite(
+                        ax,
+                        ay,
+                        fw,
+                        fh,
+                        r.relief.mode,
+                    ); if (r.relief.authoredDepth > 0f) reliefDepths += r.relief.authoredDepth
                 }
-                if (result.pbr.animation != null) addAnimated(sprite)
             }
         }
-
-        animatedBounds = animated.toList()
-        reliefSprites = ReliefSpriteTable.of(atlasW, atlasH, reliefEntries)
-        reliefDepth = calibratePackReliefDepth(reliefDepths)
-        Emission.setAtlas(emissionPixels)
-        clearGlassTranslucent = glassTranslucent
-        AtlasAlphaMask.current = AtlasAlphaMask(alphaTexels)
+        animatedBounds = animated; reliefSprites = ReliefSpriteTable.of(atlasW, atlasH, reliefEntries)
+        reliefDepth = calibratePackReliefDepth(reliefDepths); Emission.setAtlas(emission)
+        clearGlassTranslucent = glass; AtlasAlphaMask.current = AtlasAlphaMask(alphaTexels)
         stagedReload = StagedReload(
-            resources = resources,
-            spriteCount = entries.size,
-            atlasW = atlasW,
-            atlasH = atlasH,
-            maxMip = maxMip,
-            pbrSprites = pbrSprites,
-            footprints = footprints,
-            authoredEmitterCount = authoredEmitterCount,
-            emissionPixels = emissionPixels,
-            pendingVanilla = pending,
-            reliefCount = reliefEntries.size,
-            scanElapsedMs = (System.nanoTime() - startNs) / 1_000_000L,
-            waitForRenderPearl = waitForRenderPearl,
+            resources,
+            results.size,
+            atlasW,
+            atlasH,
+            maxMip,
+            pbrSprites,
+            footprints,
+            authoredCount,
+            emission,
+            pending,
+            reliefEntries.size,
+            (System.nanoTime() - startNs) / 1_000_000L,
+            waitForRenderPearl,
         )
     }
 
     internal fun applyInferredEmissions(emittingSpriteIds: Set<Identifier>) {
-        val staged = stagedReload ?: return
-        stagedReload = null
-        val pending = staged.pendingVanilla
-        val emissionPixels = staged.emissionPixels
-        var inferredEmitterCount = 0
+        val staged = stagedReload ?: return; stagedReload = null
+        var inferred = 0
         if (emittingSpriteIds.isNotEmpty()) {
-            val pixelScratch = TranslationScratch()
-            val scratch = EmissionInferenceScratch()
-            val mipScratch = IntArray(4)
+            val scratch = ScanScratch()
+            val inferScratch = EmissionInferenceScratch()
+            val mip = IntArray(4)
             var weights = FloatArray(0)
-            var materialOut = IntArray(0)
-            var animatedUpdated: LinkedHashSet<AnimatedBounds>? = null
+            var matOut = IntArray(0)
+            var extraAnim: ArrayList<IntArray>? = null
             for (id in emittingSpriteIds) {
-                val sprite = pending[id] ?: continue
-                val (sheetW, sheetH) = loadSpritePixels(
-                    staged.resources, id, sprite.sprite, sprite.frameWidth, sprite.frameHeight, pixelScratch,
-                )
-                val pixelCount = sheetW * sheetH
-                if (pixelCount <= 0) continue
-                val pixels = pixelScratch.base
-                if (weights.size < pixelCount) weights = FloatArray(pixelCount)
-                if (materialOut.size < pixelCount) materialOut = IntArray(pixelCount)
-                inferEmissionWeights(pixels, weights, pixelCount, scratch)
-                writeEmissionTexels(
-                    emissionPixels, sprite.atlasX, sprite.atlasY,
-                    sheetW, sprite.frameWidth, sprite.frameHeight, pixels, weights, authored = false,
-                )
-                val matPixels = sprite.materialPixels?.takeIf { it.size == pixelCount }
-                applyInferredEmissionToMaterial(matPixels, weights, pixelCount, materialOut)
-                val materialChain = buildRawMipChain(
-                    materialOut, sheetW, sheetH,
-                    sprite.frameWidth, sprite.frameHeight, staged.maxMip,
-                    MaterialMips.LINEAR, mipScratch, constant = false, waterNormal = false,
-                )
-                if (sprite.pbrIndex >= 0) {
-                    val existing = staged.pbrSprites[sprite.pbrIndex]
-                    staged.pbrSprites[sprite.pbrIndex] = PreparedPbrSprite(
-                        id, existing.x, existing.y, existing.padding,
-                        existing.normalAo, materialChain, existing.animation,
-                    )
+                val sp = staged.pending[id] ?: continue
+                val (sw, sh) = loadSpritePixels(staged.resources, id, sp.sprite, sp.fw, sp.fh, scratch)
+                val count = sw * sh; if (count <= 0) continue
+                if (weights.size < count) weights = FloatArray(count); if (matOut.size < count) matOut = IntArray(count)
+                inferEmissionWeights(scratch.base, weights, count, inferScratch)
+                writeEmissionTexels(staged.emission, sp.ax, sp.ay, sw, sp.fw, sp.fh, scratch.base, weights, false)
+                val baseMat = sp.matPixels?.takeIf { it.size == count }
+                for (i in 0..<count) matOut[i] =
+                    withEmissionByte(baseMat?.get(i) ?: DEFAULT_MATERIAL, encodeEmissionByte(weights[i]))
+                val matChain =
+                    buildRawMipChain(matOut, sw, sh, sp.fw, sp.fh, staged.maxMip, MaterialMips.LINEAR, mip, false, false)
+                if (sp.pbrIndex >= 0) {
+                    val ex = staged.pbrSprites[sp.pbrIndex]
+                    staged.pbrSprites[sp.pbrIndex] =
+                        PreparedPbrSprite(id, ex.x, ex.y, ex.padding, ex.normalAo, matChain, ex.animation)
                 } else {
-                    val normalLevel0 = IntArray(sprite.frameWidth * sprite.frameHeight) { DEFAULT_NORMAL_AO }
-                    val normalChain = buildRawMipChain(
-                        normalLevel0, sprite.frameWidth, sprite.frameHeight,
-                        sprite.frameWidth, sprite.frameHeight, staged.maxMip,
-                        MaterialMips.NORMAL_AO, mipScratch, constant = true, waterNormal = false,
+                    val nChain = buildRawMipChain(
+                        IntArray(sp.fw * sp.fh) { DEFAULT_NORMAL_AO },
+                        sp.fw,
+                        sp.fh,
+                        sp.fw,
+                        sp.fh,
+                        staged.maxMip,
+                        MaterialMips.NORMAL_AO,
+                        mip,
+                        true,
+                        false,
                     )
-                    staged.footprints.add(
-                        PbrSpriteFootprint(id, sprite.x, sprite.y, sprite.frameWidth, sprite.frameHeight, sprite.padding),
-                    )
-                    staged.pbrSprites.add(
-                        PreparedPbrSprite(id, sprite.x, sprite.y, sprite.padding, normalChain, materialChain, sprite.animation),
-                    )
-                    if (!materialChain.constant && materialChain.frameCount > 1 && sprite.animation != null) {
-                        val set = animatedUpdated ?: LinkedHashSet(animatedBounds).also { animatedUpdated = it }
-                        set.add(
-                            AnimatedBounds(
-                                sprite.atlasX, sprite.atlasY,
-                                sprite.atlasX + sprite.frameWidth, sprite.atlasY + sprite.frameHeight,
-                            ),
+                    staged.footprints += PbrSpriteFootprint(id, sp.x, sp.y, sp.fw, sp.fh, sp.pad)
+                    staged.pbrSprites += PreparedPbrSprite(id, sp.x, sp.y, sp.pad, nChain, matChain, sp.anim)
+                    if (!matChain.constant && matChain.frameCount > 1 && sp.anim != null) {
+                        (extraAnim ?: ArrayList(animatedBounds).also { extraAnim = it }) += intArrayOf(
+                            sp.ax,
+                            sp.ay,
+                            sp.ax + sp.fw,
+                            sp.ay + sp.fh,
                         )
                     }
                 }
-                inferredEmitterCount++
+                inferred++
             }
-            if (animatedUpdated != null) animatedBounds = animatedUpdated.toList()
+            extraAnim?.let { animatedBounds = it }
         }
-        if (inferredEmitterCount > 0) {
-            Emission.setAtlas(emissionPixels)
-        }
-        uploadStaged(staged, inferredEmitterCount)
+        if (inferred > 0) Emission.setAtlas(staged.emission); uploadStaged(staged, inferred)
     }
 
     private fun flushStagedUploadIfNeeded() {
-        val staged = stagedReload ?: return
-        stagedReload = null
-        uploadStaged(staged, 0)
+        stagedReload?.let { stagedReload = null; uploadStaged(it, 0) }
     }
 
-    private fun uploadStaged(staged: StagedReload, inferredEmitterCount: Int) {
+    private fun uploadStaged(s: StagedReload, inferred: Int) {
         if (VulkanContext.getCurrent() == null) return
-        val uploadStartNs = System.nanoTime()
-        val packing = PbrAtlasPacking.create(staged.atlasW, staged.atlasH, staged.maxMip, staged.footprints)
-        if (packing != null) {
-            val positioned = staged.pbrSprites.map { sprite ->
-                val pos = packing.positions[sprite.id]
-                if (pos != null) {
-                    PreparedPbrSprite(sprite.id, pos.x, pos.y, pos.padding, sprite.normalAo, sprite.material, sprite.animation)
-                } else sprite
-            }
-            atlas.upload(staged.atlasW, staged.atlasH, staged.maxMip, packing, positioned, staged.waitForRenderPearl)
-        }
+        val t0 = System.nanoTime()
+        val packing = PbrAtlasPacking.create(s.atlasW, s.atlasH, s.maxMip, s.footprints)
+        if (packing != null) atlas.upload(
+            s.atlasW, s.atlasH, s.maxMip, packing,
+            s.pbrSprites.map { sp ->
+                packing.positions[sp.id]?.let {
+                    PreparedPbrSprite(
+                        sp.id,
+                        it.x,
+                        it.y,
+                        it.padding,
+                        sp.normalAo,
+                        sp.material,
+                        sp.animation,
+                    )
+                } ?: sp
+            },
+            s.waitForRenderPearl,
+        )
         reloadRevision++
-        val uploadMs = (System.nanoTime() - uploadStartNs) / 1_000_000L
         logger.info(
-            "Single-pass ingested {} sprites ({} sparse PBR -> {}, vanilla {}x{}, {} authored + {} inferred emitters, {} relief, depth {} m) in {} ms scan + {} ms upload",
-            staged.spriteCount, staged.pbrSprites.size, packing?.let { "${it.width}x${it.height}" } ?: "none",
-            staged.atlasW, staged.atlasH, staged.authoredEmitterCount, inferredEmitterCount,
-            staged.reliefCount, String.format("%.3f", reliefDepth), staged.scanElapsedMs, uploadMs,
+            "Ingested {} sprites ({} PBR -> {}, {}x{}, {} authored + {} inferred, {} relief, depth {} m) in {} + {} ms",
+            s.spriteCount,
+            s.pbrSprites.size,
+            packing?.let { "${it.width}x${it.height}" } ?: "none",
+            s.atlasW,
+            s.atlasH,
+            s.authoredCount,
+            inferred,
+            s.reliefCount,
+            String.format("%.3f", reliefDepth),
+            s.scanMs,
+            (System.nanoTime() - t0) / 1_000_000L,
         )
     }
 
     @JvmStatic
     fun tick() {
-        animationTick++
-        if (java.lang.Boolean.getBoolean("lumina.profile.skipAtlasAnimation")) return
-        atlas.tick()
+        animationTick++; if (!java.lang.Boolean.getBoolean("lumina.profile.skipAtlasAnimation")) atlas.tick()
     }
 
     fun close() {
-        generation.incrementAndGet()
-        companionSpriteIds = null
-        companionFileIds = null
-        stagedReload = null
-        atlas.close()
-        Emission.clearAtlas()
-        animatedBounds = emptyList()
-        reliefSprites = ReliefSpriteTable.EMPTY
-        reliefDepth = DEFAULT_FALLBACK_RELIEF_DEPTH
-        reloadRevision++
-        clearGlassTranslucent = null
-        AtlasAlphaMask.current = AtlasAlphaMask.EMPTY
+        generation.incrementAndGet(); companionSpriteIds = null; companionFileIds = null; stagedReload = null
+        atlas.close(); Emission.clearAtlas(); animatedBounds = emptyList(); reliefSprites = ReliefSpriteTable.EMPTY
+        reliefDepth = DEFAULT_FALLBACK_RELIEF_DEPTH; clearGlassTranslucent = null; AtlasAlphaMask.current =
+            AtlasAlphaMask.EMPTY; reloadRevision++
     }
+
+    private fun ingestSprite(
+        resources: ResourceManager,
+        id: Identifier,
+        sp: TextureAtlasSprite,
+        maxMip: Int,
+        atlasW: Int,
+        atlasH: Int,
+        s: ScanScratch,
+        mip: IntArray,
+    ): ScanResult {
+        val fw = sp.contents().width()
+        val fh = sp.contents().height()
+        val (w, h) = loadSpritePixels(resources, id, sp, fw, fh, s)
+        val count = w * h
+        val alpha = ShortArray(fw * fh)
+        var translucent = false
+        var aIdx = 0
+        for (y in 0..<fh) for (x in 0..<fw) {
+            val a = if (w == fw && h == fh) (s.base[y * w + x] ushr 24) and 0xFF else frameOpacity(
+                x,
+                y,
+                fw,
+                fh,
+                w,
+                h,
+            ) { px, py -> s.base[py * w + px] }
+            if (a in 1..254) translucent = true; alpha[aIdx++] = a.toShort()
+        }
+        val water = id in waterIds
+        val (nSrc, sSrc) = if (!water && !mayHaveCompanion(resources, id)) null to null else loadCompanionPair(
+            resources,
+            id,
+            w,
+            h,
+            fw,
+            fh,
+        )
+        try {
+            if (nSrc == null && sSrc == null) return ScanResult(
+                id,
+                sp,
+                alpha,
+                translucent,
+                null,
+                ReliefAnalysis.NONE,
+                null,
+                null,
+                pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, null),
+            )
+            val anim = loadAnim(resources, id, h, fh)
+            var maxEm = 0
+            for (i in 0..<count) {
+                val x = i % w
+                val y = i / w
+                s.normal[i] =
+                    nSrc?.let { val p = it.image.getPixel(x, y); if (it.packed) p else LabPbrAdapter.packNormalAoArgb(p) }
+                        ?: DEFAULT_NORMAL_AO
+                val m =
+                    sSrc?.let { val p = it.image.getPixel(x, y); if (it.packed) p else LabPbrAdapter.packMaterialArgb(p, true) }
+                        ?: DEFAULT_MATERIAL
+                s.material[i] = m
+                val em = m ushr 8 and 255
+                if (em != EMISSION_UNMAPPED && em > maxEm) maxEm = em
+                s.weights[i] = if (sSrc != null && em != EMISSION_UNMAPPED) em / EMISSION_AUTHORED_MAX.toFloat() else 0f
+            }
+            neutralizeTransparentTexels(s.normal, s.material, s.base, count)
+            val nChain = buildRawMipChain(s.normal, w, h, fw, fh, maxMip, MaterialMips.NORMAL_AO, mip, nSrc == null, water)
+            val mChain = buildRawMipChain(s.material, w, h, fw, fh, maxMip, MaterialMips.LINEAR, mip, sSrc == null, false)
+            val relief = if (nSrc != null && !water) analyzeReliefSurface(s.normal, w, fw, fh) else ReliefAnalysis.NONE
+            val authPx = if (maxEm > 0) IntArray(fw * fh).also {
+                for (y in 0..<fh) s.base.copyInto(
+                    it,
+                    y * fw,
+                    y * w,
+                    y * w + fw,
+                )
+            } else null
+            val authW = if (maxEm > 0) FloatArray(fw * fh).also {
+                for (y in 0..<fh) s.weights.copyInto(
+                    it,
+                    y * fw,
+                    y * w,
+                    y * w + fw,
+                )
+            } else null
+            val pending =
+                if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, anim, s.material) else null
+            return ScanResult(
+                id,
+                sp,
+                alpha,
+                translucent,
+                PreparedPbrSprite(id, sp.x, sp.y, (sp.u0 * atlasW - sp.x).roundToInt(), nChain, mChain, anim),
+                relief,
+                authPx,
+                authW,
+                pending,
+            )
+        } finally {
+            nSrc?.close(); sSrc?.close()
+        }
+    }
+
+    private fun pendingOf(
+        res: ResourceManager,
+        id: Identifier,
+        sp: TextureAtlasSprite,
+        aw: Int,
+        ah: Int,
+        fw: Int,
+        fh: Int,
+        h: Int,
+        count: Int,
+        anim: AnimationMetadataSection?,
+        mat: IntArray? = null,
+    ) =
+        if (count > 0) (sp.u0 * aw).roundToInt().let { ax ->
+            PendingSprite(
+                sp,
+                ax,
+                (sp.v0 * ah).roundToInt(),
+                sp.x,
+                sp.y,
+                ax - sp.x,
+                fw,
+                fh,
+                anim ?: loadAnim(res, id, h, fh),
+                mat?.copyOf(count),
+            )
+        } else null
+
+    private fun loadSpritePixels(
+        res: ResourceManager,
+        id: Identifier,
+        sp: TextureAtlasSprite,
+        fw: Int,
+        fh: Int,
+        s: ScanScratch,
+    ): Pair<Int, Int> {
+        val orig = (sp.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
+        var fb: NativeImage? = null
+        val img = if (orig != null && !orig.isClosed) orig else (res.getResource(conv(id)).orElse(null)?.let { readImg(it, id) }
+            ?: NativeImage(fw, fh, true)).also { fb = it }
+        s.ensure(img.width * img.height)
+        try {
+            var i = 0; for (y in 0..<img.height) for (x in 0..<img.width) s.base[i++] = img.getPixel(x, y)
+        } finally {
+            fb?.close()
+        }
+        return img.width to img.height
+    }
+
+    private fun writeEmissionTexels(
+        dst: EmissionTexels,
+        ax: Int,
+        ay: Int,
+        sw: Int,
+        fw: Int,
+        fh: Int,
+        px: IntArray,
+        w: FloatArray,
+        authored: Boolean,
+    ) {
+        val flags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
+        for (y in 0..<fh) for (x in 0..<fw) {
+            val i = y * sw + x
+            val g = glowTexel(px[i], w[i])
+            dst.emission[ax + x, ay + y] =
+                flags or if (if (authored) g != 0 else w[i] > 0f && (px[i] ushr 24) > 0) ATLAS_EMISSION_LIT else 0
+            dst.glow[ax + x, ay + y] = g
+        }
+    }
+
+    private fun loadAnim(res: ResourceManager, id: Identifier, h: Int, fh: Int): AnimationMetadataSection? =
+        if (h <= fh) null else res.getResource(conv(id)).orElse(null)?.metadata()?.getSection(AnimationMetadataSection.TYPE)
+            ?.orElse(null)
+            ?.let {
+                if (it.interpolatedFrames()) AnimationMetadataSection(
+                    it.frames(),
+                    it.frameWidth(),
+                    it.frameHeight(),
+                    it.defaultFrameTime(),
+                    false,
+                ) else it
+            }
+
+    private fun buildRawMipChain(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        fw: Int,
+        fh: Int,
+        maxMip: Int,
+        kind: MaterialMips,
+        mip: IntArray,
+        constant: Boolean,
+        water: Boolean,
+    ): RawMipChain {
+        val frames = if (fh > 0) h / fh else 1
+        val single =
+            frames <= 1 || constant || (1..<frames).all { f -> (0..<fh).all { y -> (0..<fw).all { x -> pixels[(f * fh + y) * w + x] == pixels[y * w + x] } } }
+        val w0 = if (single) fw else w
+        val h0 = if (single) fh else h
+        val l0 = IntArray(w0 * h0).also { for (y in 0..<h0) pixels.copyInto(it, y * w0, y * w, y * w + w0) }
+        if (water && !constant) centerWaterNormalFrames(l0, w0, h0, fw, fh)
+        val levels = Array(maxMip + 1) { l0 }
+        val ws = IntArray(maxMip + 1) { w0 }
+        val hs = IntArray(maxMip + 1) { h0 }
+        for (lv in 1..maxMip) {
+            val src = levels[lv - 1]
+            val sw = ws[lv - 1]
+            val sh = hs[lv - 1]
+            val mw = maxOf(1, sw shr 1)
+            val mh = maxOf(1, sh shr 1)
+            levels[lv] = IntArray(mw * mh).also { out ->
+                if (constant) out.fill(l0[0]) else {
+                    for (y in 0..<mh) for (x in 0..<mw) {
+                        val r0 = (y shl 1) * sw
+                        val r1 = minOf((y shl 1) + 1, sh - 1) * sw
+                        val sx = x shl 1
+                        val sx1 = minOf(sx + 1, sw - 1)
+                        mip[0] = src[r0 + sx]; mip[1] = src[r0 + sx1]; mip[2] = src[r1 + sx]; mip[3] =
+                            src[r1 + sx1]; out[y * mw + x] = materialMipPixel(mip, kind)
+                    }
+                    if (water) centerWaterNormalFrames(out, mw, mh, maxOf(1, fw shr lv), maxOf(1, fh shr lv))
+                }
+            }; ws[lv] = mw; hs[lv] = mh
+        }
+        return RawMipChain(fw, fh, levels, ws, hs, single)
+    }
+
+    private fun loadCompanion(
+        res: ResourceManager,
+        id: Identifier,
+        suffix: String,
+        w: Int,
+        h: Int,
+        fw: Int,
+        fh: Int,
+    ): CompanionImage? {
+        val cid = id.withSuffix(suffix); if (companionFileIds?.let { cid !in it } == true) return null
+        val file = conv(cid)
+        return try {
+            companionResource(res, conv(id), file)?.open()?.use(NativeImage::read)?.let { img ->
+                fitCompanion(
+                    img,
+                    w,
+                    h,
+                    fw,
+                    fh,
+                    suffix == "_s",
+                ).also {
+                    if (it == null) logger.warn(
+                        "Ignoring LabPBR texture {}: {}x{} != {}x{}",
+                        file,
+                        img.width,
+                        img.height,
+                        w,
+                        h,
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            logger.warn("Ignoring unreadable LabPBR texture {}: {}", file, e.toString()); null
+        }
+    }
+
+    private fun readImg(res: Resource, id: Identifier): NativeImage? = try {
+        res.open().use(NativeImage::read)
+    } catch (e: IOException) {
+        logger.warn("Ignoring unreadable {}: {}", id, e.toString()); null
+    }
+
+    private fun companionResource(res: ResourceManager, baseFile: Identifier, file: Identifier): Resource? {
+        val stack = res.getResourceStack(file); if (stack.isEmpty()) return null
+        val basePack = res.getResource(baseFile).orElse(null)?.sourcePackId()
+        return stack.firstOrNull { it.sourcePackId() == basePack } ?: res.getResource(file).orElse(null)
+            ?.takeUnless { c -> res.getResourceStack(baseFile).any { it.sourcePackId() == c.sourcePackId() } }
+    }
+
+    private fun fitCompanion(img: NativeImage, w: Int, h: Int, fw: Int, fh: Int, isSpec: Boolean): CompanionImage? {
+        if (img.width == w && img.height == h) return CompanionImage(img, false)
+        try {
+            if (fw % img.width == 0 && fh % img.height == 0 && w % fw == 0 && h % fh == 0) {
+                return CompanionImage(
+                    NativeImage(w, h, false).also { out ->
+                        for (y in 0..<h) for (x in 0..<w) out.setPixel(
+                            x,
+                            y,
+                            img.getPixel((x % fw) * img.width / fw, (y % fh) * img.height / fh),
+                        )
+                    },
+                    false,
+                )
+            }
+            val ss = img.width / w; if (img.width % w == 0 && ss > 1 && img.height == ss * h) return CompanionImage(
+                downsample(
+                    img,
+                    ss,
+                    w,
+                    h,
+                    isSpec,
+                ),
+                true,
+            )
+            val fs = img.width / fw; if (img.width % fw == 0 && fs > 1 && img.height == fs * fh && w % fw == 0 && h % fh == 0) {
+                downsample(img, fs, fw, fh, isSpec).use { f ->
+                    return CompanionImage(
+                        NativeImage(
+                            w,
+                            h,
+                            false,
+                        ).also { t -> for (y in 0..<h) for (x in 0..<w) t.setPixel(x, y, f.getPixel(x % fw, y % fh)) },
+                        true,
+                    )
+                }
+            }
+            return null
+        } finally {
+            img.close()
+        }
+    }
+
+    private fun downsample(src: NativeImage, scale: Int, w: Int, h: Int, isSpec: Boolean): NativeImage =
+        NativeImage(w, h, false).also { out ->
+            val px = IntArray(scale * scale)
+            for (y in 0..<h) for (x in 0..<w) {
+                for (i in px.indices) px[i] = src.getPixel(x * scale + i % scale, y * scale + i / scale)
+                    .let { if (isSpec) LabPbrAdapter.packMaterialArgb(it, true) else LabPbrAdapter.packNormalAoArgb(it) }
+                out.setPixel(x, y, materialMipPixel(px, if (isSpec) MaterialMips.LINEAR else MaterialMips.NORMAL_AO))
+            }
+        }
+
+    private class PendingSprite(
+        val sprite: TextureAtlasSprite,
+        val ax: Int,
+        val ay: Int,
+        val x: Int,
+        val y: Int,
+        val pad: Int,
+        val fw: Int,
+        val fh: Int,
+        val anim: AnimationMetadataSection?,
+        val matPixels: IntArray?,
+        var pbrIndex: Int = -1,
+    )
+
+    private class ScanResult(
+        val id: Identifier,
+        val sp: TextureAtlasSprite,
+        val alpha: ShortArray,
+        val translucent: Boolean,
+        val pbr: PreparedPbrSprite?,
+        val relief: ReliefAnalysis,
+        val authPx: IntArray?,
+        val authW: FloatArray?,
+        val pending: PendingSprite?,
+    )
 
     private class StagedReload(
         val resources: ResourceManager,
@@ -312,528 +655,23 @@ object BlockAtlasIngest {
         val maxMip: Int,
         val pbrSprites: ArrayList<PreparedPbrSprite>,
         val footprints: ArrayList<PbrSpriteFootprint>,
-        val authoredEmitterCount: Int,
-        val emissionPixels: EmissionTexels,
-        val pendingVanilla: HashMap<Identifier, PendingVanillaSprite>,
+        val authoredCount: Int,
+        val emission: EmissionTexels,
+        val pending: HashMap<Identifier, PendingSprite>,
         val reliefCount: Int,
-        val scanElapsedMs: Long,
+        val scanMs: Long,
         val waitForRenderPearl: () -> Unit,
     )
 
-    private class PendingVanillaSprite(
-        val sprite: TextureAtlasSprite,
-        val atlasX: Int, val atlasY: Int,
-        val x: Int, val y: Int, val padding: Int,
-        val frameWidth: Int, val frameHeight: Int,
-        val animation: AnimationMetadataSection?,
-        val materialPixels: IntArray?,
-        var pbrIndex: Int = -1,
-    )
-
-    private class AuthoredEmissionFrame(
-        val width: Int,
-        val height: Int,
-        val pixels: IntArray,
-        val weights: FloatArray,
-    )
-
-    private class ScanResult(
-        val id: Identifier,
-        val baseSprite: TextureAtlasSprite,
-        val alpha: ShortArray,
-        val translucentAlpha: Boolean,
-        val pbr: PreparedPbrSprite?,
-        val relief: ReliefAnalysis,
-        val authoredEmission: AuthoredEmissionFrame?,
-        val pendingVanilla: PendingVanillaSprite?,
-    )
-
-    private fun pendingVanillaOf(
-        resources: ResourceManager, id: Identifier, baseSprite: TextureAtlasSprite,
-        atlasW: Int, atlasH: Int, fw: Int, fh: Int, height: Int,
-        pixelCount: Int, anim: AnimationMetadataSection?,
-        materialPixels: IntArray? = null,
-    ): PendingVanillaSprite? = if (pixelCount > 0) {
-        val atlasX = (baseSprite.u0 * atlasW).roundToInt()
-        val atlasY = (baseSprite.v0 * atlasH).roundToInt()
-        val padding = atlasX - baseSprite.x
-        PendingVanillaSprite(
-            baseSprite,
-            atlasX, atlasY,
-            baseSprite.x, baseSprite.y, padding,
-            fw, fh,
-            anim ?: loadAnimationMetadata(resources, id, height, fh),
-            materialPixels?.copyOf(pixelCount),
-        )
-    } else null
-
-    private fun captureAuthoredEmissionFrame(
-        pixels: IntArray, weights: FloatArray, sheetW: Int, fw: Int, fh: Int,
-    ): AuthoredEmissionFrame {
-        val framePixels = IntArray(fw * fh)
-        val frameWeights = FloatArray(fw * fh)
-        for (y in 0..<fh) {
-            val src = y * sheetW
-            val dst = y * fw
-            pixels.copyInto(framePixels, dst, src, src + fw)
-            weights.copyInto(frameWeights, dst, src, src + fw)
-        }
-        return AuthoredEmissionFrame(fw, fh, framePixels, frameWeights)
-    }
-
-    private fun loadSpritePixels(
-        resources: ResourceManager, id: Identifier, baseSprite: TextureAtlasSprite,
-        fw: Int, fh: Int, scratch: TranslationScratch,
-    ): Pair<Int, Int> {
-        val original = (baseSprite.contents() as? SpriteContentsAccessor)?.`lumina$getOriginalImage`()
-        val width: Int
-        val height: Int
-        var fallbackBase: NativeImage? = null
-        val baseImage = if (original != null && !original.isClosed) {
-            width = original.width; height = original.height; original
-        } else {
-            val resource = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
-            val img = resource?.let { readImage(it, id) } ?: NativeImage(fw, fh, true)
-            width = img.width; height = img.height; fallbackBase = img; img
-        }
-        val pixelCount = width * height
-        scratch.ensureCapacity(pixelCount)
-        val basePixels = scratch.base
-        try {
-            var idx = 0
-            for (y in 0..<height) for (x in 0..<width) basePixels[idx++] = baseImage.getPixel(x, y)
-        } finally {
-            fallbackBase?.close()
-        }
-        return width to height
-    }
-
-    private fun ingestSprite(
-        resources: ResourceManager, id: Identifier, baseSprite: TextureAtlasSprite,
-        maxMip: Int, atlasW: Int, atlasH: Int,
-        scratch: TranslationScratch, mipScratch: IntArray,
-    ): ScanResult {
-        val base = baseSprite.contents()
-        val fw = base.width()
-        val fh = base.height()
-        val (width, height) = loadSpritePixels(resources, id, baseSprite, fw, fh, scratch)
-        val pixelCount = width * height
-        val basePixels = scratch.base
-        val alpha = ShortArray(fw * fh)
-        var translucentAlpha = false
-        val singleFrame = width == fw && height == fh
-        var aIdx = 0
-        for (y in 0..<fh) for (x in 0..<fw) {
-            val a = if (singleFrame) (basePixels[y * width + x] ushr 24) and 0xFF
-            else frameOpacity(x, y, fw, fh, width, height) { px, py -> basePixels[py * width + px] }
-            if (a in 1..254) translucentAlpha = true
-            alpha[aIdx++] = a.toShort()
-        }
-
-        val water = isWaterSprite(id)
-        if (!water && !mayHaveCompanion(resources, id)) {
-            val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, null)
-            return ScanResult(id, baseSprite, alpha, translucentAlpha, null, ReliefAnalysis.NONE, null, pending)
-        }
-
-        return withCompanions(resources, id, width, height, fw, fh) { normalSource, specularSource ->
-            if (normalSource == null && specularSource == null) {
-                val pending = pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, null)
-                return@withCompanions ScanResult(id, baseSprite, alpha, translucentAlpha, null, ReliefAnalysis.NONE, null, pending)
+    private class ScanScratch {
+        var base = IntArray(0)
+        var normal = IntArray(0)
+        var material = IntArray(0)
+        var weights = FloatArray(0)
+        fun ensure(n: Int) {
+            if (base.size < n) {
+                base = IntArray(n); normal = IntArray(n); material = IntArray(n); weights = FloatArray(n)
             }
-            val anim = loadAnimationMetadata(resources, id, height, fh)
-            val normalPixels = scratch.normal
-            val materialPixels = scratch.material
-            val pbrWeights = scratch.emissionWeights
-            val authoredPbr = translateTexels(width, pixelCount, normalSource, specularSource, basePixels, normalPixels, materialPixels, pbrWeights) > 0
-            val normalChain = buildRawMipChain(normalPixels, width, height, fw, fh, maxMip, MaterialMips.NORMAL_AO, mipScratch, normalSource == null, water)
-            val materialChain = buildRawMipChain(materialPixels, width, height, fw, fh, maxMip, MaterialMips.LINEAR, mipScratch, specularSource == null, false)
-            val relief = if (normalSource != null && !water) analyzeReliefSurface(normalPixels, width, fw, fh) else ReliefAnalysis.NONE
-            val authoredEm = if (authoredPbr) captureAuthoredEmissionFrame(basePixels, pbrWeights, width, fw, fh) else null
-            val pending = if (!authoredPbr) {
-                pendingVanillaOf(resources, id, baseSprite, atlasW, atlasH, fw, fh, height, pixelCount, anim, materialPixels)
-            } else null
-            val pbr = PreparedPbrSprite(
-                id, baseSprite.x, baseSprite.y, (baseSprite.u0 * atlasW - baseSprite.x).roundToInt(),
-                normalChain, materialChain, anim,
-            )
-            ScanResult(id, baseSprite, alpha, translucentAlpha, pbr, relief, authoredEm, pending)
-        }
-    }
-
-    private fun writeEmissionTexels(
-        destination: EmissionTexels,
-        atlasX: Int, atlasY: Int,
-        sheetW: Int, fw: Int, fh: Int,
-        pixels: IntArray, weights: FloatArray,
-        authored: Boolean,
-    ) {
-        val baseFlags = if (authored) ATLAS_EMISSION_MASKED or ATLAS_EMISSION_AUTHORED else ATLAS_EMISSION_MASKED
-        for (y in 0..<fh) {
-            val srcRow = y * sheetW
-            val dstY = atlasY + y
-            for (x in 0..<fw) {
-                val srcIdx = srcRow + x
-                val argb = pixels[srcIdx]
-                val glow = glowTexel(argb, weights[srcIdx])
-                val lit = if (authored) glow != 0 else weights[srcIdx] > 0f && (argb ushr 24) > 0
-                destination.emission[atlasX + x, dstY] = baseFlags or (if (lit) ATLAS_EMISSION_LIT else 0)
-                destination.glow[atlasX + x, dstY] = glow
-            }
-        }
-    }
-
-    private fun loadAnimationMetadata(resources: ResourceManager, id: Identifier, height: Int, frameHeight: Int): AnimationMetadataSection? {
-        if (height <= frameHeight) return null
-        val raw = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)).orElse(null)
-            ?.metadata()?.getSection(AnimationMetadataSection.TYPE)?.orElse(null) ?: return null
-        return if (raw.interpolatedFrames()) {
-            AnimationMetadataSection(raw.frames(), raw.frameWidth(), raw.frameHeight(), raw.defaultFrameTime(), false)
-        } else raw
-    }
-
-    private fun areAllFramesIdentical(pixels: IntArray, stride: Int, frameWidth: Int, frameHeight: Int, frameCount: Int): Boolean {
-        if (frameCount <= 1) return true
-        for (frame in 1..<frameCount) {
-            val frameBase = frame * frameHeight * stride
-            for (y in 0..<frameHeight) {
-                val row0 = y * stride
-                val rowF = frameBase + row0
-                for (x in 0..<frameWidth) if (pixels[rowF + x] != pixels[row0 + x]) return false
-            }
-        }
-        return true
-    }
-
-    private fun buildRawMipChain(
-        pixels: IntArray, width: Int, height: Int, frameWidth: Int, frameHeight: Int,
-        maxMip: Int, kind: MaterialMips, mipScratch: IntArray, constant: Boolean, waterNormal: Boolean,
-    ): RawMipChain {
-        val frameCount = if (frameHeight > 0) height / frameHeight else 1
-        val singleFrame = frameCount <= 1 || constant || areAllFramesIdentical(pixels, width, frameWidth, frameHeight, frameCount)
-        val outW0 = if (singleFrame) frameWidth else width
-        val outH0 = if (singleFrame) frameHeight else height
-        val level0 = IntArray(outW0 * outH0)
-        for (y in 0..<outH0) pixels.copyInto(level0, y * outW0, y * width, y * width + outW0)
-        if (waterNormal && !constant) centerWaterNormalFrames(level0, outW0, outH0, frameWidth, frameHeight)
-
-        val levelCount = maxMip + 1
-        val levels = arrayOfNulls<IntArray>(levelCount)
-        val widths = IntArray(levelCount)
-        val heights = IntArray(levelCount)
-        levels[0] = level0; widths[0] = outW0; heights[0] = outH0
-        val constantPixel = if (constant) level0[0] else 0
-        for (level in 1..maxMip) {
-            val src = levels[level - 1]!!
-            val srcW = widths[level - 1]
-            val outW = maxOf(1, srcW shr 1)
-            val outH = maxOf(1, heights[level - 1] shr 1)
-            val out = IntArray(outW * outH)
-            if (constant) {
-                out.fill(constantPixel)
-            } else {
-                for (y in 0..<outH) {
-                    val sy = y shl 1
-                    val r0 = sy * srcW
-                    val r1 = minOf(sy + 1, heights[level - 1] - 1) * srcW
-                    for (x in 0..<outW) {
-                        val sx = x shl 1
-                        val sx1 = minOf(sx + 1, srcW - 1)
-                        mipScratch[0] = src[r0 + sx]; mipScratch[1] = src[r0 + sx1]
-                        mipScratch[2] = src[r1 + sx]; mipScratch[3] = src[r1 + sx1]
-                        out[y * outW + x] = materialMipPixel(mipScratch, kind)
-                    }
-                }
-                if (waterNormal) {
-                    centerWaterNormalFrames(out, outW, outH, maxOf(1, frameWidth shr level), maxOf(1, frameHeight shr level))
-                }
-            }
-            levels[level] = out; widths[level] = outW; heights[level] = outH
-        }
-        return RawMipChain(frameWidth, frameHeight, levels.requireNoNulls(), widths, heights, singleFrame)
-    }
-
-    internal class FeatureMaterialImages(
-        val width: Int, val height: Int,
-        val normalAoClearArgb: Int, val materialClearArgb: Int,
-        val normalAoPatches: List<Rgba8Patch>, val materialPatches: List<Rgba8Patch>,
-    )
-
-    private class FeatureSpriteSpec(val id: Identifier, val x: Int, val y: Int, val frameWidth: Int, val frameHeight: Int)
-    private class FeatureMaterialRequest(val width: Int, val height: Int, val sprites: List<FeatureSpriteSpec>)
-
-    internal fun prepareFeatureMaterialTask(
-        resources: ResourceManager, location: Identifier, texture: AbstractTexture,
-    ): (() -> FeatureMaterialImages?)? {
-        val view = texture.textureView
-        val request = captureFeatureRequest(resources, location, texture, view.getWidth(0), view.getHeight(0)) ?: return null
-        val epoch = generation.get()
-        return { translateFeatureRequest(resources, request, epoch) }
-    }
-
-    private fun captureFeatureRequest(
-        resources: ResourceManager, location: Identifier, texture: AbstractTexture, width: Int, height: Int,
-    ): FeatureMaterialRequest? {
-        if (width <= 0 || height <= 0) return null
-        val sprites = if (texture is TextureAtlas) {
-            buildList {
-                for (sprite in (texture as DynamicTextureAtlasAccessor).`lumina$getSprites`()) {
-                    val id = sprite.contents().name()
-                    if (!mayHaveCompanion(resources, id)) continue
-                    add(FeatureSpriteSpec(id, (sprite.u0 * width).roundToInt(), (sprite.v0 * height).roundToInt(), sprite.contents().width(), sprite.contents().height()))
-                }
-            }
-        } else {
-            val converter = SpriteSource.TEXTURE_ID_CONVERTER
-            if (!converter.matches(location)) return null
-            val id = converter.fileToId(location)
-            if (!mayHaveCompanion(resources, id)) return null
-            listOf(FeatureSpriteSpec(id, 0, 0, width, height))
-        }
-        return if (sprites.isEmpty()) null else FeatureMaterialRequest(width, height, sprites)
-    }
-
-    private fun translateFeatureRequest(
-        resources: ResourceManager, request: FeatureMaterialRequest, expectedEpoch: Long,
-    ): FeatureMaterialImages? {
-        val normalPatches = ArrayList<Rgba8Patch>(request.sprites.size)
-        val materialPatches = ArrayList<Rgba8Patch>(request.sprites.size)
-        val scratch = TranslationScratch()
-        for (spec in request.sprites) {
-            if (generation.get() != expectedEpoch) return null
-            translateFeaturePatch(resources, spec, request.width, request.height, scratch)?.let { (normal, material) ->
-                normalPatches.add(normal); materialPatches.add(material)
-            }
-        }
-        if (normalPatches.isEmpty() || generation.get() != expectedEpoch) return null
-        return FeatureMaterialImages(request.width, request.height, DEFAULT_NORMAL_AO, defaultMaterialPixel, normalPatches, materialPatches)
-    }
-
-    private fun translateFeaturePatch(
-        resources: ResourceManager, spec: FeatureSpriteSpec, atlasWidth: Int, atlasHeight: Int, scratch: TranslationScratch,
-    ): Pair<Rgba8Patch, Rgba8Patch>? {
-        val baseFile = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(spec.id)
-        val baseImage = resources.getResource(baseFile).orElse(null)?.let { readImage(it, baseFile) }
-        val width = baseImage?.width ?: spec.frameWidth
-        val height = baseImage?.height ?: spec.frameHeight
-        val fw = if (spec.frameWidth > 0) spec.frameWidth.coerceAtMost(width) else width
-        val fh = if (spec.frameHeight > 0) spec.frameHeight.coerceAtMost(height) else height
-        val x0 = maxOf(0, spec.x); val x1 = minOf(atlasWidth, spec.x + fw)
-        val y0 = maxOf(0, spec.y); val y1 = minOf(atlasHeight, spec.y + fh)
-        val framePixels = fw * fh
-        if (framePixels <= 0 || x0 >= x1 || y0 >= y1) {
-            baseImage?.close()
-            return null
-        }
-        try {
-            return withCompanions(resources, spec.id, width, height, fw, fh) { normalSource, specularSource ->
-                if (normalSource == null && specularSource == null) return@withCompanions null
-                scratch.ensureCapacity(framePixels)
-                val basePixels = scratch.base
-                if (baseImage != null) for (i in 0..<framePixels) basePixels[i] = baseImage.getPixel(i % fw, i / fw)
-                else basePixels.fill(-1, 0, framePixels)
-                val maxEmission = translateTexels(fw, framePixels, normalSource, specularSource, basePixels, scratch.normal, scratch.material, null)
-                if (maxEmission == 0) for (i in 0..<framePixels) scratch.material[i] = unmappedEmissionPixel(scratch.material[i])
-                val outW = x1 - x0; val outH = y1 - y0
-                Rgba8Patch(x0, y0, outW, outH, argbToRgba(scratch.normal, fw, x0 - spec.x, y0 - spec.y, outW, outH)) to
-                    Rgba8Patch(x0, y0, outW, outH, argbToRgba(scratch.material, fw, x0 - spec.x, y0 - spec.y, outW, outH))
-            }
-        } catch (failure: Throwable) {
-            logger.warn("Unable to translate PBR texture {}; using defaults", spec.id, failure)
-            return null
-        } finally {
-            baseImage?.close()
-        }
-    }
-
-    private fun argbToRgba(pixels: IntArray, stride: Int, srcX: Int, srcY: Int, width: Int, height: Int): ByteArray {
-        val rgba = ByteArray(width * height * Int.SIZE_BYTES)
-        var out = 0
-        for (y in 0..<height) {
-            val row = (srcY + y) * stride + srcX
-            for (x in 0..<width) {
-                val pixel = pixels[row + x]
-                rgba[out++] = (pixel ushr 16).toByte()
-                rgba[out++] = (pixel ushr 8).toByte()
-                rgba[out++] = pixel.toByte()
-                rgba[out++] = (pixel ushr 24).toByte()
-            }
-        }
-        return rgba
-    }
-
-    private fun translateTexels(
-        width: Int, pixelCount: Int, normalSource: NativeImage?, specularSource: NativeImage?,
-        basePixels: IntArray, normalOut: IntArray, materialOut: IntArray, pbrWeights: FloatArray?,
-    ): Int {
-        var maxEmission = 0
-        for (index in 0..<pixelCount) {
-            val x = index % width; val y = index / width
-            normalOut[index] = if (normalSource != null) LabPbrAdapter.packNormalAoArgb(normalSource.getPixel(x, y)) else DEFAULT_NORMAL_AO
-            val specArgb = if (specularSource != null) specularSource.getPixel(x, y) else 0
-            val mat = LabPbrAdapter.packMaterialArgb(specArgb, specularSource != null)
-            materialOut[index] = mat
-            val emissionByte = mat shr 8 and 255
-            if (emissionByte != EMISSION_UNMAPPED && emissionByte > maxEmission) maxEmission = emissionByte
-            if (pbrWeights != null) {
-                pbrWeights[index] = if (specularSource != null && emissionByte != EMISSION_UNMAPPED) {
-                    emissionByte / EMISSION_AUTHORED_MAX.toFloat()
-                } else 0f
-            }
-        }
-        neutralizeTransparentTexels(normalOut, materialOut, basePixels, pixelCount)
-        return maxEmission
-    }
-
-    private inline fun <R> withCompanions(
-        resources: ResourceManager, id: Identifier, width: Int, height: Int, fw: Int, fh: Int,
-        translate: (normal: NativeImage?, specular: NativeImage?) -> R,
-    ): R {
-        val normal = loadCompanion(resources, id, "_n", width, height, fw, fh)
-        val specular = loadCompanion(resources, id, "_s", width, height, fw, fh)
-        try {
-            return translate(normal, specular)
-        } finally {
-            normal?.close(); specular?.close()
-        }
-    }
-
-    private fun loadCompanion(
-        resources: ResourceManager, id: Identifier, suffix: String, width: Int, height: Int, fw: Int, fh: Int,
-    ): NativeImage? {
-        val companionId = id.withSuffix(suffix)
-        val indexedFiles = companionFileIds
-        if (indexedFiles != null && companionId !in indexedFiles) return null
-        val file = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(companionId)
-        return try {
-            val resource = companionResource(resources, SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id), file) ?: return null
-            val image = resource.open().use(NativeImage::read)
-            val (iw, ih) = image.width to image.height
-            fitCompanion(image, width, height, fw, fh, isSpecular = suffix == "_s").also {
-                if (it == null) logger.warn("Ignoring LabPBR texture {}: {}x{} does not fit {}x{}", file, iw, ih, width, height)
-            }
-        } catch (failure: Exception) {
-            logger.warn("Ignoring unreadable LabPBR texture {}: {}", file, failure.toString())
-            null
-        }
-    }
-
-    private fun readImage(resource: Resource, id: Identifier): NativeImage? = try {
-        resource.open().use(NativeImage::read)
-    } catch (failure: IOException) {
-        logger.warn("Ignoring unreadable texture {}: {}", id, failure.toString())
-        null
-    }
-
-    private fun companionResource(resources: ResourceManager, baseFile: Identifier, file: Identifier): Resource? {
-        val companions = resources.getResourceStack(file)
-        if (companions.isEmpty()) return null
-        val basePack = resources.getResource(baseFile).orElse(null)?.sourcePackId()
-        companions.firstOrNull { it.sourcePackId() == basePack }?.let { return it }
-        val top = resources.getResource(file).orElse(null) ?: return null
-        return top.takeUnless { c -> resources.getResourceStack(baseFile).any { it.sourcePackId() == c.sourcePackId() } }
-    }
-
-    private fun fitCompanion(image: NativeImage, width: Int, height: Int, fw: Int, fh: Int, isSpecular: Boolean): NativeImage? {
-        if (image.width == width && image.height == height) return image
-        try {
-            if (fw % image.width == 0 && fh % image.height == 0 && width % fw == 0 && height % fh == 0) {
-                val repeated = NativeImage(width, height, false)
-                for (y in 0..<height) for (x in 0..<width) {
-                    repeated.setPixel(x, y, image.getPixel((x % fw) * image.width / fw, (y % fh) * image.height / fh))
-                }
-                return repeated
-            }
-            val sheetScale = image.width / width
-            if (image.width % width == 0 && sheetScale > 1 && image.height == sheetScale * height) {
-                return downsampleBlocks(image, sheetScale, width, height, isSpecular)
-            }
-            val frameScale = image.width / fw
-            if (image.width % fw == 0 && frameScale > 1 && image.height == frameScale * fh && width % fw == 0 && height % fh == 0) {
-                val frame = downsampleBlocks(image, frameScale, fw, fh, isSpecular)
-                try {
-                    val tiled = NativeImage(width, height, false)
-                    for (y in 0..<height) for (x in 0..<width) tiled.setPixel(x, y, frame.getPixel(x % fw, y % fh))
-                    return tiled
-                } finally {
-                    frame.close()
-                }
-            }
-            return null
-        } finally {
-            image.close()
-        }
-    }
-
-    private fun downsampleBlocks(source: NativeImage, scale: Int, width: Int, height: Int, isSpecular: Boolean): NativeImage {
-        val output = NativeImage(width, height, false)
-        val pixels = IntArray(scale * scale)
-        for (y in 0..<height) for (x in 0..<width) {
-            for (i in pixels.indices) {
-                val raw = source.getPixel(x * scale + i % scale, y * scale + i / scale)
-                pixels[i] = if (isSpecular) LabPbrAdapter.packMaterialArgb(raw, hasSpec = true) else LabPbrAdapter.packNormalAoArgb(raw)
-            }
-            output.setPixel(x, y, materialMipPixel(pixels, if (isSpecular) MaterialMips.LINEAR else MaterialMips.NORMAL_AO))
-        }
-        return output
-    }
-
-    private class CompanionIndex(val baseIds: Set<Identifier>, val fileIds: Set<Identifier>)
-
-    private fun indexCompanionSprites(resources: ResourceManager): CompanionIndex {
-        val converter = SpriteSource.TEXTURE_ID_CONVERTER
-        val baseIds = HashSet<Identifier>()
-        val fileIds = HashSet<Identifier>()
-        for (file in resources.listResources("textures") { it.path.endsWith("_n.png") || it.path.endsWith("_s.png") }.keys) {
-            if (!converter.matches(file)) continue
-            val id = converter.fileToId(file)
-            if (id.path.endsWith("_n") || id.path.endsWith("_s")) {
-                fileIds.add(id)
-                baseIds.add(Identifier.fromNamespaceAndPath(id.namespace, id.path.dropLast(2)))
-            }
-        }
-        return CompanionIndex(baseIds, fileIds)
-    }
-
-    private fun mayHaveCompanion(resources: ResourceManager, id: Identifier): Boolean =
-        companionSpriteIds?.let { id in it } ?: (hasResource(resources, id, id.withSuffix("_n")) || hasResource(resources, id, id.withSuffix("_s")))
-
-    private fun hasResource(resources: ResourceManager, base: Identifier, other: Identifier): Boolean {
-        val converter = SpriteSource.TEXTURE_ID_CONVERTER
-        return companionResource(resources, converter.idToFile(base), converter.idToFile(other)) != null
-    }
-
-    private fun isWaterSprite(id: Identifier): Boolean =
-        id == waterStillId || id == waterFlowId || id == waterOverlayId
-
-    private val DEFAULT_NORMAL_AO = argb(255, 128, 128, 255)
-    private val DEFAULT_MATERIAL: Int = LabPbrAdapter.packMaterialArgb(0, hasSpec = false)
-    private val defaultMaterialPixel: Int = unmappedEmissionPixel(DEFAULT_MATERIAL)
-
-    internal fun applyInferredEmissionToMaterial(
-        baseMaterialPixels: IntArray?,
-        weights: FloatArray,
-        pixelCount: Int = weights.size,
-        out: IntArray = IntArray(pixelCount),
-    ): IntArray {
-        val defaultMat = DEFAULT_MATERIAL
-        for (i in 0..<pixelCount) {
-            val mat = baseMaterialPixels?.get(i) ?: defaultMat
-            out[i] = withEmissionByte(mat, encodeEmissionByte(weights[i]))
-        }
-        return out
-    }
-
-    private class TranslationScratch {
-        var base = IntArray(0); private set
-        var normal = IntArray(0); private set
-        var material = IntArray(0); private set
-        var emissionWeights = FloatArray(0); private set
-
-        fun ensureCapacity(pixelCount: Int) {
-            if (base.size >= pixelCount) return
-            normal = IntArray(pixelCount); material = IntArray(pixelCount)
-            emissionWeights = FloatArray(pixelCount); base = IntArray(pixelCount)
         }
     }
 }

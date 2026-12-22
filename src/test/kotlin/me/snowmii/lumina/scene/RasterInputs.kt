@@ -1,6 +1,6 @@
 package me.snowmii.lumina.scene
 
-import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory

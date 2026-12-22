@@ -1,4 +1,4 @@
-package me.snowmii.lumina.engine.water
+package me.snowmii.lumina.water
 
 import kotlin.math.PI
 import kotlin.math.abs

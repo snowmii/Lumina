@@ -61,10 +61,18 @@ internal object WindowsHdrDisplay {
     private val dxgi by lazy { runCatching { SymbolLookup.libraryLookup("dxgi.dll", Arena.global()) }.getOrNull() }
 
     private val monitorFromWindow by lazy {
-        downcall(user32, "MonitorFromWindow", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT))
+        downcall(
+            user32,
+            "MonitorFromWindow",
+            FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT),
+        )
     }
     private val getMonitorInfoW by lazy {
-        downcall(user32, "GetMonitorInfoW", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+        downcall(
+            user32,
+            "GetMonitorInfoW",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+        )
     }
     private val getDisplayConfigBufferSizes by lazy {
         downcall(
@@ -92,7 +100,11 @@ internal object WindowsHdrDisplay {
         downcall(user32, "DisplayConfigGetDeviceInfo", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
     }
     private val createDxgiFactory1 by lazy {
-        downcall(dxgi, "CreateDXGIFactory1", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+        downcall(
+            dxgi,
+            "CreateDXGIFactory1",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+        )
     }
 
     fun queryForSdlWindow(sdlWindowHandle: Long): WindowsHdrMetrics? {
@@ -177,7 +189,14 @@ internal object WindowsHdrDisplay {
                 val srcId = paths.get(ValueLayout.JAVA_INT, base + PATH_SOURCE_ID_OFFSET)
 
                 sourceReq.fill(0)
-                writeHeader(sourceReq, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, SOURCE_NAME_SIZE.toInt(), srcAdapterLow, srcAdapterHigh, srcId)
+                writeHeader(
+                    sourceReq,
+                    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    SOURCE_NAME_SIZE.toInt(),
+                    srcAdapterLow,
+                    srcAdapterHigh,
+                    srcId,
+                )
                 if ((getDeviceInfo.invokeExact(sourceReq) as Int) != 0) continue
                 val gdiName = readWideString(sourceReq, 20L, 32)
                 if (!gdiName.equals(deviceName, ignoreCase = true)) continue
@@ -187,7 +206,14 @@ internal object WindowsHdrDisplay {
                 val tgtId = paths.get(ValueLayout.JAVA_INT, base + PATH_TARGET_ID_OFFSET)
 
                 val advReq = arena.allocate(ADVANCED_COLOR_INFO_SIZE, 4L)
-                writeHeader(advReq, DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, ADVANCED_COLOR_INFO_SIZE.toInt(), tgtAdapterLow, tgtAdapterHigh, tgtId)
+                writeHeader(
+                    advReq,
+                    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                    ADVANCED_COLOR_INFO_SIZE.toInt(),
+                    tgtAdapterLow,
+                    tgtAdapterHigh,
+                    tgtId,
+                )
                 val hdrEnabled = if ((getDeviceInfo.invokeExact(advReq) as Int) == 0) {
                     (advReq.get(ValueLayout.JAVA_INT, 20L) and 0x2) != 0
                 } else {
@@ -195,7 +221,14 @@ internal object WindowsHdrDisplay {
                 }
 
                 val sdrReq = arena.allocate(SDR_WHITE_LEVEL_SIZE, 4L)
-                writeHeader(sdrReq, DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, SDR_WHITE_LEVEL_SIZE.toInt(), tgtAdapterLow, tgtAdapterHigh, tgtId)
+                writeHeader(
+                    sdrReq,
+                    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                    SDR_WHITE_LEVEL_SIZE.toInt(),
+                    tgtAdapterLow,
+                    tgtAdapterHigh,
+                    tgtId,
+                )
                 val paperWhite = if ((getDeviceInfo.invokeExact(sdrReq) as Int) == 0) {
                     val raw = Integer.toUnsignedLong(sdrReq.get(ValueLayout.JAVA_INT, 20L))
                     if (raw > 0L) (raw.toDouble() / 1000.0 * 80.0).toFloat() else DEFAULT_PAPER_WHITE_NITS
@@ -236,7 +269,12 @@ internal object WindowsHdrDisplay {
                         val enumOutputs = comMethod(
                             adapter,
                             VTABLE_ENUM_OUTPUTS,
-                            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS),
+                            FunctionDescriptor.of(
+                                ValueLayout.JAVA_INT,
+                                ValueLayout.ADDRESS,
+                                ValueLayout.JAVA_INT,
+                                ValueLayout.ADDRESS,
+                            ),
                         )
                         var outputIndex = 0
                         while ((enumOutputs.invokeExact(adapter, outputIndex++, outputSlot) as Int) >= 0) {
@@ -246,7 +284,12 @@ internal object WindowsHdrDisplay {
                                 val qi = comMethod(
                                     output,
                                     VTABLE_QUERY_INTERFACE,
-                                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS),
+                                    FunctionDescriptor.of(
+                                        ValueLayout.JAVA_INT,
+                                        ValueLayout.ADDRESS,
+                                        ValueLayout.ADDRESS,
+                                        ValueLayout.ADDRESS,
+                                    ),
                                 )
                                 if ((qi.invokeExact(output, iidOutput6, output6Slot) as Int) < 0) continue
                                 val output6 = output6Slot.get(ValueLayout.ADDRESS, 0L)
@@ -320,7 +363,8 @@ internal object WindowsHdrDisplay {
         seg.set(ValueLayout.JAVA_INT, 0L, d1)
         seg.set(ValueLayout.JAVA_SHORT, 4L, d2.toShort())
         seg.set(ValueLayout.JAVA_SHORT, 6L, d3.toShort())
-        val bytes = byteArrayOf(b0.toByte(), b1.toByte(), b2.toByte(), b3.toByte(), b4.toByte(), b5.toByte(), b6.toByte(), b7.toByte())
+        val bytes =
+            byteArrayOf(b0.toByte(), b1.toByte(), b2.toByte(), b3.toByte(), b4.toByte(), b5.toByte(), b6.toByte(), b7.toByte())
         for (i in bytes.indices) seg.set(ValueLayout.JAVA_BYTE, 8L + i, bytes[i])
         return seg
     }

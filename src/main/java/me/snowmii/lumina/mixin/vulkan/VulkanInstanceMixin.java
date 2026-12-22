@@ -14,21 +14,12 @@ import java.util.Set;
 public abstract class VulkanInstanceMixin {
     @WrapOperation(
         method = "<init>",
-        at = @At(
-            value = "INVOKE",
-            target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanDebug;create(IZLjava/util/Set;Ljava/util/Set;)Lcom/mojang/renderpearl/backend/vulkan/VulkanDebug;"
-        )
+        at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanDebug;create(IZLjava/util/Set;Ljava/util/Set;)Lcom/mojang/renderpearl/backend/vulkan/VulkanDebug;")
     )
-    private VulkanDebug lumina$enableSwapchainColorspace(
-        int debugLevel,
-        boolean debugUtils,
-        Set<String> supportedExtensions,
-        Set<String> enabledExtensions,
-        Operation<VulkanDebug> original
-    ) {
-        if (supportedExtensions.contains(EXTSwapchainColorspace.VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
-            enabledExtensions.add(EXTSwapchainColorspace.VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    private VulkanDebug lumina$enableSwapchainColorspace(int debugLevel, boolean debugUtils, Set<String> supported, Set<String> enabled, Operation<VulkanDebug> original) {
+        if (supported.contains(EXTSwapchainColorspace.VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
+            enabled.add(EXTSwapchainColorspace.VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         }
-        return original.call(debugLevel, debugUtils, supportedExtensions, enabledExtensions);
+        return original.call(debugLevel, debugUtils, supported, enabled);
     }
 }

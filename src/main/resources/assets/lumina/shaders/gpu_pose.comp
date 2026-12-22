@@ -4,7 +4,6 @@
 #include "core/math.glsl"
 #include "scene/triangle_record.glsl"
 
-// One workgroup poses up to FACES_PER_CHUNK faces of one placement; FeaturePoser.FACES_PER_CHUNK matches it.
 layout(local_size_x = 32) in;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Positions { float words[]; };

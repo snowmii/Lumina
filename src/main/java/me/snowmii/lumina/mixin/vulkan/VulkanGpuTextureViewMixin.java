@@ -2,7 +2,7 @@ package me.snowmii.lumina.mixin.vulkan;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
-import me.snowmii.lumina.engine.gi.HardwarePathTracer;
+import me.snowmii.lumina.Lumina;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.spongepowered.asm.mixin.Mixin;
@@ -14,13 +14,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(VulkanGpuTextureView.class)
 public abstract class VulkanGpuTextureViewMixin {
+    @Shadow public abstract VulkanGpuTexture texture();
+
     @Inject(method = "close", at = @At("RETURN"))
     private void lumina$textureViewClosed(CallbackInfo ci) {
-        HardwarePathTracer.textureViewClosed();
+        Lumina.session.noteTextureViewClosed();
     }
-
-    @Shadow
-    public abstract VulkanGpuTexture texture();
 
     @ModifyArg(method = "<init>", at = @At(value = "INVOKE",
         target = "Lorg/lwjgl/vulkan/VK12;vkCreateImageView(Lorg/lwjgl/vulkan/VkDevice;Lorg/lwjgl/vulkan/VkImageViewCreateInfo;Lorg/lwjgl/vulkan/VkAllocationCallbacks;Ljava/nio/LongBuffer;)I"), index = 1)

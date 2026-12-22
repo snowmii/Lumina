@@ -24,7 +24,8 @@ import net.minecraft.world.level.material.Fluids
 
 object TerrainBlockRules {
     @JvmStatic
-    fun isGlassPane(state: BlockState): Boolean = state.block == Blocks.GLASS_PANE || state.block is StainedGlassPaneBlock
+    fun isGlassPane(state: BlockState): Boolean =
+        state.block == Blocks.GLASS_PANE || state.block is StainedGlassPaneBlock
 
     fun isGlassCube(state: BlockState): Boolean =
         (state.block is TransparentBlock && state.block !is WaterloggedTransparentBlock) || state.block is IceBlock
@@ -32,11 +33,14 @@ object TerrainBlockRules {
     fun isWater(state: BlockState): Boolean = state.fluidState.type.isSame(Fluids.WATER)
 
     @JvmStatic
-    fun keepsTranslucent(state: BlockState): Boolean = state.block is HalfTransparentBlock || isGlassPane(state)
+    fun keepsTranslucent(state: BlockState): Boolean =
+        state.block is HalfTransparentBlock || isGlassPane(state)
 
     fun isThinSheet(state: BlockState): Boolean = !state.canOcclude() && when (state.block) {
         is VegetationBlock, is LeavesBlock, is GrowingPlantBlock, is VineBlock,
-        is SugarCaneBlock, is HangingRootsBlock, is SporeBlossomBlock, is WebBlock, is BaseCoralPlantTypeBlock -> true
+        is SugarCaneBlock, is HangingRootsBlock, is SporeBlossomBlock, is WebBlock, is BaseCoralPlantTypeBlock,
+            -> true
+
         else -> false
     }
 }

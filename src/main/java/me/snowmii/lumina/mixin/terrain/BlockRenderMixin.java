@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.terrain;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
-import me.snowmii.lumina.LuminaRenderState;
+import me.snowmii.lumina.session.LuminaRenderState;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
@@ -23,18 +23,12 @@ public class BlockRenderMixin {
     }
 
     @Inject(method = "tesselateBlock", at = @At("HEAD"))
-    private void lumina$recordBlock(
-        BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
-        BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
-    ) {
-        if (LuminaRenderState.buildingForRays()) LuminaRenderState.setBlockState(blockState);
+    private void lumina$recordBlock(BlockQuadOutput out, float x, float y, float z, BlockAndTintGetter level, BlockPos pos, BlockState state, BlockStateModel model, long seed, CallbackInfo ci) {
+        if (LuminaRenderState.buildingForRays()) LuminaRenderState.setBlockState(state);
     }
 
     @Inject(method = "tesselateBlock", at = @At("RETURN"))
-    private void lumina$clearBlock(
-        BlockQuadOutput output, float x, float y, float z, BlockAndTintGetter level, BlockPos pos,
-        BlockState blockState, BlockStateModel model, long seed, CallbackInfo ci
-    ) {
+    private void lumina$clearBlock(BlockQuadOutput out, float x, float y, float z, BlockAndTintGetter level, BlockPos pos, BlockState state, BlockStateModel model, long seed, CallbackInfo ci) {
         LuminaRenderState.clearBlockState();
     }
 }

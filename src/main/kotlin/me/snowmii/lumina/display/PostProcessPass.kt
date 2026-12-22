@@ -1,11 +1,12 @@
 package me.snowmii.lumina.display
 
-import me.snowmii.lumina.vk.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
+import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.ImageTransition
 import me.snowmii.lumina.vk.commands.ResizableImage
 import me.snowmii.lumina.vk.commands.clearColorImage
+import me.snowmii.lumina.vk.commands.copyImage
 import me.snowmii.lumina.vk.commands.imageBarriers
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transitionToGeneral
@@ -22,266 +23,253 @@ import kotlin.math.min
 class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     private val device = context.vkDevice
     private val tonemapLayout = PushLayout(
-        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT,
-        listOf(0, 1, 2), listOf(STORAGE_IMAGE, STORAGE_IMAGE, SAMPLED_IMAGE), TONEMAP_PUSH_BYTES,
+        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT, listOf(0, 1, 2),
+        listOf(STORAGE_IMAGE, STORAGE_IMAGE, SAMPLED_IMAGE), TONEMAP_PUSH_BYTES,
     )
-    private val linearPipeline = ComputePipeline(
-        context, "assets/lumina/shaders/tonemap_hdr.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE,
-    )
-    private val sdrPipeline = ComputePipeline(
-        context, "assets/lumina/shaders/tonemap.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE,
-    )
+    private val linearPipeline =
+        ComputePipeline(context, "assets/lumina/shaders/tonemap_hdr.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE)
+    private val sdrPipeline =
+        ComputePipeline(context, "assets/lumina/shaders/tonemap.spv", tonemapLayout.handle, VK10.VK_NULL_HANDLE)
     private val bloomLayout = PushLayout(
-        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT,
-        listOf(0, 1, 2), listOf(STORAGE_IMAGE, SAMPLED_IMAGE, STORAGE_IMAGE), BLOOM_PUSH_BYTES,
+        context, VK10.VK_SHADER_STAGE_COMPUTE_BIT, listOf(0, 1, 2),
+        listOf(STORAGE_IMAGE, SAMPLED_IMAGE, STORAGE_IMAGE), BLOOM_PUSH_BYTES,
     )
-    private val bloomPipeline = ComputePipeline(
-        context, "assets/lumina/shaders/bloom.spv", bloomLayout.handle, VK10.VK_NULL_HANDLE,
-    )
+    private val bloomPipeline =
+        ComputePipeline(context, "assets/lumina/shaders/bloom.spv", bloomLayout.handle, VK10.VK_NULL_HANDLE)
     private val linearSampler = context.createSampler(VK10.VK_FILTER_LINEAR)
     private val dummyBloom = GpuImage.create2D(
         device, 1, 1, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
         VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        requiredMemory = VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
     )
     private val worldLinearTarget = ResizableImage(
-        context,
-        defaultFormat = VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
-        usage = VK10.VK_IMAGE_USAGE_STORAGE_BIT or
-            VK10.VK_IMAGE_USAGE_SAMPLED_BIT or
-            VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        context, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+        VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
     )
-
+    private val sdrTarget = ResizableImage(
+        context, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+        VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    )
     private var dummyInitialized = false
     private var levels: List<GpuImage> = emptyList()
     private var levelsWidth = 0
     private var levelsHeight = 0
 
-    val worldLinear: ImageBinding?
-        get() = worldLinearTarget.binding
-    val worldLinearWidth: Int
-        get() = worldLinearTarget.width
-    val worldLinearHeight: Int
-        get() = worldLinearTarget.height
+    val worldLinear: ImageBinding? get() = worldLinearTarget.binding
+    val worldLinearWidth: Int get() = worldLinearTarget.width
+    val worldLinearHeight: Int get() = worldLinearTarget.height
 
     fun recordToLinear(
-        command: VkCommandBuffer,
-        radiance: ImageBinding,
-        width: Int,
-        height: Int,
-        exposure: Float,
-        headroom: Float,
-        tonemapOperator: Int,
-        bloomStrength: Float,
+        command: VkCommandBuffer, radiance: ImageBinding, width: Int, height: Int,
+        exposure: Float, operatorOrdinal: Int, bloomStrength: Float, headroom: Float,
     ): ImageBinding {
         val target = worldLinearTarget.ensure(command, width, height)
         record(
-            command = command,
-            radianceView = radiance.view,
-            outputView = target.view,
-            width = width,
-            height = height,
-            exposure = exposure,
-            headroom = headroom.coerceAtLeast(1f),
-            tonemapOperator = tonemapOperator,
-            bloomStrength = bloomStrength,
-            linearOutput = true,
+            command,
+            linearPipeline,
+            radiance.view,
+            target.view,
+            width,
+            height,
+            exposure,
+            operatorOrdinal,
+            bloomStrength,
+            headroom,
         )
         return checkNotNull(worldLinearTarget.binding)
     }
 
     fun recordToSdr(
-        command: VkCommandBuffer,
-        radiance: ImageBinding,
-        output: ImageBinding,
-        width: Int,
-        height: Int,
-        exposure: Float,
-        tonemapOperator: Int,
-        bloomStrength: Float,
+        command: VkCommandBuffer, radiance: ImageBinding, destination: ImageBinding, width: Int, height: Int,
+        exposure: Float, operatorOrdinal: Int, bloomStrength: Float,
     ) {
-        record(
-            command = command,
-            radianceView = radiance.view,
-            outputView = output.view,
-            width = width,
-            height = height,
-            exposure = exposure,
-            headroom = 1f,
-            tonemapOperator = tonemapOperator,
-            bloomStrength = bloomStrength,
-            linearOutput = false,
+        val target = sdrTarget.ensure(command, width, height)
+        record(command, sdrPipeline, radiance.view, target.view, width, height, exposure, operatorOrdinal, bloomStrength, 1f)
+        command.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            listOf(
+                ImageTransition(
+                    target.image,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                ),
+                ImageTransition(
+                    destination.image,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                ),
+            ),
+        )
+        command.copyImage(
+            target.image,
+            VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            destination.image,
+            VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            width,
+            height,
+        )
+        command.imageBarriers(
+            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            listOf(
+                ImageTransition(
+                    target.image,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_READ_BIT,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                ),
+                ImageTransition(
+                    destination.image,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK10.VK_ACCESS_MEMORY_READ_BIT or VK10.VK_ACCESS_MEMORY_WRITE_BIT,
+                ),
+            ),
         )
     }
 
+    fun retireSdrTarget() = sdrTarget.retire()
+
     private fun record(
-        command: VkCommandBuffer,
-        radianceView: Long,
-        outputView: Long,
-        width: Int,
-        height: Int,
-        exposure: Float,
-        headroom: Float,
-        tonemapOperator: Int,
-        bloomStrength: Float,
-        linearOutput: Boolean,
+        command: VkCommandBuffer, pipeline: ComputePipeline, radianceView: Long, destinationView: Long,
+        width: Int, height: Int, exposure: Float, operatorOrdinal: Int, bloomStrength: Float, headroom: Float,
     ) {
-        ensureDummyBloom(command)
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_ACCESS_MEMORY_WRITE_BIT,
-            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-        )
         val clampedBloom = bloomStrength.coerceAtLeast(0f)
         val bloomView: Long
         val bloomLevelCount: Int
         if (clampedBloom > 0f) {
             ensureLevels(command, width, height)
             recordBloom(command, radianceView, exposure)
-            bloomView = levels[0].view
+            bloomView = levels.first().view
             bloomLevelCount = levels.size
         } else {
-            retireLevels()
+            ensureDummyBloom(command)
             bloomView = dummyBloom.view
             bloomLevelCount = 1
         }
-        (if (linearOutput) linearPipeline else sdrPipeline).bind(command)
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
+        pipeline.bind(command)
         tonemapLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
-            writes.get().storageImage(stack, 1, outputView)
+            writes.get().storageImage(stack, 1, destinationView)
             writes.get().combinedImage(stack, 2, bloomView, linearSampler)
         }
         MemoryStack.stackPush().use { stack ->
-            tonemapLayout.pushConstants(
-                command,
-                stack.malloc(TONEMAP_PUSH_BYTES)
-                    .putFloat(0, exposure)
-                    .putInt(4, tonemapOperator)
-                    .putFloat(8, clampedBloom)
-                    .putInt(12, bloomLevelCount)
-                    .putFloat(16, headroom),
-            )
+            val data = stack.malloc(TONEMAP_PUSH_BYTES)
+                .putFloat(exposure).putInt(operatorOrdinal).putFloat(clampedBloom)
+                .putInt(bloomLevelCount).putFloat(headroom.coerceAtLeast(1f)).flip()
+            tonemapLayout.pushConstants(command, data)
         }
         VK10.vkCmdDispatch(command, groups(width), groups(height), 1)
         command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or
-                VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT or
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or
-                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            VK10.VK_ACCESS_SHADER_READ_BIT or
-                VK10.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT or
-                VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT or
-                VK10.VK_ACCESS_TRANSFER_READ_BIT,
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_MEMORY_READ_BIT,
         )
     }
 
     private fun recordBloom(command: VkCommandBuffer, radianceView: Long, exposure: Float) {
+        ensureDummyBloom(command)
         bloomPipeline.bind(command)
-        bloomStep(command, radianceView, dummyBloom.view, target = 0, mode = MODE_FIRST_DOWN, exposure = exposure)
-        for (level in 1..<levels.size) {
-            bloomStep(command, radianceView, levels[level - 1].view, target = level, mode = MODE_DOWN, exposure = exposure)
+        for (i in levels.indices) {
+            val mode = if (i == 0) MODE_FIRST_DOWN else MODE_DOWN
+            val src = if (i == 0) dummyBloom.view else levels[i - 1].view
+            bloomStep(
+                command,
+                mode,
+                radianceView,
+                src,
+                levels[i].view,
+                levelSize(levelsWidth, i),
+                levelSize(levelsHeight, i),
+                exposure,
+            )
         }
-        for (level in levels.size - 2 downTo 0) {
-            bloomStep(command, radianceView, levels[level + 1].view, target = level, mode = MODE_UP, exposure = exposure)
+        for (i in levels.lastIndex - 1 downTo 0) {
+            bloomStep(
+                command,
+                MODE_UP,
+                radianceView,
+                levels[i + 1].view,
+                levels[i].view,
+                levelSize(levelsWidth, i),
+                levelSize(levelsHeight, i),
+                exposure,
+            )
         }
     }
 
     private fun bloomStep(
-        command: VkCommandBuffer,
-        radianceView: Long,
-        sourceView: Long,
-        target: Int,
-        mode: Int,
-        exposure: Float,
+        command: VkCommandBuffer, mode: Int, radianceView: Long, sourceView: Long, targetView: Long,
+        width: Int, height: Int, exposure: Float,
     ) {
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
         bloomLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
             writes.get().combinedImage(stack, 1, sourceView, linearSampler)
-            writes.get().storageImage(stack, 2, levels[target].view)
+            writes.get().storageImage(stack, 2, targetView)
         }
         MemoryStack.stackPush().use { stack ->
-            bloomLayout.pushConstants(
-                command,
-                stack.malloc(BLOOM_PUSH_BYTES).putInt(0, mode).putFloat(4, exposure),
-            )
+            bloomLayout.pushConstants(command, stack.malloc(BLOOM_PUSH_BYTES).putInt(mode).putFloat(exposure).flip())
         }
-        VK10.vkCmdDispatch(command, groups(levelSize(levelsWidth, target)), groups(levelSize(levelsHeight, target)), 1)
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-        )
+        VK10.vkCmdDispatch(command, groups(width), groups(height), 1)
     }
 
     private fun ensureDummyBloom(command: VkCommandBuffer) {
         if (dummyInitialized) return
-        command.transitionToGeneral(
-            VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, dummyBloom.image,
-        )
+        command.transitionToGeneral(VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_ACCESS_TRANSFER_WRITE_BIT, dummyBloom.image)
         command.clearColorImage(dummyBloom.image, 0f)
-        command.imageBarriers(
+        command.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            listOf(
-                ImageTransition(
-                    dummyBloom.image, VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_GENERAL,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
-                ),
-            ),
+            VK10.VK_ACCESS_TRANSFER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT,
         )
         dummyInitialized = true
     }
 
     private fun ensureLevels(command: VkCommandBuffer, width: Int, height: Int) {
-        if (levels.isNotEmpty() && width == levelsWidth && height == levelsHeight) return
+        if (levels.isNotEmpty() && levelsWidth == width && levelsHeight == height) return
         val count = (min(width, height).takeHighestOneBit().countTrailingZeroBits() - 1).coerceAtLeast(1)
         val created = ArrayList<GpuImage>(count)
         try {
-            for (level in 0..<count) {
-                created += GpuImage.create2D(
-                    device, levelSize(width, level), levelSize(height, level), VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT,
-                    requiredMemory = VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                )
-            }
-        } catch (failure: Throwable) {
-            created.forEach(GpuImage::close)
-            throw failure
+            for (i in 0..<count) created += GpuImage.create2D(
+                device, levelSize(width, i), levelSize(height, i), VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT,
+            )
+        } catch (t: Throwable) {
+            created.forEach(GpuImage::close); throw t
         }
         retireLevels()
-        levels = created
-        levelsWidth = width
-        levelsHeight = height
+        levels = created; levelsWidth = width; levelsHeight = height
         command.transitionToGeneral(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            *LongArray(levels.size) { levels[it].image },
+            *LongArray(created.size) { created[it].image },
         )
     }
 
     private fun retireLevels() {
         val retired = levels
-        if (retired.isEmpty()) return
-        levels = emptyList()
-        levelsWidth = 0
-        levelsHeight = 0
-        context.retire(context.lastSubmittedToken()) { retired.forEach(GpuImage::close) }
+        levels = emptyList(); levelsWidth = 0; levelsHeight = 0
+        if (retired.isNotEmpty()) context.retire(context.lastSubmittedToken()) { retired.forEach(GpuImage::close) }
     }
 
     override fun close() {
-        levels.forEach(GpuImage::close)
-        levels = emptyList()
-        levelsWidth = 0
-        levelsHeight = 0
+        sdrTarget.close()
         worldLinearTarget.close()
+        levels.forEach(GpuImage::close); levels = emptyList()
         dummyBloom.close()
         VK10.vkDestroySampler(device, linearSampler, null)
-        bloomPipeline.close()
-        bloomLayout.close()
-        linearPipeline.close()
-        sdrPipeline.close()
-        tonemapLayout.close()
+        bloomPipeline.close(); bloomLayout.close()
+        sdrPipeline.close(); linearPipeline.close(); tonemapLayout.close()
     }
 
     private companion object {
@@ -293,7 +281,6 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
         const val MODE_FIRST_DOWN = 0
         const val MODE_DOWN = 1
         const val MODE_UP = 2
-
         fun groups(size: Int) = (size + GROUP_SIZE - 1) / GROUP_SIZE
         fun levelSize(size: Int, level: Int) = (size shr (level + 1)).coerceAtLeast(1)
     }

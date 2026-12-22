@@ -25,11 +25,11 @@ import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
-import net.minecraft.world.level.material.FluidState
-import java.util.IdentityHashMap
+import java.util.*
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.cbrt
 import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -38,7 +38,8 @@ internal const val ATLAS_EMISSION_LIT = 1
 internal const val ATLAS_EMISSION_AUTHORED = 2
 internal const val ATLAS_EMISSION_MASKED = 4
 internal const val GLOW_SHIFT = 16
-private const val GLOW_MAX = 255f
+internal val SRGB_TO_LINEAR =
+    FloatArray(256) { ch -> (ch / 255f).let { if (it <= 0.04045f) it / 12.92f else ((it + 0.055f) / 1.055f).pow(2.4f) } }
 
 internal class EmissionTexels(val width: Int, val height: Int) {
     val emission = SparseAtlasTexels(width, height, 0)
@@ -46,57 +47,46 @@ internal class EmissionTexels(val width: Int, val height: Int) {
 }
 
 internal fun glowTexel(argb: Int, pattern: Float): Int {
-    val alpha = (argb ushr 24 and 0xFF) / GLOW_MAX
-    val peakChannel = maxOf(
-        SRGB_TO_LINEAR[argb ushr 16 and 0xFF],
-        SRGB_TO_LINEAR[argb ushr 8 and 0xFF],
-        SRGB_TO_LINEAR[argb and 0xFF],
-    )
-    return java.lang.Float.floatToFloat16(alpha * peakChannel * pattern).toInt() and 0xFFFF
+    val peak = maxOf(SRGB_TO_LINEAR[argb ushr 16 and 0xFF], SRGB_TO_LINEAR[argb ushr 8 and 0xFF], SRGB_TO_LINEAR[argb and 0xFF])
+    return java.lang.Float.floatToFloat16(((argb ushr 24 and 0xFF) / 255f) * peak * pattern).toInt() and 0xFFFF
 }
 
 internal class ProjectedRadiantFlux {
-    private var posX = 0f
-    private var negX = 0f
-    private var posY = 0f
-    private var negY = 0f
-    private var posZ = 0f
-    private var negZ = 0f
-
-    fun addQuad(vertices: FloatArray, meanGlow: Float) {
-        if (meanGlow <= 0f) return
-        val ax1 = vertices[3] - vertices[0]
-        val ay1 = vertices[4] - vertices[1]
-        val az1 = vertices[5] - vertices[2]
-        val ax2 = vertices[6] - vertices[0]
-        val ay2 = vertices[7] - vertices[1]
-        val az2 = vertices[8] - vertices[2]
-        val ax3 = vertices[9] - vertices[0]
-        val ay3 = vertices[10] - vertices[1]
-        val az3 = vertices[11] - vertices[2]
-        val nx = 0.5f * ((ay1 * az2 - az1 * ay2) + (ay2 * az3 - az2 * ay3))
-        val ny = 0.5f * ((az1 * ax2 - ax1 * az2) + (az2 * ax3 - ax2 * az3))
-        val nz = 0.5f * ((ax1 * ay2 - ay1 * ax2) + (ax2 * ay3 - ay2 * ax3))
-        addAreaVector(nx * meanGlow, ny * meanGlow, nz * meanGlow)
+    private var px = 0f
+    private var nx = 0f
+    private var py = 0f
+    private var ny = 0f
+    private var pz = 0f
+    private var nz = 0f
+    fun addQuad(v: FloatArray, g: Float) {
+        if (g <= 0f) return
+        val ax1 = v[3] - v[0]
+        val ay1 = v[4] - v[1]
+        val az1 = v[5] - v[2]
+        val ax2 = v[6] - v[0]
+        val ay2 = v[7] - v[1]
+        val az2 = v[8] - v[2]
+        val ax3 = v[9] - v[0]
+        val ay3 = v[10] - v[1]
+        val az3 = v[11] - v[2]
+        add(
+            0.5f * ((ay1 * az2 - az1 * ay2) + (ay2 * az3 - az2 * ay3)) * g,
+            0.5f * ((az1 * ax2 - ax1 * az2) + (az2 * ax3 - ax2 * az3)) * g,
+            0.5f * ((ax1 * ay2 - ay1 * ax2) + (ax2 * ay3 - ay2 * ax3)) * g,
+        )
     }
 
-    fun addUnitCube(meanGlow: Float) {
-        if (meanGlow <= 0f) return
-        posX += meanGlow
-        negX += meanGlow
-        posY += meanGlow
-        negY += meanGlow
-        posZ += meanGlow
-        negZ += meanGlow
+    fun addUnitCube(g: Float) {
+        if (g > 0f) {
+            px += g; nx += g; py += g; ny += g; pz += g; nz += g
+        }
     }
 
-    private fun addAreaVector(fx: Float, fy: Float, fz: Float) {
-        if (fx > 0f) posX += fx else negX -= fx
-        if (fy > 0f) posY += fy else negY -= fy
-        if (fz > 0f) posZ += fz else negZ -= fz
+    private fun add(fx: Float, fy: Float, fz: Float) {
+        if (fx > 0f) px += fx else nx -= fx; if (fy > 0f) py += fy else ny -= fy; if (fz > 0f) pz += fz else nz -= fz
     }
 
-    fun peak(): Float = maxOf(posX, negX, posY, negY, posZ, negZ)
+    fun peak(): Float = maxOf(px, nx, py, ny, pz, nz)
 }
 
 object Emission {
@@ -106,40 +96,31 @@ object Emission {
     const val VERTEX_LIGHT_MASK = 0xF
     const val MAX_QUAD_RADIANCE = 65408f
     const val DEFAULT_AREA_SCALING = 0.65f
-    private const val QUAD_COVERAGE_MAX_SAMPLES = 16
-
     @Volatile
     var emitterAreaScaling: Double = DEFAULT_AREA_SCALING.toDouble()
-
-    private val probingZeroAmbientLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
-
-    @JvmStatic
-    fun isProbingZeroAmbient(): Boolean = probingZeroAmbientLocal.get()
-
+    private val probingZeroAmbient = ThreadLocal.withInitial { false }
+    private val uvScratch = ThreadLocal.withInitial { FloatArray(BakedQuad.VERTEX_COUNT * 2) }
     @Volatile
-    private var emissionAtlas = EmissionAtlas.EMPTY
+    private var atlas = EmissionAtlas.EMPTY
+    val FULL_LEVEL_FACE_RADIANCE: Float = (1.0 / sqrt(2.0)).let { c -> (PI / (4.0 * c * atan(c))).toFloat() }
 
     internal fun setAtlas(texels: EmissionTexels) {
-        emissionAtlas = EmissionAtlas(texels)
+        atlas = EmissionAtlas(texels)
     }
 
     internal fun clearAtlas() {
-        emissionAtlas = EmissionAtlas.EMPTY
-        EmissiveSprites.clearRadiances()
+        atlas = EmissionAtlas.EMPTY; EmissiveSprites.clearRadiances()
     }
 
     fun quadEmits(uvs: FloatArray, meshEmission: Int): Boolean {
-        val atlas = emissionAtlas
-        if (atlas.width == 0) return meshEmission > 0
+        val a = atlas
+        if (a.width == 0) return meshEmission > 0
         var masked = false
-        atlas.forEachQuadSample(uvs, atlas.emission) { sample ->
-            val texelLit = (sample and ATLAS_EMISSION_LIT) != 0
+        a.forEachSample(uvs, a.emission) { s ->
+            val lit = (s and ATLAS_EMISSION_LIT) != 0
             if (meshEmission > 0) {
-                if (texelLit) return true
-                if ((sample and ATLAS_EMISSION_MASKED) != 0) masked = true
-            } else if (texelLit && (sample and ATLAS_EMISSION_AUTHORED) != 0) {
-                return true
-            }
+                if (lit) return true; if ((s and ATLAS_EMISSION_MASKED) != 0) masked = true
+            } else if (lit && (s and ATLAS_EMISSION_AUTHORED) != 0) return true
         }
         return meshEmission > 0 && !masked
     }
@@ -147,115 +128,66 @@ object Emission {
     internal fun meanQuadGlow(uvs: FloatArray): Float {
         var sum = 0f
         var count = 0
-        val atlas = emissionAtlas
-        atlas.forEachQuadSample(uvs, atlas.glow) { texel ->
-            sum += java.lang.Float.float16ToFloat(texel.toShort())
-            count++
-        }
+        atlas.forEachSample(uvs, atlas.glow) { sum += java.lang.Float.float16ToFloat(it.toShort()); count++ }
         return if (count > 0) sum / count else 0f
     }
 
-    val FULL_LEVEL_FACE_RADIANCE: Float =
-        (PI / squareIrradiancePerRadiance(halfSide = HALF_BLOCK, distance = HALF_BLOCK)).toFloat()
-
-    fun levelFaceRadiance(level: Int): Float {
-        val fraction = level / MAX_BLOCK_LIGHT_F
-        return FULL_LEVEL_FACE_RADIANCE * fraction * fraction
-    }
+    fun levelFaceRadiance(level: Int): Float = (level / MAX_BLOCK_LIGHT_F).let { FULL_LEVEL_FACE_RADIANCE * it * it }
 
     internal fun normalizedRadiance(
         level: Int,
         projectedFlux: Float,
         areaExponent: Float = emitterAreaScaling.toFloat(),
-    ): Float {
-        val base = levelFaceRadiance(level)
-        if (projectedFlux <= 0f || areaExponent <= 0f) return base
-        return (base / projectedFlux.pow(areaExponent)).coerceAtMost(MAX_QUAD_RADIANCE)
-    }
+    ): Float =
+        levelFaceRadiance(level).let { base ->
+            if (projectedFlux <= 0f || areaExponent <= 0f) base else (base / projectedFlux.pow(
+                areaExponent,
+            )).coerceAtMost(MAX_QUAD_RADIANCE)
+        }
 
     fun terrainQuadRadiance(uvs: FloatArray, level: Int, state: BlockState? = null): Float {
         if (level <= 0) return FULL_LEVEL_FACE_RADIANCE
-        if (state != null && state.lightEmission == level) {
-            val blockRad = EmissiveSprites.blockRadiance(state)
-            if (blockRad > 0f) return blockRad
-        }
+        if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
+            ?.let { return it }
         return normalizedRadiance(level, meanQuadGlow(uvs))
     }
 
     fun bakedQuadRadiance(quad: BakedQuad, level: Int, state: BlockState? = null): Float {
-        val sprite = quad.materialInfo().sprite()
-        if (sprite.atlasLocation() != TextureAtlas.LOCATION_BLOCKS) {
-            return if (level > 0) levelFaceRadiance(level) else 0f
-        }
+        val sp = quad.materialInfo().sprite()
+        if (sp.atlasLocation() != TextureAtlas.LOCATION_BLOCKS) return if (level > 0) levelFaceRadiance(level) else 0f
         if (level > 0) {
-            if (state != null && state.lightEmission == level) {
-                val blockRad = EmissiveSprites.blockRadiance(state)
-                if (blockRad > 0f) return blockRad
-            }
-            if (EmissiveSprites.exclusiveSpriteEmission(sprite) == level) {
-                val spriteRad = EmissiveSprites.exclusiveSpriteRadiance(sprite)
-                if (spriteRad > 0f) return spriteRad
-            }
-        } else if (emissionAtlas.width == 0) {
-            return 0f
-        }
-        val uvs = unpackBakedQuadUvs(quad, bakedUvScratch.get())
-        if (level <= 0) return if (quadEmits(uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f
-        return terrainQuadRadiance(uvs, level)
+            if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
+                ?.let { return it }
+            if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
+                .takeIf { it > 0f }?.let { return it }
+        } else if (atlas.width == 0) return 0f
+        val uvs = unpackBakedQuadUvs(quad, uvScratch.get())
+        return if (level <= 0) if (quadEmits(uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f else terrainQuadRadiance(uvs, level)
     }
 
-    private val bakedUvScratch = ThreadLocal.withInitial { FloatArray(BakedQuad.VERTEX_COUNT * 2) }
-
-    internal fun unpackBakedQuadUvs(quad: BakedQuad, out: FloatArray): FloatArray {
-        for (i in 0..<BakedQuad.VERTEX_COUNT) {
-            val uv = quad.packedUV(i)
-            out[i * 2] = UVPair.unpackU(uv)
-            out[i * 2 + 1] = UVPair.unpackV(uv)
-        }
-        return out
+    internal fun unpackBakedQuadUvs(quad: BakedQuad, out: FloatArray): FloatArray = out.also {
+        for (i in 0..<BakedQuad.VERTEX_COUNT) quad.packedUV(i)
+            .let { uv -> it[i * 2] = UVPair.unpackU(uv); it[i * 2 + 1] = UVPair.unpackV(uv) }
     }
-
-    private fun squareIrradiancePerRadiance(halfSide: Double, distance: Double): Double {
-        val a = halfSide / distance
-        val c = a / sqrt(1.0 + a * a)
-        return SQUARE_QUADRANTS * c * atan(c)
-    }
-
-    private const val HALF_BLOCK = 0.5
-    private const val SQUARE_QUADRANTS = 4.0
 
     @JvmStatic
+    fun isProbingZeroAmbient(): Boolean = probingZeroAmbient.get()
+    @JvmStatic
     fun withZeroAmbient(action: Runnable) {
-        val previous = probingZeroAmbientLocal.get()
-        probingZeroAmbientLocal.set(true)
-        try {
+        val prev = probingZeroAmbient.get(); probingZeroAmbient.set(true); try {
             action.run()
         } finally {
-            probingZeroAmbientLocal.set(previous)
+            probingZeroAmbient.set(prev)
         }
     }
 
     @JvmStatic
     fun diffuseGlow(level: Float): Float = level / PI.toFloat()
-
     @JvmStatic
     fun normalizeBlockLight(level: Int): Float = level / MAX_BLOCK_LIGHT_F
-
     @JvmStatic
     fun normalizeSmoothBlockLight(lightCoords: Int): Float =
         (LightCoordsUtil.smoothBlock(lightCoords) / MAX_SMOOTH_BLOCK_LIGHT).coerceIn(0f, 1f)
-
-    @JvmStatic
-    fun entitySelfEmission(dispatcher: EntityRenderDispatcher, entity: Entity, partialTick: Float): Float {
-        val renderer = dispatcher.getRenderer(entity)
-        if (renderer is DisplayRenderer<*, *, *>) return 0f
-        val pos = BlockPos.containing(entity.getLightProbePosition(partialTick))
-        var selfBlock = 0
-        withZeroAmbient {
-            selfBlock = (renderer as EntityRendererInvoker).`lumina$getBlockLightLevel`(entity, pos)
-        }
-        return normalizeBlockLight(selfBlock).coerceIn(0f, 1f)
-    }
 
     @JvmStatic
     fun packVertexLight(packedLight: Int, emission: Int): Int =
@@ -263,50 +195,47 @@ object Emission {
 
     @JvmStatic
     fun unpackVertexLight(light: Short): Int = light.toInt() and VERTEX_LIGHT_MASK
+    @JvmStatic
+    fun blockSpriteEmission(state: BlockState?, sprite: TextureAtlasSprite?): Int =
+        (state?.lightEmission ?: 0).let { if (it > 0 && EmissiveSprites.isEmissive(state!!, sprite)) it else 0 }
+
+    @JvmStatic
+    fun entitySelfEmission(dispatcher: EntityRenderDispatcher, entity: Entity, partialTick: Float): Float {
+        val renderer = dispatcher.getRenderer(entity)
+        if (renderer is DisplayRenderer<*, *, *>) return 0f
+        val pos = BlockPos.containing(entity.getLightProbePosition(partialTick))
+        var self = 0; withZeroAmbient { self = (renderer as EntityRendererInvoker).`lumina$getBlockLightLevel`(entity, pos) }
+        return normalizeBlockLight(self).coerceIn(0f, 1f)
+    }
 
     @JvmStatic
     fun packIndigoQuadEmission(quad: MutableQuadView, blockState: BlockState) {
         val u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f
         val v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f
-        val emission = blockUvEmission(blockState, u, v)
-        for (i in 0 until 4) {
-            quad.lightmap(i, packVertexLight(quad.lightmap(i), emission))
-        }
-    }
-
-    @JvmStatic
-    fun blockSpriteEmission(state: BlockState?, sprite: TextureAtlasSprite?): Int {
-        val blockEmission = state?.lightEmission ?: 0
-        return if (blockEmission > 0 && EmissiveSprites.isEmissive(state!!, sprite)) blockEmission else 0
-    }
-
-    private fun blockUvEmission(state: BlockState, u: Float, v: Float): Int {
-        val blockEmission = state.lightEmission
-        return if (blockEmission > 0 && EmissiveSprites.isEmissive(state, u, v)) blockEmission else 0
+        val em =
+            if (blockState.lightEmission > 0 && EmissiveSprites.isEmissive(blockState, u, v)) blockState.lightEmission else 0
+        for (i in 0..<4) quad.lightmap(i, packVertexLight(quad.lightmap(i), em))
     }
 
     @JvmStatic
     fun displayBrightness(state: EntityRenderState): Float {
-        if (state !is DisplayEntityRenderState) return 0f
-        val override = state.renderState?.brightnessOverride() ?: -1
-        if (override == -1) return 0f
-        return normalizeBlockLight(maxOf(LightCoordsUtil.block(override), LightCoordsUtil.sky(override)))
+        val ov = (state as? DisplayEntityRenderState)?.renderState?.brightnessOverride() ?: -1
+        return if (ov == -1) 0f else normalizeBlockLight(maxOf(LightCoordsUtil.block(ov), LightCoordsUtil.sky(ov)))
     }
 
     private class EmissionAtlas(private val texels: EmissionTexels) {
-        val width: Int get() = texels.width
-        val height: Int get() = texels.height
-        val emission: SparseAtlasTexels get() = texels.emission
-        val glow: SparseAtlasTexels get() = texels.glow
+        val width get() = texels.width
+        val height get() = texels.height
+        val emission get() = texels.emission
+        val glow get() = texels.glow
+        fun along(uvs: FloatArray, a: Int, b: Int) =
+            ceil(maxOf(abs(uvs[b * 2] - uvs[a * 2]) * width, abs(uvs[b * 2 + 1] - uvs[a * 2 + 1]) * height)).toInt()
+                .coerceIn(1, 16)
 
-        fun samplesAlong(uvs: FloatArray, a: Int, b: Int): Int = ceil(
-            maxOf(abs(uvs[b * 2] - uvs[a * 2]) * width, abs(uvs[b * 2 + 1] - uvs[a * 2 + 1]) * height),
-        ).toInt().coerceIn(1, QUAD_COVERAGE_MAX_SAMPLES)
-
-        inline fun forEachQuadSample(uvs: FloatArray, pixels: SparseAtlasTexels, action: (Int) -> Unit) {
+        inline fun forEachSample(uvs: FloatArray, pixels: SparseAtlasTexels, action: (Int) -> Unit) {
             if (width == 0) return
-            val ns = samplesAlong(uvs, 0, 1)
-            val nt = samplesAlong(uvs, 0, 3)
+            val ns = along(uvs, 0, 1)
+            val nt = along(uvs, 0, 3)
             for (j in 0..<nt) for (i in 0..<ns) {
                 val s = (i + 0.5f) / ns
                 val t = (j + 0.5f) / nt
@@ -325,53 +254,33 @@ object Emission {
 class StateSprites<K>(val emitting: Boolean, val sprites: Set<K>)
 
 object EmissiveSpriteRule {
-    internal fun <K> emissiveSprites(states: List<StateSprites<K>>, nonEmitting: Set<K>): List<Set<K>> =
-        states.map { state ->
-            if (!state.emitting) {
-                emptySet()
-            } else {
-                val exclusive = state.sprites.filterTo(LinkedHashSet()) { it !in nonEmitting }
-                if (exclusive.isEmpty()) state.sprites else exclusive
-            }
-        }
+    internal fun <K> emissiveSprites(states: List<StateSprites<K>>, nonEmitting: Set<K>): List<Set<K>> = states.map { st ->
+        if (!st.emitting) emptySet() else st.sprites.filterTo(LinkedHashSet()) { it !in nonEmitting }.ifEmpty { st.sprites }
+    }
 }
 
 object EmissiveSprites {
-    private const val VARIANT_SEEDS = 16L
     private val SIDES: Array<Direction?> = arrayOf(null, *Direction.entries.toTypedArray())
-
-    private class Snapshot(
-        val table: Array<Array<TextureAtlasSprite>?>,
-        val exclusiveEmission: IdentityHashMap<TextureAtlasSprite, Int>,
-        val blockLightLevels: IntArray?,
-        val blockFluxes: FloatArray?,
-        val exclusiveFlux: IdentityHashMap<TextureAtlasSprite, Float>?,
-        val blockRadiances: FloatArray?,
-        val exclusiveRadiance: IdentityHashMap<TextureAtlasSprite, Float>?,
-    ) {
-        fun withoutRadiances() = Snapshot(table, exclusiveEmission, null, null, null, null, null)
-
-        fun withRadiances(): Snapshot {
-            val fluxes = blockFluxes ?: return this
-            val levels = blockLightLevels ?: return this
-            val radiances = FloatArray(fluxes.size) { id ->
-                val flux = fluxes[id]
-                if (flux > 0f) Emission.normalizedRadiance(levels[id], flux) else 0f
-            }
-            val exFlux = exclusiveFlux
-            val exRad = IdentityHashMap<TextureAtlasSprite, Float>(exFlux?.size ?: 0)
-            if (exFlux != null) {
-                for ((sprite, flux) in exFlux) {
-                    val level = exclusiveEmission[sprite] ?: 0
-                    if (level > 0 && flux > 0f) exRad[sprite] = Emission.normalizedRadiance(level, flux)
-                }
-            }
-            return Snapshot(table, exclusiveEmission, levels, fluxes, exFlux, radiances, exRad)
-        }
-    }
-
     @Volatile
     private var snapshot: Snapshot? = null
+
+    private class Snapshot(
+        val table: Array<Array<TextureAtlasSprite>?>, val exEm: IdentityHashMap<TextureAtlasSprite, Int>,
+        val levels: IntArray?, val fluxes: FloatArray?, val exFlux: IdentityHashMap<TextureAtlasSprite, Float>?,
+        val blockRad: FloatArray?, val exRad: IdentityHashMap<TextureAtlasSprite, Float>?,
+    ) {
+        fun withoutRadiances() = Snapshot(table, exEm, null, null, null, null, null)
+        fun withRadiances(): Snapshot {
+            val f = fluxes ?: return this
+            val l = levels ?: return this
+            val rads = FloatArray(f.size) { id -> if (f[id] > 0f) Emission.normalizedRadiance(l[id], f[id]) else 0f }
+            val er = IdentityHashMap<TextureAtlasSprite, Float>(exFlux?.size ?: 0)
+            exFlux?.forEach { (sp, flux) ->
+                (exEm[sp] ?: 0).takeIf { it > 0 && flux > 0f }?.let { er[sp] = Emission.normalizedRadiance(it, flux) }
+            }
+            return Snapshot(table, exEm, l, f, exFlux, rads, er)
+        }
+    }
 
     internal fun clearRadiances() {
         snapshot = snapshot?.withoutRadiances()
@@ -382,182 +291,348 @@ object EmissiveSprites {
     }
 
     @JvmStatic
+    fun blockRadiance(state: BlockState?): Float = state?.let { snapshot?.blockRad?.getOrNull(Block.getId(it)) } ?: 0f
+    @JvmStatic
+    fun exclusiveSpriteRadiance(sprite: TextureAtlasSprite?): Float = sprite?.let { snapshot?.exRad?.get(it) } ?: 0f
+    @JvmStatic
+    fun exclusiveSpriteEmission(sprite: TextureAtlasSprite?): Int = sprite?.let { snapshot?.exEm?.get(it) } ?: 0
+    @JvmStatic
+    fun isEmissive(state: BlockState, sprite: TextureAtlasSprite?): Boolean = glows(state) { it === sprite }
+    @JvmStatic
+    fun isEmissive(state: BlockState, u: Float, v: Float): Boolean = glows(state) { u in it.u0..it.u1 && v in it.v0..it.v1 }
+    private inline fun glows(state: BlockState, match: (TextureAtlasSprite) -> Boolean): Boolean =
+        snapshot?.table?.let { it.getOrNull(Block.getId(state))?.any(match) == true } ?: true
+
+    @JvmStatic
     fun rebuild(blocks: BlockStateModelSet, fluids: FluidStateModelSet) {
         val count = Block.BLOCK_STATE_REGISTRY.size()
-        val modelCache = IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>()
-        val fluidCache = IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>()
-        val random = RandomSource.create(0L)
+        val mCache = IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>()
+        val fCache = IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>()
+        val rng = RandomSource.create(0L)
         val states = ArrayList<StateSprites<TextureAtlasSprite>>(count)
-        val nonEmitting = HashSet<TextureAtlasSprite>()
-        val lightLevels = IntArray(count)
-        for (id in 0 until count) {
-            val state: BlockState? = Block.BLOCK_STATE_REGISTRY.byId(id)
-            val emptyMultiface = state != null && state.block is MultifaceBlock &&
-                Direction.entries.none { MultifaceBlock.hasFace(state, it) }
-            val sprites = if (state == null || emptyMultiface) emptySet() else stateSprites(state, blocks, fluids, modelCache, fluidCache, random)
-            val level = state?.lightEmission ?: 0
-            lightLevels[id] = level
-            val emitting = level > 0
-            states += StateSprites(emitting, sprites)
-            if (!emitting) nonEmitting += sprites
+        val nonEm = HashSet<TextureAtlasSprite>()
+        val levels = IntArray(count)
+        for (id in 0..<count) {
+            val st = Block.BLOCK_STATE_REGISTRY.byId(id)
+            val emptyMf = st != null && st.block is MultifaceBlock && Direction.entries.none { MultifaceBlock.hasFace(st, it) }
+            val sps = if (st == null || emptyMf) emptySet() else stateSprites(st, blocks, fluids, mCache, fCache, rng)
+            levels[id] = st?.lightEmission ?: 0
+            states += StateSprites(levels[id] > 0, sps)
+            if (levels[id] <= 0) nonEm += sps
         }
-        val glowing = EmissiveSpriteRule.emissiveSprites(states, nonEmitting)
-        val emittingSpriteIds = HashSet<Identifier>()
-        for (id in 0 until count) {
-            if (lightLevels[id] > 0) {
-                for (sprite in glowing[id]) emittingSpriteIds.add(sprite.contents().name())
-            }
-        }
-        BlockAtlasIngest.applyInferredEmissions(emittingSpriteIds)
-        val spriteEmission = IdentityHashMap<TextureAtlasSprite, Int>()
-        val spriteFlux = IdentityHashMap<TextureAtlasSprite, Float>()
+        val glowing = EmissiveSpriteRule.emissiveSprites(states, nonEm)
+        val emIds = HashSet<Identifier>()
+        for (id in 0..<count) if (levels[id] > 0) glowing[id].forEach { emIds += it.contents().name() }
+        BlockAtlasIngest.applyInferredEmissions(emIds)
+        val exEm = IdentityHashMap<TextureAtlasSprite, Int>()
+        val exFlux = IdentityHashMap<TextureAtlasSprite, Float>()
         val fluxes = FloatArray(count)
-        val built = arrayOfNulls<Array<TextureAtlasSprite>>(count)
-        val partsScratch = ArrayList<BlockStateModelPart>()
-        val vertsScratch = FloatArray(BakedQuad.VERTEX_COUNT * 3)
-        val uvScratch = FloatArray(BakedQuad.VERTEX_COUNT * 2)
-        for (id in 0 until count) {
-            val set = glowing[id]
-            if (set.isEmpty()) continue
-            built[id] = set.toTypedArray()
-            val level = lightLevels[id]
-            val state = Block.BLOCK_STATE_REGISTRY.byId(id)
-            val flux = if (state != null) {
-                stateProjectedFlux(state, level, set, blocks, fluids, partsScratch, vertsScratch, uvScratch, random)
-            } else 0f
+        val table = arrayOfNulls<Array<TextureAtlasSprite>>(count)
+        val parts = ArrayList<BlockStateModelPart>()
+        val verts = FloatArray(BakedQuad.VERTEX_COUNT * 3)
+        val uvs = FloatArray(BakedQuad.VERTEX_COUNT * 2)
+        for (id in 0..<count) {
+            val set = glowing[id].takeIf { it.isNotEmpty() } ?: continue
+            table[id] = set.toTypedArray()
+            val flux = Block.BLOCK_STATE_REGISTRY.byId(id)
+                ?.let { stateFlux(it, levels[id], set, blocks, fluids, parts, verts, uvs, rng) } ?: 0f
             fluxes[id] = flux
-            for (sprite in set) {
-                if (sprite !in nonEmitting) {
-                    val prev = spriteEmission[sprite] ?: 0
-                    if (level > prev) {
-                        spriteEmission[sprite] = level
-                        if (flux > 0f) spriteFlux[sprite] = flux else spriteFlux.remove(sprite)
-                    } else if (level == prev && flux > 0f) {
-                        val prevFlux = spriteFlux[sprite]
-                        if (prevFlux == null || flux < prevFlux) spriteFlux[sprite] = flux
-                    }
-                }
+            for (sp in set) if (sp !in nonEm) {
+                val prev = exEm[sp] ?: 0
+                if (levels[id] > prev) {
+                    exEm[sp] = levels[id]; if (flux > 0f) exFlux[sp] = flux else exFlux.remove(sp)
+                } else if (levels[id] == prev && flux > 0f && (exFlux[sp] == null || flux < exFlux[sp]!!)) exFlux[sp] = flux
             }
         }
-        snapshot = Snapshot(built, spriteEmission, lightLevels, fluxes, spriteFlux, null, null).withRadiances()
+        snapshot = Snapshot(table, exEm, levels, fluxes, exFlux, null, null).withRadiances()
     }
 
-    @JvmStatic
-    fun blockRadiance(state: BlockState?): Float {
-        if (state == null) return 0f
-        return snapshot?.blockRadiances?.getOrNull(Block.getId(state)) ?: 0f
-    }
-
-    @JvmStatic
-    fun exclusiveSpriteRadiance(sprite: TextureAtlasSprite?): Float =
-        if (sprite == null) 0f else snapshot?.exclusiveRadiance?.get(sprite) ?: 0f
-
-    @JvmStatic
-    fun exclusiveSpriteEmission(sprite: TextureAtlasSprite?): Int =
-        if (sprite == null) 0 else snapshot?.exclusiveEmission?.get(sprite) ?: 0
-
-    private fun stateProjectedFlux(
-        state: BlockState,
-        level: Int,
-        glowingSprites: Set<TextureAtlasSprite>,
-        blocks: BlockStateModelSet,
-        fluids: FluidStateModelSet,
-        parts: ArrayList<BlockStateModelPart>,
-        verts: FloatArray,
-        uvs: FloatArray,
-        random: RandomSource,
+    private fun stateFlux(
+        st: BlockState, lv: Int, glowing: Set<TextureAtlasSprite>, blocks: BlockStateModelSet, fluids: FluidStateModelSet,
+        parts: ArrayList<BlockStateModelPart>, verts: FloatArray, uvs: FloatArray, rng: RandomSource,
     ): Float {
         val flux = ProjectedRadiantFlux()
-        if (state.renderShape == RenderShape.MODEL) {
-            parts.clear()
-            random.setSeed(0L)
-            blocks.get(state).collectParts(random, parts)
-            for (part in parts) for (side in SIDES) for (quad in part.getQuads(side)) {
-                val sprite = quad.materialInfo().sprite()
-                if (sprite !in glowingSprites) continue
-                Emission.unpackBakedQuadUvs(quad, uvs)
-                if (!Emission.quadEmits(uvs, level)) continue
-                for (corner in 0..<BakedQuad.VERTEX_COUNT) {
-                    val p = quad.position(corner)
-                    verts[corner * 3] = p.x()
-                    verts[corner * 3 + 1] = p.y()
-                    verts[corner * 3 + 2] = p.z()
-                }
+        if (st.renderShape == RenderShape.MODEL) {
+            parts.clear(); rng.setSeed(0L); blocks.get(st).collectParts(rng, parts)
+            for (part in parts) for (side in SIDES) for (q in part.getQuads(side)) {
+                if (q.materialInfo().sprite() !in glowing) continue
+                Emission.unpackBakedQuadUvs(q, uvs)
+                if (!Emission.quadEmits(uvs, lv)) continue
+                for (c in 0..<BakedQuad.VERTEX_COUNT) q.position(c)
+                    .let { p -> verts[c * 3] = p.x(); verts[c * 3 + 1] = p.y(); verts[c * 3 + 2] = p.z() }
                 flux.addQuad(verts, Emission.meanQuadGlow(uvs))
             }
         }
-        val fluid = state.fluidState
-        if (!fluid.isEmpty && fluid.createLegacyBlock().lightEmission > 0) {
-            val sprite = fluids.get(fluid).stillMaterial().sprite()
-            if (sprite in glowingSprites) {
-                uvs[0] = sprite.u0; uvs[1] = sprite.v0
-                uvs[2] = sprite.u1; uvs[3] = sprite.v0
-                uvs[4] = sprite.u1; uvs[5] = sprite.v1
-                uvs[6] = sprite.u0; uvs[7] = sprite.v1
+        st.fluidState.takeIf { !it.isEmpty && it.createLegacyBlock().lightEmission > 0 }?.let { fl ->
+            val sp = fluids.get(fl).stillMaterial().sprite()
+            if (sp in glowing) {
+                uvs[0] = sp.u0; uvs[1] = sp.v0; uvs[2] = sp.u1; uvs[3] = sp.v0
+                uvs[4] = sp.u1; uvs[5] = sp.v1; uvs[6] = sp.u0; uvs[7] = sp.v1
                 flux.addUnitCube(Emission.meanQuadGlow(uvs))
             }
         }
         return flux.peak()
     }
 
-    @JvmStatic
-    fun isEmissive(state: BlockState, sprite: TextureAtlasSprite?): Boolean =
-        glows(state) { it === sprite }
-
-    @JvmStatic
-    fun isEmissive(state: BlockState, u: Float, v: Float): Boolean =
-        glows(state) { u >= it.u0 && u <= it.u1 && v >= it.v0 && v <= it.v1 }
-
-    private inline fun glows(state: BlockState, matches: (TextureAtlasSprite) -> Boolean): Boolean {
-        val table = snapshot?.table ?: return true
-        val glowing = table.getOrNull(Block.getId(state)) ?: return false
-        for (i in glowing.indices) if (matches(glowing[i])) return true
-        return false
-    }
-
     private fun stateSprites(
-        state: BlockState,
+        st: BlockState,
         blocks: BlockStateModelSet,
         fluids: FluidStateModelSet,
-        modelCache: IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>,
-        fluidCache: IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>,
-        random: RandomSource,
-    ): Set<TextureAtlasSprite> {
-        val sprites = LinkedHashSet<TextureAtlasSprite>()
-        if (state.renderShape == RenderShape.MODEL) sprites += modelSprites(blocks.get(state), modelCache, random)
-        val fluid: FluidState = state.fluidState
-        if (!fluid.isEmpty) sprites += fluidSprites(fluid, fluids, fluidCache)
-        return sprites
+        mCache: IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>,
+        fCache: IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>,
+        rng: RandomSource,
+    ): Set<TextureAtlasSprite> = LinkedHashSet<TextureAtlasSprite>().apply {
+        if (st.renderShape == RenderShape.MODEL) addAll(
+            mCache.getOrPut(blocks.get(st)) {
+                LinkedHashSet<TextureAtlasSprite>().also { set ->
+                    val parts = ArrayList<BlockStateModelPart>()
+                    for (seed in 0L..<16L) {
+                        parts.clear(); rng.setSeed(seed); blocks.get(st).collectParts(rng, parts); parts.forEach { p ->
+                            SIDES.forEach { s ->
+                                p.getQuads(s).forEach { set += it.materialInfo().sprite() }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        if (!st.fluidState.isEmpty) fluids.get(st.fluidState).let { m ->
+            addAll(
+                fCache.getOrPut(m) {
+                    LinkedHashSet<TextureAtlasSprite>(3).apply {
+                        m.stillMaterial().let { add(it.sprite()) }; m.flowingMaterial()
+                            .let { add(it.sprite()) }; m.overlayMaterial()?.let { add(it.sprite()) }
+                    }
+                },
+            )
+        }
     }
+}
 
-    private fun modelSprites(
-        model: BlockStateModel,
-        cache: IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>,
-        random: RandomSource,
-    ): Set<TextureAtlasSprite> = cache.getOrPut(model) {
-        val sprites = LinkedHashSet<TextureAtlasSprite>()
-        val parts = ArrayList<BlockStateModelPart>()
-        for (seed in 0L until VARIANT_SEEDS) {
-            parts.clear()
-            random.setSeed(seed)
-            model.collectParts(random, parts)
-            for (part in parts) for (side in SIDES) for (quad in part.getQuads(side)) {
-                sprites += quad.materialInfo().sprite()
+internal class EmissionInferenceScratch {
+    val indices = IntArray(256)
+    val ls = FloatArray(256)
+    val `as` = FloatArray(256)
+    val bs = FloatArray(256)
+    val cluster = ByteArray(256)
+    val cL = FloatArray(3)
+    val cA = FloatArray(3)
+    val cB = FloatArray(3)
+    val cCount = IntArray(3)
+    val triL = FloatArray(3)
+    val triA = FloatArray(3)
+    val triB = FloatArray(3)
+    val triCount = IntArray(3)
+    val sL = FloatArray(3)
+    val sA = FloatArray(3)
+    val sB = FloatArray(3)
+}
+
+private const val HK_W = 0.75f
+private const val TRI_C_GAP = 0.14f
+private const val SOFT_MARGIN = 0.25f
+
+internal fun inferEmissionWeights(
+    argb: IntArray,
+    outWeights: FloatArray,
+    pixelCount: Int = argb.size,
+    s: EmissionInferenceScratch = EmissionInferenceScratch(),
+) {
+    var visible = 0; for (i in 0..<pixelCount) if (argb[i] ushr 24 != 0) visible++
+    if (visible == 0) {
+        outWeights.fill(0f, 0, pixelCount); return
+    }
+    val step = maxOf(1, (visible + 255) / 256)
+    var n = 0
+    var seen = 0
+    var seed0 = 0
+    var minHk = Float.POSITIVE_INFINITY
+    var maxCSq = 0f
+    for (i in 0..<pixelCount) {
+        val px = argb[i]; if (px ushr 24 == 0 || seen++ % step != 0 || n >= 256) continue
+        toOklab(px) { l, a, b ->
+            s.indices[n] = i; s.ls[n] = l; s.`as`[n] = a; s.bs[n] = b
+            val cSq = a * a + b * b; if (cSq > maxCSq) maxCSq = cSq
+            val hk = l + HK_W * sqrt(cSq); if (hk < minHk) {
+            minHk = hk; seed0 = n
+        }
+            n++
+        }
+    }
+    val exact = step == 1 && n == visible
+    if (runKMeans(2, seed0, n, s, s.cL, s.cA, s.cB, s.cCount) < 2) {
+        for (i in 0..<pixelCount) outWeights[i] = if (argb[i] ushr 24 != 0) 1f else 0f; return
+    }
+    val c0 = hypot2(s.cA[0], s.cB[0])
+    val c1 = hypot2(s.cA[1], s.cB[1])
+    val hk0 = s.cL[0] + HK_W * c0
+    val hk1 = s.cL[1] + HK_W * c1
+    val lit2 = if (hk1 >= hk0) 1 else 0
+    val host2 = 1 - lit2
+    var emitMask = 1 shl lit2
+    var hostMask = 1 shl host2
+    var useTri = false
+    if (maxCSq >= TRI_C_GAP * TRI_C_GAP && runKMeans(3, seed0, n, s, s.triL, s.triA, s.triB, s.triCount) == 3) {
+        val tc = FloatArray(3) { hypot2(s.triA[it], s.triB[it]) }
+        val thk = FloatArray(3) { s.triL[it] + HK_W * tc[it] }
+        val o = intArrayOf(0, 1, 2)
+        if (thk[o[0]] > thk[o[1]]) {
+            val t = o[0]; o[0] = o[1]; o[1] = t
+        }
+        if (thk[o[1]] > thk[o[2]]) {
+            val t = o[1]; o[1] = o[2]; o[2] = t
+        }
+        if (thk[o[0]] > thk[o[1]]) {
+            val t = o[0]; o[0] = o[1]; o[1] = t
+        }
+        val d = o[0]
+        val m = o[1]
+        val l = o[2]
+        val cosMl = (s.triA[m] * s.triA[l] + s.triB[m] * s.triB[l]) / (tc[m] * tc[l]).coerceAtLeast(1e-6f)
+        val neutralFrame = tc[l] - tc[m] >= TRI_C_GAP && tc[m] < TRI_C_GAP && thk[l] - thk[m] >= 0.08f && s.triL[m] < 0.90f
+        val hueSmall =
+            tc[m] >= TRI_C_GAP && cosMl <= 0.92f && thk[l] - thk[m] >= 0.26f && s.triL[l] - s.triL[m] >= 0.20f && tc[l] - tc[m] >= 0.05f && s.triCount[l] < s.triCount[m]
+        val smallCore = s.triCount[l] < n * 0.08f && thk[m] - thk[d] >= 0.25f && tc[m] - tc[d] >= 0.15f
+        if (neutralFrame || hueSmall || smallCore) {
+            useTri = true
+            for (j in 0..<3) {
+                s.cL[j] = s.triL[j]; s.cA[j] = s.triA[j]; s.cB[j] = s.triB[j]
+            }
+            emitMask = if (neutralFrame || hueSmall) 1 shl l else (1 shl l) or (1 shl m)
+            hostMask = if (neutralFrame || hueSmall) (1 shl d) or (1 shl m) else 1 shl d
+        }
+    }
+    if (!useTri) {
+        val cDist = hypot2(s.cA[lit2] - s.cA[host2], s.cB[lit2] - s.cB[host2])
+        if (abs(hk1 - hk0) < 0.16f && cDist < 0.28f) {
+            for (i in 0..<pixelCount) outWeights[i] = if (argb[i] ushr 24 != 0) 1f else 0f; return
+        }
+        val litC = if (lit2 == 1) c1 else c0
+        val hostC = if (host2 == 1) c1 else c0
+        val litHk = if (lit2 == 1) hk1 else hk0
+        val hostHk = if (host2 == 1) hk1 else hk0
+        val dL = s.cL[lit2] - s.cL[host2]
+        val dC = litC - hostC
+        val sameHue = s.cA[lit2] * s.cA[host2] + s.cB[lit2] * s.cB[host2] >= 0f || litC < 0.08f || hostC < 0.08f
+        if (dL > 0.10f && s.cL[host2] >= 0.45f && hostHk >= 0.56f && sameHue && dC <= 0.06f &&
+            ((dC < -0.025f && (dC < -0.05f || cDist <= 0.28f * dL || hostC >= 0.28f)) || (cDist <= 0.28f * dL && valleyShare(
+                n,
+                s,
+                lit2,
+                host2,
+            ) >= 0.025f))
+        ) {
+            val lo = hostHk * 0.60f
+            val inv = 1f / (litHk - lo).coerceAtLeast(1e-4f)
+            if (exact) {
+                outWeights.fill(0f, 0, pixelCount)
+                for (i in 0..<n) outWeights[s.indices[i]] = smoothstep((s.ls[i] + HK_W * hypot2(s.`as`[i], s.bs[i]) - lo) * inv)
+            } else for (i in 0..<pixelCount) outWeights[i] =
+                if (argb[i] ushr 24 == 0) 0f else smoothstep((pixelHk(argb[i]) - lo) * inv)
+            return
+        }
+    }
+    val k = if (useTri) 3 else 2
+    if (exact) {
+        outWeights.fill(0f, 0, pixelCount)
+        for (i in 0..<n) outWeights[s.indices[i]] = softWeight(s.ls[i], s.`as`[i], s.bs[i], k, emitMask, hostMask, s)
+    } else for (i in 0..<pixelCount) {
+        if (argb[i] ushr 24 == 0) outWeights[i] = 0f else toOklab(argb[i]) { l, a, b ->
+            outWeights[i] = softWeight(l, a, b, k, emitMask, hostMask, s)
+        }
+    }
+}
+
+private fun runKMeans(
+    k: Int,
+    seed0: Int,
+    n: Int,
+    s: EmissionInferenceScratch,
+    cL: FloatArray,
+    cA: FloatArray,
+    cB: FloatArray,
+    cCount: IntArray,
+): Int {
+    cL[0] = s.ls[seed0]; cA[0] = s.`as`[seed0]; cB[0] = s.bs[seed0]
+    var actual = 1
+    while (actual < k) {
+        var best = -1
+        var bestD = 0f
+        for (i in 0..<n) {
+            var d = Float.POSITIVE_INFINITY; for (c in 0..<actual) d =
+                minOf(d, distSq(s.ls[i], s.`as`[i], s.bs[i], cL[c], cA[c], cB[c]))
+            if (d > bestD) {
+                bestD = d; best = i
             }
         }
-        sprites
+        if (best < 0 || bestD < 1e-6f) break
+        cL[actual] = s.ls[best]; cA[actual] = s.`as`[best]; cB[actual] = s.bs[best]; actual++
     }
-
-    private fun fluidSprites(
-        fluid: FluidState,
-        fluids: FluidStateModelSet,
-        cache: IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>,
-    ): Set<TextureAtlasSprite> = cache.getOrPut(fluids.get(fluid)) {
-        val model = fluids.get(fluid)
-        LinkedHashSet<TextureAtlasSprite>(3).apply {
-            model.stillMaterial()?.let { add(it.sprite()) }
-            model.flowingMaterial()?.let { add(it.sprite()) }
-            model.overlayMaterial()?.let { add(it.sprite()) }
+    if (actual < k) return actual
+    s.cluster.fill(-1, 0, n)
+    repeat(12) {
+        var changed = false
+        s.sL.fill(0f, 0, k); s.sA.fill(0f, 0, k); s.sB.fill(0f, 0, k); cCount.fill(0, 0, k)
+        for (i in 0..<n) {
+            var best = 0
+            var bestD = distSq(s.ls[i], s.`as`[i], s.bs[i], cL[0], cA[0], cB[0])
+            for (c in 1..<k) distSq(s.ls[i], s.`as`[i], s.bs[i], cL[c], cA[c], cB[c]).takeIf { it < bestD }
+                ?.let { bestD = it; best = c }
+            if (s.cluster[i].toInt() != best) {
+                s.cluster[i] = best.toByte(); changed = true
+            }
+            s.sL[best] += s.ls[i]; s.sA[best] += s.`as`[i]; s.sB[best] += s.bs[i]; cCount[best]++
         }
+        if ((0..<k).any { cCount[it] == 0 }) return 1
+        for (c in 0..<k) {
+            cL[c] = s.sL[c] / cCount[c]; cA[c] = s.sA[c] / cCount[c]; cB[c] = s.sB[c] / cCount[c]
+        }
+        if (!changed) return k
     }
+    return k
+}
+
+private fun softWeight(l: Float, a: Float, b: Float, k: Int, emitMask: Int, hostMask: Int, s: EmissionInferenceScratch): Float {
+    var dE = Float.POSITIVE_INFINITY
+    var dH = Float.POSITIVE_INFINITY
+    for (j in 0..<k) distSq(l, a, b, s.cL[j], s.cA[j], s.cB[j]).let { d ->
+        if ((emitMask and (1 shl j)) != 0) dE = minOf(dE, d); if ((hostMask and (1 shl j)) != 0) dH = minOf(dH, d)
+    }
+    val de = sqrt(dE)
+    val dh = sqrt(dH)
+    val den = dh + de
+    return if (den <= 1e-6f) 1f else smoothstep((dh - de) / den / SOFT_MARGIN)
+}
+
+private fun valleyShare(n: Int, s: EmissionInferenceScratch, lit: Int, host: Int): Float {
+    var mid = 0
+    for (i in 0..<n) {
+        val de = sqrt(distSq(s.ls[i], s.`as`[i], s.bs[i], s.cL[lit], s.cA[lit], s.cB[lit]))
+        val dh = sqrt(distSq(s.ls[i], s.`as`[i], s.bs[i], s.cL[host], s.cA[host], s.cB[host]))
+        if (dh + de > 1e-6f && abs(dh - de) < SOFT_MARGIN * (dh + de)) mid++
+    }
+    return mid.toFloat() / n
+}
+
+private fun smoothstep(v: Float) = v.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+private fun hypot2(a: Float, b: Float) = sqrt(a * a + b * b)
+private fun distSq(l0: Float, a0: Float, b0: Float, l1: Float, a1: Float, b1: Float) =
+    (l0 - l1) * (l0 - l1) + (a0 - a1) * (a0 - a1) + (b0 - b1) * (b0 - b1)
+
+private fun pixelHk(px: Int): Float {
+    var r = 0f; toOklab(px) { l, a, b -> r = l + HK_W * hypot2(a, b) }; return r
+}
+
+private inline fun toOklab(px: Int, out: (Float, Float, Float) -> Unit) {
+    val r = SRGB_TO_LINEAR[px ushr 16 and 255]
+    val g = SRGB_TO_LINEAR[px ushr 8 and 255]
+    val b = SRGB_TO_LINEAR[px and 255]
+    val l = cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b)
+    val m = cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b)
+    val s = cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b)
+    out(
+        0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+        (1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s) * 2f,
+        (0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s) * 2f,
+    )
 }

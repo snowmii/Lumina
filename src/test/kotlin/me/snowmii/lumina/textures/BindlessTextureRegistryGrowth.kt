@@ -3,7 +3,7 @@ package me.snowmii.lumina.textures
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.textures.BindlessTextureRegistry
-import me.snowmii.lumina.vk.ImageBinding
+import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.memory.VulkanMemory.checkVk
 import org.lwjgl.system.MemoryStack

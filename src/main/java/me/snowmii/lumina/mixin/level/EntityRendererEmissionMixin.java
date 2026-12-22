@@ -13,8 +13,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class EntityRendererEmissionMixin {
     @Inject(method = "getBlockLightLevel", at = @At("HEAD"), cancellable = true)
     private void lumina$zeroAmbientDuringProbe(Entity entity, BlockPos pos, CallbackInfoReturnable<Integer> cir) {
-        if (Emission.isProbingZeroAmbient()) {
-            cir.setReturnValue(0);
-        }
+        if (Emission.isProbingZeroAmbient()) cir.setReturnValue(0);
     }
 }

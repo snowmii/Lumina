@@ -1,413 +1,246 @@
 package me.snowmii.lumina.scene.terrain
 
-import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
-import me.snowmii.lumina.scene.TriangleRecord
+import com.mojang.blaze3d.vertex.VertexSorting
+import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.RELIEF_NONE
 import me.snowmii.lumina.materials.ReliefSpriteTable
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.MeshBucketBuilder
-import me.snowmii.lumina.scene.terrain.TerrainBlockRules
-import me.snowmii.lumina.mixin.accessor.RenderSectionRegionAccessor
-import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.setting.ReliefMode
+import me.snowmii.lumina.scene.SectionEmitters
+import me.snowmii.lumina.scene.TriangleRecord
+import net.minecraft.client.Minecraft
+import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.client.renderer.SectionBufferBuilderPack
 import net.minecraft.client.renderer.block.BlockAndTintGetter
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.RenderSectionRegion
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
-import net.minecraft.core.SectionPos.SECTION_SIZE
+import net.minecraft.core.SectionPos
 import net.minecraft.world.level.Level
-import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.block.Block
-import net.minecraft.world.level.block.Blocks
-import net.minecraft.world.level.block.CrossCollisionBlock
-import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
-import net.minecraft.world.level.lighting.LightEngine
 import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.floor
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+internal class SectionBuildPacket(
+    val key: Long,
+    val request: Long,
+    val mesh: MeshBucket,
+    val emitters: SectionEmitters,
+)
 
 internal class CaptureScratch {
-    val quadVertices = FloatArray(12)
-    val quadUvs = FloatArray(8)
-    val quadColors = FloatArray(12)
+    val verts = FloatArray(12)
+    val uvs = FloatArray(8)
     val builder = MeshBucketBuilder()
     val pos = BlockPos.MutableBlockPos()
-    val cells = QuadCells()
-    private val rain = CachedRainProbe()
-
-    @Volatile var retainedBytes = primitiveBytes()
-        private set
-
-    fun prepareRain(level: Level, origin: BlockPos): RainProbe = rain.apply { reset(level, origin) }
-    fun finishCapture() { rain.releaseLevel(); retainedBytes = primitiveBytes() }
-
-    private fun primitiveBytes(): Long = (quadVertices.size + quadUvs.size + quadColors.size) * Float.SIZE_BYTES.toLong() +
-        builder.retainedBytes + rain.retainedBytes
 }
 
-private val TARGET_LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
-private const val RAIN_DRIFT_BLOCKS = 8f
-private const val RAIN_CORNER_MAX = (1 shl MeshBucket.CORNER_REACH_BITS) - 1
-private const val HEIGHT_CACHE_SPAN = SECTION_SIZE + 3
-private const val MAX_GLASS_RUN = 14
-private const val INSET_SHEET_MAX_DEPTH = 1f / 16f
-
-interface RainProbe {
-    fun rainsInBiome(pos: BlockPos): Boolean
-    fun lowestOpenY(x: Int, z: Int): Int
-
-    companion object {
-        val NEVER = object : RainProbe {
-            override fun rainsInBiome(pos: BlockPos) = false
-            override fun lowestOpenY(x: Int, z: Int) = Int.MAX_VALUE
+internal object ReliefCapture {
+    fun solidFlags(
+        state: BlockState,
+        level: BlockAndTintGetter,
+        pos: BlockPos,
+        uvs: FloatArray,
+        relief: ReliefSpriteTable,
+    ): Int {
+        if (relief === ReliefSpriteTable.EMPTY || state.isAir || !state.isSolidRender) return 0
+        val u0 = minOf(uvs[0], uvs[2], uvs[4], uvs[6])
+        val u1 = maxOf(uvs[0], uvs[2], uvs[4], uvs[6])
+        val v0 = minOf(uvs[1], uvs[3], uvs[5], uvs[7])
+        val v1 = maxOf(uvs[1], uvs[3], uvs[5], uvs[7])
+        val sp = relief.lookupFullSprite(u0, v0, u1, v1) ?: return 0
+        if (sp.mode == RELIEF_NONE) return 0
+        var open = 0
+        var bit = 0
+        for (dir in arrayOf(Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST)) {
+            if (!Block.shouldRenderFace(state, level.getBlockState(pos.relative(dir)), dir)) {
+                bit++; continue
+            }
+            open = open or (1 shl bit++)
         }
+        return (sp.mode shl TriangleRecord.RELIEF_MODE_SHIFT) or (open shl TriangleRecord.RELIEF_OPEN_SHIFT)
     }
 }
 
-private class CachedRainProbe : RainProbe {
-    private var level: Level? = null
-    private var minX = 0; private var minY = 0; private var minZ = 0
-    private val heights = IntArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN)
-    private val rains = ByteArray(HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN * HEIGHT_CACHE_SPAN)
-    val retainedBytes: Long get() = heights.size * Int.SIZE_BYTES.toLong() + rains.size
+internal object SectionCapture {
+    private val LAYERS = arrayOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)
 
-    fun reset(level: Level, origin: BlockPos) {
-        this.level = level; minX = origin.x - 1; minY = origin.y - 1; minZ = origin.z - 1
-        heights.fill(Int.MIN_VALUE); rains.fill(0)
-    }
-    fun releaseLevel() { level = null }
-
-    override fun rainsInBiome(pos: BlockPos): Boolean {
-        val cx = pos.x - minX; val cy = pos.y - minY; val cz = pos.z - minZ
-        if (cx !in 0..<HEIGHT_CACHE_SPAN || cy !in 0..<HEIGHT_CACHE_SPAN || cz !in 0..<HEIGHT_CACHE_SPAN) return queryRain(pos)
-        val idx = (cy * HEIGHT_CACHE_SPAN + cz) * HEIGHT_CACHE_SPAN + cx
-        if (rains[idx] == 0.toByte()) rains[idx] = if (queryRain(pos)) 2 else 1
-        return rains[idx] == 2.toByte()
-    }
-
-    private fun queryRain(pos: BlockPos): Boolean {
-        val cur = checkNotNull(level)
-        return cur.getBiome(pos).value().getPrecipitationAt(pos, cur.seaLevel) == Biome.Precipitation.RAIN
-    }
-
-    override fun lowestOpenY(x: Int, z: Int): Int {
-        val cx = x - minX; val cz = z - minZ
-        if (cx !in 0..<HEIGHT_CACHE_SPAN || cz !in 0..<HEIGHT_CACHE_SPAN) {
-            return checkNotNull(level).getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
-        }
-        val idx = cz * HEIGHT_CACHE_SPAN + cx
-        if (heights[idx] == Int.MIN_VALUE) heights[idx] = checkNotNull(level).getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)
-        return heights[idx]
-    }
-}
-
-fun interface SectionQuadConsumer {
-    fun accept(layer: ChunkSectionLayer, vertices: FloatArray, uvs: FloatArray, colors: FloatArray, emission: Int)
-}
-
-fun captureSectionQuads(
-    region: BlockAndTintGetter, origin: BlockPos, publish: (MeshBucket) -> Unit,
-    rain: RainProbe = RainProbe.NEVER, reliefMode: ReliefMode = LuminaConfig.reliefMode,
-    reliefSprites: ReliefSpriteTable = BlockAtlasIngest.reliefSprites,
-    walkQuads: (SectionQuadConsumer) -> Unit,
-) = captureSectionQuads(region, origin, CaptureScratch(), publish, rain, reliefMode, reliefSprites, walkQuads)
-
-private fun captureSectionQuads(
-    region: BlockAndTintGetter, origin: BlockPos, scratch: CaptureScratch, publish: (MeshBucket) -> Unit,
-    rain: RainProbe, reliefMode: ReliefMode, reliefSprites: ReliefSpriteTable,
-    walkQuads: (SectionQuadConsumer) -> Unit,
-) {
-    val builder = scratch.builder.also { it.clear() }
-    walkQuads(SectionQuadConsumer { layer, vertices, uvs, colors, meshEmission ->
-        val opaque = layer == ChunkSectionLayer.SOLID
-        val translucent = layer == ChunkSectionLayer.TRANSLUCENT
-        val cutout = layer == ChunkSectionLayer.CUTOUT
-        val cells = scratch.cells.of(vertices)
-        val emits = Emission.quadEmits(uvs, meshEmission)
-        if (cutout && isInsetFacingOccluder(region, origin, cells, scratch.pos, checkOpposite = false)) return@SectionQuadConsumer
-        val quadState = if (inCaptureRegion(cells.bx, cells.by, cells.bz)) {
-            region.getBlockState(scratch.pos.set(origin.x + cells.bx, origin.y + cells.by, origin.z + cells.bz))
-        } else null
-        val water = translucent && quadState != null && TerrainBlockRules.isWater(quadState)
-        if (water) {
-            val front = frontState(region, origin, cells, true, scratch.pos)
-            if (front != null && (TerrainBlockRules.isGlassCube(front) || TerrainBlockRules.isWater(front))) return@SectionQuadConsumer
-            colors.fill(1f)
-        }
-        val front = if (water) null else frontState(region, origin, cells, false, scratch.pos)
-        if (translucent && !water && isOccupiedGlassFace(cells, quadState, front)) return@SectionQuadConsumer
-        val thin = quadState != null && TerrainBlockRules.isThinSheet(quadState)
-        val relief = if (opaque && !thin) reliefFaceFlags(region, origin, vertices, uvs, cells, quadState, reliefMode, reliefSprites, scratch.pos) else 0
-        val faceFlags = faceFlags(region, origin, cells, translucent, water, quadState, front, scratch.pos) or relief
-        val rainReach = cornerRainReach(region, origin, vertices, rain, scratch.pos, cells)
-        val lightLevel = quadLightLevel(region, origin, cells, scratch.pos)
-        val allowTwin = cutout && !emits && allowCutoutBackFaceTwin(region, origin, cells, quadState, scratch.pos)
-        val radiance = if (emits) Emission.terrainQuadRadiance(uvs, meshEmission, quadState) else 0f
-        builder.appendQuad(
-            vertices, uvs, colors, opaque, translucent, radiance, cutout, thin, faceFlags, rainReach,
-            allowBackFaceTwin = allowTwin, inwardSubmerged = allowTwin && quadState != null && TerrainBlockRules.isWater(quadState),
-            lightLevel = lightLevel,
-        )
-    })
-    builder.duplicateSingleSidedCutouts()
-    builder.offsetCoplanarOverlays()
-    publish(builder.build())
-}
-
-private fun allowCutoutBackFaceTwin(
-    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
-    quadState: BlockState?, pos: BlockPos.MutableBlockPos,
-): Boolean {
-    if (quadState != null && quadState.canOcclude()) return false
-    if (isInsetFacingOccluder(region, origin, cells, pos, checkOpposite = true)) return false
-    if (!cells.flat && !(cells.fx in 0..<SECTION_SIZE && cells.fy in 0..<SECTION_SIZE && cells.fz in 0..<SECTION_SIZE) &&
-        inCaptureRegion(cells.fx, cells.fy, cells.fz)
-    ) {
-        val front = region.getBlockState(pos.set(origin.x + cells.fx, origin.y + cells.fy, origin.z + cells.fz))
-        if (front.canOcclude() || front.block == quadState?.block || (quadState?.block is LeavesBlock && front.block is LeavesBlock) ||
-            TerrainBlockRules.isGlassCube(front) || TerrainBlockRules.isWater(front)
-        ) return false
-    }
-    return true
-}
-
-private fun quadDominantDirection(cells: QuadCells, axisAlignedOnly: Boolean = false): Direction? {
-    val ax = abs(cells.nx); val ay = abs(cells.ny); val az = abs(cells.nz)
-    val maxAxis = maxOf(ax, ay, az)
-    if (maxAxis <= 1e-6f || (axisAlignedOnly && ax + ay + az > maxAxis * 1.01f)) return null
-    return when {
-        ax >= ay && ax >= az -> if (cells.nx > 0f) Direction.EAST else Direction.WEST
-        ay >= az -> if (cells.ny > 0f) Direction.UP else Direction.DOWN
-        else -> if (cells.nz > 0f) Direction.SOUTH else Direction.NORTH
-    }
-}
-
-private fun isInsetFacingOccluder(
-    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
-    pos: BlockPos.MutableBlockPos, checkOpposite: Boolean,
-): Boolean {
-    if (!cells.flat) return false
-    val quadDir = quadDominantDirection(cells, axisAlignedOnly = true) ?: return false
-    val dir = if (checkOpposite) quadDir.opposite else quadDir
-    val center = when (dir.axis) {
-        Direction.Axis.X -> cells.cx - cells.bx
-        Direction.Axis.Y -> cells.cy - cells.by
-        Direction.Axis.Z -> cells.cz - cells.bz
-    }
-    val depth = if (dir.axisDirection == Direction.AxisDirection.POSITIVE) 1f - center else center
-    if (depth !in 1e-6f..INSET_SHEET_MAX_DEPTH) return false
-    val nx = cells.bx + dir.stepX; val ny = cells.by + dir.stepY; val nz = cells.bz + dir.stepZ
-    if (!inCaptureRegion(nx, ny, nz)) return false
-    val neighbor = region.getBlockState(pos.set(origin.x + nx, origin.y + ny, origin.z + nz))
-    return neighbor.canOcclude() && Block.isFaceFull(neighbor.getFaceOcclusionShape(dir.opposite), dir.opposite)
-}
-
-internal fun inCaptureRegion(x: Int, y: Int, z: Int) = x in -1..SECTION_SIZE && y in -1..SECTION_SIZE && z in -1..SECTION_SIZE
-
-private fun isTranslucentGlassCube(state: BlockState): Boolean =
-    TerrainBlockRules.isGlassCube(state) && (state.block != Blocks.GLASS || (BlockAtlasIngest.clearGlassTranslucent ?: true))
-
-private fun directionFromStep(dx: Int, dy: Int, dz: Int): Direction? = when {
-    dx == 1 && dy == 0 && dz == 0 -> Direction.EAST; dx == -1 && dy == 0 && dz == 0 -> Direction.WEST
-    dx == 0 && dy == 1 && dz == 0 -> Direction.UP; dx == 0 && dy == -1 && dz == 0 -> Direction.DOWN
-    dx == 0 && dy == 0 && dz == 1 -> Direction.SOUTH; dx == 0 && dy == 0 && dz == -1 -> Direction.NORTH
-    else -> null
-}
-
-private fun isOccupiedGlassFace(cells: QuadCells, own: BlockState?, front: BlockState?): Boolean {
-    if (cells.flat || own == null || front == null) return false
-    val dir = directionFromStep(cells.fx - cells.bx, cells.fy - cells.by, cells.fz - cells.bz) ?: return false
-    val ownGlass = TerrainBlockRules.isGlassCube(own)
-    if (!ownGlass && !TerrainBlockRules.isGlassPane(own)) return false
-    if (front.canOcclude() && Block.isFaceFull(front.getFaceOcclusionShape(dir.opposite), dir.opposite)) return true
-    if (ownGlass) return front.block == own.block
-    if (isTranslucentGlassCube(front)) return true
-    if (!TerrainBlockRules.isGlassPane(front) || front.block != own.block) return false
-    if (dir.axis.isHorizontal) {
-        val ownProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir] ?: return false
-        val frontProp = CrossCollisionBlock.PROPERTY_BY_DIRECTION[dir.opposite] ?: return false
-        return own.getValue(ownProp) && front.getValue(frontProp)
-    }
-    val cx = cells.cx - cells.bx
-    val cz = cells.cz - cells.bz
-    return when {
-        cz < 0.4375f -> front.getValue(CrossCollisionBlock.NORTH); cz > 0.5625f -> front.getValue(CrossCollisionBlock.SOUTH)
-        cx < 0.4375f -> front.getValue(CrossCollisionBlock.WEST); cx > 0.5625f -> front.getValue(CrossCollisionBlock.EAST)
-        else -> true
-    }
-}
-
-private fun frontState(
-    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells, water: Boolean, pos: BlockPos.MutableBlockPos,
-): BlockState? {
-    var fx = cells.fx; var fy = cells.fy; var fz = cells.fz
-    if (water && cells.flat) {
-        quadDominantDirection(cells)?.let { dir ->
-            val outward = when (dir) {
-                Direction.UP -> true; Direction.DOWN -> false
-                else -> {
-                    val center = if (dir.axis == Direction.Axis.X) cells.cx - cells.bx else cells.cz - cells.bz
-                    if (dir.axisDirection == Direction.AxisDirection.POSITIVE) center > 0.5f else center < 0.5f
+    fun capture(
+        key: Long,
+        request: Long,
+        level: ClientLevel,
+        results: SectionCompiler.Results,
+        opacityRegistry: AtlasOpacityRegistry?,
+        reliefEnabled: Boolean,
+        scratch: CaptureScratch,
+    ): SectionBuildPacket {
+        val builder = scratch.builder
+        builder.clear()
+        val origin = SectionPos.of(key).origin()
+        val relief = if (reliefEnabled) BlockAtlasIngest.reliefSprites else ReliefSpriteTable.EMPTY
+        val pos = scratch.pos
+        for (layer in LAYERS) {
+            val mesh = results.renderedLayers[layer] ?: continue
+            val buf = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
+            val format = mesh.drawState().format()
+            val stride = format.vertexSize
+            val posOff = format.getElement("Position")?.offset() ?: continue
+            val colOff = format.getElement("Color")?.offset() ?: continue
+            val uvOff = format.getElement("UV0")?.offset() ?: continue
+            val lightOff = format.getElement("UV2")?.offset() ?: -1
+            val vertsCount = mesh.drawState().vertexCount()
+            val triLayer = when (layer) {
+                ChunkSectionLayer.TRANSLUCENT -> TriangleRecord.LAYER_TRANSLUCENT
+                ChunkSectionLayer.CUTOUT -> TriangleRecord.LAYER_CUTOUT
+                else -> TriangleRecord.LAYER_SOLID
+            }
+            var v = 0
+            while (v + 3 < vertsCount) {
+                var cx = 0f
+                var cy = 0f
+                var cz = 0f
+                var r = 1f
+                var g = 1f
+                var b = 1f
+                var packedLight = 0
+                var meshEm = 0
+                for (c in 0..<4) {
+                    val base = (v + c) * stride
+                    val px = buf.getFloat(base + posOff)
+                    val py = buf.getFloat(base + posOff + 4)
+                    val pz = buf.getFloat(base + posOff + 8)
+                    scratch.verts[c * 3] = px; scratch.verts[c * 3 + 1] = py; scratch.verts[c * 3 + 2] = pz
+                    cx += px; cy += py; cz += pz
+                    if (c == 0) {
+                        r = (buf.get(base + colOff).toInt() and 0xFF) / 255f
+                        g = (buf.get(base + colOff + 1).toInt() and 0xFF) / 255f
+                        b = (buf.get(base + colOff + 2).toInt() and 0xFF) / 255f
+                    }
+                    if (lightOff >= 0) {
+                        val lv = buf.getShort(base + lightOff).toInt() and 0xFFFF
+                        if (c == 0) packedLight = lv
+                        meshEm = maxOf(meshEm, Emission.unpackVertexLight(lv.toShort()))
+                    }
+                    scratch.uvs[c * 2] = buf.getFloat(base + uvOff)
+                    scratch.uvs[c * 2 + 1] = buf.getFloat(base + uvOff + 4)
                 }
+                cx *= 0.25f; cy *= 0.25f; cz *= 0.25f
+                pos.set(origin.x + cx.toInt(), origin.y + cy.toInt(), origin.z + cz.toInt())
+                val state = level.getBlockState(pos)
+                val isWater = TerrainBlockRules.isWater(state)
+                val thin = TerrainBlockRules.isThinSheet(state)
+                val submerged = !isWater && !state.fluidState.isEmpty
+                var faceFlags = if (submerged) TriangleRecord.FLAG_SUBMERGED else 0
+                if (isWater && triLayer == TriangleRecord.LAYER_TRANSLUCENT) faceFlags = faceFlags or TriangleRecord.FLAG_WATER
+                if (triLayer == TriangleRecord.LAYER_TRANSLUCENT && TerrainBlockRules.isGlassPane(state)) {
+                    faceFlags = faceFlags or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
+                }
+                if (triLayer == TriangleRecord.LAYER_SOLID && reliefEnabled) {
+                    faceFlags = faceFlags or ReliefCapture.solidFlags(state, level, pos, scratch.uvs, relief)
+                }
+                val emRad = if (Emission.quadEmits(scratch.uvs, meshEm)) Emission.terrainQuadRadiance(
+                    scratch.uvs,
+                    meshEm,
+                    state,
+                ) else 0f
+                val rain = if (rainsAbove(level, pos)) 15 else 0
+                val sky = (packedLight ushr 4) and 0xF
+                val lightLevel = sky or ((packedLight and 0xF) shl 4)
+                builder.addQuad(scratch.verts, scratch.uvs, triLayer, emRad, r, g, b, thin, faceFlags, rain, lightLevel)
+                v += 4
             }
-            if (outward) { fx += dir.stepX; fy += dir.stepY; fz += dir.stepZ }
         }
+        val bucket = builder.build(opacityRegistry)
+        val emitters = SectionEmitters.collect(key, bucket)
+        return SectionBuildPacket(key, request, bucket, emitters)
     }
-    return if (inCaptureRegion(fx, fy, fz)) region.getBlockState(pos.set(origin.x + fx, origin.y + fy, origin.z + fz)) else null
+
+    private fun rainsAbove(level: Level, pos: BlockPos): Boolean {
+        val topY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, pos.x, pos.z)
+        return pos.y >= topY - 1 && level.getBiome(pos).value()
+            .getPrecipitationAt(pos, level.seaLevel) == Biome.Precipitation.RAIN
+    }
 }
 
-private fun faceFlags(
-    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells,
-    translucent: Boolean, water: Boolean, own: BlockState?, front: BlockState?, pos: BlockPos.MutableBlockPos,
-): Int {
-    if (water) return TriangleRecord.FLAG_WATER
-    if (front == null) return 0
-    val flags = if (TerrainBlockRules.isWater(front)) TriangleRecord.FLAG_SUBMERGED else 0
-    if (!translucent || own == null) return flags
-    if (TerrainBlockRules.isGlassPane(own)) return flags or (TriangleRecord.THICKNESS_PANE shl TriangleRecord.THICKNESS_SHIFT)
-    if (!TerrainBlockRules.isGlassCube(own)) return flags
-    val seam = if (isTranslucentGlassCube(front)) TriangleRecord.FLAG_GLASS_SEAM else 0
-    val step = directionFromStep(cells.bx - cells.fx, cells.by - cells.fy, cells.bz - cells.fz) ?: return flags or seam
-    var x = cells.bx; var y = cells.by; var z = cells.bz; var run = 0; var beyond: BlockState? = own
-    while (beyond != null && beyond.block == own.block) {
-        run++; x += step.stepX; y += step.stepY; z += step.stepZ
-        beyond = if (inCaptureRegion(x, y, z)) region.getBlockState(pos.set(origin.x + x, origin.y + y, origin.z + z)) else null
-    }
-    return flags or seam or if (beyond != null) (minOf(run, MAX_GLASS_RUN) + 1) shl TriangleRecord.THICKNESS_SHIFT else 0
-}
-
-private fun quadLightLevel(
-    region: BlockAndTintGetter, origin: BlockPos, cells: QuadCells, pos: BlockPos.MutableBlockPos,
-): Int {
-    pos.set(
-        origin.x + cells.fx.coerceIn(-1, SECTION_SIZE),
-        origin.y + cells.fy.coerceIn(-1, SECTION_SIZE),
-        origin.z + cells.fz.coerceIn(-1, SECTION_SIZE),
-    )
-    return TriangleRecord.packLightLevel(
-        region.getBrightness(LightLayer.SKY, pos),
-        region.getBrightness(LightLayer.BLOCK, pos),
-    )
-}
-
-internal fun cornerRainReach(
-    region: BlockAndTintGetter, origin: BlockPos, vertices: FloatArray, rain: RainProbe,
-    pos: BlockPos.MutableBlockPos, cells: QuadCells = QuadCells().of(vertices),
-): Int {
-    if (rain === RainProbe.NEVER || !inCaptureRegion(cells.fx, cells.fy, cells.fz)) return 0
-    val anx = abs(cells.nx); val any = abs(cells.ny); val anz = abs(cells.nz)
-    val faceAxis = when { any >= anx && any >= anz -> 1; anx >= anz -> 0; else -> 2 }
-    val upwardInside = faceAxis == 1 && cells.flat && cells.ny > 0f
-    val a1 = if (faceAxis == 0) 1 else 0; val a2 = if (faceAxis == 2) 1 else 2
-    val frontLocal = when (faceAxis) { 0 -> cells.fx; 1 -> if (upwardInside) cells.fy + 1 else cells.fy; else -> cells.fz }
-    fun exposure(wx: Int, wy: Int, wz: Int): Float {
-        pos.set(wx, wy, wz)
-        val exp = if (rain.lowestOpenY(wx, wz) <= wy) 1f else {
-            val sky = region.getBrightness(LightLayer.SKY, pos)
-            if (sky >= LightEngine.MAX_LEVEL) 0f else (1f - (LightEngine.MAX_LEVEL - sky) / RAIN_DRIFT_BLOCKS).coerceIn(0f, 1f)
-        }
-        return if (exp > 0f && rain.rainsInBiome(pos)) exp else 0f
-    }
-    var reach = 0
-    for (corner in 0..3) {
-        val v1 = vertices[corner * 3 + a1]; val v2 = vertices[corner * 3 + a2]
-        var sum = 0f; var samples = 0
-        for (c1 in floor(v1 - 0.05f).toInt()..floor(v1 + 0.05f).toInt()) for (c2 in floor(v2 - 0.05f).toInt()..floor(v2 + 0.05f).toInt()) {
-            val lx = if (faceAxis == 0) frontLocal else c1
-            val ly = if (faceAxis == 1) frontLocal else if (faceAxis == 0) c1 else c2
-            val lz = if (faceAxis == 2) frontLocal else c2
-            if (!inCaptureRegion(lx, ly, lz)) continue
-            val wx = origin.x + lx; val wy = origin.y + ly; val wz = origin.z + lz
-            if (region.getBlockState(pos.set(wx, wy, wz)).canOcclude()) continue
-            sum += exposure(wx, wy, wz); samples++
-        }
-        val avg = if (samples > 0) sum / samples else exposure(origin.x + cells.fx, origin.y + if (upwardInside && cells.fy < SECTION_SIZE) cells.fy + 1 else cells.fy, origin.z + cells.fz)
-        reach = reach or ((avg * RAIN_CORNER_MAX).roundToInt().coerceIn(0, RAIN_CORNER_MAX) shl (corner * MeshBucket.CORNER_REACH_BITS))
-    }
-    return reach
-}
-
-internal fun captureSectionMeshes(
-    region: RenderSectionRegion, origin: BlockPos, results: SectionCompiler.Results, scratch: CaptureScratch, publish: (MeshBucket) -> Unit,
+class RayOnlySectionCompiler(
+    mc: Minecraft,
+    private val wrapRayBuild: (() -> Results) -> Results,
+) : SectionCompiler(
+    false,
+    mc.options.cutoutLeaves().get(),
+    mc.modelManager.blockStateModelSet,
+    mc.modelManager.fluidStateModelSet,
+    mc.blockColors,
 ) {
-    if (results.renderedLayers.isEmpty()) return publish(MeshBucket.EMPTY)
-    val rain = scratch.prepareRain((region as RenderSectionRegionAccessor).`lumina$getLevel`(), origin)
-    try {
-        captureSectionQuads(region, origin, scratch, publish, rain, LuminaConfig.reliefMode, BlockAtlasIngest.reliefSprites) { consumer ->
-            walkMeshQuads(results, scratch, consumer::accept)
-        }
-    } finally {
-        scratch.finishCapture()
-    }
+    override fun compile(
+        pos: SectionPos,
+        region: RenderSectionRegion,
+        sorting: VertexSorting,
+        pack: SectionBufferBuilderPack,
+    ): Results =
+        wrapRayBuild { super.compile(pos, region, sorting, pack) }
 }
 
-internal fun walkMeshQuads(
-    results: SectionCompiler.Results, scratch: CaptureScratch = CaptureScratch(),
-    block: (ChunkSectionLayer, FloatArray, FloatArray, FloatArray, Int) -> Unit,
-) {
-    for (layer in TARGET_LAYERS) {
-        val mesh = results.renderedLayers[layer] ?: continue
-        val draw = mesh.drawState()
-        if (draw.primitiveTopology() != PrimitiveTopology.QUADS) continue
-        val position = draw.format().getElement("Position") ?: continue
-        val color = draw.format().getElement("Color") ?: continue
-        val uv = draw.format().getElement("UV0") ?: continue
-        val light = draw.format().getElement("UV2")
-        val buffer = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
-        val basePos = buffer.position()
-        val posBase = basePos + position.offset()
-        val uvBase = basePos + uv.offset()
-        val colBase = basePos + color.offset()
-        val lightBase = if (light != null) basePos + light.offset() else -1
-        val stride = draw.format().vertexSize
-        val v = scratch.quadVertices; val u = scratch.quadUvs; val c = scratch.quadColors
-        for (quad in 0..<draw.vertexCount() / 4) {
-            var emission = 0
-            val quadOffset = quad * 4 * stride
-            for (vertex in 0..<4) {
-                val vo = quadOffset + vertex * stride
-                if (lightBase >= 0) emission = maxOf(emission, Emission.unpackVertexLight(buffer.getShort(lightBase + vo)))
-                val po = posBase + vo
-                v[vertex * 3] = buffer.getFloat(po); v[vertex * 3 + 1] = buffer.getFloat(po + 4); v[vertex * 3 + 2] = buffer.getFloat(po + 8)
-                val uo = uvBase + vo
-                u[vertex * 2] = buffer.getFloat(uo); u[vertex * 2 + 1] = buffer.getFloat(uo + 4)
-                val co = colBase + vo
-                c[vertex * 3] = (buffer.get(co).toInt() and 0xFF) / 255f
-                c[vertex * 3 + 1] = (buffer.get(co + 1).toInt() and 0xFF) / 255f
-                c[vertex * 3 + 2] = (buffer.get(co + 2).toInt() and 0xFF) / 255f
+internal class RequestedSectionMesher : AutoCloseable {
+    private val pool: ExecutorService =
+        Executors.newFixedThreadPool(maxOf(1, Runtime.getRuntime().availableProcessors() / 2)) { r ->
+            Thread(r, "lumina-mesher").apply { isDaemon = true }
+        }
+    private val ready = ConcurrentLinkedQueue<MeshResult>()
+    private val inFlight = AtomicInteger()
+    private val scratchLocal = ThreadLocal.withInitial(::CaptureScratch)
+    private val packs = ArrayList<SectionBufferBuilderPack>()
+    private val packLocal = ThreadLocal.withInitial {
+        SectionBufferBuilderPack().also { synchronized(packs) { packs += it } }
+    }
+
+    val meshingCount: Int get() = inFlight.get()
+    val readyCount: Int get() = ready.size
+
+    fun submit(
+        key: Long,
+        request: Long,
+        level: ClientLevel,
+        region: RenderSectionRegion,
+        compiler: SectionCompiler,
+        reliefEnabled: Boolean,
+        ommMaxLevel: Int,
+    ) {
+        inFlight.incrementAndGet()
+        val omm = if (ommMaxLevel > 0) AtlasOpacityRegistry.forMask(AtlasAlphaMask.current, ommMaxLevel) else null
+        pool.execute {
+            try {
+                val pack = packLocal.get()
+                val results = compiler.compile(SectionPos.of(key), region, VertexSorting.ORTHOGRAPHIC_Z, pack)
+                val packet = SectionCapture.capture(key, request, level, results, omm, reliefEnabled, scratchLocal.get())
+                results.release(); pack.clearAll()
+                ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null))
+            } catch (_: Throwable) {
+                ready.add(MeshResult(key, request, null))
+            } finally {
+                inFlight.decrementAndGet()
             }
-            block(layer, v, u, c, emission)
         }
     }
-}
 
-internal class QuadCells {
-    var bx = 0; var by = 0; var bz = 0
-    var fx = 0; var fy = 0; var fz = 0
-    var nx = 0f; var ny = 0f; var nz = 0f
-    var cx = 0f; var cy = 0f; var cz = 0f
-    val flat: Boolean get() = bx == fx && by == fy && bz == fz
+    fun drain(): List<MeshResult> {
+        val out = ArrayList<MeshResult>()
+        while (true) out += ready.poll() ?: break
+        return out
+    }
 
-    fun of(v: FloatArray): QuadCells {
-        nx = (v[4] - v[1]) * (v[8] - v[2]) - (v[5] - v[2]) * (v[7] - v[1])
-        ny = (v[5] - v[2]) * (v[6] - v[0]) - (v[3] - v[0]) * (v[8] - v[2])
-        nz = (v[3] - v[0]) * (v[7] - v[1]) - (v[4] - v[1]) * (v[6] - v[0])
-        val len = sqrt(nx * nx + ny * ny + nz * nz)
-        val probe = if (len > 1e-6f) 0.0005f / len else 0f
-        cx = (v[0] + v[3] + v[6] + v[9]) * 0.25f
-        cy = (v[1] + v[4] + v[7] + v[10]) * 0.25f
-        cz = (v[2] + v[5] + v[8] + v[11]) * 0.25f
-        bx = floor(cx - nx * probe).toInt(); by = floor(cy - ny * probe).toInt(); bz = floor(cz - nz * probe).toInt()
-        fx = floor(cx + nx * probe).toInt(); fy = floor(cy + ny * probe).toInt(); fz = floor(cz + nz * probe).toInt()
-        return this
+    override fun close() {
+        pool.shutdownNow()
+        synchronized(packs) { packs.forEach(SectionBufferBuilderPack::close); packs.clear() }
     }
 }
-

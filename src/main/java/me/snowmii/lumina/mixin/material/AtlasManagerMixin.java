@@ -19,35 +19,25 @@ import java.util.concurrent.Executor;
 
 @Mixin(AtlasManager.class)
 public abstract class AtlasManagerMixin {
-    @Unique
-    private ResourceManager lumina$resourceManager;
+    @Unique private ResourceManager lumina$resourceManager;
 
     @Inject(method = "reload", at = @At("HEAD"))
-    private void lumina$captureResourceManager(
-        PreparableReloadListener.SharedState currentReload,
-        Executor taskExecutor,
-        PreparableReloadListener.PreparationBarrier preparationBarrier,
-        Executor reloadExecutor,
-        CallbackInfoReturnable<CompletableFuture<Void>> cir
-    ) {
+    private void lumina$captureResourceManager(PreparableReloadListener.SharedState currentReload, Executor taskExecutor, PreparableReloadListener.PreparationBarrier barrier, Executor reloadExecutor, CallbackInfoReturnable<CompletableFuture<Void>> cir) {
         lumina$resourceManager = currentReload.resourceManager();
         MemoryLog.mark("atlas.reload.begin");
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("HEAD"))
-    private void lumina$drainRenderPearlBeforeAtlasReload(AtlasManager.PendingStitchResults pendingStitches, CallbackInfo ci) {
-        MemoryLog.mark("atlas.apply.begin");
+    private void lumina$beginAtlasReload(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
         Lumina.session.beginResourceReload();
-        MemoryLog.mark("atlas.old_materials.wait_returned");
     }
 
     @Inject(method = "updateSpriteMaps", at = @At("TAIL"))
-    private void lumina$uploadPbrAtlases(AtlasManager.PendingStitchResults pendingStitches, CallbackInfo ci) {
+    private void lumina$uploadPbrAtlases(AtlasManager.PendingStitchResults pending, CallbackInfo ci) {
         ResourceManager resources = lumina$resourceManager;
         if (resources == null) return;
-        MemoryLog.mark("atlas.vanilla.applied");
-        SpriteLoader.Preparations blocks = pendingStitches.get(AtlasIds.BLOCKS).join();
-        Lumina.session.onResourceReload(resources, blocks);
+        SpriteLoader.Preparations blocks = pending.get(AtlasIds.BLOCKS).join();
+        Lumina.session.onResourceReload(resources, blocks, () -> kotlin.Unit.INSTANCE);
         MemoryLog.mark("atlas.apply.end");
     }
 

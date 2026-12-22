@@ -1,7 +1,7 @@
 package me.snowmii.lumina.mixin.terrain;
 
-import me.snowmii.lumina.LuminaRenderState;
 import me.snowmii.lumina.scene.terrain.TerrainBlockRules;
+import me.snowmii.lumina.session.LuminaRenderState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.IronBarsBlock;
@@ -19,18 +19,11 @@ public abstract class IronBarsBlockMixin extends CrossCollisionBlock {
     }
 
     @Inject(method = "skipRendering", at = @At("HEAD"), cancellable = true)
-    private void lumina$skipRenderingBetweenGlassPanes(
-        BlockState state, BlockState neighborState, Direction direction, CallbackInfoReturnable<Boolean> cir
-    ) {
-        if (!LuminaRenderState.buildingForRays()) return;
-        boolean isPane = TerrainBlockRules.isGlassPane(state);
-        if (!isPane || !neighborState.is(state.getBlock())) return;
-        if (!direction.getAxis().isHorizontal()) {
-            boolean coversAllArms = (!state.getValue(NORTH) || neighborState.getValue(NORTH))
-                && (!state.getValue(SOUTH) || neighborState.getValue(SOUTH))
-                && (!state.getValue(EAST) || neighborState.getValue(EAST))
-                && (!state.getValue(WEST) || neighborState.getValue(WEST));
-            cir.setReturnValue(coversAllArms);
-        }
+    private void lumina$skipRenderingBetweenGlassPanes(BlockState state, BlockState neighbor, Direction dir, CallbackInfoReturnable<Boolean> cir) {
+        if (!LuminaRenderState.buildingForRays() || !TerrainBlockRules.isGlassPane(state) || !neighbor.is(state.getBlock()) || dir.getAxis().isHorizontal()) return;
+        cir.setReturnValue((!state.getValue(NORTH) || neighbor.getValue(NORTH))
+            && (!state.getValue(SOUTH) || neighbor.getValue(SOUTH))
+            && (!state.getValue(EAST) || neighbor.getValue(EAST))
+            && (!state.getValue(WEST) || neighbor.getValue(WEST)));
     }
 }

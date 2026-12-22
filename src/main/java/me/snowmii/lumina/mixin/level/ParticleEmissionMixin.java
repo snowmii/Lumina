@@ -11,8 +11,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class ParticleEmissionMixin {
     @Inject(method = "getLightCoords", at = @At("HEAD"), cancellable = true)
     private void lumina$zeroAmbientDuringProbe(float partialTick, CallbackInfoReturnable<Integer> cir) {
-        if (Emission.isProbingZeroAmbient()) {
-            cir.setReturnValue(0);
-        }
+        if (Emission.isProbingZeroAmbient()) cir.setReturnValue(0);
     }
 }

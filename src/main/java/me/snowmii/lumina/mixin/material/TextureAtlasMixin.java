@@ -1,6 +1,5 @@
 package me.snowmii.lumina.mixin.material;
 
-import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.materials.BlockAtlasIngest;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -14,8 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class TextureAtlasMixin {
     @Inject(method = "cycleAnimationFrames", at = @At("TAIL"))
     private void lumina$tickPbrAtlases(CallbackInfo ci) {
-        if ((Object) this == Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS)
-            && !Lumina.session.isReferenceFrozen()) {
+        if ((Object) this == Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS)) {
             BlockAtlasIngest.tick();
         }
     }

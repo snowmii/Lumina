@@ -6,6 +6,5 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 
 public interface WorldOverlayRenderer {
     void lumina$renderTracedWorld();
-
     void lumina$drawWorldOverlays(RenderTarget target, CameraRenderState camera, GpuBufferSlice fog);
 }

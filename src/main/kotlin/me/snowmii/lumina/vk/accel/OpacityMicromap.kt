@@ -3,6 +3,7 @@ package me.snowmii.lumina.vk.accel
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.EXTOpacityMicromap
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_ACCESS_2_MICROMAP_READ_BIT_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT
@@ -19,10 +20,10 @@ import org.lwjgl.vulkan.EXTOpacityMicromap.vkCmdBuildMicromapsEXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.vkCreateMicromapEXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.vkDestroyMicromapEXT
 import org.lwjgl.vulkan.EXTOpacityMicromap.vkGetMicromapBuildSizesEXT
-import org.lwjgl.vulkan.EXTOpacityMicromap
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRSynchronization2
 import org.lwjgl.vulkan.VK10
+import org.lwjgl.vulkan.VK11
 import org.lwjgl.vulkan.VkAccelerationStructureGeometryTrianglesDataKHR
 import org.lwjgl.vulkan.VkAccelerationStructureTrianglesOpacityMicromapEXT
 import org.lwjgl.vulkan.VkCommandBuffer
@@ -35,9 +36,8 @@ import org.lwjgl.vulkan.VkMicromapCreateInfoEXT
 import org.lwjgl.vulkan.VkMicromapUsageEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapPropertiesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
-import org.lwjgl.vulkan.VK11
 
-internal fun maxOpacityMicromapLevel(device: VkDevice): Int = MemoryStack.stackPush().use { stack ->
+fun maxOpacityMicromapLevel(device: VkDevice): Int = MemoryStack.stackPush().use { stack ->
     val micromap = VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(stack).sType(
         EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT,
     )
@@ -47,9 +47,8 @@ internal fun maxOpacityMicromapLevel(device: VkDevice): Int = MemoryStack.stackP
     micromap.maxOpacity4StateSubdivisionLevel()
 }
 
-internal const val MICROMAP_TRIANGLE_BYTES = Int.SIZE_BYTES + 2L * Short.SIZE_BYTES
+const val MICROMAP_TRIANGLE_BYTES = Int.SIZE_BYTES + 2L * Short.SIZE_BYTES
 
-/** [levelCounts] holds, per subdivision level, how many 4-state micromap triangles have that level. */
 private fun micromapUsage(stack: MemoryStack, levelCounts: IntArray): VkMicromapUsageEXT.Buffer? {
     val levels = levelCounts.indices.filter { levelCounts[it] > 0 }
     if (levels.isEmpty()) return null
@@ -60,7 +59,7 @@ private fun micromapUsage(stack: MemoryStack, levelCounts: IntArray): VkMicromap
     }
 }
 
-internal fun VkAccelerationStructureGeometryTrianglesDataKHR.attachOpacityMicromap(
+fun VkAccelerationStructureGeometryTrianglesDataKHR.attachOpacityMicromap(
     stack: MemoryStack, levelCounts: IntArray, handle: Long, indexAddress: Long,
 ) {
     val usage = micromapUsage(stack, levelCounts)
@@ -73,9 +72,7 @@ internal fun VkAccelerationStructureGeometryTrianglesDataKHR.attachOpacityMicrom
     pNext(opacity.address())
 }
 
-private fun fillMicromapBuildInfo(
-    stack: MemoryStack, info: VkMicromapBuildInfoEXT, levelCounts: IntArray,
-) {
+private fun fillMicromapBuildInfo(stack: MemoryStack, info: VkMicromapBuildInfoEXT, levelCounts: IntArray) {
     val usage = micromapUsage(stack, levelCounts)
     info.sType(VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT).type(VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT)
         .mode(VK_BUILD_MICROMAP_MODE_BUILD_EXT).flags(VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT)
@@ -83,25 +80,27 @@ private fun fillMicromapBuildInfo(
         .pUsageCounts(usage).triangleArrayStride(MICROMAP_TRIANGLE_BYTES)
 }
 
-internal class MicromapSizes(val scratchBytes: Long, val storageBytes: Long)
+class MicromapSizes(val scratchBytes: Long, val storageBytes: Long)
 
 private val emptyMicromapSizes = MicromapSizes(0L, 0L)
 
-internal fun queryMicromapSizing(device: VkDevice, levelCounts: IntArray): MicromapSizes {
+fun queryMicromapSizing(device: VkDevice, levelCounts: IntArray): MicromapSizes {
     if (levelCounts.sum() == 0) return emptyMicromapSizes
     return MemoryStack.stackPush().use { stack ->
         val info = VkMicromapBuildInfoEXT.calloc(stack)
         fillMicromapBuildInfo(stack, info, levelCounts)
         val sizes = VkMicromapBuildSizesInfoEXT.calloc(stack).sType(VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT)
         vkGetMicromapBuildSizesEXT(
-            device, KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-            info, sizes,
+            device,
+            KHRAccelerationStructure.VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+            info,
+            sizes,
         )
         MicromapSizes(sizes.buildScratchSize(), sizes.micromapSize())
     }
 }
 
-internal class OpacityMicromap private constructor(
+class OpacityMicromap private constructor(
     private val device: VkDevice,
     val handle: Long,
     private val storage: DeviceBuffer?,
@@ -156,7 +155,7 @@ internal class OpacityMicromap private constructor(
     }
 }
 
-internal fun VkCommandBuffer.buildOpacityMicromaps(builds: List<OpacityMicromap.Build>) {
+fun VkCommandBuffer.buildOpacityMicromaps(builds: List<OpacityMicromap.Build>) {
     if (builds.isEmpty()) return
     MemoryStack.stackPush().use { stack ->
         val barrier = VkMemoryBarrier2.calloc(1, stack).sType(KHRSynchronization2.VK_STRUCTURE_TYPE_MEMORY_BARRIER_2_KHR)

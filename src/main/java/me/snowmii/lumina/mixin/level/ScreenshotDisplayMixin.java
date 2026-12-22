@@ -13,19 +13,8 @@ import java.util.function.Consumer;
 
 @Mixin(Screenshot.class)
 public abstract class ScreenshotDisplayMixin {
-    @Inject(
-        method = "takeScreenshot(Lcom/mojang/blaze3d/pipeline/RenderTarget;ILjava/util/function/Consumer;)V",
-        at = @At("HEAD"),
-        cancellable = true
-    )
-    private static void lumina$takeDisplayScreenshot(
-        RenderTarget target,
-        int downscale,
-        Consumer<NativeImage> callback,
-        CallbackInfo ci
-    ) {
-        if (DisplayScreenshot.tryTake(target, downscale, callback)) {
-            ci.cancel();
-        }
+    @Inject(method = "takeScreenshot(Lcom/mojang/blaze3d/pipeline/RenderTarget;ILjava/util/function/Consumer;)V", at = @At("HEAD"), cancellable = true)
+    private static void lumina$takeDisplayScreenshot(RenderTarget target, int downscale, Consumer<NativeImage> callback, CallbackInfo ci) {
+        if (DisplayScreenshot.tryTake(target, downscale, callback)) ci.cancel();
     }
 }

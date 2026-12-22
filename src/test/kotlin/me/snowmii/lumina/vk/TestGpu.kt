@@ -92,7 +92,7 @@ fun withTestGpu(verify: (TestGpu) -> Unit) {
             assertEquals(VK_SUCCESS, vkEnumeratePhysicalDevices(instance, count, physicals))
             val (physical, featureSet) = (0..<count[0]).asSequence()
                 .map { VkPhysicalDevice(physicals[it], instance) }
-                .map { it to VulkanFeatureSets.REQUIRED_FEATURESET.composite(deviceFeatureSet(it)) }
+                .map { it to VulkanFeatureSets.REQUIRED_FEATURESET.composite(DeviceFeatures.deviceFeatureSet(it)) }
                 .first { (candidate, set) -> set.isSupported(candidate) }
 
             vkGetPhysicalDeviceQueueFamilyProperties(physical, count, null)
