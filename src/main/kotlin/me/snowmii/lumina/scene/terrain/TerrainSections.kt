@@ -8,12 +8,8 @@ import me.snowmii.lumina.scene.StaticBlas
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
-import java.util.concurrent.ConcurrentLinkedQueue
 
 internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?)
-
-internal fun sectionRequestCapacity(freePacks: Int, poolCapacity: Int, meshing: Int, ready: Int): Int =
-    minOf(freePacks, poolCapacity - meshing - ready).coerceAtLeast(0)
 
 internal fun sectionsTouchedBy(pos: BlockPos): List<Long> {
     val sx = SectionPos.blockToSectionCoord(pos.x)
@@ -28,15 +24,15 @@ internal fun sectionsTouchedBy(pos: BlockPos): List<Long> {
     }
 }
 
-internal inline fun selectNearestRequests(
-    pending: LongIterator, cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean,
+internal inline fun nearestSections(
+    candidates: LongIterator, cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean,
 ): LongArray {
     if (limit <= 0) return LongArray(0)
     val nearest = LongArray(limit)
     val distances = LongArray(limit)
     var count = 0
-    while (pending.hasNext()) {
-        val key = pending.nextLong()
+    while (candidates.hasNext()) {
+        val key = candidates.nextLong()
         val dx = (SectionPos.x(key) - cx).toLong()
         val dy = (SectionPos.y(key) - cy).toLong()
         val dz = (SectionPos.z(key) - cz).toLong()
@@ -51,54 +47,57 @@ internal inline fun selectNearestRequests(
     return nearest.copyOf(count)
 }
 
+/** Every section of a loaded column. Its first mesh replaces a proxy box; later meshes replace geometry. */
 class TerrainSections(private val lightSink: LightSink) {
     internal class Section {
         var request = 0L
-        var meshed = false
         var blas: StaticBlas? = null
         var lightBase = 0
     }
 
     internal val sections = Long2ObjectOpenHashMap<Section>()
-    internal val pendingRequests = LongOpenHashSet()
     internal val builtKeys = LongOpenHashSet()
-    private val rebuilt = ConcurrentLinkedQueue<Long>()
+    private val unmeshed = LongOpenHashSet()
+    private val seen = LongOpenHashSet()
+    private val waiting = LongOpenHashSet()
     private var nextRequest = 1L
     var revision: Long = 0L
         private set
 
-    fun drainRebuiltSections(): LongArray {
-        val out = ArrayList<Long>()
-        while (true) {
-            out += rebuilt.poll() ?: break
-        }
-        return if (out.isEmpty()) LongArray(0) else out.toLongArray()
-    }
-
-    fun request(key: Long) {
+    internal fun load(key: Long, onlyAir: Boolean) {
         if (sections.containsKey(key)) return
-        pendingRequests.add(key)
+        sections.put(key, Section())
+        if (onlyAir) return
+        unmeshed.add(key); waiting.add(key)
     }
 
-    fun markDirty(pos: BlockPos) {
-        for (key in sectionsTouchedBy(pos)) {
-            if (!sections.containsKey(key)) continue
-            pendingRequests.add(key)
-            rebuilt.add(key)
-            revision++
-        }
+    internal fun remesh(key: Long) {
+        if (!sections.containsKey(key)) return
+        waiting.remove(key); seen.add(key)
+    }
+
+    fun markDirty(pos: BlockPos) = sectionsTouchedBy(pos).forEach(::remesh)
+
+    internal fun rayHit(key: Long) {
+        if (waiting.remove(key)) seen.add(key)
+    }
+
+    internal fun isMeshed(key: Long): Boolean = sections.containsKey(key) && key !in unmeshed
+
+    /** Seen and edited sections first, then the rest; nearest first within each. */
+    internal fun nextToMesh(cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean): LongArray {
+        val first = nearestSections(seen.iterator(), cx, cy, cz, limit, eligible)
+        return first + nearestSections(waiting.iterator(), cx, cy, cz, limit - first.size, eligible)
     }
 
     internal fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange): List<StaticBlas> {
         val removed = ArrayList<StaticBlas>()
         for (sy in sectionYs) {
             val key = SectionPos.asLong(chunk.x(), sy, chunk.z())
-            pendingRequests.remove(key)
             val section = sections.remove(key) ?: continue
+            unmeshed.remove(key); seen.remove(key); waiting.remove(key); builtKeys.remove(key)
             section.blas?.let { removed += it }
             lightSink.removeTerrainSection(key)
-            builtKeys.remove(key)
-            rebuilt.add(key)
             revision++
         }
         return removed
@@ -106,8 +105,8 @@ class TerrainSections(private val lightSink: LightSink) {
 
     internal fun takeRequestToken(key: Long): Long {
         val request = nextRequest++
-        sections.computeIfAbsent(key) { Section() }.request = request
-        pendingRequests.remove(key)
+        checkNotNull(sections.get(key)).request = request
+        seen.remove(key); waiting.remove(key)
         return request
     }
 
@@ -118,36 +117,19 @@ class TerrainSections(private val lightSink: LightSink) {
         val old = sec.blas
         sec.blas = blas
         sec.lightBase = lightBase
-        sec.meshed = true
         if (blas != null) builtKeys.add(key) else builtKeys.remove(key)
-        rebuilt.add(key)
+        unmeshed.remove(key)
         revision++
         return old
     }
 
-    internal fun proxyKeys(cameraSection: Long, radius: Int): LongArray {
-        val cx = SectionPos.x(cameraSection)
-        val cy = SectionPos.y(cameraSection)
-        val cz = SectionPos.z(cameraSection)
-        val out = ArrayList<Long>()
-        val it = sections.long2ObjectEntrySet().fastIterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            if (e.value.meshed) continue
-            val dx = kotlin.math.abs(SectionPos.x(e.longKey) - cx)
-            val dz = kotlin.math.abs(SectionPos.z(e.longKey) - cz)
-            if (dx <= radius && dz <= radius) out += e.longKey
-        }
-        return out.toLongArray()
-    }
+    internal fun proxyKeys(): LongArray = unmeshed.toLongArray()
 
     internal fun clear(): List<StaticBlas> {
         val old = ArrayList<StaticBlas>()
         for (s in sections.values) s.blas?.let { old += it }
         sections.clear()
-        pendingRequests.clear()
-        builtKeys.clear()
-        rebuilt.clear()
+        unmeshed.clear(); seen.clear(); waiting.clear(); builtKeys.clear()
         lightSink.clearTerrain()
         revision++
         return old

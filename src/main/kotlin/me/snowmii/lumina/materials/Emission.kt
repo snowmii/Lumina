@@ -98,7 +98,9 @@ object Emission {
     const val DEFAULT_AREA_SCALING = 0.65f
     @Volatile
     var emitterAreaScaling: Double = DEFAULT_AREA_SCALING.toDouble()
-    private val probingZeroAmbient = ThreadLocal.withInitial { false }
+    /** Asking a renderer for its light here gives only what the entity itself emits. */
+    @JvmField
+    val WITHOUT_AMBIENT_LIGHT: BlockPos = BlockPos(0, Int.MIN_VALUE, 0)
     private val uvScratch = ThreadLocal.withInitial { FloatArray(BakedQuad.VERTEX_COUNT * 2) }
     @Volatile
     private var atlas = EmissionAtlas.EMPTY
@@ -171,17 +173,6 @@ object Emission {
     }
 
     @JvmStatic
-    fun isProbingZeroAmbient(): Boolean = probingZeroAmbient.get()
-    @JvmStatic
-    fun withZeroAmbient(action: Runnable) {
-        val prev = probingZeroAmbient.get(); probingZeroAmbient.set(true); try {
-            action.run()
-        } finally {
-            probingZeroAmbient.set(prev)
-        }
-    }
-
-    @JvmStatic
     fun diffuseGlow(level: Float): Float = level / PI.toFloat()
     @JvmStatic
     fun normalizeBlockLight(level: Int): Float = level / MAX_BLOCK_LIGHT_F
@@ -200,11 +191,10 @@ object Emission {
         (state?.lightEmission ?: 0).let { if (it > 0 && EmissiveSprites.isEmissive(state!!, sprite)) it else 0 }
 
     @JvmStatic
-    fun entitySelfEmission(dispatcher: EntityRenderDispatcher, entity: Entity, partialTick: Float): Float {
+    fun entitySelfEmission(dispatcher: EntityRenderDispatcher, entity: Entity): Float {
         val renderer = dispatcher.getRenderer(entity)
         if (renderer is DisplayRenderer<*, *, *>) return 0f
-        val pos = BlockPos.containing(entity.getLightProbePosition(partialTick))
-        var self = 0; withZeroAmbient { self = (renderer as EntityRendererInvoker).`lumina$getBlockLightLevel`(entity, pos) }
+        val self = (renderer as EntityRendererInvoker).`lumina$getBlockLightLevel`(entity, WITHOUT_AMBIENT_LIGHT)
         return normalizeBlockLight(self).coerceIn(0f, 1f)
     }
 

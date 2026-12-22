@@ -1,0 +1,10 @@
+classTweaker	v1	official
+accessible	field	net/minecraft/client/renderer/rendertype/RenderType	state	Lnet/minecraft/client/renderer/rendertype/RenderSetup;
+accessible	field	net/minecraft/client/renderer/rendertype/RenderSetup	textures	Ljava/util/Map;
+accessible	field	net/minecraft/client/renderer/rendertype/RenderSetup	useLightmap	Z
+accessible	class	net/minecraft/client/renderer/rendertype/RenderSetup$TextureBinding
+accessible	field	net/minecraft/client/model/geom/ModelPart	cubes	Ljava/util/List;
+accessible	field	net/minecraft/client/model/geom/ModelPart	children	Ljava/util/Map;
+accessible	field	net/minecraft/client/renderer/state/level/QuadParticleRenderState	particles	Ljava/util/Map;
+accessible	class	net/minecraft/client/renderer/state/level/QuadParticleRenderState$Storage
+extendable	method	net/minecraft/client/renderer/feature/RenderTypeFeatureRenderer	getVertexBuilder	(Lnet/minecraft/client/renderer/rendertype/RenderType;)Lcom/mojang/blaze3d/vertex/VertexConsumer;

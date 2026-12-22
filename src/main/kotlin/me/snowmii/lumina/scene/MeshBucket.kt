@@ -247,6 +247,20 @@ class MeshBucketBuilder {
         }
     }
 
+    fun addFeatureTriangle(
+        verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
+        nonOpaqueLayer: Boolean, overlayOffset: Float = 0f,
+    ) {
+        val (ia, ib, ic) = Triple(a * 3, b * 3, c * 3)
+        TriangleRecord.geometricNormal(
+            verts[ia], verts[ia + 1], verts[ia + 2], verts[ib], verts[ib + 1], verts[ib + 2], verts[ic], verts[ic + 1], verts[ic + 2], normal,
+        )
+        addFeatureTri(
+            if (nonOpaqueLayer) nonOpaque else opaque, verts, ia, ib, ic, uvs, a * 2, b * 2, c * 2,
+            normal[0] * overlayOffset, normal[1] * overlayOffset, normal[2] * overlayOffset, packedFlags, packedTint, emission,
+        )
+    }
+
     fun build(opacityRegistry: AtlasOpacityRegistry? = null): MeshBucket {
         val oTri = opaque.quadCount * 2 + opaque.triCount
         val nTri = nonOpaque.quadCount * 2 + nonOpaque.triCount

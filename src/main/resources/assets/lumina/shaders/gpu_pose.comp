@@ -40,7 +40,7 @@ layout(push_constant) uniform PoseDispatch {
     Placements placements;
     Shapes shapes;
     Chunks chunks;
-    uint chunkCount, firstChunk, mode;
+    uint chunkCount, mode;
 };
 
 const uint CORNERS[6] = uint[6](0u, 1u, 2u, 2u, 3u, 0u);
@@ -75,7 +75,7 @@ uint encodeTangent(vec3 p0, vec3 p1, vec3 p2, uvec3 uvs, inout uint flags) {
 
 void main() {
     if (mode == 1u) {
-        uint idx = firstChunk + gl_GlobalInvocationID.x;
+        uint idx = gl_GlobalInvocationID.x;
         if (idx >= chunkCount) return;
         Particle p = Particles(uint64_t(placements)).particles[idx];
         vec4 q = p.quat;
@@ -109,11 +109,11 @@ void main() {
         uint flags = 2u | p.material;
         outRec.records[idx] = TriangleRecord(
             uvec4(uvs.xyz, flags),
-            uvec4(0u, 0u, p.tint, p.emission)
+            uvec4(encodeOctDirection(cross(right, up)), 0u, p.tint, p.emission)
         );
         return;
     }
-    uint chunkIndex = firstChunk + gl_WorkGroupID.x;
+    uint chunkIndex = gl_WorkGroupID.x;
     if (chunkIndex >= chunkCount) return;
     Chunk chunk = chunks.chunks[chunkIndex];
     Placement pl = placements.placements[chunk.placement];

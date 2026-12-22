@@ -211,7 +211,7 @@ void main() {
                     hit = queryNearest(st.origin, st.dir, uintBitsToFloat(floatBitsToUint(hit.t) + 1u), st.maxDist, inMed, mask);
                 }
             }
-            if (hit.kind == HIT_PROXY || (hit.kind == HIT_TRIANGLE && !hit.isFeature)) requestSection(hit.instanceId);
+            if (hit.kind == HIT_PROXY) requestSection(hit.instanceId);
             if (hit.kind != HIT_TRIANGLE || !hit.dielectric) break;
             if (int((st.bits >> 8u) & 0xFFu) >= totalBounceLimit() || !stepDielectric(hit, coneSpread, hasAtlas, matAtlas, st)) {
                 hit.kind = HIT_MISS;

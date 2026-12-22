@@ -4,7 +4,6 @@ import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.scene.features.FeatureScene
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
-import me.snowmii.lumina.scene.terrain.selectNearestRequests
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.setting.ReliefMode
@@ -63,36 +62,46 @@ class SceneAccel internal constructor(
     var anchorZ = 0; private set
     var anchorVersion = 0L; private set
     private var lastHasProxies = false
-    private val dynamicHandles = ArrayList<DynamicBlasHandle>()
 
     fun onChunkLoaded(level: ClientLevel, chunk: ChunkPos) {
-        val cx = chunk.x()
-        val cz = chunk.z()
-        for (sy in level.minSectionY..level.maxSectionY) sections.request(SectionPos.asLong(cx, sy, cz))
+        for (sy in level.minSectionY..level.maxSectionY) sections.remesh(SectionPos.asLong(chunk.x(), sy, chunk.z()))
+        for (dz in -1..1) for (dx in -1..1) loadColumn(level, chunk.x() + dx, chunk.z() + dz)
     }
 
-    fun onChunkUnload(chunk: LevelChunk) {
+    private fun loadColumn(level: ClientLevel, cx: Int, cz: Int) {
+        if (!neighbourhoodLoaded(level, cx, cz)) return
+        val chunk = level.chunkSource.getChunkNow(cx, cz) ?: return
+        chunk.sections.forEachIndexed { i, section ->
+            sections.load(SectionPos.asLong(cx, chunk.getSectionYFromSectionIndex(i), cz), section.hasOnlyAir())
+        }
+    }
+
+    fun onChunkUnload(chunk: LevelChunk) = unloadColumn(chunk.pos, chunk.minSectionY..chunk.maxSectionY)
+
+    private fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange) {
         val tok = context.lastSubmittedToken()
-        val sectionYs = chunk.minSectionY..chunk.maxSectionY
-        sections.unloadColumn(chunk.pos, sectionYs).forEach { blasManager.retire(tok, it) }
-        for (pos in chunk.blockEntities.keys) features.invalidateBlock(pos, tok)
+        sections.unloadColumn(chunk, sectionYs).forEach { blasManager.retire(tok, it) }
+        features.unloadColumn(chunk, sectionYs, tok)
     }
 
-    fun markDirty(pos: BlockPos) {
-        sections.markDirty(pos)
-        features.invalidateBlock(pos, context.lastSubmittedToken())
+    fun dropUnloadedColumns(level: ClientLevel) {
+        sections.sections.keys.mapTo(HashSet()) { ChunkPos(SectionPos.x(it), SectionPos.z(it)) }
+            .filter { level.chunkSource.getChunkNow(it.x(), it.z()) == null }
+            .forEach { unloadColumn(it, level.minSectionY..level.maxSectionY) }
     }
+
+    fun markDirty(pos: BlockPos) = sections.markDirty(pos)
+    fun blockEntityUpdated(pos: BlockPos) = features.refresh(SectionPos.asLong(pos))
 
     fun update(
         cmd: VkCommandBuffer,
         level: ClientLevel,
         cameraPos: Vec3,
-        partialTick: Float,
         compiler: SectionCompiler,
         renderDistanceChunks: Int,
         reliefMode: ReliefMode,
         particles: QuadParticleRenderState?,
-        includeViewer: Boolean,
+        changedTextures: IntArray,
     ): Bindings? {
         val completed = context.completedToken()
         arenas.reclaim(completed)
@@ -104,7 +113,7 @@ class SceneAccel internal constructor(
         if (newAnchorX != anchorX || newAnchorY != anchorY || newAnchorZ != anchorZ) {
             anchorX = newAnchorX; anchorY = newAnchorY; anchorZ = newAnchorZ; anchorVersion++
         }
-        if (sections.sections.isEmpty() && sections.pendingRequests.isEmpty()) {
+        if (sections.sections.isEmpty()) {
             val ccx = SectionPos.blockToSectionCoord(cameraPos.x)
             val ccz = SectionPos.blockToSectionCoord(cameraPos.z)
             for (dz in -renderDistanceChunks..renderDistanceChunks) for (dx in -renderDistanceChunks..renderDistanceChunks) {
@@ -113,13 +122,14 @@ class SceneAccel internal constructor(
             }
         }
 
-        for (key in proxy.drainRequestedKeys()) sections.request(key)
+        proxy.drainRequestedKeys(sections::rayHit)
         val builtBatch = ArrayList<Pair<MeshBucket, Int>>()
         val builtKeys = LongArrayList()
         val replaced = context.lastSubmittedToken()
         FrameInstrumentation.begin("mesh-install")
         for (res in mesher.drain()) {
             if (!sections.isCurrent(res)) continue
+            features.refresh(res.key)
             val pkt = res.packet
             if (pkt == null) {
                 sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
@@ -141,14 +151,14 @@ class SceneAccel internal constructor(
         }
 
         val budget = maxOf(0, MAX_INFLIGHT_MESH - mesher.meshingCount - mesher.readyCount)
-        if (budget > 0 && !sections.pendingRequests.isEmpty()) {
+        if (budget > 0) {
             val cx = SectionPos.blockToSectionCoord(cameraPos.x)
             val cy = SectionPos.blockToSectionCoord(cameraPos.y)
             val cz = SectionPos.blockToSectionCoord(cameraPos.z)
             val nearest = FrameInstrumentation.cpu("mesh-select").use {
-                selectNearestRequests(sections.pendingRequests.iterator(), cx, cy, cz, budget) { key -> neighbourhoodLoaded(level, key) }
+                sections.nextToMesh(cx, cy, cz, budget) { neighbourhoodLoaded(level, SectionPos.x(it), SectionPos.z(it)) }
             }
-            FrameInstrumentation.cpu("mesh-submit").use {
+            if (nearest.isNotEmpty()) FrameInstrumentation.cpu("mesh-submit").use {
                 val cache = RenderRegionCache()
                 for (key in nearest) {
                     val region = cache.createRegion(level, key)
@@ -158,58 +168,32 @@ class SceneAccel internal constructor(
             }
         }
 
-        dynamicHandles.clear()
-        FrameInstrumentation.cpu("features").use {
+        val dynamic = FrameInstrumentation.cpu("features").use {
             features.recordFrame(
-                cmd,
-                arenas,
-                level,
-                cameraPos,
-                partialTick,
-                anchorX,
-                anchorY,
-                anchorZ,
-                particles,
-                includeViewer,
-                dynamicHandles,
+                cmd, arenas, level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), particles, sections::isMeshed, changedTextures,
             )
         }
 
-        val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, cameraPos, renderDistanceChunks) }
+        val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, dynamic) }
         return if (built) bindingsFor(context) else null
     }
 
-    private fun neighbourhoodLoaded(level: ClientLevel, key: Long): Boolean {
-        for (dz in -1..1) for (dx in -1..1) {
-            level.chunkSource.getChunkNow(SectionPos.x(key) + dx, SectionPos.z(key) + dz) ?: return false
-        }
+    private fun neighbourhoodLoaded(level: ClientLevel, cx: Int, cz: Int): Boolean {
+        for (dz in -1..1) for (dx in -1..1) level.chunkSource.getChunkNow(cx + dx, cz + dz) ?: return false
         return true
     }
 
-    private fun buildTlas(cmd: VkCommandBuffer, cameraPos: Vec3, renderDistanceChunks: Int): Boolean {
-        val camSec = SectionPos.asLong(
-            SectionPos.blockToSectionCoord(cameraPos.x),
-            SectionPos.blockToSectionCoord(cameraPos.y),
-            SectionPos.blockToSectionCoord(cameraPos.z),
-        )
-        val proxyKeys = sections.proxyKeys(camSec, renderDistanceChunks)
+    private fun buildTlas(cmd: VkCommandBuffer, dynamic: List<DynamicBlasHandle>): Boolean {
+        val proxyKeys = sections.proxyKeys()
+        proxy.instanceKeys = proxyKeys
         val terrainCount = sections.builtKeys.size + proxyKeys.size
-        val featureCount = features.stillCount() + dynamicHandles.size
+        val featureCount = features.stillCount + dynamic.size
         if (terrainCount + featureCount == 0) return false
 
         val terrainRowsStage = arenas.staging.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
         val terrainRowsDst = arenas.scratch.allocate(maxOf(1L, terrainCount.toLong()) * TerrainLayout.SLOT_ROW_BYTES, 16L)
         val tBuf = terrainRowsStage.mapped().order(ByteOrder.LITTLE_ENDIAN)
         var tGeom = 0
-        val bit = sections.builtKeys.iterator()
-        while (bit.hasNext()) {
-            val key = bit.nextLong()
-            val sec = sections.sections.get(key) ?: continue
-            val blas = sec.blas ?: continue
-            val o = SectionPos.of(key).origin()
-            SlotRowWriter.writeStaticBlas(tBuf, o.x, o.y, o.z, TerrainLayout.INSTANCE_MASK_OPAQUE, tGeom, blas)
-            tGeom += blas.geomCount
-        }
         for (key in proxyKeys) {
             val o = SectionPos.of(key).origin()
             SlotRowWriter.write(
@@ -225,6 +209,15 @@ class SceneAccel internal constructor(
                 geomCount = 0,
             )
         }
+        val bit = sections.builtKeys.iterator()
+        while (bit.hasNext()) {
+            val key = bit.nextLong()
+            val sec = sections.sections.get(key) ?: continue
+            val blas = sec.blas ?: continue
+            val o = SectionPos.of(key).origin()
+            SlotRowWriter.writeStaticBlas(tBuf, o.x, o.y, o.z, TerrainLayout.INSTANCE_MASK_OPAQUE, tGeom, blas)
+            tGeom += blas.geomCount
+        }
         lastHasProxies = proxyKeys.isNotEmpty()
         cmd.copyBuffer(
             terrainRowsStage.buffer.handle(),
@@ -239,11 +232,11 @@ class SceneAccel internal constructor(
         val fBuf = featureRowsStage.mapped().order(ByteOrder.LITTLE_ENDIAN)
         var fGeom = 0
         features.forEachStill { key, blas ->
-            val p = BlockPos.of(key)
+            val p = SectionPos.of(key).origin()
             SlotRowWriter.writeStaticBlas(fBuf, p.x, p.y, p.z, TerrainLayout.INSTANCE_MASK_OPAQUE, fGeom, blas)
             fGeom += blas.geomCount
         }
-        for (h in dynamicHandles) {
+        for (h in dynamic) {
             SlotRowWriter.writeDynamicBlas(fBuf, fGeom, h)
             fGeom += h.item.geometries.size
         }
@@ -291,7 +284,7 @@ class SceneAccel internal constructor(
     }
 
     fun sealFrame(token: CompletionToken) {
-        arenas.seal(token); blasManager.seal(token)
+        arenas.seal(token); blasManager.seal(token); features.seal(token)
     }
 
     fun reset() {
@@ -307,6 +300,8 @@ class SceneAccel internal constructor(
         sections.clear().forEach(StaticBlas::close)
         proxy.close()
         tlas.close()
+        blasManager.reclaim(context.completedToken())
+        arenas.reclaim(context.completedToken())
         blasManager.close()
         arenas.close()
     }

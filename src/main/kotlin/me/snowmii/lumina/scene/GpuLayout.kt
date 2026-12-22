@@ -13,6 +13,7 @@ object TerrainLayout {
     const val GRAYSCALE_TEXTURE_FLAG = 4
     const val MATERIAL_TEXTURES_FLAG = 8
     const val PARTICLE_FLAG = 16
+    const val DIRECT_RADIANCE_FLAG = 32
     const val CUSTOM_INDEX_FEATURE_FLAG = 1 shl 23
     const val CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1
     const val INSTANCE_MASK_OPAQUE = 0xFF
@@ -23,7 +24,7 @@ object TerrainLayout {
     const val SLOT_ROW_BYTES = 64
     const val SLOT_ROW_GEOM_OFFSET = 32
     const val MAX_SECTION_GEOMETRIES = 2
-    const val MAX_PROXY_REQUESTS = 4096
+    const val MAX_PROXY_REQUESTS = 1 shl 17
 }
 
 object TriangleRecord {

@@ -29,7 +29,7 @@ void requestSection(uint instanceId) {
     if (!subgroupAllEqual(instanceId) || subgroupElect()) {
         uint w = instanceId >> 5u;
         uint bit = 1u << (instanceId & 31u);
-        if ((proxyRequests[w] & bit) == 0u) atomicOr(proxyRequests[w], bit);
+        if (w < proxyRequests.length() && (proxyRequests[w] & bit) == 0u) atomicOr(proxyRequests[w], bit);
     }
 }
 
@@ -138,7 +138,6 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
         uint customIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
         res.kind = HIT_TRIANGLE;
 #ifdef PATH_CAMERA_PASS
-        res.instanceId = uint(rayQueryGetIntersectionInstanceIdEXT(query, true));
         res.isFeature = (customIndex & CUSTOM_INDEX_FEATURE_FLAG) != 0u;
 #endif
         res.geomIndex = (customIndex & CUSTOM_INDEX_GEOM_MASK) + rayQueryGetIntersectionGeometryIndexEXT(query, true);

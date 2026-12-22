@@ -1,0 +1,66 @@
+package me.snowmii.lumina.scene.features
+
+import me.snowmii.lumina.scene.MeshBucketBuilder
+import org.joml.Matrix4fc
+
+/** Shapes for the GPU to pose, [WORDS] each: a row-major 3x4 matrix, then flags, tint and emission. */
+internal class Placements {
+    var words = IntArray(0); private set
+    val shapes = ArrayList<FeatureShape>()
+    var faces = 0; private set
+
+    fun clear() {
+        shapes.clear(); faces = 0
+    }
+
+    fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int, emission: Int) {
+        val base = shapes.size * WORDS
+        if (words.size < base + WORDS) words = words.copyOf(maxOf(base + WORDS, words.size * 2))
+        row(base, m.m00(), m.m10(), m.m20(), m.m30())
+        row(base + 4, m.m01(), m.m11(), m.m21(), m.m31())
+        row(base + 8, m.m02(), m.m12(), m.m22(), m.m32())
+        words[base + 12] = flags; words[base + 13] = tint; words[base + 14] = emission
+        shapes += shape
+        faces += shape.faceCount
+    }
+
+    private fun row(at: Int, x: Float, y: Float, z: Float, w: Float) {
+        words[at] = x.toRawBits(); words[at + 1] = y.toRawBits(); words[at + 2] = z.toRawBits(); words[at + 3] = w.toRawBits()
+    }
+
+    companion object {
+        const val WORDS = 15
+    }
+}
+
+/** What one capture produced: finished triangles, shapes to pose and particles to expand. */
+internal class FeatureStream(val posesOnGpu: Boolean) {
+    val builder = MeshBucketBuilder()
+    val opaque = Placements()
+    val nonOpaque = Placements()
+    var particleWords = IntArray(0); private set
+    var particleCount = 0; private set
+
+    fun clear() {
+        builder.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
+    }
+
+    fun addParticle(
+        px: Float, py: Float, pz: Float, scale: Float,
+        qx: Float, qy: Float, qz: Float, qw: Float,
+        u0: Float, u1: Float, v0: Float, v1: Float,
+        material: Int, tint: Int, emission: Int,
+    ) {
+        val base = particleCount++ * PARTICLE_WORDS
+        if (particleWords.size < base + PARTICLE_WORDS) particleWords = particleWords.copyOf(maxOf(base + PARTICLE_WORDS, particleWords.size * 2))
+        val w = particleWords
+        w[base] = px.toRawBits(); w[base + 1] = py.toRawBits(); w[base + 2] = pz.toRawBits(); w[base + 3] = scale.toRawBits()
+        w[base + 4] = qx.toRawBits(); w[base + 5] = qy.toRawBits(); w[base + 6] = qz.toRawBits(); w[base + 7] = qw.toRawBits()
+        w[base + 8] = u0.toRawBits(); w[base + 9] = u1.toRawBits(); w[base + 10] = v0.toRawBits(); w[base + 11] = v1.toRawBits()
+        w[base + 12] = material; w[base + 13] = tint; w[base + 14] = emission; w[base + 15] = 0
+    }
+
+    companion object {
+        const val PARTICLE_WORDS = 16
+    }
+}

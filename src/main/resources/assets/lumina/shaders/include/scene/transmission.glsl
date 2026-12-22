@@ -231,11 +231,6 @@ vec3 shadowTransmittance(
     }
 
     bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-#ifdef TRACE_PROXIES
-    if (blocked && (rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) & CUSTOM_INDEX_FEATURE_FLAG) == 0u) {
-        requestSection(uint(rayQueryGetIntersectionInstanceIdEXT(query, true)));
-    }
-#endif
     return blocked
         ? vec3(0.0)
         : trans * waterBeerLambert(waterDist + (!distant && waterCrossings > 0 ? maxDist : 0.0));

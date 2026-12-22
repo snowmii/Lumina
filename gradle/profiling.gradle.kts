@@ -225,21 +225,13 @@ tasks.register("startNsightUI") {
 
 tasks.register("cleanReports") {
     group = "verification"
-    description = "Removes heavy binary traces and raw telemetry dumps from docs/reports/"
+    description = "Removes raw telemetry dumps from docs/reports/"
     doLast {
         val reportsDir = layout.projectDirectory.dir("docs/reports").asFile
         if (!reportsDir.isDirectory) return@doLast
         reportsDir.listFiles()?.forEach { entry ->
-            when {
-                entry.isDirectory && entry.name.startsWith("nsight-") -> entry.deleteRecursively()
-                entry.isFile && (
-                    entry.name.endsWith("-events.json") ||
-                        entry.name.endsWith("-full.json") ||
-                        entry.name.endsWith("-samples.json") ||
-                        entry.name.endsWith(".jfr")
-                    ) -> entry.delete()
-            }
+            if (entry.isFile && listOf("-events.json", "-full.json", "-samples.json", ".jfr").any(entry.name::endsWith)) entry.delete()
         }
-        logger.lifecycle("Cleaned heavy traces and dumps from docs/reports/")
+        logger.lifecycle("Cleaned telemetry dumps from docs/reports/")
     }
 }

@@ -71,6 +71,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     private val pathTracer = PathTracer()
     private val exposureState = ExposureState()
     private val rainWetness = RainWetness()
+    private var referenceSky: SkylightFrame? = null
 
     private var context: VulkanContext? = null
     private var textures: BindlessTextureRegistry? = null
@@ -212,7 +213,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
     fun onLevelChange(level: ClientLevel?) {
         if (level === lastLevel) return
-        lastLevel = level
+        lastLevel = level; referenceSky = null
         rainWetness.reset(); exposureState.reset(); sceneAccel?.reset()
         lights.clearTerrain(); lights.clearFeatures(); lights.clearDynamic()
         pathTracer.invalidateWorld()
@@ -272,13 +273,21 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         sceneAccel?.onChunkLoaded(level, chunk)
     }
 
-    fun isSectionTraceable(pos: BlockPos): Boolean = sceneAccel?.sections?.sections?.containsKey(SectionPos.asLong(pos)) == true
+    fun isSectionTraceable(pos: BlockPos): Boolean = sceneAccel?.sections?.isMeshed(SectionPos.asLong(pos)) == true
     fun onChunkUnload(chunk: LevelChunk) {
         sceneAccel?.onChunkUnload(chunk)
     }
 
     fun markDirty(pos: BlockPos) {
         sceneAccel?.markDirty(pos)
+    }
+
+    fun blockEntityUpdated(pos: BlockPos) {
+        sceneAccel?.blockEntityUpdated(pos)
+    }
+
+    fun dropUnloadedColumns(level: ClientLevel) {
+        sceneAccel?.dropUnloadedColumns(level)
     }
 
     fun renderWorldIfNeeded(): Boolean {
@@ -368,7 +377,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val meter = exposureMeter ?: return false
         if (!latchFrameState(blockAtlas)) return false
 
-        val closed = tex.retireClosedViews(); tex.pollPendingUploads(); tex.setBlockAtlas(blockAtlas)
+        val closed = tex.retireClosedViews(); val loaded = tex.pollPendingUploads(); tex.setBlockAtlas(blockAtlas)
         val water = ensureWater(ctx)
         val waveTicks = level.gameTime + partialTick
         val cmd = ctx.allocateRecordingCommandBuffer()
@@ -382,12 +391,11 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                     cmd,
                     level,
                     cameraPos,
-                    partialTick,
                     compiler,
                     renderDist,
                     LuminaConfig.reliefMode,
                     particles,
-                    LuminaConfig.selfMode != SelfMode.HIDDEN,
+                    closed + loaded,
                 )
             }
         }
@@ -403,10 +411,11 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
         val attributes = Minecraft.getInstance().gameRenderer.mainCamera().attributeProbe()
         val sunAngle = Math.toRadians(attributes.getValue(EnvironmentAttributes.SUN_ANGLE, partialTick).toDouble()).toFloat()
-        val skyFrame =
-            if (level.dimensionType().hasSkyLight()) {
-                Skylight.at(sunAngle, attributes.getValue(EnvironmentAttributes.MOON_PHASE, partialTick))
-            } else Skylight.NO_SKYLIGHT
+        val skyFrame = referenceSky.takeIf { LuminaConfig.referenceMode } ?: when {
+            !level.dimensionType().hasSkyLight() -> Skylight.NO_SKYLIGHT
+            else -> Skylight.at(sunAngle, attributes.getValue(EnvironmentAttributes.MOON_PHASE, partialTick))
+        }
+        referenceSky = skyFrame
         val rain = rainWetness.update(
             level.getRainLevel(partialTick),
             level.gameTime,
@@ -537,6 +546,8 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
     fun closeDisplayGpu() {
         val ctx = context
+        ctx?.waitForDeviceIdle()
+        ctx?.completeAfterDeviceIdle()
         displayOutput?.close(); displayOutput = null
         exposureMeter?.close(); exposureMeter = null
         postProcess?.close(); postProcess = null
@@ -553,7 +564,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     }
 
     override fun close() {
-        closeDisplayGpu(); pathTracer.close(); FrameInstrumentation.close(); context = null
+        closeDisplayGpu(); pathTracer.close(); FrameInstrumentation.close(); context?.closeAsyncCompute(); context = null
     }
 
     private companion object {

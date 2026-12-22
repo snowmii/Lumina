@@ -115,62 +115,56 @@ data class SurfaceLight(val origin: BlockPos, val quads: List<EmitterFace>) {
 class SectionEmitters(val lights: List<SurfaceLight>) {
     companion object {
         val EMPTY = SectionEmitters(emptyList())
-        internal fun collect(key: Long, mesh: MeshBucket): SectionEmitters {
-            val anchor = SectionPos.of(key).origin()
-            val groups = LinkedHashMap<BlockPos, Pair<ArrayList<EmitterFace>, ArrayList<(Int) -> Unit>>>()
-            val quads = EmissiveQuads()
-            var tri = 0
-            while (tri < mesh.triangleCount) {
-                val first = tri++
-                val rec = mesh.recordOffset(first)
-                val em = TriangleRecord.emission(mesh.records, rec); if (!glowsEmitter(em)) continue
-                val tint = TriangleRecord.tint(mesh.records, rec)
-                val cutout = emitterCutout(mesh.records, rec)
-                val paired = tri < mesh.triangleCount && tri != mesh.opaqueTriCount &&
-                    (mesh.recordFlags(tri) and TriangleRecord.FLAG_QUAD_SECOND_TRI) != 0 &&
-                    mesh.recordOffset(tri).let { r2 ->
-                        TriangleRecord.emission(mesh.records, r2) == em && TriangleRecord.tint(
-                            mesh.records,
-                            r2,
-                        ) == tint && emitterCutout(mesh.records, r2) == cutout
-                    }
-                val rec2 = if (paired) mesh.recordOffset(tri++) else rec
-                val shared = paired && mesh.sharedSecond(first + 1)
-                for (c in 0..<(if (paired) 6 else 3)) {
-                    val second = c >= 3
-                    quads.recordCorner(
-                        c,
-                        mesh.vertices,
-                        (first * 3 + c) * 3,
-                        TriangleRecord.packedUv(mesh.records, if (second) rec2 else rec, c % 3, second && shared),
-                    )
-                }
-                quads.clear()
-                if (paired) quads.pair(em, tint, EmissiveQuads.TERRAIN_TEX, cutout) else quads.lone(
-                    em,
-                    tint,
-                    EmissiveQuads.TERRAIN_TEX,
-                    cutout,
-                )
-                quads.faces.firstOrNull()?.block(anchor)?.let { block ->
-                    val (faces, stamps) = groups.getOrPut(block) { ArrayList<EmitterFace>() to ArrayList() }
-                    faces += quads.faces
-                    stamps += { ord ->
-                        TriangleRecord.setEmitterOrdinal(
-                            mesh.records,
-                            rec,
-                            ord,
-                        ); if (rec2 != rec) TriangleRecord.setEmitterOrdinal(mesh.records, rec2, ord)
-                    }
-                }
+        internal fun collect(key: Long, mesh: MeshBucket, feature: Boolean = false): SectionEmitters {
+            val collector = EmitterCollector(SectionPos.of(key).origin(), feature)
+            collector.add(mesh)
+            return SectionEmitters(collector.finish { index, _ -> index + 1 })
+        }
+    }
+}
+
+/** Groups glowing triangles into one light per block and writes each light's number into its triangles. */
+internal class EmitterCollector(private val anchor: BlockPos, private val feature: Boolean) {
+    private class Group {
+        val faces = ArrayList<EmitterFace>()
+        val stamps = ArrayList<(Int) -> Unit>()
+    }
+
+    private val groups = LinkedHashMap<BlockPos, Group>()
+    private val quads = EmissiveQuads()
+
+    fun add(mesh: MeshBucket) {
+        val records = mesh.records
+        var tri = 0
+        while (tri < mesh.triangleCount) {
+            val first = tri++
+            val rec = mesh.recordOffset(first)
+            val flags = TriangleRecord.flags(records, rec)
+            val em = TriangleRecord.emission(records, rec)
+            if (!glowsEmitter(em) || feature && TriangleRecord.featureMaterialFlags(flags) and TerrainLayout.DIRECT_RADIANCE_FLAG != 0) {
+                if (mesh.sharedSecond(tri)) tri++
+                continue
             }
-            if (groups.isEmpty()) return EMPTY
-            return SectionEmitters(
-                groups.entries.mapIndexed { i, (block, pair) ->
-                    pair.second.forEach { it(i + 1) }
-                    SurfaceLight(block, pair.first.map { it.relativeTo(anchor, block) })
-                },
+            val tint = TriangleRecord.tint(records, rec)
+            val cutout = emitterCutout(records, rec)
+            val shared = tri < mesh.triangleCount && mesh.sharedSecond(tri)
+            for (c in 0..<(if (shared) 6 else 3)) quads.recordCorner(
+                c, mesh.vertices, (first * 3 + c) * 3, TriangleRecord.packedUv(records, rec, c % 3, c >= 3),
             )
+            if (shared) tri++
+            quads.clear()
+            val texture = if (feature) featureEmitterTexInfo(flags) else EmissiveQuads.TERRAIN_TEX
+            if (shared) quads.pair(em, tint, texture, cutout) else quads.lone(em, tint, texture, cutout)
+            val group = groups.getOrPut(quads.faces.firstOrNull()?.block(anchor) ?: continue, ::Group)
+            group.faces += quads.faces
+            group.stamps += { TriangleRecord.setEmitterOrdinal(records, rec, it) }
+        }
+    }
+
+    fun finish(numberOf: (index: Int, light: SurfaceLight) -> Int): List<SurfaceLight> = groups.entries.mapIndexed { i, (block, group) ->
+        SurfaceLight(block, group.faces.map { it.relativeTo(anchor, block) }).also { light ->
+            val number = numberOf(i, light)
+            group.stamps.forEach { it(number) }
         }
     }
 }

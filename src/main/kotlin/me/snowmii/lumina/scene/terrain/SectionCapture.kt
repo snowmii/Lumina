@@ -27,6 +27,7 @@ import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.levelgen.Heightmap
+import org.slf4j.LoggerFactory
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
@@ -252,6 +253,7 @@ class RayOnlySectionCompiler(
 }
 
 internal class RequestedSectionMesher : AutoCloseable {
+    private val logger = LoggerFactory.getLogger("lumina-mesher")
     private val pool: ExecutorService =
         Executors.newFixedThreadPool(maxOf(1, Runtime.getRuntime().availableProcessors() / 2)) { r ->
             Thread(r, "lumina-mesher").apply { isDaemon = true }
@@ -285,7 +287,8 @@ internal class RequestedSectionMesher : AutoCloseable {
                 val packet = SectionCapture.capture(key, request, level, region, results, omm, reliefMode, scratchLocal.get())
                 results.release(); pack.clearAll()
                 ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null))
-            } catch (_: Throwable) {
+            } catch (failure: Exception) {
+                if (!pool.isShutdown) logger.warn("Section {} left empty: meshing failed", SectionPos.of(key), failure)
                 ready.add(MeshResult(key, request, null))
             } finally {
                 inFlight.decrementAndGet()

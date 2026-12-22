@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(EntityRenderer.class)
 public abstract class EntityRendererEmissionMixin {
     @Inject(method = "getBlockLightLevel", at = @At("HEAD"), cancellable = true)
-    private void lumina$zeroAmbientDuringProbe(Entity entity, BlockPos pos, CallbackInfoReturnable<Integer> cir) {
-        if (Emission.isProbingZeroAmbient()) cir.setReturnValue(0);
+    private void lumina$ownGlowOnly(Entity entity, BlockPos pos, CallbackInfoReturnable<Integer> cir) {
+        if (pos == Emission.WITHOUT_AMBIENT_LIGHT) cir.setReturnValue(0);
     }
 }

@@ -23,6 +23,10 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
+loom {
+    accessWidenerPath = file("src/main/resources/lumina.classtweaker")
+}
+
 apply(from = "gradle/shaders.gradle.kts")
 apply(from = "gradle/profiling.gradle.kts")
 apply(from = "gradle/dev-mods.gradle.kts")

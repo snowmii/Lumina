@@ -20,6 +20,7 @@ import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.BitSet
 import org.lwjgl.vulkan.KHRAccelerationStructure as AS
 
 internal object SlotRowWriter {
@@ -37,6 +38,7 @@ internal object SlotRowWriter {
     }
 
     fun writeStaticBlas(out: ByteBuffer, blockX: Int, blockY: Int, blockZ: Int, mask: Int, geomBase: Int, blas: StaticBlas) {
+        val indexed = if (blas.feature) TerrainLayout.GEOM_INDEXED_TEXTURE_BIT else 0
         val g0 = if (blas.hasSolid) blas.opaqueQuadCount else blas.nonOpaqueQuadCount
         val g0Addr = blas.recordsAddress
         val g1Addr = if (blas.hasSolid && blas.hasNonOpaque) {
@@ -45,8 +47,9 @@ internal object SlotRowWriter {
         val g1 = if (blas.hasSolid && blas.hasNonOpaque) blas.nonOpaqueQuadCount else 0
         write(
             out, blockX, blockY, blockZ,
-            (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or ((mask and 0xFF) shl 24),
-            blas.deviceAddress, g0Addr, blas.lightBase, g0, g1Addr, blas.lightBase, g1, blas.geomCount,
+            (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or ((mask and 0xFF) shl 24) or
+                if (blas.feature) TerrainLayout.CUSTOM_INDEX_FEATURE_FLAG else 0,
+            blas.deviceAddress, g0Addr, blas.lightBase, g0 or indexed, g1Addr, blas.lightBase, g1 or indexed, blas.geomCount,
         )
     }
 
@@ -64,8 +67,8 @@ internal object SlotRowWriter {
             out, item.blockX, item.blockY, item.blockZ,
             (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or TerrainLayout.CUSTOM_INDEX_FEATURE_FLAG or (item.customIndexAndMask and (0xFF shl 24)),
             handle.structure.deviceAddress(),
-            item.recordsAddress, item.lightBase, g0Flags,
-            g1Addr, item.lightBase, g1Flags,
+            item.recordsAddress, 0, g0Flags,
+            g1Addr, 0, g1Flags,
             item.geometries.size,
         )
     }
@@ -218,6 +221,10 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
     private val readback = me.snowmii.lumina.vk.pipeline.AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
     val deviceAddress: Long get() = blas.deviceAddress()
 
+    /** The section behind each proxy instance; proxies are the first instances of the TLAS. */
+    var instanceKeys = LongArray(0)
+    private var readbackKeys = LongArray(0)
+
     init {
         val box = BoxBlas(aabbBuf.deviceAddress(device), 24L, AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
         val sizes = box.sizes(device)
@@ -253,6 +260,7 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
 
     fun recordReadback(cmd: VkCommandBuffer) {
         if (!readback.beginRecord(REQUEST_BYTES)) return
+        readbackKeys = instanceKeys
         cmd.memoryBarrier(
             context.shaderStages,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -265,17 +273,9 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
 
     fun markSubmitted(token: CompletionToken) = readback.onSubmitted(token)
 
-    fun drainRequestedKeys(): LongArray {
-        val data = readback.pollIfComplete() ?: return LongArray(0)
-        val ints = data.order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
-        val count = minOf(ints.get(0), TerrainLayout.MAX_PROXY_REQUESTS)
-        if (count <= 0) return LongArray(0)
-        return LongArray(count) { i ->
-            val sx = ints.get(1 + i * 3)
-            val sy = ints.get(2 + i * 3)
-            val sz = ints.get(3 + i * 3)
-            net.minecraft.core.SectionPos.asLong(sx, sy, sz)
-        }
+    fun drainRequestedKeys(action: (Long) -> Unit) {
+        val hits = BitSet.valueOf(readback.pollIfComplete() ?: return)
+        hits.stream().takeWhile { it < readbackKeys.size }.forEach { action(readbackKeys[it]) }
     }
 
     override fun close() {
@@ -283,6 +283,6 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
     }
 
     companion object {
-        val REQUEST_BYTES: Long = VulkanMemory.alignUp(4L + TerrainLayout.MAX_PROXY_REQUESTS * 12L, 16L)
+        const val REQUEST_BYTES = TerrainLayout.MAX_PROXY_REQUESTS / Byte.SIZE_BITS.toLong()
     }
 }

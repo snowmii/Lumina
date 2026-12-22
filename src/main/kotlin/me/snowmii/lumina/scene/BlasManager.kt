@@ -55,6 +55,7 @@ internal class StaticBlas internal constructor(
     val hasSolid: Boolean,
     val hasNonOpaque: Boolean,
     val lightBase: Int,
+    val feature: Boolean,
     internal val owned: List<AutoCloseable>,
 ) : AutoCloseable {
     override fun close() = owned.forEach(AutoCloseable::close)
@@ -86,7 +87,7 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
     )
 
     fun buildBatchStatic(
-        cmd: VkCommandBuffer, arenas: UploadArenas, items: List<Pair<MeshBucket, Int>>,
+        cmd: VkCommandBuffer, arenas: UploadArenas, items: List<Pair<MeshBucket, Int>>, feature: Boolean = false,
     ): List<StaticBlas> {
         if (items.isEmpty()) return emptyList()
         val out = ArrayList<StaticBlas>(items.size)
@@ -120,7 +121,7 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
             out += StaticBlas(
                 structure.handle(), structure.deviceAddress(), dstRec.deviceAddress(),
                 mesh.opaqueTriCount, mesh.opaqueQuadCount, mesh.nonOpaqueTriCount, mesh.nonOpaqueQuadCount,
-                geoms.size, mesh.hasSolid, mesh.hasNonOpaque, lightBase, listOf(structure, storage, dstRec),
+                geoms.size, mesh.hasSolid, mesh.hasNonOpaque, lightBase, feature, listOf(structure, storage, dstRec),
             )
         }
         cmd.barrierAfterTransfer()
@@ -175,7 +176,6 @@ internal class DynamicBlasItem(
     val blockX: Int,
     val blockY: Int,
     val blockZ: Int,
-    val lightBase: Int = 0,
 )
 
 internal class DynamicBlasHandle(
