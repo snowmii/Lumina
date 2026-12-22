@@ -105,7 +105,7 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
                 if (blockTexel(uv).a < CUTOUT_ALPHA) continue;
             } else {
                 uint matFlags = featureMaterialFlags(flags);
-                float alpha = featureColor(rec, matFlags, uv).a;
+                float alpha = featureColor(rec, matFlags, featureUv(matFlags, uv)).a;
                 if ((matFlags & GEOM_PARTICLE) != 0u) {
                     if (alpha < VISIBLE_ALPHA) continue;
                 } else if (layer == 1u && alpha < FEATURE_OPAQUE_ALPHA) {

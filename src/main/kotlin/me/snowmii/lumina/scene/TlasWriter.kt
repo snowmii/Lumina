@@ -55,19 +55,18 @@ internal object SlotRowWriter {
     fun writeDynamicBlas(out: ByteBuffer, geomBase: Int, handle: DynamicBlasHandle) {
         val item = handle.item
         val g0 = item.geometries[0]
-        val g0Flags = g0.quadCount or if (g0.indexed) TerrainLayout.GEOM_INDEXED_TEXTURE_BIT else 0
+        val indexed = if (g0.indexed) TerrainLayout.GEOM_INDEXED_TEXTURE_BIT else 0
         val hasSecond = item.geometries.size > 1
-        val g1 = if (hasSecond) item.geometries[1] else null
-        val g1Flags = g1?.let { it.quadCount or if (it.indexed) TerrainLayout.GEOM_INDEXED_TEXTURE_BIT else 0 } ?: 0
         val g1Addr = if (hasSecond) {
             item.recordsAddress + (g0.triangleCount - g0.quadCount).toLong() * TriangleRecord.BYTES
         } else 0L
         write(
             out, item.blockX, item.blockY, item.blockZ,
-            (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or TerrainLayout.CUSTOM_INDEX_FEATURE_FLAG or (item.customIndexAndMask and (0xFF shl 24)),
+            (geomBase and TerrainLayout.CUSTOM_INDEX_GEOM_MASK) or ((item.mask and 0xFF) shl 24) or
+                if (g0.indexed) TerrainLayout.CUSTOM_INDEX_FEATURE_FLAG else 0,
             handle.structure.deviceAddress(),
-            item.recordsAddress, 0, g0Flags,
-            g1Addr, 0, g1Flags,
+            item.recordsAddress, item.lightBase, g0.quadCount or indexed,
+            g1Addr, item.lightBase, if (hasSecond) item.geometries[1].quadCount or indexed else 0,
             item.geometries.size,
         )
     }

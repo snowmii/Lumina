@@ -62,6 +62,7 @@ vec3 decodeEmissionOnly(
         uv = clampBlockAtlasUv0(uv, uvMin, uvMax, blockAtlasSize);
         uv = (floor(uv * blockAtlasSize) + 0.5) / blockAtlasSize;
     } else {
+        uv = featureUv(featureMaterialFlags(flags), uv);
         vec2 sz = vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0));
         uv = (floor(uv * sz) + 0.5) / sz;
     }
@@ -94,7 +95,10 @@ Surface decodeSurface(
     if (matTex == 0u) {
         computeBlockUvLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
         texel = textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod);
-    } else texel = featureTexel(flags, matFlags, uv);
+    } else {
+        uv = featureUv(matFlags, uv);
+        texel = featureTexel(flags, matFlags, uv);
+    }
 
     SampledMaterial sm = sampleMaterial(matAtlas, matTex, (uvMin + uvMax) * 0.5, uv, lod, detailed);
     vec4 normalAo = sm.normalAo;

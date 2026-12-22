@@ -59,6 +59,9 @@ class MeshBucketBuilder {
     private val normal = FloatArray(3)
     private var hasWater = false
     private var hasCutout = false
+    /** Written where the light's number goes later, so triangles stay attributable until lights are numbered. */
+    var ownerOrdinal = 0
+    val isEmpty: Boolean get() = opaque.isEmpty && nonOpaque.isEmpty
 
     fun clear() {
         opaque.clear(); nonOpaque.clear()
@@ -114,6 +117,7 @@ class MeshBucketBuilder {
                 lightLevel,
             )
             TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
+            TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
         } else {
             addTriangleRaw(
                 part,
@@ -203,6 +207,7 @@ class MeshBucketBuilder {
                 emission,
             )
             TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
+            TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
         } else {
             addFeatureTri(part, verts, 0, 3, 6, uvs, 0, 2, 4, dx, dy, dz, packedFlags, packedTint, emission)
             addFeatureTri(part, verts, 6, 9, 0, uvs, 4, 6, 0, dx, dy, dz, packedFlags, packedTint, emission)
@@ -290,6 +295,7 @@ class MeshBucketBuilder {
             lightLevel,
         )
         TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
+        TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
     }
 
     private fun addFeatureTri(
@@ -326,6 +332,7 @@ class MeshBucketBuilder {
             em,
         )
         TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
+        TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
     }
 
     private fun isPlanarParallelogram(v: FloatArray, uv: FloatArray): Boolean {
@@ -345,6 +352,7 @@ class MeshBucketBuilder {
         var tRecs = IntArray(0)
         var triCount = 0
         var recs: IntArray = qRecs
+        val isEmpty: Boolean get() = quadCount + triCount == 0
 
         fun clear() {
             quadCount = 0; triCount = 0

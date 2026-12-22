@@ -112,7 +112,7 @@ float atExploreLightPdf(
     if (light == AT_NONE) return 0.0;
     float cProb, lProb, gProb;
     atExploreShares(cPower, localCount, exposure, lightLevel, cProb, lProb, gProb);
-    if (light < AT_FIRST_DYNAMIC) {
+    if (light < AT_FIRST_SURFACE) {
         return cProb > 0.0 ? cProb * atCelestialPower(light) / cPower : 0.0;
     }
     if (!atLightInRange(light)) return 0.0;
@@ -146,7 +146,7 @@ float atExploreLightPdf(
 }
 
 float atExploreLightPdf(uint light, ivec3 hitSection, uint localCount, float cPower, float exposure, uint lightLevel) {
-    uvec2 hitSecHash = light >= AT_FIRST_DYNAMIC ? atLookupSectionHash(hitSection) : uvec2(0u);
+    uvec2 hitSecHash = light >= AT_FIRST_SURFACE ? atLookupSectionHash(hitSection) : uvec2(0u);
     return atExploreLightPdf(light, hitSection, hitSecHash, ivec3(0), uvec2(0u), localCount, cPower, exposure, lightLevel);
 }
 
@@ -205,6 +205,8 @@ bool atSampleBlockPoint(
 
     uint pxBits = at[entries + entry * AT_PIXEL_WORDS];
     vec2 px = vec2(pxBits & 0xffffu, pxBits >> 16u) + vec2(nextFloat(seed), nextFloat(seed));
+    uint tiles = atQuadTiles(q2.w);
+    if (tiles > 1u) px.y += float(min(uint(nextFloat(seed) * float(tiles)), tiles - 1u) * at[pool + 2u]);
     vec2 ds = unpackHalf2x16(q3.z);
     vec2 dt = unpackHalf2x16(q3.w);
     vec2 st = fma(vec2(px.x), vec2(ds.x, dt.x), fma(vec2(px.y), vec2(ds.y, dt.y), uintBitsToFloat(q3.xy)));
@@ -263,7 +265,7 @@ bool chooseLight(
         if (ug < cProb) {
             float target = (ug / cProb) * cPower;
             float sum = 0.0;
-            for (uint l = AT_SUN; l < AT_FIRST_DYNAMIC; ++l) {
+            for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) {
                 float p = atCelestialPower(l);
                 if (p > 0.0) {
                     chosen.light = l;
@@ -310,7 +312,7 @@ bool chooseLight(
     if (!(chosen.pickPdf > 0.0)) return false;
 
     bool ok;
-    if (chosen.light >= AT_FIRST_DYNAMIC) {
+    if (chosen.light >= AT_FIRST_SURFACE) {
         ok = atSampleBlockPoint(chosen.light, pos, geomN, backSide, maxDist * maxDist, exposure, chosen, seed);
     } else {
         chosen.distance = remaining;
@@ -337,7 +339,7 @@ bool chooseLight(
 }
 
 uint packCellLightId(uint light) {
-    if (light < AT_FIRST_DYNAMIC) return light + 1u;
+    if (light < AT_FIRST_SURFACE) return light + 1u;
     if (!atLightInRange(light)) return 0u;
     return (light + 1u) | (atLightGeneration(atLightBase(light)) << CELL_GEN_SHIFT);
 }
@@ -352,7 +354,7 @@ float hitLightPdf(
     uint ordinal = rec.frame.w >> 16u;
     if (ordinal == 0u) return 0.0;
 
-    uint light = geom.lightBase != 0u ? at[at[AT_SECTION_MAP] + geom.lightBase + ordinal - 2u] : ordinal;
+    uint light = at[at[AT_SECTION_MAP] + geom.lightBase + ordinal - 2u];
     hitLight = light;
     float cPower = atTotalCelestialPower();
     float flux = atLightFlux(atLightBase(light));

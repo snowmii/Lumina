@@ -2,6 +2,7 @@ package me.snowmii.lumina.gi
 
 import me.snowmii.lumina.scene.EmitterFace
 import me.snowmii.lumina.scene.EmissiveQuads
+import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TerrainLayout
@@ -9,7 +10,6 @@ import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.withTestGpu
 import net.minecraft.core.BlockPos
-import net.minecraft.core.SectionPos
 import org.joml.Vector2f
 import org.joml.Vector3f
 import org.lwjgl.vulkan.VK10
@@ -18,31 +18,47 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LightSamplingVulkanTest {
+    private fun lamp(owner: LightOwner, at: BlockPos) = SurfaceLight(
+        owner, at,
+        listOf(
+            EmitterFace(
+                Vector3f(0f, 0f, 0f), Vector3f(1f, 0f, 0f), Vector3f(0f, 1f, 0f),
+                Vector2f(0f, 0f), Vector2f(1f, 0f), Vector2f(0f, 1f),
+                emission = 15f, tint = -1, texture = EmissiveQuads.TERRAIN_TEX, flags = 0,
+            ),
+        ),
+    )
+
+    private fun SceneLightSink.identity(): Pair<Int, Int> {
+        val id = numbers.slots.active.getInt(0)
+        return id to numbers.slots.generation(id)
+    }
+
     @Test
-    fun staticAndDynamicLightsAllocateDistinctIdsAndDeduplicateByHash() {
+    fun aLightIsStillItselfAfterMovingOrGoingDark() {
         val sink = SceneLightSink()
-        val face = EmitterFace(
-            Vector3f(0f, 0f, 0f), Vector3f(1f, 0f, 0f), Vector3f(0f, 1f, 0f),
-            Vector2f(0f, 0f), Vector2f(1f, 0f), Vector2f(0f, 1f),
-            emission = 15f, tint = 0xFFFFFFFF.toInt(), texture = TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
-            flags = EmissiveQuads.TERRAIN_TEX,
-        )
-        val pos = BlockPos(1, 2, 3)
-        val secKey = SectionPos.asLong(0, 0, 0)
-        val base1 = sink.putTerrainSection(secKey, SectionEmitters(listOf(SurfaceLight(pos, listOf(face)))))
-        assertTrue(base1 > 0)
-        assertEquals(1, sink.terrainArena.sections.size)
-        val dyn1 = sink.putDynamicEmitter(42L, pos, listOf(face))
-        val dyn2 = sink.putDynamicEmitter(42L, pos, listOf(face))
-        assertEquals(dyn1, dyn2)
-        assertTrue(dyn1 in 10 until (1 shl 16))
-        sink.dynamicEmitters.dirtyIds.clear()
-        assertEquals(dyn1, sink.putDynamicEmitter(42L, pos, listOf(face)))
-        assertTrue(sink.dynamicEmitters.dirtyIds.isEmpty())
-        sink.removeDynamicEmitter(42L)
-        assertTrue(sink.dynamicEmitters.activeIds.isEmpty)
-        sink.removeTerrainSection(secKey)
-        assertTrue(sink.terrainArena.sections.isEmpty())
+        val mob = LightOwner(LightOwner.Kind.ENTITY, 42L)
+        fun show(vararg lights: SurfaceLight) = sink.putMoving(SectionEmitters(lights.toList()))
+        assertTrue(show(lamp(mob, BlockPos(1, 2, 3))) > 0)
+        val first = sink.identity()
+        show(lamp(mob, BlockPos(2, 2, 3)))
+        assertEquals(first, sink.identity())
+        show()
+        assertTrue(sink.numbers.slots.active.isEmpty)
+        show(lamp(mob, BlockPos(9, 2, 3)))
+        assertEquals(first, sink.identity())
+    }
+
+    @Test
+    fun aNumberGivenToAnotherLightIsNotMistakenForTheOldOne() {
+        val sink = SceneLightSink()
+        val seen = HashMap<Pair<Int, Int>, LightOwner>()
+        for (i in 0L..<500L) {
+            val owner = LightOwner(LightOwner.Kind.ENTITY, i)
+            sink.putMoving(SectionEmitters(listOf(lamp(owner, BlockPos.ZERO))))
+            assertEquals(owner, seen.getOrPut(sink.identity()) { owner })
+        }
+        assertTrue(sink.numbers.slots.end < 100)
     }
 
     @Test

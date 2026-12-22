@@ -1,11 +1,14 @@
 package me.snowmii.lumina.scene.features
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
-import me.snowmii.lumina.scene.EmitterCollector
+import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucket
+import me.snowmii.lumina.scene.SectionEmitters
+import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.core.BlockPos
 import net.minecraft.util.LightCoordsUtil
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -16,10 +19,11 @@ class FeatureSinkTest {
     }
 
     private val corners = listOf(1f to 0f, 1f to 1f, 0f to 1f, 0f to 0f)
+    private val beacon = LightOwner(LightOwner.Kind.BLOCK_ENTITY, 7L)
     private val torchlight = LightCoordsUtil.pack(15, 0)
 
     private fun capture(submit: FeatureSink.() -> Unit): MeshBucket {
-        val stream = FeatureStream(posesOnGpu = false)
+        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon) }
         FeatureSink().apply { begin(stream); submit(); finish() }
         return stream.builder.build()
     }
@@ -74,11 +78,39 @@ class FeatureSinkTest {
         assertEquals(1, facings.distinct().size)
     }
 
+    private fun lightsOf(mesh: MeshBucket) =
+        SectionEmitters.collect(BlockPos.ZERO) { add(mesh, feature = true, listOf(beacon)) }.lights
+
+    private fun beam(scroll: Float, height: Float = 40f, copiesPerBlock: Float = 2.5f): List<SurfaceLight> {
+        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon) }
+        FeatureSink().apply {
+            begin(stream)
+            litBelow = 32f
+            select(FeatureMaterial(1, TriangleRecord.LAYER_SOLID, wrapsV = true), emission = 5f)
+            for ((x, y) in corners) addVertex(x, y * height, 0f).setColor(-1).setUv(x, y * height * copiesPerBlock - scroll)
+            finish()
+        }
+        return lightsOf(stream.builder.build())
+    }
+
+    @Test
+    fun aBeamLightsEveryHeightItPassesAndKeepsItsLightsWhileItScrolls() {
+        val lights = beam(scroll = 0f)
+        assertEquals(listOf(0, 1), lights.map { it.owner.part }.sorted())
+        for (scroll in listOf(0.3f, 0.99f)) assertEquals(lights.map { it.owner }, beam(scroll).map { it.owner })
+        for (light in lights) {
+            val face = light.quads.single()
+            val copies = abs(face.uvE1.x * face.uvE2.y - face.uvE1.y * face.uvE2.x)
+            assertEquals(16 * 2.5f, copies, 1e-2f)
+            assertTrue(face.tiles >= copies && face.tiles <= copies + 1)
+        }
+    }
+
     @Test
     fun glowSeenOnlyDirectlyIsNotListedAsALight() {
         fun lights(direct: Boolean): Int {
             val mesh = capture { select(FeatureMaterial(1, TriangleRecord.LAYER_SOLID), emission = 5f, direct = direct); quad(-1) }
-            return EmitterCollector(BlockPos.ZERO, feature = true).apply { add(mesh) }.finish { i, _ -> i }.size
+            return lightsOf(mesh).size
         }
         assertEquals(1, lights(direct = false))
         assertEquals(0, lights(direct = true))

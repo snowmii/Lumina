@@ -9,9 +9,12 @@ import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.renderer.entity.ItemFrameRenderer
 import net.minecraft.client.resources.model.geometry.BakedQuad
+import net.minecraft.core.SectionPos
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
+import net.minecraft.util.Mth
 import org.joml.Matrix4fc
+import kotlin.math.abs
 import kotlin.math.floor
 
 internal class FeatureMaterial(
@@ -31,7 +34,8 @@ internal class FeatureMaterial(
     fun isOpaque(alpha: Boolean) = layer == TriangleRecord.LAYER_SOLID && !alpha
     fun flags(alpha: Boolean, direct: Boolean): Int = layer or TriangleRecord.packFeatureMaterial(
         texture,
-        textureFlags or (if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0) or if (direct) TerrainLayout.DIRECT_RADIANCE_FLAG else 0,
+        textureFlags or (if (wrapsV) TerrainLayout.REPEAT_V_FLAG else 0) or
+            (if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0) or if (direct) TerrainLayout.DIRECT_RADIANCE_FLAG else 0,
     )
 }
 
@@ -48,15 +52,18 @@ internal class FeatureSink : VertexConsumer {
     private var fullBright = false
     private var quadEmission = 0f
     private var bothSides = false
-    private var blockGlow = 0
     private var corners = 0
     private var openVertex = false
     private var reverseStrip = false
-    /** The light a finished quad gives off, from its texture coordinates and the glow packed in its vertices. */
-    var quadRadiance: ((FloatArray, Int) -> Float)? = null
+    private var aboveWorld = false
+    /** The light a finished quad gives off, from its texture coordinates. */
+    var quadRadiance: ((FloatArray) -> Float)? = null
+    /** Nothing can stand above this height, so what glows there is only looked at. */
+    var litBelow = Float.POSITIVE_INFINITY
 
     fun begin(target: FeatureStream) {
         stream = target; material = null; corners = 0; openVertex = false; reverseStrip = false; quadRadiance = null; quadEmission = 0f
+        litBelow = Float.POSITIVE_INFINITY
     }
 
     fun select(
@@ -98,7 +105,8 @@ internal class FeatureSink : VertexConsumer {
         corners++
         when (checkNotNull(material).topology) {
             PrimitiveTopology.QUADS -> if (corners == CORNERS) {
-                quad(); corners = 0
+                if (checkNotNull(material).wrapsV) repeatingQuad() else quad()
+                corners = 0
             }
             PrimitiveTopology.TRIANGLES -> if (corners == 3) {
                 triangle(0, 1, 2); corners = 0
@@ -111,9 +119,44 @@ internal class FeatureSink : VertexConsumer {
         }
     }
 
+    /** Cuts a quad with a repeating texture at every section border, so each piece lights what is near it. */
+    private fun repeatingQuad() {
+        val p = positions.copyOf()
+        val t = uvs.copyOf()
+        val c = colors.copyOf()
+        val near = if (abs(t[3] - t[1]) > abs(t[7] - t[1])) intArrayOf(0, 0, 3, 3) else intArrayOf(0, 1, 1, 0)
+        val far = if (near[1] == 0) intArrayOf(1, 1, 2, 2) else intArrayOf(3, 2, 2, 3)
+        val atEnd = if (near[1] == 0) booleanArrayOf(false, true, true, false) else booleanArrayOf(false, false, true, true)
+        val axis = (0..2).maxBy { abs(p[far[0] * 3 + it] - p[near[0] * 3 + it]) }
+        val from = p[near[0] * 3 + axis]
+        val to = p[far[0] * 3 + axis]
+        val low = minOf(from, to)
+        val high = maxOf(from, to)
+        var bottom = low
+        while (bottom < high) {
+            val top = minOf(high, (floor(bottom / SectionPos.SECTION_SIZE) + 1f) * SectionPos.SECTION_SIZE)
+            val start = ((if (from < to) bottom else top) - from) / (to - from)
+            val end = ((if (from < to) top else bottom) - from) / (to - from)
+            for (corner in 0..<CORNERS) {
+                val a = near[corner]
+                val b = far[corner]
+                val at = if (atEnd[corner]) end else start
+                for (i in 0..2) positions[corner * 3 + i] = Mth.lerp(at, p[a * 3 + i], p[b * 3 + i])
+                for (i in 0..1) uvs[corner * 2 + i] = Mth.lerp(at, t[a * 2 + i], t[b * 2 + i])
+                colors[corner] = ARGB.srgbLerp(at, c[a], c[b])
+            }
+            val whole = floor(minOf(uvs[1], uvs[3], uvs[5], uvs[7]))
+            for (corner in 0..<CORNERS) uvs[corner * 2 + 1] = (uvs[corner * 2 + 1] - whole) / TerrainLayout.REPEAT_V_SCALE
+            aboveWorld = axis == 1 && bottom >= litBelow
+            quad()
+            bottom = top
+        }
+        aboveWorld = false
+    }
+
     private fun quad() {
         val color = colors[0]
-        quadRadiance?.let { quadEmission = it(uvs, blockGlow) }
+        quadRadiance?.let { quadEmission = it(uvs) }
         if (color == colors[1] && color == colors[2] && color == colors[3]) {
             val m = checkNotNull(material)
             val alpha = ARGB.alpha(color) != OPAQUE
@@ -156,7 +199,7 @@ internal class FeatureSink : VertexConsumer {
         return mean
     }
 
-    private fun isDirect() = direct && quadEmission == 0f
+    private fun isDirect() = aboveWorld || direct && quadEmission == 0f
     private fun glow() = maxOf(emission, quadEmission, if (fullBright) Emission.diffuseGlow(1f) else 0f)
     private fun offset(m: FeatureMaterial) = if (m.raised) SURFACE_DEPTH_OFFSET else 0f
 
@@ -179,12 +222,11 @@ internal class FeatureSink : VertexConsumer {
 
     override fun setUv(u: Float, v: Float): VertexConsumer {
         uvs[corners * 2] = u.coerceIn(0f, 1f)
-        uvs[corners * 2 + 1] = (if (material?.wrapsV == true && v !in 0f..1f) v - floor(v) else v).coerceIn(0f, 1f)
+        uvs[corners * 2 + 1] = if (material?.wrapsV == true) v else v.coerceIn(0f, 1f)
         return this
     }
 
     override fun setUv2(u: Int, v: Int): VertexConsumer {
-        blockGlow = Emission.unpackVertexLight(u.toShort())
         val light = u or (v shl Short.SIZE_BITS)
         fullBright = fullBrightGlows && (light == LightCoordsUtil.FULL_BRIGHT || light == GLOWING_MAP)
         return this

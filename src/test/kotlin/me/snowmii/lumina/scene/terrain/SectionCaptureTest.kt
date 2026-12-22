@@ -4,21 +4,28 @@ import com.mojang.blaze3d.vertex.BufferBuilder
 import com.mojang.blaze3d.vertex.ByteBufferBuilder
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucket
+import me.snowmii.lumina.scene.MeshBucketBuilder
+import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.SharedConstants
 import net.minecraft.client.renderer.block.BlockAndTintGetter
+import net.minecraft.client.renderer.block.MovingBlockRenderState
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.server.Bootstrap
+import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import org.joml.Matrix4f
 import java.lang.reflect.Proxy
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -152,5 +159,27 @@ class SectionCaptureTest {
         assertEquals(0, unknown.thickness())
         val pane = capture(mapOf(block to Blocks.GLASS_PANE, block.above() to red), face)
         assertEquals(0, pane.triangleCount)
+    }
+
+    @Test
+    fun aPushedBlockLooksLikeTheSameBlockAtRest() {
+        for (kind in listOf(Blocks.SLIME_BLOCK, Blocks.STAINED_GLASS.red(), Blocks.OAK_LEAVES, Blocks.GLOWSTONE)) {
+            for (layer in listOf(ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT, ChunkSectionLayer.TRANSLUCENT)) {
+                if (layer == ChunkSectionLayer.TRANSLUCENT && !TerrainBlockRules.keepsTranslucent(kind.defaultBlockState())) continue
+                val glow = kind.defaultBlockState().lightEmission
+                val still = capture(mapOf(block to kind), Face(layer, top, glow))
+                val state = MovingBlockRenderState().apply { blockPos = block; blockState = kind.defaultBlockState() }
+                val target = MeshBucketBuilder().apply { ownerOrdinal = 1 }
+                val quads = MovingBlockQuads().apply { begin(state, Matrix4f().translation(4.5f, 4f, 4f), ReliefMode.OFF, target) }.on(layer)
+                for (c in 0..<4) quads.addVertex(top[c * 3] - 4f, top[c * 3 + 1] - 4f, top[c * 3 + 2] - 4f)
+                    .setColor(ARGB.color(255, 64, 128, 192)).setUv(uvs[c * 2], uvs[c * 2 + 1])
+                    .setLight(Emission.packVertexLight(LightCoordsUtil.pack(0, 0), glow)).setNormal(0f, 1f, 0f)
+                val moving = target.build()
+                val owner = LightOwner(LightOwner.Kind.BLOCK_ENTITY, block.asLong())
+                SectionEmitters.collect(block) { add(moving, feature = false, listOf(owner)) }
+                assertContentEquals(still.records, moving.records)
+                assertEquals(still.vertices[0] + 0.5f, moving.vertices[0], 1e-4f)
+            }
+        }
     }
 }

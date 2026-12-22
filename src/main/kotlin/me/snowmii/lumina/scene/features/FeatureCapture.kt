@@ -7,8 +7,10 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.materials.TextureMaterials
+import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.scene.terrain.MovingBlockQuads
 import me.snowmii.lumina.session.LuminaRenderState
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
@@ -45,6 +47,7 @@ import net.minecraft.client.renderer.feature.TextFeatureRenderer
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives
 import net.minecraft.client.renderer.item.ItemStackRenderState
 import net.minecraft.client.renderer.rendertype.RenderType
+import net.minecraft.client.renderer.rendertype.RenderTypes
 import net.minecraft.client.renderer.state.OptionsRenderState
 import net.minecraft.client.renderer.state.level.CameraRenderState
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
@@ -62,6 +65,7 @@ import net.minecraft.world.item.ItemDisplayContext
 import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.phys.Vec3
 import net.minecraft.world.phys.shapes.VoxelShape
+import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.slf4j.LoggerFactory
 import java.util.IdentityHashMap
@@ -76,6 +80,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private val materials = IdentityHashMap<RenderType, FeatureMaterial?>()
     private val failed = HashSet<Class<*>>()
     private val rayOptions = OptionsRenderState().apply { ambientOcclusion = false }
+    private val movingQuads = MovingBlockQuads()
+    private lateinit var stream: FeatureStream
     private lateinit var vanilla: FeatureFrameContext
     private lateinit var camera: CameraRenderState
     private lateinit var blockSprites: SpriteFinder
@@ -107,7 +113,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     fun blockEntity(be: BlockEntity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream) {
         if (!be.hasLevel() || !be.type.isValid(be.blockState)) return
         val renderer = rendererOf(be) ?: return
-        capture(renderer, stream) {
+        capture(renderer, stream, LightOwner(LightOwner.Kind.BLOCK_ENTITY, be.blockPos.asLong())) {
+            sink.litBelow = (checkNotNull(be.level).maxY + 1 - originY).toFloat()
             val state = renderer.createRenderState()
             renderer.extractRenderState(be, state, partialTick, camera.pos, null)
             if (state is SignRenderState) state.drawOutline = true
@@ -122,7 +129,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         entity: Entity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream, viewer: Boolean,
     ) {
         val dispatcher = mc.entityRenderDispatcher
-        capture(dispatcher.getRenderer(entity), stream) {
+        capture(dispatcher.getRenderer(entity), stream, LightOwner(LightOwner.Kind.ENTITY, entity.id.toLong())) {
             val state = dispatcher.extractEntity(entity, partialTick)
             if (state is TextDisplayEntityRenderState && LuminaConfig.floatingTextMode == FloatingTextMode.RASTERIZED) return@capture
             entityGlow = maxOf(Emission.entitySelfEmission(dispatcher, entity), Emission.displayBrightness(state))
@@ -149,7 +156,9 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         }
     }
 
-    private inline fun capture(renderer: Any, stream: FeatureStream, submit: () -> Unit) {
+    private inline fun capture(renderer: Any, stream: FeatureStream, owner: LightOwner, submit: () -> Unit) {
+        this.stream = stream
+        stream.startOwner(owner)
         sink.begin(stream)
         pose.setIdentity()
         entityGlow = 0f; ownerLight = 0f; floatingText = false; isViewer = false; patterned = null
@@ -264,7 +273,14 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         fun draw(submit: ExtendedBlockModelSubmit) = buildGroup(vanilla, listOf(submit))
     }
     private val movingBlocks = object : MovingBlockFeatureRenderer() {
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type)
+        override fun getVertexBuilder(type: RenderType): VertexConsumer = movingQuads.on(
+            when (type) {
+                RenderTypes.translucentMovingBlock() -> ChunkSectionLayer.TRANSLUCENT
+                RenderTypes.cutoutMovingBlock() -> ChunkSectionLayer.CUTOUT
+                else -> ChunkSectionLayer.SOLID
+            },
+        )
+
         fun draw(submit: Submit) = buildGroup(vanilla, listOf(submit))
     }
 
@@ -294,14 +310,8 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             leashes.draw(LeashFeatureRenderer.Submit(pose.last().pose(), leash))
 
         override fun submitMovingBlock(pose: PoseStack, state: MovingBlockRenderState, outline: Int) {
-            val translucent = vanilla.blockStateModelSet().get(state.blockState).hasMaterialFlag(TRANSLUCENT_BLOCK)
-            glowing({ uvs, glow ->
-                if (Emission.quadEmits(uvs, glow)) Emission.terrainQuadRadiance(uvs, glow, state.blockState) else 0f
-            }) {
-                LuminaRenderState.buildForRays {
-                    movingBlocks.draw(MovingBlockFeatureRenderer.Submit(pose.last().pose(), state, 0, translucent))
-                }
-            }
+            movingQuads.begin(state, pose.last().pose(), LuminaConfig.reliefMode, stream.blocks)
+            LuminaRenderState.buildForRays { movingBlocks.draw(MovingBlockFeatureRenderer.Submit(AT_REST, state, 0, false)) }
         }
 
         override fun submitNameTag(
@@ -377,14 +387,12 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             mesh: Mesh?, tintLayers: IntArray, light: Int, overlay: Int, outline: Int,
         ) = drawBlockModel(ExtendedBlockModelSubmit(pose.last(), renderTypes::apply, parts, mesh, tintLayers, light, overlay, -1, null))
 
-        private fun drawBlockModel(submit: ExtendedBlockModelSubmit) = glowing({ uvs, _ ->
-            val sprite = blockSprites.find((uvs[0] + uvs[4]) / 2f, (uvs[1] + uvs[5]) / 2f)
-            Emission.spriteRadiance(sprite, uvs, EmissiveSprites.exclusiveSpriteEmission(sprite))
-        }) { blockModels.draw(submit) }
-
-        private inline fun glowing(noinline radiance: (FloatArray, Int) -> Float, draw: () -> Unit) {
-            sink.quadRadiance = radiance
-            draw()
+        private fun drawBlockModel(submit: ExtendedBlockModelSubmit) {
+            sink.quadRadiance = { uvs ->
+                val sprite = blockSprites.find((uvs[0] + uvs[4]) / 2f, (uvs[1] + uvs[5]) / 2f)
+                Emission.spriteRadiance(sprite, uvs, EmissiveSprites.exclusiveSpriteEmission(sprite))
+            }
+            blockModels.draw(submit)
             sink.finish()
             sink.quadRadiance = null
         }
@@ -443,7 +451,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         const val NAME_TAG_HEIGHT = 0.5
         const val NAME_TAG_SCALE = 0.025f
         const val NAME_TAG_BACKGROUND = 0.25f
-        const val TRANSLUCENT_BLOCK = net.minecraft.client.resources.model.geometry.BakedQuad.FLAG_TRANSLUCENT
+        val AT_REST = Matrix4f()
         val PORTAL_COLOR = ARGB.colorFromFloat(1f, 0.022087f, 0.098399f, 0.110818f)
         val TRACED_TOPOLOGIES = setOf(PrimitiveTopology.QUADS, PrimitiveTopology.TRIANGLES, PrimitiveTopology.TRIANGLE_STRIP)
         val UNTRACED = setOf(RenderPipelines.GLINT, RenderPipelines.WATER_MASK, RenderPipelines.OIT_WATER_MASK)

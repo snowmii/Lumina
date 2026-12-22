@@ -13,6 +13,8 @@ object TerrainLayout {
     const val MATERIAL_TEXTURES_FLAG = 8
     const val PARTICLE_FLAG = 16
     const val DIRECT_RADIANCE_FLAG = 32
+    const val REPEAT_V_FLAG = 64
+    const val REPEAT_V_SCALE = 32f
     const val CUSTOM_INDEX_FEATURE_FLAG = 1 shl 23
     const val CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1
     const val INSTANCE_MASK_OPAQUE = 0xFF
@@ -68,6 +70,7 @@ object TriangleRecord {
     fun flags(records: IntArray, base: Int): Int = records[base + FLAGS_WORD]
     fun tint(records: IntArray, base: Int): Int = records[base + TINT_WORD]
     fun emission(records: IntArray, base: Int): Float = java.lang.Float.float16ToFloat(records[base + EMISSION_WORD].toShort())
+    fun emitterOrdinal(records: IntArray, base: Int): Int = records[base + EMISSION_WORD] ushr 16
     fun setEmitterOrdinal(records: IntArray, base: Int, ordinal: Int) {
         records[base + EMISSION_WORD] = (records[base + EMISSION_WORD] and HALF_MASK) or ((ordinal and HALF_MASK) shl 16)
     }

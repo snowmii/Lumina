@@ -18,6 +18,8 @@ layout(std430, set = 0, binding = 7) readonly buffer GeometryTable { GeometryInf
 
 const uint GEOM_INDEXED_TEXTURE_BIT = 1u << 31, GEOM_QUAD_COUNT_MASK = GEOM_INDEXED_TEXTURE_BIT - 1u;
 const uint GEOM_VERTEX_ALPHA = 2u, GEOM_GRAYSCALE = 4u, GEOM_MATERIAL_TEXTURES = 8u, GEOM_PARTICLE = 16u;
+const uint GEOM_REPEAT_V = 64u;
+const float REPEAT_V_SCALE = 32.0;
 const uint CUSTOM_INDEX_FEATURE_FLAG = 1u << 23, CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1u;
 const uint INSTANCE_MASK_PROXY = 0x20u, INSTANCE_MASK_BOUNCE = 0xFFu & ~INSTANCE_MASK_PROXY;
 const uint INSTANCE_MASK_VIEWER = 0x80u, INSTANCE_MASK_CAMERA = 0xFFu & ~INSTANCE_MASK_VIEWER;
@@ -29,6 +31,10 @@ uint geometryQuadCount(GeometryInfo geom) { return geom.quadCountAndFlags & GEOM
 vec4 blockTexel(vec2 uv) { return textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0); }
 vec3 waterBeerLambert(float dist) { return exp(-WATER_ABSORPTION * max(dist, 0.0)); }
 uint featureMaterialFlags(uint f) { return (f >> TRI_FEATURE_MATERIAL_SHIFT) & TRI_FEATURE_MATERIAL_MASK; }
+
+vec2 featureUv(uint matFlags, vec2 uv) {
+    return (matFlags & GEOM_REPEAT_V) != 0u ? vec2(uv.x, fract(uv.y * REPEAT_V_SCALE)) : uv;
+}
 
 vec4 featureTexel(uint flags, uint matFlags, vec2 uv) {
     vec4 t = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler)), uv, 0.0);

@@ -53,7 +53,7 @@ bool stepInterface(
     if (geometryIsIndexed(geom)) {
         uint matFlags = featureMaterialFlags(rec.uvFlags.w);
         vec3 pushN = (matFlags & GEOM_PARTICLE) != 0u ? st.dir : rawN;
-        st.throughput *= translucentTint(featureColor(rec, matFlags, uv));
+        st.throughput *= translucentTint(featureColor(rec, matFlags, featureUv(matFlags, uv)));
         st.origin = offsetRayOrigin(outEv.hitPos, pushN, st.dir);
         return aliveThroughput(st.throughput);
     }
@@ -184,7 +184,7 @@ vec3 shadowTransmittance(
         if (isFeature) {
             uint mf = featureMaterialFlags(flags);
             vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-            vec4 c = featureColor(rec, mf, uv);
+            vec4 c = featureColor(rec, mf, featureUv(mf, uv));
             if ((mf & GEOM_PARTICLE) == 0u && (flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
                 if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
             } else if (c.a >= ((mf & GEOM_PARTICLE) != 0u ? VISIBLE_ALPHA : CUTOUT_ALPHA)) {

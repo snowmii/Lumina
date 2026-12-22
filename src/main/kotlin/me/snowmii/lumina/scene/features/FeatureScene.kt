@@ -6,7 +6,6 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.scene.BlasGeometry
 import me.snowmii.lumina.scene.DynamicBlasHandle
 import me.snowmii.lumina.scene.DynamicBlasItem
-import me.snowmii.lumina.scene.EmitterCollector
 import me.snowmii.lumina.scene.LightSink
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.SectionEmitters
@@ -55,7 +54,6 @@ internal class FeatureScene(
     private val owners = Long2ObjectOpenHashMap<List<BlockEntity>>()
     private val sections = Long2ObjectOpenHashMap<Section>()
     private val stale = LongOpenHashSet()
-    private var dynamicLights = LongOpenHashSet()
     var stillCount = 0; private set
 
     /** Draws the block entities a terrain mesh was built with until the next mesh, even once the game has retired them. */
@@ -120,23 +118,25 @@ internal class FeatureScene(
             drop(key, token)
             val (animated, still) = (owners.get(key) ?: continue).filter { capture.rendererOf(it) != null }.partition { isAnimated(level, it) }
             textures.takeCompositeMisses()
-            val mesh = captureStill(still, SectionPos.of(key).origin())
+            val origin = SectionPos.of(key).origin()
+            val mesh = captureStill(still, origin)
             val used = IntOpenHashSet()
             for (r in 0..<mesh.recordCount) used.add(TriangleRecord.featureTextureIndex(TriangleRecord.flags(mesh.records, r * TriangleRecord.INTS)))
             val section = Section(animated, used, textures.takeCompositeMisses())
             sections.put(key, section)
             if (mesh.triangleCount == 0) continue
-            built += mesh to lightSink.putFeatureSection(key, SectionEmitters.collect(key, mesh, feature = true))
+            built += mesh to lightSink.putFeatureSection(key, SectionEmitters.collect(origin) { add(mesh, feature = true, stillStream.owners) })
             builtSections += section
         }
         blasManager.buildBatchStatic(cmd, arenas, built, feature = true).forEachIndexed { i, blas -> builtSections[i].still = blas }
         stillCount += built.size
     }
 
-    /** Vanilla ticks it, or it looks different half a tick later. */
+    /** Vanilla ticks it, it moves a block, or it looks different half a tick later. */
     private fun isAnimated(level: ClientLevel, be: BlockEntity): Boolean {
         if (be.blockState.getTicker(level, be.type) != null) return true
         val now = captureStill(listOf(be), be.blockPos, 0f)
+        if (!stillStream.blocks.isEmpty) return true
         val later = captureStill(listOf(be), be.blockPos, 0.5f)
         return !now.vertices.contentEquals(later.vertices) || !now.records.contentEquals(later.records)
     }
@@ -171,14 +171,25 @@ internal class FeatureScene(
 
     private fun upload(cmd: VkCommandBuffer, arenas: UploadArenas, anchor: BlockPos): List<DynamicBlasHandle> {
         val items = FrameInstrumentation.cpu("feature-upload").use {
-            val world = dynamicStream.builder.build()
-            val viewer = viewerStream.builder.build()
-            publishLights(anchor, world, viewer)
-            val viewerMask = if (LuminaConfig.selfMode == SelfMode.FULL) TerrainLayout.INSTANCE_MASK_OPAQUE else TerrainLayout.INSTANCE_MASK_VIEWER
-            listOfNotNull(
-                uploadStream(cmd, arenas, dynamicStream, world, TerrainLayout.INSTANCE_MASK_OPAQUE, anchor),
-                uploadStream(cmd, arenas, viewerStream, viewer, viewerMask, anchor),
+            val streams = listOf(
+                dynamicStream to TerrainLayout.INSTANCE_MASK_OPAQUE,
+                viewerStream to if (LuminaConfig.selfMode == SelfMode.FULL) TerrainLayout.INSTANCE_MASK_OPAQUE else TerrainLayout.INSTANCE_MASK_VIEWER,
             )
+            val features = streams.map { (stream) -> stream.builder.build() }
+            val blocks = streams.map { (stream) -> stream.blocks.build() }
+            val lightBase = lightSink.putMoving(
+                SectionEmitters.collect(anchor) {
+                    streams.forEachIndexed { i, (stream) ->
+                        add(features[i], feature = true, stream.owners); add(blocks[i], feature = false, stream.owners)
+                    }
+                },
+            )
+            streams.flatMapIndexed { i, (stream, mask) ->
+                listOfNotNull(
+                    uploadMesh(cmd, arenas, features[i], stream, lightBase, mask, anchor),
+                    uploadMesh(cmd, arenas, blocks[i], null, lightBase, mask, anchor),
+                )
+            }
         }
         if (items.isEmpty()) return emptyList()
         cmd.barrierAfterTransfer()
@@ -186,26 +197,15 @@ internal class FeatureScene(
         return FrameInstrumentation.gpu(cmd, "feature-blas").use { blasManager.buildDynamicBatch(cmd, arenas, items) }
     }
 
-    private fun publishLights(anchor: BlockPos, vararg meshes: MeshBucket) {
-        val collector = EmitterCollector(anchor, feature = true)
-        meshes.forEach(collector::add)
-        val live = LongOpenHashSet()
-        collector.finish { _, light ->
-            live.add(light.origin.asLong())
-            lightSink.putDynamicEmitter(light.origin.asLong(), light.origin, light.quads)
-        }
-        dynamicLights.forEach { key: Long -> if (key !in live) lightSink.removeDynamicEmitter(key) }
-        dynamicLights = live
-    }
-
     /** Per geometry: captured quads, posed quads, particles, then loose triangles; the shared records need quads first. */
-    private fun uploadStream(
-        cmd: VkCommandBuffer, arenas: UploadArenas, stream: FeatureStream, mesh: MeshBucket, mask: Int, anchor: BlockPos,
+    private fun uploadMesh(
+        cmd: VkCommandBuffer, arenas: UploadArenas, mesh: MeshBucket, posed: FeatureStream?, lightBase: Int, mask: Int, anchor: BlockPos,
     ): DynamicBlasItem? {
-        val solidGpuQuads = stream.opaque.faces
-        val otherGpuQuads = stream.nonOpaque.faces + stream.particleCount
-        val solid = BlasGeometry(mesh.opaqueTriCount + solidGpuQuads * 2, true, mesh.opaqueQuadCount + solidGpuQuads, true)
-        val other = BlasGeometry(mesh.nonOpaqueTriCount + otherGpuQuads * 2, false, mesh.nonOpaqueQuadCount + otherGpuQuads, true)
+        val feature = posed != null
+        val solidGpuQuads = posed?.opaque?.faces ?: 0
+        val otherGpuQuads = posed?.let { it.nonOpaque.faces + it.particleCount } ?: 0
+        val solid = BlasGeometry(mesh.opaqueTriCount + solidGpuQuads * 2, true, mesh.opaqueQuadCount + solidGpuQuads, feature)
+        val other = BlasGeometry(mesh.nonOpaqueTriCount + otherGpuQuads * 2, false, mesh.nonOpaqueQuadCount + otherGpuQuads, feature)
         val triangles = solid.triangleCount + other.triangleCount
         if (triangles == 0) return null
         val positions = arenas.scratch.allocate(triangles * TerrainLayout.TRIANGLE_VERTEX_BYTES, 16L)
@@ -239,17 +239,19 @@ internal class FeatureScene(
                 mesh.nonOpaqueQuadCount, mesh.nonOpaqueTriCount, otherGpuQuads,
             )
         }
-        fun positionAt(triangle: Int) = positions.address + triangle * TerrainLayout.TRIANGLE_VERTEX_BYTES
-        fun recordAt(record: Int) = records.address + record * TriangleRecord.BYTES.toLong()
-        poser.queue(cmd, arenas, stream.opaque, positionAt(mesh.opaqueQuadCount * 2), recordAt(mesh.opaqueQuadCount))
-        val otherRecords = solid.triangleCount - solid.quadCount + mesh.nonOpaqueQuadCount
-        val otherTriangles = solid.triangleCount + mesh.nonOpaqueQuadCount * 2
-        poser.queue(cmd, arenas, stream.nonOpaque, positionAt(otherTriangles), recordAt(otherRecords))
-        poser.queueParticles(
-            cmd, arenas, stream, positionAt(otherTriangles + stream.nonOpaque.faces * 2), recordAt(otherRecords + stream.nonOpaque.faces),
-        )
+        if (posed != null) {
+            fun positionAt(triangle: Int) = positions.address + triangle * TerrainLayout.TRIANGLE_VERTEX_BYTES
+            fun recordAt(record: Int) = records.address + record * TriangleRecord.BYTES.toLong()
+            poser.queue(cmd, arenas, posed.opaque, positionAt(mesh.opaqueQuadCount * 2), recordAt(mesh.opaqueQuadCount))
+            val otherRecords = solid.triangleCount - solid.quadCount + mesh.nonOpaqueQuadCount
+            val otherTriangles = solid.triangleCount + mesh.nonOpaqueQuadCount * 2
+            poser.queue(cmd, arenas, posed.nonOpaque, positionAt(otherTriangles), recordAt(otherRecords))
+            poser.queueParticles(
+                cmd, arenas, posed, positionAt(otherTriangles + posed.nonOpaque.faces * 2), recordAt(otherRecords + posed.nonOpaque.faces),
+            )
+        }
         return DynamicBlasItem(
-            listOf(solid, other).filter { it.triangleCount > 0 }, positions.address, records.address, mask shl 24, anchor.x, anchor.y, anchor.z,
+            listOf(solid, other).filter { it.triangleCount > 0 }, positions.address, records.address, lightBase, mask, anchor.x, anchor.y, anchor.z,
         )
     }
 
@@ -261,9 +263,9 @@ internal class FeatureScene(
 
     fun clear(token: CompletionToken) {
         sections.values.forEach { section -> section.still?.let { blasManager.retire(token, it) } }
-        sections.clear(); owners.clear(); stale.clear(); dynamicLights.clear(); stillCount = 0
+        sections.clear(); owners.clear(); stale.clear(); stillCount = 0
         capture.forgetMaterials(); shapes.clear(); poser.forgetShapes()
-        lightSink.clearFeatures(); lightSink.clearDynamic()
+        lightSink.clearFeatures()
     }
 
     override fun close() {

@@ -217,7 +217,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         if (level === lastLevel) return
         lastLevel = level; referenceSky = null
         rainWetness.reset(); exposureState.reset(); sceneAccel?.reset()
-        lights.clearTerrain(); lights.clearFeatures(); lights.clearDynamic()
+        lights.clearTerrain(); lights.clearFeatures()
         pathTracer.invalidateWorld()
         if (level == null) {
             postProcess?.retireSdrTarget(); pathTracer.releaseWorldResources()

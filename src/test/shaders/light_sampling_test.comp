@@ -38,7 +38,7 @@ uint sampleExploreLight(
         if (ug < cProb) {
             float target = (ug / cProb) * cPower;
             float sum = 0.0;
-            for (uint l = AT_SUN; l < AT_FIRST_DYNAMIC; ++l) {
+            for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) {
                 float p = atCelestialPower(l);
                 if (p > 0.0) {
                     light = l;
@@ -109,7 +109,7 @@ void main() {
                 if (l == lightA) countA++;
                 else if (l == lightB) countB++;
                 else if (l == lightC) countC++;
-                else if (l < AT_FIRST_DYNAMIC) countCel++;
+                else if (l < AT_FIRST_SURFACE) countCel++;
             }
         }
         ivec3 hitSec = atHitSection(pos);
@@ -117,7 +117,7 @@ void main() {
         float exposure = max(cameraOffset.w, 0.0);
         float lShare = cellListShare(cell);
         float celPdf = 0.0;
-        for (uint l = AT_SUN; l < AT_FIRST_DYNAMIC; ++l) {
+        for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) {
             celPdf += pickLightPdf(cell, lShare, l, atExploreLightPdf(l, hitSec, localCount, cPower, exposure, lightLevel));
         }
 

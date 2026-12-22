@@ -31,6 +31,8 @@ import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.lighting.LightEngine
+import org.joml.Matrix4fc
+import org.joml.Vector3f
 import org.slf4j.LoggerFactory
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -56,6 +58,7 @@ internal class CaptureScratch {
     val normal = FloatArray(3)
     val owner = BlockPos.MutableBlockPos()
     val front = BlockPos.MutableBlockPos()
+    val corner = Vector3f()
 }
 
 internal object ReliefCapture {
@@ -152,10 +155,6 @@ internal object SectionCapture {
         val builder = scratch.builder
         builder.clear()
         val origin = SectionPos.of(key).origin()
-        val verts = scratch.verts
-        val normal = scratch.normal
-        val owner = scratch.owner
-        val front = scratch.front
         for (layer in LAYERS) {
             val mesh = results.renderedLayers[layer] ?: continue
             val buf = mesh.vertexBuffer().duplicate().order(ByteOrder.nativeOrder())
@@ -166,16 +165,8 @@ internal object SectionCapture {
             val uvOff = format.getElement("UV0")?.offset() ?: continue
             val lightOff = format.getElement("UV2")?.offset() ?: -1
             val vertsCount = mesh.drawState().vertexCount()
-            val triLayer = when (layer) {
-                ChunkSectionLayer.TRANSLUCENT -> TriangleRecord.LAYER_TRANSLUCENT
-                ChunkSectionLayer.CUTOUT -> TriangleRecord.LAYER_CUTOUT
-                else -> TriangleRecord.LAYER_SOLID
-            }
             var v = 0
             while (v + 3 < vertsCount) {
-                var cx = 0f
-                var cy = 0f
-                var cz = 0f
                 var r = 1f
                 var g = 1f
                 var b = 1f
@@ -183,11 +174,7 @@ internal object SectionCapture {
                 var meshEm = 0
                 for (c in 0..<4) {
                     val base = (v + c) * stride
-                    val px = buf.getFloat(base + posOff)
-                    val py = buf.getFloat(base + posOff + 4)
-                    val pz = buf.getFloat(base + posOff + 8)
-                    scratch.verts[c * 3] = px; scratch.verts[c * 3 + 1] = py; scratch.verts[c * 3 + 2] = pz
-                    cx += px; cy += py; cz += pz
+                    for (i in 0..2) scratch.verts[c * 3 + i] = buf.getFloat(base + posOff + i * Float.SIZE_BYTES)
                     if (c == 0) {
                         r = (buf.get(base + colOff).toInt() and 0xFF) / 255f
                         g = (buf.get(base + colOff + 1).toInt() and 0xFF) / 255f
@@ -201,59 +188,72 @@ internal object SectionCapture {
                     scratch.uvs[c * 2] = buf.getFloat(base + uvOff)
                     scratch.uvs[c * 2 + 1] = buf.getFloat(base + uvOff + 4)
                 }
-                cx *= 0.25f; cy *= 0.25f; cz *= 0.25f
-                TriangleRecord.geometricNormal(
-                    verts[0], verts[1], verts[2], verts[3], verts[4], verts[5], verts[6], verts[7], verts[8], normal,
-                )
-                val px = normal[0] * FACE_PROBE
-                val py = normal[1] * FACE_PROBE
-                val pz = normal[2] * FACE_PROBE
-                owner.set(origin.x + floor(cx - px).toInt(), origin.y + floor(cy - py).toInt(), origin.z + floor(cz - pz).toInt())
-                front.set(origin.x + floor(cx + px).toInt(), origin.y + floor(cy + py).toInt(), origin.z + floor(cz + pz).toInt())
-                val state = region.getBlockState(owner)
-                val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
-                val translucent = triLayer == TriangleRecord.LAYER_TRANSLUCENT
-                val isWater = translucent && TerrainBlockRules.isWater(state)
-                if (isWater && face == Direction.UP) front.setWithOffset(owner, face)
-                val frontState = region.getBlockState(front)
-                if (translucent && isInnerInterface(state, isWater, frontState, front != owner)) {
-                    v += 4
-                    continue
-                }
-                val thin = TerrainBlockRules.isThinSheet(state)
-                var faceFlags = when {
-                    isWater -> TriangleRecord.FLAG_WATER
-                    TerrainBlockRules.isWater(frontState) -> TriangleRecord.FLAG_SUBMERGED
-                    else -> 0
-                }
-                if (translucent && !isWater) faceFlags = faceFlags or glassFlags(region, origin, state, frontState, owner, face)
-                if (triLayer == TriangleRecord.LAYER_SOLID && reliefMode != ReliefMode.OFF) {
-                    for (i in verts.indices) scratch.localVerts[i] = verts[i] - when (i % 3) {
-                        0 -> owner.x - origin.x
-                        1 -> owner.y - origin.y
-                        else -> owner.z - origin.z
-                    }
-                    faceFlags = faceFlags or ReliefCapture.flags(
-                        region, owner, face, scratch.localVerts, scratch.uvs, reliefMode, BlockAtlasIngest.reliefSprites,
-                    )
-                }
-                val emRad = if (Emission.quadEmits(scratch.uvs, meshEm)) Emission.terrainQuadRadiance(
-                    scratch.uvs,
-                    meshEm,
-                    state,
-                ) else 0f
-                val overlay = triLayer == TriangleRecord.LAYER_CUTOUT && front != owner && state.isSolidRender
-                val lightLevel = LightCoordsUtil.sky(packedLight) or (LightCoordsUtil.block(packedLight) shl 4)
-                builder.addQuad(
-                    scratch.verts, scratch.uvs, triLayer, emRad, r, g, b, thin, faceFlags,
-                    cornerRainReach(region, rain, origin, verts, face, front), lightLevel, if (overlay) OVERLAY_OFFSET else 0f,
-                )
+                addQuad(builder, scratch, region, rain, origin, reliefMode, layer, r, g, b, packedLight, meshEm)
                 v += 4
             }
         }
         val bucket = builder.build(opacityRegistry)
-        val emitters = SectionEmitters.collect(key, bucket)
+        val emitters = SectionEmitters.collect(origin) { add(bucket, feature = false) }
         return SectionBuildPacket(key, request, bucket, emitters)
+    }
+
+    /** Takes the quad in [scratch], its corners relative to [origin]. A [pose] moves it after its surroundings are read. */
+    fun addQuad(
+        builder: MeshBucketBuilder, scratch: CaptureScratch, region: BlockAndTintGetter, rain: RainProbe, origin: BlockPos,
+        reliefMode: ReliefMode, layer: ChunkSectionLayer, r: Float, g: Float, b: Float, packedLight: Int, glow: Int, pose: Matrix4fc? = null,
+    ) {
+        val verts = scratch.verts
+        val normal = scratch.normal
+        val owner = scratch.owner
+        val front = scratch.front
+        val triLayer = when (layer) {
+            ChunkSectionLayer.TRANSLUCENT -> TriangleRecord.LAYER_TRANSLUCENT
+            ChunkSectionLayer.CUTOUT -> TriangleRecord.LAYER_CUTOUT
+            else -> TriangleRecord.LAYER_SOLID
+        }
+        val cx = (verts[0] + verts[3] + verts[6] + verts[9]) * 0.25f
+        val cy = (verts[1] + verts[4] + verts[7] + verts[10]) * 0.25f
+        val cz = (verts[2] + verts[5] + verts[8] + verts[11]) * 0.25f
+        TriangleRecord.geometricNormal(
+            verts[0], verts[1], verts[2], verts[3], verts[4], verts[5], verts[6], verts[7], verts[8], normal,
+        )
+        val px = normal[0] * FACE_PROBE
+        val py = normal[1] * FACE_PROBE
+        val pz = normal[2] * FACE_PROBE
+        owner.set(origin.x + floor(cx - px).toInt(), origin.y + floor(cy - py).toInt(), origin.z + floor(cz - pz).toInt())
+        front.set(origin.x + floor(cx + px).toInt(), origin.y + floor(cy + py).toInt(), origin.z + floor(cz + pz).toInt())
+        val state = region.getBlockState(owner)
+        val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
+        val translucent = triLayer == TriangleRecord.LAYER_TRANSLUCENT
+        val isWater = translucent && TerrainBlockRules.isWater(state)
+        if (isWater && face == Direction.UP) front.setWithOffset(owner, face)
+        val frontState = region.getBlockState(front)
+        if (translucent && isInnerInterface(state, isWater, frontState, front != owner)) return
+        val thin = TerrainBlockRules.isThinSheet(state)
+        var faceFlags = when {
+            isWater -> TriangleRecord.FLAG_WATER
+            TerrainBlockRules.isWater(frontState) -> TriangleRecord.FLAG_SUBMERGED
+            else -> 0
+        }
+        if (translucent && !isWater) faceFlags = faceFlags or glassFlags(region, origin, state, frontState, owner, face)
+        if (triLayer == TriangleRecord.LAYER_SOLID && reliefMode != ReliefMode.OFF) {
+            for (i in verts.indices) scratch.localVerts[i] = verts[i] - when (i % 3) {
+                0 -> owner.x - origin.x
+                1 -> owner.y - origin.y
+                else -> owner.z - origin.z
+            }
+            faceFlags = faceFlags or ReliefCapture.flags(
+                region, owner, face, scratch.localVerts, scratch.uvs, reliefMode, BlockAtlasIngest.reliefSprites,
+            )
+        }
+        val emission = if (Emission.quadEmits(scratch.uvs, glow)) Emission.terrainQuadRadiance(scratch.uvs, glow, state) else 0f
+        val overlay = triLayer == TriangleRecord.LAYER_CUTOUT && front != owner && state.isSolidRender
+        val lightLevel = LightCoordsUtil.sky(packedLight) or (LightCoordsUtil.block(packedLight) shl 4)
+        val rainReach = cornerRainReach(region, rain, origin, verts, face, front)
+        if (pose != null) for (c in 0..<4) scratch.corner.set(verts, c * 3).mulPosition(pose).get(verts, c * 3)
+        builder.addQuad(
+            verts, scratch.uvs, triLayer, emission, r, g, b, thin, faceFlags, rainReach, lightLevel, if (overlay) OVERLAY_OFFSET else 0f,
+        )
     }
 
     /** Light crosses one surface where two see-through blocks touch, so only one of the two faces is kept. */

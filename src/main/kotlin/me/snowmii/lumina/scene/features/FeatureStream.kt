@@ -1,5 +1,6 @@
 package me.snowmii.lumina.scene.features
 
+import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import org.joml.Matrix4fc
 
@@ -36,13 +37,22 @@ internal class Placements {
 /** What one capture produced: finished triangles, shapes to pose and particles to expand. */
 internal class FeatureStream(val posesOnGpu: Boolean) {
     val builder = MeshBucketBuilder()
+    /** Pushed and falling blocks, in the format of chunk meshes. */
+    val blocks = MeshBucketBuilder()
+    val owners = ArrayList<LightOwner>()
     val opaque = Placements()
     val nonOpaque = Placements()
     var particleWords = IntArray(0); private set
     var particleCount = 0; private set
 
     fun clear() {
-        builder.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
+        builder.clear(); blocks.clear(); owners.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
+    }
+
+    /** Whose light the glowing triangles added from here on are. */
+    fun startOwner(owner: LightOwner) {
+        owners += owner
+        builder.ownerOrdinal = owners.size; blocks.ownerOrdinal = owners.size
     }
 
     fun addParticle(

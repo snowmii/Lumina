@@ -142,7 +142,7 @@ bool prepareShadowRay(
         ch.listShare,
         r.inMedium,
         s.submerged,
-        ch.light < AT_FIRST_DYNAMIC,
+        ch.light < AT_FIRST_SURFACE,
         listHit,
         listIsListed,
         listUnlistedTrain,

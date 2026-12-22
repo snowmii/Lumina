@@ -145,6 +145,7 @@ void bakePixels(uint table, uint lane) {
     if (lane == 0u) {
         at[header] = count;
         at[header + 1u] = floatBitsToUint(total);
+        at[header + 2u] = count / width;
     }
     if (count <= AT_ALIAS_CAPACITY) {
         buildVoseAlias(count, total, lane, first + 1u, AT_PIXEL_WORDS);
@@ -166,7 +167,8 @@ float quadFlux(uint quadIndex) {
     vec3 e1 = vec3(atF(qb + 3u), atF(qb + 4u), atF(qb + 5u));
     vec3 e2 = vec3(atF(qb + 6u), atF(qb + 7u), atF(qb + 8u));
     float pixelFlux = atF(at[AT_PIXELS] + at[qb + 10u] * AT_PIXEL_WORDS + 1u);
-    float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux * atQuadLevel(at[qb + 11u]);
+    float f = length(cross(e1, e2)) * abs(ds.x * dt.y - ds.y * dt.x) * pixelFlux
+        * atQuadLevel(at[qb + 11u]) * float(atQuadTiles(at[qb + 11u]));
     return f > 0.0 && !isinf(f) ? f : 0.0;
 }
 
@@ -253,7 +255,7 @@ float horizonOverlap(float elev, float r) {
 }
 
 void measureEnvironment(uint lane) {
-    for (uint light = AT_SKY_FIRST; light < AT_FIRST_DYNAMIC; ++light) {
+    for (uint light = AT_SKY_FIRST; light < AT_FIRST_SURFACE; ++light) {
         uint base = atSkyPatchBase(light);
         float lum = 0.0;
         if (lane < AT_PATCHES_PER_OCTANT) {
@@ -278,7 +280,7 @@ void measureEnvironment(uint lane) {
         at[at[AT_SKY] + AT_SUN] = floatBitsToUint(sunPower);
         at[at[AT_SKY] + AT_MOON] = floatBitsToUint(moonPower);
         float total = 0.0;
-        for (uint l = AT_SUN; l < AT_FIRST_DYNAMIC; ++l) total += atF(at[AT_SKY] + l);
+        for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) total += atF(at[AT_SKY] + l);
         at[at[AT_SKY] + AT_SKY_TOTAL] = floatBitsToUint(total);
     }
 }
@@ -373,11 +375,6 @@ void main() {
     } else if (atPhase == 5) {
         measureEnvironment(lane);
     } else if (atPhase == 6) {
-        uint dirtySecCount = at[AT_DIRTY_SECTION_COUNT];
-        if (dirtySecCount > 0u) {
-            if (group < dirtySecCount) measureSection(at[at[AT_DIRTY_SECTIONS] + group], lane);
-        } else if (group < at[AT_SECTION_COUNT]) {
-            measureSection(group, lane);
-        }
+        if (group < at[AT_DIRTY_SECTION_COUNT]) measureSection(at[at[AT_DIRTY_SECTIONS] + group], lane);
     }
 }
