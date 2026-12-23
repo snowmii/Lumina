@@ -189,7 +189,7 @@ void main() {
                 if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
                     uint unusedIrrLevel;
                     uint64_t key = irrKeyAt(s.position, s.geometricNormal, ctx.baseConeSpread, unusedIrrLevel);
-                    outColor = cellIrradiance(findIrrCell(key, false, true)).rgb * INV_PI;
+                    outColor = irradianceAt(key).rgb * INV_PI;
                 } else if (view == DEBUG_VIEW_WORLD_GRID) {
                     if (exactCell != CELL_NONE) {
                         uint64_t k = worldGridKeys[exactCell];

@@ -250,20 +250,20 @@ void main() {
                     PATH_NOTE(pathEnd = lastHop ? PATH_END_BOUNCE_LIMIT : PATH_END_DISTANCE);
                 } else {
                     sampledLights = !lastHop && vertexSamplesLights(s, hop, primarySurface);
-                    bool cacheable = !isExactDelta(s.material);
+                    bool cacheable = scattersMostlyDiffuse(s);
                     trainSlot = sampledLights && cellTrainSlot(r.seed);
                     bool endsOnCache = irradianceCache && cacheable && !trainSlot;
-                    bool teaching = teach.cell != CELL_NONE;
+                    bool teachesFromCell = cacheable && teach.cell != CELL_NONE;
                     vec4 cached = vec4(0.0);
-                    if (cacheable && (endsOnCache || teaching || trainSlot)) {
+                    if (endsOnCache || trainSlot || teachesFromCell) {
                         uint level;
                         irrKey = irrKeyAt(s.position, s.geometricNormal, ctx.baseConeSpread, level);
                         endsOnCache = endsOnCache && (lastHop || footprint >= cellEdgeForLevel(level));
-                        if (endsOnCache || teaching) cached = cellIrradiance(findIrrCell(irrKey, false, true));
+                        if (endsOnCache || teachesFromCell) cached = irradianceAt(irrKey);
                     }
                     bool known = irradianceKnown(cached);
                     vec3 reflectance = cacheReflectance(s.material);
-                    if (teaching && known) {
+                    if (teachesFromCell && known) {
                         stageIrradiance(teach.cell, teach.trans * reflectance * cached.rgb);
                         teach = noTeach();
                     }

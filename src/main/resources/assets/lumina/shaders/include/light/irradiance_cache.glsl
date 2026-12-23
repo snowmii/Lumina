@@ -45,6 +45,10 @@ vec4 cellIrradiance(uint cell) {
     return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
 }
 
+vec4 irradianceAt(uint64_t key) {
+    return cellIrradiance(findIrrCell(key, false, false));
+}
+
 bool irradianceKnown(vec4 cached) {
     return cached.a >= irrWarmMin();
 }

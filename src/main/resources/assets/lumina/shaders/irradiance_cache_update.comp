@@ -15,7 +15,8 @@ vec3 takeStagedSum(uint cell) {
     return sum;
 }
 
-void clearCell(uint cell) {
+void removeCell(uint cell) {
+    atomicAnd(irrOccupied[cell >> 5u], ~(1u << (cell & 31u)));
     irrKeys[cell] = CELL_EMPTY;
     irrLastHit[cell] = 0u;
     irrStagedCount[cell] = 0u;
@@ -26,29 +27,41 @@ void clearCell(uint cell) {
     takeStagedSum(cell);
 }
 
-vec4 knownAtAnotherLevel(uint64_t key) {
+struct History {
+    vec4 mean, watch;
+    float longY, sources;
+};
+
+void addHistoryAt(uint64_t key, inout History h) {
+    uint cell = findIrrCell(key, false, false);
+    if (cell == CELL_NONE || irrMean[cell].a <= 0.0) return;
+    h.mean += irrMean[cell];
+    h.watch += irrWatch[cell];
+    h.longY += irrWatchLong[cell].x;
+    h.sources += 1.0;
+}
+
+void continueFromAnotherLevel(uint cell) {
     ivec3 c;
     uint level, face;
-    unpackCellKey(key, c, level, face);
+    unpackCellKey(irrKeys[cell], c, level, face);
     ivec3 inPlane = cellInPlane(face);
-    if (level < MAX_CELL_LEVEL) {
-        vec4 parent = cellIrradiance(findIrrCell(packCellKey(c >> inPlane, level + 1u, face), false, false));
-        if (parent.a > 0.0) return vec4(parent.rgb, min(parent.a, irrMinCap()));
+    History h = History(vec4(0.0), vec4(0.0), 0.0, 0.0);
+    if (level < MAX_CELL_LEVEL) addHistoryAt(packCellKey(c >> inPlane, level + 1u, face), h);
+    if (h.sources == 0.0 && level > MIN_CELL_LEVEL) {
+        uint axis = face >> 1u;
+        for (uint i = 0u; i < 4u; ++i) {
+            ivec3 child = c << inPlane;
+            child[axis == 0u ? 1 : 0] += int(i & 1u);
+            child[axis == 2u ? 1 : 2] += int(i >> 1u);
+            addHistoryAt(packCellKey(child, level - 1u, face), h);
+        }
     }
-    if (level <= MIN_CELL_LEVEL) return vec4(0.0);
-    vec4 sum = vec4(0.0);
-    float found = 0.0;
-    uint axis = face >> 1u;
-    for (uint i = 0u; i < 4u; ++i) {
-        ivec3 child = c << inPlane;
-        child[axis == 0u ? 1 : 0] += int(i & 1u);
-        child[axis == 2u ? 1 : 2] += int(i >> 1u);
-        vec4 known = cellIrradiance(findIrrCell(packCellKey(child, level - 1u, face), false, false));
-        if (known.a <= 0.0) continue;
-        sum += known;
-        found += 1.0;
-    }
-    return found > 0.0 ? vec4(sum.rgb / found, min(sum.a, irrMinCap())) : vec4(0.0);
+    if (h.sources == 0.0) return;
+    float cap = irrMinCap();
+    irrMean[cell] = vec4(h.mean.rgb / h.sources, min(h.mean.a, cap));
+    irrWatch[cell] = vec4(min(h.watch.x, cap), h.watch.yz / h.sources, 0.0);
+    irrWatchLong[cell] = vec2(h.longY / h.sources, cap);
 }
 
 float watchForChange(uint cell, float batchY, float fresh) {
@@ -88,8 +101,8 @@ void updateCell(uint cell) {
     float fresh = float(irrStagedCount[cell]);
     irrStagedCount[cell] = 0u;
     vec3 sum = takeStagedSum(cell);
+    if (irrMean[cell].a <= 0.0) continueFromAnotherLevel(cell);
     vec4 mean = irrMean[cell];
-    if (mean.a <= 0.0) mean = knownAtAnotherLevel(irrKeys[cell]);
     bool learning = (frame & 1u) == 0u;
     if (learning) {
         float cap = irrWatchLong[cell].y;
@@ -108,12 +121,13 @@ void main() {
     uint occupied;
     uint oldest = ageIrrBucket(bucket, frame, occupied);
     if (oldest != CELL_NONE) {
-        clearCell(oldest);
-        atomicAnd(irrOccupied[oldest >> 5u], ~(1u << (oldest & 31u)));
+        removeCell(oldest);
         occupied &= ~(1u << (oldest - base));
     }
+    uint untaughtLimit = uint(irrMinCap());
     for (uint s = occupied; s != 0u; s &= s - 1u) {
         uint cell = base + uint(findLSB(s));
         if (irrStagedCount[cell] > 0u) updateCell(cell);
+        else if (frame - irrLastHit[cell] > untaughtLimit) removeCell(cell);
     }
 }

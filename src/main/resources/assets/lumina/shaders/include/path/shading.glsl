@@ -195,6 +195,10 @@ void teachLight(
     }
 }
 
+bool scattersMostlyDiffuse(Surface s) {
+    return diffuseSpecularMix(s.material, dot(s.shadingNormal, s.outgoing), false) >= 0.5;
+}
+
 vec3 cacheReflectance(Material m) {
     return m.specularF0 + (1.0 - m.specularF0) * m.diffuseAlbedo * m.diffuseWeight;
 }

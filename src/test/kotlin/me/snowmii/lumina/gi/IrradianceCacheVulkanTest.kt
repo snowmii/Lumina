@@ -16,15 +16,27 @@ import org.lwjgl.vulkan.KHRAccelerationStructure.*
 import org.lwjgl.vulkan.VK10.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class IrradianceCacheVulkanTest {
     @Test
     fun patchesThatLearnFromEachOtherKeepTheTrueBrightness() = withTestGpu { gpu ->
-        val links = averageOfEachLink(gpu.context)
+        val links = averageOfEachLink(gpu.context, TEACH_CHAIN to 1500)
         links.forEachIndexed { link, brightness -> assertEquals(1f, brightness, 0.05f, "link $link of ${links.toList()}") }
     }
 
-    private fun averageOfEachLink(ctx: VulkanContext): FloatArray {
+    @Test
+    fun aPatchThatIsReadButNoLongerTaughtIsForgotten() = withTestGpu { gpu ->
+        assertEquals(List(LINKS) { 0f }, averageOfEachLink(gpu.context, TEACH_CHAIN to 100, READ to 60).toList())
+    }
+
+    @Test
+    fun changingSizeNeverMakesAPatchSlowerToNoticeADimmedLight() = withTestGpu { gpu ->
+        val (resized, _, unchanged) = averageOfEachLink(gpu.context, TEACH_BRIGHT to 200, TEACH_DIM to 32)
+        assertTrue(resized <= unchanged, "resized $resized, unchanged $unchanged")
+    }
+
+    private fun averageOfEachLink(ctx: VulkanContext, vararg phases: Pair<Int, Int>): FloatArray {
         val storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         val reportBytes = PATCHES * LINKS * 4L
         val average = FloatArray(LINKS)
@@ -60,14 +72,14 @@ class IrradianceCacheVulkanTest {
                     val cmd = ctx.allocateRecordingCommandBuffer()
                     cmd.transitionToGeneral(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, image.image)
                     val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
-                    repeat(FRAMES) {
+                    for (mode in phases.flatMap { (mode, frames) -> List(frames) { mode } }) {
                         cells.prepare(cmd)
-                        set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, cells.frame)
+                        set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (mode shl MODE_SHIFT) or cells.frame)
                         cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, access, access)
                         set.dispatchGroups(cmd, update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, cells.frame)
                         cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, access, access)
                     }
-                    set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, REPORT)
+                    set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, READ shl MODE_SHIFT)
                     cmd.memoryBarrier(ctx.shaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT)
                     cmd.copyBuffer(report.handle(), readback.handle(), reportBytes)
                     ctx.enqueueOnEngineEncoder(cmd)
@@ -86,8 +98,11 @@ class IrradianceCacheVulkanTest {
     private companion object {
         const val PATCHES = 1024
         const val LINKS = 5
-        const val FRAMES = 1500
-        const val REPORT = -1
+        const val MODE_SHIFT = 28
+        const val TEACH_CHAIN = 0
+        const val READ = 1
+        const val TEACH_BRIGHT = 2
+        const val TEACH_DIM = 3
         const val CACHE_TOLERANCE_OFFSET = 384
     }
 }
