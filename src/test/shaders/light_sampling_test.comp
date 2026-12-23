@@ -1,167 +1,54 @@
 #version 460
-layout(local_size_x = 1, local_size_y = 1) in;
+layout(local_size_x = 1) in;
 
 #include "light/sampling.glsl"
 
-layout(push_constant) uniform TestPush { uint mode; };
+const uint TRIES = 4096u;
 
-layout(std430, set = 0, binding = 28) buffer TestIO {
-    uint ioU[];
-};
+struct Viewpoint { vec3 pos; uint light; float missed, mismatch, received, unused; };
+layout(std430, set = 0, binding = 28) buffer Viewpoints { Viewpoint viewpoints[]; };
 
-float ioF(uint idx) { return uintBitsToFloat(ioU[idx]); }
-void setIoF(uint idx, float v) { ioU[idx] = floatBitsToUint(v); }
-
-uint sampleExploreLight(
-    uint cell, uint lightLevel, vec3 pos, inout uint seed,
-    out float reportedPdf, out float recomputedPdf, out uint localCountOut
-) {
-    float exposure = max(cameraOffset.w, 0.0);
-    float cPower = atTotalCelestialPower();
-    ivec3 hitSection = atHitSection(pos);
-    uint localMask = atLookupSectionHash(hitSection).x;
-    uint localCount = uint(bitCount(localMask));
-    localCountOut = localCount;
-    float lShare = cellListShare(cell);
-
-    float u = nextFloat(seed);
-    float listPdf = 0.0;
-    uint light = AT_NONE;
-    uint slot = CELL_LIST_SLOT_NONE;
-    bool fromCell = u < lShare;
-    if (fromCell) {
-        cellListPick(cell, u / lShare, light, listPdf, slot);
-    } else {
-        float cProb, lProb, gProb;
-        atExploreShares(cPower, localCount, exposure, lightLevel, cProb, lProb, gProb);
-        float ug = (u - lShare) / (1.0 - lShare);
-        if (ug < cProb) {
-            float target = (ug / cProb) * cPower;
-            float sum = 0.0;
-            for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) {
-                float p = atCelestialPower(l);
-                if (p > 0.0) {
-                    light = l;
-                    sum += p;
-                    if (target < sum) break;
-                }
-            }
-        } else if (ug < cProb + lProb) {
-            float uLocal = clamp((ug - cProb) / lProb, 0.0, 0.9999999);
-            uint rank = min(uint(uLocal * float(localCount)), localCount - 1u);
-            uint bit = atNthSetBit(localMask, rank);
-            ivec3 delta = ivec3(int(bit % 3u) - 1, int(bit / 9u) - 1, int((bit / 3u) % 3u) - 1);
-            uvec2 secHash = atLookupSectionHash(hitSection + delta);
-            if (secHash.y > 0u) {
-                uvec4 sec = at4[(at[AT_SECTIONS] >> 2u) + (secHash.y - 1u)];
-                uint secFirst = sec.x;
-                uint secCount = sec.y;
-                float secFlux = uintBitsToFloat(sec.z);
-                if (secCount > 0u && secFlux > 0.0) {
-                    uint idx = secCount <= AT_ALIAS_CAPACITY
-                        ? atAliasPick(at[AT_SECTION_PREFIX] + secFirst, 1u, secCount, nextFloat(seed))
-                        : atCdfSearch(at[AT_SECTION_PREFIX] + secFirst, 1u, secCount, nextFloat(seed) * secFlux);
-                    light = at[at[AT_SECTION_LIGHTS] + secFirst + idx];
-                }
-            }
-        } else if (gProb > 0.0) {
-            uint count = at[AT_COUNT];
-            float wTotal = atF(AT_WEIGHT_TOTAL);
-            if (count > 0u && wTotal > 0.0 && exposure > 0.0) {
-                float target = clamp((ug - cProb - lProb) / gProb, 0.0, 0.9999999) * wTotal;
-                light = at[at[AT_ACTIVE] + atCdfSearch(at[AT_PREFIX], 1u, count, target)];
-            }
+vec3 normalOfFaceAt(uint light, vec3 point) {
+    uint base = atLightBase(light);
+    vec3 local = point - atLightOrigin(base);
+    uint last = atSideBase(at[base + 7u] + (at[base + 4u] >> 16u) - 1u);
+    uint quads = (at[last + 3u] & 0xffffu) + (at[last + 3u] >> 16u);
+    vec3 best = vec3(0.0);
+    float nearest = 1.0e30;
+    for (uint i = 0u; i < quads; ++i) {
+        uint q = atQuadBase(at[base + 3u] + i);
+        vec3 origin = vec3(atF(q), atF(q + 1u), atF(q + 2u));
+        vec3 e1 = vec3(atF(q + 3u), atF(q + 4u), atF(q + 5u));
+        vec3 e2 = vec3(atF(q + 6u), atF(q + 7u), atF(q + 8u));
+        vec3 p = local - origin;
+        vec2 st = clamp(vec2(dot(p, e1) / dot(e1, e1), dot(p, e2) / dot(e2, e2)), 0.0, 1.0);
+        float away = distance(p, e1 * st.x + e2 * st.y);
+        if (away < nearest) {
+            nearest = away;
+            best = cross(e1, e2);
         }
     }
-    if (light == AT_NONE) {
-        reportedPdf = 0.0;
-        recomputedPdf = 0.0;
-        return AT_NONE;
-    }
-    if (!fromCell && listKnown(cell)) listPdf = cellListPdf(cell, light, slot);
-    reportedPdf = lShare * listPdf + (1.0 - lShare) * atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel);
-    recomputedPdf = pickLightPdf(cell, cellListShare(cell), light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel));
-    return light;
+    return decodeOctDirection(encodeOctDirection(best));
 }
 
 void main() {
-    if (mode == 0u) {
-        vec3 pos = vec3(ioF(0u), ioF(1u), ioF(2u));
-        uint cell = ioU[3u];
-        uint samples = ioU[4u];
-        uint lightA = ioU[5u];
-        uint lightB = ioU[6u];
-        uint lightC = ioU[7u];
-        uint lightLevel = ioU[8u] & 0xFFu;
-
-        uint seed = 0x12345678u;
-        float maxRelErr = 0.0;
-        uint localCount = 0u;
-        uint countA = 0u, countB = 0u, countC = 0u, countCel = 0u;
-        for (uint s = 0u; s < samples; ++s) {
-            float repPdf, recPdf;
-            uint lc;
-            uint l = sampleExploreLight(cell, lightLevel, pos, seed, repPdf, recPdf, lc);
-            localCount = lc;
-            if (l != AT_NONE) {
-                float err = abs(repPdf - recPdf) / max(max(repPdf, recPdf), 1.0e-7);
-                maxRelErr = max(maxRelErr, err);
-                if (l == lightA) countA++;
-                else if (l == lightB) countB++;
-                else if (l == lightC) countC++;
-                else if (l < AT_FIRST_SURFACE) countCel++;
-            }
+    uint index = gl_GlobalInvocationID.x;
+    Viewpoint v = viewpoints[index];
+    uint seed = pcgHash(index);
+    float missed = 0.0, mismatch = 0.0, received = 0.0;
+    for (uint i = 0u; i < TRIES; ++i) {
+        LightSample s;
+        if (!atSampleBlockPoint(v.light, v.pos, vec3(0.0), true, 1.0e6, 1.0, s, seed)) {
+            missed += 1.0;
+            continue;
         }
-        ivec3 hitSec = atHitSection(pos);
-        float cPower = atTotalCelestialPower();
-        float exposure = max(cameraOffset.w, 0.0);
-        float lShare = cellListShare(cell);
-        float celPdf = 0.0;
-        for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) {
-            celPdf += pickLightPdf(cell, lShare, l, atExploreLightPdf(l, hitSec, localCount, cPower, exposure, lightLevel));
-        }
-
-        setIoF(16u, maxRelErr);
-        ioU[17u] = localCount;
-        ioU[18u] = countA;
-        ioU[19u] = countB;
-        ioU[20u] = countC;
-        ioU[21u] = countCel;
-        setIoF(22u, pickLightPdf(cell, lShare, lightA, atExploreLightPdf(lightA, hitSec, localCount, cPower, exposure, lightLevel)));
-        setIoF(23u, pickLightPdf(cell, lShare, lightB, atExploreLightPdf(lightB, hitSec, localCount, cPower, exposure, lightLevel)));
-        setIoF(24u, pickLightPdf(cell, lShare, lightC, atExploreLightPdf(lightC, hitSec, localCount, cPower, exposure, lightLevel)));
-        setIoF(25u, celPdf);
-    } else if (mode == 1u) {
-        uint level;
-        uint cell = findCellSlot(cellKeyAt(ivec3(0), vec3(8.0, 1.0, 8.0), 2u, vec3(8.0, 4.0, 8.0), 0.01, level), true);
-        ioU[16u] = cell;
-        if (cell != CELL_NONE) {
-            if (ioU[0u] != AT_NONE) stageDiscoverLight(cell, packCellLightId(ioU[0u]), ioF(1u));
-            if (ioU[2u] != AT_NONE) stageDiscoverLight(cell, packCellLightId(ioU[2u]), ioF(3u));
-            atomicAdd(stageListSamples[cell], ioU[4u]);
-            markCellDirty(cell);
-        }
-    } else if (mode == 2u) {
-        uint cell = ioU[0u];
-        uint slot;
-        cellListPdf(cell, ioU[1u], slot);
-        if (slot != CELL_LIST_SLOT_NONE) {
-            atomicAdd(stageListedTries[cell * CELL_LIGHTS + slot], ioU[2u]);
-            float hitSum = ioF(3u);
-            if (hitSum > 0.0) atomicAdd(stageListedSum[cell * CELL_LIGHTS + slot], hitSum);
-            markCellDirty(cell);
-        }
-    } else if (mode == 3u) {
-        uint cell = ioU[0u];
-        uint slotA, slotB;
-        float pdfA = cellListPdf(cell, ioU[1u], slotA);
-        float pdfB = cellListPdf(cell, ioU[2u], slotB);
-        vec2 meta = cellListMeta[cell];
-        setIoF(16u, pdfA);
-        setIoF(17u, pdfB);
-        setIoF(18u, slotA != CELL_LIST_SLOT_NONE ? cellLightWeight[cell * CELL_LIGHTS + slotA] : -1.0);
-        setIoF(19u, slotB != CELL_LIST_SLOT_NONE ? cellLightWeight[cell * CELL_LIGHTS + slotB] : -1.0);
-        setIoF(20u, meta.x);
-        setIoF(21u, meta.y);
+        vec3 point = v.pos + s.direction * s.distance;
+        float hitPdf = atFaceDirectionPdf(v.light, v.pos, point, normalOfFaceAt(v.light, point), luminance(s.emitted));
+        float light = luminance(s.emitted) / s.solidAnglePdf;
+        mismatch += light * abs(s.solidAnglePdf / hitPdf - 1.0);
+        received += light;
     }
+    viewpoints[index].missed = missed / float(TRIES);
+    viewpoints[index].mismatch = received > 0.0 ? mismatch / received : 0.0;
+    viewpoints[index].received = received / float(TRIES);
 }

@@ -165,19 +165,62 @@ vec3 sampleDiskDirection(vec3 axis, inout uint seed) {
     return normalize(t * (cos(phi) * sinT) + b * (sin(phi) * sinT) + u * (1.0 - delta));
 }
 
+vec3 atLightOrigin(uint lightBase) {
+    return vec3(ivec3(at4[lightBase >> 2u].xyz) - sceneData.xyz * 16);
+}
+
+float atHeightAbove(uvec4 side, vec3 local) {
+    return max(dot(decodeOctDirection(side.x), local) - uintBitsToFloat(side.y), 0.0);
+}
+
+float atFaceDirectionPdf(uint light, vec3 pos, vec3 facePoint, vec3 faceNormal, float glow) {
+    uint lb = atLightBase(light);
+    vec3 local = pos - atLightOrigin(lb);
+    uint count = at[lb + 4u] >> 16u;
+    uint sides = atSideBase(at[lb + 7u]) >> 2u;
+    float total = 0.0, height = 0.0, closest = -1.0;
+    for (uint i = 0u; i < count; ++i) {
+        uvec4 side = at4[sides + i];
+        float h = atHeightAbove(side, local);
+        total += uintBitsToFloat(side.z) * h;
+        float likeness = dot(decodeOctDirection(side.x), faceNormal);
+        if (likeness > closest) {
+            closest = likeness;
+            height = h;
+        }
+    }
+    vec3 d = pos - facePoint;
+    float dist2 = dot(d, d);
+    float cosL = dot(faceNormal, d) * inversesqrt(dist2);
+    return total > 0.0 && cosL > 0.0 ? glow * height / total * dist2 / cosL : 0.0;
+}
+
 bool atSampleBlockPoint(
     uint light, vec3 pos, vec3 geomN, bool backSide, float maxDist2, float exposure,
     inout LightSample s, inout uint seed
 ) {
-    uint lb = atLightBase(light) >> 2u;
-    uvec4 head = at4[lb];
-    uvec4 tail = at4[lb + 1u];
-    float flux = uintBitsToFloat(tail.y);
-    if (!(flux > 0.0)) return false;
+    uint lb = atLightBase(light);
+    uvec4 tail = at4[(lb >> 2u) + 1u];
+    vec3 local = pos - atLightOrigin(lb);
+    uint sideCount = tail.x >> 16u;
+    uint sides = atSideBase(tail.w) >> 2u;
+    float total = 0.0, height = 0.0, flux = 0.0;
+    uint quads = 0u;
+    for (uint i = 0u; i < sideCount; ++i) {
+        uvec4 side = at4[sides + i];
+        float h = atHeightAbove(side, local);
+        float weight = uintBitsToFloat(side.z) * h;
+        total += weight;
+        if (nextFloat(seed) * total < weight) {
+            height = h;
+            flux = uintBitsToFloat(side.z);
+            quads = side.w;
+        }
+    }
+    if (!(total > 0.0)) return false;
 
-    vec3 local = pos - vec3(ivec3(head.xyz) - sceneData.xyz * 16);
-    uint first = head.w;
-    uint count = tail.x >> 16u;
+    uint first = at[lb + 3u] + (quads & 0xffffu);
+    uint count = quads >> 16u;
     uint qIdx = count <= AT_ALIAS_CAPACITY
         ? atAliasPick(atQuadBase(first) + 9u, AT_QUAD_WORDS, count, nextFloat(seed))
         : atCdfSearch(atQuadBase(first) + 9u, AT_QUAD_WORDS, count, nextFloat(seed) * flux);
@@ -191,7 +234,7 @@ bool atSampleBlockPoint(
     vec3 e2 = uintBitsToFloat(uvec3(q1.zw, q2.x));
 
     uint pool = at[AT_PIXELS] + q2.z * AT_PIXEL_WORDS;
-    uint entries = pool + AT_PIXEL_WORDS;
+    uint entries = pool + AT_PIXEL_HEADER_WORDS;
     uint pixels = at[pool];
     float pick = nextFloat(seed);
     uint entry;
@@ -204,9 +247,11 @@ bool atSampleBlockPoint(
     }
 
     uint pxBits = at[entries + entry * AT_PIXEL_WORDS];
-    vec2 px = vec2(pxBits & 0xffffu, pxBits >> 16u) + vec2(nextFloat(seed), nextFloat(seed));
+    vec2 corner = vec2(pxBits & 0xffffu, pxBits >> 16u);
+    vec4 shown = vec4(atF(pool + 2u), atF(pool + 3u), atF(pool + 4u), atF(pool + 5u));
+    vec2 px = mix(max(corner, shown.xy), min(corner + 1.0, shown.zw), vec2(nextFloat(seed), nextFloat(seed)));
     uint tiles = atQuadTiles(q2.w);
-    if (tiles > 1u) px.y += float(min(uint(nextFloat(seed) * float(tiles)), tiles - 1u) * at[pool + 2u]);
+    if (tiles > 1u) px.y += float(min(uint(nextFloat(seed) * float(tiles)), tiles - 1u)) * shown.w;
     vec2 ds = unpackHalf2x16(q3.z);
     vec2 dt = unpackHalf2x16(q3.w);
     vec2 st = fma(vec2(px.x), vec2(ds.x, dt.x), fma(vec2(px.y), vec2(ds.y, dt.y), uintBitsToFloat(q3.xy)));
@@ -227,7 +272,7 @@ bool atSampleBlockPoint(
     if (!(cosL > 0.0) || !(emLum > 0.0) || !(exposure > 0.0)) return false;
 
     s.emitted = rawEm * exposure;
-    s.solidAnglePdf = emLum * dist2 / (flux * cosL);
+    s.solidAnglePdf = emLum * height / total * dist2 / cosL;
     return s.solidAnglePdf > 0.0 && !isinf(s.solidAnglePdf);
 }
 
@@ -356,7 +401,6 @@ float hitLightPdf(
     uint light = at[at[AT_SECTION_MAP] + geom.lightBase + ordinal - 2u];
     hitLight = light;
     float cPower = atTotalCelestialPower();
-    float flux = atLightFlux(atLightBase(light));
     ivec3 hitSection = atHitSection(prev);
     uvec2 hitSecHash = atLookupSectionHash(hitSection);
     uint localCount = uint(bitCount(hitSecHash.x));
@@ -364,12 +408,9 @@ float hitLightPdf(
         cell, cellListShare(cell), light,
         atExploreLightPdf(light, hitSection, hitSecHash, ivec3(0), uvec2(0u), localCount, cPower, max(cameraOffset.w, 0.0), lightLevel)
     );
-    vec3 toPrev = prev - hitPos;
-    float dist2 = dot(toPrev, toPrev);
-    float cosL = dot(decodeOctDirection(rec.frame.x), toPrev) * inversesqrt(dist2);
-    if (!(pickPdf > 0.0) || !(flux > 0.0) || !(cosL > 0.0)) return 0.0;
+    if (!(pickPdf > 0.0)) return 0.0;
 
-    dirPdf = luminance(emission) / cameraOffset.w / flux * dist2 / cosL;
+    dirPdf = atFaceDirectionPdf(light, prev, hitPos, decodeOctDirection(rec.frame.x), luminance(emission) / cameraOffset.w);
     return pickPdf * dirPdf;
 }
 

@@ -10,22 +10,24 @@ layout(std430, set = 0, binding = 25) AT_STORAGE_ACCESS buffer NeeAtStorage { ui
 
 const uint AT_LIGHTS = 0u, AT_QUADS = 1u, AT_PIXELS = 2u, AT_BAKES = 3u;
 const uint AT_ACTIVE = 4u, AT_DIRTY = 5u, AT_PREFIX = 6u, AT_GROUPS = 7u, AT_SKY = 8u, AT_SECTION_MAP = 9u;
-const uint AT_SECTION_HASH = 10u, AT_SECTIONS = 11u, AT_SECTION_LIGHTS = 12u, AT_SECTION_PREFIX = 13u, AT_DIRTY_SECTIONS = 14u;
-const uint AT_COUNT = 15u, AT_BAKE_COUNT = 16u, AT_DIRTY_COUNT = 17u, AT_ID_END = 18u;
-const uint AT_SECTION_COUNT = 19u, AT_SECTION_HASH_MASK = 20u, AT_WEIGHT_TOTAL = 21u, AT_DIRTY_SECTION_COUNT = 22u;
+const uint AT_SECTION_HASH = 10u, AT_SECTIONS = 11u, AT_SECTION_LIGHTS = 12u, AT_SECTION_PREFIX = 13u, AT_DIRTY_SECTIONS = 14u, AT_SIDES = 15u;
+const uint AT_COUNT = 16u, AT_BAKE_COUNT = 17u, AT_DIRTY_COUNT = 18u, AT_ID_END = 19u;
+const uint AT_SECTION_COUNT = 20u, AT_SECTION_HASH_MASK = 21u, AT_WEIGHT_TOTAL = 22u, AT_DIRTY_SECTION_COUNT = 23u;
 
 const uint AT_LIGHT_ID_MASK = 0xfffffu, AT_NONE = AT_LIGHT_ID_MASK;
 const uint AT_SUN = 0u, AT_MOON = 1u, AT_SKY_FIRST = 2u, AT_OCTANTS = 8u;
 const uvec2 AT_SKY_GRID = uvec2(4u, 8u);
 const uint AT_PATCHES_PER_OCTANT = 32u, AT_FIRST_SURFACE = 10u;
 const float AT_PATCH_SOLID_ANGLE = (4.0 * PI) / 256.0, AT_ALIAS_PROB_SCALE = 65535.0;
-const uint AT_ALIAS_CAPACITY = 256u, AT_LIGHT_WORDS = 8u, AT_QUAD_WORDS = 16u, AT_PIXEL_WORDS = 3u;
+const uint AT_ALIAS_CAPACITY = 256u, AT_LIGHT_WORDS = 8u, AT_QUAD_WORDS = 16u, AT_SIDE_WORDS = 4u;
+const uint AT_PIXEL_WORDS = 3u, AT_PIXEL_HEADER_WORDS = 2u * AT_PIXEL_WORDS;
 const uint AT_BAKE_WORDS = 9u, AT_PATCH_WORDS = 2u, AT_SKY_TOTAL = 10u + 256u * 2u;
 const uint AT_LONE = 1u << 4u, AT_HAS_PIXELS = 1u << 6u, AT_TILES_SHIFT = 7u, AT_TILES_MASK = 511u, AT_GENERATION_MASK = 0xfffu;
 
 float atF(uint word) { return uintBitsToFloat(at[word]); }
 float atCelestialPower(uint light) { return atF(at[AT_SKY] + light); }
 uint atQuadBase(uint quad) { return at[AT_QUADS] + quad * AT_QUAD_WORDS; }
+uint atSideBase(uint side) { return at[AT_SIDES] + side * AT_SIDE_WORDS; }
 float atLightFlux(uint lightBase) { return atF(lightBase + 5u); }
 float atQuadLevel(uint flags) { return unpackHalf2x16(flags).y; }
 uint atQuadTiles(uint flags) { return ((flags >> AT_TILES_SHIFT) & AT_TILES_MASK) + 1u; }

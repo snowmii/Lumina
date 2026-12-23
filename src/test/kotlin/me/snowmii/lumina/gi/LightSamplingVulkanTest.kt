@@ -6,10 +6,28 @@ import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.VulkanContext
+import me.snowmii.lumina.vk.accel.AccelerationStructure
+import me.snowmii.lumina.vk.accel.tlasSizes
+import me.snowmii.lumina.vk.commands.GpuImage
+import me.snowmii.lumina.vk.commands.ImageBinding
+import me.snowmii.lumina.vk.commands.clearColorImage
+import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.commands.transitionToGeneral
+import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.pipeline.TextureTable
 import me.snowmii.lumina.vk.withTestGpu
 import net.minecraft.core.BlockPos
+import org.joml.Quaternionf
 import org.joml.Vector2f
+import org.joml.Vector3d
 import org.joml.Vector3f
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.KHRAccelerationStructure.*
+import org.lwjgl.vulkan.VK10.*
+import kotlin.math.atan2
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -74,13 +92,183 @@ class LightSamplingVulkanTest {
     }
 
     @Test
-    fun lightSamplingShaderCompiles() = withTestGpu { gpu ->
-        val ctx = gpu.context
-        me.snowmii.lumina.textures.BindlessTextureRegistry(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX).use { tex ->
-            PathTraceLayout.createDescriptorSet(ctx, tex.layout) { tex.set }.use { ds ->
-                val pipeline = ds.createCompute("light_sampling_test.spv")
-                pipeline.close()
+    fun everyPickLandsOnAGlowingPartThatFacesTheSurface() = withTestGpu { gpu ->
+        val lamps = mapOf(
+            "cube" to box(Vector3f(), Vector3f(1f)),
+            "flat item" to box(Vector3f(0f, 0f, 0.47f), Vector3f(1f, 1f, 0.53f)),
+            "tilted cube" to box(Vector3f(0.2f), Vector3f(0.8f), Quaternionf().rotateXYZ(0.4f, 0.7f, 0.2f)),
+            "beam" to listOf(face(Vector3f(), Vector3f(1f, 0f, 0f), Vector3f(0f, 4f, 0f), Vector2f(0f, 0f), Vector2f(1f, 4f), tiles = 4)),
+            "sign text" to List(300) { i ->
+                face(
+                    Vector3f(i % 30 / 30f, i / 30 / 10f, 0f), Vector3f(1 / 40f, 0f, 0f), Vector3f(0f, 1 / 15f, 0f),
+                    Vector2f(0.1f, 0.3f), Vector2f(0.2f, 0.45f),
+                )
+            },
+        )
+        val views = look(gpu.context, lamps.values.toList())
+        lamps.entries.forEachIndexed { i, (name, faces) ->
+            for (view in views[i]) {
+                assertEquals(faces.sumOf { solidAngle(it, view.from) }.toFloat(), view.received, view.received * 0.05f, "$name from ${view.from}")
+                assertTrue(view.received == 0f || view.missed < EDGE_ROUNDING, "$name from ${view.from} misses ${view.missed}")
+                assertTrue(view.mismatch < 1e-3f, "$name from ${view.from} odds differ by ${view.mismatch}")
             }
         }
+    }
+
+    @Test
+    fun facesThatShadeEachOthersSideStillGiveTheRightAmountOfLight() = withTestGpu { gpu ->
+        val turned = Quaternionf().rotateY(0.6f)
+        val mob = box(Vector3f(0f, 0f, 0f), Vector3f(0.4f), turned) + box(Vector3f(0.6f, 0.5f, 0.2f), Vector3f(1f, 0.9f, 0.6f), turned)
+        val lamps = mapOf("mob" to mob, "loose triangles" to mob.flatMap(::halves))
+        val views = look(gpu.context, lamps.values.toList())
+        lamps.entries.forEachIndexed { i, (name, faces) ->
+            for (view in views[i]) {
+                assertEquals(faces.sumOf { solidAngle(it, view.from) }.toFloat(), view.received, view.received * 0.05f, "$name from ${view.from}")
+                assertTrue(view.mismatch < 1e-3f, "$name from ${view.from} odds differ by ${view.mismatch}")
+            }
+        }
+    }
+
+    private class View(val from: Vector3f, val missed: Float, val mismatch: Float, val received: Float)
+
+    private fun face(origin: Vector3f, e1: Vector3f, e2: Vector3f, from: Vector2f, to: Vector2f, tiles: Int = 1) = EmitterFace(
+        origin, e1, e2, from, Vector2f(to.x - from.x, 0f), Vector2f(0f, to.y - from.y),
+        emission = 1f, tint = -1, texture = LAMP_TEXTURE, flags = tiles - 1 shl EmissiveQuads.TILES_SHIFT,
+    )
+
+    /** The two triangles of a face, one starting at a square corner and one at a sharp corner. */
+    private fun halves(face: EmitterFace): List<EmitterFace> {
+        val first = face.copy(flags = face.flags or EmissiveQuads.LONE)
+        val second = first.copy(
+            origin = Vector3f(face.origin).add(face.e1), e1 = Vector3f(face.e2), e2 = Vector3f(face.e2).sub(face.e1),
+            uv = Vector2f(face.uv).add(face.uvE1), uvE1 = Vector2f(face.uvE2), uvE2 = Vector2f(face.uvE2).sub(face.uvE1),
+        )
+        return listOf(first, second)
+    }
+
+    private fun box(low: Vector3f, high: Vector3f, turn: Quaternionf = Quaternionf()): List<EmitterFace> {
+        val size = Vector3f(high).sub(low)
+        return (0..<3).flatMap { axis ->
+            val u = Vector3f().setComponent((axis + 1) % 3, size[(axis + 1) % 3])
+            val v = Vector3f().setComponent((axis + 2) % 3, size[(axis + 2) % 3])
+            val across = Vector3f().setComponent(axis, size[axis])
+            val shown = Vector2f(0.05f + 0.1f * axis, 0.15f) to Vector2f(0.6f, 0.55f + 0.1f * axis)
+            listOf(Triple(Vector3f(low).add(across), u, v), Triple(low, v, u)).map { (o, a, b) ->
+                face(turn.transform(Vector3f(o)), turn.transform(Vector3f(a)), turn.transform(Vector3f(b)), shown.first, shown.second)
+            }
+        }
+    }
+
+    private fun solidAngle(face: EmitterFace, from: Vector3f): Double {
+        fun toCorner(s: Float, t: Float) = Vector3d(
+            Vector3f(face.origin).fma(s, face.e1).fma(t, face.e2).sub(from),
+        ).normalize()
+
+        fun triangle(a: Vector3d, b: Vector3d, c: Vector3d) =
+            2 * atan2(a.dot(b.cross(c, Vector3d())), 1 + a.dot(b) + b.dot(c) + c.dot(a))
+
+        if (face.lone) return maxOf(0.0, -triangle(toCorner(0f, 0f), toCorner(1f, 0f), toCorner(0f, 1f)))
+        val corners = listOf(toCorner(0f, 0f), toCorner(1f, 0f), toCorner(1f, 1f), toCorner(0f, 1f))
+        return maxOf(0.0, -triangle(corners[0], corners[1], corners[2]) - triangle(corners[0], corners[2], corners[3]))
+    }
+
+    private fun viewpoints(): List<Vector3f> {
+        val random = Random(7)
+        return generateSequence { Vector3f(random.nextFloat() * 6f - 2.5f, random.nextFloat() * 6f - 2.5f, random.nextFloat() * 6f - 2.5f) }
+            .filter { it.distance(0.5f, 0.5f, 0.5f) > 1.8f }.take(VIEWPOINTS).toList()
+    }
+
+    private fun look(ctx: VulkanContext, lamps: List<List<EmitterFace>>): List<List<View>> {
+        val sink = SceneLightSink()
+        sink.putMoving(
+            SectionEmitters(lamps.mapIndexed { i, faces -> SurfaceLight(LightOwner(LightOwner.Kind.ENTITY, i.toLong()), BlockPos.ZERO, faces) }),
+        )
+        val ids = sink.arenas.last().sections[0L].lightIds
+        val from = viewpoints()
+        val bytes = lamps.size * VIEWPOINTS * VIEWPOINT_WORDS * 4L
+        val storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
+            textures.resize(16, 0)
+            PathTraceLayout.createDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
+                val prepare = set.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
+                val sample = set.createCompute("light_sampling_test.spv")
+                val lights = NeeAtLights(ctx)
+                val other = DeviceBuffer.createDeviceLocal(ctx.vkDevice, 256L, storage, false)
+                val report = DeviceBuffer.createHostVisible(ctx.vkDevice, bytes, storage, preferCached = true)
+                val usage = VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_SAMPLED_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                val (layered, white) = listOf(true, false).map {
+                    GpuImage.create2D(ctx.vkDevice, TEXTURE_SIZE, TEXTURE_SIZE, VK_FORMAT_R16G16B16A16_SFLOAT, usage, arrayView = it)
+                }
+                val sizes = tlasSizes(ctx.vkDevice, 0, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+                val tlasBuffer = DeviceBuffer.createDeviceLocal(
+                    ctx.vkDevice, maxOf(256L, sizes.structure), storage or VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, true,
+                )
+                val tlas = AccelerationStructure.create(ctx.vkDevice, tlasBuffer, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, tlasBuffer.size())
+                try {
+                    val values = report.mapped().asFloatBuffer()
+                    lamps.indices.forEach { lamp ->
+                        from.forEachIndexed { i, p ->
+                            val o = (lamp * VIEWPOINTS + i) * VIEWPOINT_WORDS
+                            values.put(o, p.x).put(o + 1, p.y).put(o + 2, p.z).put(o + 3, Float.fromBits(ids[lamp]))
+                        }
+                    }
+                    textures.writeImage(LAMP_TEXTURE, white.view)
+                    val cmd = ctx.allocateRecordingCommandBuffer()
+                    for (image in listOf(layered, white)) {
+                        cmd.transitionToGeneral(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, image.image)
+                        cmd.clearColorImage(image.image, 1f)
+                    }
+                    val written = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
+                    cmd.memoryBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, ctx.shaderStages, VK_ACCESS_TRANSFER_WRITE_BIT, written)
+                    val packedSize = BindlessTextureRegistry.packSize(TEXTURE_SIZE, TEXTURE_SIZE)
+                    val catalog = lights.prepare(cmd, sink, packedSize, { packedSize }, IntArray(0), sunOn = false, moonOn = false, skyChanged = false)
+                    MemoryStack.stackPush().use { set.writeSettings(it.calloc(PathTraceDescriptorSet.SETTINGS_SIZE).putFloat(EXPOSURE_OFFSET, 1f)) }
+                    val binding = ImageBinding(layered.view, layered.image, VK_FORMAT_R16G16B16A16_SFLOAT)
+                    val flat = ImageBinding(white.view, white.image, VK_FORMAT_R16G16B16A16_SFLOAT)
+                    set.updateFrameBindings(
+                        flat, tlas.handle(), other.handle(), listOf(binding, binding, flat),
+                        PathTraceLayout.STORAGE_BINDINGS.associateWith {
+                            StorageBufferBinding(
+                                when (it) {
+                                    PathTraceLayout.NEE_AT_STORAGE_BINDING -> catalog
+                                    REPORT_BINDING -> report.handle()
+                                    else -> other.handle()
+                                },
+                            )
+                        },
+                        PathTraceLayout.STORAGE_IMAGE_BINDINGS.associateWith { binding },
+                    )
+                    for ((phase, groups) in listOf(PHASE_BAKE to lights.tableCount, PHASE_FLUX to 1)) {
+                        set.dispatchGroups(cmd, prepare, groups, 1, phase, phase)
+                        cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, written, written)
+                    }
+                    set.dispatchGroups(cmd, sample, lamps.size * VIEWPOINTS, 1)
+                    cmd.memoryBarrier(ctx.shaderStages, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT)
+                    ctx.enqueueOnEngineEncoder(cmd)
+                    ctx.waitForDeviceIdle()
+                    return lamps.indices.map { lamp ->
+                        from.mapIndexed { i, p ->
+                            val o = (lamp * VIEWPOINTS + i) * VIEWPOINT_WORDS
+                            View(p, values.get(o + 4), values.get(o + 5), values.get(o + 6))
+                        }
+                    }
+                } finally {
+                    tlas.close(); tlasBuffer.close(); layered.close(); white.close(); report.close(); other.close()
+                    lights.close(); sample.close(); prepare.close()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val VIEWPOINTS = 64
+        const val VIEWPOINT_WORDS = 8
+        const val REPORT_BINDING = 28
+        const val EXPOSURE_OFFSET = 172
+        const val LAMP_TEXTURE = 1
+        const val TEXTURE_SIZE = 32
+        const val PHASE_BAKE = 0
+        const val PHASE_FLUX = 1
+        const val EDGE_ROUNDING = 1f / 256
     }
 }

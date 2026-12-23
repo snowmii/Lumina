@@ -8,6 +8,8 @@ import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.core.BlockPos
 import net.minecraft.util.LightCoordsUtil
+import org.joml.Quaternionf
+import org.joml.Vector3f
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -92,6 +94,19 @@ class FeatureSinkTest {
         }
         assertEquals(listOf(true, true), listOf(0, 1).map { mesh.emission(it) > 0f })
         assertEquals(1, lightsOf(mesh).single().quads.size)
+    }
+
+    @Test
+    fun aGlowingQuadIsOneFaceHoweverItIsTurnedAndTwoWhenItIsBent() {
+        fun faces(turn: Quaternionf, bend: Float = 0f) = capture {
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true)
+            for ((x, y) in corners) {
+                val at = Vector3f(x + bend * x * y, y, 0f).mul(0.3f).rotate(turn).add(97.3f, -41.7f, 63.1f)
+                addVertex(at.x, at.y, at.z).setColor(-1).setUv(x, 1f - y).setLight(LightCoordsUtil.FULL_BRIGHT)
+            }
+        }.let { lightsOf(it).single().quads }
+        for (step in 0..<64) assertEquals(1, faces(Quaternionf().rotationXYZ(step * 0.37f, step * 0.71f, step * 0.13f)).size)
+        assertEquals(2, faces(Quaternionf(), bend = 0.2f).size)
     }
 
     private fun beam(scroll: Float, height: Float = 40f, copiesPerBlock: Float = 2.5f): List<SurfaceLight> {

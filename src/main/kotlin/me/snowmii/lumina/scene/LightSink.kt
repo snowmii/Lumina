@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import org.joml.Vector2f
 import org.joml.Vector3f
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.sqrt
@@ -26,7 +27,8 @@ internal class EmissiveQuads {
         if (own >= 0 && other >= 0) {
             val s1 = (own + 1) % 3
             val s2 = (own + 2) % 3
-            if ((0..2).all { k -> p[other * 3 + k] == p[s1 * 3 + k] + p[s2 * 3 + k] - p[own * 3 + k] } &&
+            val rounding = (0..2).maxOf { k -> abs(p[s1 * 3 + k] - p[s2 * 3 + k]) } * STORED_EDGE_ROUNDING
+            if ((0..2).all { k -> abs(p[other * 3 + k] - (p[s1 * 3 + k] + p[s2 * 3 + k] - p[own * 3 + k])) <= rounding } &&
                 (0..1).all { k -> t[other * 2 + k] == t[s1 * 2 + k] + t[s2 * 2 + k] - t[own * 2 + k] }
             ) {
                 emit(own, s1, s2, false, level, tint, texInfo, cutout); return
@@ -63,6 +65,8 @@ internal class EmissiveQuads {
     }
 
     companion object {
+        /** Half floats, which place a texture pixel on a face, keep 11 bits. */
+        private const val STORED_EDGE_ROUNDING = 1f / (1 shl 11)
         const val LONE = 1 shl 4
         const val CUTOUT = 1 shl 5
         const val TILES_SHIFT = 7
@@ -100,10 +104,17 @@ data class EmitterFace(
     val lone: Boolean get() = flags and EmissiveQuads.LONE != 0
     /** Copies of the texture stacked over this face; its v then counts whole copies. */
     val tiles: Int get() = (flags ushr EmissiveQuads.TILES_SHIFT and EmissiveQuads.MAX_TILES - 1) + 1
+    val normal: Vector3f get() = e1.cross(e2, Vector3f()).normalize()
     fun block(anchor: BlockPos): BlockPos {
-        val n = e1.cross(e2, Vector3f()).normalize()
-        val c = Vector3f(e1).add(e2).mul(if (lone) 1f / 3f else 0.5f).add(origin).fma(-1f / 32f, n)
+        val c = Vector3f(e1).add(e2).mul(if (lone) 1f / 3f else 0.5f).add(origin).fma(-1f / 32f, normal)
         return anchor.offset(floor(c.x).toInt(), floor(c.y).toInt(), floor(c.z).toInt())
+    }
+
+    /** How far the face reaches back along [direction]. */
+    fun backmost(direction: Vector3f): Float {
+        val a = e1.dot(direction)
+        val b = e2.dot(direction)
+        return origin.dot(direction) + minOf(0f, a, b, if (lone) 0f else a + b)
     }
 
     fun relativeTo(anchor: BlockPos, block: BlockPos): EmitterFace = copy(

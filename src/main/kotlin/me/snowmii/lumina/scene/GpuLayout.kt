@@ -193,7 +193,7 @@ object TriangleRecord {
         return (u * UV_SCALE).roundToInt() or ((v * UV_SCALE).roundToInt() shl 16)
     }
 
-    private fun packDirection(x: Float, y: Float, z: Float, len: Float = abs(x) + abs(y) + abs(z)): Int {
+    fun packDirection(x: Float, y: Float, z: Float, len: Float = abs(x) + abs(y) + abs(z)): Int {
         val px = x / len
         val py = y / len
         return if (z >= 0f) snorm2x16(px, py)

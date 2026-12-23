@@ -101,18 +101,20 @@ void bakePixels(uint table, uint lane) {
     uint texInfo = at[b];
     uint packedSize = at[b + 1u];
     vec2 sz = vec2(packedSize >> 16u, packedSize & 0xffffu);
-    uvec2 origin = uvec2(at[b + 2u], at[b + 3u]);
-    uint width = at[b + 4u];
-    vec4 tint = unpackUnorm4x8(at[b + 5u]);
-    float lit = atF(b + 6u);
-    uint count = at[b + 7u];
+    vec4 shown = vec4(atF(b + 2u), atF(b + 3u), atF(b + 4u), atF(b + 5u));
+    uvec2 origin = uvec2(shown.xy);
+    uvec2 extent = uvec2(ceil(shown.zw)) - origin;
+    shown -= vec4(origin, origin);
+    vec4 tint = unpackUnorm4x8(at[b + 6u]);
+    float lit = atF(b + 7u);
+    uint count = extent.x * extent.y;
     uint header = at[AT_PIXELS] + at[b + 8u] * AT_PIXEL_WORDS;
-    uint first = header + AT_PIXEL_WORDS;
+    uint first = header + AT_PIXEL_HEADER_WORDS;
 
     uvec2 range = atChunk(count, lane);
     float flux = 0.0;
     for (uint i = range.x; i < range.y; ++i) {
-        uvec2 delta = uvec2(i % width, i / width);
+        uvec2 delta = uvec2(i % extent.x, i / extent.x);
         vec2 uv = (vec2(origin + delta) + 0.5) / sz;
         uint texIdx = texInfo & ((1u << 24u) - 1u);
         vec4 texel = textureLod(sampler2D(textures[nonuniformEXT(texIdx)], tracerTextureSampler), uv, 0.0);
@@ -135,17 +137,18 @@ void bakePixels(uint table, uint lane) {
         uint px = first + i * AT_PIXEL_WORDS;
         at[px] = delta.x | (delta.y << 16u);
         at[px + 2u] = rgb;
-        float lum = luminance(atUnpackRgb9e5(rgb));
-        flux += lum;
-        if (count <= AT_ALIAS_CAPACITY) aliasScale[i] = lum;
-        else at[px + 1u] = floatBitsToUint(lum);
+        vec2 covered = min(vec2(delta) + 1.0, shown.zw) - max(vec2(delta), shown.xy);
+        float glow = luminance(atUnpackRgb9e5(rgb)) * covered.x * covered.y;
+        flux += glow;
+        if (count <= AT_ALIAS_CAPACITY) aliasScale[i] = glow;
+        else at[px + 1u] = floatBitsToUint(glow);
     }
 
     float total = scanFlux(flux, lane);
     if (lane == 0u) {
         at[header] = count;
         at[header + 1u] = floatBitsToUint(total);
-        at[header + 2u] = count / width;
+        for (uint i = 0u; i < 4u; ++i) at[header + 2u + i] = floatBitsToUint(shown[i]);
     }
     if (count <= AT_ALIAS_CAPACITY) {
         buildVoseAlias(count, total, lane, first + 1u, AT_PIXEL_WORDS);
@@ -172,34 +175,21 @@ float quadFlux(uint quadIndex) {
     return f > 0.0 && !isinf(f) ? f : 0.0;
 }
 
-void measureLightSmall(uint light, uint count) {
-    uint base = atLightBase(light);
-    if (count == 0u) {
-        at[base + 5u] = 0u;
-        at[base + 6u] = 0u;
-        return;
-    }
-    uint first = at[base + 3u];
+float weighQuadsAlone(uint first, uint count) {
     uint outBase = atQuadBase(first) + 9u;
     if (count == 1u) {
-        float total = quadFlux(first);
-        at[base + 5u] = floatBitsToUint(total);
-        at[base + 6u] = floatBitsToUint(total > 0.0 ? pow(total, 0.8) : 0.0);
         at[outBase] = atPackAlias(1.0, 0u);
-        return;
+        return quadFlux(first);
     }
     float vals[MAX_LANE_QUADS];
     float total = 0.0;
     for (uint i = 0u; i < count; ++i) {
-        float f = quadFlux(first + i);
-        vals[i] = f;
-        total += f;
+        vals[i] = quadFlux(first + i);
+        total += vals[i];
     }
-    at[base + 5u] = floatBitsToUint(total);
-    at[base + 6u] = floatBitsToUint(total > 0.0 ? pow(total, 0.8) : 0.0);
     if (!(total > 0.0)) {
         for (uint i = 0u; i < count; ++i) at[outBase + i * AT_QUAD_WORDS] = atPackAlias(1.0, i);
-        return;
+        return 0.0;
     }
     float scale = float(count) / total;
     uint st[MAX_LANE_QUADS];
@@ -221,12 +211,10 @@ void measureLightSmall(uint light, uint count) {
     }
     for (uint i = 0u; i < smallTop; ++i) at[outBase + st[i] * AT_QUAD_WORDS] = atPackAlias(1.0, st[i]);
     for (uint i = largeBot; i < count; ++i) at[outBase + st[i] * AT_QUAD_WORDS] = atPackAlias(1.0, st[i]);
+    return total;
 }
 
-void measureLight(uint light, uint lane) {
-    uint base = atLightBase(light);
-    uint first = at[base + 3u];
-    uint count = at[base + 4u] >> 16u;
+float weighQuadsTogether(uint first, uint count, uint lane) {
     bool useAlias = count <= AT_ALIAS_CAPACITY;
     float running = 0.0;
     for (uint chunk = 0u; chunk < count; chunk += 64u) {
@@ -240,11 +228,52 @@ void measureLight(uint light, uint lane) {
         running += chunkTotal;
         barrier();
     }
-    if (lane == 0u) {
-        at[base + 5u] = floatBitsToUint(running);
-        at[base + 6u] = floatBitsToUint(running > 0.0 ? pow(running, 0.8) : 0.0);
-    }
     if (useAlias) buildVoseAlias(count, running, lane, atQuadBase(first) + 9u, AT_QUAD_WORDS);
+    return running;
+}
+
+struct LightSides { uint firstQuad, first, count; };
+
+LightSides sidesOf(uint light) {
+    uint base = atLightBase(light);
+    return LightSides(at[base + 3u], at[base + 7u], at[base + 4u] >> 16u);
+}
+
+uint quadCount(LightSides sides) {
+    if (sides.count == 0u) return 0u;
+    uint last = at[atSideBase(sides.first + sides.count - 1u) + 3u];
+    return (last & 0xffffu) + (last >> 16u);
+}
+
+void storeLightFlux(uint light, float flux) {
+    uint base = atLightBase(light);
+    at[base + 5u] = floatBitsToUint(flux);
+    at[base + 6u] = floatBitsToUint(flux > 0.0 ? pow(flux, 0.8) : 0.0);
+}
+
+void measureLightAlone(uint light, LightSides sides) {
+    float total = 0.0;
+    for (uint s = 0u; s < sides.count; ++s) {
+        uint side = atSideBase(sides.first + s);
+        uint quads = at[side + 3u];
+        float flux = weighQuadsAlone(sides.firstQuad + (quads & 0xffffu), quads >> 16u);
+        at[side + 2u] = floatBitsToUint(flux);
+        total += flux;
+    }
+    storeLightFlux(light, total);
+}
+
+void measureLightTogether(uint light, uint lane) {
+    LightSides sides = sidesOf(light);
+    float total = 0.0;
+    for (uint s = 0u; s < sides.count; ++s) {
+        uint side = atSideBase(sides.first + s);
+        uint quads = at[side + 3u];
+        float flux = weighQuadsTogether(sides.firstQuad + (quads & 0xffffu), quads >> 16u, lane);
+        if (lane == 0u) at[side + 2u] = floatBitsToUint(flux);
+        total += flux;
+    }
+    if (lane == 0u) storeLightFlux(light, total);
 }
 
 float horizonOverlap(float elev, float r) {
@@ -323,8 +352,9 @@ void main() {
         uint lightQuads = 0u;
         if (idx < dirtyCount) {
             light = at[at[AT_DIRTY] + idx];
-            lightQuads = at[atLightBase(light) + 4u] >> 16u;
-            if (lightQuads <= MAX_LANE_QUADS) measureLightSmall(light, lightQuads);
+            LightSides sides = sidesOf(light);
+            lightQuads = quadCount(sides);
+            if (lightQuads <= MAX_LANE_QUADS) measureLightAlone(light, sides);
         }
         if (lane == 0u) {
             largeMaskLow = 0u;
@@ -341,13 +371,13 @@ void main() {
         while (maskLo != 0u) {
             uint l = uint(findLSB(maskLo));
             maskLo &= maskLo - 1u;
-            measureLight(groupLights[l], lane);
+            measureLightTogether(groupLights[l], lane);
         }
         uint maskHi = largeMaskHigh;
         while (maskHi != 0u) {
             uint l = uint(findLSB(maskHi));
             maskHi &= maskHi - 1u;
-            measureLight(groupLights[32u + l], lane);
+            measureLightTogether(groupLights[32u + l], lane);
         }
     } else if (atPhase == 2) {
         if (group >= groups) return;

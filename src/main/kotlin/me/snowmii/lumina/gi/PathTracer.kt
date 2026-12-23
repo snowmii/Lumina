@@ -14,6 +14,7 @@ import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.setting.SubsurfaceMode
 import me.snowmii.lumina.setting.WaterNormalMode
+import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.ImageBinding
@@ -206,7 +207,13 @@ class PathTracer : AutoCloseable {
             st.bounceSteps?.clearOnce(cmd)
             extraStorageMap[PathTraceLayout.NEE_AT_STORAGE_BINDING] =
                 StorageBufferBinding(
-                    FrameInstrumentation.cpu("lights").use { lights?.prepare(cmd, frame, skyChanged) } ?: st.unusedStorage.handle(),
+                    FrameInstrumentation.cpu("lights").use {
+                        lights?.prepare(
+                            cmd, frame.lights, BindlessTextureRegistry.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0)),
+                            frame.featureTextureSize, frame.closedFeatureTextures,
+                            frame.sky.sunIntensity > 0f, frame.sky.moonIntensity > 0f, skyChanged,
+                        )
+                    } ?: st.unusedStorage.handle(),
                 )
             val textures = listOf(frame.waterTexture, requireBinding(frame.materialAtlas), requireBinding(frame.materialLookup))
 

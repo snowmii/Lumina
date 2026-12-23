@@ -16,7 +16,7 @@ import me.snowmii.lumina.scene.LightSink
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TerrainLayout
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.memoryBarrier
@@ -24,6 +24,7 @@ import me.snowmii.lumina.vk.commands.transferBetweenShaders
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.core.SectionPos
+import org.joml.Vector3f
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferCopy
@@ -31,7 +32,6 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
-import kotlin.math.floor
 
 private const val SKY_OCTANTS = 8
 private const val SKY_PATCHES = 32
@@ -41,7 +41,9 @@ private const val GEN_MASK = 0xFFF
 private const val LIGHT_WORDS = 8
 private const val MAX_LIGHT_QUADS = 0xFFFF
 private const val QUAD_WORDS = 16
+private const val SIDE_WORDS = 4
 private const val PIXEL_WORDS = 3
+private const val PIXEL_HEADER_ENTRIES = 2
 private const val BAKE_WORDS = 9
 private const val SECTION_HASH_WORDS = 4
 private const val SECTION_WORDS = 4
@@ -196,55 +198,67 @@ class SceneLightSink : LightSink {
     }
 }
 
+/** The faces of a light that look the same way, as far as the bytes of a vertex normal can tell. */
+private class LightSide(val normal: Vector3f) {
+    val faces = ArrayList<EmitterFace>()
+    fun looks(other: Vector3f): Boolean = normal.distanceSquared(other) <= NORMAL_ERROR_SQUARED
+
+    companion object {
+        const val NORMAL_ERROR_SQUARED = 3f / (Byte.MAX_VALUE * Byte.MAX_VALUE)
+        fun of(light: SurfaceLight): List<LightSide> {
+            val sides = ArrayList<LightSide>()
+            for (face in light.quads.take(MAX_LIGHT_QUADS)) {
+                val normal = face.normal
+                (sides.firstOrNull { it.looks(normal) } ?: LightSide(normal).also(sides::add)).faces += face
+            }
+            return sides
+        }
+    }
+}
+
+/** The part of a texture a face shows, in pixels. */
 private data class SpritePixels(
     val texture: Int,
     val size: Int,
-    val x: Int,
-    val y: Int,
-    val width: Int,
-    val height: Int,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
     val tint: Int,
     val lit: Boolean,
     val cutout: Boolean,
 ) {
-    val count: Int = Math.multiplyExact(width, height)
-    val entries: Int get() = count + 1
+    val x: Int get() = left.toInt()
+    val y: Int get() = top.toInt()
+    val width: Int get() = ceil(right).toInt() - x
+    val height: Int get() = ceil(bottom).toInt() - y
+    val entries: Int get() = Math.multiplyExact(width, height) + PIXEL_HEADER_ENTRIES
     fun bakeAt(t: IntArray, o: Int, pool: Int) {
-        t[o] = if (cutout) texture or CUTOUT_TEX else texture; t[o + 1] = size; t[o + 2] = x; t[o + 3] = y
-        t[o + 4] = width; t[o + 5] = tint; t[o + 6] = (if (lit) 1f else 0f).toRawBits(); t[o + 7] = count; t[o + 8] = pool
+        t[o] = if (cutout) texture or CUTOUT_TEX else texture; t[o + 1] = size
+        t[o + 2] = left.toRawBits(); t[o + 3] = top.toRawBits(); t[o + 4] = right.toRawBits(); t[o + 5] = bottom.toRawBits()
+        t[o + 6] = tint; t[o + 7] = (if (lit) 1f else 0f).toRawBits(); t[o + 8] = pool
     }
 }
 
 private fun spriteOf(face: EmitterFace, size: Int): SpritePixels? {
-    val w = size ushr 16
-    val h = size and HALF_MASK
-    if (w <= 0 || h <= 0) return null
+    val w = (size ushr 16).toFloat()
+    val h = (size and HALF_MASK).toFloat()
     val far = if (face.lone) 0f else 1f
-    val x0 = floor((face.uv.x + minOf(0f, face.uvE1.x, face.uvE2.x, far * (face.uvE1.x + face.uvE2.x))) * w).toInt()
-        .coerceIn(0, w - 1)
-    val x1 = (ceil(
-        (face.uv.x + maxOf(
-            0f,
-            face.uvE1.x,
-            face.uvE2.x,
-            far * (face.uvE1.x + face.uvE2.x),
-        )) * w,
-    ).toInt() - 1).coerceIn(x0, w - 1)
-    val y0 = if (face.tiles > 1) 0
-    else floor((face.uv.y + minOf(0f, face.uvE1.y, face.uvE2.y, far * (face.uvE1.y + face.uvE2.y))) * h).toInt().coerceIn(0, h - 1)
-    val y1 = if (face.tiles > 1) h - 1
-    else (ceil((face.uv.y + maxOf(0f, face.uvE1.y, face.uvE2.y, far * (face.uvE1.y + face.uvE2.y))) * h).toInt() - 1).coerceIn(y0, h - 1)
-    return SpritePixels(
+    val u = face.uvE1.x + face.uvE2.x
+    val v = face.uvE1.y + face.uvE2.y
+    val tiled = face.tiles > 1
+    val sprite = SpritePixels(
         face.texture,
         size,
-        x0,
-        y0,
-        x1 - x0 + 1,
-        y1 - y0 + 1,
+        ((face.uv.x + minOf(0f, face.uvE1.x, face.uvE2.x, far * u)) * w).coerceIn(0f, w),
+        if (tiled) 0f else ((face.uv.y + minOf(0f, face.uvE1.y, face.uvE2.y, far * v)) * h).coerceIn(0f, h),
+        ((face.uv.x + maxOf(0f, face.uvE1.x, face.uvE2.x, far * u)) * w).coerceIn(0f, w),
+        if (tiled) h else ((face.uv.y + maxOf(0f, face.uvE1.y, face.uvE2.y, far * v)) * h).coerceIn(0f, h),
         face.tint,
         face.emission > 0f,
         face.flags and EmissiveQuads.CUTOUT != 0,
     )
+    return sprite.takeIf { it.right > it.left && it.bottom > it.top }
 }
 
 private fun writeQuad(f: EmitterFace, sp: SpritePixels?, size: Int, t: IntArray, o: Int, pool: Int) {
@@ -305,12 +319,13 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         LIGHTS(LIGHT_WORDS, true), QUADS(QUAD_WORDS, true), PIXELS(PIXEL_WORDS, true),
         BAKES(BAKE_WORDS), ACTIVE(1, true), DIRTY(1), PREFIX(1), GROUPS(1), SKY(1, true), SECTION_MAP(1, true),
         SECTION_HASH(SECTION_HASH_WORDS, true), SECTIONS(SECTION_WORDS, true), SECTION_LIGHTS(1, true),
-        SECTION_PREFIX(1, true), DIRTY_SECTIONS(1),
+        SECTION_PREFIX(1, true), DIRTY_SECTIONS(1), SIDES(SIDE_WORDS, true),
     }
 
     private class Write(val region: Region, val index: Int, val words: IntArray)
     private class Allocation(
-        val light: SurfaceLight, val quads: BlockAllocator.Block, val tables: List<SpritePixelTablePool.Table>, val sectionKey: Long,
+        val light: SurfaceLight, val quads: BlockAllocator.Block, val sides: BlockAllocator.Block,
+        val tables: List<SpritePixelTablePool.Table>, val sectionKey: Long,
     )
 
     private class SectionEntry(
@@ -333,6 +348,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     private var sectionHashSize = 0
     private var sectionHashMask = 0
     private var quadBlocks = BlockAllocator()
+    private var sideBlocks = BlockAllocator()
     private var pool = SpritePixelTablePool()
     private var buffer: DeviceBuffer? = null
     private var scratch: ByteBuffer? = null
@@ -372,25 +388,26 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         environmentReady = true; retired.forEach { context.retire(token, it::close) }; retired.clear()
     }
 
-    fun prepare(cmd: VkCommandBuffer, frame: PathTraceFrame, skyChanged: Boolean): Long {
-        val lights = frame.lights
+    fun prepare(
+        cmd: VkCommandBuffer, lights: SceneLightSink, blockAtlasSize: Int, textureSize: (Int) -> Int, closedTextures: IntArray,
+        sunOn: Boolean, moonOn: Boolean, skyChanged: Boolean,
+    ): Long {
         val slots = lights.numbers.slots
-        val size = BindlessTextureRegistry.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0))
         val rev = BlockAtlasIngest.reloadRevision
         val tick = BlockAtlasIngest.animationTick
         val writes = frameWrites.also { it.clear() }
         val dirty = frameDirty.also { it.clear() }
-        val fullSync = needsFullSync || size != atlasSize || rev != atlasRevision
+        val fullSync = needsFullSync || blockAtlasSize != atlasSize || rev != atlasRevision
         val tickChanged = tick != animationTick
         if (fullSync) {
             allocations.clear(); animated.clear(); sectionEntries.clear(); freeSectionIndices.clear()
             clearedSectionIndices.clear(); sectionEnd = 0; sectionLightBlocks = BlockAllocator(); halo.clear()
             dirtySections.clear(); haloDirty = false; sectionHashSize = 0; sectionHashMask = 0
-            quadBlocks = BlockAllocator(); pool = SpritePixelTablePool(); atlasSize = size; atlasRevision = rev
+            quadBlocks = BlockAllocator(); sideBlocks = BlockAllocator(); pool = SpritePixelTablePool(); atlasSize = blockAtlasSize; atlasRevision = rev
         }
         val texSize = { tex: Int ->
             (tex and TEX_MASK).let {
-                if (it == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX) atlasSize else frame.featureTextureSize(it)
+                if (it == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX) atlasSize else textureSize(it)
             }
         }
         val darkened = slots.drainDarkened()
@@ -403,7 +420,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         if (!fullSync && tickChanged) animated.forEach { id ->
             if (dirty.add(id)) dirtySections.add(allocations.get(id).sectionKey)
         }
-        if (!fullSync && frame.closedFeatureTextures.isNotEmpty()) pool.rebakeTextures(frame.closedFeatureTextures)
+        if (!fullSync && closedTextures.isNotEmpty()) pool.rebakeTextures(closedTextures)
         val bakes = pool.drainBakes(tickChanged); animationTick = tick
 
         val moved = slots.drainMoved()
@@ -418,8 +435,6 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             bakes.forEachIndexed { i, t -> t.pixels.bakeAt(words, i * BAKE_WORDS, t.block.first) }
             writes += Write(Region.BAKES, 0, words)
         }
-        val sunOn = frame.sky.sunIntensity > 0f
-        val moonOn = frame.sky.moonIntensity > 0f
         val skyPowerChanged = previousSunOn != sunOn || previousMoonOn != moonOn
         previousSunOn = sunOn; previousMoonOn = moonOn
         surfaceUpdateRequired = writes.isNotEmpty()
@@ -427,6 +442,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
         frameNeeded[Region.LIGHTS.ordinal] = slots.end - FIRST_SURFACE
         frameNeeded[Region.QUADS.ordinal] = quadBlocks.end
+        frameNeeded[Region.SIDES.ordinal] = sideBlocks.end
         frameNeeded[Region.PIXELS.ordinal] = pool.allocator.end
         frameNeeded[Region.BAKES.ordinal] = tableCount
         frameNeeded[Region.ACTIVE.ordinal] = lightCount
@@ -447,13 +463,13 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         frameWords[3] = slots.end; frameWords[4] = sectionCount; frameWords[5] = sectionHashMask
         if (surfaceUpdateRequired) {
             offsets.copyInto(frameHeader); frameWords.copyInto(frameHeader, offsets.size)
-            frameHeader[21] = 0; frameHeader[22] = dirtySectionCount
+            frameHeader[HEADER_WORDS - 2] = 0; frameHeader[HEADER_WORDS - 1] = dirtySectionCount
             upload(cmd, target, frameHeader, writes)
             frameWords.copyInto(lastFrameWords); hasUploadedHeader = true
         } else if (!hasUploadedHeader || !frameWords.contentEquals(lastFrameWords)) {
             MemoryStack.stackPush().use { s ->
                 val b = s.mallocInt(6).put(frameWords).flip()
-                cmd.transferBetweenShaders(context.shaderStages) { VK10.vkCmdUpdateBuffer(cmd, target.handle(), 15L * 4L, b) }
+                cmd.transferBetweenShaders(context.shaderStages) { VK10.vkCmdUpdateBuffer(cmd, target.handle(), offsets.size * 4L, b) }
             }
             frameWords.copyInto(lastFrameWords); hasUploadedHeader = true
         }
@@ -484,29 +500,43 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         if (old?.sectionKey == sectionKey) dirtySections.add(sectionKey) else {
             old?.let { removeFromSection(it.sectionKey, id) }; addToSection(sectionKey, id)
         }
-        val quads = light.quads.take(MAX_LIGHT_QUADS)
-        val block = quadBlocks.allocate(quads.size)
-        val words = IntArray(quads.size * QUAD_WORDS)
-        val tables = ArrayList<SpritePixelTablePool.Table>(quads.size)
-        quads.forEachIndexed { i, face ->
-            val size = texSize(face.texture)
-            val sprite = spriteOf(face, size)
-            val table = sprite?.let(pool::retain)?.also { tables += it }
-            writeQuad(face, sprite, size, words, i * QUAD_WORDS, table?.block?.first ?: 0)
+        val sides = LightSide.of(light)
+        val quadCount = sides.sumOf { it.faces.size }
+        val quads = quadBlocks.allocate(quadCount)
+        val sideBlock = sideBlocks.allocate(sides.size)
+        val quadWords = IntArray(quadCount * QUAD_WORDS)
+        val sideWords = IntArray(sides.size * SIDE_WORDS)
+        val tables = ArrayList<SpritePixelTablePool.Table>(quadCount)
+        var quad = 0
+        sides.forEachIndexed { i, side ->
+            val o = i * SIDE_WORDS
+            sideWords[o] = TriangleRecord.packDirection(side.normal.x, side.normal.y, side.normal.z)
+            sideWords[o + 1] = side.faces.minOf { it.backmost(side.normal) }.toRawBits()
+            sideWords[o + 3] = quad or (side.faces.size shl 16)
+            for (face in side.faces) {
+                val size = texSize(face.texture)
+                val sprite = spriteOf(face, size)
+                val table = sprite?.let(pool::retain)?.also { tables += it }
+                writeQuad(face, sprite, size, quadWords, quad++ * QUAD_WORDS, table?.block?.first ?: 0)
+            }
         }
-        writes += Write(Region.QUADS, block.first, words)
+        writes += Write(Region.QUADS, quads.first, quadWords)
+        writes += Write(Region.SIDES, sideBlock.first, sideWords)
         writes += Write(
             Region.LIGHTS, id - FIRST_SURFACE,
-            intArrayOf(light.origin.x, light.origin.y, light.origin.z, block.first, slots.generation(id) or (quads.size shl 16), 0, 0, 0),
+            intArrayOf(
+                light.origin.x, light.origin.y, light.origin.z, quads.first,
+                slots.generation(id) or (sides.size shl 16), 0, 0, sideBlock.first,
+            ),
         )
         dirty.add(id)
         if (tables.any { it.animated }) animated.add(id) else animated.remove(id)
-        allocations.put(id, Allocation(light, block, tables, sectionKey))
+        allocations.put(id, Allocation(light, quads, sideBlock, tables, sectionKey))
         old?.let(::freeAllocation)
     }
 
     private fun freeAllocation(a: Allocation) {
-        quadBlocks.free(a.quads); a.tables.forEach(pool::release)
+        quadBlocks.free(a.quads); sideBlocks.free(a.sides); a.tables.forEach(pool::release)
     }
 
     /** No flux, but still the same light. */
@@ -695,7 +725,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     private companion object {
         const val HEADER_WORDS = 24
-        val INITIAL_CAPS = intArrayOf(64, 256, 4096, 32, 64, 64, 64, 4, SKY_WORDS, 64, 64, 16, 64, 64, 16)
+        val INITIAL_CAPS = intArrayOf(64, 256, 4096, 32, 64, 64, 64, 4, SKY_WORDS, 64, 64, 16, 64, 64, 16, 256)
         val ZERO_SECTION = IntArray(SECTION_WORDS)
     }
 }
