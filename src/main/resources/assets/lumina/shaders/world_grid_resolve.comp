@@ -9,7 +9,7 @@ layout(constant_id = 0) const int resolvePhase = 0;
 const int RESOLVE_BUCKETS = 0;
 const int RESOLVE_RESIZE = 1;
 const int RESOLVE_MERGE = 2;
-const int RESOLVE_MERGE_CHECK_ALL = 3;
+const int RESOLVE_CHECK_LAMPS = 3;
 const int RESOLVE_ADOPT = 4;
 layout(push_constant) uniform Frame { uint frame; };
 layout(set = 0, binding = 4, rgba16f) uniform readonly image2D outputColor;
@@ -101,10 +101,19 @@ void addListHistory(uint from, uint to) {
     markCellDirty(to);
     uint fromBase = from * CELL_LIGHTS;
     uint toBase = to * CELL_LIGHTS;
-    for (uint s = 0u; s < CELL_LIGHTS; ++s) {
+    uint handedOver = 0u;
+    for (uint n = 0u; n < CELL_DISCOVER_LIGHTS; ++n) {
+        uint s = CELL_LIGHTS;
+        float w = 0.0;
+        for (uint i = 0u; i < CELL_LIGHTS; ++i) {
+            if ((handedOver & (1u << i)) == 0u && cellLightWeight[fromBase + i] > w) {
+                s = i;
+                w = cellLightWeight[fromBase + i];
+            }
+        }
+        if (s == CELL_LIGHTS) break;
+        handedOver |= 1u << s;
         uint id = cellLightIds[fromBase + s];
-        float w = cellLightWeight[fromBase + s];
-        if (id == 0u || !(w > 0.0) || !listedLit(from, s)) continue;
         bool matched = false;
         for (uint d = 0u; d < CELL_LIGHTS; ++d) {
             if (cellLightIds[toBase + d] == id) {
@@ -227,133 +236,116 @@ void resizeCell(uint cell, vec3 eye, float spread) {
     markRetired(cell);
 }
 
-void resolveCellList(uint cell, bool onlyIfChanged) {
+uint keptIds[CELL_LIGHTS];
+float keptWeights[CELL_LIGHTS];
+float keptInertia[CELL_LIGHTS];
+bool keptLit[CELL_LIGHTS];
+uint keptCount;
+bool turnedLitAway;
+
+void keepStrongest(uint id, float weight, float inertia, bool lit) {
+    if (!(weight > 0.0)) return;
+    uint place = keptCount;
+    if (keptCount < CELL_LIGHTS) {
+        ++keptCount;
+    } else {
+        place = 0u;
+        for (uint i = 1u; i < CELL_LIGHTS; ++i) {
+            if (keptWeights[i] < keptWeights[place]) place = i;
+        }
+        bool stronger = weight > keptWeights[place];
+        turnedLitAway = turnedLitAway || (stronger ? keptLit[place] : lit);
+        if (!stronger) return;
+    }
+    keptIds[place] = id;
+    keptWeights[place] = weight;
+    keptInertia[place] = inertia;
+    keptLit[place] = lit;
+}
+
+bool anyLampSwitched(uint cell) {
+    for (uint s = 0u; s < CELL_LIGHTS; ++s) {
+        uint id = cellLightIds[cell * CELL_LIGHTS + s];
+        if (id == 0u) return false;
+        if (lightState(id) != (listedLit(cell, s) ? LIGHT_LIT : LIGHT_DARK)) return true;
+    }
+    return false;
+}
+
+void resolveCellList(uint cell) {
     uint listBase = cell * CELL_LIGHTS;
     uint discBase = cell * CELL_DISCOVER_LIGHTS;
-    bool checkAll = resolvePhase == RESOLVE_MERGE_CHECK_ALL;
+    float maxInertia = listMaxInertia();
+    float vanishedWeight = 0.0;
+    float oldListedSum = 0.0;
+    uint prevCount = 0u;
+    keptCount = 0u;
+    turnedLitAway = false;
 
-    if (onlyIfChanged) {
-        bool changed = false;
-        for (uint s = 0u; s < CELL_LIGHTS && !changed; ++s) {
-            uint pid = cellLightIds[listBase + s];
-            if (pid == 0u) break;
-            changed = lightState(pid) != (listedLit(cell, s) ? LIGHT_LIT : LIGHT_DARK);
+    for (uint s = 0u; s < CELL_LIGHTS; ++s) {
+        uint idx = listBase + s;
+        uint id = cellLightIds[idx];
+        if (id == 0u) break;
+        ++prevCount;
+        float weight = sanitizePos(cellLightWeight[idx]);
+        float inertia = sanitizePos(cellLightInertia[idx]);
+        float sum = takeStaged(stageListedSum[idx]);
+        uint tries = takeStagedU(stageListedTries[idx]);
+        bool wasLit = listedLit(cell, s);
+        uint state = resolvePhase == RESOLVE_CHECK_LAMPS ? lightState(id) : (wasLit ? LIGHT_LIT : LIGHT_DARK);
+        if (wasLit) oldListedSum += weight;
+        if (state == LIGHT_GONE) {
+            if (wasLit) vanishedWeight += weight;
+            continue;
         }
-        if (!changed) return;
+        for (uint d = 0u; d < CELL_DISCOVER_LIGHTS; ++d) {
+            uint found = discBase + d;
+            if (stageDiscoverIds[found] == id) {
+                sum += takeStaged(stageDiscoverSum[found]);
+                tries += takeStagedU(stageDiscoverCount[found]);
+            }
+        }
+        if (tries > 0u) {
+            float remembered = min(inertia, maxInertia);
+            weight = (remembered * weight + sum) / (remembered + float(tries));
+            inertia = min(remembered + float(tries), maxInertia);
+        }
+        keepStrongest(id, weight, inertia, state == LIGHT_LIT);
     }
 
-    uint dIds[CELL_DISCOVER_LIGHTS];
-    uint discCount = 0u;
     for (uint d = 0u; d < CELL_DISCOVER_LIGHTS; ++d) {
-        uint dpid = stageDiscoverIds[discBase + d];
-        if (dpid == 0u) break;
-        dIds[discCount++] = dpid;
+        uint idx = discBase + d;
+        uint id = takeStagedU(stageDiscoverIds[idx]);
+        if (id == 0u) break;
+        float sum = takeStaged(stageDiscoverSum[idx]);
+        uint tries = takeStagedU(stageDiscoverCount[idx]);
+        uint state = lightState(id);
+        if (tries > 0u && state != LIGHT_GONE) {
+            keepStrongest(id, sum / float(tries), min(float(tries), maxInertia), state == LIGHT_LIT);
+        }
     }
 
     uint winIds[CELL_LIGHTS];
     float winWeights[CELL_LIGHTS];
-    uint winCount = 0u;
-    uint prevCount = 0u;
-    uint darkIds[CELL_LIGHTS];
-    vec2 darkHistory[CELL_LIGHTS];
-    uint darkCount = 0u;
-    float vanishedWeight = 0.0;
-    float oldListedSum = 0.0;
-    float listExplore = listExploreFloor();
-    float maxInertia = listMaxInertia();
-
-    for (uint s = 0u; s < CELL_LIGHTS; ++s) {
-        uint idx = listBase + s;
-        uint pid = cellLightIds[idx];
-        if (pid == 0u) break;
-        ++prevCount;
-        float oldWeight = sanitizePos(cellLightWeight[idx]);
-        float oldInertia = sanitizePos(cellLightInertia[idx]);
-        float sum = takeStaged(stageListedSum[idx]);
-        uint tries = takeStagedU(stageListedTries[idx]);
-        bool wasLit = listedLit(cell, s);
-        uint state = checkAll || !wasLit ? lightState(pid) : LIGHT_LIT;
-        if (wasLit) oldListedSum += oldWeight;
-        if (state == LIGHT_GONE) {
-            if (wasLit) vanishedWeight += oldWeight;
-            continue;
-        }
-        if (state == LIGHT_DARK) {
-            darkIds[darkCount] = pid;
-            darkHistory[darkCount++] = vec2(oldWeight, oldInertia);
-            continue;
-        }
-        for (uint d = 0u; d < discCount; ++d) {
-            if (dIds[d] == pid) {
-                uint dIdx = discBase + d;
-                dIds[d] = 0u;
-                stageDiscoverIds[dIdx] = 0u;
-                sum += takeStaged(stageDiscoverSum[dIdx]);
-                tries += takeStagedU(stageDiscoverCount[dIdx]);
-            }
-        }
-        float w = oldWeight;
-        float inr = oldInertia;
-        if (tries > 0u) {
-            float mEff = min(oldInertia, maxInertia);
-            w = (mEff * oldWeight + sum) / (mEff + float(tries));
-            inr = min(mEff + float(tries), maxInertia);
-        }
-        if (w > 0.0) {
-            winIds[winCount] = pid;
-            winWeights[winCount] = w;
-            cellLightInertia[listBase + winCount] = inr;
-            ++winCount;
-        }
-    }
-
-    for (uint d = 0u; d < discCount; ++d) {
-        uint dpid = dIds[d];
-        if (dpid == 0u) continue;
-        uint dIdx = discBase + d;
-        stageDiscoverIds[dIdx] = 0u;
-        float sum = takeStaged(stageDiscoverSum[dIdx]);
-        uint tries = takeStagedU(stageDiscoverCount[dIdx]);
-        if (tries == 0u || (checkAll && lightState(dpid) != LIGHT_LIT)) continue;
-        float w = sum / float(tries);
-        if (!(w > 0.0)) continue;
-        float inr = min(float(tries), maxInertia);
-        if (winCount < CELL_LIGHTS) {
-            winIds[winCount] = dpid;
-            winWeights[winCount] = w;
-            cellLightInertia[listBase + winCount] = inr;
-            ++winCount;
-        } else {
-            uint minSlot = 0u;
-            float minW = winWeights[0];
-            for (uint s = 1u; s < CELL_LIGHTS; ++s) {
-                if (winWeights[s] < minW) {
-                    minW = winWeights[s];
-                    minSlot = s;
-                }
-            }
-            if (w > minW) {
-                winIds[minSlot] = dpid;
-                winWeights[minSlot] = w;
-                cellLightInertia[listBase + minSlot] = inr;
-            }
-        }
-    }
-
     float listedSum = 0.0;
-    for (uint s = 0u; s < winCount; ++s) {
-        uint idx = listBase + s;
-        cellLightIds[idx] = winIds[s];
-        cellLightWeight[idx] = winWeights[s];
-        listedSum += winWeights[s];
-    }
-    uint kept = winCount;
-    for (uint d = 0u; d < darkCount && kept < CELL_LIGHTS; ++d) {
-        uint idx = listBase + kept;
-        winIds[kept++] = darkIds[d];
-        cellLightIds[idx] = darkIds[d];
-        cellLightWeight[idx] = darkHistory[d].x;
-        cellLightInertia[idx] = darkHistory[d].y;
+    uint kept = 0u;
+    uint winCount = 0u;
+    float darkClaim = turnedLitAway ? LIST_MAX_N / (LIST_MAX_N + 1.0) : 1.0;
+    for (uint pass = 0u; pass < 2u; ++pass) {
+        bool lit = pass == 0u;
+        for (uint i = 0u; i < keptCount; ++i) {
+            if (keptLit[i] != lit) continue;
+            float weight = lit ? keptWeights[i] : keptWeights[i] * darkClaim;
+            uint idx = listBase + kept;
+            winIds[kept] = keptIds[i];
+            winWeights[kept] = weight;
+            cellLightIds[idx] = keptIds[i];
+            cellLightWeight[idx] = weight;
+            cellLightInertia[idx] = keptInertia[i];
+            if (lit) listedSum += weight;
+            ++kept;
+        }
+        if (lit) winCount = kept;
     }
     for (uint s = kept; s < prevCount; ++s) {
         uint idx = listBase + s;
@@ -400,6 +392,7 @@ void resolveCellList(uint cell, bool onlyIfChanged) {
     }
     listN = min(listN + float(takeStagedU(stageListSamples[cell])), LIST_MAX_N);
     float coverage = listedSum > 0.0 ? listedSum / (listedSum + sanitizePos(unl.x)) : 0.0;
+    float listExplore = listExploreFloor();
     float warmCap = 1.0 - max(listExplore, pow(1.0 - listExplore, listN));
     float share = listed > 0u ? min(coverage, warmCap) : 0.0;
     cellListMeta[cell] = vec2(share, listN);
@@ -444,30 +437,18 @@ void main() {
         return;
     }
 
-    if (resolvePhase != RESOLVE_MERGE_CHECK_ALL) {
-        uint dirty = worldGridDirty[word];
-        if ((dirty & bit) == 0u) return;
-        atomicAnd(worldGridDirty[word], ~bit);
-    } else if ((worldGridDirty[word] & bit) != 0u) {
-        atomicAnd(worldGridDirty[word], ~bit);
+    if (resolvePhase == RESOLVE_CHECK_LAMPS) {
+        if ((worldGridOccupied[word] & bit) != 0u && anyLampSwitched(id)) resolveCellList(id);
+        return;
     }
 
-    uint occ = worldGridOccupied[word];
-    uint vis = worldGridVisited[word];
-    if (((occ | vis) & bit) == 0u) return;
-    if ((vis & bit) != 0u && takeRetired(id)) {
+    if ((worldGridDirty[word] & bit) == 0u) return;
+    atomicAnd(worldGridDirty[word], ~bit);
+    if (takeRetired(id)) {
         removeCell(id);
         return;
     }
-    if ((occ & bit) == 0u || worldGridKeys[id] == CELL_EMPTY) return;
-
+    if ((worldGridOccupied[word] & bit) == 0u) return;
     if (resolvePhase == RESOLVE_ADOPT) adoptIrradiance(id);
-
-    bool listActive =
-        stageListSamples[id] > 0u ||
-        stageUnlistedTries[id] > 0u ||
-        stageDiscoverIds[id * CELL_DISCOVER_LIGHTS] != 0u;
-    if (listActive || resolvePhase == RESOLVE_MERGE_CHECK_ALL) {
-        resolveCellList(id, !listActive);
-    }
+    if (stageListSamples[id] > 0u || stageUnlistedTries[id] > 0u || stageDiscoverIds[id * CELL_DISCOVER_LIGHTS] != 0u) resolveCellList(id);
 }

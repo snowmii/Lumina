@@ -39,7 +39,7 @@ import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 class PathTracer : AutoCloseable {
     private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
     private enum class WorldGridPhase(val count: Int) {
-        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), MERGE_CHECK_ALL(SurfaceCells.CELLS), ADOPT(SurfaceCells.CELLS)
+        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), CHECK_LAMPS(SurfaceCells.CELLS), ADOPT(SurfaceCells.CELLS)
     }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
@@ -280,6 +280,9 @@ class PathTracer : AutoCloseable {
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.RESIZE, barrier)
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.ADOPT, barrier)
                 }
+                if (!refComplete && !debugView && lights?.lampsSwitched == true) FrameInstrumentation.gpu(cmd, "grid-lamps").use {
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.CHECK_LAMPS, barrier)
+                }
 
                 if (refComplete) {
                     val pSpec =
@@ -352,9 +355,7 @@ class PathTracer : AutoCloseable {
                 }
                 if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "grid-merge").use {
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.BUCKETS, barrier)
-                    val mergePhase =
-                        if (lights?.lightRemovalOrResetRequired == false) WorldGridPhase.MERGE else WorldGridPhase.MERGE_CHECK_ALL
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, mergePhase, barrier)
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.MERGE, barrier)
                 }
                 if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
                     desc.dispatchGroups(

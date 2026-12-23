@@ -187,14 +187,17 @@ uint findCellSlot(uint64_t key, bool insert) {
     uint occShift = (bucket & 1u) * CELL_BUCKET_SLOTS;
     uint occMask = (worldGridOccupied[occWord] >> occShift) & 0xFFFFu;
     uint base = bucket * CELL_BUCKET_SLOTS;
+    uint unnamed = ~occMask & 0xFFFFu;
 
     for (uint s = occMask; s != 0u; s &= s - 1u) {
-        uint slot = base + uint(findLSB(s));
-        if (worldGridKeys[slot] == key) return slot;
+        uint i = uint(findLSB(s));
+        uint64_t named = worldGridKeys[base + i];
+        if (named == key) return base + i;
+        if (named == CELL_EMPTY) unnamed |= 1u << i;
     }
     if (!insert) return CELL_NONE;
 
-    for (uint f = (~occMask) & 0xFFFFu; f != 0u; f &= f - 1u) {
+    for (uint f = unnamed; f != 0u; f &= f - 1u) {
         uint i = uint(findLSB(f));
         uint slot = base + i;
         uint64_t prev = atomicCompSwap(worldGridKeys[slot], CELL_EMPTY, key);

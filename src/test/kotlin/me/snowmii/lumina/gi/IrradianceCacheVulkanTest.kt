@@ -73,6 +73,31 @@ class IrradianceCacheVulkanTest {
         }
     }
 
+    @Test
+    fun aStrongLampThatBlinksIsNotForgottenForFaintOnes() = withTestGpu { gpu ->
+        val blink = listOf(Step(LEARN_LAMPS, 40), Step(STRONG_LAMP_OUT, 1), Step(LEARN_LAMPS, 40), Step(LIGHT_LAMPS, 1))
+        assertEquals(0, run(gpu.context, Step(LIGHT_LAMPS, 1), *blink.toTypedArray(), read = READ_STRONG).count { it.light == 0f })
+    }
+
+    @Test
+    fun aDarkLampIsRememberedWhenThePatchChangesSize() = withTestGpu { gpu ->
+        for ((from, to) in listOf(FAR to NEAR, NEAR to FAR)) {
+            val patches = run(
+                gpu.context, Step(LIGHT_LAMPS, 1, from), Step(LEARN_LAMPS, 40, from), Step(STRONG_LAMP_OUT, 1, from),
+                Step(LEARN_LAMPS, 4, to), Step(LIGHT_LAMPS, 1, to), read = READ_STRONG,
+            )
+            assertEquals(0, patches.count { it.light == 0f }, "$from to $to")
+        }
+    }
+
+    @Test
+    fun aLampThatStaysDarkMakesRoomForLitOnes() = withTestGpu { gpu ->
+        val patches = run(
+            gpu.context, Step(LIGHT_LAMPS, 1), Step(LEARN_LAMPS, 40), Step(STRONG_LAMP_OUT, 1), Step(LEARN_LAMPS, 5000), read = READ_FAINT,
+        )
+        assertTrue(patches.all { it.light == 16f }, "${patches.groupingBy { it.light }.eachCount()}")
+    }
+
     private class Step(val mode: Int, val frames: Int, val eyeHeight: Float = NEAR)
     private class Patch(val light: Float, val known: Boolean, val exists: Boolean)
 
@@ -81,11 +106,14 @@ class IrradianceCacheVulkanTest {
             for (axis in 0..<3) putFloat(VIEW_TO_WORLD_OFFSET + axis * 20, 1f)
             for (axis in 0..<2) putFloat(PROJECTION_OFFSET + axis * 20, 2f / PIXEL_SPREAD)
             putFloat(CAMERA_OFFSET, 8f).putFloat(CAMERA_OFFSET + 4, eyeHeight).putFloat(CAMERA_OFFSET + 8, 8f)
+            putInt(LIST_ENABLED_OFFSET, 1).putFloat(DISCOVERY_FLOOR_OFFSET, 0.1f)
             putInt(TRAINING_MASK_OFFSET, trainingInterval - 1)
             putFloat(CACHE_TOLERANCE_OFFSET, tolerance)
         }
 
-    private fun run(ctx: VulkanContext, vararg steps: Step, tolerance: Float = 0.1f, trainingInterval: Int = 1): List<Patch> {
+    private fun run(
+        ctx: VulkanContext, vararg steps: Step, tolerance: Float = 0.1f, trainingInterval: Int = 1, read: Int = READ,
+    ): List<Patch> {
         val storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         val reportBytes = PATCHES * LINKS * 3 * 4L
         TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
@@ -96,6 +124,7 @@ class IrradianceCacheVulkanTest {
                 val update = set.createCompute("assets/lumina/shaders/irradiance_cache_update.spv")
                 val table = SurfaceCells.lightLists(ctx)
                 val light = SurfaceCells.irradiance(ctx)
+                val lamps = DeviceBuffer.createDeviceLocal(ctx.vkDevice, LAMP_BYTES, storage, false)
                 val report = DeviceBuffer.createDeviceLocal(ctx.vkDevice, reportBytes, storage or VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
                 val readback = DeviceBuffer.createHostVisible(ctx.vkDevice, reportBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true)
                 val (image, output) = listOf(true, false).map {
@@ -118,6 +147,7 @@ class IrradianceCacheVulkanTest {
                                 when (it) {
                                     PathTraceLayout.WORLD_GRID_BINDING -> table.handle
                                     PathTraceLayout.IRRADIANCE_CACHE_BINDING -> light.handle
+                                    PathTraceLayout.NEE_AT_STORAGE_BINDING -> lamps.handle()
                                     else -> report.handle()
                                 },
                             )
@@ -140,11 +170,15 @@ class IrradianceCacheVulkanTest {
                                 dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, phase)
                             }
                             dispatch(stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (step.mode shl MODE_SHIFT) or table.frame)
+                            if (step.mode == LIGHT_LAMPS || step.mode == STRONG_LAMP_OUT) {
+                                dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_CHECK)
+                            }
                             dispatch(resolve, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_BUCKETS)
+                            dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_MERGE)
                             dispatch(update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame)
                         }
                     }
-                    set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, READ shl MODE_SHIFT)
+                    set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, read shl MODE_SHIFT)
                     cmd.memoryBarrier(ctx.shaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT)
                     cmd.copyBuffer(report.handle(), readback.handle(), reportBytes)
                     ctx.enqueueOnEngineEncoder(cmd)
@@ -152,7 +186,7 @@ class IrradianceCacheVulkanTest {
                     val values = readback.mapped().asFloatBuffer()
                     return List(PATCHES * LINKS) { Patch(values.get(it * 3), values.get(it * 3 + 1) == 1f, values.get(it * 3 + 2) == 1f) }
                 } finally {
-                    tlas.close(); tlasBuffer.close(); image.close(); output.close(); readback.close(); report.close(); light.close(); table.close()
+                    tlas.close(); tlasBuffer.close(); image.close(); output.close(); readback.close(); report.close(); lamps.close(); light.close(); table.close()
                     update.close(); resolve.close(); stage.close()
                 }
             }
@@ -170,8 +204,17 @@ class IrradianceCacheVulkanTest {
         const val TEACH_STRIPES = 4
         const val TEACH_BY_CHANCE = 5
 
+        const val LIGHT_LAMPS = 6
+        const val STRONG_LAMP_OUT = 7
+        const val LEARN_LAMPS = 8
+        const val READ_STRONG = 9
+        const val READ_FAINT = 10
+        const val LAMP_BYTES = 4096L
+
         const val PHASE_BUCKETS = 0
         const val PHASE_RESIZE = 1
+        const val PHASE_MERGE = 2
+        const val PHASE_CHECK = 3
         const val PHASE_ADOPT = 4
 
         const val PIXEL_SPREAD = 0.05f / 32f
@@ -181,7 +224,9 @@ class IrradianceCacheVulkanTest {
         const val VIEW_TO_WORLD_OFFSET = 16
         const val PROJECTION_OFFSET = 80
         const val CAMERA_OFFSET = 160
+        const val LIST_ENABLED_OFFSET = 304
         const val TRAINING_MASK_OFFSET = 308
         const val CACHE_TOLERANCE_OFFSET = 384
+        const val DISCOVERY_FLOOR_OFFSET = 428
     }
 }

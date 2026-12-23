@@ -373,7 +373,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
 
     var environmentUpdateRequired = true; private set
     var surfaceUpdateRequired = true; private set
-    var lightRemovalOrResetRequired = true; private set
+    var lampsSwitched = true; private set
     var lightCount = 0; private set
     var tableCount = 0; private set
     var dirtyLightCount = 0; private set
@@ -438,7 +438,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val skyPowerChanged = previousSunOn != sunOn || previousMoonOn != moonOn
         previousSunOn = sunOn; previousMoonOn = moonOn
         surfaceUpdateRequired = writes.isNotEmpty()
-        lightRemovalOrResetRequired = fullSync || skyPowerChanged || darkened.isNotEmpty() || slots.drainRevived()
+        lampsSwitched = fullSync || skyPowerChanged || darkened.isNotEmpty() || slots.drainRevived()
 
         frameNeeded[Region.LIGHTS.ordinal] = slots.end - FIRST_SURFACE
         frameNeeded[Region.QUADS.ordinal] = quadBlocks.end
