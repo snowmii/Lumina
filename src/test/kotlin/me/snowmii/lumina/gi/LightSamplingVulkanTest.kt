@@ -98,12 +98,7 @@ class LightSamplingVulkanTest {
             "flat item" to box(Vector3f(0f, 0f, 0.47f), Vector3f(1f, 1f, 0.53f)),
             "tilted cube" to box(Vector3f(0.2f), Vector3f(0.8f), Quaternionf().rotateXYZ(0.4f, 0.7f, 0.2f)),
             "beam" to listOf(face(Vector3f(), Vector3f(1f, 0f, 0f), Vector3f(0f, 4f, 0f), Vector2f(0f, 0f), Vector2f(1f, 4f), tiles = 4)),
-            "sign text" to List(300) { i ->
-                face(
-                    Vector3f(i % 30 / 30f, i / 30 / 10f, 0f), Vector3f(1 / 40f, 0f, 0f), Vector3f(0f, 1 / 15f, 0f),
-                    Vector2f(0.1f, 0.3f), Vector2f(0.2f, 0.45f),
-                )
-            },
+            "sign text" to signText(),
         )
         val views = look(gpu.context, lamps.values.toList())
         lamps.entries.forEachIndexed { i, (name, faces) ->
@@ -119,7 +114,11 @@ class LightSamplingVulkanTest {
     fun facesThatShadeEachOthersSideStillGiveTheRightAmountOfLight() = withTestGpu { gpu ->
         val turned = Quaternionf().rotateY(0.6f)
         val mob = box(Vector3f(0f, 0f, 0f), Vector3f(0.4f), turned) + box(Vector3f(0.6f, 0.5f, 0.2f), Vector3f(1f, 0.9f, 0.6f), turned)
-        val lamps = mapOf("mob" to mob, "loose triangles" to mob.flatMap(::halves))
+        val swarm = List(12) { i ->
+            val low = Vector3f(i % 4 * 0.25f, i / 4 * 0.3f, 0.2f)
+            box(low, Vector3f(low).add(0.15f, 0.15f, 0.15f), Quaternionf().rotateY(i * 0.13f))
+        }.flatten()
+        val lamps = mapOf("mob" to mob, "loose triangles" to mob.flatMap(::halves), "swarm around a sign" to swarm + signText())
         val views = look(gpu.context, lamps.values.toList())
         lamps.entries.forEachIndexed { i, (name, faces) ->
             for (view in views[i]) {
@@ -135,6 +134,13 @@ class LightSamplingVulkanTest {
         origin, e1, e2, from, Vector2f(to.x - from.x, 0f), Vector2f(0f, to.y - from.y),
         emission = 1f, tint = -1, texture = LAMP_TEXTURE, flags = tiles - 1 shl EmissiveQuads.TILES_SHIFT,
     )
+
+    private fun signText() = List(300) { i ->
+        face(
+            Vector3f(i % 30 / 30f, i / 30 / 10f, 0f), Vector3f(1 / 40f, 0f, 0f), Vector3f(0f, 1 / 15f, 0f),
+            Vector2f(0.1f, 0.3f), Vector2f(0.2f, 0.45f),
+        )
+    }
 
     /** The two triangles of a face, one starting at a square corner and one at a sharp corner. */
     private fun halves(face: EmitterFace): List<EmitterFace> {

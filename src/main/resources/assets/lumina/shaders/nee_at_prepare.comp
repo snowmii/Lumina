@@ -251,24 +251,26 @@ void storeLightFlux(uint light, float flux) {
     at[base + 6u] = floatBitsToUint(flux > 0.0 ? pow(flux, 0.8) : 0.0);
 }
 
-void measureLightAlone(uint light, LightSides sides) {
+float weighSmallSides(LightSides sides, uint start, uint stride) {
     float total = 0.0;
-    for (uint s = 0u; s < sides.count; ++s) {
+    for (uint s = start; s < sides.count; s += stride) {
         uint side = atSideBase(sides.first + s);
         uint quads = at[side + 3u];
+        if ((quads >> 16u) > MAX_LANE_QUADS) continue;
         float flux = weighQuadsAlone(sides.firstQuad + (quads & 0xffffu), quads >> 16u);
         at[side + 2u] = floatBitsToUint(flux);
         total += flux;
     }
-    storeLightFlux(light, total);
+    return total;
 }
 
 void measureLightTogether(uint light, uint lane) {
     LightSides sides = sidesOf(light);
-    float total = 0.0;
+    float total = scanFlux(weighSmallSides(sides, lane, 64u), lane);
     for (uint s = 0u; s < sides.count; ++s) {
         uint side = atSideBase(sides.first + s);
         uint quads = at[side + 3u];
+        if ((quads >> 16u) <= MAX_LANE_QUADS) continue;
         float flux = weighQuadsTogether(sides.firstQuad + (quads & 0xffffu), quads >> 16u, lane);
         if (lane == 0u) at[side + 2u] = floatBitsToUint(flux);
         total += flux;
@@ -354,7 +356,7 @@ void main() {
             light = at[at[AT_DIRTY] + idx];
             LightSides sides = sidesOf(light);
             lightQuads = quadCount(sides);
-            if (lightQuads <= MAX_LANE_QUADS) measureLightAlone(light, sides);
+            if (lightQuads <= MAX_LANE_QUADS) storeLightFlux(light, weighSmallSides(sides, 0u, 1u));
         }
         if (lane == 0u) {
             largeMaskLow = 0u;
