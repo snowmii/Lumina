@@ -133,7 +133,7 @@ void main() {
         setIoF(25u, celPdf);
     } else if (mode == 1u) {
         uint level;
-        uint cell = findCellAt(ivec3(0), vec3(8.0, 1.0, 8.0), 2u, vec3(8.0, 4.0, 8.0), 0.01, true, level);
+        uint cell = findCellSlot(cellKeyAt(ivec3(0), vec3(8.0, 1.0, 8.0), 2u, vec3(8.0, 4.0, 8.0), 0.01, level), true);
         ioU[16u] = cell;
         if (cell != CELL_NONE) {
             if (ioU[0u] != AT_NONE) stageDiscoverLight(cell, packCellLightId(ioU[0u]), ioF(1u));

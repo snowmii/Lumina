@@ -9,6 +9,7 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.TextureTable
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
@@ -21,37 +22,88 @@ import kotlin.test.assertTrue
 class IrradianceCacheVulkanTest {
     @Test
     fun patchesThatLearnFromEachOtherKeepTheTrueBrightness() = withTestGpu { gpu ->
-        val links = averageOfEachLink(gpu.context, TEACH_CHAIN to 1500)
-        links.forEachIndexed { link, brightness -> assertEquals(1f, brightness, 0.05f, "link $link of ${links.toList()}") }
+        val links = run(gpu.context, Step(TEACH_CHAIN, 1500)).chunked(PATCHES).map { link -> link.map { it.light }.average() }
+        links.forEachIndexed { link, brightness -> assertEquals(1.0, brightness, 0.05, "link $link of $links") }
     }
 
     @Test
-    fun aPatchThatIsReadButNoLongerTaughtIsForgotten() = withTestGpu { gpu ->
-        assertEquals(List(LINKS) { 0f }, averageOfEachLink(gpu.context, TEACH_CHAIN to 100, READ to 60).toList())
+    fun lightNobodyTeachesIsForgottenEvenIfThePatchLivesOnForItsLampList() = withTestGpu { gpu ->
+        val patches = run(gpu.context, Step(TEACH_BRIGHT, 100), Step(READ, 60))
+        assertTrue(patches.all { it.exists && it.light == 0f })
+    }
+
+    @Test
+    fun splittingGivesEverySmallerPatchTheLightAtOnce() = withTestGpu { gpu ->
+        val patches = run(gpu.context, Step(TEACH_BRIGHT, 200, FAR), Step(READ, 1, NEAR))
+        assertTrue(patches.all { it.known })
+        assertEquals(1.0, patches.map { it.light }.average(), 0.05)
+    }
+
+    @Test
+    fun mergingAveragesTheSmallerPatches() = withTestGpu { gpu ->
+        val patches = run(gpu.context, Step(TEACH_STRIPES, 200, NEAR), Step(READ, 1, FAR))
+        assertTrue(patches.all { it.known && it.light in 0.9f..1.1f }, "${patches.map { it.light }.distinct().take(8)}")
+    }
+
+    @Test
+    fun copyingLightToAnotherSizeDoesNotMakeItYounger() = withTestGpu { gpu ->
+        for ((from, to) in listOf(FAR to NEAR, NEAR to FAR)) {
+            val still = run(gpu.context, Step(TEACH_BRIGHT, 100, from), Step(READ, 10, from), Step(READ, 1, to))
+            assertTrue(still.all { it.known }, "lost before its time, $from to $to")
+            val expired = run(gpu.context, Step(TEACH_BRIGHT, 100, from), Step(READ, 10, from), Step(READ, 2, to))
+            assertTrue(expired.all { it.light == 0f }, "outlived its time, $from to $to")
+        }
     }
 
     @Test
     fun changingSizeNeverMakesAPatchSlowerToNoticeADimmedLight() = withTestGpu { gpu ->
-        val (resized, _, unchanged) = averageOfEachLink(gpu.context, TEACH_BRIGHT to 200, TEACH_DIM to 32)
-        assertTrue(resized <= unchanged, "resized $resized, unchanged $unchanged")
+        fun afterDimming(before: Float) =
+            run(gpu.context, Step(TEACH_BRIGHT, 200, before), Step(TEACH_DIM, 32, NEAR)).map { it.light }.average()
+
+        val resized = afterDimming(FAR)
+        val unchanged = afterDimming(NEAR)
+        assertTrue(resized <= unchanged * 1.05, "resized $resized, unchanged $unchanged")
     }
 
-    private fun averageOfEachLink(ctx: VulkanContext, vararg phases: Pair<Int, Int>): FloatArray {
+    @Test
+    fun aPatchReachedOnceAFrameStaysReadyWhateverTheTolerance() = withTestGpu { gpu ->
+        for (tolerance in listOf(0.05f, 0.25f, 0.5f)) {
+            val ready = run(gpu.context, Step(TEACH_BY_CHANCE, 1500), tolerance = tolerance, trainingInterval = 8).count { it.known }
+            assertTrue(ready > PATCHES * LINKS / 2, "$ready of ${PATCHES * LINKS} at tolerance $tolerance")
+        }
+    }
+
+    private class Step(val mode: Int, val frames: Int, val eyeHeight: Float = NEAR)
+    private class Patch(val light: Float, val known: Boolean, val exists: Boolean)
+
+    private fun settings(stack: MemoryStack, eyeHeight: Float, tolerance: Float, trainingInterval: Int) =
+        stack.calloc(PathTraceDescriptorSet.SETTINGS_SIZE).apply {
+            for (axis in 0..<3) putFloat(VIEW_TO_WORLD_OFFSET + axis * 20, 1f)
+            for (axis in 0..<2) putFloat(PROJECTION_OFFSET + axis * 20, 2f / PIXEL_SPREAD)
+            putFloat(CAMERA_OFFSET, 8f).putFloat(CAMERA_OFFSET + 4, eyeHeight).putFloat(CAMERA_OFFSET + 8, 8f)
+            putInt(TRAINING_MASK_OFFSET, trainingInterval - 1)
+            putFloat(CACHE_TOLERANCE_OFFSET, tolerance)
+        }
+
+    private fun run(ctx: VulkanContext, vararg steps: Step, tolerance: Float = 0.1f, trainingInterval: Int = 1): List<Patch> {
         val storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-        val reportBytes = PATCHES * LINKS * 4L
-        val average = FloatArray(LINKS)
+        val reportBytes = PATCHES * LINKS * 3 * 4L
         TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
             textures.resize(16, 0)
             PathTraceLayout.createDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
                 val stage = set.createCompute("irradiance_cache_test.spv")
+                val resolve = set.createCompute("assets/lumina/shaders/world_grid_resolve.spv")
                 val update = set.createCompute("assets/lumina/shaders/irradiance_cache_update.spv")
-                val cells = SurfaceCells.irradiance(ctx)
+                val table = SurfaceCells.lightLists(ctx)
+                val light = SurfaceCells.irradiance(ctx)
                 val report = DeviceBuffer.createDeviceLocal(ctx.vkDevice, reportBytes, storage or VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
                 val readback = DeviceBuffer.createHostVisible(ctx.vkDevice, reportBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true)
-                val image = GpuImage.create2D(
-                    ctx.vkDevice, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_SAMPLED_BIT, arrayView = true,
-                )
+                val (image, output) = listOf(true, false).map {
+                    GpuImage.create2D(
+                        ctx.vkDevice, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+                        VK_IMAGE_USAGE_STORAGE_BIT or VK_IMAGE_USAGE_SAMPLED_BIT, arrayView = it,
+                    )
+                }
                 val sizes = tlasSizes(ctx.vkDevice, 0, VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
                 val tlasBuffer = DeviceBuffer.createDeviceLocal(
                     ctx.vkDevice, maxOf(256L, sizes.structure), storage or VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, true,
@@ -59,40 +111,52 @@ class IrradianceCacheVulkanTest {
                 val tlas = AccelerationStructure.create(ctx.vkDevice, tlasBuffer, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, tlasBuffer.size())
                 try {
                     val binding = ImageBinding(image.view, image.image, VK_FORMAT_R16G16B16A16_SFLOAT)
-                    MemoryStack.stackPush().use { stack ->
-                        set.writeSettings(stack.calloc(PathTraceDescriptorSet.SETTINGS_SIZE).putFloat(CACHE_TOLERANCE_OFFSET, 0.1f))
-                    }
                     set.updateFrameBindings(
-                        binding, tlas.handle(), report.handle(), List(PathTraceLayout.TEXTURE_SLOT_COUNT) { binding },
+                        ImageBinding(output.view, output.image, VK_FORMAT_R16G16B16A16_SFLOAT), tlas.handle(), report.handle(), List(PathTraceLayout.TEXTURE_SLOT_COUNT) { binding },
                         PathTraceLayout.STORAGE_BINDINGS.associateWith {
-                            StorageBufferBinding(if (it == PathTraceLayout.IRRADIANCE_CACHE_BINDING) cells.handle else report.handle())
+                            StorageBufferBinding(
+                                when (it) {
+                                    PathTraceLayout.WORLD_GRID_BINDING -> table.handle
+                                    PathTraceLayout.IRRADIANCE_CACHE_BINDING -> light.handle
+                                    else -> report.handle()
+                                },
+                            )
                         },
                         PathTraceLayout.STORAGE_IMAGE_BINDINGS.associateWith { binding },
                     )
                     val cmd = ctx.allocateRecordingCommandBuffer()
                     cmd.transitionToGeneral(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, image.image)
-                    val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
-                    for (mode in phases.flatMap { (mode, frames) -> List(frames) { mode } }) {
-                        cells.prepare(cmd)
-                        set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (mode shl MODE_SHIFT) or cells.frame)
+                    cmd.transitionToGeneral(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, output.image)
+                    fun dispatch(pipeline: ComputePipeline, x: Int, y: Int, push: Int, phase: Int = 0) {
+                        val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
+                        set.dispatchGroups(cmd, pipeline, x, y, push, phase)
                         cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, access, access)
-                        set.dispatchGroups(cmd, update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, cells.frame)
-                        cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, access, access)
+                    }
+                    for (step in steps) {
+                        MemoryStack.stackPush().use { set.writeSettings(settings(it, step.eyeHeight, tolerance, trainingInterval)) }
+                        repeat(step.frames) { index ->
+                            table.prepare(cmd); light.prepare(cmd)
+                            if (index == 0) for (phase in listOf(PHASE_RESIZE, PHASE_ADOPT)) {
+                                dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, phase)
+                            }
+                            dispatch(stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (step.mode shl MODE_SHIFT) or table.frame)
+                            dispatch(resolve, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_BUCKETS)
+                            dispatch(update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame)
+                        }
                     }
                     set.dispatchGroups(cmd, stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, READ shl MODE_SHIFT)
                     cmd.memoryBarrier(ctx.shaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT)
                     cmd.copyBuffer(report.handle(), readback.handle(), reportBytes)
                     ctx.enqueueOnEngineEncoder(cmd)
                     ctx.waitForDeviceIdle()
-                    val learned = readback.mapped().asFloatBuffer()
-                    for (link in 0..<LINKS) average[link] = (0..<PATCHES).sumOf { learned.get(link * PATCHES + it).toDouble() }.toFloat() / PATCHES
+                    val values = readback.mapped().asFloatBuffer()
+                    return List(PATCHES * LINKS) { Patch(values.get(it * 3), values.get(it * 3 + 1) == 1f, values.get(it * 3 + 2) == 1f) }
                 } finally {
-                    tlas.close(); tlasBuffer.close(); image.close(); readback.close(); report.close(); cells.close()
-                    update.close(); stage.close()
+                    tlas.close(); tlasBuffer.close(); image.close(); output.close(); readback.close(); report.close(); light.close(); table.close()
+                    update.close(); resolve.close(); stage.close()
                 }
             }
         }
-        return average
     }
 
     private companion object {
@@ -103,6 +167,21 @@ class IrradianceCacheVulkanTest {
         const val READ = 1
         const val TEACH_BRIGHT = 2
         const val TEACH_DIM = 3
+        const val TEACH_STRIPES = 4
+        const val TEACH_BY_CHANCE = 5
+
+        const val PHASE_BUCKETS = 0
+        const val PHASE_RESIZE = 1
+        const val PHASE_ADOPT = 4
+
+        const val PIXEL_SPREAD = 0.05f / 32f
+        const val NEAR = 5f
+        const val FAR = 20f
+
+        const val VIEW_TO_WORLD_OFFSET = 16
+        const val PROJECTION_OFFSET = 80
+        const val CAMERA_OFFSET = 160
+        const val TRAINING_MASK_OFFSET = 308
         const val CACHE_TOLERANCE_OFFSET = 384
     }
 }

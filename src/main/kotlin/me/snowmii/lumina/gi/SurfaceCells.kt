@@ -37,9 +37,9 @@ class SurfaceCells(private val context: VulkanContext, private val bytes: Long) 
         const val GROUP_SIZE = 64
         private const val BITSET_BYTES = CELLS / 8L
         private const val LIGHT_LIST_CELL_BYTES = (8 + 4) + (16 * 4 + 8) + (16 * 12 + 8) + (32 + 24 + 3) * 4
-        private const val IRRADIANCE_CELL_BYTES = (8 + 4) + (4 + 12) + 8 + (8 + 16) + 16
+        private const val IRRADIANCE_CELL_BYTES = 4 + (4 + 12) + 8 + (8 + 16) + 16
 
         fun lightLists(context: VulkanContext) = SurfaceCells(context, 3 * BITSET_BYTES + CELLS.toLong() * LIGHT_LIST_CELL_BYTES)
-        fun irradiance(context: VulkanContext) = SurfaceCells(context, 2 * BITSET_BYTES + CELLS.toLong() * IRRADIANCE_CELL_BYTES)
+        fun irradiance(context: VulkanContext) = SurfaceCells(context, CELLS.toLong() * IRRADIANCE_CELL_BYTES)
     }
 }

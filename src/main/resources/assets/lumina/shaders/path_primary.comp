@@ -74,7 +74,6 @@ void main() {
     Surface s;
     uint readCell = CELL_NONE;
     uint exactCell = CELL_NONE;
-    uint irrCell = CELL_NONE;
     bool trainSlot = false;
     bool teachIrr = false;
     int bounceLimit = 0;
@@ -177,19 +176,15 @@ void main() {
                 trainSlot = sampledLights && cellTrainSlot(r.seed);
                 uint view = debugView();
                 bool debugGridView = view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
-                uint unusedCellLevel;
                 if (sampledLights || debugGridView) {
-                    readCell = lookupCell(
-                        sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread,
-                        trainSlot, true, r.seed, exactCell, unusedCellLevel
-                    );
+                    uint cellLevel;
+                    exactCell = findCellSlot(cellKeyOf(s.position, s.geometricNormal, ctx.baseConeSpread, cellLevel), trainSlot);
+                    readCell = cellOrNeighbour(exactCell, cellLevel, s.position, s.geometricNormal, ctx.baseConeSpread, true, r.seed);
                 }
                 trainSlot = trainSlot && exactCell != CELL_NONE;
                 vec3 outColor = r.throughput * s.emission;
                 if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
-                    uint unusedIrrLevel;
-                    uint64_t key = irrKeyAt(s.position, s.geometricNormal, ctx.baseConeSpread, unusedIrrLevel);
-                    outColor = irradianceAt(key).rgb * INV_PI;
+                    outColor = cellIrradiance(exactCell).rgb * INV_PI;
                 } else if (view == DEBUG_VIEW_WORLD_GRID) {
                     if (exactCell != CELL_NONE) {
                         uint64_t k = worldGridKeys[exactCell];
@@ -211,10 +206,7 @@ void main() {
                     bool wantIrr = irradianceCacheEnabled() || view == DEBUG_VIEW_IRRADIANCE_CACHE;
                     TeachSample teach = noTeach();
                     if (wantIrr && trainSlot && bs.diffusePick) {
-                        uint unusedIrrLevel;
-                        uint64_t key = irrKeyAt(s.position, s.geometricNormal, ctx.baseConeSpread, unusedIrrLevel);
-                        teachIrr = beginTeach(key, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, teach);
-                        irrCell = teach.cell;
+                        teachIrr = beginTeach(exactCell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, teach);
                     }
                     if (scattered) {
                         trackedSpec = staticSpecDist && !crossed && bs.specular && s.material.roughness < GLOSSY_ROUGHNESS;
@@ -248,7 +240,7 @@ void main() {
                     pixel, shadow.origin, shadow.dir, shadow.unshadowed, shadow.dist,
                     shadow.inMedium, shadow.inWater, shadow.distant,
                     teachIrr, shadow.listHit, shadow.listIsListed, shadow.listUnlistedTrain,
-                    shadow.listSlot, shadow.cell, shadow.packedLight, irrCell,
+                    shadow.listSlot, shadow.cell, shadow.packedLight,
                     teachIrr ? shadow.taught : shadow.listIrr, shadow.listRatio
                 );
                 emitShadow = true;

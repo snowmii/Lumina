@@ -5,65 +5,6 @@ layout(local_size_x = 64) in;
 
 layout(push_constant) uniform Frame { uint frame; };
 
-vec3 takeStagedSum(uint cell) {
-    vec3 sum;
-    for (uint i = 0u; i < 3u; ++i) {
-        float v = irrStagedSum[cell * 3u + i];
-        sum[i] = v > 0.0 && !isinf(v) ? v : 0.0;
-        irrStagedSum[cell * 3u + i] = 0.0;
-    }
-    return sum;
-}
-
-void removeCell(uint cell) {
-    atomicAnd(irrOccupied[cell >> 5u], ~(1u << (cell & 31u)));
-    irrKeys[cell] = CELL_EMPTY;
-    irrLastHit[cell] = 0u;
-    irrStagedCount[cell] = 0u;
-    irrRead[cell] = uvec2(0u);
-    irrWatchLong[cell] = vec2(0.0);
-    irrWatch[cell] = vec4(0.0);
-    irrMean[cell] = vec4(0.0);
-    takeStagedSum(cell);
-}
-
-struct History {
-    vec4 mean, watch;
-    float longY, sources;
-};
-
-void addHistoryAt(uint64_t key, inout History h) {
-    uint cell = findIrrCell(key, false, false);
-    if (cell == CELL_NONE || irrMean[cell].a <= 0.0) return;
-    h.mean += irrMean[cell];
-    h.watch += irrWatch[cell];
-    h.longY += irrWatchLong[cell].x;
-    h.sources += 1.0;
-}
-
-void continueFromAnotherLevel(uint cell) {
-    ivec3 c;
-    uint level, face;
-    unpackCellKey(irrKeys[cell], c, level, face);
-    ivec3 inPlane = cellInPlane(face);
-    History h = History(vec4(0.0), vec4(0.0), 0.0, 0.0);
-    if (level < MAX_CELL_LEVEL) addHistoryAt(packCellKey(c >> inPlane, level + 1u, face), h);
-    if (h.sources == 0.0 && level > MIN_CELL_LEVEL) {
-        uint axis = face >> 1u;
-        for (uint i = 0u; i < 4u; ++i) {
-            ivec3 child = c << inPlane;
-            child[axis == 0u ? 1 : 0] += int(i & 1u);
-            child[axis == 2u ? 1 : 2] += int(i >> 1u);
-            addHistoryAt(packCellKey(child, level - 1u, face), h);
-        }
-    }
-    if (h.sources == 0.0) return;
-    float cap = irrMinCap();
-    irrMean[cell] = vec4(h.mean.rgb / h.sources, min(h.mean.a, cap));
-    irrWatch[cell] = vec4(min(h.watch.x, cap), h.watch.yz / h.sources, 0.0);
-    irrWatchLong[cell] = vec2(h.longY / h.sources, cap);
-}
-
 float watchForChange(uint cell, float batchY, float fresh) {
     vec4 state = irrWatch[cell];
     float n = state.x, recent = state.y, noise = state.z;
@@ -99,35 +40,25 @@ float watchForChange(uint cell, float batchY, float fresh) {
 
 void updateCell(uint cell) {
     float fresh = float(irrStagedCount[cell]);
-    irrStagedCount[cell] = 0u;
-    vec3 sum = takeStagedSum(cell);
-    if (irrMean[cell].a <= 0.0) continueFromAnotherLevel(cell);
+    vec3 sum = takeStagedIrradiance(cell);
     vec4 mean = irrMean[cell];
-    bool learning = (frame & 1u) == 0u;
+    bool learning = frame % IRR_LEARN_EVERY == 0u;
     if (learning) {
         float cap = irrWatchLong[cell].y;
         mean = vec4((mean.a * mean.rgb + sum) / (mean.a + fresh), min(mean.a + fresh, cap > 0.0 ? cap : IRR_MAX_N));
     } else {
         mean.a = min(mean.a, watchForChange(cell, luminance(sum) / fresh, fresh));
     }
-    irrMean[cell] = mean;
-    vec3 e = min(mean.rgb, vec3(HALF_MAX));
-    irrRead[cell] = uvec2(packHalf2x16(e.rg), packHalf2x16(vec2(e.b, mean.a)));
+    publishIrradiance(cell, mean);
+    irrLastTaught[cell] = frame;
 }
 
 void main() {
     uint bucket = gl_GlobalInvocationID.x;
-    uint base = bucket * CELL_BUCKET_SLOTS;
-    uint occupied;
-    uint oldest = ageIrrBucket(bucket, frame, occupied);
-    if (oldest != CELL_NONE) {
-        removeCell(oldest);
-        occupied &= ~(1u << (oldest - base));
-    }
-    uint untaughtLimit = uint(irrMinCap());
+    uint occupied = (worldGridOccupied[bucket >> 1u] >> ((bucket & 1u) * CELL_BUCKET_SLOTS)) & 0xFFFFu;
     for (uint s = occupied; s != 0u; s &= s - 1u) {
-        uint cell = base + uint(findLSB(s));
+        uint cell = bucket * CELL_BUCKET_SLOTS + uint(findLSB(s));
         if (irrStagedCount[cell] > 0u) updateCell(cell);
-        else if (frame - irrLastHit[cell] > untaughtLimit) removeCell(cell);
+        else if (irrLastTaught[cell] != 0u && frame - irrLastTaught[cell] > irrLifetime()) forgetIrradiance(cell);
     }
 }

@@ -38,7 +38,7 @@ import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 class PathTracer : AutoCloseable {
     private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
     private enum class WorldGridPhase(val count: Int) {
-        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), MERGE_CHECK_ALL(SurfaceCells.CELLS)
+        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), MERGE_CHECK_ALL(SurfaceCells.CELLS), ADOPT(SurfaceCells.CELLS)
     }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
@@ -271,7 +271,7 @@ class PathTracer : AutoCloseable {
                 }
                 if (!refComplete && !debugView && st.needsWorldGridResize(frame)) FrameInstrumentation.gpu(cmd, "grid-resize").use {
                     runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.RESIZE, barrier)
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.MERGE, barrier)
+                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.ADOPT, barrier)
                 }
 
                 if (refComplete) {

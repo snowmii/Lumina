@@ -4,23 +4,21 @@ layout(local_size_x = 64) in;
 #include "light/irradiance_cache.glsl"
 
 layout(push_constant) uniform Step { uint modeAndFrame; };
-layout(std430, set = 0, binding = 28) buffer Report { float learned[]; };
+layout(std430, set = 0, binding = 28) buffer Report { float report[]; };
 
-const uint PATCHES = 1024u;
+const uint PATCHES = 1024u, PATCHES_PER_ROW = 32u;
 const uint SAMPLES = 8u;
 const uint MODE_SHIFT = 28u;
-const uint TEACH_CHAIN = 0u, READ = 1u, TEACH_BRIGHT = 2u, TEACH_DIM = 3u;
-const uint RESIZED = 0u;
+const uint TEACH_CHAIN = 0u, READ = 1u, TEACH_BRIGHT = 2u, TEACH_DIM = 3u, TEACH_STRIPES = 4u, TEACH_BY_CHANCE = 5u;
 
-uint64_t patchKey(uint patchIndex, uint link) {
-    return packCellKey(ivec3(patchIndex * 7u, 0, link), MIN_CELL_LEVEL, 2u);
+uint patchCell(uint patchIndex, uint link, bool insert) {
+    uint level;
+    vec3 pos = vec3(patchIndex % PATCHES_PER_ROW, link, patchIndex / PATCHES_PER_ROW) * 0.5 + 0.25;
+    return findCellSlot(cellKeyOf(pos, vec3(0.0, 1.0, 0.0), cameraConeSpread(ivec2(1)), level), insert);
 }
 
-uint64_t widerPatchKey(uint patchIndex) {
-    return packCellKey(ivec3(patchIndex * 7u, 0, 0) >> cellInPlane(2u), MIN_CELL_LEVEL + 1u, 2u);
-}
-
-void teach(uint cell, uint seed, float brightness, float chance) {
+void teach(uint cell, inout uint seed, float brightness, float chance) {
+    touchCell(cell);
     atomicAdd(irrStagedCount[cell], SAMPLES);
     for (uint i = 0u; i < SAMPLES; ++i) stageIrradiance(cell, vec3(nextFloat(seed) < chance ? brightness / chance : 0.0));
 }
@@ -29,24 +27,37 @@ void main() {
     uint mode = modeAndFrame >> MODE_SHIFT;
     uint patchIndex = gl_GlobalInvocationID.x, link = gl_GlobalInvocationID.y;
     if (mode == READ) {
-        learned[link * PATCHES + patchIndex] = irradianceAt(patchKey(patchIndex, link)).r;
+        uint cell = patchCell(patchIndex, link, false);
+        vec4 light = cellIrradiance(cell);
+        uint base = (link * PATCHES + patchIndex) * 3u;
+        report[base] = light.r;
+        report[base + 1u] = irradianceKnown(light) ? 1.0 : 0.0;
+        report[base + 2u] = cell != CELL_NONE ? 1.0 : 0.0;
+        if (cell != CELL_NONE) touchCell(cell);
         return;
     }
-    bool wider = mode == TEACH_BRIGHT && link == RESIZED;
-    uint cell = findIrrCell(wider ? widerPatchKey(patchIndex) : patchKey(patchIndex, link), true, true);
-    if (cell == CELL_NONE) return;
     uint seed = pcgHash(modeAndFrame ^ pcgHash(patchIndex ^ pcgHash(link)));
-    if (mode != TEACH_CHAIN) {
+    if (mode == TEACH_BY_CHANCE && nextFloat(seed) >= IRR_MIN_DIFFUSE_SHARE / float(lightParams.y + 1)) return;
+    uint cell = patchCell(patchIndex, link, true);
+    if (cell == CELL_NONE) return;
+    if (mode == TEACH_BRIGHT || mode == TEACH_DIM) {
         teach(cell, seed, mode == TEACH_BRIGHT ? 1.0 : 0.1, 0.5);
-        return;
+    } else if (mode == TEACH_STRIPES) {
+        teach(cell, seed, float(patchIndex & 1u) * 2.0, 1.0);
+    } else if (mode == TEACH_BY_CHANCE) {
+        touchCell(cell);
+        atomicAdd(irrStagedCount[cell], 1u);
+        stageIrradiance(cell, vec3(1.0));
+    } else {
+        float source = 1.0;
+        if (link > 0u) {
+            uint other = min(uint(nextFloat(seed) * float(PATCHES)), PATCHES - 1u);
+            vec4 known = cellIrradiance(patchCell(other, link - 1u, false));
+            if (!irradianceKnown(known)) return;
+            source = known.r;
+        }
+        touchCell(cell);
+        atomicAdd(irrStagedCount[cell], SAMPLES);
+        for (uint i = 0u; i < SAMPLES; ++i) stageIrradiance(cell, vec3(source * (nextFloat(seed) < 0.005 ? 160.2 : 0.2)));
     }
-    float source = 1.0;
-    if (link > 0u) {
-        uint other = min(uint(nextFloat(seed) * float(PATCHES)), PATCHES - 1u);
-        vec4 known = irradianceAt(patchKey(other, link - 1u));
-        if (!irradianceKnown(known)) return;
-        source = known.r;
-    }
-    atomicAdd(irrStagedCount[cell], SAMPLES);
-    for (uint i = 0u; i < SAMPLES; ++i) stageIrradiance(cell, vec3(source * (nextFloat(seed) < 0.005 ? 160.2 : 0.2)));
 }

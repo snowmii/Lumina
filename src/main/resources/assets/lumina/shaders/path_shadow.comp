@@ -7,7 +7,6 @@ layout(local_size_x = 64) in;
 #define TRACE_PROXIES
 #define PATH_NO_QUEUE_APPEND
 #include "path/pass.glsl"
-#include "light/world_grid.glsl"
 #include "light/irradiance_cache.glsl"
 #include "scene/transmission.glsl"
 
@@ -53,7 +52,7 @@ void main() {
         if (finiteVec3(payload)) {
             float payloadY = luminance(payload);
             float listRatio = uintBitsToFloat(w3.w);
-            if (hasIrrTeach) stageIrradiance(primaryHits4[base + 2u].w, payload);
+            if (hasIrrTeach) stageIrradiance(cell, payload);
             if (hasListHit) {
                 stageShadowHit(
                     cell, (flags & SHADOW_LIST_IS_LISTED) != 0u, (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK,

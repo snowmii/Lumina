@@ -3,13 +3,14 @@ layout(local_size_x = 64) in;
 
 #include "core/settings.glsl"
 #include "light/catalog.glsl"
-#include "light/world_grid.glsl"
+#include "light/irradiance_cache.glsl"
 
 layout(constant_id = 0) const int resolvePhase = 0;
 const int RESOLVE_BUCKETS = 0;
 const int RESOLVE_RESIZE = 1;
 const int RESOLVE_MERGE = 2;
 const int RESOLVE_MERGE_CHECK_ALL = 3;
+const int RESOLVE_ADOPT = 4;
 layout(push_constant) uniform Frame { uint frame; };
 layout(set = 0, binding = 4, rgba16f) uniform readonly image2D outputColor;
 
@@ -87,6 +88,7 @@ bool takeRetired(uint cell) {
 
 void removeCell(uint cell) {
     clearCellList(cell);
+    forgetIrradiance(cell);
     worldGridLastHit[cell] = 0u;
     worldGridKeys[cell] = CELL_EMPTY;
     atomicAnd(worldGridOccupied[cell >> 5u], ~(1u << (cell & 31u)));
@@ -119,6 +121,28 @@ void addListHistory(uint from, uint to) {
         stageUnlistedTry(to);
         if (unl.x > 0.0) stageUnlistedHit(to, unl.x);
     }
+}
+
+void addIrradianceHistory(uint from, uint to) {
+    vec4 mean = irrMean[from];
+    if (to == CELL_NONE || mean.a <= 0.0) return;
+    uint n = max(uint(round(mean.a)), 1u);
+    atomicAdd(irrStagedCount[to], n);
+    stageIrradiance(to, mean.rgb * float(n));
+    atomicMax(irrLastTaught[to], irrLastTaught[from]);
+    markCellDirty(to);
+}
+
+void adoptIrradiance(uint cell) {
+    float added = float(irrStagedCount[cell]);
+    if (added == 0.0) return;
+    vec4 mean = irrMean[cell];
+    mean.rgb = (mean.a * mean.rgb + takeStagedIrradiance(cell)) / (mean.a + added);
+    mean.a = min(mean.a + added, irrMinCap());
+    float brightness = luminance(mean.rgb);
+    irrWatch[cell] = vec4(mean.a, brightness, 0.0, 0.0);
+    irrWatchLong[cell] = vec2(brightness, irrMinCap());
+    publishIrradiance(cell, mean);
 }
 
 bool tileSplits(ivec3 c, uint level, uint face, ivec3 eyeUnit, vec3 eyeFrac, float scaleSq) {
@@ -180,11 +204,12 @@ void resizeCell(uint cell, vec3 eye, float spread) {
         return;
     }
 
-    if (cellListMeta[cell].y > 0.0) {
+    if (cellListMeta[cell].y > 0.0 || irrMean[cell].a > 0.0) {
         if (mergesUp) {
-            uint target = findCellSlot(packCellKey(c, top, face), true, false);
+            uint target = findCellSlot(packCellKey(c, top, face), true);
             if (target == CELL_NONE) return;
             addListHistory(cell, target);
+            addIrradianceHistory(cell, target);
             atomicMax(worldGridLastHit[target], worldGridLastHit[cell]);
         } else {
             uint axis = face >> 1u;
@@ -193,8 +218,9 @@ void resizeCell(uint cell, vec3 eye, float spread) {
             ivec3 childBase = c * (inPlane + 1);
             for (uint i = 0u; i < 4u; ++i) {
                 ivec3 childC = childBase + u * int(i & 1u) + v * int(i >> 1u);
-                uint child = findCellSlot(packCellKey(childC, level - 1u, face), true, false);
-                if (child != CELL_NONE) seedSplitChild(cell, child);
+                uint child = findCellSlot(packCellKey(childC, level - 1u, face), true);
+                seedSplitChild(cell, child);
+                addIrradianceHistory(cell, child);
             }
         }
     }
@@ -379,12 +405,31 @@ void resolveCellList(uint cell, bool onlyIfChanged) {
     cellListMeta[cell] = vec2(share, listN);
 }
 
+uint ageCellBucket(uint bucket) {
+    uint word = bucket >> 1u;
+    uint shift = (bucket & 1u) * CELL_BUCKET_SLOTS;
+    uint occupied = (worldGridOccupied[word] >> shift) & 0xFFFFu;
+    uint visited = (atomicAnd(worldGridVisited[word], ~(0xFFFFu << shift)) >> shift) & occupied;
+    uint base = bucket * CELL_BUCKET_SLOTS;
+    for (uint s = visited; s != 0u; s &= s - 1u) worldGridLastHit[base + uint(findLSB(s))] = frame;
+    if (occupied != 0xFFFFu) return CELL_NONE;
+    uint oldest = CELL_NONE;
+    uint oldestAge = 0u;
+    for (uint cell = base; cell < base + CELL_BUCKET_SLOTS; ++cell) {
+        uint age = frame - worldGridLastHit[cell];
+        if (age > oldestAge) {
+            oldest = cell;
+            oldestAge = age;
+        }
+    }
+    return oldest;
+}
+
 void main() {
     uint id = gl_GlobalInvocationID.x;
     if (resolvePhase == RESOLVE_BUCKETS) {
         if (id >= CELL_BUCKETS) return;
-        uint unusedOccupied;
-        uint oldest = ageCellBucket(id, frame, unusedOccupied);
+        uint oldest = ageCellBucket(id);
         if (oldest != CELL_NONE) removeCell(oldest);
         return;
     }
@@ -399,7 +444,7 @@ void main() {
         return;
     }
 
-    if (resolvePhase == RESOLVE_MERGE) {
+    if (resolvePhase != RESOLVE_MERGE_CHECK_ALL) {
         uint dirty = worldGridDirty[word];
         if ((dirty & bit) == 0u) return;
         atomicAnd(worldGridDirty[word], ~bit);
@@ -415,6 +460,8 @@ void main() {
         return;
     }
     if ((occ & bit) == 0u || worldGridKeys[id] == CELL_EMPTY) return;
+
+    if (resolvePhase == RESOLVE_ADOPT) adoptIrradiance(id);
 
     bool listActive =
         stageListSamples[id] > 0u ||

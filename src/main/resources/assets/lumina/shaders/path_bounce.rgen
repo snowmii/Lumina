@@ -147,7 +147,6 @@ void main() {
     bool trainSlot = false;
     uint exactCell = CELL_NONE;
     uint readListCell = CELL_NONE;
-    uint64_t irrKey = CELL_EMPTY;
     float footprint = 0.0;
 
     if (hit.kind != HIT_TRIANGLE) {
@@ -255,11 +254,11 @@ void main() {
                     bool endsOnCache = irradianceCache && cacheable && !trainSlot;
                     bool teachesFromCell = cacheable && teach.cell != CELL_NONE;
                     vec4 cached = vec4(0.0);
-                    if (endsOnCache || trainSlot || teachesFromCell) {
-                        uint level;
-                        irrKey = irrKeyAt(s.position, s.geometricNormal, ctx.baseConeSpread, level);
-                        endsOnCache = endsOnCache && (lastHop || footprint >= cellEdgeForLevel(level));
-                        if (endsOnCache || teachesFromCell) cached = irradianceAt(irrKey);
+                    uint cellLevel = MIN_CELL_LEVEL;
+                    if (endsOnCache || sampledLights || teachesFromCell) {
+                        exactCell = findCellSlot(cellKeyOf(s.position, s.geometricNormal, ctx.baseConeSpread, cellLevel), trainSlot);
+                        endsOnCache = endsOnCache && (lastHop || footprint >= cellEdgeForLevel(cellLevel));
+                        if (endsOnCache || teachesFromCell) cached = cellIrradiance(exactCell);
                     }
                     bool known = irradianceKnown(cached);
                     vec3 reflectance = cacheReflectance(s.material);
@@ -275,10 +274,8 @@ void main() {
                     } else {
                         alive = true;
                         if (sampledLights) {
-                            uint unusedLevel;
-                            readListCell = lookupCell(
-                                sceneData.xyz, s.position, s.geometricNormal, cameraEye(), ctx.baseConeSpread,
-                                trainSlot, r.diffuseEvents == 0, r.seed, exactCell, unusedLevel
+                            readListCell = cellOrNeighbour(
+                                exactCell, cellLevel, s.position, s.geometricNormal, ctx.baseConeSpread, r.diffuseEvents == 0, r.seed
                             );
                         }
                         trainSlot = trainSlot && exactCell != CELL_NONE;
@@ -307,7 +304,7 @@ void main() {
         STEP_LAP(STEP_SCATTER);
 
         if (teachIrr) {
-            teachIrr = beginTeach(irrKey, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, nextTeach);
+            teachIrr = beginTeach(exactCell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, nextTeach);
         } else if (rideTeach && scattered) {
             nextTeach = TeachSample(teach.slot, teach.cell, 0.0, teach.trans * scatterWeight);
             storeTeach(stride, nextTeach);

@@ -232,7 +232,7 @@ ShadowJob packShadowJob(
     ivec2 pixel, vec3 origin, vec3 dir, vec3 unshadowed, float dist,
     bool inMedium, bool inWater, bool distant,
     bool hasIrrTeach, bool hasListHit, bool listIsListed, bool listUnlistedTrain,
-    uint listedSlot, uint cell, uint packedLight, uint irrCell, vec3 teachPayload, float listRatio
+    uint listedSlot, uint cell, uint packedLight, vec3 teachPayload, float listRatio
 ) {
     bool needsW3 = hasIrrTeach || hasListHit;
     uint flags = (inMedium ? SHADOW_IN_MEDIUM : 0u)
@@ -246,7 +246,7 @@ ShadowJob packShadowJob(
     return ShadowJob(
         uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(origin)),
         uvec4(encodeOctDirection(dir), floatBitsToUint(unshadowed)),
-        uvec4(floatBitsToUint(dist), flags, packedLight, irrCell),
+        uvec4(floatBitsToUint(dist), flags, packedLight, 0u),
         uvec4(floatBitsToUint(teachPayload), floatBitsToUint(listRatio))
     );
 }

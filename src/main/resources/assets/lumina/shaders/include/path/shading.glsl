@@ -163,10 +163,8 @@ uint claimTeachSlot(uint stride) {
     return slot < capacity ? slot : TEACH_NONE;
 }
 
-bool beginTeach(uint64_t key, bool scattered, float pdf, uint stride, out TeachSample t) {
+bool beginTeach(uint cell, bool scattered, float pdf, uint stride, out TeachSample t) {
     t = noTeach();
-    uint cell = findIrrCell(key, true, true);
-    if (cell == CELL_NONE) return false;
     if (scattered && pdf > 0.0) {
         uint slot = claimTeachSlot(stride);
         if (slot == TEACH_NONE) return false;
@@ -196,7 +194,7 @@ void teachLight(
 }
 
 bool scattersMostlyDiffuse(Surface s) {
-    return diffuseSpecularMix(s.material, dot(s.shadingNormal, s.outgoing), false) >= 0.5;
+    return diffuseSpecularMix(s.material, dot(s.shadingNormal, s.outgoing), false) >= IRR_MIN_DIFFUSE_SHARE;
 }
 
 vec3 cacheReflectance(Material m) {

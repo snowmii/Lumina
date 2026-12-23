@@ -170,17 +170,42 @@ float listMaxInertia() {
     return 1.0 / listExploreFloor();
 }
 
-#define CELL_KEYS worldGridKeys
-#define CELL_VISITED worldGridVisited
-#define CELL_OCCUPIED worldGridOccupied
-#define CELL_LAST_HIT worldGridLastHit
-#define CELL_TOUCH touchCell
-#define CELL_FIND findCellSlot
-#define CELL_AGE_BUCKET ageCellBucket
-#include "light/cell_table.glsl"
+void touchCell(uint cell) {
+#ifdef LUMINA_SUBGROUP_COALESCE
+    if (!subgroupAllEqual(cell) || subgroupElect())
+#endif
+    {
+        uint w = cell >> 5u;
+        uint bit = 1u << (cell & 31u);
+        if ((worldGridVisited[w] & bit) == 0u) atomicOr(worldGridVisited[w], bit);
+    }
+}
 
-uint findCellAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, bool insert, out uint cellLevel) {
-    return findCellSlot(cellKeyAt(section, at, face, eye, pixelSpread, cellLevel), insert, true);
+uint findCellSlot(uint64_t key, bool insert) {
+    uint bucket = pcgHash(uint(key) ^ pcgHash(uint(key >> 32))) & (CELL_BUCKETS - 1u);
+    uint occWord = bucket >> 1u;
+    uint occShift = (bucket & 1u) * CELL_BUCKET_SLOTS;
+    uint occMask = (worldGridOccupied[occWord] >> occShift) & 0xFFFFu;
+    uint base = bucket * CELL_BUCKET_SLOTS;
+
+    for (uint s = occMask; s != 0u; s &= s - 1u) {
+        uint slot = base + uint(findLSB(s));
+        if (worldGridKeys[slot] == key) return slot;
+    }
+    if (!insert) return CELL_NONE;
+
+    for (uint f = (~occMask) & 0xFFFFu; f != 0u; f &= f - 1u) {
+        uint i = uint(findLSB(f));
+        uint slot = base + i;
+        uint64_t prev = atomicCompSwap(worldGridKeys[slot], CELL_EMPTY, key);
+        if (prev == CELL_EMPTY) atomicOr(worldGridOccupied[occWord], 1u << (occShift + i));
+        if (prev == CELL_EMPTY || prev == key) return slot;
+    }
+    return CELL_NONE;
+}
+
+uint64_t cellKeyOf(vec3 pos, vec3 geomN, float pixelSpread, out uint level) {
+    return cellKeyAt(sceneData.xyz, cellAnchor(pos, geomN), cellFace(geomN), cameraEye(), pixelSpread, level);
 }
 
 void stageShadowHit(uint cell, bool listed, uint slot, uint packedLight, bool trainsUnlisted, float listY, float taughtY) {
@@ -192,26 +217,19 @@ void stageShadowHit(uint cell, bool listed, uint slot, uint packedLight, bool tr
     if (trainsUnlisted) stageUnlistedHit(cell, taughtY * (1.0 - cellListShare(cell)));
 }
 
-uint lookupCell(
-    ivec3 section, vec3 pos, vec3 geomN, vec3 eye, float pixelSpread, bool train, bool jitter,
-    inout uint seed, out uint exactCell, out uint cellLevel
-) {
-    uint face = cellFace(geomN);
-    vec3 at = cellAnchor(pos, geomN);
-    exactCell = findCellAt(section, at, face, eye, pixelSpread, train, cellLevel);
-    if (exactCell != CELL_NONE || train || !jitter || debugView() == DEBUG_VIEW_WORLD_GRID) {
-        return exactCell;
+uint cellOrNeighbour(uint cell, uint cellLevel, vec3 pos, vec3 geomN, float pixelSpread, bool jitter, inout uint seed) {
+    if (cell == CELL_NONE && jitter && debugView() != DEBUG_VIEW_WORLD_GRID) {
+        uint face = cellFace(geomN);
+        uint axis = face >> 1u;
+        float edge = cellEdgeForLevel(cellLevel);
+        vec3 jittered = cellAnchor(pos, geomN);
+        jittered[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
+        jittered[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
+        uint unusedLevel;
+        cell = findCellSlot(cellKeyAt(sceneData.xyz, jittered, face, cameraEye(), pixelSpread, unusedLevel), false);
     }
-    uint axis = face >> 1u;
-    float edge = cellEdgeForLevel(cellLevel);
-    vec3 jittered = at;
-    jittered[axis == 0u ? 1u : 0u] += (nextFloat(seed) - 0.5) * edge;
-    jittered[axis == 2u ? 1u : 2u] += (nextFloat(seed) - 0.5) * edge;
-    uint neighbourLevel;
-    uint neighbour = findCellAt(section, jittered, face, eye, pixelSpread, false, neighbourLevel);
-    if (neighbour == CELL_NONE) return CELL_NONE;
-    cellLevel = neighbourLevel;
-    return neighbour;
+    if (cell != CELL_NONE) touchCell(cell);
+    return cell;
 }
 
 #endif
