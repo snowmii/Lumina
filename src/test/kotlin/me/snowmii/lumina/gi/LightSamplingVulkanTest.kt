@@ -5,7 +5,6 @@ import me.snowmii.lumina.scene.EmissiveQuads
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
-import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.AccelerationStructure
