@@ -5,6 +5,7 @@ import me.snowmii.lumina.scene.EmissiveQuads
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
+import me.snowmii.lumina.scene.surfaceLight
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.AccelerationStructure
@@ -32,7 +33,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LightSamplingVulkanTest {
-    private fun lamp(owner: LightOwner, at: BlockPos) = SurfaceLight(
+    private fun lamp(owner: LightOwner, at: BlockPos) = surfaceLight(
         owner, at,
         listOf(
             EmitterFace(
@@ -186,7 +187,7 @@ class LightSamplingVulkanTest {
     private fun look(ctx: VulkanContext, lamps: List<List<EmitterFace>>): List<List<View>> {
         val sink = SceneLightSink()
         sink.putMoving(
-            SectionEmitters(lamps.mapIndexed { i, faces -> SurfaceLight(LightOwner(LightOwner.Kind.ENTITY, i.toLong()), BlockPos.ZERO, faces) }),
+            SectionEmitters(lamps.mapIndexed { i, faces -> surfaceLight(LightOwner(LightOwner.Kind.ENTITY, i.toLong()), BlockPos.ZERO, faces) }),
         )
         val ids = sink.arenas.last().sections[0L].lightIds
         val from = viewpoints()

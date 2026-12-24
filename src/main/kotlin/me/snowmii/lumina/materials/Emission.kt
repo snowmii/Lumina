@@ -1,6 +1,5 @@
 package me.snowmii.lumina.materials
 
-import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.MutableQuadView
 import net.minecraft.client.model.geom.builders.UVPair
 import net.minecraft.client.renderer.block.BlockStateModelSet
@@ -8,19 +7,13 @@ import net.minecraft.client.renderer.block.FluidModel
 import net.minecraft.client.renderer.block.FluidStateModelSet
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
-import net.minecraft.client.renderer.entity.DisplayRenderer
-import net.minecraft.client.renderer.entity.EntityRenderDispatcher
-import net.minecraft.client.renderer.entity.state.DisplayEntityRenderState
-import net.minecraft.client.renderer.entity.state.EntityRenderState
 import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.resources.model.geometry.BakedQuad
-import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.resources.Identifier
 import net.minecraft.util.LightCoordsUtil
 import net.minecraft.util.RandomSource
-import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
@@ -44,6 +37,7 @@ internal val SRGB_TO_LINEAR =
 internal class EmissionTexels(val width: Int, val height: Int) {
     val emission = SparseAtlasTexels(width, height, 0)
     val glow = SparseAtlasTexels(width, height, 0)
+    var glows = false
 }
 
 internal fun writeEmissionTexels(dst: EmissionTexels, ax: Int, ay: Int, fw: Int, fh: Int, glow: ShortArray, authored: Boolean) {
@@ -52,6 +46,7 @@ internal fun writeEmissionTexels(dst: EmissionTexels, ax: Int, ay: Int, fw: Int,
         val g = glow[y * fw + x].toInt() and 0xFFFF
         dst.emission[ax + x, ay + y] = if (g != 0) flags or ATLAS_EMISSION_LIT else flags
         dst.glow[ax + x, ay + y] = g
+        if (g != 0) dst.glows = true
     }
 }
 
@@ -123,13 +118,12 @@ object Emission {
         set(value) {
             field = value; EmissiveSprites.refreshRadiances()
         }
-    /** Asking a renderer for its light here gives only what the entity itself emits. */
-    @JvmField
-    val WITHOUT_AMBIENT_LIGHT: BlockPos = BlockPos(0, Int.MIN_VALUE, 0)
     private val uvScratch = ThreadLocal.withInitial { FloatArray(BakedQuad.VERTEX_COUNT * 2) }
     @Volatile
     private var atlas = EmissionAtlas.EMPTY
     private val otherAtlases = ConcurrentHashMap<Identifier, EmissionAtlas>()
+    /** Radiance of a white diffuse surface in full light: the glow of anything that has no block light level. */
+    const val FULLY_LIT_RADIANCE = (1.0 / PI).toFloat()
     val FULL_LEVEL_FACE_RADIANCE: Float = (1.0 / sqrt(2.0)).let { c -> (PI / (4.0 * c * atan(c))).toFloat() }
 
     internal fun setAtlas(texels: EmissionTexels, location: Identifier = TextureAtlas.LOCATION_BLOCKS) {
@@ -175,7 +169,8 @@ object Emission {
         }
 
     fun terrainQuadRadiance(uvs: FloatArray, level: Int, state: BlockState? = null): Float {
-        if (level <= 0) return FULL_LEVEL_FACE_RADIANCE
+        if (level <= 0) return FULLY_LIT_RADIANCE
+        if (state != null && level > state.lightEmission) return levelFaceRadiance(level)
         if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
             ?.let { return it }
         return normalizedRadiance(level, meanQuadGlow(uvs))
@@ -192,7 +187,7 @@ object Emission {
     internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray, level: Int): Float {
         val location = sp.atlasLocation()
         val sheet = if (location == TextureAtlas.LOCATION_BLOCKS) atlas else otherAtlases[location] ?: EmissionAtlas.EMPTY
-        if (level <= 0) return if (quadEmits(sheet, uvs, 0)) FULL_LEVEL_FACE_RADIANCE else 0f
+        if (level <= 0) return if (quadEmits(sheet, uvs, 0)) FULLY_LIT_RADIANCE else 0f
         if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
             .takeIf { it > 0f }?.let { return it }
         return normalizedRadiance(level, meanQuadGlow(sheet, uvs))
@@ -203,10 +198,14 @@ object Emission {
             .let { uv -> it[i * 2] = UVPair.unpackU(uv); it[i * 2 + 1] = UVPair.unpackV(uv) }
     }
 
-    @JvmStatic
-    fun diffuseGlow(level: Float): Float = level / PI.toFloat()
-    @JvmStatic
-    fun normalizeBlockLight(level: Int): Float = level / MAX_BLOCK_LIGHT_F
+    /** Radiance of a surface drawn as lit by [packedLight], whatever light really reaches it. */
+    fun drawnGlow(packedLight: Int): Float =
+        maxOf(LightCoordsUtil.block(packedLight), LightCoordsUtil.sky(packedLight)) / MAX_BLOCK_LIGHT_F * FULLY_LIT_RADIANCE
+
+    internal fun sheetGlows(location: Identifier): Boolean = otherAtlases.containsKey(location)
+
+    internal fun sheetRadiance(location: Identifier, uvs: FloatArray): Float =
+        otherAtlases[location]?.takeIf { quadEmits(it, uvs, 0) }?.let { FULLY_LIT_RADIANCE } ?: 0f
 
     @JvmStatic
     fun packVertexLight(packedLight: Int, emission: Int): Int =
@@ -219,26 +218,15 @@ object Emission {
         (state?.lightEmission ?: 0).let { if (it > 0 && EmissiveSprites.isEmissive(state!!, sprite)) it else 0 }
 
     @JvmStatic
-    fun entitySelfEmission(dispatcher: EntityRenderDispatcher, entity: Entity): Float {
-        val renderer = dispatcher.getRenderer(entity)
-        if (renderer is DisplayRenderer<*, *, *>) return 0f
-        val self = (renderer as EntityRendererInvoker).`lumina$getBlockLightLevel`(entity, WITHOUT_AMBIENT_LIGHT)
-        return normalizeBlockLight(self).coerceIn(0f, 1f)
-    }
-
-    @JvmStatic
     fun packIndigoQuadEmission(quad: MutableQuadView, blockState: BlockState) {
         val u = (quad.u(0) + quad.u(1) + quad.u(2) + quad.u(3)) * 0.25f
         val v = (quad.v(0) + quad.v(1) + quad.v(2) + quad.v(3)) * 0.25f
         val em =
             if (blockState.lightEmission > 0 && EmissiveSprites.isEmissive(blockState, u, v)) blockState.lightEmission else 0
-        for (i in 0..<4) quad.lightmap(i, packVertexLight(quad.lightmap(i), em))
-    }
-
-    @JvmStatic
-    fun displayBrightness(state: EntityRenderState): Float {
-        val ov = (state as? DisplayEntityRenderState)?.renderState?.brightnessOverride() ?: -1
-        return if (ov == -1) 0f else normalizeBlockLight(maxOf(LightCoordsUtil.block(ov), LightCoordsUtil.sky(ov)))
+        for (i in 0..<4) {
+            val declared = if (quad.emissive()) MAX_BLOCK_LIGHT else LightCoordsUtil.block(quad.lightmap(i))
+            quad.lightmap(i, packVertexLight(quad.lightmap(i), maxOf(em, declared)))
+        }
     }
 
     private class EmissionAtlas(private val texels: EmissionTexels) {
@@ -269,11 +257,12 @@ object Emission {
     }
 }
 
-class StateSprites<K>(val emitting: Boolean, val sprites: Set<K>)
+/** [declared] are the sprites the model itself marks as glowing. */
+class StateSprites<K>(val emitting: Boolean, val sprites: Set<K>, val declared: Set<K> = emptySet())
 
 object EmissiveSpriteRule {
     internal fun <K> emissiveSprites(states: List<StateSprites<K>>, nonEmitting: Set<K>): List<Set<K>> = states.map { st ->
-        if (!st.emitting) emptySet() else st.sprites.filterTo(LinkedHashSet()) { it !in nonEmitting }.ifEmpty { st.sprites }
+        if (!st.emitting) emptySet() else if (st.declared.isNotEmpty()) st.declared else st.sprites.filterTo(LinkedHashSet()) { it !in nonEmitting }.ifEmpty { st.sprites }
     }
 }
 
@@ -326,6 +315,7 @@ object EmissiveSprites {
         val count = Block.BLOCK_STATE_REGISTRY.size()
         val mCache = IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>()
         val fCache = IdentityHashMap<FluidModel, Set<TextureAtlasSprite>>()
+        val dCache = IdentityHashMap<BlockStateModel, Set<TextureAtlasSprite>>()
         val rng = RandomSource.create(0L)
         val states = ArrayList<StateSprites<TextureAtlasSprite>>(count)
         val nonEm = HashSet<TextureAtlasSprite>()
@@ -335,7 +325,7 @@ object EmissiveSprites {
             val emptyMf = st != null && st.block is MultifaceBlock && Direction.entries.none { MultifaceBlock.hasFace(st, it) }
             val sps = if (st == null || emptyMf) emptySet() else stateSprites(st, blocks, fluids, mCache, fCache, rng)
             levels[id] = st?.lightEmission ?: 0
-            states += StateSprites(levels[id] > 0, sps)
+            states += StateSprites(levels[id] > 0, sps, if (st == null || emptyMf || st.renderShape != RenderShape.MODEL) emptySet() else dCache.getOrPut(blocks.get(st)) { declaredSprites(blocks.get(st), rng) })
             if (levels[id] <= 0) nonEm += sps
         }
         val glowing = EmissiveSpriteRule.emissiveSprites(states, nonEm)
@@ -392,6 +382,19 @@ object EmissiveSprites {
         return flux.peak()
     }
 
+    private fun declaredSprites(model: BlockStateModel, rng: RandomSource): Set<TextureAtlasSprite> =
+        LinkedHashSet<TextureAtlasSprite>().also { set ->
+            forEachQuad(model, rng) { if (it.materialInfo().lightEmission() > 0) set += it.materialInfo().sprite() }
+        }
+
+    private inline fun forEachQuad(model: BlockStateModel, rng: RandomSource, action: (BakedQuad) -> Unit) {
+        val parts = ArrayList<BlockStateModelPart>()
+        for (seed in 0L..<16L) {
+            parts.clear(); rng.setSeed(seed); model.collectParts(rng, parts)
+            for (part in parts) for (side in SIDES) for (quad in part.getQuads(side)) action(quad)
+        }
+    }
+
     private fun stateSprites(
         st: BlockState,
         blocks: BlockStateModelSet,
@@ -402,16 +405,7 @@ object EmissiveSprites {
     ): Set<TextureAtlasSprite> = LinkedHashSet<TextureAtlasSprite>().apply {
         if (st.renderShape == RenderShape.MODEL) addAll(
             mCache.getOrPut(blocks.get(st)) {
-                LinkedHashSet<TextureAtlasSprite>().also { set ->
-                    val parts = ArrayList<BlockStateModelPart>()
-                    for (seed in 0L..<16L) {
-                        parts.clear(); rng.setSeed(seed); blocks.get(st).collectParts(rng, parts); parts.forEach { p ->
-                            SIDES.forEach { s ->
-                                p.getQuads(s).forEach { set += it.materialInfo().sprite() }
-                            }
-                        }
-                    }
-                }
+                LinkedHashSet<TextureAtlasSprite>().also { set -> forEachQuad(blocks.get(st), rng) { set += it.materialInfo().sprite() } }
             },
         )
         if (!st.fluidState.isEmpty) fluids.get(st.fluidState).let { m ->

@@ -16,7 +16,7 @@ public interface VertexConsumerMixin {
     @Redirect(method = "putBlockBakedQuad", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/QuadInstance;getLightCoordsWithEmission(II)I"))
     private int lumina$packEmissionLevel(QuadInstance instance, int vertex, int emissionLevel) {
         int packed = instance.getLightCoordsWithEmission(vertex, emissionLevel);
-        return LuminaRenderState.buildingForRays() ? Emission.packVertexLight(packed, LuminaRenderState.quadEmission()) : packed;
+        return LuminaRenderState.buildingForRays() ? Emission.packVertexLight(packed, Math.max(LuminaRenderState.quadEmission(), emissionLevel)) : packed;
     }
 
     @Inject(method = "putBlockBakedQuad", at = @At("HEAD"))

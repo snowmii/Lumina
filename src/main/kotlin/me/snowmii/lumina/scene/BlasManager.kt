@@ -67,6 +67,7 @@ internal class StaticBlas(
     val feature: Boolean,
     private val owned: List<AutoCloseable>,
 ) : AutoCloseable {
+    var ownerKey = 0L
     var retired = false
 
     override fun close() {
@@ -183,8 +184,7 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
         return OpacityMicromapData.attach(opacity.levelUsage, indices.address, shared.handle, cutoutGeometry)
     }
 
-    /** Copies finished builds into storage of the size they turned out to need. True if any address changed. */
-    fun compact(cmd: VkCommandBuffer, completed: CompletionToken): Boolean {
+    fun compact(cmd: VkCommandBuffer, completed: CompletionToken, onCompacted: (StaticBlas) -> Unit) {
         val before = replaced.size
         while (pendingSizes.firstOrNull()?.let { it.first <= completed } == true) {
             val finished = pendingSizes.removeFirst().second
@@ -195,11 +195,10 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
                 cmd.compactAccelerationStructure(blas.built.handle, copy.handle)
                 replaced += blas.built
                 blas.built = copy
+                onCompacted(blas)
             }
         }
-        if (replaced.size == before) return false
-        cmd.barrierAfterAccelerationStructureBuild()
-        return true
+        if (replaced.size > before) cmd.barrierAfterAccelerationStructureBuild()
     }
 
     fun buildDynamicBatch(

@@ -1,9 +1,13 @@
 package me.snowmii.lumina.materials
 
+import net.minecraft.SharedConstants
+import net.minecraft.server.Bootstrap
+import net.minecraft.world.level.block.Blocks
 import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class EmissionTest {
     @Test
@@ -16,12 +20,6 @@ class EmissionTest {
         }
         assertEquals(Emission.MAX_BLOCK_LIGHT, Emission.unpackVertexLight(Emission.packVertexLight(base, 99).toShort()))
         assertEquals(0, Emission.unpackVertexLight(Emission.packVertexLight(base, -5).toShort()))
-    }
-
-    @Test
-    fun lightNormalizationMapsBlockLightToUnitInterval() {
-        assertEquals(0f, Emission.normalizeBlockLight(0))
-        assertEquals(1f, Emission.normalizeBlockLight(Emission.MAX_BLOCK_LIGHT))
     }
 
     @Test
@@ -102,13 +100,22 @@ class EmissionTest {
             glow[1, 0] = 0
         })
         try {
-            assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 0))
+            assertEquals(Emission.FULLY_LIT_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 0))
             val litScale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 14)
             val expected = Emission.normalizedRadiance(14, 0.25f)
             assertEquals(expected, litScale, expected * 1e-2f)
         } finally {
             Emission.clearAtlas()
         }
+    }
+
+    @Test
+    fun aGlowTheModelMarksIsNotWeakenedByTheBlocksOwnFaintLight() {
+        SharedConstants.tryDetectVersion()
+        Bootstrap.bootStrap()
+        val bush = Blocks.FIREFLY_BUSH.defaultBlockState()
+        assertTrue(bush.lightEmission < Emission.MAX_BLOCK_LIGHT)
+        assertEquals(Emission.levelFaceRadiance(15), Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 15, state = bush))
     }
 
     @Test

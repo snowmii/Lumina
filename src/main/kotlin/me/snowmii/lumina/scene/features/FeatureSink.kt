@@ -7,13 +7,14 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
-import net.minecraft.client.renderer.entity.ItemFrameRenderer
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.core.SectionPos
+import net.minecraft.resources.Identifier
 import net.minecraft.util.ARGB
-import net.minecraft.util.LightCoordsUtil
 import net.minecraft.util.Mth
 import org.joml.Matrix4fc
+import org.joml.Vector3f
+import java.util.concurrent.CompletableFuture
 import kotlin.math.abs
 import kotlin.math.floor
 
@@ -28,6 +29,10 @@ internal class FeatureMaterial(
     val raised: Boolean = false,
     val wrapsV: Boolean = false,
     val defaultColor: Int = -1,
+    /** The texture, when parts of it glow by themselves. */
+    val glowSheet: Identifier? = null,
+    /** For a layer that glows by itself: the few texels of it that show anything. Null until they are read. */
+    val drawnTexels: CompletableFuture<DrawnTexels?>? = null,
 ) {
     val gpuPosable = topology == PrimitiveTopology.QUADS && !text && !raised && !wrapsV && defaultColor == -1
 
@@ -44,12 +49,14 @@ internal class FeatureSink : VertexConsumer {
     private val positions = FloatArray(CORNERS * 3)
     private val uvs = FloatArray(CORNERS * 2)
     private val colors = IntArray(CORNERS)
+    private val corner = Vector3f()
     private var stream: FeatureStream? = null
     private var material: FeatureMaterial? = null
     private var emission = 0f
-    private var fullBrightGlows = false
-    private var fullBright = false
+    private var lightGlows = true
+    private var vertexGlow = 0f
     private var quadEmission = 0f
+    private var bakedQuad = false
     private var bothSides = false
     private var corners = 0
     private var openVertex = false
@@ -65,22 +72,36 @@ internal class FeatureSink : VertexConsumer {
     }
 
     fun select(
-        next: FeatureMaterial?, emission: Float = 0f, fullBrightGlows: Boolean = false, bothSides: Boolean = false,
+        next: FeatureMaterial?, emission: Float = 0f, lightGlows: Boolean = true, bothSides: Boolean = false,
         givesLight: Boolean = true,
     ): VertexConsumer {
         finish()
-        material = next; this.emission = emission; this.fullBrightGlows = fullBrightGlows; this.bothSides = bothSides
+        material = next; this.emission = emission; this.lightGlows = lightGlows; this.bothSides = bothSides
         checkNotNull(stream).givesLight(givesLight)
         return this
     }
 
     fun finish() {
         finishVertex()
-        corners = 0; reverseStrip = false; fullBright = false
+        corners = 0; reverseStrip = false; vertexGlow = 0f
     }
+
+    val streamPosesOnGpu: Boolean
+        get() = checkNotNull(stream).posesOnGpu
 
     val posesOnGpu: Boolean
         get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && emission == 0f
+
+    val glowSheet: Identifier?
+        get() = material?.glowSheet
+
+    val drawnTexels: DrawnTexels?
+        get() = material?.drawnTexels?.getNow(null)
+
+    fun face(shape: FeatureShape, face: Int, matrix: Matrix4fc, light: Int, color: Int) = shape.forEachCorner(face) { x, y, z, u, v ->
+        matrix.transformPosition(x, y, z, corner)
+        addVertex(corner.x, corner.y, corner.z).setColor(color).setUv(u, v).setLight(light)
+    }
 
     fun place(shape: FeatureShape, matrix: Matrix4fc, color: Int) {
         val m = checkNotNull(material)
@@ -155,7 +176,8 @@ internal class FeatureSink : VertexConsumer {
 
     private fun quad() {
         val color = colors[0]
-        quadRadiance?.let { quadEmission = it(uvs) }
+        quadRadiance?.let { quadEmission = maxOf(quadEmission, it(uvs)) }
+        if (!bakedQuad) glowSheet?.let { quadEmission = Emission.sheetRadiance(it, uvs) }
         if (color == colors[1] && color == colors[2] && color == colors[3]) {
             val m = checkNotNull(material)
             val alpha = ARGB.alpha(color) != OPAQUE
@@ -198,15 +220,17 @@ internal class FeatureSink : VertexConsumer {
         return mean
     }
 
-    private fun glow() = maxOf(emission, quadEmission, if (fullBright) Emission.diffuseGlow(1f) else 0f)
+    private fun glow() = maxOf(emission, quadEmission, vertexGlow)
     private fun offset(m: FeatureMaterial) = if (m.raised) SURFACE_DEPTH_OFFSET else 0f
 
     override fun putBakedQuad(pose: PoseStack.Pose, quad: BakedQuad, instance: QuadInstance) {
         if (material == null) return
         finishVertex()
         quadEmission = Emission.bakedQuadRadiance(quad)
+        bakedQuad = true
         super.putBakedQuad(pose, quad, instance)
         finishVertex()
+        bakedQuad = false
     }
 
     override fun putBakedQuadWithGlint(pose: PoseStack.Pose, quad: BakedQuad, instance: QuadInstance, glint: PoseStack.Pose) =
@@ -225,8 +249,7 @@ internal class FeatureSink : VertexConsumer {
     }
 
     override fun setUv2(u: Int, v: Int): VertexConsumer {
-        val light = u or (v shl Short.SIZE_BITS)
-        fullBright = fullBrightGlows && (light == LightCoordsUtil.FULL_BRIGHT || light == GLOWING_MAP)
+        vertexGlow = if (lightGlows) Emission.drawnGlow(u or (v shl Short.SIZE_BITS)) else 0f
         return this
     }
 
@@ -239,6 +262,5 @@ internal class FeatureSink : VertexConsumer {
         const val CORNERS = 4
         const val OPAQUE = 0xFF
         const val SURFACE_DEPTH_OFFSET = 0.002f
-        const val GLOWING_MAP = LightCoordsUtil.FULL_BRIGHT - ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT
     }
 }

@@ -3,32 +3,23 @@
 
 #include "light/world_grid.glsl"
 
-const float IRR_MAX_N = 1024.0;
 const float IRR_MIN_DIFFUSE_SHARE = 0.5;
-const uint IRR_LEARN_EVERY = 2u;
 
 layout(std430, set = 0, binding = 24) buffer IrradianceCache {
     uint irrLastTaught[CELLS];
     uint irrStagedCount[CELLS];
     uvec2 irrRead[CELLS];
-    vec2 irrWatchLong[CELLS];
-    vec4 irrWatch[CELLS];
     vec4 irrMean[CELLS];
     float irrStagedSum[CELLS * 3u];
 };
 
-float irrWarmMin() {
-    return ceil(1.0 / cacheTolerance());
-}
-
-float irrMinCap() {
-    return max(cacheZeroRun(), irrWarmMin());
+float irrMemory() {
+    return ceil(cacheZeroRun());
 }
 
 uint irrLifetime() {
     float teachChance = IRR_MIN_DIFFUSE_SHARE / float(lightParams.y + 1);
-    float lessonsUntilReady = irrWarmMin() * float(IRR_LEARN_EVERY);
-    return uint(ceil(log(lessonsUntilReady / cacheTolerance()) / teachChance));
+    return uint(ceil(log(irrMemory() / cacheTolerance()) / teachChance));
 }
 
 vec4 cellIrradiance(uint cell) {
@@ -38,7 +29,7 @@ vec4 cellIrradiance(uint cell) {
 }
 
 bool irradianceKnown(vec4 cached) {
-    return cached.a >= irrWarmMin();
+    return cached.a > 0.0;
 }
 
 void countIrrSample(uint cell) {
@@ -66,15 +57,25 @@ vec3 takeStagedIrradiance(uint cell) {
 }
 
 void publishIrradiance(uint cell, vec4 mean) {
-    irrMean[cell] = mean;
     vec3 e = min(mean.rgb, vec3(HALF_MAX));
     irrRead[cell] = uvec2(packHalf2x16(e.rg), packHalf2x16(vec2(e.b, mean.a)));
 }
 
+void adoptIrradiance(uint cell, uint from, float share) {
+    vec4 known = irrMean[from];
+    float lessons = known.a * share;
+    if (!(lessons > 0.0)) return;
+    vec4 mean = irrMean[cell];
+    mean = vec4((mean.rgb * mean.a + known.rgb * lessons) / (mean.a + lessons), mean.a + lessons);
+    uint taught = irrLastTaught[cell];
+    irrLastTaught[cell] = taught == 0u ? irrLastTaught[from] : min(taught, irrLastTaught[from]);
+    irrMean[cell] = mean;
+    publishIrradiance(cell, mean);
+}
+
 void forgetIrradiance(uint cell) {
     irrLastTaught[cell] = 0u;
-    irrWatchLong[cell] = vec2(0.0);
-    irrWatch[cell] = vec4(0.0);
+    irrMean[cell] = vec4(0.0);
     publishIrradiance(cell, vec4(0.0));
     takeStagedIrradiance(cell);
 }

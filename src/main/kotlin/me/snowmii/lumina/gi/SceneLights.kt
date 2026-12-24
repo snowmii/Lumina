@@ -10,7 +10,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.scene.EmissiveQuads
-import me.snowmii.lumina.scene.EmitterFace
+import me.snowmii.lumina.scene.EmitterFaces
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.LightSink
 import me.snowmii.lumina.scene.SectionEmitters
@@ -24,7 +24,6 @@ import me.snowmii.lumina.vk.commands.transferBetweenShaders
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.core.SectionPos
-import org.joml.Vector3f
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkBufferCopy
@@ -32,6 +31,7 @@ import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
+import kotlin.math.sqrt
 
 private const val SKY_OCTANTS = 8
 private const val SKY_PATCHES = 32
@@ -128,14 +128,27 @@ internal class LightSlots(private val firstId: Int, private val limit: Int) {
     }
 
     /** The lights that went dark since the last call. */
-    fun drainDarkened(): IntArray = darkened.toIntArray().also { darkened.clear() }
+    fun drainDarkened(): IntArray = if (darkened.isEmpty()) EMPTY_INTS else darkened.toIntArray().also { darkened.clear() }
     /** The places in [active] that changed since the last call. */
-    fun drainMoved(): IntArray = moved.toIntArray().also { moved.clear() }.filter { it < active.size }.toIntArray()
+    fun drainMoved(): IntArray {
+        if (moved.isEmpty()) return EMPTY_INTS
+        val activeSize = active.size
+        val out = IntArrayList(moved.size)
+        val it = moved.iterator()
+        while (it.hasNext()) {
+            val idx = it.nextInt()
+            if (idx < activeSize) out.add(idx)
+        }
+        moved.clear()
+        return if (out.isEmpty) EMPTY_INTS else out.toIntArray()
+    }
+
     fun drainRevived(): Boolean = revived.also { revived = false }
     fun generation(id: Int): Int = gen[id - firstId].toInt()
 
     private companion object {
         const val MIN_CAPACITY = 64
+        val EMPTY_INTS = IntArray(0)
     }
 }
 
@@ -146,29 +159,81 @@ internal class LightNumbers {
 
 /** The lights of one kind of geometry, listed per mesh the way its triangles refer to them. */
 internal class LightArena(private val numbers: LightNumbers) {
-    class Section(val mapBlock: BlockAllocator.Block, val lightIds: IntArray, val lights: List<SurfaceLight>) {
+    class Section(
+        val mapBlock: BlockAllocator.Block,
+        val lightIds: IntArray,
+        var lights: List<SurfaceLight>,
+    ) {
+        var mapDirty = true
         val lightBase: Int get() = mapBlock.first + 1
     }
 
     val sections = Long2ObjectOpenHashMap<Section>()
     val changed = LongOpenHashSet()
+    private val unclaimed = Object2IntOpenHashMap<LightOwner>().apply { defaultReturnValue(-1) }
+    private var kept = IntArray(0)
 
     fun replace(key: Long, lights: List<SurfaceLight>): Int {
         val prev = sections[key]
-        if (prev?.lights == lights) return prev.lightBase
         if (prev == null && lights.isEmpty()) return 0
-        val unclaimed = HashMap<LightOwner, Int>()
-        prev?.let { for (i in it.lightIds.indices) unclaimed[it.lights[i].owner] = it.lightIds[i] }
-        val kept = arrayOfNulls<Int>(lights.size).also { for (i in lights.indices) it[i] = unclaimed.remove(lights[i].owner) }
-        unclaimed.keys.forEach(numbers.slots::free)
-        val lightIds = IntArray(lights.size) { i -> kept[i] ?: numbers.slots.allocate(lights[i].owner) }
-        changed.add(key)
-        val block = prev?.mapBlock?.takeIf { lights.size in 1..it.size }
-        if (prev != null && block == null) numbers.sectionMap.free(prev.mapBlock)
-        if (lights.isEmpty()) {
-            sections.remove(key); return 0
+        if (prev != null && sameLights(prev.lights, lights)) return prev.lightBase
+        unclaimed.clear()
+        if (prev != null) {
+            for (i in prev.lightIds.indices) unclaimed.put(prev.lights[i].owner, i)
         }
-        return Section(block ?: numbers.sectionMap.allocate(lights.size), lightIds, lights).also { sections.put(key, it) }.lightBase
+        val count = lights.size
+        if (kept.size < count) kept = IntArray(maxOf(count, kept.size * 2))
+        var resolved: ArrayList<SurfaceLight>? = null
+        for (i in 0..<count) {
+            val prevIdx = unclaimed.removeInt(lights[i].owner)
+            if (prevIdx >= 0) {
+                kept[i] = prev!!.lightIds[prevIdx]
+                val prevLight = prev.lights[prevIdx]
+                if (prevLight !== lights[i] && prevLight == lights[i]) {
+                    if (resolved == null) resolved = ArrayList(lights)
+                    resolved[i] = prevLight
+                }
+            } else {
+                kept[i] = -1
+            }
+        }
+        if (!unclaimed.isEmpty()) {
+            val it = unclaimed.keys.iterator()
+            while (it.hasNext()) numbers.slots.free(it.next())
+            unclaimed.clear()
+        }
+        changed.add(key)
+        if (count == 0) {
+            if (prev != null) numbers.sectionMap.free(prev.mapBlock)
+            sections.remove(key)
+            return 0
+        }
+        val finalLights = resolved ?: lights
+        var sameIds = prev != null && prev.lightIds.size == count
+        for (i in 0..<count) {
+            if (kept[i] < 0) {
+                kept[i] = numbers.slots.allocate(finalLights[i].owner)
+                sameIds = false
+            } else if (sameIds && prev!!.lightIds[i] != kept[i]) {
+                sameIds = false
+            }
+        }
+        if (sameIds) {
+            prev!!.lights = finalLights
+            return prev.lightBase
+        }
+        val lightIds = IntArray(count) { kept[it] }
+        val block = prev?.mapBlock?.takeIf { count in 1..it.size }
+        if (prev != null && block == null) numbers.sectionMap.free(prev.mapBlock)
+        val section = Section(block ?: numbers.sectionMap.allocate(count), lightIds, finalLights)
+        sections.put(key, section)
+        return section.lightBase
+    }
+
+    private fun sameLights(a: List<SurfaceLight>, b: List<SurfaceLight>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) if (a[i] != b[i]) return false
+        return true
     }
 
     fun clear() = sections.keys.toLongArray().forEach { replace(it, emptyList()) }
@@ -178,8 +243,9 @@ class SceneLightSink : LightSink {
     internal val numbers = LightNumbers()
     private val terrain = LightArena(numbers)
     private val still = LightArena(numbers)
+    private val stillEntities = LightArena(numbers)
     private val moving = LightArena(numbers)
-    internal val arenas = listOf(terrain, still, moving)
+    internal val arenas = listOf(terrain, still, stillEntities, moving)
 
     override fun putTerrainSection(key: Long, emitters: SectionEmitters): Int = terrain.replace(key, emitters.lights)
     override fun removeTerrainSection(key: Long) {
@@ -192,47 +258,62 @@ class SceneLightSink : LightSink {
         still.replace(key, emptyList())
     }
 
+    override fun putEntitySection(key: Long, emitters: SectionEmitters): Int = stillEntities.replace(key, emitters.lights)
+    override fun removeEntitySection(key: Long) {
+        stillEntities.replace(key, emptyList())
+    }
+
     override fun putMoving(emitters: SectionEmitters): Int = moving.replace(0L, emitters.lights)
     override fun clearFeatures() {
-        still.clear(); moving.clear()
+        still.clear(); stillEntities.clear(); moving.clear()
     }
 }
 
-/** The faces of a light that look the same way, as far as the bytes of a vertex normal can tell. */
-private class LightSide(val normal: Vector3f) {
-    val faces = ArrayList<EmitterFace>()
-    fun looks(other: Vector3f): Boolean = normal.distanceSquared(other) <= NORMAL_ERROR_SQUARED
+private class LightSide(val nx: Float, val ny: Float, val nz: Float) {
+    val faces = IntArrayList()
+    var backmost = Float.POSITIVE_INFINITY
+
+    fun looks(x: Float, y: Float, z: Float): Boolean {
+        val dx = nx - x; val dy = ny - y; val dz = nz - z
+        return dx * dx + dy * dy + dz * dz <= NORMAL_ERROR_SQUARED
+    }
 
     companion object {
         const val NORMAL_ERROR_SQUARED = 3f / (Byte.MAX_VALUE * Byte.MAX_VALUE)
-        fun of(light: SurfaceLight): List<LightSide> {
+
+        fun of(faces: EmitterFaces): List<LightSide> {
             val sides = ArrayList<LightSide>()
-            for (face in light.quads.take(MAX_LIGHT_QUADS)) {
-                val normal = face.normal
-                (sides.firstOrNull { it.looks(normal) } ?: LightSide(normal).also(sides::add)).faces += face
+            val fl = faces.floats
+            var last: LightSide? = null
+            for (i in 0..<minOf(faces.count, MAX_LIGHT_QUADS)) {
+                val f = i * EmitterFaces.FLOAT_STRIDE
+                val cx = fl[f + 4] * fl[f + 8] - fl[f + 5] * fl[f + 7]
+                val cy = fl[f + 5] * fl[f + 6] - fl[f + 3] * fl[f + 8]
+                val cz = fl[f + 3] * fl[f + 7] - fl[f + 4] * fl[f + 6]
+                val inv = 1f / sqrt(cx * cx + cy * cy + cz * cz)
+                val x = cx * inv; val y = cy * inv; val z = cz * inv
+                val side = last?.takeIf { it.looks(x, y, z) } ?: sides.firstOrNull { it.looks(x, y, z) }
+                    ?: LightSide(x, y, z).also(sides::add)
+                side.faces.add(i)
+                val b = faces.backmost(i, side.nx, side.ny, side.nz)
+                if (b < side.backmost) side.backmost = b
+                last = side
             }
             return sides
         }
     }
 }
 
-/** The part of a texture a face shows, in pixels. */
 private data class SpritePixels(
-    val texture: Int,
-    val size: Int,
-    val left: Float,
-    val top: Float,
-    val right: Float,
-    val bottom: Float,
-    val tint: Int,
-    val lit: Boolean,
-    val cutout: Boolean,
+    val texture: Int, val size: Int, val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val tint: Int, val lit: Boolean, val cutout: Boolean,
 ) {
     val x: Int get() = left.toInt()
     val y: Int get() = top.toInt()
     val width: Int get() = ceil(right).toInt() - x
     val height: Int get() = ceil(bottom).toInt() - y
     val entries: Int get() = Math.multiplyExact(width, height) + PIXEL_HEADER_ENTRIES
+
     fun bakeAt(t: IntArray, o: Int, pool: Int) {
         t[o] = if (cutout) texture or CUTOUT_TEX else texture; t[o + 1] = size
         t[o + 2] = left.toRawBits(); t[o + 3] = top.toRawBits(); t[o + 4] = right.toRawBits(); t[o + 5] = bottom.toRawBits()
@@ -240,50 +321,46 @@ private data class SpritePixels(
     }
 }
 
-private fun spriteOf(face: EmitterFace, size: Int): SpritePixels? {
-    val w = (size ushr 16).toFloat()
-    val h = (size and HALF_MASK).toFloat()
-    val far = if (face.lone) 0f else 1f
-    val u = face.uvE1.x + face.uvE2.x
-    val v = face.uvE1.y + face.uvE2.y
-    val tiled = face.tiles > 1
-    val sprite = SpritePixels(
-        face.texture,
-        size,
-        ((face.uv.x + minOf(0f, face.uvE1.x, face.uvE2.x, far * u)) * w).coerceIn(0f, w),
-        if (tiled) 0f else ((face.uv.y + minOf(0f, face.uvE1.y, face.uvE2.y, far * v)) * h).coerceIn(0f, h),
-        ((face.uv.x + maxOf(0f, face.uvE1.x, face.uvE2.x, far * u)) * w).coerceIn(0f, w),
-        if (tiled) h else ((face.uv.y + maxOf(0f, face.uvE1.y, face.uvE2.y, far * v)) * h).coerceIn(0f, h),
-        face.tint,
-        face.emission > 0f,
-        face.flags and EmissiveQuads.CUTOUT != 0,
+private fun spriteOf(faces: EmitterFaces, i: Int, size: Int): SpritePixels? {
+    val w = (size ushr 16).toFloat(); val h = (size and HALF_MASK).toFloat()
+    val far = if (faces.lone(i)) 0f else 1f
+    val f = i * EmitterFaces.FLOAT_STRIDE; val fl = faces.floats
+    val uvx = fl[f + 9]; val uvy = fl[f + 10]
+    val du1 = fl[f + 11]; val dv1 = fl[f + 12]; val du2 = fl[f + 13]; val dv2 = fl[f + 14]
+    val tiled = faces.tiles(i) > 1
+    val l = ((uvx + minOf(0f, du1, du2, far * (du1 + du2))) * w).coerceIn(0f, w)
+    val t = if (tiled) 0f else ((uvy + minOf(0f, dv1, dv2, far * (dv1 + dv2))) * h).coerceIn(0f, h)
+    val r = ((uvx + maxOf(0f, du1, du2, far * (du1 + du2))) * w).coerceIn(0f, w)
+    val b = if (tiled) h else ((uvy + maxOf(0f, dv1, dv2, far * (dv1 + dv2))) * h).coerceIn(0f, h)
+    if (!(r > l && b > t)) return null
+    val k = i * EmitterFaces.INT_STRIDE
+    return SpritePixels(
+        faces.ints[k + EmitterFaces.TEXTURE], size, l, t, r, b, faces.ints[k + EmitterFaces.TINT], fl[f + 15] > 0f,
+        faces.ints[k + EmitterFaces.FLAGS] and EmissiveQuads.CUTOUT != 0,
     )
-    return sprite.takeIf { it.right > it.left && it.bottom > it.top }
 }
 
-private fun writeQuad(f: EmitterFace, sp: SpritePixels?, size: Int, t: IntArray, o: Int, pool: Int) {
-    t[o] = f.origin.x.toRawBits(); t[o + 1] = f.origin.y.toRawBits(); t[o + 2] = f.origin.z.toRawBits()
-    t[o + 3] = f.e1.x.toRawBits(); t[o + 4] = f.e1.y.toRawBits(); t[o + 5] = f.e1.z.toRawBits()
-    t[o + 6] = f.e2.x.toRawBits(); t[o + 7] = f.e2.y.toRawBits(); t[o + 8] = f.e2.z.toRawBits()
+private fun writeQuad(faces: EmitterFaces, i: Int, sp: SpritePixels?, size: Int, t: IntArray, o: Int, pool: Int) {
+    val f = i * EmitterFaces.FLOAT_STRIDE; val fl = faces.floats
+    for (c in 0..<9) t[o + c] = fl[f + c].toRawBits()
     if (sp == null) return
-    val w = size ushr 16
-    val h = size and HALF_MASK
-    t[o + 10] = pool; t[o + 11] = f.flags or HAS_PIXELS or (java.lang.Float.floatToFloat16(if (sp.lit) f.emission else 1f).toInt() shl 16)
-    val a = f.uvE1
-    val b = f.uvE2
-    val det = a.x * b.y - a.y * b.x
-    val u = sp.x.toFloat() / w - f.uv.x
-    val v = sp.y.toFloat() / h - f.uv.y
-    t[o + 12] = ((u * b.y - v * b.x) / det).toRawBits(); t[o + 13] = ((v * a.x - u * a.y) / det).toRawBits()
-    t[o + 14] = packHalf(b.y / (det * w), -b.x / (det * h))
-    t[o + 15] = packHalf(-a.y / (det * w), a.x / (det * h))
+    val w = size ushr 16; val h = size and HALF_MASK
+    t[o + 10] = pool
+    t[o + 11] = faces.ints[i * EmitterFaces.INT_STRIDE + EmitterFaces.FLAGS] or HAS_PIXELS or
+        (java.lang.Float.floatToFloat16(if (sp.lit) fl[f + 15] else 1f).toInt() shl 16)
+    val ax = fl[f + 11]; val ay = fl[f + 12]; val bx = fl[f + 13]; val by = fl[f + 14]
+    val det = ax * by - ay * bx
+    val u = sp.x.toFloat() / w - fl[f + 9]; val v = sp.y.toFloat() / h - fl[f + 10]
+    t[o + 12] = ((u * by - v * bx) / det).toRawBits(); t[o + 13] = ((v * ax - u * ay) / det).toRawBits()
+    t[o + 14] = packHalf(by / (det * w), -bx / (det * h))
+    t[o + 15] = packHalf(-ay / (det * w), ax / (det * h))
 }
 
 private fun packHalf(a: Float, b: Float): Int =
     (java.lang.Float.floatToFloat16(a).toInt() and HALF_MASK) or (java.lang.Float.floatToFloat16(b).toInt() shl 16)
 
 private class SpritePixelTablePool {
-    class Table(val pixels: SpritePixels, val block: BlockAllocator.Block, val animated: Boolean, var refs: Int = 1)
+    class Table(val pixels: SpritePixels, val block: BlockAllocator.Block, val animated: Boolean, val ephemeral: Boolean, var refs: Int = 1)
 
     val allocator = BlockAllocator()
     private val tables = HashMap<SpritePixels, Table>()
@@ -291,16 +368,18 @@ private class SpritePixelTablePool {
     private val nonBlock = LinkedHashSet<Table>()
     private val added = LinkedHashSet<Table>()
 
-    fun retain(px: SpritePixels): Table = tables[px]?.also { it.refs++ } ?: run {
-        val isBlock = (px.texture and TEX_MASK) == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
-        val anim = !isBlock || BlockAtlasIngest.animatesPixels(px.x, px.y, px.width, px.height)
-        Table(px, allocator.allocate(px.entries), anim).also {
+    fun retain(px: SpritePixels, textureAnimates: (Int, Int, Int, Int, Int) -> Boolean): Table = tables[px]?.also { it.refs++ } ?: run {
+        val texIdx = px.texture and TEX_MASK
+        val isBlock = texIdx == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
+        val anim = if (isBlock) BlockAtlasIngest.animatesPixels(px.x, px.y, px.width, px.height)
+        else textureAnimates(texIdx, px.x, px.y, px.width, px.height)
+        Table(px, allocator.allocate(px.entries), anim, ephemeral = !isBlock || anim).also {
             tables[px] = it; added += it; if (anim) animated += it; if (!isBlock) nonBlock += it
         }
     }
 
     fun release(t: Table) {
-        if (--t.refs == 0 && t.animated) {
+        if (--t.refs == 0 && t.ephemeral) {
             tables.remove(t.pixels); animated -= t; nonBlock -= t; added -= t; allocator.free(t.block)
         }
     }
@@ -310,7 +389,8 @@ private class SpritePixelTablePool {
     }
 
     fun drainBakes(tick: Boolean): List<Table> {
-        if (tick) added.addAll(animated); return if (added.isEmpty()) emptyList() else added.toList().also { added.clear() }
+        if (tick) added.addAll(animated)
+        return if (added.isEmpty()) emptyList() else added.toList().also { added.clear() }
     }
 }
 
@@ -391,6 +471,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     fun prepare(
         cmd: VkCommandBuffer, lights: SceneLightSink, blockAtlasSize: Int, textureSize: (Int) -> Int, closedTextures: IntArray,
         sunOn: Boolean, moonOn: Boolean, skyChanged: Boolean,
+        textureAnimates: (Int, Int, Int, Int, Int) -> Boolean = { _, _, _, _, _ -> false },
     ): Long {
         val slots = lights.numbers.slots
         val rev = BlockAtlasIngest.reloadRevision
@@ -416,7 +497,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             animated.remove(id)
             writes += Write(Region.LIGHTS, id - FIRST_SURFACE, darkLight(slots.generation(id)))
         }
-        for (arena in lights.arenas) sync(arena, slots, fullSync, texSize, writes, dirty)
+        for (arena in lights.arenas) sync(arena, slots, fullSync, texSize, textureAnimates, writes, dirty)
         if (!fullSync && tickChanged) animated.forEach { id ->
             if (dirty.add(id)) dirtySections.add(allocations.get(id).sectionKey)
         }
@@ -478,14 +559,25 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun sync(
-        arena: LightArena, slots: LightSlots, full: Boolean, texSize: (Int) -> Int, writes: MutableList<Write>, dirty: IntOpenHashSet,
+        arena: LightArena, slots: LightSlots, full: Boolean, texSize: (Int) -> Int,
+        textureAnimates: (Int, Int, Int, Int, Int) -> Boolean, writes: MutableList<Write>, dirty: IntOpenHashSet,
     ) {
-        for (key in if (full) arena.sections.keys.toLongArray() else arena.changed.toLongArray()) {
-            val section = arena.sections[key] ?: continue
-            writes += Write(Region.SECTION_MAP, section.mapBlock.first, section.lightIds)
-            for (i in section.lights.indices) {
-                if (allocations.get(section.lightIds[i])?.light != section.lights[i]) {
-                    write(section.lightIds[i], section.lights[i], slots, texSize, writes, dirty)
+        if (!full && arena.changed.isEmpty()) return
+        val keys = if (full) arena.sections.keys.iterator() else arena.changed.iterator()
+        while (keys.hasNext()) {
+            val section = arena.sections[keys.nextLong()] ?: continue
+            if (full || section.mapDirty) {
+                writes += Write(Region.SECTION_MAP, section.mapBlock.first, section.lightIds)
+                section.mapDirty = false
+            }
+            val lightIds = section.lightIds
+            val lights = section.lights
+            for (i in lights.indices) {
+                val id = lightIds[i]
+                val light = lights[i]
+                val current = allocations.get(id)?.light
+                if (current !== light && current != light) {
+                    write(id, light, slots, texSize, textureAnimates, writes, dirty)
                 }
             }
         }
@@ -493,31 +585,38 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun write(
-        id: Int, light: SurfaceLight, slots: LightSlots, texSize: (Int) -> Int, writes: MutableList<Write>, dirty: IntOpenHashSet,
+        id: Int, light: SurfaceLight, slots: LightSlots, texSize: (Int) -> Int,
+        textureAnimates: (Int, Int, Int, Int, Int) -> Boolean, writes: MutableList<Write>, dirty: IntOpenHashSet,
     ) {
         val old = allocations.get(id)
         val sectionKey = SectionPos.asLong(light.origin)
         if (old?.sectionKey == sectionKey) dirtySections.add(sectionKey) else {
             old?.let { removeFromSection(it.sectionKey, id) }; addToSection(sectionKey, id)
         }
-        val sides = LightSide.of(light)
-        val quadCount = sides.sumOf { it.faces.size }
+        val faces = light.faces
+        val sides = LightSide.of(faces)
+        val quadCount = minOf(faces.count, MAX_LIGHT_QUADS)
         val quads = quadBlocks.allocate(quadCount)
         val sideBlock = sideBlocks.allocate(sides.size)
         val quadWords = IntArray(quadCount * QUAD_WORDS)
         val sideWords = IntArray(sides.size * SIDE_WORDS)
         val tables = ArrayList<SpritePixelTablePool.Table>(quadCount)
+        var anyAnimated = false
         var quad = 0
         sides.forEachIndexed { i, side ->
             val o = i * SIDE_WORDS
-            sideWords[o] = TriangleRecord.packDirection(side.normal.x, side.normal.y, side.normal.z)
-            sideWords[o + 1] = side.faces.minOf { it.backmost(side.normal) }.toRawBits()
+            sideWords[o] = TriangleRecord.packDirection(side.nx, side.ny, side.nz)
+            sideWords[o + 1] = side.backmost.toRawBits()
             sideWords[o + 3] = quad or (side.faces.size shl 16)
-            for (face in side.faces) {
-                val size = texSize(face.texture)
-                val sprite = spriteOf(face, size)
-                val table = sprite?.let(pool::retain)?.also { tables += it }
-                writeQuad(face, sprite, size, quadWords, quad++ * QUAD_WORDS, table?.block?.first ?: 0)
+            for (k in 0..<side.faces.size) {
+                val face = side.faces.getInt(k)
+                val size = texSize(faces.ints[face * EmitterFaces.INT_STRIDE + EmitterFaces.TEXTURE])
+                val sprite = spriteOf(faces, face, size)
+                val table = sprite?.let { pool.retain(it, textureAnimates) }?.also {
+                    tables += it
+                    if (it.animated) anyAnimated = true
+                }
+                writeQuad(faces, face, sprite, size, quadWords, quad++ * QUAD_WORDS, table?.block?.first ?: 0)
             }
         }
         writes += Write(Region.QUADS, quads.first, quadWords)
@@ -530,7 +629,7 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             ),
         )
         dirty.add(id)
-        if (tables.any { it.animated }) animated.add(id) else animated.remove(id)
+        if (anyAnimated) animated.add(id) else animated.remove(id)
         allocations.put(id, Allocation(light, quads, sideBlock, tables, sectionKey))
         old?.let(::freeAllocation)
     }

@@ -5,50 +5,13 @@ layout(local_size_x = 64) in;
 
 layout(push_constant) uniform Frame { uint frame; };
 
-float watchForChange(uint cell, float batchY, float fresh) {
-    vec4 state = irrWatch[cell];
-    float n = state.x, recent = state.y, noise = state.z;
-    vec2 previous = unpackHalf2x16(floatBitsToUint(state.w));
-    float longY = irrWatchLong[cell].x;
-    float minCap = irrMinCap();
-    float recentN = min(n, minCap);
-    float newRecent = mix(recent, batchY, fresh / (recentN + fresh));
-    float step = 0.0;
-    float newNoise = 0.0;
-    if (previous.y > 0.0) {
-        float pair = 2.0 * fresh * previous.y / (fresh + previous.y);
-        step = sqrt(0.25 * PI * pair) * abs(batchY - previous.x);
-        newNoise = mix(noise, step, pair / (recentN + pair));
-    }
-    float level = max(longY, newRecent);
-    float relative = level > 0.0 ? newNoise / (level * cacheTolerance()) : 0.0;
-    float steadyCap = clamp(relative * relative, minCap, IRR_MAX_N);
-    float steady = 1.0;
-    if (n >= irrWarmMin()) {
-        float difference = abs(newRecent - longY);
-        float error = max(newNoise, step) / sqrt(min(recentN + fresh, minCap));
-        float z = error > 0.0 ? difference / error : (difference > 0.0 ? 1.0e3 : 0.0);
-        steady = exp(-0.5 * max(z * z - 4.0, 0.0));
-    }
-    float cap = mix(minCap, steadyCap, steady);
-    float kept = min(n, cap);
-    irrWatchLong[cell] = vec2((kept * longY + batchY * fresh) / (kept + fresh), cap);
-    float batch = uintBitsToFloat(packHalf2x16(vec2(min(batchY, HALF_MAX), min(fresh, HALF_MAX))));
-    irrWatch[cell] = vec4(min(kept + fresh, cap), newRecent, newNoise, batch);
-    return cap;
-}
-
 void updateCell(uint cell) {
     float fresh = float(irrStagedCount[cell]);
     vec3 sum = takeStagedIrradiance(cell);
     vec4 mean = irrMean[cell];
-    bool learning = frame % IRR_LEARN_EVERY == 0u;
-    if (learning) {
-        float cap = irrWatchLong[cell].y;
-        mean = vec4((mean.a * mean.rgb + sum) / (mean.a + fresh), min(mean.a + fresh, cap > 0.0 ? cap : IRR_MAX_N));
-    } else {
-        mean.a = min(mean.a, watchForChange(cell, luminance(sum) / fresh, fresh));
-    }
+    float lessons = mean.a + fresh;
+    mean = vec4((mean.a * mean.rgb + sum) / lessons, min(lessons, irrMemory()));
+    irrMean[cell] = mean;
     publishIrradiance(cell, mean);
     irrLastTaught[cell] = frame;
 }

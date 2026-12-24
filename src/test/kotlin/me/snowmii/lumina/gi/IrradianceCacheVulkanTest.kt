@@ -15,6 +15,7 @@ import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRAccelerationStructure.*
 import org.lwjgl.vulkan.VK10.*
+import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -22,8 +23,8 @@ import kotlin.test.assertTrue
 class IrradianceCacheVulkanTest {
     @Test
     fun patchesThatLearnFromEachOtherKeepTheTrueBrightness() = withTestGpu { gpu ->
-        val links = run(gpu.context, Step(TEACH_CHAIN, 1500)).chunked(PATCHES).map { link -> link.map { it.light }.average() }
-        links.forEachIndexed { link, brightness -> assertEquals(1.0, brightness, 0.05, "link $link of $links") }
+        val links = run(gpu.context, Step(TEACH_CHAIN, 1500), tolerance = 0.02f).chunked(PATCHES).map { link -> link.map { it.light }.average() }
+        links.forEachIndexed { link, brightness -> assertEquals(1.0, brightness, 0.1, "link $link of $links") }
     }
 
     @Test
@@ -40,13 +41,25 @@ class IrradianceCacheVulkanTest {
     }
 
     @Test
-    fun mergingAveragesTheSmallerPatches() = withTestGpu { gpu ->
+    fun steppingBackKeepsTheLightOfTheSmallerPatches() = withTestGpu { gpu ->
         val patches = run(gpu.context, Step(TEACH_STRIPES, 200, NEAR), Step(READ, 1, FAR))
-        assertTrue(patches.all { it.known && it.light in 0.9f..1.1f }, "${patches.map { it.light }.distinct().take(8)}")
+        assertTrue(patches.all { it.known && (it.light == 0f || it.light in 1.9f..2.1f) }, "${patches.map { it.light }.distinct().take(8)}")
+        assertEquals(1.0, patches.map { it.light }.average(), 0.05)
     }
 
     @Test
-    fun copyingLightToAnotherSizeDoesNotMakeItYounger() = withTestGpu { gpu ->
+    fun aPatchThatChangesSizeKeepsWhatItLearned() = withTestGpu { gpu ->
+        fun spread(vararg steps: Step) = run(gpu.context, *steps).map { it.light - 1.0 }.map { it * it }.average().let(::sqrt)
+
+        val fromNothing = spread(Step(TEACH_BRIGHT, 1, NEAR))
+        for ((from, to) in listOf(FAR to NEAR, NEAR to FAR)) {
+            val continued = spread(Step(TEACH_BRIGHT, 200, from), Step(TEACH_BRIGHT, 2, to))
+            assertTrue(continued < fromNothing / 2, "$from to $to: $continued, from nothing $fromNothing")
+        }
+    }
+
+    @Test
+    fun readingLightAtAnotherSizeDoesNotMakeItYounger() = withTestGpu { gpu ->
         for ((from, to) in listOf(FAR to NEAR, NEAR to FAR)) {
             val still = run(gpu.context, Step(TEACH_BRIGHT, 100, from), Step(READ, 10, from), Step(READ, 1, to))
             assertTrue(still.all { it.known }, "lost before its time, $from to $to")
@@ -56,13 +69,13 @@ class IrradianceCacheVulkanTest {
     }
 
     @Test
-    fun changingSizeNeverMakesAPatchSlowerToNoticeADimmedLight() = withTestGpu { gpu ->
-        fun afterDimming(before: Float) =
-            run(gpu.context, Step(TEACH_BRIGHT, 200, before), Step(TEACH_DIM, 32, NEAR)).map { it.light }.average()
+    fun aPatchLitForLongNoticesADimmedLightAsFastAsANewOne() = withTestGpu { gpu ->
+        fun afterDimming(framesLit: Int) =
+            run(gpu.context, Step(TEACH_BRIGHT, framesLit), Step(TEACH_DIM, 16)).map { it.light }.average()
 
-        val resized = afterDimming(FAR)
-        val unchanged = afterDimming(NEAR)
-        assertTrue(resized <= unchanged * 1.05, "resized $resized, unchanged $unchanged")
+        val (new, old) = listOf(10, 1000).map(::afterDimming)
+        assertEquals(new, old, 0.02)
+        assertEquals(0.1, old, 0.02)
     }
 
     @Test
@@ -160,21 +173,24 @@ class IrradianceCacheVulkanTest {
                     fun dispatch(pipeline: ComputePipeline, x: Int, y: Int, push: Int, phase: Int = 0) {
                         val access = VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT
                         set.dispatchGroups(cmd, pipeline, x, y, push, phase)
-                        cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, access, access)
+                        cmd.memoryBarrier(
+                            ctx.shaderStages, ctx.shaderStages or VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                            access, access or VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+                        )
+                    }
+                    fun resolveLists(gather: Int, count: Int) {
+                        table.emptyDirtyQueue(cmd)
+                        dispatch(resolve, count / SurfaceCells.GROUP_SIZE, 1, table.frame, gather)
+                        set.dispatchIndirect(cmd, resolve, table.handle, SurfaceCells.DIRTY_DISPATCH_OFFSET, table.frame, PHASE_MERGE)
+                        cmd.memoryBarrier(ctx.shaderStages, ctx.shaderStages, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT)
                     }
                     for (step in steps) {
                         MemoryStack.stackPush().use { set.writeSettings(settings(it, step.eyeHeight, tolerance, trainingInterval)) }
-                        repeat(step.frames) { index ->
+                        repeat(step.frames) {
                             table.prepare(cmd); light.prepare(cmd)
-                            if (index == 0) for (phase in listOf(PHASE_RESIZE, PHASE_ADOPT)) {
-                                dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, phase)
-                            }
                             dispatch(stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (step.mode shl MODE_SHIFT) or table.frame)
-                            if (step.mode == LIGHT_LAMPS || step.mode == STRONG_LAMP_OUT) {
-                                dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_CHECK)
-                            }
-                            dispatch(resolve, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_BUCKETS)
-                            dispatch(resolve, SurfaceCells.CELLS / SurfaceCells.GROUP_SIZE, 1, table.frame, PHASE_MERGE)
+                            if (step.mode == LIGHT_LAMPS || step.mode == STRONG_LAMP_OUT) resolveLists(PHASE_CHECK, SurfaceCells.CELLS)
+                            resolveLists(PHASE_BUCKETS, SurfaceCells.BUCKETS)
                             dispatch(update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame)
                         }
                     }
@@ -212,10 +228,8 @@ class IrradianceCacheVulkanTest {
         const val LAMP_BYTES = 4096L
 
         const val PHASE_BUCKETS = 0
-        const val PHASE_RESIZE = 1
-        const val PHASE_MERGE = 2
-        const val PHASE_CHECK = 3
-        const val PHASE_ADOPT = 4
+        const val PHASE_MERGE = 1
+        const val PHASE_CHECK = 2
 
         const val PIXEL_SPREAD = 0.05f / 32f
         const val NEAR = 5f

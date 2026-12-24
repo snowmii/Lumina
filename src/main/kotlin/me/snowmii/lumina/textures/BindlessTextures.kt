@@ -4,6 +4,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
@@ -217,6 +218,8 @@ internal class BindlessTextureRegistry(
     private var blockAtlasView = VK10.VK_NULL_HANDLE
     private val indices = IdentityHashMap<GpuTextureView, Int>()
     private val sizes = Int2IntOpenHashMap()
+    private val dynamicTextures = IntOpenHashSet()
+    private val animatedBounds = Int2ObjectOpenHashMap<List<IntArray>>()
     private val sidecars = Int2ObjectOpenHashMap<SidecarSlot>()
     private val composites = HashMap<Any, CachedComposite>()
     private val pendingComposites = HashSet<Any>()
@@ -228,6 +231,13 @@ internal class BindlessTextureRegistry(
     private var nextIndex = reserved
 
     fun packedSize(index: Int): Int = sizes.get(index)
+    fun animatesPixels(index: Int, x: Int, y: Int, w: Int, h: Int): Boolean {
+        if (dynamicTextures.contains(index)) return true
+        val bounds = animatedBounds.get(index) ?: return false
+        for (b in bounds) if (b[0] < x + w && x < b[2] && b[1] < y + h && y < b[3]) return true
+        return false
+    }
+
     fun hasSidecarTextures(index: Int): Boolean = sidecars.get(index)?.images != null
     fun isCompositeReady(key: Any): Boolean = key !in pendingComposites
     fun noteViewClosed() {
@@ -248,14 +258,18 @@ internal class BindlessTextureRegistry(
     fun register(
         view: GpuTextureView,
         sidecarCount: Int = 0,
+        dynamic: Boolean = false,
+        animatedSprites: List<IntArray> = emptyList(),
         sidecars: () -> (() -> List<PatchedTextureSpec>?)? = { null },
     ): Int =
-        register(view, requireBinding(view), sidecarCount, sidecars)
+        register(view, requireBinding(view), sidecarCount, dynamic, animatedSprites, sidecars)
 
     fun register(
         view: GpuTextureView,
         image: ImageBinding,
         sidecarCount: Int = 0,
+        dynamic: Boolean = false,
+        animatedSprites: List<IntArray> = emptyList(),
         sidecars: () -> (() -> List<PatchedTextureSpec>?)? = { null },
     ): Int {
         check(!view.isClosed) { "Cannot register closed texture view" }
@@ -275,6 +289,8 @@ internal class BindlessTextureRegistry(
             }
         }
         indices[view] = index; sizes.put(index, packSize(view.getWidth(0), view.getHeight(0)))
+        if (dynamic) dynamicTextures.add(index) else dynamicTextures.remove(index)
+        if (animatedSprites.isNotEmpty()) animatedBounds.put(index, animatedSprites) else animatedBounds.remove(index)
         return index
     }
 
@@ -358,6 +374,8 @@ internal class BindlessTextureRegistry(
             val (view, idx) = it.next()
             if (!view.isClosed) continue
             val slot = sidecars.remove(idx)
+            dynamicTextures.remove(idx)
+            animatedBounds.remove(idx)
             val span = 1 + (slot?.count ?: 0)
             for (o in 0..<span) closed.add(idx + o)
             retiredRuns.addLast(lastUse to FreeRun(idx, span))
@@ -394,7 +412,7 @@ internal class BindlessTextureRegistry(
             table.resize(capacity, 0)
             table.writeImage(whiteTextureIndex, it.view)
         }
-        indices.clear(); retiredRuns.clear(); freeRuns.clear()
+        indices.clear(); dynamicTextures.clear(); animatedBounds.clear(); retiredRuns.clear(); freeRuns.clear()
         nextIndex = reserved; blockAtlasView = VK10.VK_NULL_HANDLE; invalidationEpoch++
     }
 

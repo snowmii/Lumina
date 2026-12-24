@@ -82,7 +82,7 @@ float sampleBlockEmission(MaterialAtlasInfo info, vec2 uv, float lod, ivec2 delt
 }
 
 float emissionStrengthOf(float atlasEm, float level, float scale) {
-    return (atlasEm * 255.0 > 0.5 * (EMISSION_AUTHORED_MAX + EMISSION_UNMAPPED) ? max(level, 0.0) : (level > 0.0 ? level : 1.0) * atlasEm * (255.0 / EMISSION_AUTHORED_MAX)) * scale;
+    return (atlasEm * 255.0 > 0.5 * (EMISSION_AUTHORED_MAX + EMISSION_UNMAPPED) ? max(level, 0.0) : (level > 0.0 ? level : INV_PI) * atlasEm * (255.0 / EMISSION_AUTHORED_MAX)) * scale;
 }
 
 vec3 texelEmission(vec4 texel, vec3 tint, float strength) {

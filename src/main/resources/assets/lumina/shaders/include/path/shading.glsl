@@ -18,6 +18,8 @@ ShadingContext loadShadingContext(ivec2 size) {
     return ShadingContext(blockAtlasInfo.xy, blockAtlasInfo.z, cameraConeSpread(size), loadMaterialAtlasInfo());
 }
 
+const ivec2 NO_PIXEL = ivec2(0xFFFF);
+
 struct PathRay {
     vec3 origin, dir, throughput;
     float coneWidth, coneSpread, remaining, bsdfPdf;
@@ -78,17 +80,16 @@ bool scatter(
 }
 
 bool prepareShadowRay(
-    Surface s, uint readListCell, uint exactCell, bool trainSlot, int bounceLimit, bool primarySurface,
+    Surface s, uint cell, bool trainSlot, int bounceLimit, bool primarySurface,
     inout PathRay r, out ShadowRay sh
 ) {
-    bool onOwnList = exactCell != CELL_NONE && readListCell == exactCell;
-    if (trainSlot && exactCell != CELL_NONE) countListSample(exactCell);
+    if (trainSlot) countListSample(cell);
 
     LightSample ch;
-    bool ok = chooseLight(readListCell, s.lightLevel, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed);
-    if (trainSlot && onOwnList) {
-        if (ch.listSlot != CELL_LIST_SLOT_NONE) stageListedLightTry(exactCell, ch.listSlot);
-        if (!ch.fromCell) stageUnlistedTry(exactCell);
+    bool ok = chooseLight(cell, s.lightLevel, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed);
+    if (trainSlot) {
+        if (ch.listSlot != CELL_LIST_SLOT_NONE) stageListedLightTry(cell, ch.listSlot);
+        if (!ch.fromCell) stageUnlistedTry(cell);
     }
     if (!ok) return false;
 
@@ -108,9 +109,9 @@ bool prepareShadowRay(
     float irrDen = max(lightPdf + q, 1.0e-30);
     float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
     bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
-    bool fastDiscover = !trainSlot && onOwnList && !listIsListed && ch.listShare > 0.0;
-    bool listHit = (trainSlot && onOwnList) || fastDiscover;
-    bool listUnlistedTrain = trainSlot && onOwnList && !ch.fromCell && !listIsListed;
+    bool fastDiscover = !trainSlot && !listIsListed && ch.listShare > 0.0;
+    bool listHit = trainSlot || fastDiscover;
+    bool listUnlistedTrain = trainSlot && !ch.fromCell && !listIsListed;
     float margin = 10.0 * RAY_ORIGIN_EPSILON;
     sh = ShadowRay(
         offsetRayOrigin(s.position, s.geometricNormal, ch.direction),
@@ -127,7 +128,7 @@ bool prepareShadowRay(
         listHit,
         listIsListed,
         listUnlistedTrain,
-        exactCell,
+        cell,
         listIsListed ? ch.listSlot : 0u,
         packCellLightId(ch.light)
     );
@@ -165,13 +166,13 @@ uint claimTeachSlot(uint stride) {
 
 bool beginTeach(uint cell, bool scattered, float pdf, uint stride, out TeachSample t) {
     t = noTeach();
+    uint slot = claimTeachSlot(stride);
+    if (slot == TEACH_NONE) return false;
+    t.cell = cell;
     if (scattered && pdf > 0.0) {
-        uint slot = claimTeachSlot(stride);
-        if (slot == TEACH_NONE) return false;
         t = TeachSample(slot, cell, pdf, vec3(1.0));
         storeTeach(stride, t);
     }
-    t.cell = cell;
     countIrrSample(cell);
     return true;
 }
@@ -195,6 +196,10 @@ void teachLight(
 
 bool scattersMostlyDiffuse(Surface s) {
     return diffuseSpecularMix(s.material, dot(s.shadingNormal, s.outgoing), false) >= IRR_MIN_DIFFUSE_SHARE;
+}
+
+Material whiteDiffuse(float transmissionWeight) {
+    return Material(vec3(1.0), vec3(0.0), 1.0, 1.0, transmissionWeight);
 }
 
 vec3 cacheReflectance(Material m) {

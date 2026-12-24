@@ -46,6 +46,7 @@ import me.snowmii.lumina.water.WaveSpectrum
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.SharedConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.block.BlockStateModelSet
@@ -61,7 +62,7 @@ import net.minecraft.server.packs.resources.ResourceManager
 import net.minecraft.world.attribute.EnvironmentAttributes
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.chunk.LevelChunk
-import net.minecraft.world.level.material.Fluids
+import net.minecraft.world.level.material.FogType
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.joml.Vector3f
@@ -386,7 +387,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
         val closed = tex.retireClosedViews(); val loaded = tex.pollPendingUploads(); tex.setBlockAtlas(blockAtlas)
         val water = ensureWater(ctx)
-        val waveTicks = level.gameTime + partialTick
+        val waveTicks = Math.floorMod(level.gameTime, SharedConstants.TICKS_PER_GAME_DAY.toLong()) + partialTick
         if (LuminaConfig.waterNormal == WaterNormalMode.NOISE) {
             val cmd = ctx.allocateRecordingCommandBuffer()
             FrameInstrumentation.gpu(cmd, "water-waves").use { waterWaves?.record(cmd, waveTicks) }
@@ -411,7 +412,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             }
         }
         accel.sealFrame(frameToken)
-        val bindings = updated ?: return false
+        if (updated == null) return false
 
         val now = System.nanoTime()
         val dt = if (lastTickNanos > 0L) ((now - lastTickNanos) * 1e-9).toFloat().coerceIn(0f, 0.25f) else 0.016f
@@ -433,7 +434,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             LuminaConfig.rainSoakMinutes * 60f,
             LuminaConfig.rainDryMinutes * 60f,
         )
-        val inWater = level.getFluidState(BlockPos.containing(cameraPos)).`is`(Fluids.WATER)
+        val inWater = Minecraft.getInstance().gameRenderer.mainCamera().fluidInCamera == FogType.WATER
         val specReproj = if (dlssLoaded) DlssBridge.specularReprojection() else null
         val rrActive = dlssLoaded && specReproj != null && !LuminaConfig.referenceMode
         val srActive = dlssLoaded && !rrActive && !LuminaConfig.referenceMode && sdrTarget != null
@@ -466,10 +467,10 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             LuminaConfig.samplesPerPixel,
             LuminaConfig.russianRoulette,
             specReproj,
-            bindings.anchorVersion,
             accel.sections,
             lights,
             tex::packedSize,
+            tex::animatesPixels,
             closed,
             inWater,
             if (LuminaConfig.mipBias) -0.5f else 0f,

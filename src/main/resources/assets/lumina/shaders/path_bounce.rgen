@@ -112,6 +112,7 @@ void main() {
     uvec4 w1 = primaryHits4[base + 1u];
     uvec4 w2 = primaryHits4[base + 2u];
     ivec2 pixel = ivec2(w0.x & 0xFFFFu, w0.x >> 16u);
+    bool seenByPixel = pixel != NO_PIXEL;
     uint stateBits = w2.x;
     int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
     int diffuseEvents = int((stateBits >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK);
@@ -145,8 +146,8 @@ void main() {
     Surface s;
     bool sampledLights = false;
     bool trainSlot = false;
-    uint exactCell = CELL_NONE;
-    uint readListCell = CELL_NONE;
+    bool teachOnly = false;
+    uint cell = CELL_NONE;
     float footprint = 0.0;
 
     if (hit.kind != HIT_TRIANGLE) {
@@ -250,15 +251,16 @@ void main() {
                 } else {
                     sampledLights = !lastHop && vertexSamplesLights(s, hop, primarySurface);
                     bool cacheable = scattersMostlyDiffuse(s);
-                    trainSlot = sampledLights && cellTrainSlot(r.seed);
-                    bool endsOnCache = irradianceCache && cacheable && !trainSlot;
+                    bool readsCache = irradianceCache && cacheable;
                     bool teachesFromCell = cacheable && teach.cell != CELL_NONE;
                     vec4 cached = vec4(0.0);
-                    uint cellLevel = MIN_CELL_LEVEL;
-                    if (endsOnCache || sampledLights || teachesFromCell) {
-                        exactCell = findCellSlot(cellKeyOf(s.position, s.geometricNormal, ctx.baseConeSpread, cellLevel), trainSlot);
-                        endsOnCache = endsOnCache && (lastHop || footprint >= cellEdgeForLevel(cellLevel));
-                        if (endsOnCache || teachesFromCell) cached = cellIrradiance(exactCell);
+                    if (readsCache || sampledLights || teachesFromCell) {
+                        bool drawnToTrain = sampledLights && cellTrainSlot(r.seed);
+                        SurfaceTile tile = tileOf(s.position, s.geometricNormal, ctx.baseConeSpread);
+                        cell = tileCell(tile, drawnToTrain);
+                        trainSlot = drawnToTrain && cell != CELL_NONE;
+                        readsCache = readsCache && (lastHop || footprint >= cellEdgeForLevel(tile.level));
+                        if (readsCache || teachesFromCell) cached = cellIrradiance(cell);
                     }
                     bool known = irradianceKnown(cached);
                     vec3 reflectance = cacheReflectance(s.material);
@@ -266,19 +268,18 @@ void main() {
                         stageIrradiance(teach.cell, teach.trans * reflectance * cached.rgb);
                         teach = noTeach();
                     }
-                    if (endsOnCache && known) {
+                    bool pixelContinues = seenByPixel;
+                    if (readsCache && known) {
                         radiance += r.throughput * reflectance * cached.rgb * INV_PI;
+                        pixelContinues = false;
                         PATH_NOTE(pathEnd = PATH_END_IRRADIANCE_CACHE);
-                    } else if (lastHop) {
-                        PATH_NOTE(pathEnd = PATH_END_BOUNCE_LIMIT);
-                    } else {
-                        alive = true;
-                        if (sampledLights) {
-                            readListCell = cellOrNeighbour(
-                                exactCell, cellLevel, s.position, s.geometricNormal, ctx.baseConeSpread, r.diffuseEvents == 0, r.seed
-                            );
-                        }
-                        trainSlot = trainSlot && exactCell != CELL_NONE;
+                    }
+                    bool lessonContinues = teach.cell != CELL_NONE;
+                    teachOnly = trainSlot && !pixelContinues && !lessonContinues;
+                    alive = !lastHop && (pixelContinues || lessonContinues || teachOnly);
+                    if (teachOnly) {
+                        s.material = whiteDiffuse(s.material.transmissionWeight);
+                        r.throughput = vec3(1.0);
                     }
                     STEP_LAP(STEP_GRID);
                 }
@@ -293,7 +294,7 @@ void main() {
     if (alive) {
         BsdfSample bs;
         vec3 scatterWeight;
-        bool scattered = scatter(s, sampledLights ? readListCell : CELL_NONE, false, sampledLights, footprint, bounceLimit, primarySurface, r, bs, scatterWeight);
+        bool scattered = scatter(s, sampledLights ? cell : CELL_NONE, false, sampledLights, footprint, bounceLimit, primarySurface, r, bs, scatterWeight);
         bool wantIrr = irradianceCache || debugView() == DEBUG_VIEW_IRRADIANCE_CACHE;
         bool rideTeach = teach.cell != CELL_NONE;
         teachIrr = wantIrr && trainSlot && bs.diffusePick && !rideTeach;
@@ -304,21 +305,22 @@ void main() {
         STEP_LAP(STEP_SCATTER);
 
         if (teachIrr) {
-            teachIrr = beginTeach(exactCell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, nextTeach);
+            teachIrr = beginTeach(cell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, nextTeach);
         } else if (rideTeach && scattered) {
             nextTeach = TeachSample(teach.slot, teach.cell, 0.0, teach.trans * scatterWeight);
             storeTeach(stride, nextTeach);
         }
-        if (scattered) {
+        ivec2 nextPixel = teachOnly ? NO_PIXEL : pixel;
+        if (scattered && (nextPixel != NO_PIXEL || nextTeach.slot != TEACH_NONE)) {
             PATH_NOTE(pathEvents[pathScatterKind]++);
             nextRay = packContinuationRay(
-                pixel, r.origin, r.dir, r.throughput, r.coneWidth, r.coneSpread, r.seed,
+                nextPixel, r.origin, r.dir, r.throughput, r.coneWidth, r.coneSpread, r.seed,
                 bounceLimit, r.diffuseEvents, r.inMedium, false, false,
                 r.lightCell, sampledLights, nextTeach.slot, r.bsdfPdf, r.remaining - hit.t, 0.0, r.lightLevel
             );
             emitNext = true;
         } else {
-            PATH_NOTE(pathEnd = pathScatterEnd);
+            PATH_NOTE(if (!scattered) pathEnd = pathScatterEnd);
         }
     }
 
@@ -329,7 +331,7 @@ void main() {
         r.diffuseEvents = preDiff;
         r.hop = hop;
         ShadowRay shadow;
-        bool hasShadow = prepareShadowRay(s, readListCell, exactCell, trainSlot, bounceLimit, primarySurface, r, shadow);
+        bool hasShadow = prepareShadowRay(s, cell, trainSlot, bounceLimit, primarySurface, r, shadow);
         STEP_LAP(STEP_PREPARE_RETURN);
         if (hasShadow) {
             vec3 trans = shadowTransmittance(
@@ -346,13 +348,13 @@ void main() {
                     vec3 listHitIrr = shadow.listIrr * trans;
                     if (finiteVec3(listHitIrr)) {
                         stageShadowHit(
-                            exactCell, shadow.listIsListed, shadow.listSlot, shadow.packedLight, shadow.listUnlistedTrain,
+                            cell, shadow.listIsListed, shadow.listSlot, shadow.packedLight, shadow.listUnlistedTrain,
                             luminance(listHitIrr), luminance(shadow.taught * trans)
                         );
                     }
                 }
                 STEP_LAP(STEP_SHADOW_TRAIN);
-                radiance += shadow.unshadowed * trans;
+                if (!teachOnly) radiance += shadow.unshadowed * trans;
             }
         }
         STEP_LAP(STEP_SHADOW_RETURN);
@@ -361,7 +363,7 @@ void main() {
     STEP_LAP(STEP_IDLE);
     PATH_NOTE(if (!emitNext) pathRecord(uint(hop), pathEnd, pathEvents));
     PATH_NOTE(stepLap = clockRealtimeEXT());
-    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
+    if (seenByPixel && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
         && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
         uint idx = accumBaseU32(stride) + linearPixelIndex(pixel, size) * 3u;
         atomicAdd(primaryHitsF[idx], radiance.r);

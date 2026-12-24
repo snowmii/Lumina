@@ -14,6 +14,7 @@ import net.minecraft.server.packs.resources.Resource
 import net.minecraft.server.packs.resources.ResourceManager
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
@@ -36,6 +37,7 @@ object BlockAtlasIngest {
     @Volatile
     private var companionFileIds: Set<Identifier>? = null
     private var animatedBounds = emptyList<IntArray>()
+    private val atlasAnimatedBounds = ConcurrentHashMap<Identifier, List<IntArray>>()
     @Volatile
     var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY; private set
 
@@ -52,6 +54,19 @@ object BlockAtlasIngest {
 
     internal fun animatesPixels(x: Int, y: Int, w: Int, h: Int): Boolean =
         animatedBounds.any { it[0] < x + w && x < it[2] && it[1] < y + h && y < it[3] }
+
+    @JvmStatic
+    fun recordAtlasAnimations(location: Identifier, sprites: List<TextureAtlasSprite>) {
+        val bounds = ArrayList<IntArray>()
+        for (sp in sprites) {
+            if (!sp.isAnimated) continue
+            val c = sp.contents()
+            bounds += intArrayOf(sp.x, sp.y, sp.x + c.width(), sp.y + c.height())
+        }
+        if (bounds.isEmpty()) atlasAnimatedBounds.remove(location) else atlasAnimatedBounds[location] = bounds
+    }
+
+    internal fun atlasAnimatedBounds(location: Identifier): List<IntArray> = atlasAnimatedBounds[location].orEmpty()
 
     internal fun mayHaveCompanion(resources: ResourceManager, id: Identifier): Boolean =
         companionSpriteIds?.let { id in it } ?: (companionResource(
@@ -339,9 +354,9 @@ object BlockAtlasIngest {
                 null,
                 ReliefAnalysis.NONE,
                 null,
-                pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, null, glowsByAlpha),
+                pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, w, h, count, null, glowsByAlpha),
             )
-            val anim = loadAnim(resources, id, h, fh)
+            val anim = loadAnim(resources, id, w, h, fw, fh)
             var maxEm = 0
             for (i in 0..<count) {
                 val x = i % w
@@ -362,7 +377,7 @@ object BlockAtlasIngest {
             val relief = if (nSrc != null && !water) analyzeReliefSurface(s.normal, w, fw, fh) else ReliefAnalysis.NONE
             val authoredGlow = if (maxEm > 0) glowAcrossFrames(s.base, s.weights, w, h, fw, fh) else null
             val pending =
-                if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, h, count, anim, glowsByAlpha, s.material) else null
+                if (maxEm == 0) pendingOf(resources, id, sp, atlasW, atlasH, fw, fh, w, h, count, anim, glowsByAlpha, s.material) else null
             return ScanResult(
                 id,
                 sp,
@@ -386,6 +401,7 @@ object BlockAtlasIngest {
         ah: Int,
         fw: Int,
         fh: Int,
+        w: Int,
         h: Int,
         count: Int,
         anim: AnimationMetadataSection?,
@@ -402,7 +418,7 @@ object BlockAtlasIngest {
                 ax - sp.x,
                 fw,
                 fh,
-                anim ?: loadAnim(res, id, h, fh),
+                anim ?: loadAnim(res, id, w, h, fw, fh),
                 mat?.copyOf(count),
                 glowsByAlpha,
             )
@@ -429,8 +445,8 @@ object BlockAtlasIngest {
         return img.width to img.height
     }
 
-    private fun loadAnim(res: ResourceManager, id: Identifier, h: Int, fh: Int): AnimationMetadataSection? =
-        if (h <= fh) null else res.getResource(conv(id)).orElse(null)?.metadata()?.getSection(AnimationMetadataSection.TYPE)
+    private fun loadAnim(res: ResourceManager, id: Identifier, w: Int, h: Int, fw: Int, fh: Int): AnimationMetadataSection? =
+        if (w <= fw && h <= fh) null else res.getResource(conv(id)).orElse(null)?.metadata()?.getSection(AnimationMetadataSection.TYPE)
             ?.orElse(null)
             ?.let {
                 if (it.interpolatedFrames()) AnimationMetadataSection(
@@ -442,7 +458,7 @@ object BlockAtlasIngest {
                 ) else it
             }
 
-    private fun buildRawMipChain(
+    internal fun buildRawMipChain(
         pixels: IntArray,
         w: Int,
         h: Int,
@@ -454,11 +470,18 @@ object BlockAtlasIngest {
         constant: Boolean,
         water: Boolean,
     ): RawMipChain {
-        val frames = if (fh > 0) h / fh else 1
-        val single =
-            frames <= 1 || constant || (1..<frames).all { f -> (0..<fh).all { y -> (0..<fw).all { x -> pixels[(f * fh + y) * w + x] == pixels[y * w + x] } } }
-        val w0 = if (single) fw else w
-        val h0 = if (single) fh else h
+        val rawCols = if (fw > 0) maxOf(1, w / fw) else 1
+        val rawRows = if (fh > 0) maxOf(1, h / fh) else 1
+        val frames = rawCols * rawRows
+        val single = frames <= 1 || constant || (1..<frames).all { f ->
+            val fx = (f % rawCols) * fw
+            val fy = (f / rawCols) * fh
+            (0..<fh).all { y -> (0..<fw).all { x -> pixels[(fy + y) * w + fx + x] == pixels[y * w + x] } }
+        }
+        val cols = if (single) 1 else rawCols
+        val rows = if (single) 1 else rawRows
+        val w0 = cols * fw
+        val h0 = rows * fh
         val l0 = IntArray(w0 * h0).also { for (y in 0..<h0) pixels.copyInto(it, y * w0, y * w, y * w + w0) }
         if (water && !constant) centerWaterNormalFrames(l0, w0, h0, fw, fh)
         val levels = Array(maxMip + 1) { l0 }
@@ -467,20 +490,29 @@ object BlockAtlasIngest {
         for (lv in 1..maxMip) {
             val src = levels[lv - 1]
             val sw = ws[lv - 1]
-            val sh = hs[lv - 1]
-            val mw = maxOf(1, sw shr 1)
-            val mh = maxOf(1, sh shr 1)
+            val sfw = maxOf(1, fw shr (lv - 1))
+            val sfh = maxOf(1, fh shr (lv - 1))
+            val mfw = maxOf(1, fw shr lv)
+            val mfh = maxOf(1, fh shr lv)
+            val mw = cols * mfw
+            val mh = rows * mfh
             levels[lv] = IntArray(mw * mh).also { out ->
                 if (constant) out.fill(l0[0]) else {
-                    for (y in 0..<mh) for (x in 0..<mw) {
-                        val r0 = (y shl 1) * sw
-                        val r1 = minOf((y shl 1) + 1, sh - 1) * sw
-                        val sx = x shl 1
-                        val sx1 = minOf(sx + 1, sw - 1)
-                        mip[0] = src[r0 + sx]; mip[1] = src[r0 + sx1]; mip[2] = src[r1 + sx]; mip[3] =
-                            src[r1 + sx1]; out[y * mw + x] = materialMipPixel(mip, kind)
+                    for (fr in 0..<rows) for (fc in 0..<cols) {
+                        val sbx = fc * sfw
+                        val sby = fr * sfh
+                        val dbx = fc * mfw
+                        val dby = fr * mfh
+                        for (y in 0..<mfh) for (x in 0..<mfw) {
+                            val r0 = (sby + minOf(y shl 1, sfh - 1)) * sw
+                            val r1 = (sby + minOf((y shl 1) + 1, sfh - 1)) * sw
+                            val sx0 = sbx + minOf(x shl 1, sfw - 1)
+                            val sx1 = sbx + minOf((x shl 1) + 1, sfw - 1)
+                            mip[0] = src[r0 + sx0]; mip[1] = src[r0 + sx1]; mip[2] = src[r1 + sx0]; mip[3] = src[r1 + sx1]
+                            out[(dby + y) * mw + dbx + x] = materialMipPixel(mip, kind)
+                        }
                     }
-                    if (water) centerWaterNormalFrames(out, mw, mh, maxOf(1, fw shr lv), maxOf(1, fh shr lv))
+                    if (water) centerWaterNormalFrames(out, mw, mh, mfw, mfh)
                 }
             }; ws[lv] = mw; hs[lv] = mh
         }

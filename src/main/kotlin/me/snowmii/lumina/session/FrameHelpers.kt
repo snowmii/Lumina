@@ -40,6 +40,22 @@ object LuminaRenderState {
     }
 
     private val state = ThreadLocal.withInitial(::State)
+    @Volatile
+    private var ownLightThread: Thread? = null
+
+    /** While a thing is captured the world gives it no light, so any light it is still drawn with is its own. */
+    @JvmStatic
+    fun seesOnlyOwnLight(): Boolean = ownLightThread === Thread.currentThread()
+
+    fun withOwnLightOnly(only: Boolean, action: () -> Unit) {
+        val before = ownLightThread
+        ownLightThread = if (only) Thread.currentThread() else null
+        try {
+            action()
+        } finally {
+            ownLightThread = before
+        }
+    }
 
     @JvmStatic
     fun buildingForRays(): Boolean = state.get().buildingForRays

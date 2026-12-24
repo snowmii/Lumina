@@ -68,4 +68,10 @@ class EmissiveSpriteRuleTest {
         assertEquals(setOf("fire_0"), glowing[1])
         assertEquals(emptySet(), glowing[2])
     }
+
+    @Test
+    fun aModelThatMarksItsGlowIsTakenAtItsWord() {
+        val bush = StateSprites(true, setOf("bush", "fireflies"), declared = setOf("fireflies"))
+        assertEquals(setOf("fireflies"), resolve(listOf(bush))[0])
+    }
 }

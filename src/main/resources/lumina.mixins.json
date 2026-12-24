@@ -15,6 +15,7 @@
     "level.ProjectionMatrixBufferMixin",
     "level.QuadParticleGroupMixin",
     "level.ScreenshotDisplayMixin",
+    "level.WorldLightMixin",
     "material.AtlasManagerMixin",
     "material.ModelManagerMixin",
     "material.TextureAtlasMixin",

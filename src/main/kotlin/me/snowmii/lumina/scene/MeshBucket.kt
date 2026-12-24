@@ -3,6 +3,8 @@ package me.snowmii.lumina.scene
 import me.snowmii.lumina.scene.terrain.AtlasOpacityRegistry
 import me.snowmii.lumina.scene.terrain.OpacityIndices
 import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import kotlin.math.abs
 
 private val QUAD_CORNERS = intArrayOf(0, 1, 2, 2, 3, 0)
@@ -60,6 +62,35 @@ class MeshBucketBuilder {
     /** Written where the light's number goes later, so triangles stay attributable until lights are numbered. */
     var ownerOrdinal = 0
     val isEmpty: Boolean get() = opaque.isEmpty && nonOpaque.isEmpty
+    val opaqueQuadCount: Int get() = opaque.quadCount
+    val opaqueTriCount: Int get() = opaque.quadCount * 2 + opaque.triCount
+    val nonOpaqueQuadCount: Int get() = nonOpaque.quadCount
+    val nonOpaqueTriCount: Int get() = nonOpaque.quadCount * 2 + nonOpaque.triCount
+    val triangleCount: Int get() = opaqueTriCount + nonOpaqueTriCount
+    val recordCount: Int get() = opaque.quadCount + opaque.triCount + nonOpaque.quadCount + nonOpaque.triCount
+
+    internal fun collectEmitters(
+        collector: EmitterCollector, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)? = null,
+    ) {
+        collector.addRange(opaque.qVerts, opaque.qRecs, 0, 0, opaque.quadCount, true, feature, ownerByOrdinal)
+        collector.addRange(opaque.tVerts, opaque.tRecs, 0, 0, opaque.triCount, false, feature, ownerByOrdinal)
+        collector.addRange(nonOpaque.qVerts, nonOpaque.qRecs, 0, 0, nonOpaque.quadCount, true, feature, ownerByOrdinal)
+        collector.addRange(nonOpaque.tVerts, nonOpaque.tRecs, 0, 0, nonOpaque.triCount, false, feature, ownerByOrdinal)
+    }
+
+    fun writePositions(out: ByteBuffer) {
+        val fb = out.asFloatBuffer()
+        opaque.writePositions(fb)
+        nonOpaque.writePositions(fb)
+        out.position(out.position() + triangleCount * 36)
+    }
+
+    fun writeRecords(out: ByteBuffer) {
+        val ib = out.asIntBuffer()
+        opaque.writeRecords(ib)
+        nonOpaque.writeRecords(ib)
+        out.position(out.position() + recordCount * TriangleRecord.BYTES)
+    }
 
     fun clear() {
         opaque.clear(); nonOpaque.clear()
@@ -213,7 +244,7 @@ class MeshBucketBuilder {
         verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
         nonOpaqueLayer: Boolean, overlayOffset: Float = 0f,
     ) {
-        val (ia, ib, ic) = Triple(a * 3, b * 3, c * 3)
+        val ia = a * 3; val ib = b * 3; val ic = c * 3
         TriangleRecord.geometricNormal(
             verts[ia], verts[ia + 1], verts[ia + 2], verts[ib], verts[ib + 1], verts[ib + 2], verts[ic], verts[ic + 1], verts[ic + 2], normal,
         )
@@ -365,6 +396,16 @@ class MeshBucketBuilder {
             tVerts[vb + 3] = v[b] + dx; tVerts[vb + 4] = v[b + 1] + dy; tVerts[vb + 5] = v[b + 2] + dz
             tVerts[vb + 6] = v[c] + dx; tVerts[vb + 7] = v[c + 1] + dy; tVerts[vb + 8] = v[c + 2] + dz
             triCount++; recs = tRecs; return rb
+        }
+
+        fun writePositions(out: FloatBuffer) {
+            if (quadCount > 0) out.put(qVerts, 0, quadCount * 18)
+            if (triCount > 0) out.put(tVerts, 0, triCount * 9)
+        }
+
+        fun writeRecords(out: IntBuffer) {
+            if (quadCount > 0) out.put(qRecs, 0, quadCount * TriangleRecord.INTS)
+            if (triCount > 0) out.put(tRecs, 0, triCount * TriangleRecord.INTS)
         }
 
         fun copyTo(outV: FloatArray, vOff: Int, outR: IntArray, rOff: Int): Pair<Int, Int> {

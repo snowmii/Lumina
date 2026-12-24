@@ -1,14 +1,19 @@
 package me.snowmii.lumina.scene.terrain
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongIterator
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.scene.LightSink
+import me.snowmii.lumina.scene.SlotRowWriter
 import me.snowmii.lumina.scene.StaticBlas
+import me.snowmii.lumina.scene.TerrainLayout
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.entity.BlockEntity
+import java.nio.ByteBuffer
+import java.util.BitSet
 
 internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?, val blockEntities: List<BlockEntity>)
 
@@ -48,12 +53,12 @@ internal inline fun nearestSections(
     return nearest.copyOf(count)
 }
 
-/** Every section of a loaded column. Its first mesh replaces a proxy box; later meshes replace geometry. */
 class TerrainSections(private val lightSink: LightSink) {
     internal class Section {
         var request = 0L
         var blas: StaticBlas? = null
         var lightBase = 0
+        var slot = NO_SLOT
     }
 
     internal val sections = Long2ObjectOpenHashMap<Section>()
@@ -61,41 +66,66 @@ class TerrainSections(private val lightSink: LightSink) {
     private val unmeshed = LongOpenHashSet()
     private val seen = LongOpenHashSet()
     private val waiting = LongOpenHashSet()
+    private var slotKeys = LongArray(INITIAL_SLOT_CAPACITY)
+    private val slotOccupied = BitSet()
+    private val freeSlots = IntArrayList()
+    private val dirtySlots = BitSet()
     private var nextRequest = 1L
+    var slotCount: Int = 0
+        private set
     var revision: Long = 0L
         private set
+    var topologyRevision: Long = 0L
+        private set
+    var pendingRevision: Long = 0L
+        private set
+    val hasPending: Boolean get() = !seen.isEmpty() || !waiting.isEmpty()
+    val hasProxies: Boolean get() = !unmeshed.isEmpty()
+    val hasDirtySlots: Boolean get() = !dirtySlots.isEmpty
 
     internal fun load(key: Long, onlyAir: Boolean) {
         if (sections.containsKey(key)) return
-        sections.put(key, Section())
+        val section = Section()
+        sections.put(key, section)
         if (onlyAir) return
+        section.slot = allocateSlot(key)
         unmeshed.add(key); waiting.add(key)
-        revision++
+        revision++; pendingRevision++
     }
 
     internal fun remesh(key: Long) {
         if (!sections.containsKey(key)) return
-        waiting.remove(key); seen.add(key)
+        waiting.remove(key)
+        if (seen.add(key)) pendingRevision++
     }
 
-    /** Every mesh made so far, or being made right now, is out of date. Old geometry stays until its new mesh lands. */
     internal fun remeshAll() {
         seen.addAll(builtKeys)
         unmeshed.forEach { if (it !in waiting) seen.add(it) }
+        pendingRevision++
     }
 
     fun markDirty(pos: BlockPos) = sectionsTouchedBy(pos).forEach(::remesh)
 
     internal fun rayHit(key: Long) {
-        if (waiting.remove(key)) seen.add(key)
+        if (waiting.remove(key)) {
+            seen.add(key); pendingRevision++
+        }
+    }
+
+    internal fun rayHitSlot(slot: Int) {
+        if (slot in 0..<slotCount && slotOccupied.get(slot)) rayHit(slotKeys[slot])
     }
 
     internal fun isMeshed(key: Long): Boolean = sections.containsKey(key) && key !in unmeshed
 
-    /** Seen and edited sections first, then the rest; nearest first within each. */
     internal fun nextToMesh(cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean): LongArray {
-        val first = nearestSections(seen.iterator(), cx, cy, cz, limit, eligible)
-        return first + nearestSections(waiting.iterator(), cx, cy, cz, limit - first.size, eligible)
+        if (limit <= 0 || !hasPending) return EMPTY_LONGS
+        val first = if (seen.isEmpty()) EMPTY_LONGS else nearestSections(seen.iterator(), cx, cy, cz, limit, eligible)
+        val remaining = limit - first.size
+        if (remaining <= 0 || waiting.isEmpty()) return first
+        val second = nearestSections(waiting.iterator(), cx, cy, cz, remaining, eligible)
+        return if (first.isEmpty()) second else if (second.isEmpty()) first else first + second
     }
 
     internal fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange): List<StaticBlas> {
@@ -104,9 +134,10 @@ class TerrainSections(private val lightSink: LightSink) {
             val key = SectionPos.asLong(chunk.x(), sy, chunk.z())
             val section = sections.remove(key) ?: continue
             unmeshed.remove(key); seen.remove(key); waiting.remove(key); builtKeys.remove(key)
+            if (section.slot != NO_SLOT) freeSlot(section.slot)
             section.blas?.let { removed += it }
             lightSink.removeTerrainSection(key)
-            revision++
+            revision++; pendingRevision++
         }
         return removed
     }
@@ -123,28 +154,92 @@ class TerrainSections(private val lightSink: LightSink) {
     internal fun install(key: Long, blas: StaticBlas?, lightBase: Int): StaticBlas? {
         val sec = checkNotNull(sections.get(key))
         val old = sec.blas
+        blas?.ownerKey = key
         sec.blas = blas
         sec.lightBase = lightBase
         if (blas != null) builtKeys.add(key) else builtKeys.remove(key)
         unmeshed.remove(key)
-        revision++
+        if (sec.slot == NO_SLOT) {
+            if (blas != null) {
+                sec.slot = allocateSlot(key)
+                revision++
+            }
+        } else {
+            dirtySlots.set(sec.slot)
+            revision++
+        }
         return old
     }
 
-    /** Built geometry sits at new addresses. */
-    internal fun relocated() {
-        revision++
+    internal fun onBlasCompacted(key: Long, blas: StaticBlas) {
+        val sec = sections.get(key) ?: return
+        if (sec.blas === blas && sec.slot != NO_SLOT) dirtySlots.set(sec.slot)
     }
 
-    internal fun proxyKeys(): LongArray = unmeshed.toLongArray()
+    internal fun dirtySlotCount(): Int = dirtySlots.cardinality()
+
+    internal inline fun forEachDirtyRun(action: (firstSlot: Int, count: Int) -> Unit) {
+        var s = dirtySlots.nextSetBit(0)
+        while (s >= 0) {
+            val end = dirtySlots.nextClearBit(s)
+            action(s, end - s)
+            s = dirtySlots.nextSetBit(end)
+        }
+    }
+
+    internal fun clearDirtySlots() = dirtySlots.clear()
+
+    internal fun writeSlotRow(slot: Int, proxyDeviceAddress: Long, out: ByteBuffer) {
+        if (!slotOccupied.get(slot)) {
+            SlotRowWriter.write(out, 0, 0, 0, 0, 0L, 0L, 0, 0, geomCount = 0)
+            return
+        }
+        val key = slotKeys[slot]
+        val bx = SectionPos.sectionToBlockCoord(SectionPos.x(key))
+        val by = SectionPos.sectionToBlockCoord(SectionPos.y(key))
+        val bz = SectionPos.sectionToBlockCoord(SectionPos.z(key))
+        val geomBase = slot * GEOMETRIES_PER_TERRAIN_SLOT
+        val blas = checkNotNull(sections.get(key)).blas
+        if (blas != null) {
+            SlotRowWriter.writeStaticBlas(out, bx, by, bz, TerrainLayout.INSTANCE_MASK_OPAQUE, geomBase, blas)
+        } else {
+            val mask = if (key in unmeshed) TerrainLayout.INSTANCE_MASK_PROXY else 0
+            SlotRowWriter.write(out, bx, by, bz, geomBase or (mask shl 24), proxyDeviceAddress, 0L, 0, 0, geomCount = 0)
+        }
+    }
 
     internal fun clear(): List<StaticBlas> {
         val old = ArrayList<StaticBlas>()
         for (s in sections.values) s.blas?.let { old += it }
         sections.clear()
         unmeshed.clear(); seen.clear(); waiting.clear(); builtKeys.clear()
+        slotOccupied.clear(); freeSlots.clear(); dirtySlots.clear(); slotCount = 0
         lightSink.clearTerrain()
-        revision++
+        revision++; topologyRevision++; pendingRevision++
         return old
+    }
+
+    private fun allocateSlot(key: Long): Int {
+        val slot = if (freeSlots.isEmpty) slotCount++ else freeSlots.popInt()
+        if (slot >= slotKeys.size) slotKeys = slotKeys.copyOf(maxOf(slot + 1, slotKeys.size * 2))
+        slotKeys[slot] = key
+        slotOccupied.set(slot)
+        dirtySlots.set(slot)
+        topologyRevision++
+        return slot
+    }
+
+    private fun freeSlot(slot: Int) {
+        slotOccupied.clear(slot)
+        freeSlots.add(slot)
+        dirtySlots.set(slot)
+        topologyRevision++
+    }
+
+    companion object {
+        internal const val NO_SLOT = -1
+        internal const val GEOMETRIES_PER_TERRAIN_SLOT = 2
+        private const val INITIAL_SLOT_CAPACITY = 256
+        private val EMPTY_LONGS = LongArray(0)
     }
 }

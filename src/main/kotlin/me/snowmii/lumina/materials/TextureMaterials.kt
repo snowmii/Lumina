@@ -33,22 +33,27 @@ internal object TextureMaterials {
                 sprite.contents().width(), sprite.contents().height(),
             )
         }
-        if (regions.isEmpty()) return null
-        val revision = BlockAtlasIngest.revision
-        return {
-            val emission = EmissionTexels(width, height)
-            specs(resources, width, height, regions, emission)?.also {
-                if (BlockAtlasIngest.revision == revision) Emission.setAtlas(emission, location)
-            }
-        }
+        return if (regions.isEmpty()) null else load(resources, location, width, height, regions)
     }
 
     fun of(resources: ResourceManager, id: Identifier, width: Int, height: Int): (() -> List<PatchedTextureSpec>?)? =
         if (width <= 0 || height <= 0 || !BlockAtlasIngest.mayHaveCompanion(resources, id)) null
-        else ({ specs(resources, width, height, listOf(Region(id, 0, 0, width, height)), null) })
+        else load(resources, id, width, height, listOf(Region(id, 0, 0, width, height)))
+
+    private fun load(
+        resources: ResourceManager, location: Identifier, width: Int, height: Int, regions: List<Region>,
+    ): () -> List<PatchedTextureSpec>? {
+        val revision = BlockAtlasIngest.revision
+        return {
+            val emission = EmissionTexels(width, height)
+            specs(resources, width, height, regions, emission)?.also {
+                if (emission.glows && BlockAtlasIngest.revision == revision) Emission.setAtlas(emission, location)
+            }
+        }
+    }
 
     private fun specs(
-        resources: ResourceManager, width: Int, height: Int, regions: List<Region>, emission: EmissionTexels?,
+        resources: ResourceManager, width: Int, height: Int, regions: List<Region>, emission: EmissionTexels,
     ): List<PatchedTextureSpec>? {
         val normals = ArrayList<Rgba8Patch>(regions.size)
         val materials = ArrayList<Rgba8Patch>(regions.size)
@@ -64,26 +69,26 @@ internal object TextureMaterials {
         )
     }
 
-    private fun read(resources: ResourceManager, region: Region, emission: EmissionTexels?): Pair<IntArray, IntArray>? {
+    private fun read(resources: ResourceManager, region: Region, emission: EmissionTexels): Pair<IntArray, IntArray>? {
         val w = region.width
         val h = region.height
-        val base = if (emission == null) null else resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(region.id))
+        val base = resources.getResource(SpriteSource.TEXTURE_ID_CONVERTER.idToFile(region.id))
             .orElse(null)?.open()?.use(NativeImage::read) ?: return null
         base.use {
             val (normal, specular) =
-                BlockAtlasIngest.loadCompanionPair(resources, region.id, base?.width ?: w, base?.height ?: h, w, h)
+                BlockAtlasIngest.loadCompanionPair(resources, region.id, base.width, base.height, w, h)
             normal.use {
                 specular.use {
-                    val alphas = if (emission == null) emptySet() else BlockAtlasIngest.packGlow.alphasOf(resources, region.id)
+                    val alphas = BlockAtlasIngest.packGlow.alphasOf(resources, region.id)
                     val material = IntArray(w * h) { i ->
                         val authored = specular?.get(i % w, i / w) ?: DEFAULT_MATERIAL
-                        if (base != null && base.getPixel(i % w, i / w) ushr 24 in alphas) withEmissionByte(authored, EMISSION_AUTHORED_MAX)
+                        if (base.getPixel(i % w, i / w) ushr 24 in alphas) withEmissionByte(authored, EMISSION_AUTHORED_MAX)
                         else authored
                     }
                     val glows = material.any { emissionByte(it) > 0 }
                     if (normal == null && specular == null && !glows) return null
                     if (!glows) for (i in material.indices) material[i] = unmappedEmissionPixel(material[i])
-                    else if (emission != null && base != null) writeEmissionTexels(
+                    else writeEmissionTexels(
                         emission, region.x, region.y, w, h,
                         ShortArray(w * h) { i ->
                             glowTexel(base.getPixel(i % w, i / w), LabPbrAdapter.emissionStrength(emissionByte(material[i]))).toShort()

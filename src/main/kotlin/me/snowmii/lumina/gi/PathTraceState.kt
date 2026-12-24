@@ -34,8 +34,10 @@ data class PathTraceFrame(
     val cameraOffset: Vector3f, val viewEyeOffset: Vector3f, val sky: SkyLighting,
     val frameIndex: Int, val maxBounces: Int, val blockLightIntensity: Float, val accelMaxDistance: Float,
     val transparentIor: Float, val samplesPerPixel: Int, val russianRoulette: Boolean,
-    val specularReprojection: Matrix4f?, val anchorVersion: Long, val terrainSections: TerrainSections,
-    val lights: SceneLightSink, val featureTextureSize: (Int) -> Int, val closedFeatureTextures: IntArray,
+    val specularReprojection: Matrix4f?, val terrainSections: TerrainSections,
+    val lights: SceneLightSink, val featureTextureSize: (Int) -> Int,
+    val featureTextureAnimates: (Int, Int, Int, Int, Int) -> Boolean,
+    val closedFeatureTextures: IntArray,
     val cameraInWater: Boolean, val mipBias: Float, val rainWetness: Float, val waveTicks: Float,
     val visualRevision: Long, val upscaling: Boolean,
 )
@@ -60,36 +62,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     private var primaryHitBytes = 0L
     private var queueArgsOffset = 0L
     private var queueArgsAddress = 0L
-    private var hasResizePose = false
-    private var resizeSecX = 0
-    private var resizeSecY = 0
-    private var resizeSecZ = 0
-    private var resizeEyeX = 0f
-    private var resizeEyeY = 0f
-    private var resizeEyeZ = 0f
-    private var resizeWidth = 0
-    private var resizeHeight = 0
-    private var resizeProjM11 = 0f
-
-    fun needsWorldGridResize(frame: PathTraceFrame): Boolean {
-        val ex = frame.cameraOffset.x + frame.viewEyeOffset.x
-        val ey = frame.cameraOffset.y + frame.viewEyeOffset.y
-        val ez = frame.cameraOffset.z + frame.viewEyeOffset.z
-        val dx = ex - resizeEyeX
-        val dy = ey - resizeEyeY
-        val dz = ez - resizeEyeZ
-        val m11 = frame.projection.m11()
-        val moved = !hasResizePose || frame.currentSectionX != resizeSecX || frame.currentSectionY != resizeSecY ||
-            frame.currentSectionZ != resizeSecZ || frame.width != resizeWidth || frame.height != resizeHeight ||
-            m11 != resizeProjM11 || dx * dx + dy * dy + dz * dz > RESIZE_EPSILON_SQ
-        if (moved) {
-            hasResizePose = true; resizeSecX = frame.currentSectionX; resizeSecY = frame.currentSectionY; resizeSecZ =
-                frame.currentSectionZ
-            resizeEyeX = ex; resizeEyeY = ey; resizeEyeZ = ez; resizeWidth = frame.width; resizeHeight =
-                frame.height; resizeProjM11 = m11
-        }
-        return moved
-    }
 
     fun primaryHits(width: Int, height: Int): Long {
         val pixels = paddedPixels(width, height)
@@ -134,7 +106,7 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
     }
 
     fun invalidate() {
-        lastSky = null; hasResizePose = false; reference.invalidate(); worldGrid.invalidate(); irradianceCache.invalidate(); neeAtLights?.invalidate()
+        lastSky = null; reference.invalidate(); worldGrid.invalidate(); irradianceCache.invalidate(); neeAtLights?.invalidate()
     }
 
     override fun close() {
@@ -149,7 +121,6 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + 1 + TEACH_COUNT_SLOTS
         private const val INDIRECT_SLOT_BYTES = 16L
         private const val QUEUE_ARGS_BYTES = QUEUE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
-        private const val RESIZE_EPSILON_SQ = 0.02f * 0.02f
         private val QUEUE_RESET =
             ByteBuffer.allocateDirect(QUEUE_ARGS_BYTES.toInt()).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
                 repeat(QUEUE_ARGS_SLOTS) { put(0).put(1).put(1).put(0) }; flip()

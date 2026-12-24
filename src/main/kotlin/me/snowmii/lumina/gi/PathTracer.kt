@@ -38,9 +38,7 @@ import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 
 class PathTracer : AutoCloseable {
     private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
-    private enum class WorldGridPhase(val count: Int) {
-        BUCKETS(SurfaceCells.BUCKETS), RESIZE(SurfaceCells.CELLS), MERGE(SurfaceCells.CELLS), CHECK_LAMPS(SurfaceCells.CELLS), ADOPT(SurfaceCells.CELLS)
-    }
+    private enum class WorldGridPhase { BUCKETS, MERGE, CHECK_LAMPS }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
 
@@ -166,7 +164,7 @@ class PathTracer : AutoCloseable {
         val active = pipelines ?: return skip("pipelines missing")
         if (2L * frame.width.toLong() * frame.height > active.rt.maxDispatchWidth) return skip("exceeds RT dispatch limit")
         val output = pathOutput ?: return skip("output missing")
-        val accel = sceneAccel.bindingsFor(ctx) ?: return skip("acceleration structures not ready")
+        val accel = sceneAccel.bindings() ?: return skip("acceleration structures not ready")
         return runCatching {
             val st = state ?: PathTraceState(ctx).also { state = it }
             val refTarget = LuminaConfig.referenceSamples.takeIf { LuminaConfig.referenceMode }
@@ -212,6 +210,7 @@ class PathTracer : AutoCloseable {
                             cmd, frame.lights, BindlessTextureRegistry.packSize(frame.blockAtlas.getWidth(0), frame.blockAtlas.getHeight(0)),
                             frame.featureTextureSize, frame.closedFeatureTextures,
                             frame.sky.sunIntensity > 0f, frame.sky.moonIntensity > 0f, skyChanged,
+                            frame.featureTextureAnimates,
                         )
                     } ?: st.unusedStorage.handle(),
                 )
@@ -276,12 +275,8 @@ class PathTracer : AutoCloseable {
                 if (lights != null && !refComplete) FrameInstrumentation.gpu(cmd, "lights").use {
                     recordNeeAt(cmd, active, lights, ctx.maxComputeWorkGroupCountX, barrier)
                 }
-                if (!refComplete && !debugView && st.needsWorldGridResize(frame)) FrameInstrumentation.gpu(cmd, "grid-resize").use {
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.RESIZE, barrier)
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.ADOPT, barrier)
-                }
                 if (!refComplete && !debugView && lights?.lampsSwitched == true) FrameInstrumentation.gpu(cmd, "grid-lamps").use {
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.CHECK_LAMPS, barrier)
+                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.CHECK_LAMPS, SurfaceCells.CELLS, indBarrier)
                 }
 
                 if (refComplete) {
@@ -354,8 +349,7 @@ class PathTracer : AutoCloseable {
                     desc.dispatch(cmd, active.specularMotion, frame.width, frame.height); barrier(cmd)
                 }
                 if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "grid-merge").use {
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.BUCKETS, barrier)
-                    runWorldGrid(cmd, desc, active.worldGridResolve, st.worldGrid.frame, WorldGridPhase.MERGE, barrier)
+                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.BUCKETS, SurfaceCells.BUCKETS, indBarrier)
                 }
                 if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
                     desc.dispatchGroups(
@@ -450,15 +444,21 @@ class PathTracer : AutoCloseable {
         }
     }
 
-    private fun runWorldGrid(
+    private fun resolveWorldGrid(
         cmd: VkCommandBuffer,
-        desc: PathTraceDescriptorSet,
-        pipe: ComputePipeline,
-        frame: Int,
-        phase: WorldGridPhase,
+        active: Pipelines,
+        grid: SurfaceCells,
+        gather: WorldGridPhase,
+        gatherCount: Int,
         barrier: (VkCommandBuffer) -> Unit,
     ) {
-        desc.dispatchGroups(cmd, pipe, phase.count / SurfaceCells.GROUP_SIZE, 1, frame, phase.ordinal)
+        val resolve = active.worldGridResolve
+        grid.emptyDirtyQueue(cmd)
+        active.descriptors.dispatchGroups(cmd, resolve, gatherCount / SurfaceCells.GROUP_SIZE, 1, grid.frame, gather.ordinal)
+        barrier(cmd)
+        active.descriptors.dispatchIndirect(
+            cmd, resolve, grid.handle, SurfaceCells.DIRTY_DISPATCH_OFFSET, grid.frame, WorldGridPhase.MERGE.ordinal,
+        )
         barrier(cmd)
     }
 

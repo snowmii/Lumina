@@ -1,5 +1,7 @@
 package me.snowmii.lumina.scene.features
 
+import it.unimi.dsi.fastutil.objects.Reference2BooleanFunction
+import it.unimi.dsi.fastutil.objects.Reference2BooleanOpenHashMap
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.TriangleRecord
@@ -10,10 +12,29 @@ import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.client.resources.model.geometry.ItemQuads
+import net.minecraft.resources.Identifier
+import java.util.BitSet
+import kotlin.math.ceil
 
 /** Local-space quads the GPU poses: per face 4 corner positions, then 4 packed UVs. */
 internal class FeatureShape private constructor(val words: IntArray) {
     val faceCount: Int get() = words.size / FACE_WORDS
+
+    fun uvs(face: Int): FloatArray = FloatArray(CORNERS * 2) { i ->
+        val packed = words[face * FACE_WORDS + POSITION_WORDS + i / 2]
+        if (i % 2 == 0) TriangleRecord.u(packed) else TriangleRecord.v(packed)
+    }
+
+    inline fun forEachCorner(face: Int, action: (x: Float, y: Float, z: Float, u: Float, v: Float) -> Unit) {
+        val base = face * FACE_WORDS
+        for (c in 0..<CORNERS) {
+            val uv = words[base + POSITION_WORDS + c]
+            action(
+                Float.fromBits(words[base + c * 3]), Float.fromBits(words[base + c * 3 + 1]), Float.fromBits(words[base + c * 3 + 2]),
+                TriangleRecord.u(uv), TriangleRecord.v(uv),
+            )
+        }
+    }
 
     companion object {
         private const val CORNERS = 4
@@ -39,6 +60,30 @@ internal class FeatureShape private constructor(val words: IntArray) {
     }
 }
 
+/** Which texels of a texture show anything. */
+internal class DrawnTexels(private val width: Int, private val height: Int, shows: (x: Int, y: Int) -> Boolean) {
+    private val texels = BitSet(width * height).also { for (i in 0..<width * height) if (shows(i % width, i / width)) it.set(i) }
+
+    fun within(uvs: FloatArray): Boolean {
+        val columns = texelRange(uvs, 0, width)
+        return texelRange(uvs, 1, height).any { y ->
+            val next = texels.nextSetBit(y * width + columns.first)
+            next >= 0 && next <= y * width + columns.last
+        }
+    }
+
+    private fun texelRange(uvs: FloatArray, axis: Int, size: Int): IntRange {
+        val ends = (axis..<uvs.size step 2).map { uvs[it] * size }
+        val first = (ends.min() + STORED_UV_ROUNDING * size).toInt().coerceIn(0, size - 1)
+        return first..(ceil(ends.max() - STORED_UV_ROUNDING * size).toInt() - 1).coerceIn(first, size - 1)
+    }
+
+    private companion object {
+        /** Texture coordinates are stored in 16 bits. */
+        const val STORED_UV_ROUNDING = 1f / 0xFFFF
+    }
+}
+
 /** The quads of one item model that share a render type, tint layer and glow. */
 internal class ItemShape(
     private val plain: RenderType, private val glint: RenderType, private val specialGlint: RenderType,
@@ -54,13 +99,25 @@ internal class ItemShape(
 /** Shapes keyed by the vanilla model objects they come from; a resource reload makes new objects. */
 internal class FeatureShapes {
     private val cubes = Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping?, FeatureShape?>>()
+    private val glowing = HashMap<Identifier, Reference2BooleanOpenHashMap<FeatureShape>>()
+    private val drawn = Reference2ObjectOpenHashMap<DrawnTexels, Reference2ObjectOpenHashMap<FeatureShape, IntArray>>()
     private val items = Reference2ObjectOpenHashMap<ItemQuads, List<ItemShape>?>()
 
     fun clear() {
-        cubes.clear(); items.clear()
+        cubes.clear(); forgetMaterials()
     }
 
-    fun forgetItems() = items.clear()
+    fun forgetMaterials() {
+        items.clear(); glowing.clear(); drawn.clear()
+    }
+
+    fun glowsOn(sheet: Identifier, shape: FeatureShape): Boolean =
+        glowing.getOrPut(sheet) { Reference2BooleanOpenHashMap() }.computeIfAbsent(
+            shape, Reference2BooleanFunction { (0..<shape.faceCount).any { Emission.sheetRadiance(sheet, shape.uvs(it)) > 0f } },
+        )
+
+    fun facesDrawnBy(texels: DrawnTexels, shape: FeatureShape): IntArray = drawn.getOrPut(texels) { Reference2ObjectOpenHashMap() }
+        .getOrPut(shape) { (0..<shape.faceCount).filter { texels.within(shape.uvs(it)) }.toIntArray() }
 
     fun cube(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
         val byMapping = cubes.getOrPut(cube) { Reference2ObjectOpenHashMap(1) }

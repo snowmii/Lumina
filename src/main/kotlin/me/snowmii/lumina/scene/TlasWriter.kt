@@ -13,6 +13,7 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.UploadArenas
+import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
 import org.lwjgl.vulkan.VK10
@@ -72,8 +73,16 @@ internal object SlotRowWriter {
     }
 }
 
-/** Frames that agree on this differ only in what their instances contain, which a refit can absorb. */
-internal data class TlasLayout(val terrainRevision: Long, val anchorVersion: Long, val stillFeatures: Int, val movingFeatures: Int)
+internal data class TlasLayout(
+    val terrainTopology: Long,
+    val terrainSlots: Int,
+    val anchorX: Int,
+    val anchorY: Int,
+    val anchorZ: Int,
+    val stillRevision: Long,
+    val stillFeatures: Int,
+    val movingFeatures: Int,
+)
 
 internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
     private val device = context.vkDevice
@@ -100,7 +109,6 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         cmd: VkCommandBuffer, arenas: UploadArenas, layout: TlasLayout,
         terrainRowsAddr: Long, terrainCount: Int, terrainGeomCount: Int,
         featureRowsAddr: Long, featureCount: Int, featureGeomCount: Int,
-        anchorX: Int, anchorY: Int, anchorZ: Int,
     ): Boolean {
         val totalInstances = terrainCount + featureCount
         val totalGeoms = maxOf(1, terrainGeomCount + featureGeomCount)
@@ -109,7 +117,7 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         }
         val flags = AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR or
             AS.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR
-        val refitSource = active?.takeIf { it.layout == layout }?.tlas?.handle() ?: VK10.VK_NULL_HANDLE
+        val refitSource = active?.takeIf { holds(layout) }?.tlas?.handle() ?: VK10.VK_NULL_HANDLE
         val needSizes = tlasSizes(device, totalInstances, flags)
         var pickedIdx = -1
         for (attempt in 0..<RING_SIZE) {
@@ -144,7 +152,7 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
             val push = stack.malloc(PUSH_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(terrainRowsAddr).putLong(featureRowsAddr)
                 .putLong(slot.instances.deviceAddress(device)).putLong(slot.geometry.deviceAddress(device))
-                .putInt(anchorX).putInt(anchorY).putInt(anchorZ)
+                .putInt(layout.anchorX).putInt(layout.anchorY).putInt(layout.anchorZ)
                 .putInt(terrainCount).putInt(featureCount).putInt(terrainGeomCount).flip()
             pipeline.bind(cmd)
             cmd.pushComputeConstants(pipeline.layout, push)
@@ -160,14 +168,20 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         return true
     }
 
+    fun holds(layout: TlasLayout): Boolean = active?.layout == layout
+
+    fun clearActive() {
+        active = null
+    }
+
     fun markSubmitted(token: CompletionToken) {
         active?.token = token
     }
 
     private fun createSlot(totalInstances: Int, totalGeoms: Int, needTlasBytes: Long, flags: Int): Slot {
-        val instCap = maxOf(totalInstances, 256)
-        val geomCap = maxOf(totalGeoms, 512)
-        val tlasBytes = maxOf(needTlasBytes, tlasSizes(device, instCap, flags).structure)
+        val instCap = VulkanMemory.nextPowerOfTwo(maxOf(totalInstances, MIN_INSTANCES).toLong()).toInt()
+        val geomCap = VulkanMemory.nextPowerOfTwo(maxOf(totalGeoms, MIN_GEOMETRIES).toLong()).toInt()
+        val tlasBytes = VulkanMemory.nextPowerOfTwo(maxOf(needTlasBytes, tlasSizes(device, instCap, flags).structure))
         val tlasBuf = DeviceBuffer.createDeviceLocal(
             device,
             tlasBytes,
@@ -202,6 +216,8 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
         const val RING_SIZE = 3
         const val INSTANCE_BYTES = 64L
         const val PUSH_BYTES = 56
+        const val MIN_INSTANCES = 256
+        const val MIN_GEOMETRIES = 512
     }
 }
 
@@ -225,10 +241,6 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
     )
     private val readback = me.snowmii.lumina.vk.pipeline.AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
     val deviceAddress: Long get() = blas.deviceAddress()
-
-    /** The section behind each proxy instance; proxies are the first instances of the TLAS. */
-    var instanceKeys = LongArray(0)
-    private var readbackKeys = LongArray(0)
 
     init {
         val box = BoxBlas(aabbBuf.deviceAddress(device), 24L, AS.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
@@ -265,7 +277,6 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
 
     fun recordReadback(cmd: VkCommandBuffer) {
         if (!readback.beginRecord(REQUEST_BYTES)) return
-        readbackKeys = instanceKeys
         cmd.memoryBarrier(
             context.shaderStages,
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -278,9 +289,13 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
 
     fun markSubmitted(token: CompletionToken) = readback.onSubmitted(token)
 
-    fun drainRequestedKeys(action: (Long) -> Unit) {
-        val hits = BitSet.valueOf(readback.pollIfComplete() ?: return)
-        hits.stream().takeWhile { it < readbackKeys.size }.forEach { action(readbackKeys[it]) }
+    inline fun drainRequestedSlots(action: (Int) -> Unit) {
+        val bits = BitSet.valueOf(readback.pollIfComplete() ?: return)
+        var slot = bits.nextSetBit(0)
+        while (slot >= 0) {
+            action(slot)
+            slot = bits.nextSetBit(slot + 1)
+        }
     }
 
     override fun close() {

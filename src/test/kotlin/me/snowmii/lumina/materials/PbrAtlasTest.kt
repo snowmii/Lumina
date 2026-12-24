@@ -192,4 +192,45 @@ class PbrAtlasTest {
         assertEquals(510, sumX)
         assertEquals(510, sumY)
     }
+
+    @Test
+    fun horizontalStripsAndTinyMultiFrameSpritesDownsamplePerFrameWithoutBleeding() {
+        val framePixels = intArrayOf(
+            0x20103040,
+            0x60507080,
+            0xA090B0C0.toInt(),
+            0xE0D0F020.toInt(),
+        )
+        for ((cols, rows) in listOf(4 to 1, 2 to 2, 1 to 4)) {
+            val fw = 4
+            val fh = 4
+            val w = cols * fw
+            val h = rows * fh
+            val sheet = IntArray(w * h)
+            for (fr in 0..<rows) for (fc in 0..<cols) {
+                val pixel = framePixels[fr * cols + fc]
+                for (y in 0..<fh) for (x in 0..<fw) {
+                    sheet[(fr * fh + y) * w + fc * fw + x] = pixel
+                }
+            }
+            val chain = BlockAtlasIngest.buildRawMipChain(
+                sheet, w, h, fw, fh, maxMip = 4, MaterialMips.LINEAR, IntArray(4), constant = false, water = false,
+            )
+            assertFalse(chain.constant)
+            assertEquals(4, chain.frameCount)
+            for (lv in 0..4) {
+                val mfw = maxOf(1, fw shr lv)
+                val mfh = maxOf(1, fh shr lv)
+                assertEquals(cols * mfw, chain.levelWidths[lv])
+                assertEquals(rows * mfh, chain.levelHeights[lv])
+                val level = chain.levels[lv]
+                for (fr in 0..<rows) for (fc in 0..<cols) {
+                    val expected = framePixels[fr * cols + fc]
+                    for (y in 0..<mfh) for (x in 0..<mfw) {
+                        assertEquals(expected, level[(fr * mfh + y) * chain.levelWidths[lv] + fc * mfw + x])
+                    }
+                }
+            }
+        }
+    }
 }

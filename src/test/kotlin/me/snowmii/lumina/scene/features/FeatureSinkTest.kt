@@ -6,6 +6,7 @@ import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.scene.quads
 import net.minecraft.core.BlockPos
 import net.minecraft.util.LightCoordsUtil
 import org.joml.Quaternionf
@@ -22,10 +23,8 @@ class FeatureSinkTest {
 
     private val corners = listOf(1f to 0f, 1f to 1f, 0f to 1f, 0f to 0f)
     private val beacon = LightOwner(LightOwner.Kind.BLOCK_ENTITY, 7L)
-    private val torchlight = LightCoordsUtil.pack(15, 0)
-
     private fun capture(submit: FeatureSink.() -> Unit): MeshBucket {
-        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon) }
+        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon.kind, beacon.id) }
         FeatureSink().apply { begin(stream); submit(); finish() }
         return stream.builder.build()
     }
@@ -49,20 +48,23 @@ class FeatureSinkTest {
     }
 
     @Test
-    fun torchlightOnAMobDoesNotMakeItGlow() {
-        val mesh = capture { select(FeatureMaterial(1, TriangleRecord.LAYER_SOLID)); quad(-1, torchlight) }
+    fun whatIsDrawnWithItsOwnLightGlowsByThatMuchAndIsALight() {
+        val mesh = capture {
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT))
+            quad(-1, 0); quad(-1, LightCoordsUtil.pack(5, 0), z = 1f); quad(-1, LightCoordsUtil.FULL_BRIGHT, z = 2f)
+        }
         assertEquals(0f, mesh.emission(0))
+        assertEquals(mesh.emission(2) / 3f, mesh.emission(1), mesh.emission(2) * 1e-3f)
+        assertEquals(2, lightsOf(mesh).single().quads.size)
     }
 
     @Test
-    fun onlyFullBrightTextGlowsAndItIsALight() {
+    fun nameTagsAreReadableWithoutGlowing() {
         val mesh = capture {
-            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true)
-            quad(-1, torchlight); quad(-1, LightCoordsUtil.FULL_BRIGHT, z = 1f)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), lightGlows = false)
+            quad(-1, LightCoordsUtil.FULL_BRIGHT)
         }
         assertEquals(0f, mesh.emission(0))
-        assertTrue(mesh.emission(1) > 0f)
-        assertEquals(1, lightsOf(mesh).single().quads.size)
     }
 
     @Test
@@ -82,14 +84,14 @@ class FeatureSinkTest {
     }
 
     private fun lightsOf(mesh: MeshBucket) =
-        SectionEmitters.collect(BlockPos.ZERO) { add(mesh, feature = true, listOf(beacon)) }.lights
+        SectionEmitters.collect(BlockPos.ZERO) { add(mesh, feature = true) { beacon } }.lights
 
     @Test
     fun anOutlineLooksBrightWithoutBeingALight() {
         val mesh = capture {
-            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true, givesLight = false)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), givesLight = false)
             quad(-1, LightCoordsUtil.FULL_BRIGHT)
-            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true, raised = true), fullBrightGlows = true)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true, raised = true))
             quad(-1, LightCoordsUtil.FULL_BRIGHT, z = 1f)
         }
         assertEquals(listOf(true, true), listOf(0, 1).map { mesh.emission(it) > 0f })
@@ -99,7 +101,7 @@ class FeatureSinkTest {
     @Test
     fun aGlowingQuadIsOneFaceHoweverItIsTurnedAndTwoWhenItIsBent() {
         fun faces(turn: Quaternionf, bend: Float = 0f) = capture {
-            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true), fullBrightGlows = true)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT, text = true))
             for ((x, y) in corners) {
                 val at = Vector3f(x + bend * x * y, y, 0f).mul(0.3f).rotate(turn).add(97.3f, -41.7f, 63.1f)
                 addVertex(at.x, at.y, at.z).setColor(-1).setUv(x, 1f - y).setLight(LightCoordsUtil.FULL_BRIGHT)
@@ -110,7 +112,7 @@ class FeatureSinkTest {
     }
 
     private fun beam(scroll: Float, height: Float = 40f, copiesPerBlock: Float = 2.5f): List<SurfaceLight> {
-        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon) }
+        val stream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon.kind, beacon.id) }
         FeatureSink().apply {
             begin(stream)
             litBelow = 32f

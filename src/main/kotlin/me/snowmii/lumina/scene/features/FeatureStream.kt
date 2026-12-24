@@ -39,25 +39,43 @@ internal class FeatureStream(val posesOnGpu: Boolean) {
     val builder = MeshBucketBuilder()
     /** Pushed and falling blocks, in the format of chunk meshes. */
     val blocks = MeshBucketBuilder()
-    val owners = ArrayList<LightOwner>()
+    private var ownerKinds = ByteArray(16)
+    private var ownerIds = LongArray(16)
+    private var ownerCache = arrayOfNulls<LightOwner>(16)
+    private var ownerCount = 0
     val opaque = Placements()
     val nonOpaque = Placements()
     var particleWords = IntArray(0); private set
     var particleCount = 0; private set
 
     fun clear() {
-        builder.clear(); blocks.clear(); owners.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
+        builder.clear(); blocks.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
+        ownerCache.fill(null, 0, ownerCount)
+        ownerCount = 0
     }
 
     /** Whose light the glowing triangles added from here on are. */
-    fun startOwner(owner: LightOwner) {
-        owners += owner
-        builder.ownerOrdinal = owners.size; blocks.ownerOrdinal = owners.size
+    fun startOwner(kind: LightOwner.Kind, id: Long) {
+        val idx = ownerCount++
+        if (ownerKinds.size < ownerCount) {
+            val next = maxOf(ownerCount, ownerKinds.size * 2)
+            ownerKinds = ownerKinds.copyOf(next)
+            ownerIds = ownerIds.copyOf(next)
+            ownerCache = ownerCache.copyOf(next)
+        }
+        ownerKinds[idx] = kind.ordinal.toByte()
+        ownerIds[idx] = id
+        builder.ownerOrdinal = ownerCount; blocks.ownerOrdinal = ownerCount
+    }
+
+    fun ownerAt(ordinal: Int): LightOwner {
+        val idx = ordinal - 1
+        return ownerCache[idx] ?: LightOwner(OWNER_KINDS[ownerKinds[idx].toInt()], ownerIds[idx]).also { ownerCache[idx] = it }
     }
 
     /** Whether what glows from here on is the owner's light, or only looks bright. */
     fun givesLight(gives: Boolean) {
-        builder.ownerOrdinal = if (gives) owners.size else 0
+        builder.ownerOrdinal = if (gives) ownerCount else 0
     }
 
     fun addParticle(
@@ -77,5 +95,6 @@ internal class FeatureStream(val posesOnGpu: Boolean) {
 
     companion object {
         const val PARTICLE_WORDS = 16
+        private val OWNER_KINDS = LightOwner.Kind.entries.toTypedArray()
     }
 }

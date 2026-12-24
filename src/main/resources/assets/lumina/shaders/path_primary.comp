@@ -72,8 +72,7 @@ void main() {
     ContinuationRay bounceRay = emptyContinuationRay();
     bool doShadow = false;
     Surface s;
-    uint readCell = CELL_NONE;
-    uint exactCell = CELL_NONE;
+    uint cell = CELL_NONE;
     bool trainSlot = false;
     bool teachIrr = false;
     int bounceLimit = 0;
@@ -177,17 +176,15 @@ void main() {
                 uint view = debugView();
                 bool debugGridView = view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
                 if (sampledLights || debugGridView) {
-                    uint cellLevel;
-                    exactCell = findCellSlot(cellKeyOf(s.position, s.geometricNormal, ctx.baseConeSpread, cellLevel), trainSlot);
-                    readCell = cellOrNeighbour(exactCell, cellLevel, s.position, s.geometricNormal, ctx.baseConeSpread, true, r.seed);
+                    cell = tileCell(tileOf(s.position, s.geometricNormal, ctx.baseConeSpread), trainSlot);
                 }
-                trainSlot = trainSlot && exactCell != CELL_NONE;
+                trainSlot = trainSlot && cell != CELL_NONE;
                 vec3 outColor = r.throughput * s.emission;
                 if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
-                    outColor = cellIrradiance(exactCell).rgb * INV_PI;
+                    outColor = cellIrradiance(cell).rgb * INV_PI;
                 } else if (view == DEBUG_VIEW_WORLD_GRID) {
-                    if (exactCell != CELL_NONE) {
-                        uint64_t k = worldGridKeys[exactCell];
+                    if (cell != CELL_NONE) {
+                        uint64_t k = worldGridKeys[cell];
                         outColor = unpackUnorm4x8(pcgHash(uint(k) ^ pcgHash(uint(k >> 32)))).rgb;
                     } else {
                         outColor = vec3(0.0);
@@ -202,11 +199,11 @@ void main() {
                     preInMed = r.inMedium;
                     BsdfSample bs;
                     vec3 unusedScatterWeight;
-                    bool scattered = scatter(s, readCell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs, unusedScatterWeight);
+                    bool scattered = scatter(s, cell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs, unusedScatterWeight);
                     bool wantIrr = irradianceCacheEnabled() || view == DEBUG_VIEW_IRRADIANCE_CACHE;
                     TeachSample teach = noTeach();
                     if (wantIrr && trainSlot && bs.diffusePick) {
-                        teachIrr = beginTeach(exactCell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, teach);
+                        teachIrr = beginTeach(cell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, teach);
                     }
                     if (scattered) {
                         trackedSpec = staticSpecDist && !crossed && bs.specular && s.material.roughness < GLOSSY_ROUGHNESS;
@@ -235,7 +232,7 @@ void main() {
                 preInMed, preSeed, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
             );
             ShadowRay shadow;
-            if (prepareShadowRay(s, readCell, exactCell, trainSlot, bounceLimit, true, sr, shadow)) {
+            if (prepareShadowRay(s, cell, trainSlot, bounceLimit, true, sr, shadow)) {
                 shadowJob = packShadowJob(
                     pixel, shadow.origin, shadow.dir, shadow.unshadowed, shadow.dist,
                     shadow.inMedium, shadow.inWater, shadow.distant,

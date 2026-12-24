@@ -176,7 +176,7 @@ class SectionCaptureTest {
                     .setLight(Emission.packVertexLight(LightCoordsUtil.pack(0, 0), glow)).setNormal(0f, 1f, 0f)
                 val moving = target.build()
                 val owner = LightOwner(LightOwner.Kind.BLOCK_ENTITY, block.asLong())
-                SectionEmitters.collect(block) { add(moving, feature = false, listOf(owner)) }
+                SectionEmitters.collect(block) { add(moving, feature = false) { owner } }
                 assertContentEquals(still.records, moving.records)
                 assertEquals(still.vertices[0] + 0.5f, moving.vertices[0], 1e-4f)
             }

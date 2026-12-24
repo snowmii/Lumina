@@ -79,11 +79,6 @@ uint levelAtDistance(float blocks, float pixelSpread) {
     return min(uint(round(log2(max(units, exp2(float(MIN_CELL_LEVEL)))))), MAX_CELL_LEVEL);
 }
 
-ivec3 cellInPlane(uint face) {
-    uint axis = face >> 1u;
-    return ivec3(1) - ivec3(equal(ivec3(axis), ivec3(0, 1, 2)));
-}
-
 bool tileSplitsAt(ivec3 units, uint level, uint face, ivec3 eyeUnit, vec3 eyeFrac, float scaleSq) {
     if (level <= MIN_CELL_LEVEL) return false;
     uint axis = face >> 1u;
@@ -107,10 +102,15 @@ uint leafLevelAt(ivec3 section, ivec3 units, uint face, vec3 at, vec3 eye, float
     return level;
 }
 
-uint64_t cellKeyAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread, out uint level) {
+struct SurfaceTile { ivec3 units; uint face, level; };
+
+SurfaceTile tileAt(ivec3 section, vec3 at, uint face, vec3 eye, float pixelSpread) {
     ivec3 units = section * SECTION_CELL_UNITS + ivec3(floor(at * CELL_UNITS_PER_BLOCK));
-    level = leafLevelAt(section, units, face, at, eye, pixelSpread);
-    return packCellKey(cellCoord(units, level, face), level, face);
+    return SurfaceTile(units, face, leafLevelAt(section, units, face, at, eye, pixelSpread));
+}
+
+uint64_t tileKey(SurfaceTile tile, uint level) {
+    return packCellKey(cellCoord(tile.units, level, tile.face), level, tile.face);
 }
 
 #endif

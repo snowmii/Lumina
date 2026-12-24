@@ -15,10 +15,13 @@ const uint TEACH_CHAIN = 0u, READ = 1u, TEACH_BRIGHT = 2u, TEACH_DIM = 3u, TEACH
 const uint LIGHT_LAMPS = 6u, STRONG_LAMP_OUT = 7u, LEARN_LAMPS = 8u, READ_STRONG = 9u, READ_FAINT = 10u;
 const uint FAINT_LAMPS = CELL_LIGHTS, STRONG_LAMP = AT_FIRST_SURFACE + FAINT_LAMPS;
 
-uint patchCell(uint patchIndex, uint link, bool insert) {
-    uint level;
+SurfaceTile patchTile(uint patchIndex, uint link) {
     vec3 pos = vec3(patchIndex % PATCHES_PER_ROW, link, patchIndex / PATCHES_PER_ROW) * 0.5 + 0.25;
-    return findCellSlot(cellKeyOf(pos, vec3(0.0, 1.0, 0.0), cameraConeSpread(ivec2(1)), level), insert);
+    return tileOf(pos, vec3(0.0, 1.0, 0.0), cameraConeSpread(ivec2(1)));
+}
+
+uint patchCell(uint patchIndex, uint link, bool insert) {
+    return tileCell(patchTile(patchIndex, link), insert);
 }
 
 void setLamps(bool strongLit) {
@@ -71,7 +74,6 @@ void main() {
         report[base] = light.r;
         report[base + 1u] = irradianceKnown(light) ? 1.0 : 0.0;
         report[base + 2u] = cell != CELL_NONE ? 1.0 : 0.0;
-        if (cell != CELL_NONE) touchCell(cell);
         return;
     }
     uint seed = pcgHash(modeAndFrame ^ pcgHash(patchIndex ^ pcgHash(link)));
