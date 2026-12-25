@@ -132,6 +132,8 @@ class SceneAccel internal constructor(
 
     fun markDirty(pos: BlockPos) = sections.markDirty(pos)
     fun blockEntityUpdated(pos: BlockPos) = features.refresh(SectionPos.asLong(pos))
+    fun blockEventReceived(pos: BlockPos) = features.blockEvent(pos)
+    fun entityMutated(entityId: Int) = features.entityMutated(entityId)
 
     /** Runs CPU scene preparation and lands completed background static builds. Returns true if frame-sync GPU work is needed. */
     fun prepareFrame(
@@ -143,13 +145,15 @@ class SceneAccel internal constructor(
         drawn: LevelRenderState?,
         changedTextures: IntArray,
     ): Boolean {
-        val completed = context.completedToken()
-        arenas.reclaim(completed)
-        blasManager.reclaim(completed)
+        FrameInstrumentation.cpu("land-bg").use {
+            val completed = context.completedToken()
+            arenas.reclaim(completed)
+            blasManager.reclaim(completed)
 
-        val completedAsync = context.asyncCompute().pollCompleted()
-        bgArenas.reclaim(completedAsync)
-        landBackground(completedAsync)
+            val completedAsync = context.asyncCompute().pollCompleted()
+            bgArenas.reclaim(completedAsync)
+            landBackground(completedAsync)
+        }
 
         val settings = MeshSettings(reliefMode, Emission.emitterAreaScaling)
         if (settings != meshSettings) {
@@ -269,11 +273,13 @@ class SceneAccel internal constructor(
         if (terrainMeshes.isEmpty() && stillMeshes.isEmpty() && !hasCompactions) return
 
         var bgResult: StaticBlasManager.BackgroundStaticResult? = null
-        val bgToken = context.asyncCompute().submit { cmd ->
-            FrameInstrumentation.gpu(cmd, "accel-bg").use {
-                bgResult = blasManager.recordBackgroundStatic(
-                    cmd, bgArenas, completedAsync, terrainMeshes, stillMeshes, mesher.workerCount,
-                )
+        val bgToken = FrameInstrumentation.cpu("accel-bg").use {
+            context.asyncCompute().submit { cmd ->
+                FrameInstrumentation.gpu(cmd, "accel-bg").use {
+                    bgResult = blasManager.recordBackgroundStatic(
+                        cmd, bgArenas, completedAsync, terrainMeshes, stillMeshes, mesher.workerCount,
+                    )
+                }
             }
         }
         val res = checkNotNull(bgResult)

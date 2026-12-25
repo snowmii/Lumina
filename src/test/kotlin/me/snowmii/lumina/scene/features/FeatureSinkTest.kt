@@ -211,4 +211,49 @@ class FeatureSinkTest {
         for (i in cpuLight.faces.floats.indices) assertEquals(cpuLight.faces.floats[i], gpuLight.faces.floats[i], 1e-5f)
         assertEquals(1, gpuStream.nonOpaque.words[14] ushr 16)
     }
+
+    @Test
+    fun overlaidBoxesStayOnGpuPosingWithMatchingLayerLiftAndEmitterPosition() {
+        val shape = checkNotNull(FeatureShape.of(1) { _, c, put ->
+            val (x, y) = corners[c]
+            put(x, y, 0f, x, 1f - y)
+        })
+        val m = Matrix4f().translation(2f, -1f, 3f).rotateZYX(0.3f, -0.7f, 0.5f)
+        val expected = Matrix4f().translation(2f, -1f, 3f).rotate(Quaternionf().rotationZYX(0.3f, -0.7f, 0.5f))
+        assertTrue(m.equals(expected, 1e-6f))
+
+        val mat = FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT)
+        val boundsHash = SurfaceLayers.hashBounds(0f, 0f, 0f, 1f, 1f, 0f)
+        val cpuStream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon.kind, beacon.id) }
+        FeatureSink().apply {
+            begin(cpuStream)
+            select(mat, emission = 4f)
+            startBox(boundsHash, m); face(shape, 0, m, 0, -1)
+            startBox(boundsHash, m); face(shape, 0, m, 0, -1)
+            finish()
+        }
+        val gpuStream = FeatureStream(posesOnGpu = true).apply { startOwner(beacon.kind, beacon.id) }
+        FeatureSink().apply {
+            begin(gpuStream)
+            select(mat, emission = 4f)
+            startBox(boundsHash, m)
+            assertTrue(posesOnGpu)
+            place(shape, m, -1)
+            startBox(boundsHash, m)
+            assertTrue(posesOnGpu)
+            place(shape, m, -1)
+            finish()
+        }
+        assertEquals(0f, Float.fromBits(gpuStream.nonOpaque.words[15]))
+        assertEquals(SurfaceLayers.STEP, Float.fromBits(gpuStream.nonOpaque.words[Placements.WORDS + 15]))
+
+        val cpuLight = SectionEmitters.collect(BlockPos.ZERO) {
+            cpuStream.builder.collectEmitters(this, feature = true, cpuStream::ownerAt)
+        }.lights.single()
+        val gpuLight = SectionEmitters.collect(BlockPos.ZERO) {
+            addPlacements(gpuStream.nonOpaque, gpuStream::ownerAt)
+        }.lights.single()
+        assertEquals(cpuLight.faces.count, gpuLight.faces.count)
+        for (i in cpuLight.faces.floats.indices) assertEquals(cpuLight.faces.floats[i], gpuLight.faces.floats[i], 1e-5f)
+    }
 }

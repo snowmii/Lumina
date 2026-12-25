@@ -77,13 +77,14 @@ internal class FeatureSink : VertexConsumer {
     /** Where the drawn coordinates start from. */
     val origin = Vector3f()
     private val moved = Matrix4f()
+    private val layers = SurfaceLayers()
     private var alreadyThere = false
     /** Surfaces already drawn in the same place, which the next ones must cover. */
     private var layersBelow = 0
 
     fun begin(target: FeatureStream) {
         stream = target; material = null; corners = 0; openVertex = false; reverseStrip = false; quadRadiance = null; quadEmission = 0f
-        litBelow = Float.POSITIVE_INFINITY; origin.zero()
+        litBelow = Float.POSITIVE_INFINITY; origin.zero(); layers.clear()
     }
 
     /** What [draw] draws is in the scene already, so it is only remembered as lying below whatever comes next. */
@@ -117,11 +118,11 @@ internal class FeatureSink : VertexConsumer {
         get() = checkNotNull(stream).posesOnGpu
 
     val posesOnGpu: Boolean
-        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && drawnTexels == null && layersBelow == 0
+        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && drawnTexels == null
 
-    fun startBox(bounds: FloatArray, matrix: Matrix4fc) {
+    fun startBox(boundsHash: Long, matrix: Matrix4fc) {
         finish()
-        layersBelow = checkNotNull(stream).builder.layers.below(bounds, matrix)
+        layersBelow = layers.below(boundsHash, matrix)
     }
 
     val glowSheet: Identifier?
@@ -142,7 +143,8 @@ internal class FeatureSink : VertexConsumer {
         val target = if (m.isOpaque(alpha)) st.opaque else st.nonOpaque
         val em = glow()
         val emWord = if (em > 0f) TriangleRecord.packEmission(em) or ((st.builder.ownerOrdinal and 0xFFFF) shl 16) else 0
-        val liftBits = if (m.raised) SurfaceLayers.STEP.toRawBits() else 0
+        val lift = layersBelow(m) * SurfaceLayers.STEP
+        val liftBits = if (lift != 0f) lift.toRawBits() else 0
         target.add(shape, moved.translation(origin).mul(matrix), m.flags(alpha, em > 0f), ARGB.toABGR(color), emWord, liftBits)
     }
 
@@ -226,7 +228,7 @@ internal class FeatureSink : VertexConsumer {
 
     private fun quad() {
         val darkens = checkNotNull(material).darkens
-        if (bakedQuad || darkens) layersBelow = checkNotNull(stream).builder.layers.below(positions)
+        if (bakedQuad || darkens) layersBelow = layers.below(positions)
         if (alreadyThere) return
         if (darkens) useFirstTile()
         val color = colors[0]

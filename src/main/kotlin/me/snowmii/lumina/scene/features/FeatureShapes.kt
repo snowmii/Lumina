@@ -161,16 +161,19 @@ internal class ItemShape(
     }
 }
 
+internal class CubeInfo(val boundsHash: Long, val shape: FeatureShape?)
+
 /** Shapes keyed by the vanilla model objects they come from; a resource reload makes new objects. */
 internal class FeatureShapes {
-    private val cubes = Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping?, FeatureShape?>>()
+    private val cubeInfos = Reference2ObjectOpenHashMap<ModelPart.Cube, CubeInfo>()
+    private val mappedCubes = Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping, Any>>()
     private val glowing = HashMap<Identifier, Reference2BooleanOpenHashMap<FeatureShape>>()
     private val drawn = Reference2ObjectOpenHashMap<DrawnTexels, Reference2ObjectOpenHashMap<FeatureShape, IntArray>>()
-    private val items = Reference2ObjectOpenHashMap<ItemQuads, List<ItemShape>?>()
-    private val bounds = Reference2ObjectOpenHashMap<ModelPart.Cube, FloatArray>()
+    private val items = Reference2ObjectOpenHashMap<ItemQuads, Any>()
+    private val childrenCache = Reference2ObjectOpenHashMap<ModelPart, Array<ModelPart>>()
 
     fun clear() {
-        cubes.clear(); bounds.clear(); forgetMaterials()
+        cubeInfos.clear(); mappedCubes.clear(); childrenCache.clear(); forgetMaterials()
     }
 
     fun forgetMaterials() {
@@ -185,35 +188,59 @@ internal class FeatureShapes {
     fun facesDrawnBy(texels: DrawnTexels, shape: FeatureShape): IntArray = drawn.getOrPut(texels) { Reference2ObjectOpenHashMap() }
         .getOrPut(shape) { (0..<shape.faceCount).filter { texels.within(shape.uvs(it)) }.toIntArray() }
 
-    fun boundsOf(cube: ModelPart.Cube): FloatArray = bounds.getOrPut(cube) {
-        FloatArray(6) { side ->
-            val along = cube.polygons.flatMap { it.vertices().asList() }.map {
-                when (side % 3) {
-                    0 -> it.worldX()
-                    1 -> it.worldY()
-                    else -> it.worldZ()
-                }
+    fun childrenOf(part: ModelPart): Array<ModelPart> = childrenCache[part] ?: run {
+        val values = part.children.values
+        val arr = if (values.isEmpty()) EMPTY_PARTS else values.toTypedArray()
+        childrenCache[part] = arr
+        arr
+    }
+
+    fun cubeInfo(cube: ModelPart.Cube): CubeInfo = cubeInfos[cube] ?: run {
+        var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
+        for (poly in cube.polygons) {
+            for (v in poly.vertices()) {
+                val x = v.worldX(); val y = v.worldY(); val z = v.worldZ()
+                if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z
+                if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z
             }
-            if (side < 3) along.min() else along.max()
         }
+        val info = CubeInfo(SurfaceLayers.hashBounds(minX, minY, minZ, maxX, maxY, maxZ), buildCubeShape(cube, null))
+        cubeInfos[cube] = info
+        info
     }
 
     fun cube(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
-        val byMapping = cubes.getOrPut(cube) { Reference2ObjectOpenHashMap(1) }
-        if (byMapping.containsKey(mapping)) return byMapping[mapping]
-        val faces = cube.polygons
-        val shape = if (cube.javaClass != ModelPart.Cube::class.java || faces.any { it.vertices().size != 4 }) null
-        else FeatureShape.of(faces.size) { face, corner, put ->
-            val v = faces[face].vertices()[corner]
-            put(v.worldX(), v.worldY(), v.worldZ(), mapping?.getU(v.u()) ?: v.u(), mapping?.getV(v.v()) ?: v.v())
-        }
-        byMapping[mapping] = shape
+        if (mapping == null) return cubeInfo(cube).shape
+        val byMapping = mappedCubes[cube] ?: Reference2ObjectOpenHashMap<UvMapping, Any>(1).also { mappedCubes[cube] = it }
+        val cached = byMapping[mapping]
+        if (cached != null) return if (cached === NO_SHAPE) null else cached as FeatureShape
+        val shape = buildCubeShape(cube, mapping)
+        byMapping[mapping] = shape ?: NO_SHAPE
         return shape
     }
 
+    private fun buildCubeShape(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
+        val faces = cube.polygons
+        if (cube.javaClass != ModelPart.Cube::class.java || faces.any { it.vertices().size != 4 }) return null
+        return FeatureShape.of(faces.size) { face, corner, put ->
+            val v = faces[face].vertices()[corner]
+            put(v.worldX(), v.worldY(), v.worldZ(), mapping?.getU(v.u()) ?: v.u(), mapping?.getV(v.v()) ?: v.v())
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
     fun item(quads: ItemQuads): List<ItemShape>? {
-        if (!items.containsKey(quads)) items[quads] = group(quads)
-        return items[quads]
+        val cached = items[quads]
+        if (cached != null) return if (cached === NO_SHAPE) null else cached as List<ItemShape>
+        val built = group(quads)
+        items[quads] = built ?: NO_SHAPE
+        return built
+    }
+
+    private companion object {
+        val NO_SHAPE = Any()
+        val EMPTY_PARTS = emptyArray<ModelPart>()
     }
 
     private data class ItemKey(

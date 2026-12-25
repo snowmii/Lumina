@@ -13,6 +13,7 @@ import me.snowmii.lumina.frame.TracedLevelRenderer;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.render.GuiRenderer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -61,11 +62,18 @@ public abstract class GameRendererMixin {
         Lumina.session.renderWorldIfNeeded();
     }
 
+    @WrapOperation(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V"))
+    private void lumina$timeGui(GuiRenderer gui, Operation<Void> original) {
+        try (var ignored = FrameInstrumentation.cpu("gui")) { original.call(gui); }
+    }
+
     @Inject(method = "renderLevel", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/GameRenderer;render3dHud(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V"))
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
-        var target = ((GameRenderer) (Object) this).mainRenderTarget();
-        Lumina.session.clearMainIfWorldLinear(target);
-        if (Lumina.session.skipsWorldRaster()) ((TracedLevelRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
+        try (var ignored = FrameInstrumentation.cpu("overlays")) {
+            var target = ((GameRenderer) (Object) this).mainRenderTarget();
+            Lumina.session.clearMainIfWorldLinear(target);
+            if (Lumina.session.skipsWorldRaster()) ((TracedLevelRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
+        }
     }
 }

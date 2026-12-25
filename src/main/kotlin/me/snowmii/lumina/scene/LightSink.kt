@@ -337,6 +337,7 @@ internal class EmitterCollector {
             val m00 = Float.fromBits(w[base]); val m01 = Float.fromBits(w[base + 1]); val m02 = Float.fromBits(w[base + 2]); val tx = Float.fromBits(w[base + 3])
             val m10 = Float.fromBits(w[base + 4]); val m11 = Float.fromBits(w[base + 5]); val m12 = Float.fromBits(w[base + 6]); val ty = Float.fromBits(w[base + 7])
             val m20 = Float.fromBits(w[base + 8]); val m21 = Float.fromBits(w[base + 9]); val m22 = Float.fromBits(w[base + 10]); val tz = Float.fromBits(w[base + 11])
+            val lift = Float.fromBits(w[base + 15])
             val lf = local.floats
             val lLone = local.lone
             val lTiles = local.tiles
@@ -347,9 +348,6 @@ internal class EmitterCollector {
                 val lox = lf[fo]; val loy = lf[fo + 1]; val loz = lf[fo + 2]
                 val le1x = lf[fo + 3]; val le1y = lf[fo + 4]; val le1z = lf[fo + 5]
                 val le2x = lf[fo + 6]; val le2y = lf[fo + 7]; val le2z = lf[fo + 8]
-                val ox = m00 * lox + m01 * loy + m02 * loz + tx
-                val oy = m10 * lox + m11 * loy + m12 * loz + ty
-                val oz = m20 * lox + m21 * loy + m22 * loz + tz
                 val e1x = m00 * le1x + m01 * le1y + m02 * le1z
                 val e1y = m10 * le1x + m11 * le1y + m12 * le1z
                 val e1z = m20 * le1x + m21 * le1y + m22 * le1z
@@ -361,9 +359,12 @@ internal class EmitterCollector {
                 val nz = e1x * e2y - e1y * e2x
                 val area = sqrt(nx * nx + ny * ny + nz * nz)
                 if (!(area > 0f) || !area.isFinite()) continue
+                val invLen = 1f / area
+                val ox = m00 * lox + m01 * loy + m02 * loz + tx + nx * invLen * lift
+                val oy = m10 * lox + m11 * loy + m12 * loz + ty + ny * invLen * lift
+                val oz = m20 * lox + m21 * loy + m22 * loz + tz + nz * invLen * lift
                 val isLone = lLone[f]
                 val g = group ?: run {
-                    val invLen = 1f / area
                     val s = if (isLone) 1f / 3f else 0.5f
                     val bx = anchorX + floor(ox + (e1x + e2x) * s - nx * invLen * (1f / 32f)).toInt()
                     val by = anchorY + floor(oy + (e1y + e2y) * s - ny * invLen * (1f / 32f)).toInt()

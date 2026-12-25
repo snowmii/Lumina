@@ -1,7 +1,6 @@
 package me.snowmii.lumina.scene
 
 import it.unimi.dsi.fastutil.HashCommon
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import org.joml.Matrix4fc
 
 /**
@@ -9,9 +8,23 @@ import org.joml.Matrix4fc
  * there, but a ray meets both at once, so every surface is lifted by one [STEP] for each one already drawn in its place.
  */
 internal class SurfaceLayers {
-    private val drawn = Long2IntOpenHashMap()
+    private var keys = LongArray(INITIAL_CAPACITY)
+    private var counts = IntArray(INITIAL_CAPACITY)
+    private var stamps = IntArray(INITIAL_CAPACITY)
+    private var mask = INITIAL_CAPACITY - 1
+    private var size = 0
+    private var threshold = (INITIAL_CAPACITY * 3) ushr 2
+    private var generation = 1
 
-    fun clear() = drawn.clear()
+    fun clear() {
+        if (size == 0) return
+        size = 0
+        generation++
+        if (generation == 0) {
+            stamps.fill(0)
+            generation = 1
+        }
+    }
 
     /** How many quads already have these corners and face this way, whichever corner they start from. */
     fun below(corners: FloatArray): Int {
@@ -19,17 +32,65 @@ internal class SurfaceLayers {
         for (corner in 1..<CORNERS) if (precedes(corners, corner, first)) first = corner
         var place = 0L
         for (i in 0..<CORNERS * 3) place = mix(place, corners[(first * 3 + i) % (CORNERS * 3)])
-        return drawn.addTo(place, 1)
+        return increment(place)
     }
 
     /** How many boxes with these [bounds] already stand where [m] puts this one. */
-    fun below(bounds: FloatArray, m: Matrix4fc): Int {
-        var place = 1L
-        for (bound in bounds) place = mix(place, bound)
+    fun below(bounds: FloatArray, m: Matrix4fc): Int =
+        below(hashBounds(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]), m)
+
+    fun below(boundsHash: Long, m: Matrix4fc): Int {
+        var place = boundsHash
         place = mix(mix(mix(mix(place, m.m00()), m.m01()), m.m02()), m.m10())
         place = mix(mix(mix(mix(place, m.m11()), m.m12()), m.m20()), m.m21())
         place = mix(mix(mix(mix(place, m.m22()), m.m30()), m.m31()), m.m32())
-        return drawn.addTo(place, 1)
+        return increment(place)
+    }
+
+    private fun increment(key: Long): Int {
+        val g = generation
+        var slot = key.toInt() and mask
+        while (true) {
+            if (stamps[slot] != g) {
+                stamps[slot] = g
+                keys[slot] = key
+                counts[slot] = 1
+                if (++size >= threshold) grow()
+                return 0
+            }
+            if (keys[slot] == key) {
+                val prev = counts[slot]
+                counts[slot] = prev + 1
+                return prev
+            }
+            slot = (slot + 1) and mask
+        }
+    }
+
+    private fun grow() {
+        val oldKeys = keys
+        val oldCounts = counts
+        val oldStamps = stamps
+        val g = generation
+        val nextCap = oldKeys.size shl 1
+        val nextKeys = LongArray(nextCap)
+        val nextCounts = IntArray(nextCap)
+        val nextStamps = IntArray(nextCap)
+        val nextMask = nextCap - 1
+        for (i in oldKeys.indices) {
+            if (oldStamps[i] != g) continue
+            val k = oldKeys[i]
+            var slot = k.toInt() and nextMask
+            while (nextStamps[slot] == g) slot = (slot + 1) and nextMask
+            nextStamps[slot] = g
+            nextKeys[slot] = k
+            nextCounts[slot] = oldCounts[i]
+        }
+        keys = nextKeys
+        counts = nextCounts
+        stamps = nextStamps
+        mask = nextMask
+        threshold = (nextCap * 3) ushr 2
     }
 
     private fun precedes(corners: FloatArray, a: Int, b: Int): Boolean {
@@ -40,11 +101,15 @@ internal class SurfaceLayers {
         return false
     }
 
-    /** Adding zero makes both zeros the same. */
-    private fun mix(place: Long, value: Float) = HashCommon.mix(place * 31 + (value + 0f).toRawBits())
-
     companion object {
         const val STEP = 2e-4f
         private const val CORNERS = 4
+        private const val INITIAL_CAPACITY = 32
+
+        /** Adding zero makes both zeros the same. */
+        private fun mix(place: Long, value: Float) = HashCommon.mix(place * 31 + (value + 0f).toRawBits())
+
+        fun hashBounds(minX: Float, minY: Float, minZ: Float, maxX: Float, maxY: Float, maxZ: Float): Long =
+            mix(mix(mix(mix(mix(mix(1L, minX), minY), minZ), maxX), maxY), maxZ)
     }
 }

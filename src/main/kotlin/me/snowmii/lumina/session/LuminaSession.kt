@@ -301,6 +301,14 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         sceneAccel?.blockEntityUpdated(pos)
     }
 
+    fun blockEventReceived(pos: BlockPos) {
+        sceneAccel?.blockEventReceived(pos)
+    }
+
+    fun entityMutated(entityId: Int) {
+        sceneAccel?.entityMutated(entityId)
+    }
+
     fun dropUnloadedColumns(level: ClientLevel) {
         sceneAccel?.dropUnloadedColumns(level)
     }
@@ -402,9 +410,11 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         var updated: SceneAccel.Bindings? = null
         FrameInstrumentation.cpu("accel").use {
             if (accel.prepareFrame(level, cameraPos, compiler, renderDist, LuminaConfig.reliefMode, drawn, closed + loaded)) {
-                val frameToken = ctx.submitAheadOfFrame { cmd ->
-                    FrameInstrumentation.gpu(cmd, "accel-async").use {
-                        updated = accel.recordFrameSync(cmd)
+                val frameToken = FrameInstrumentation.cpu("accel-sync").use {
+                    ctx.submitAheadOfFrame { cmd ->
+                        FrameInstrumentation.gpu(cmd, "accel-async").use {
+                            updated = accel.recordFrameSync(cmd)
+                        }
                     }
                 }
                 accel.sealFrame(frameToken)

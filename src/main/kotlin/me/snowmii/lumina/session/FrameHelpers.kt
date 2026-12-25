@@ -49,13 +49,26 @@ object LuminaRenderState {
     fun seesOnlyOwnLight(): Boolean = ownLightThread === Thread.currentThread()
 
     @JvmStatic
-    fun <T> withOwnLightOnly(only: Boolean, action: () -> T): T {
+    fun <T> withOwnLightOnly(only: Boolean, action: () -> T): T = runWithOwnLightOnly(only, action)
+
+    @PublishedApi
+    internal fun enterOwnLightOnly(only: Boolean): Thread? {
         val before = ownLightThread
         ownLightThread = if (only) Thread.currentThread() else null
+        return before
+    }
+
+    @PublishedApi
+    internal fun exitOwnLightOnly(before: Thread?) {
+        ownLightThread = before
+    }
+
+    inline fun <T> runWithOwnLightOnly(only: Boolean, action: () -> T): T {
+        val before = enterOwnLightOnly(only)
         return try {
             action()
         } finally {
-            ownLightThread = before
+            exitOwnLightOnly(before)
         }
     }
 

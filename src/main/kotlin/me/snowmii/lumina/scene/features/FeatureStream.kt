@@ -37,6 +37,33 @@ internal class Placements {
         words[at] = (words[at] and 0xFFFF) or ((ordinal and 0xFFFF) shl 16)
     }
 
+    fun copyFrom(other: Placements) {
+        val count = other.shapes.size
+        val needed = count * WORDS
+        if (words.size < needed) words = IntArray(maxOf(needed, words.size * 2))
+        if (needed > 0) System.arraycopy(other.words, 0, words, 0, needed)
+        shapes.clear()
+        if (count > 0) shapes.addAll(other.shapes)
+        faces = other.faces
+    }
+
+    fun appendFrom(other: Placements, ownerOrdinalOverride: Int) {
+        val count = other.shapes.size
+        if (count == 0) return
+        val base = shapes.size * WORDS
+        val add = count * WORDS
+        if (words.size < base + add) words = words.copyOf(maxOf(base + add, words.size * 2))
+        System.arraycopy(other.words, 0, words, base, add)
+        val shifted = (ownerOrdinalOverride and 0xFFFF) shl 16
+        for (i in 0..<count) {
+            val emIdx = base + i * WORDS + 14
+            val w = words[emIdx]
+            if ((w ushr 16) != 0) words[emIdx] = (w and 0xFFFF) or shifted
+        }
+        shapes.addAll(other.shapes)
+        faces += other.faces
+    }
+
     private fun row(at: Int, x: Float, y: Float, z: Float, w: Float) {
         words[at] = x.toRawBits(); words[at + 1] = y.toRawBits(); words[at + 2] = z.toRawBits(); words[at + 3] = w.toRawBits()
     }
@@ -64,6 +91,15 @@ internal class FeatureStream(val posesOnGpu: Boolean) {
         builder.clear(); blocks.clear(); opaque.clear(); nonOpaque.clear(); particleCount = 0
         ownerCache.fill(null, 0, ownerCount)
         ownerCount = 0
+    }
+
+    fun appendFrom(other: FeatureStream, kind: LightOwner.Kind, ownerId: Long) {
+        startOwner(kind, ownerId)
+        val ord = ownerCount
+        opaque.appendFrom(other.opaque, ord)
+        nonOpaque.appendFrom(other.nonOpaque, ord)
+        if (!other.builder.isEmpty) builder.appendFrom(other.builder, ord)
+        if (!other.blocks.isEmpty) blocks.appendFrom(other.blocks, ord)
     }
 
     /** Whose light the glowing triangles added from here on are. */
