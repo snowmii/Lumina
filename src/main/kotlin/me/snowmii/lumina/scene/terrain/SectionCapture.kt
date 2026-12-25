@@ -4,14 +4,18 @@ import com.mojang.blaze3d.vertex.VertexSorting
 import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.materials.RELIEF_NONE
 import me.snowmii.lumina.materials.RELIEF_SHARP
 import me.snowmii.lumina.materials.RELIEF_SMOOTH
 import me.snowmii.lumina.materials.ReliefSpriteTable
+import me.snowmii.lumina.scene.EmitterCollector
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import me.snowmii.lumina.scene.SectionEmitters
+import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.scene.UnseenLamp
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -28,6 +32,7 @@ import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.biome.Biome
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.lighting.LightEngine
@@ -54,6 +59,7 @@ internal class CaptureScratch {
     val verts = FloatArray(12)
     val uvs = FloatArray(8)
     val builder = MeshBucketBuilder()
+    val emitterCollector = EmitterCollector()
     val localVerts = FloatArray(12)
     val normal = FloatArray(3)
     val owner = BlockPos.MutableBlockPos()
@@ -136,7 +142,8 @@ internal class LevelRain(private val level: Level) : RainProbe {
 
 internal object SectionCapture {
     private const val FACE_PROBE = 1f / 32f
-    private const val OVERLAY_OFFSET = 2e-4f
+    /** Reaches past the rounding of a corner, but not across the gap between lichen and the block it grows on. */
+    private val OWNER_PROBE = 16 * Math.ulp(SectionPos.SECTION_SIZE.toFloat())
     private const val RAIN_DRIFT_BLOCKS = 8f
     private const val FULL_REACH = 15
     private const val REACH_BITS = 4
@@ -193,8 +200,22 @@ internal object SectionCapture {
             }
         }
         val bucket = builder.build(opacityRegistry)
-        val emitters = SectionEmitters.collect(origin) { add(bucket, feature = false) }
-        return SectionBuildPacket(key, request, bucket, emitters)
+        val emitters = scratch.emitterCollector.collect(origin) { add(bucket, feature = false) }
+        val unseen = unseenLamps(region, origin, results.blockEntities)
+        return SectionBuildPacket(key, request, bucket, if (unseen.isEmpty()) emitters else SectionEmitters(emitters.lights + unseen))
+    }
+
+    /** What a block entity in [drawn] shows of its light is up to its own model. */
+    private fun unseenLamps(region: BlockGetter, origin: BlockPos, drawn: List<BlockEntity>): List<SurfaceLight> {
+        val lamps = ArrayList<SurfaceLight>(0)
+        val far = SectionPos.SECTION_SIZE - 1
+        for (pos in BlockPos.betweenClosed(origin, origin.offset(far, far, far))) {
+            val state = region.getBlockState(pos)
+            if (state.lightEmission > 0 && !EmissiveSprites.showsLight(state) && drawn.none { it.blockPos == pos }) {
+                lamps += UnseenLamp.at(pos, state.lightEmission)
+            }
+        }
+        return lamps
     }
 
     /** Takes the quad in [scratch], its corners relative to [origin]. A [pose] moves it after its surroundings are read. */
@@ -206,23 +227,26 @@ internal object SectionCapture {
         val normal = scratch.normal
         val owner = scratch.owner
         val front = scratch.front
-        val triLayer = when (layer) {
-            ChunkSectionLayer.TRANSLUCENT -> TriangleRecord.LAYER_TRANSLUCENT
-            ChunkSectionLayer.CUTOUT -> TriangleRecord.LAYER_CUTOUT
-            else -> TriangleRecord.LAYER_SOLID
-        }
         val cx = (verts[0] + verts[3] + verts[6] + verts[9]) * 0.25f
         val cy = (verts[1] + verts[4] + verts[7] + verts[10]) * 0.25f
         val cz = (verts[2] + verts[5] + verts[8] + verts[11]) * 0.25f
         TriangleRecord.geometricNormal(
             verts[0], verts[1], verts[2], verts[3], verts[4], verts[5], verts[6], verts[7], verts[8], normal,
         )
-        val px = normal[0] * FACE_PROBE
-        val py = normal[1] * FACE_PROBE
-        val pz = normal[2] * FACE_PROBE
-        owner.set(origin.x + floor(cx - px).toInt(), origin.y + floor(cy - py).toInt(), origin.z + floor(cz - pz).toInt())
-        front.set(origin.x + floor(cx + px).toInt(), origin.y + floor(cy + py).toInt(), origin.z + floor(cz + pz).toInt())
+        fun BlockPos.MutableBlockPos.setAlongNormal(distance: Float) = set(
+            origin.x + floor(cx + normal[0] * distance).toInt(),
+            origin.y + floor(cy + normal[1] * distance).toInt(),
+            origin.z + floor(cz + normal[2] * distance).toInt(),
+        )
+        owner.setAlongNormal(-OWNER_PROBE)
+        front.setAlongNormal(FACE_PROBE)
         val state = region.getBlockState(owner)
+        val triLayer = when (layer) {
+            ChunkSectionLayer.TRANSLUCENT ->
+                if (TerrainBlockRules.blendsGlow(state)) TriangleRecord.LAYER_BLENDED else TriangleRecord.LAYER_TRANSLUCENT
+            ChunkSectionLayer.CUTOUT -> TriangleRecord.LAYER_CUTOUT
+            else -> TriangleRecord.LAYER_SOLID
+        }
         val face = Direction.getApproximateNearest(normal[0], normal[1], normal[2])
         val translucent = triLayer == TriangleRecord.LAYER_TRANSLUCENT
         val isWater = translucent && TerrainBlockRules.isWater(state)
@@ -246,13 +270,13 @@ internal object SectionCapture {
                 region, owner, face, scratch.localVerts, scratch.uvs, reliefMode, BlockAtlasIngest.reliefSprites,
             )
         }
-        val emission = if (Emission.quadEmits(scratch.uvs, glow)) Emission.terrainQuadRadiance(scratch.uvs, glow, state) else 0f
-        val overlay = triLayer == TriangleRecord.LAYER_CUTOUT && front != owner && state.isSolidRender
+        val emission = Emission.terrainQuadRadiance(scratch.uvs, glow, state)
+        val decal = triLayer == TriangleRecord.LAYER_CUTOUT && front != owner && state.isSolidRender
         val lightLevel = LightCoordsUtil.sky(packedLight) or (LightCoordsUtil.block(packedLight) shl 4)
         val rainReach = cornerRainReach(region, rain, origin, verts, face, front)
         if (pose != null) for (c in 0..<4) scratch.corner.set(verts, c * 3).mulPosition(pose).get(verts, c * 3)
         builder.addQuad(
-            verts, scratch.uvs, triLayer, emission, r, g, b, thin, faceFlags, rainReach, lightLevel, if (overlay) OVERLAY_OFFSET else 0f,
+            verts, scratch.uvs, triLayer, emission, r, g, b, thin, faceFlags, rainReach, lightLevel, decal,
         )
     }
 
@@ -338,8 +362,9 @@ class RayOnlySectionCompiler(
 
 internal class RequestedSectionMesher : AutoCloseable {
     private val logger = LoggerFactory.getLogger("lumina-mesher")
+    val workerCount = maxOf(1, Runtime.getRuntime().availableProcessors() / 2)
     private val pool: ExecutorService =
-        Executors.newFixedThreadPool(maxOf(1, Runtime.getRuntime().availableProcessors() / 2)) { r ->
+        Executors.newFixedThreadPool(workerCount) { r ->
             Thread(r, "lumina-mesher").apply { isDaemon = true }
         }
     private val ready = ConcurrentLinkedQueue<MeshResult>()
@@ -370,7 +395,7 @@ internal class RequestedSectionMesher : AutoCloseable {
                 val results = compiler.compile(SectionPos.of(key), region, VertexSorting.ORTHOGRAPHIC_Z, pack)
                 val packet = SectionCapture.capture(key, request, region, LevelRain(level), results, omm, reliefMode, scratchLocal.get())
                 results.release(); pack.clearAll()
-                ready.add(MeshResult(key, request, if (packet.mesh.triangleCount > 0) packet else null, results.blockEntities))
+                ready.add(MeshResult(key, request, packet, results.blockEntities))
             } catch (failure: Exception) {
                 if (!pool.isShutdown) logger.warn("Section {} left empty: meshing failed", SectionPos.of(key), failure)
                 ready.add(MeshResult(key, request, null, emptyList()))
@@ -380,9 +405,14 @@ internal class RequestedSectionMesher : AutoCloseable {
         }
     }
 
-    fun drain(): List<MeshResult> {
+    fun drain(maxNonEmpty: Int = Int.MAX_VALUE): List<MeshResult> {
         val out = ArrayList<MeshResult>()
-        while (true) out += ready.poll() ?: break
+        var nonEmpty = 0
+        while (nonEmpty < maxNonEmpty) {
+            val res = ready.poll() ?: break
+            out += res
+            if (res.mesh != null) nonEmpty++
+        }
         return out
     }
 

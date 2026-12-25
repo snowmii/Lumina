@@ -89,6 +89,7 @@ val productionShaderTasks = listOf(
     registerPass("compileGpuPoseShader", "gpu_pose.comp"),
     registerPass("compileTlasInstancesShader", "tlas_instances.comp"),
     registerPass("compilePathBounceRayGenShader", "path_bounce.rgen", "path_bounce_rgen.spv", stage = "rgen"),
+    registerPass("compilePathBounceTailRayGenShader", "path_bounce_tail.rgen", "path_bounce_tail_rgen.spv", stage = "rgen"),
     registerPass(
         "compilePathBounceSerRayGenShader", "path_bounce.rgen", "path_bounce_ser_rgen.spv",
         stage = "rgen", defines = listOf("LUMINA_SER"),
@@ -103,7 +104,7 @@ val productionShaderTasks = listOf(
     ),
 )
 
-val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test", "light_sampling_test", "irradiance_cache_test").map(::registerTestShader)
+val testShaderTasks = listOf("relief_march_test", "dielectric_math_test", "bsdf_sampling_test", "hdr_tonemap_test", "light_sampling_test", "irradiance_cache_test", "opacity_micromap_test").map(::registerTestShader)
 
 tasks.named<Copy>("processResources") {
     from(productionShaderTasks) {

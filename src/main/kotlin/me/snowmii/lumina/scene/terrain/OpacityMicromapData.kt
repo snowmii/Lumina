@@ -102,7 +102,9 @@ class AtlasOpacityRegistry internal constructor(private val mask: AtlasAlphaMask
                 values[i] = OpacityMicromapData.UNKNOWN; continue
             }
             val shared = mesh.sharedSecond(tri)
-            val (a, b, c) = (0..2).map { TriangleRecord.packedUv(mesh.records, rec, it, shared) }
+            val a = TriangleRecord.packedUv(mesh.records, rec, 0, shared)
+            val b = TriangleRecord.packedUv(mesh.records, rec, 1, shared)
+            val c = TriangleRecord.packedUv(mesh.records, rec, 2, shared)
             val entry = lookup(
                 UvTriangle(
                     TriangleRecord.u(a), TriangleRecord.v(a), TriangleRecord.u(b), TriangleRecord.v(b), TriangleRecord.u(c), TriangleRecord.v(c),
@@ -155,31 +157,46 @@ object OpacityMicromapData {
     fun bakeTriangle(mask: AtlasAlphaMask, uvs: FloatArray, level: Int): ByteArray {
         val n = 1 shl level
         val data = ByteArray(n * n / STATES_PER_BYTE)
-        for (y in 0..<n) for (x in 0..<n - y) for (upper in listOf(false, true)) {
-            if (upper && x + y == n - 1) continue
-            val near = if (upper) 1 else 0
-            val index = microtriangleIndex(x, y, upper, level)
-            val state = stateWithin(
-                mask,
-                texels(uvs, 0, mask.width, n, intArrayOf(x + near, x + 1, x), intArrayOf(y + near, y, y + 1)),
-                texels(uvs, 1, mask.height, n, intArrayOf(x + near, x + 1, x), intArrayOf(y + near, y, y + 1)),
-            )
-            data[index / STATES_PER_BYTE] = (data[index / STATES_PER_BYTE].toInt() or (state shl (index % STATES_PER_BYTE * 2))).toByte()
+        val w = mask.width
+        val h = mask.height
+        val maxU = maxOf(0, w - 1)
+        val maxV = maxOf(0, h - 1)
+        val invN = 1f / n
+        val u0 = uvs[0]; val v0 = uvs[1]
+        val du1 = uvs[2] - u0; val dv1 = uvs[3] - v0
+        val du2 = uvs[4] - u0; val dv2 = uvs[5] - v0
+        for (y in 0..<n) for (x in 0..<n - y) {
+            val upperEnd = if (x + y == n - 1) 0 else 1
+            for (upper in 0..upperEnd) {
+                val b0 = x + upper; val c0 = y + upper
+                val b1 = x + 1; val c1 = y
+                val b2 = x; val c2 = y + 1
+                val tu0 = (u0 + (du1 * b0 + du2 * c0) * invN) * w
+                val tu1 = (u0 + (du1 * b1 + du2 * c1) * invN) * w
+                val tu2 = (u0 + (du1 * b2 + du2 * c2) * invN) * w
+                val tv0 = (v0 + (dv1 * b0 + dv2 * c0) * invN) * h
+                val tv1 = (v0 + (dv1 * b1 + dv2 * c1) * invN) * h
+                val tv2 = (v0 + (dv1 * b2 + dv2 * c2) * invN) * h
+                val uLo = minOf(tu0, tu1, tu2); val uHi = maxOf(tu0, tu1, tu2)
+                val vLo = minOf(tv0, tv1, tv2); val vHi = maxOf(tv0, tv1, tv2)
+                val uEps = Math.ulp(maxOf(1f, uHi)) * 4f
+                val vEps = Math.ulp(maxOf(1f, vHi)) * 4f
+                val uFirst = floor(uLo + uEps).toInt().coerceIn(0, maxU)
+                val uLast = floor(uHi - uEps).toInt().coerceIn(uFirst, maxU)
+                val vFirst = floor(vLo + vEps).toInt().coerceIn(0, maxV)
+                val vLast = floor(vHi - vEps).toInt().coerceIn(vFirst, maxV)
+                val state = stateWithin(mask, uFirst, uLast, vFirst, vLast)
+                val index = microtriangleIndex(x, y, upper != 0, level)
+                data[index ushr 2] = (data[index ushr 2].toInt() or (state shl ((index and 3) shl 1))).toByte()
+            }
         }
         return data
     }
 
-    private fun texels(uvs: FloatArray, axis: Int, size: Int, n: Int, bs: IntArray, cs: IntArray): IntRange {
-        val at = bs.indices.map { i ->
-            (uvs[axis] + (uvs[2 + axis] - uvs[axis]) * bs[i] / n + (uvs[4 + axis] - uvs[axis]) * cs[i] / n) * size
-        }
-        return floor(at.min()).toInt().coerceIn(0, maxOf(0, size - 1))..floor(at.max()).toInt().coerceIn(0, maxOf(0, size - 1))
-    }
-
-    private fun stateWithin(mask: AtlasAlphaMask, us: IntRange, vs: IntRange): Int {
+    private fun stateWithin(mask: AtlasAlphaMask, uFirst: Int, uLast: Int, vFirst: Int, vLast: Int): Int {
         var opaque = false
         var transparent = false
-        for (v in vs) for (u in us) {
+        for (v in vFirst..vLast) for (u in uFirst..uLast) {
             val opacity = mask.opacity(u, v)
             if (opacity == AtlasAlphaMask.DYNAMIC_ALPHA) return STATE_UNKNOWN
             if (opacity >= ALPHA_CUTOFF) opaque = true else transparent = true
@@ -194,12 +211,21 @@ object OpacityMicromapData {
         val low = (x xor w).inv() and ((1 shl level) - 1)
         val both = (x xor y) and low
         var parity = both
-        for (shift in intArrayOf(1, 2, 4, 8)) parity = parity xor (parity ushr shift)
+        parity = parity xor (parity ushr 1)
+        parity = parity xor (parity ushr 2)
+        parity = parity xor (parity ushr 4)
+        parity = parity xor (parity ushr 8)
         val high = ((parity xor x) and low.inv()) or both
         return spreadBits(low) or (spreadBits(high) shl 1)
     }
 
-    private fun spreadBits(bits: Int): Int = (0..<Short.SIZE_BITS).fold(0) { out, bit -> out or (((bits ushr bit) and 1) shl (bit * 2)) }
+    private fun spreadBits(bits: Int): Int {
+        var x = bits and 0xFFFF
+        x = (x or (x shl 8)) and 0x00FF00FF
+        x = (x or (x shl 4)) and 0x0F0F0F0F
+        x = (x or (x shl 2)) and 0x33333333
+        return (x or (x shl 1)) and 0x55555555
+    }
 
     /** Cutout triangles are the last geometry of a mesh. */
     fun attach(levelCounts: IntArray, indicesAddress: Long, micromap: Long, cutoutGeometry: Int): TriangleExtension =

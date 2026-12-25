@@ -127,8 +127,12 @@ void countListSample(uint cell) {
 
 void stageListedLightTry(uint cell, uint slot) {
     if (cell == CELL_NONE || slot >= CELL_LIGHTS) return;
-    atomicAdd(stageListedTries[cell * CELL_LIGHTS + slot], 1u);
-    markCellDirty(cell);
+    uint idx = cell * CELL_LIGHTS + slot;
+    uint count = electedKeyCount(idx);
+    if (count > 0u) {
+        atomicAdd(stageListedTries[idx], count);
+        markCellDirty(cell);
+    }
 }
 
 void stageListedLightHit(uint cell, uint slot, float y) {
@@ -156,8 +160,11 @@ void stageDiscoverLight(uint cell, uint packedId, float y) {
 
 void stageUnlistedTry(uint cell) {
     if (cell == CELL_NONE) return;
-    atomicAdd(stageUnlistedTries[cell], 1u);
-    markCellDirty(cell);
+    uint count = electedKeyCount(cell);
+    if (count > 0u) {
+        atomicAdd(stageUnlistedTries[cell], count);
+        markCellDirty(cell);
+    }
 }
 
 void stageUnlistedHit(uint cell, float y) {

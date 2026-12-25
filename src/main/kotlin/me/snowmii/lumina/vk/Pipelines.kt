@@ -7,6 +7,7 @@ import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
 import me.snowmii.lumina.vk.withStack
 import org.lwjgl.system.MemoryStack
+import org.lwjgl.vulkan.EXTOpacityMicromap
 import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.KHRPipelineExecutableProperties
 import org.lwjgl.vulkan.KHRPushDescriptor
@@ -396,10 +397,16 @@ class RayGenPipeline(context: VulkanContext, name: String, layout: Long, cache: 
                     .intersectionShader(KHRRayTracingPipeline.VK_SHADER_UNUSED_KHR)
             }
             val info = VkRayTracingPipelineCreateInfoKHR.calloc(1, s).also {
+                var flags = 0
+                if (device.capabilities.VK_EXT_opacity_micromap) {
+                    flags = flags or EXTOpacityMicromap.VK_PIPELINE_CREATE_RAY_TRACING_OPACITY_MICROMAP_BIT_EXT
+                }
+                if (PIPELINE_STATS) {
+                    flags = flags or KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR
+                }
                 it[0].sType(KHRRayTracingPipeline.VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR).pStages(stages)
-                    .pGroups(groups).maxPipelineRayRecursionDepth(0).layout(layout); if (PIPELINE_STATS) it[0].flags(
-                KHRPipelineExecutableProperties.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR,
-            )
+                    .pGroups(groups).maxPipelineRayRecursionDepth(0).layout(layout)
+                if (flags != 0) it[0].flags(flags)
             }
             s.mallocLong(1).also {
                 VulkanMemory.checkVk(

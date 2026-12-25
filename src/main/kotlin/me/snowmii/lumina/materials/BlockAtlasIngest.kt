@@ -36,7 +36,7 @@ object BlockAtlasIngest {
     private var companionSpriteIds: Set<Identifier>? = null
     @Volatile
     private var companionFileIds: Set<Identifier>? = null
-    private var animatedBounds = emptyList<IntArray>()
+    private var animatedBounds = IntArray(0)
     private val atlasAnimatedBounds = ConcurrentHashMap<Identifier, List<IntArray>>()
     @Volatile
     var reliefSprites: ReliefSpriteTable = ReliefSpriteTable.EMPTY; private set
@@ -52,8 +52,17 @@ object BlockAtlasIngest {
     internal val lookupView: GpuTextureView? get() = atlas.lookupView
     internal val atlasInfo: MaterialAtlasUniform? get() = atlas.atlasInfo
 
-    internal fun animatesPixels(x: Int, y: Int, w: Int, h: Int): Boolean =
-        animatedBounds.any { it[0] < x + w && x < it[2] && it[1] < y + h && y < it[3] }
+    internal fun animatesPixels(x: Int, y: Int, w: Int, h: Int): Boolean {
+        val bounds = animatedBounds
+        val x1 = x + w
+        val y1 = y + h
+        var i = 0
+        while (i < bounds.size) {
+            if (bounds[i] < x1 && x < bounds[i + 2] && bounds[i + 1] < y1 && y < bounds[i + 3]) return true
+            i += 4
+        }
+        return false
+    }
 
     @JvmStatic
     fun recordAtlasAnimations(location: Identifier, sprites: List<TextureAtlasSprite>) {
@@ -86,6 +95,16 @@ object BlockAtlasIngest {
         }
 
         override fun close() = image.close()
+    }
+
+    private fun flattenBounds(list: List<IntArray>): IntArray {
+        val out = IntArray(list.size * 4)
+        var o = 0
+        for (b in list) {
+            out[o] = b[0]; out[o + 1] = b[1]; out[o + 2] = b[2]; out[o + 3] = b[3]
+            o += 4
+        }
+        return out
     }
 
     private fun conv(id: Identifier) = SpriteSource.TEXTURE_ID_CONVERTER.idToFile(id)
@@ -153,9 +172,20 @@ object BlockAtlasIngest {
             val fh = sp.contents().height()
             val ax = (sp.u0 * atlasW).roundToInt()
             val ay = (sp.v0 * atlasH).roundToInt()
-            if (sp.isAnimated || r.pbr?.animation != null) animated += intArrayOf(ax, ay, ax + fw, ay + fh)
+            if (sp.isAnimated || (r.pbr != null && !r.pbr.material.constant && r.pbr.animation != null)) {
+                animated += intArrayOf(ax, ay, ax + fw, ay + fh)
+            }
             if (r.id == clearGlassId) glass = r.translucent
-            var idx = 0; for (y in 0..<fh) for (x in 0..<fw) alphaTexels[ax + x, ay + y] = r.alpha[idx++].toInt() and 0xFFFF
+            val padX = maxOf(0, ax - sp.x)
+            val padY = maxOf(0, ay - sp.y)
+            val xEnd = ax + fw + padX
+            val yEnd = ay + fh + padY
+            for (y in sp.y..<yEnd) {
+                val sy = (y - ay).coerceIn(0, fh - 1) * fw
+                for (x in sp.x..<xEnd) {
+                    alphaTexels[x, y] = r.alpha[sy + (x - ax).coerceIn(0, fw - 1)].toInt() and 0xFFFF
+                }
+            }
             if (r.authoredGlow != null) {
                 writeEmissionTexels(emission, ax, ay, fw, fh, r.authoredGlow, true); authoredCount++
             } else if (r.pending != null) pending[r.id] = r.pending
@@ -173,7 +203,7 @@ object BlockAtlasIngest {
                 }
             }
         }
-        animatedBounds = animated; reliefSprites = ReliefSpriteTable.of(atlasW, atlasH, reliefEntries)
+        animatedBounds = flattenBounds(animated); reliefSprites = ReliefSpriteTable.of(atlasW, atlasH, reliefEntries)
         reliefDepth = calibratePackReliefDepth(reliefDepths); Emission.setAtlas(emission)
         clearGlassTranslucent = glass; AtlasAlphaMask.current = AtlasAlphaMask(alphaTexels)
         stagedReload = StagedReload(
@@ -238,7 +268,7 @@ object BlockAtlasIngest {
                     staged.footprints += PbrSpriteFootprint(id, sp.x, sp.y, sp.fw, sp.fh, sp.pad)
                     staged.pbrSprites += PreparedPbrSprite(id, sp.x, sp.y, sp.pad, nChain, matChain, sp.anim)
                     if (!matChain.constant && matChain.frameCount > 1 && sp.anim != null) {
-                        (extraAnim ?: ArrayList(animatedBounds).also { extraAnim = it }) += intArrayOf(
+                        (extraAnim ?: ArrayList<IntArray>().also { extraAnim = it }) += intArrayOf(
                             sp.ax,
                             sp.ay,
                             sp.ax + sp.fw,
@@ -248,7 +278,16 @@ object BlockAtlasIngest {
                 }
                 inferred++
             }
-            extraAnim?.let { animatedBounds = it }
+            extraAnim?.let { extra ->
+                val base = animatedBounds
+                val merged = base.copyOf(base.size + extra.size * 4)
+                var o = base.size
+                for (b in extra) {
+                    merged[o] = b[0]; merged[o + 1] = b[1]; merged[o + 2] = b[2]; merged[o + 3] = b[3]
+                    o += 4
+                }
+                animatedBounds = merged
+            }
         }
         if (inferred > 0) Emission.setAtlas(staged.emission); uploadStaged(staged, inferred)
     }
@@ -302,7 +341,7 @@ object BlockAtlasIngest {
 
     fun close() {
         generation.incrementAndGet(); companionSpriteIds = null; companionFileIds = null; stagedReload = null; packGlow = PackGlow.NONE
-        atlas.close(); Emission.clearAtlas(); animatedBounds = emptyList(); reliefSprites = ReliefSpriteTable.EMPTY
+        atlas.close(); Emission.clearAtlas(); animatedBounds = IntArray(0); reliefSprites = ReliefSpriteTable.EMPTY
         reliefDepth = DEFAULT_FALLBACK_RELIEF_DEPTH; clearGlassTranslucent = null; AtlasAlphaMask.current =
             AtlasAlphaMask.EMPTY; reloadRevision++
     }

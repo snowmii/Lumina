@@ -37,14 +37,17 @@ import org.lwjgl.vulkan.VkMicromapUsageEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceOpacityMicromapPropertiesEXT
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties2
 
-fun maxOpacityMicromapLevel(device: VkDevice): Int = MemoryStack.stackPush().use { stack ->
-    val micromap = VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(stack).sType(
-        EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT,
-    )
-    val properties = VkPhysicalDeviceProperties2.calloc(stack)
-        .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(micromap.address())
-    VK11.vkGetPhysicalDeviceProperties2(device.physicalDevice, properties)
-    micromap.maxOpacity4StateSubdivisionLevel()
+fun maxOpacityMicromapLevel(device: VkDevice): Int {
+    if (!device.capabilities.VK_EXT_opacity_micromap) return 0
+    return MemoryStack.stackPush().use { stack ->
+        val micromap = VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(stack).sType(
+            EXTOpacityMicromap.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT,
+        )
+        val properties = VkPhysicalDeviceProperties2.calloc(stack)
+            .sType(VK11.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2).pNext(micromap.address())
+        VK11.vkGetPhysicalDeviceProperties2(device.physicalDevice, properties)
+        micromap.maxOpacity4StateSubdivisionLevel()
+    }
 }
 
 const val MICROMAP_TRIANGLE_BYTES = Int.SIZE_BYTES + 2L * Short.SIZE_BYTES

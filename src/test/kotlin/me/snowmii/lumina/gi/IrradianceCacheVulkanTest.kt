@@ -189,7 +189,7 @@ class IrradianceCacheVulkanTest {
                         repeat(step.frames) {
                             table.prepare(cmd); light.prepare(cmd)
                             dispatch(stage, PATCHES / SurfaceCells.GROUP_SIZE, LINKS, (step.mode shl MODE_SHIFT) or table.frame)
-                            if (step.mode == LIGHT_LAMPS || step.mode == STRONG_LAMP_OUT) resolveLists(PHASE_CHECK, SurfaceCells.CELLS)
+                            if (step.mode == LIGHT_LAMPS || step.mode == STRONG_LAMP_OUT) resolveLists(PHASE_CHECK, SurfaceCells.BUCKETS)
                             resolveLists(PHASE_BUCKETS, SurfaceCells.BUCKETS)
                             dispatch(update, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, table.frame)
                         }

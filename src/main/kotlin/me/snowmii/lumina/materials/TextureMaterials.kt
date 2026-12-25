@@ -23,7 +23,7 @@ internal object TextureMaterials {
     fun of(resources: ResourceManager, location: Identifier, texture: AbstractTexture): (() -> List<PatchedTextureSpec>?)? {
         val width = texture.textureView.getWidth(0)
         val height = texture.textureView.getHeight(0)
-        if (texture !is TextureAtlas) return of(resources, location, width, height)
+        if (texture !is TextureAtlas) return ofFile(resources, location, width, height)
         val glow = BlockAtlasIngest.packGlow
         val regions = texture.texturesByName.values.mapNotNull { sprite ->
             val id = sprite.contents().name()
@@ -36,9 +36,15 @@ internal object TextureMaterials {
         return if (regions.isEmpty()) null else load(resources, location, width, height, regions)
     }
 
-    fun of(resources: ResourceManager, id: Identifier, width: Int, height: Int): (() -> List<PatchedTextureSpec>?)? =
+    fun ofFile(resources: ResourceManager, file: Identifier, width: Int, height: Int): (() -> List<PatchedTextureSpec>?)? =
+        if (!SpriteSource.TEXTURE_ID_CONVERTER.matches(file)) null
+        else ofSprite(resources, SpriteSource.TEXTURE_ID_CONVERTER.fileToId(file), width, height, file)
+
+    fun ofSprite(
+        resources: ResourceManager, id: Identifier, width: Int, height: Int, location: Identifier = id,
+    ): (() -> List<PatchedTextureSpec>?)? =
         if (width <= 0 || height <= 0 || !BlockAtlasIngest.mayHaveCompanion(resources, id)) null
-        else load(resources, id, width, height, listOf(Region(id, 0, 0, width, height)))
+        else load(resources, location, width, height, listOf(Region(id, 0, 0, width, height)))
 
     private fun load(
         resources: ResourceManager, location: Identifier, width: Int, height: Int, regions: List<Region>,

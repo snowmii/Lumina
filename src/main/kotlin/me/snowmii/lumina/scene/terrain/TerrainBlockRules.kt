@@ -37,9 +37,13 @@ object TerrainBlockRules {
 
     fun isWater(state: BlockState): Boolean = state.fluidState.type.isSame(Fluids.WATER)
 
+    private fun isInterface(state: BlockState): Boolean = state.block is HalfTransparentBlock || isGlassPane(state)
+
+    /** A light like the nether portal, seen through where its texture is. */
+    fun blendsGlow(state: BlockState): Boolean = state.lightEmission > 0 && !isInterface(state) && !isWater(state)
+
     @JvmStatic
-    fun keepsTranslucent(state: BlockState): Boolean =
-        state.block is HalfTransparentBlock || isGlassPane(state)
+    fun keepsTranslucent(state: BlockState): Boolean = isInterface(state) || blendsGlow(state)
 
     fun isThinSheet(state: BlockState): Boolean = !state.canOcclude() && when (state.block) {
         is VegetationBlock, is LeavesBlock, is GrowingPlantBlock, is VineBlock,

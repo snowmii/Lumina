@@ -72,7 +72,7 @@ vec3 decodeEmissionOnly(
     float strength = emissionStrengthOf(atlasEm, level, lightScale);
     if (strength <= EMISSION_MIN) return vec3(0.0);
     vec4 texel = matTex == 0u ? textureLod(sampler2D(textures[0], tracerTextureSampler), uv, 0.0) : featureTexel(flags, featureMaterialFlags(flags), uv);
-    return texelEmission(texel, unpackUnorm4x8(rec.frame.z).rgb, strength);
+    return hitEmission(flags, texel, unpackUnorm4x8(rec.frame.z).rgb, strength);
 }
 
 Surface decodeSurface(
@@ -156,7 +156,7 @@ Surface decodeSurface(
     }
     emStr = mayEmit ? emissionStrengthOf(emAtlas, triLevel, lightScale) : 0.0;
     uint lightLevel = isFeature ? 0xFFu : (rec.frame.z >> 24u);
-    return Surface(pos, geomN, shadingN, outgoing, texelEmission(emTexel, tint, emStr), mat, submerged, lightLevel);
+    return Surface(pos, geomN, shadingN, outgoing, hitEmission(flags, emTexel, tint, emStr), mat, submerged, lightLevel);
 }
 
 #endif

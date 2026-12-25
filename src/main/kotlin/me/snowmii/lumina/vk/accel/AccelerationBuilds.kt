@@ -26,7 +26,7 @@ private val BUILD_STACK_BYTES = listOf(
 private val GEOMETRY_STACK_BYTES = listOf(
     VkAccelerationStructureGeometryKHR.SIZEOF, VkAccelerationStructureBuildRangeInfoKHR.SIZEOF,
     VkAccelerationStructureGeometryTrianglesDataKHR.SIZEOF, VkDeviceOrHostAddressConstKHR.SIZEOF,
-    VkAccelerationStructureTrianglesOpacityMicromapEXT.SIZEOF, VkMicromapUsageEXT.SIZEOF,
+    VkAccelerationStructureTrianglesOpacityMicromapEXT.SIZEOF, VkMicromapUsageEXT.SIZEOF * 12,
 ).sumOf { it + STRUCT_ALIGNMENT }
 
 interface TriangleRange {

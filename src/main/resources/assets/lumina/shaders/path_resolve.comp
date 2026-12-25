@@ -10,9 +10,8 @@ void main() {
     if (any(greaterThanEqual(pixel, size))) return;
 
     uint stride = paddedPixelCount(size);
-    uint idx = linearPixelIndex(pixel, size);
-    uint base = accumBaseU32(stride) + idx * 3u;
+    uint base = accumBaseU32(stride) + workgroupTilePixel() * 3u;
     vec3 sum = vec3(primaryHitsF[base], primaryHitsF[base + 1u], primaryHitsF[base + 2u]);
     vec3 mean = finiteVec3(sum) ? sum / float(samplesPerPixel()) : vec3(0.0);
-    storeOutputColor(pixel, blendReference(idx, mean));
+    storeOutputColor(pixel, blendReference(linearPixelIndex(pixel, size), mean));
 }

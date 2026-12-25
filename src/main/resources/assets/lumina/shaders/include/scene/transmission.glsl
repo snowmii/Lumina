@@ -183,14 +183,18 @@ vec3 shadowTransmittance(
                 uint mf = featureMaterialFlags(flags);
                 vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
                 vec4 c = featureColor(rec, mf, featureUv(mf, uv));
-                if ((mf & GEOM_PARTICLE) == 0u && (flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
+                if (blends(flags)) {
+                    trans *= 1.0 - c.a;
+                } else if ((flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
                     if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
-                } else if (c.a >= ((mf & GEOM_PARTICLE) != 0u ? VISIBLE_ALPHA : CUTOUT_ALPHA)) {
+                } else if (c.a >= cutoutAlpha(mf)) {
                     rayQueryConfirmIntersectionEXT(query);
                 }
             } else if ((flags & 3u) != 1u) {
                 vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-                if (front && blockTexel(uv).a >= CUTOUT_ALPHA) rayQueryConfirmIntersectionEXT(query);
+                float alpha = front ? blockTexel(uv).a : 0.0;
+                if (blends(flags)) trans *= 1.0 - alpha;
+                else if (alpha >= CUTOUT_ALPHA) rayQueryConfirmIntersectionEXT(query);
             } else if ((flags & TRI_FLAG_WATER) != 0u) {
                 float t = rayQueryGetIntersectionTEXT(query, false);
                 waterDist += front ? -t : t;

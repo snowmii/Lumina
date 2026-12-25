@@ -19,6 +19,7 @@ struct LightSample {
     float listShare;
     uint listSlot;
     bool fromCell;
+    bool unseen;
 };
 
 float atPatchDirectionPdf(uint light, uint patchIdx) {
@@ -56,6 +57,16 @@ uvec2 atLookupSectionHash(ivec3 s) {
         if (e.x == key.x && e.y == key.y) return e.zw;
         slot = (slot + 1u) & mask;
     }
+}
+
+uvec2 atLookupSectionHashCoalesced(ivec3 s) {
+#ifdef LUMINA_SUBGROUP_COALESCE
+    if (subgroupAllEqual(s)) {
+        uvec2 res = subgroupElect() ? atLookupSectionHash(s) : uvec2(0u);
+        return subgroupBroadcastFirst(res);
+    }
+#endif
+    return atLookupSectionHash(s);
 }
 
 uint atNthSetBit(uint mask, uint n) {
@@ -272,6 +283,7 @@ bool atSampleBlockPoint(
     if (!(cosL > 0.0) || !(emLum > 0.0) || !(exposure > 0.0)) return false;
 
     s.emitted = rawEm * exposure;
+    s.unseen = (q2.w & AT_UNSEEN) != 0u;
     s.solidAnglePdf = emLum * height / total * dist2 / cosL;
     return s.solidAnglePdf > 0.0 && !isinf(s.solidAnglePdf);
 }
@@ -283,12 +295,13 @@ bool chooseLight(
     chosen.light = AT_NONE;
     chosen.listSlot = CELL_LIST_SLOT_NONE;
     chosen.fromCell = false;
+    chosen.unseen = false;
     float exposure = max(cameraOffset.w, 0.0);
     float maxDist = remaining + 2.0 * RAY_ORIGIN_EPSILON;
     bool backSide = mat.transmissionWeight > 0.0;
     float cPower = atTotalCelestialPower();
     ivec3 hitSection = atHitSection(pos);
-    uvec2 hitSecHash = atLookupSectionHash(hitSection);
+    uvec2 hitSecHash = atLookupSectionHashCoalesced(hitSection);
     uint localMask = hitSecHash.x;
     uint localCount = uint(bitCount(localMask));
     float lShare = cellListShare(cell);
@@ -389,7 +402,7 @@ uint packCellLightId(uint light) {
 }
 
 float hitLightPdf(
-    uint cell, uint lightLevel, GeometryInfo geom, uint prim, vec3 emission, vec3 hitPos, vec3 prev,
+    uint cell, uint lightLevel, GeometryInfo geom, uint prim, vec2 bary, vec3 emission, vec3 hitPos, vec3 prev,
     out uint hitLight, out float dirPdf
 ) {
     hitLight = AT_NONE;
@@ -410,7 +423,9 @@ float hitLightPdf(
     );
     if (!(pickPdf > 0.0)) return 0.0;
 
-    dirPdf = atFaceDirectionPdf(light, prev, hitPos, decodeOctDirection(rec.frame.x), luminance(emission) / cameraOffset.w);
+    float shown = luminance(emission) / cameraOffset.w;
+    if (blends(rec.uvFlags.w)) shown *= surfaceAlpha(rec, geometryIsIndexed(geom), bary);
+    dirPdf = atFaceDirectionPdf(light, prev, hitPos, decodeOctDirection(rec.frame.x), shown);
     return pickPdf * dirPdf;
 }
 

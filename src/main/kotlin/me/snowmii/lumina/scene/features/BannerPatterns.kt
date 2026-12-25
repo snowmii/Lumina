@@ -25,7 +25,7 @@ internal class PatternedSurface(
     fun composite(resources: ResourceManager): (() -> CompositeTextureData)? {
         val layers = listOfNotNull(base) + masks
         val cloth = layers.first().sprite.contents()
-        val material = TextureMaterials.of(resources, cloth.name(), cloth.width(), cloth.height())
+        val material = TextureMaterials.ofSprite(resources, cloth.name(), cloth.width(), cloth.height())
         val pixels = layers.map { (it.sprite.contents() as SpriteContentsAccessor).`lumina$getOriginalImage`()?.pixelsABGR ?: return null }
         val strides = layers.map { (it.sprite.contents() as SpriteContentsAccessor).`lumina$getOriginalImage`()!!.width }
         val widths = layers.map { it.sprite.contents().width() }

@@ -89,4 +89,9 @@ vec3 texelEmission(vec4 texel, vec3 tint, float strength) {
     return strength > EMISSION_MIN ? srgbToLinear(clamp(texel.rgb * tint, 0.0, 1.0)) * texel.a * strength : vec3(0.0);
 }
 
+/** A blended surface is only hit as often as it covers what is behind it, so a hit counts in full. */
+vec3 hitEmission(uint flags, vec4 texel, vec3 tint, float strength) {
+    return texelEmission(blends(flags) ? vec4(texel.rgb, 1.0) : texel, tint, strength);
+}
+
 #endif

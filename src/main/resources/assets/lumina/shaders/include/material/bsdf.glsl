@@ -177,10 +177,11 @@ vec2 lobeProbabilities(Material mat, float nDotV, int diffRem, bool primarySurfa
 
 vec3 evalLightScattering(
     Material mat, vec3 normal, vec3 outgoing, vec3 incoming,
-    int diffRem, int bounceRem, bool primarySurface, float lightPdf, out vec2 lp
+    int diffRem, int bounceRem, bool primarySurface, float lightPdf, bool raysMissIt
 ) {
     BsdfLobes l = evalBsdfLobes(mat, normal, outgoing, incoming);
-    lp = lobeProbabilities(mat, dot(normal, outgoing), diffRem, primarySurface) * vec2(l.diffusePdf, l.specularPdf);
+    if (raysMissIt) return l.diffuse + l.specular;
+    vec2 lp = lobeProbabilities(mat, dot(normal, outgoing), diffRem, primarySurface) * vec2(l.diffusePdf, l.specularPdf);
     if (diffRem >= bounceRem) {
         float w = lightPdf / max(lightPdf + lp.x + lp.y, 1.0e-30);
         return (l.diffuse + l.specular) * w;

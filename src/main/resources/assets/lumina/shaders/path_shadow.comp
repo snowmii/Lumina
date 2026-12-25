@@ -1,6 +1,7 @@
 #version 460
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_atomic_float : require
 layout(local_size_x = 64) in;
 
@@ -11,56 +12,58 @@ layout(local_size_x = 64) in;
 #include "scene/transmission.glsl"
 
 void main() {
-    uint stride = paddedPixelCount(imageSize(outputColor));
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
     uint idx = gl_GlobalInvocationID.x;
-    if (idx >= primaryHits[primaryShadowArgsCountWord(stride)]) return;
+    if (idx >= primaryHits[shadowArgsCountWord(stride)]) return;
 
-    uint base = primaryShadowQueueBaseU4(stride) + idx * SHADOW_JOB_VECS;
+    uint base = shadowQueueBaseU4(stride) + idx * SHADOW_JOB_VECS;
     vec3 trans;
     {
-        vec3 origin = uintBitsToFloat(primaryHits4[base].yzw);
-        vec3 dir = decodeOctDirection(primaryHits4[base + 1u].x);
-        uvec2 distFlags = primaryHits4[base + 2u].xy;
-        uint f = distFlags.y;
+        uvec4 w0 = primaryHits4[base];
+        uvec4 w1 = primaryHits4[base + 1u];
+        uint f = w1.w;
         trans = shadowTransmittance(
-            origin, dir, uintBitsToFloat(distFlags.x),
+            uintBitsToFloat(w0.xyz), decodeOctDirection(w0.w), uintBitsToFloat(w1.y),
             (f & SHADOW_IN_MEDIUM) != 0u, (f & SHADOW_IN_WATER) != 0u, (f & SHADOW_DISTANT) != 0u,
             INSTANCE_MASK_BOUNCE | INSTANCE_MASK_PROXY
         );
     }
     if (all(equal(trans, vec3(0.0)))) return;
 
-    vec3 direct = uintBitsToFloat(primaryHits4[base + 1u].yzw) * trans;
-    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
-        && finiteVec3(direct) && dot(direct, direct) > 0.0) {
-        ivec2 size = imageSize(outputColor);
-        uint packedPixel = primaryHits4[base].x;
-        ivec2 pixel = ivec2(packedPixel & 0xFFFFu, packedPixel >> 16u);
-        uint acc = accumBaseU32(stride) + linearPixelIndex(pixel, size) * 3u;
-        atomicAdd(primaryHitsF[acc], direct.r);
-        atomicAdd(primaryHitsF[acc + 1u], direct.g);
-        atomicAdd(primaryHitsF[acc + 2u], direct.b);
+    uvec4 w1 = primaryHits4[base + 1u];
+    uint packedPixel = w1.x;
+    if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID) {
+        vec3 direct = unpackRgb8e8(w1.z) * trans;
+        if (finiteVec3(direct) && dot(direct, direct) > 0.0) {
+            ivec2 pixel = ivec2(packedPixel & 0xFFFFu, packedPixel >> 16u);
+            uint acc = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
+            primaryHitsF[acc] += direct.r;
+            primaryHitsF[acc + 1u] += direct.g;
+            primaryHitsF[acc + 2u] += direct.b;
+        }
     }
 
-    uint flags = primaryHits4[base + 2u].y;
+    uint flags = w1.w;
     bool hasIrrTeach = (flags & SHADOW_HAS_IRR_TEACH) != 0u;
     bool hasListHit = (flags & SHADOW_HAS_LIST_HIT) != 0u;
     if (hasIrrTeach || hasListHit) {
-        uvec4 w3 = primaryHits4[base + 3u];
+        uvec4 w2 = primaryHits4[base + 2u];
         uint cell = flags >> SHADOW_CELL_SHIFT;
-        vec3 payload = uintBitsToFloat(w3.xyz) * trans;
-        if (finiteVec3(payload)) {
-            float payloadY = luminance(payload);
-            float listRatio = uintBitsToFloat(w3.w);
-            if (hasIrrTeach) stageIrradiance(cell, payload);
-            if (hasListHit) {
-                stageShadowHit(
-                    cell, (flags & SHADOW_LIST_IS_LISTED) != 0u, (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK,
-                    primaryHits4[base + 2u].z, (flags & SHADOW_LIST_UNLISTED_TRAIN) != 0u,
-                    hasIrrTeach ? payloadY * listRatio : payloadY,
-                    hasIrrTeach ? payloadY : (listRatio > 0.0 ? payloadY / listRatio : 0.0)
-                );
-            }
+        vec3 taught = unpackRgb8e8(w2.y) * trans;
+        if (hasIrrTeach && finiteVec3(taught)) stageIrradiance(cell, taught);
+        if (hasListHit && finiteVec3(taught)) {
+            float taughtY = luminance(taught);
+            float listRatio = unpackHalf2x16(w2.z).x;
+            stageShadowHit(
+                cell,
+                (flags & SHADOW_LIST_IS_LISTED) != 0u,
+                (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK,
+                w2.x,
+                (flags & SHADOW_LIST_UNLISTED_TRAIN) != 0u,
+                taughtY * listRatio,
+                taughtY
+            );
         }
     }
 }

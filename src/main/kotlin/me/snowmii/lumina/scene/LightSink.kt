@@ -1,6 +1,9 @@
 package me.snowmii.lumina.scene
 
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.features.FeatureShape
+import me.snowmii.lumina.scene.features.Placements
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import kotlin.math.abs
@@ -79,6 +82,7 @@ internal class EmissiveQuads {
     companion object {
         /** Half floats, which place a texture pixel on a face, keep 11 bits. */
         private const val STORED_EDGE_ROUNDING = 1f / (1 shl 11)
+        const val UNSEEN = 1 shl 3
         const val LONE = 1 shl 4
         const val CUTOUT = 1 shl 5
         const val TILES_SHIFT = 7
@@ -105,7 +109,7 @@ internal fun featureEmitterTexInfo(packedMaterial: Int): Int {
 }
 
 class EmitterFaces(val count: Int, val floats: FloatArray, val ints: IntArray) {
-    private val hash = 31 * floats.contentHashCode() + ints.contentHashCode()
+    private var cachedHash = 0
 
     fun lone(i: Int) = ints[i * INT_STRIDE + FLAGS] and EmissiveQuads.LONE != 0
     fun tiles(i: Int) = (ints[i * INT_STRIDE + FLAGS] ushr EmissiveQuads.TILES_SHIFT and EmissiveQuads.MAX_TILES - 1) + 1
@@ -119,11 +123,19 @@ class EmitterFaces(val count: Int, val floats: FloatArray, val ints: IntArray) {
     }
 
     override fun equals(other: Any?): Boolean = other === this || (
-        other is EmitterFaces && count == other.count && hash == other.hash &&
+        other is EmitterFaces && count == other.count &&
             floats.contentEquals(other.floats) && ints.contentEquals(other.ints)
         )
 
-    override fun hashCode(): Int = hash
+    override fun hashCode(): Int {
+        var h = cachedHash
+        if (h == 0) {
+            h = 31 * floats.contentHashCode() + ints.contentHashCode()
+            if (h == 0) h = 1
+            cachedHash = h
+        }
+        return h
+    }
 
     companion object {
         const val FLOAT_STRIDE = 16
@@ -141,6 +153,31 @@ data class LightOwner(val kind: Kind, val id: Long, val part: Int = 0) {
 
 data class SurfaceLight(val owner: LightOwner, val origin: BlockPos, val faces: EmitterFaces)
 
+/** The light level of a block that nothing shows: six faces crossing in its middle, which rays aim at but never hit. */
+internal object UnseenLamp {
+    private const val WIDTH = 0.5f
+    private val faces = Array(Emission.MAX_BLOCK_LIGHT + 1, ::facesOf)
+
+    fun at(pos: BlockPos, level: Int) =
+        SurfaceLight(LightOwner(LightOwner.Kind.BLOCK, pos.asLong()), pos.immutable(), faces[level])
+
+    /** As strong from afar as a whole glowing block. */
+    private fun facesOf(level: Int): EmitterFaces {
+        val radiance = Emission.levelFaceRadiance(level) / (WIDTH * WIDTH)
+        val floats = ArrayList<Float>()
+        for (axis in 0..2) for (turned in listOf(false, true)) {
+            val u = List(3) { if (it == (axis + 1) % 3) WIDTH else 0f }
+            val v = List(3) { if (it == (axis + 2) % 3) WIDTH else 0f }
+            floats += List(3) { if (it == axis) 0.5f else (1f - WIDTH) / 2f }
+            floats += if (turned) v + u else u + v
+            floats += listOf(0f, 0f, 1f, 0f, 0f, 1f, radiance)
+        }
+        val count = floats.size / EmitterFaces.FLOAT_STRIDE
+        val ints = List(count) { listOf(-1, TerrainLayout.WHITE_TEXTURE_INDEX, EmissiveQuads.UNSEEN) }.flatten()
+        return EmitterFaces(count, floats.toFloatArray(), ints.toIntArray())
+    }
+}
+
 class SectionEmitters(val lights: List<SurfaceLight>) {
     companion object {
         val EMPTY = SectionEmitters(emptyList())
@@ -156,11 +193,59 @@ internal class EmitterCollector {
         var bx = 0; var by = 0; var bz = 0; var count = 0
         var floats = FloatArray(4 * EmitterFaces.FLOAT_STRIDE)
         var ints = IntArray(4 * EmitterFaces.INT_STRIDE)
+        var minU = Float.POSITIVE_INFINITY; var minV = Float.POSITIVE_INFINITY
+        var maxU = Float.NEGATIVE_INFINITY; var maxV = Float.NEGATIVE_INFINITY
         val stampMesh = IntArrayList(4)
         val stampRec = IntArrayList(4)
+        val stampPlList = IntArrayList(4)
+        val stampPlIdx = IntArrayList(4)
 
         fun reset(bx: Int, by: Int, bz: Int) {
-            this.bx = bx; this.by = by; this.bz = bz; count = 0; stampMesh.clear(); stampRec.clear()
+            this.bx = bx; this.by = by; this.bz = bz; count = 0
+            minU = Float.POSITIVE_INFINITY; minV = Float.POSITIVE_INFINITY
+            maxU = Float.NEGATIVE_INFINITY; maxV = Float.NEGATIVE_INFINITY
+            stampMesh.clear(); stampRec.clear(); stampPlList.clear(); stampPlIdx.clear()
+        }
+
+        fun updateUvBounds(u: Float, v: Float, du1: Float, dv1: Float, du2: Float, dv2: Float, lone: Boolean) {
+            val far = if (lone) 0f else 1f
+            val u0 = u + minOf(0f, du1, du2, far * (du1 + du2))
+            val u1 = u + maxOf(0f, du1, du2, far * (du1 + du2))
+            val v0 = v + minOf(0f, dv1, dv2, far * (dv1 + dv2))
+            val v1 = v + maxOf(0f, dv1, dv2, far * (dv1 + dv2))
+            if (u0 < minU) minU = u0; if (u1 > maxU) maxU = u1
+            if (v0 < minV) minV = v0; if (v1 > maxV) maxV = v1
+        }
+
+        fun canMergeWith(other: Group): Boolean {
+            if (count == 0 || other.count == 0) return false
+            if (ints[EmitterFaces.TEXTURE] != other.ints[EmitterFaces.TEXTURE]) return false
+            if (ints[EmitterFaces.TINT] != other.ints[EmitterFaces.TINT]) return false
+            if ((ints[EmitterFaces.FLAGS] and EmissiveQuads.CUTOUT) != (other.ints[EmitterFaces.FLAGS] and EmissiveQuads.CUTOUT)) return false
+            if (floats[15].toRawBits() != other.floats[15].toRawBits()) return false
+            return minU < other.maxU && other.minU < maxU && minV < other.maxV && other.minV < maxV
+        }
+
+        fun appendGroup(other: Group, dx: Float, dy: Float, dz: Float) {
+            val add = other.count
+            val nf = (count + add) * EmitterFaces.FLOAT_STRIDE
+            if (floats.size < nf) floats = floats.copyOf(maxOf(nf, floats.size * 2))
+            val ni = (count + add) * EmitterFaces.INT_STRIDE
+            if (ints.size < ni) ints = ints.copyOf(maxOf(ni, ints.size * 2))
+            val fo = count * EmitterFaces.FLOAT_STRIDE
+            other.floats.copyInto(floats, fo, 0, add * EmitterFaces.FLOAT_STRIDE)
+            other.ints.copyInto(ints, count * EmitterFaces.INT_STRIDE, 0, add * EmitterFaces.INT_STRIDE)
+            if (dx != 0f || dy != 0f || dz != 0f) {
+                for (k in 0..<add) {
+                    val o = fo + k * EmitterFaces.FLOAT_STRIDE
+                    floats[o] += dx; floats[o + 1] += dy; floats[o + 2] += dz
+                }
+            }
+            count += add
+            for (k in 0..<other.stampRec.size) {
+                stampMesh.add(other.stampMesh.getInt(k))
+                stampRec.add(other.stampRec.getInt(k))
+            }
         }
 
         fun append(quads: EmissiveQuads, dx: Float, dy: Float, dz: Float) {
@@ -175,23 +260,132 @@ internal class EmitterCollector {
             for (k in 0..<add) {
                 val o = fo + k * EmitterFaces.FLOAT_STRIDE
                 floats[o] += dx; floats[o + 1] += dy; floats[o + 2] += dz
+                val lone = ints[(count + k) * EmitterFaces.INT_STRIDE + EmitterFaces.FLAGS] and EmissiveQuads.LONE != 0
+                updateUvBounds(floats[o + 9], floats[o + 10], floats[o + 11], floats[o + 12], floats[o + 13], floats[o + 14], lone)
             }
             count += add
+        }
+
+        fun appendFace(
+            ox: Float, oy: Float, oz: Float,
+            e1x: Float, e1y: Float, e1z: Float,
+            e2x: Float, e2y: Float, e2z: Float,
+            u: Float, v: Float, du1: Float, dv1: Float, du2: Float, dv2: Float,
+            level: Float, tint: Int, texInfo: Int, flags: Int,
+        ) {
+            val nf = (count + 1) * EmitterFaces.FLOAT_STRIDE
+            if (floats.size < nf) floats = floats.copyOf(maxOf(nf, floats.size * 2))
+            val ni = (count + 1) * EmitterFaces.INT_STRIDE
+            if (ints.size < ni) ints = ints.copyOf(maxOf(ni, ints.size * 2))
+            val fo = count * EmitterFaces.FLOAT_STRIDE
+            floats[fo] = ox; floats[fo + 1] = oy; floats[fo + 2] = oz
+            floats[fo + 3] = e1x; floats[fo + 4] = e1y; floats[fo + 5] = e1z
+            floats[fo + 6] = e2x; floats[fo + 7] = e2y; floats[fo + 8] = e2z
+            floats[fo + 9] = u; floats[fo + 10] = v
+            floats[fo + 11] = du1; floats[fo + 12] = dv1; floats[fo + 13] = du2; floats[fo + 14] = dv2
+            floats[fo + 15] = level
+            val io = count * EmitterFaces.INT_STRIDE
+            ints[io] = tint; ints[io + 1] = texInfo; ints[io + 2] = flags
+            count++
         }
     }
 
     private var anchorX = 0; private var anchorY = 0; private var anchorZ = 0
+    private var hasTerrainBlocks = false
     private val groups = LinkedHashMap<LightOwner, Group>()
     private val groupPool = ArrayList<Group>()
     private var poolUsed = 0
     private val meshes = ArrayList<IntArray>()
+    private val placementLists = ArrayList<Placements>()
     private val quads = EmissiveQuads()
+    private val sectionGrid = IntArray(4096)
+    private val gridTouched = IntArray(4096)
+    private val bfsQueue = IntArray(4096)
+    private val componentList = IntArray(4096)
+    private val terrainOwners = ArrayList<LightOwner>()
+    private val terrainGroups = ArrayList<Group>()
 
     fun collect(anchor: BlockPos, block: EmitterCollector.() -> Unit): SectionEmitters {
         anchorX = anchor.x; anchorY = anchor.y; anchorZ = anchor.z
-        groups.clear(); poolUsed = 0; meshes.clear()
+        hasTerrainBlocks = false
+        groups.clear(); poolUsed = 0; meshes.clear(); placementLists.clear()
         block()
         return finish()
+    }
+
+    fun addPlacements(placements: Placements, ownerByOrdinal: (Int) -> LightOwner?) {
+        val count = placements.shapes.size
+        if (count == 0) return
+        val plListIndex = placementLists.size
+        placementLists += placements
+        val w = placements.words
+        for (i in 0..<count) {
+            val base = i * Placements.WORDS
+            val emWord = w[base + 14]
+            val emHalf = emWord and 0xFFFF
+            val named = emWord ushr 16
+            if (named != 0) w[base + 14] = emHalf
+            if (emHalf == 0 || emHalf >= 0x7C00 || named == 0) continue
+            val baseOwner = ownerByOrdinal(named) ?: continue
+            val local = placements.shapes[i].localEmitters()
+            if (local.count == 0) continue
+            val em = java.lang.Float.float16ToFloat(emHalf.toShort())
+            val flags = w[base + 12]
+            val tint = w[base + 13]
+            val cutout = flags and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
+            val texture = featureEmitterTexInfo(flags)
+            val m00 = Float.fromBits(w[base]); val m01 = Float.fromBits(w[base + 1]); val m02 = Float.fromBits(w[base + 2]); val tx = Float.fromBits(w[base + 3])
+            val m10 = Float.fromBits(w[base + 4]); val m11 = Float.fromBits(w[base + 5]); val m12 = Float.fromBits(w[base + 6]); val ty = Float.fromBits(w[base + 7])
+            val m20 = Float.fromBits(w[base + 8]); val m21 = Float.fromBits(w[base + 9]); val m22 = Float.fromBits(w[base + 10]); val tz = Float.fromBits(w[base + 11])
+            val lf = local.floats
+            val lLone = local.lone
+            val lTiles = local.tiles
+            var group = groups[baseOwner]
+            var appended = false
+            for (f in 0..<local.count) {
+                val fo = f * FeatureShape.LOCAL_STRIDE
+                val lox = lf[fo]; val loy = lf[fo + 1]; val loz = lf[fo + 2]
+                val le1x = lf[fo + 3]; val le1y = lf[fo + 4]; val le1z = lf[fo + 5]
+                val le2x = lf[fo + 6]; val le2y = lf[fo + 7]; val le2z = lf[fo + 8]
+                val ox = m00 * lox + m01 * loy + m02 * loz + tx
+                val oy = m10 * lox + m11 * loy + m12 * loz + ty
+                val oz = m20 * lox + m21 * loy + m22 * loz + tz
+                val e1x = m00 * le1x + m01 * le1y + m02 * le1z
+                val e1y = m10 * le1x + m11 * le1y + m12 * le1z
+                val e1z = m20 * le1x + m21 * le1y + m22 * le1z
+                val e2x = m00 * le2x + m01 * le2y + m02 * le2z
+                val e2y = m10 * le2x + m11 * le2y + m12 * le2z
+                val e2z = m20 * le2x + m21 * le2y + m22 * le2z
+                val nx = e1y * e2z - e1z * e2y
+                val ny = e1z * e2x - e1x * e2z
+                val nz = e1x * e2y - e1y * e2x
+                val area = sqrt(nx * nx + ny * ny + nz * nz)
+                if (!(area > 0f) || !area.isFinite()) continue
+                val isLone = lLone[f]
+                val g = group ?: run {
+                    val invLen = 1f / area
+                    val s = if (isLone) 1f / 3f else 0.5f
+                    val bx = anchorX + floor(ox + (e1x + e2x) * s - nx * invLen * (1f / 32f)).toInt()
+                    val by = anchorY + floor(oy + (e1y + e2y) * s - ny * invLen * (1f / 32f)).toInt()
+                    val bz = anchorZ + floor(oz + (e1z + e2z) * s - nz * invLen * (1f / 32f)).toInt()
+                    allocGroup(baseOwner, bx, by, bz).also { group = it }
+                }
+                val qFlags = (if (cutout) EmissiveQuads.CUTOUT else 0) or
+                    (if (isLone) EmissiveQuads.LONE else 0) or
+                    (lTiles[f] - 1 shl EmissiveQuads.TILES_SHIFT)
+                g.appendFace(
+                    ox + (anchorX - g.bx).toFloat(), oy + (anchorY - g.by).toFloat(), oz + (anchorZ - g.bz).toFloat(),
+                    e1x, e1y, e1z, e2x, e2y, e2z,
+                    lf[fo + 9], lf[fo + 10], lf[fo + 11], lf[fo + 12], lf[fo + 13], lf[fo + 14],
+                    em, tint, texture, qFlags,
+                )
+                appended = true
+            }
+            if (appended) {
+                val g = checkNotNull(group)
+                g.stampPlList.add(plListIndex); g.stampPlIdx.add(i)
+            }
+        }
     }
 
     fun add(mesh: MeshBucket, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)? = null) {
@@ -247,8 +441,10 @@ internal class EmitterCollector {
             } else {
                 val clamped = baseOwner == null
                 val bx = blockCoord(0, clamped); val by = blockCoord(1, clamped); val bz = blockCoord(2, clamped)
-                val owner = if (baseOwner == null) LightOwner(LightOwner.Kind.BLOCK, BlockPos.asLong(bx, by, bz))
-                else baseOwner.copy(part = SectionPos.blockToSectionCoord(by))
+                val owner = if (baseOwner == null) {
+                    hasTerrainBlocks = true
+                    LightOwner(LightOwner.Kind.BLOCK, BlockPos.asLong(bx, by, bz))
+                } else baseOwner.copy(part = SectionPos.blockToSectionCoord(by))
                 groups[owner] ?: allocGroup(owner, bx, by, bz)
             }
             group.append(quads, (anchorX - group.bx).toFloat(), (anchorY - group.by).toFloat(), (anchorZ - group.bz).toFloat())
@@ -278,15 +474,96 @@ internal class EmitterCollector {
 
     private fun finish(): SectionEmitters {
         if (groups.isEmpty()) return SectionEmitters.EMPTY
+        if (hasTerrainBlocks && groups.size > 1) return finishMergedTerrain()
         val out = ArrayList<SurfaceLight>(groups.size)
+        for ((owner, group) in groups) emitLight(owner, group, out)
+        return SectionEmitters(out)
+    }
+
+    private fun emitLight(owner: LightOwner, group: Group, out: MutableList<SurfaceLight>) {
+        val ordinal = out.size + 1
+        for (k in 0..<group.stampRec.size) TriangleRecord.setEmitterOrdinal(meshes[group.stampMesh.getInt(k)], group.stampRec.getInt(k), ordinal)
+        for (k in 0..<group.stampPlIdx.size) placementLists[group.stampPlList.getInt(k)].setEmitterOrdinal(group.stampPlIdx.getInt(k), ordinal)
+        val fl = group.floats.copyOf(group.count * EmitterFaces.FLOAT_STRIDE)
+        val il = group.ints.copyOf(group.count * EmitterFaces.INT_STRIDE)
+        out += SurfaceLight(owner, BlockPos(group.bx, group.by, group.bz), EmitterFaces(group.count, fl, il))
+    }
+
+    private fun finishMergedTerrain(): SectionEmitters {
+        val baseX = anchorX and -SectionPos.SECTION_SIZE
+        val baseY = anchorY and -SectionPos.SECTION_SIZE
+        val baseZ = anchorZ and -SectionPos.SECTION_SIZE
+        terrainOwners.clear(); terrainGroups.clear()
+        val out = ArrayList<SurfaceLight>()
+        var touchedCount = 0
         for ((owner, group) in groups) {
-            val ordinal = out.size + 1
-            for (k in 0..<group.stampRec.size) TriangleRecord.setEmitterOrdinal(meshes[group.stampMesh.getInt(k)], group.stampRec.getInt(k), ordinal)
-            val fl = group.floats.copyOf(group.count * EmitterFaces.FLOAT_STRIDE)
-            val il = group.ints.copyOf(group.count * EmitterFaces.INT_STRIDE)
-            out += SurfaceLight(owner, BlockPos(group.bx, group.by, group.bz), EmitterFaces(group.count, fl, il))
+            val lx = group.bx - baseX; val ly = group.by - baseY; val lz = group.bz - baseZ
+            if (owner.kind == LightOwner.Kind.BLOCK && owner.part == 0 && lx in 0..15 && ly in 0..15 && lz in 0..15) {
+                val cell = (ly shl 8) or (lz shl 4) or lx
+                val idx = terrainGroups.size
+                terrainOwners.add(owner); terrainGroups.add(group)
+                sectionGrid[cell] = idx + 1
+                gridTouched[touchedCount++] = cell
+            } else {
+                emitLight(owner, group, out)
+            }
+        }
+        for (t in 0..<touchedCount) {
+            val startCell = gridTouched[t]
+            val startEntry = sectionGrid[startCell]
+            if (startEntry == 0) continue
+            val seedIdx = startEntry - 1
+            val seedGroup = terrainGroups[seedIdx]
+            sectionGrid[startCell] = 0
+            var qHead = 0; var qTail = 0; var compSize = 0
+            bfsQueue[qTail++] = startCell
+            componentList[compSize++] = seedIdx
+            var totalQuads = seedGroup.count
+            var minPosIdx = seedIdx
+            while (qHead < qTail) {
+                val cell = bfsQueue[qHead++]
+                val lx = cell and 15; val lz = (cell ushr 4) and 15; val ly = cell ushr 8
+                for (dir in 0..<6) {
+                    val nx = lx + DX[dir]; val ny = ly + DY[dir]; val nz = lz + DZ[dir]
+                    if ((nx or ny or nz) and 15.inv() != 0) continue
+                    val nCell = (ny shl 8) or (nz shl 4) or nx
+                    val nEntry = sectionGrid[nCell]
+                    if (nEntry == 0) continue
+                    val nIdx = nEntry - 1
+                    val ng = terrainGroups[nIdx]
+                    if (totalQuads + ng.count > MAX_MERGED_QUADS || !seedGroup.canMergeWith(ng)) continue
+                    sectionGrid[nCell] = 0
+                    bfsQueue[qTail++] = nCell
+                    componentList[compSize++] = nIdx
+                    totalQuads += ng.count
+                    val mg = terrainGroups[minPosIdx]
+                    if (ng.bx < mg.bx || (ng.bx == mg.bx && (ng.by < mg.by || (ng.by == mg.by && ng.bz < mg.bz)))) {
+                        minPosIdx = nIdx
+                    }
+                }
+            }
+            if (compSize == 1) {
+                emitLight(terrainOwners[seedIdx], seedGroup, out)
+            } else {
+                val root = terrainGroups[minPosIdx]
+                val rx = root.bx; val ry = root.by; val rz = root.bz
+                for (c in 0..<compSize) {
+                    val idx = componentList[c]
+                    if (idx == minPosIdx) continue
+                    val g = terrainGroups[idx]
+                    root.appendGroup(g, (g.bx - rx).toFloat(), (g.by - ry).toFloat(), (g.bz - rz).toFloat())
+                }
+                emitLight(terrainOwners[minPosIdx], root, out)
+            }
         }
         return SectionEmitters(out)
+    }
+
+    private companion object {
+        const val MAX_MERGED_QUADS = 256
+        val DX = intArrayOf(1, -1, 0, 0, 0, 0)
+        val DY = intArrayOf(0, 0, 1, -1, 0, 0)
+        val DZ = intArrayOf(0, 0, 0, 0, 1, -1)
     }
 }
 

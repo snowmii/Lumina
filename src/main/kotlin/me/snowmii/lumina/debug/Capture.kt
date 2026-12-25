@@ -54,7 +54,7 @@ object Capture {
         ClientLifecycleEvents.CLIENT_STOPPING.register { minecraft ->
             recording?.let {
                 val info = it.info ?: describe(minecraft)
-                finish(it)
+                finish()
                 write(it, info)
             }
         }
@@ -73,7 +73,7 @@ object Capture {
             active.info == null -> {
                 active.info = describe(minecraft)
                 Screenshot.takeScreenshot(minecraft.gameRenderer.mainRenderTarget()) { active.display = it }
-                Lumina.session.requestRadiance()
+                if (LuminaConfig.captureImages) Lumina.session.requestRadiance() else active.images = emptyList()
             }
         }
     }
@@ -87,7 +87,7 @@ object Capture {
             active.images = active.images ?: if (traces) Lumina.session.pollRadiance() else emptyList()
             return
         }
-        finish(active)
+        finish()
         Util.ioPool().execute {
             write(active, info)
             val minecraft = Minecraft.getInstance()
@@ -95,7 +95,7 @@ object Capture {
         }
     }
 
-    private fun finish(active: Recording) {
+    private fun finish() {
         FrameInstrumentation.recorder = null
         recording = null
     }

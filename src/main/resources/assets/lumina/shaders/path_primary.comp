@@ -46,7 +46,7 @@ void writePrimaryRadiance(ivec2 pixel, ivec2 size, uint stride, vec3 radiance, b
         return;
     }
     vec3 safe = finiteVec3(radiance) ? radiance : vec3(0.0);
-    uint base = accumBaseU32(stride) + linearPixelIndex(pixel, size) * 3u;
+    uint base = accumBaseU32(stride) + workgroupTilePixel() * 3u;
     if (stepSample() == 0u) {
         primaryHitsF[base] = safe.r;
         primaryHitsF[base + 1u] = safe.g;
@@ -97,8 +97,9 @@ void main() {
         vec3 dielPos = vec3(0.0);
         float aux = 0.0;
         float glassDepth = 0.0;
+        vec3 glow = vec3(0.0);
         if (crossed) {
-            loadDielectricSide(stride, pixelSlot, dielPos, r.dir, r.throughput, r.coneWidth, r.seed, aux, glassDepth);
+            loadDielectricSide(stride, pixelSlot, dielPos, r.dir, r.throughput, r.coneWidth, r.seed, aux, glassDepth, glow);
             r.origin = dielPos;
         } else {
             float unusedZ;
@@ -120,7 +121,7 @@ void main() {
             if (staticSpecDist) imageStore(specularHitDistance, pixel, vec4(0.0, 0.0, glassDepth, 0.0));
             uint view = debugView();
             bool directOutput = noBounces || debugMode || view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
-            writePrimaryRadiance(pixel, size, stride, sky ? r.throughput * sampleSky(r.dir) : vec3(0.0), directOutput);
+            writePrimaryRadiance(pixel, size, stride, glow + (sky ? r.throughput * sampleSky(r.dir) : vec3(0.0)), directOutput);
         } else {
             uint hitPrim = primaryHits[PRIMARY_PRIM * stride + pixelSlot];
             vec2 hitBary = unpackSnorm2x16(primaryHits[PRIMARY_BARY * stride + pixelSlot]);
@@ -179,7 +180,7 @@ void main() {
                     cell = tileCell(tileOf(s.position, s.geometricNormal, ctx.baseConeSpread), trainSlot);
                 }
                 trainSlot = trainSlot && cell != CELL_NONE;
-                vec3 outColor = r.throughput * s.emission;
+                vec3 outColor = glow + r.throughput * s.emission;
                 if (view == DEBUG_VIEW_IRRADIANCE_CACHE) {
                     outColor = cellIrradiance(cell).rgb * INV_PI;
                 } else if (view == DEBUG_VIEW_WORLD_GRID) {
@@ -238,11 +239,12 @@ void main() {
                     shadow.inMedium, shadow.inWater, shadow.distant,
                     teachIrr, shadow.listHit, shadow.listIsListed, shadow.listUnlistedTrain,
                     shadow.listSlot, shadow.cell, shadow.packedLight,
-                    teachIrr ? shadow.taught : shadow.listIrr, shadow.listRatio
+                    (teachIrr || shadow.listHit) ? shadow.taught : vec3(0.0),
+                    shadow.listHit ? shadow.listRatio : 0.0
                 );
                 emitShadow = true;
             }
         }
-        appendShadowJob(emitShadow, shadowJob, primaryShadowArgsGroupWord(stride), primaryShadowQueueBaseU4(stride));
+        appendShadowJob(emitShadow, shadowJob, shadowArgsGroupWord(stride), shadowQueueBaseU4(stride));
     }
 }

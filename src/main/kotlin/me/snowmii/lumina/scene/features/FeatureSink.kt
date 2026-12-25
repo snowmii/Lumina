@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.QuadInstance
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.SurfaceLayers
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.resources.model.geometry.BakedQuad
@@ -12,6 +13,7 @@ import net.minecraft.core.SectionPos
 import net.minecraft.resources.Identifier
 import net.minecraft.util.ARGB
 import net.minecraft.util.Mth
+import org.joml.Matrix4f
 import org.joml.Matrix4fc
 import org.joml.Vector3f
 import java.util.concurrent.CompletableFuture
@@ -28,20 +30,27 @@ internal class FeatureMaterial(
     val text: Boolean = false,
     val raised: Boolean = false,
     val wrapsV: Boolean = false,
+    /** Only dims what it lies on, such as the cracks in a block being broken. */
+    val darkens: Boolean = false,
     val defaultColor: Int = -1,
     /** The texture, when parts of it glow by themselves. */
     val glowSheet: Identifier? = null,
     /** For a layer that glows by itself: the few texels of it that show anything. Null until they are read. */
     val drawnTexels: CompletableFuture<DrawnTexels?>? = null,
 ) {
-    val gpuPosable = topology == PrimitiveTopology.QUADS && !text && !raised && !wrapsV && defaultColor == -1
+    val gpuPosable = topology == PrimitiveTopology.QUADS && !text && !unlit && !raised && !wrapsV && defaultColor == -1
 
     fun isOpaque(alpha: Boolean) = layer == TriangleRecord.LAYER_SOLID && !alpha
-    fun flags(alpha: Boolean): Int = layer or TriangleRecord.packFeatureMaterial(
+    fun flags(alpha: Boolean, glows: Boolean): Int = layerWhen(glows) or TriangleRecord.packFeatureMaterial(
         texture,
         textureFlags or (if (wrapsV) TerrainLayout.REPEAT_V_FLAG else 0) or
+            (if (darkens) TerrainLayout.DARKENS_FLAG else 0) or
             if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0,
     )
+
+    /** Tinted light passes through a dark see-through surface, but one that glows adds its own light in front. */
+    private fun layerWhen(glows: Boolean) =
+        if (glows && layer == TriangleRecord.LAYER_TRANSLUCENT) TriangleRecord.LAYER_BLENDED else layer
 }
 
 /** Turns vanilla vertices into triangle records. A vertex is complete only once the next one starts or the batch ends. */
@@ -65,10 +74,27 @@ internal class FeatureSink : VertexConsumer {
     var quadRadiance: ((FloatArray) -> Float)? = null
     /** Nothing can stand above this height, so what glows there is only looked at. */
     var litBelow = Float.POSITIVE_INFINITY
+    /** Where the drawn coordinates start from. */
+    val origin = Vector3f()
+    private val moved = Matrix4f()
+    private var alreadyThere = false
+    /** Surfaces already drawn in the same place, which the next ones must cover. */
+    private var layersBelow = 0
 
     fun begin(target: FeatureStream) {
         stream = target; material = null; corners = 0; openVertex = false; reverseStrip = false; quadRadiance = null; quadEmission = 0f
-        litBelow = Float.POSITIVE_INFINITY
+        litBelow = Float.POSITIVE_INFINITY; origin.zero()
+    }
+
+    /** What [draw] draws is in the scene already, so it is only remembered as lying below whatever comes next. */
+    inline fun below(draw: () -> Unit) {
+        alreadyThere = true
+        try {
+            draw()
+            finish()
+        } finally {
+            alreadyThere = false
+        }
     }
 
     fun select(
@@ -83,6 +109,7 @@ internal class FeatureSink : VertexConsumer {
 
     fun finish() {
         finishVertex()
+        layersBelow = 0
         corners = 0; reverseStrip = false; vertexGlow = 0f
     }
 
@@ -90,7 +117,12 @@ internal class FeatureSink : VertexConsumer {
         get() = checkNotNull(stream).posesOnGpu
 
     val posesOnGpu: Boolean
-        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && emission == 0f
+        get() = checkNotNull(stream).posesOnGpu && material?.gpuPosable == true && drawnTexels == null && layersBelow == 0
+
+    fun startBox(bounds: FloatArray, matrix: Matrix4fc) {
+        finish()
+        layersBelow = checkNotNull(stream).builder.layers.below(bounds, matrix)
+    }
 
     val glowSheet: Identifier?
         get() = material?.glowSheet
@@ -104,16 +136,25 @@ internal class FeatureSink : VertexConsumer {
     }
 
     fun place(shape: FeatureShape, matrix: Matrix4fc, color: Int) {
-        val m = checkNotNull(material)
+        val m = material ?: return
         val alpha = ARGB.alpha(color) != OPAQUE
-        val target = checkNotNull(stream).let { if (m.isOpaque(alpha)) it.opaque else it.nonOpaque }
-        target.add(shape, matrix, m.flags(alpha), ARGB.toABGR(color))
+        val st = checkNotNull(stream)
+        val target = if (m.isOpaque(alpha)) st.opaque else st.nonOpaque
+        val em = glow()
+        val emWord = if (em > 0f) TriangleRecord.packEmission(em) or ((st.builder.ownerOrdinal and 0xFFFF) shl 16) else 0
+        val liftBits = if (m.raised) SurfaceLayers.STEP.toRawBits() else 0
+        target.add(shape, moved.translation(origin).mul(matrix), m.flags(alpha, em > 0f), ARGB.toABGR(color), emWord, liftBits)
+    }
+
+    override fun addVertex(pose: Matrix4fc, x: Float, y: Float, z: Float): VertexConsumer {
+        pose.transformPosition(x, y, z, corner)
+        return addVertex(corner.x, corner.y, corner.z)
     }
 
     override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
         finishVertex()
         val m = material ?: return this
-        positions[corners * 3] = x; positions[corners * 3 + 1] = y; positions[corners * 3 + 2] = z
+        positions[corners * 3] = x + origin.x; positions[corners * 3 + 1] = y + origin.y; positions[corners * 3 + 2] = z + origin.z
         uvs[corners * 2] = 0f; uvs[corners * 2 + 1] = 0f
         colors[corners] = m.defaultColor
         openVertex = true
@@ -174,15 +215,29 @@ internal class FeatureSink : VertexConsumer {
         }
     }
 
+    /** The texture repeats once per block, and a face shows one of its tiles. */
+    private fun useFirstTile() {
+        for (axis in 0..1) {
+            var middle = 0f
+            for (corner in 0..<CORNERS) middle += uvs[corner * 2 + axis] / CORNERS
+            for (corner in 0..<CORNERS) uvs[corner * 2 + axis] = (uvs[corner * 2 + axis] - floor(middle)).coerceIn(0f, 1f)
+        }
+    }
+
     private fun quad() {
+        val darkens = checkNotNull(material).darkens
+        if (bakedQuad || darkens) layersBelow = checkNotNull(stream).builder.layers.below(positions)
+        if (alreadyThere) return
+        if (darkens) useFirstTile()
         val color = colors[0]
         quadRadiance?.let { quadEmission = maxOf(quadEmission, it(uvs)) }
-        if (!bakedQuad) glowSheet?.let { quadEmission = Emission.sheetRadiance(it, uvs) }
+        if (!bakedQuad) glowSheet?.let { quadEmission = maxOf(quadEmission, Emission.sheetRadiance(it, uvs)) }
         if (color == colors[1] && color == colors[2] && color == colors[3]) {
             val m = checkNotNull(material)
             val alpha = ARGB.alpha(color) != OPAQUE
+            val glow = glow()
             fun add() = checkNotNull(stream).builder.addFeatureQuad(
-                positions, uvs, m.flags(alpha), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
+                positions, uvs, m.flags(alpha, glow > 0f), ARGB.toABGR(color), glow, !m.isOpaque(alpha), layersBelow(m),
             )
             add()
             if (bothSides) {
@@ -209,8 +264,9 @@ internal class FeatureSink : VertexConsumer {
         val m = checkNotNull(material)
         val color = mean(colors[a], colors[b], colors[c])
         val alpha = ARGB.alpha(color) != OPAQUE
+        val glow = glow()
         checkNotNull(stream).builder.addFeatureTriangle(
-            positions, a, b, c, uvs, m.flags(alpha), ARGB.toABGR(color), glow(), !m.isOpaque(alpha), offset(m),
+            positions, a, b, c, uvs, m.flags(alpha, glow > 0f), ARGB.toABGR(color), glow, !m.isOpaque(alpha), layersBelow(m),
         )
     }
 
@@ -221,7 +277,7 @@ internal class FeatureSink : VertexConsumer {
     }
 
     private fun glow() = maxOf(emission, quadEmission, vertexGlow)
-    private fun offset(m: FeatureMaterial) = if (m.raised) SURFACE_DEPTH_OFFSET else 0f
+    private fun layersBelow(m: FeatureMaterial) = layersBelow + if (m.raised) 1 else 0
 
     override fun putBakedQuad(pose: PoseStack.Pose, quad: BakedQuad, instance: QuadInstance) {
         if (material == null) return
@@ -243,8 +299,9 @@ internal class FeatureSink : VertexConsumer {
     }
 
     override fun setUv(u: Float, v: Float): VertexConsumer {
-        uvs[corners * 2] = u.coerceIn(0f, 1f)
-        uvs[corners * 2 + 1] = if (material?.wrapsV == true) v else v.coerceIn(0f, 1f)
+        val tiles = material?.darkens == true
+        uvs[corners * 2] = if (tiles) u else u.coerceIn(0f, 1f)
+        uvs[corners * 2 + 1] = if (tiles || material?.wrapsV == true) v else v.coerceIn(0f, 1f)
         return this
     }
 
@@ -256,11 +313,11 @@ internal class FeatureSink : VertexConsumer {
     override fun setUv1(u: Int, v: Int): VertexConsumer = this
     override fun setUv3(u: Float, v: Float): VertexConsumer = this
     override fun setNormal(x: Float, y: Float, z: Float): VertexConsumer = this
+    override fun setNormal(pose: PoseStack.Pose, x: Float, y: Float, z: Float): VertexConsumer = this
     override fun setLineWidth(width: Float): VertexConsumer = this
 
     private companion object {
         const val CORNERS = 4
         const val OPAQUE = 0xFF
-        const val SURFACE_DEPTH_OFFSET = 0.002f
     }
 }

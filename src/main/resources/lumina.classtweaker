@@ -9,3 +9,4 @@ accessible	field	net/minecraft/client/renderer/state/level/QuadParticleRenderSta
 accessible	class	net/minecraft/client/renderer/state/level/QuadParticleRenderState$Storage
 extendable	method	net/minecraft/client/renderer/feature/RenderTypeFeatureRenderer	getVertexBuilder	(Lnet/minecraft/client/renderer/rendertype/RenderType;)Lcom/mojang/blaze3d/vertex/VertexConsumer;
 accessible	field	net/minecraft/client/renderer/texture/TextureAtlas	texturesByName	Ljava/util/Map;
+accessible	method	net/minecraft/client/renderer/LevelRenderer	submitBlockDestroyAnimation	(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V

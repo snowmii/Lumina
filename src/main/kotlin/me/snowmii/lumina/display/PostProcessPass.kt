@@ -36,6 +36,7 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     )
     private val bloomPipeline =
         ComputePipeline(context, "assets/lumina/shaders/bloom.spv", bloomLayout.handle, VK10.VK_NULL_HANDLE)
+            .also { it.compile(MODE_DOWN); it.compile(MODE_UP) }
     private val linearSampler = context.createSampler(VK10.VK_FILTER_LINEAR)
     private val dummyBloom = GpuImage.create2D(
         device, 1, 1, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -81,7 +82,10 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
         exposure: Float, operatorOrdinal: Int, bloomStrength: Float,
     ) {
         val target = sdrTarget.ensure(command, width, height)
-        record(command, sdrPipeline, radiance.view, target.view, width, height, exposure, operatorOrdinal, bloomStrength, 1f)
+        record(
+            command, sdrPipeline, radiance.view, target.view, width, height, exposure, operatorOrdinal, bloomStrength, 1f,
+            trailingBarrier = false,
+        )
         command.imageBarriers(
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             listOf(
@@ -135,6 +139,7 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     private fun record(
         command: VkCommandBuffer, pipeline: ComputePipeline, radianceView: Long, destinationView: Long,
         width: Int, height: Int, exposure: Float, operatorOrdinal: Int, bloomStrength: Float, headroom: Float,
+        trailingBarrier: Boolean = true,
     ) {
         val clampedBloom = bloomStrength.coerceAtLeast(0f)
         val bloomView: Long
@@ -144,15 +149,19 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
             recordBloom(command, radianceView, exposure)
             bloomView = levels.first().view
             bloomLevelCount = levels.size
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
         } else {
             ensureDummyBloom(command)
             bloomView = dummyBloom.view
             bloomLevelCount = 1
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
         }
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-        )
         pipeline.bind(command)
         tonemapLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
@@ -166,21 +175,32 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
             tonemapLayout.pushConstants(command, data)
         }
         VK10.vkCmdDispatch(command, groups(width), groups(height), 1)
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_MEMORY_READ_BIT,
-        )
+        if (trailingBarrier) {
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT or VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT or VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT,
+                VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_TRANSFER_READ_BIT,
+            )
+        }
     }
 
     private fun recordBloom(command: VkCommandBuffer, radianceView: Long, exposure: Float) {
         ensureDummyBloom(command)
-        bloomPipeline.bind(command)
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
         for (i in levels.indices) {
-            val mode = if (i == 0) MODE_FIRST_DOWN else MODE_DOWN
+            if (i > 0) command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
+            if (i == 0) bloomPipeline.bind(command, MODE_FIRST_DOWN)
+            else if (i == 1) bloomPipeline.bind(command, MODE_DOWN)
             val src = if (i == 0) dummyBloom.view else levels[i - 1].view
             bloomStep(
                 command,
-                mode,
                 radianceView,
                 src,
                 levels[i].view,
@@ -189,10 +209,14 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
                 exposure,
             )
         }
+        bloomPipeline.bind(command, MODE_UP)
         for (i in levels.lastIndex - 1 downTo 0) {
+            command.memoryBarrier(
+                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+            )
             bloomStep(
                 command,
-                MODE_UP,
                 radianceView,
                 levels[i + 1].view,
                 levels[i].view,
@@ -204,20 +228,16 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
     }
 
     private fun bloomStep(
-        command: VkCommandBuffer, mode: Int, radianceView: Long, sourceView: Long, targetView: Long,
+        command: VkCommandBuffer, radianceView: Long, sourceView: Long, targetView: Long,
         width: Int, height: Int, exposure: Float,
     ) {
-        command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_ACCESS_MEMORY_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-        )
         bloomLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)
             writes.get().combinedImage(stack, 1, sourceView, linearSampler)
             writes.get().storageImage(stack, 2, targetView)
         }
         MemoryStack.stackPush().use { stack ->
-            bloomLayout.pushConstants(command, stack.malloc(BLOOM_PUSH_BYTES).putInt(mode).putFloat(exposure).flip())
+            bloomLayout.pushConstants(command, stack.malloc(BLOOM_PUSH_BYTES).putFloat(exposure).flip())
         }
         VK10.vkCmdDispatch(command, groups(width), groups(height), 1)
     }
@@ -275,7 +295,7 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
         const val STORAGE_IMAGE = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
         const val SAMPLED_IMAGE = VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
         const val TONEMAP_PUSH_BYTES = 5 * Int.SIZE_BYTES
-        const val BLOOM_PUSH_BYTES = 2 * Int.SIZE_BYTES
+        const val BLOOM_PUSH_BYTES = Int.SIZE_BYTES
         const val MODE_FIRST_DOWN = 0
         const val MODE_DOWN = 1
         const val MODE_UP = 2

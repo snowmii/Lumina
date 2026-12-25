@@ -32,7 +32,7 @@ class SurfaceCells(private val context: VulkanContext, private val bytes: Long) 
         needsClear = false
     }
 
-    fun emptyDirtyQueue(cmd: VkCommandBuffer) = cmd.transferBetweenShaders(context.shaderStages) {
+    fun emptyDirtyQueue(cmd: VkCommandBuffer) = cmd.transferBetweenShaders(VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) {
         VK10.vkCmdUpdateBuffer(cmd, handle, DIRTY_DISPATCH_OFFSET, EMPTY_DIRTY_QUEUE)
     }
 

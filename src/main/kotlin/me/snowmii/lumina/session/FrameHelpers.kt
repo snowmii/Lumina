@@ -1,5 +1,6 @@
 package me.snowmii.lumina.session
 
+import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.display.ExposureState
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.terrain.TerrainBlockRules
@@ -47,10 +48,11 @@ object LuminaRenderState {
     @JvmStatic
     fun seesOnlyOwnLight(): Boolean = ownLightThread === Thread.currentThread()
 
-    fun withOwnLightOnly(only: Boolean, action: () -> Unit) {
+    @JvmStatic
+    fun <T> withOwnLightOnly(only: Boolean, action: () -> T): T {
         val before = ownLightThread
         ownLightThread = if (only) Thread.currentThread() else null
-        try {
+        return try {
             action()
         } finally {
             ownLightThread = before
@@ -174,11 +176,10 @@ object FaceCamera {
     private const val PLAYER_PIXEL = 0.9375f / 16f
     private const val NECK_HEIGHT = 24f * PLAYER_PIXEL
     private const val FACE_DEPTH = (4f + 1f) * PLAYER_PIXEL
-    var skipsWorldRaster: () -> Boolean = { false }
 
     @JvmStatic
     fun applies(entity: Entity): Boolean =
-        skipsWorldRaster() && LuminaConfig.selfMode == SelfMode.FULL && entity === Minecraft.getInstance().player
+        Lumina.session.skipsWorldRaster() && LuminaConfig.selfMode == SelfMode.FULL && entity === Minecraft.getInstance().player
 
     @JvmStatic
     fun eye(entity: Entity, headCentreEye: Vec3, forwards: Vector3fc, up: Vector3fc): Vec3 {

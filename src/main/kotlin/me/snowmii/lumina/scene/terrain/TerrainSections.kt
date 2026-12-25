@@ -5,6 +5,8 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongIterator
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.scene.LightSink
+import me.snowmii.lumina.scene.MeshBucket
+import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SlotRowWriter
 import me.snowmii.lumina.scene.StaticBlas
 import me.snowmii.lumina.scene.TerrainLayout
@@ -15,7 +17,10 @@ import net.minecraft.world.level.block.entity.BlockEntity
 import java.nio.ByteBuffer
 import java.util.BitSet
 
-internal class MeshResult(val key: Long, val request: Long, val packet: SectionBuildPacket?, val blockEntities: List<BlockEntity>)
+internal class MeshResult(val key: Long, val request: Long, private val packet: SectionBuildPacket?, val blockEntities: List<BlockEntity>) {
+    val emitters: SectionEmitters get() = packet?.emitters ?: SectionEmitters.EMPTY
+    val mesh: MeshBucket? get() = packet?.mesh?.takeIf { it.triangleCount > 0 }
+}
 
 internal fun sectionsTouchedBy(pos: BlockPos): List<Long> {
     val sx = SectionPos.blockToSectionCoord(pos.x)
@@ -149,7 +154,9 @@ class TerrainSections(private val lightSink: LightSink) {
         return request
     }
 
-    internal fun isCurrent(result: MeshResult): Boolean = sections.get(result.key)?.request == result.request
+    internal fun isCurrent(result: MeshResult): Boolean = isCurrent(result.key, result.request)
+
+    internal fun isCurrent(key: Long, request: Long): Boolean = sections.get(key)?.request == request
 
     internal fun install(key: Long, blas: StaticBlas?, lightBase: Int): StaticBlas? {
         val sec = checkNotNull(sections.get(key))

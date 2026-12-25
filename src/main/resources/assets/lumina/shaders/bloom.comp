@@ -1,10 +1,11 @@
 #version 450
 layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int MODE = 0;
+
 layout(set = 0, binding = 0, rgba16f) uniform readonly image2D sceneRadiance;
 layout(set = 0, binding = 1) uniform sampler2D source;
 layout(set = 0, binding = 2, rgba16f) uniform image2D target;
 layout(push_constant) uniform BloomStep {
-    int mode;
     float exposure;
 };
 
@@ -44,46 +45,66 @@ float karisWeight(vec3 exposed) {
     return 1.0 / (1.0 + dot(exposed, vec3(0.2126, 0.7152, 0.0722)));
 }
 
-vec3 downsample(ivec2 p, bool firstStep, ivec2 tileBase) {
-    vec3 s[13];
-    const ivec2 offsets[13] = ivec2[13](
-        ivec2(-2, -2), ivec2(0, -2), ivec2(2, -2), ivec2(-1, -1), ivec2(1, -1), ivec2(-2, 0), ivec2(0, 0),
-        ivec2(2, 0), ivec2(-1, 1), ivec2(1, 1), ivec2(-2, 2), ivec2(0, 2), ivec2(2, 2)
-    );
-    if (firstStep) {
-        for (int i = 0; i < 13; ++i) {
-            s[i] = tileCorner(2 * p + 1 + offsets[i], tileBase);
-        }
-    } else {
-        vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(target));
-        vec2 texel = 1.0 / vec2(textureSize(source, 0));
-        for (int i = 0; i < 13; ++i) {
-            s[i] = textureLod(source, uv + vec2(offsets[i]) * texel, 0.0).rgb;
-        }
-    }
-    vec3 boxes[5] = vec3[5](
-        0.25 * (s[3] + s[4] + s[8] + s[9]),
-        0.25 * (s[0] + s[1] + s[5] + s[6]), 0.25 * (s[1] + s[2] + s[6] + s[7]),
-        0.25 * (s[5] + s[6] + s[10] + s[11]), 0.25 * (s[6] + s[7] + s[11] + s[12])
-    );
+vec3 downsampleFirst(ivec2 p, ivec2 tileBase) {
+    ivec2 c = 2 * p + 1;
+    vec3 b0 = vec3(0.0), b1 = vec3(0.0), b2 = vec3(0.0), b3 = vec3(0.0), b4 = vec3(0.0);
+    vec3 t;
+    t = tileCorner(c + ivec2(-2, -2), tileBase); b1 += t;
+    t = tileCorner(c + ivec2( 0, -2), tileBase); b1 += t; b2 += t;
+    t = tileCorner(c + ivec2( 2, -2), tileBase); b2 += t;
+    t = tileCorner(c + ivec2(-1, -1), tileBase); b0 += t;
+    t = tileCorner(c + ivec2( 1, -1), tileBase); b0 += t;
+    t = tileCorner(c + ivec2(-2,  0), tileBase); b1 += t; b3 += t;
+    t = tileCorner(c + ivec2( 0,  0), tileBase); b1 += t; b2 += t; b3 += t; b4 += t;
+    t = tileCorner(c + ivec2( 2,  0), tileBase); b2 += t; b4 += t;
+    t = tileCorner(c + ivec2(-1,  1), tileBase); b0 += t;
+    t = tileCorner(c + ivec2( 1,  1), tileBase); b0 += t;
+    t = tileCorner(c + ivec2(-2,  2), tileBase); b3 += t;
+    t = tileCorner(c + ivec2( 0,  2), tileBase); b3 += t; b4 += t;
+    t = tileCorner(c + ivec2( 2,  2), tileBase); b4 += t;
+
+    b0 *= 0.25; b1 *= 0.25; b2 *= 0.25; b3 *= 0.25; b4 *= 0.25;
     float safeExposure = exposure > 0.0 ? exposure : 1.0;
+    float w0 = 0.5   * karisWeight(b0 * safeExposure);
+    float w1 = 0.125 * karisWeight(b1 * safeExposure);
+    float w2 = 0.125 * karisWeight(b2 * safeExposure);
+    float w3 = 0.125 * karisWeight(b3 * safeExposure);
+    float w4 = 0.125 * karisWeight(b4 * safeExposure);
+    return (b0 * w0 + b1 * w1 + b2 * w2 + b3 * w3 + b4 * w4) / (w0 + w1 + w2 + w3 + w4);
+}
+
+vec3 downsampleMip(ivec2 p) {
+    vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(target));
+    vec2 texel = 1.0 / vec2(textureSize(source, 0));
     vec3 sum = vec3(0.0);
-    float total = 0.0;
-    for (int i = 0; i < 5; ++i) {
-        float w = (i == 0 ? 0.5 : 0.125) * (firstStep ? karisWeight(boxes[i] * safeExposure) : 1.0);
-        sum += boxes[i] * w;
-        total += w;
-    }
-    return sum / total;
+    sum += textureLod(source, uv + vec2(-2.0, -2.0) * texel, 0.0).rgb * 0.03125;
+    sum += textureLod(source, uv + vec2( 0.0, -2.0) * texel, 0.0).rgb * 0.0625;
+    sum += textureLod(source, uv + vec2( 2.0, -2.0) * texel, 0.0).rgb * 0.03125;
+    sum += textureLod(source, uv + vec2(-1.0, -1.0) * texel, 0.0).rgb * 0.125;
+    sum += textureLod(source, uv + vec2( 1.0, -1.0) * texel, 0.0).rgb * 0.125;
+    sum += textureLod(source, uv + vec2(-2.0,  0.0) * texel, 0.0).rgb * 0.0625;
+    sum += textureLod(source, uv,                            0.0).rgb * 0.125;
+    sum += textureLod(source, uv + vec2( 2.0,  0.0) * texel, 0.0).rgb * 0.0625;
+    sum += textureLod(source, uv + vec2(-1.0,  1.0) * texel, 0.0).rgb * 0.125;
+    sum += textureLod(source, uv + vec2( 1.0,  1.0) * texel, 0.0).rgb * 0.125;
+    sum += textureLod(source, uv + vec2(-2.0,  2.0) * texel, 0.0).rgb * 0.03125;
+    sum += textureLod(source, uv + vec2( 0.0,  2.0) * texel, 0.0).rgb * 0.0625;
+    sum += textureLod(source, uv + vec2( 2.0,  2.0) * texel, 0.0).rgb * 0.03125;
+    return sum;
 }
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 tileBase = ivec2(gl_WorkGroupID.xy) * 16 - 2;
-    if (mode == MODE_FIRST_DOWN) loadFirstTile(tileBase);
+    if (MODE == MODE_FIRST_DOWN) loadFirstTile(tileBase);
     if (any(greaterThanEqual(p, imageSize(target)))) return;
-    vec3 c = mode == MODE_FIRST_DOWN || mode == MODE_DOWN
-        ? downsample(p, mode == MODE_FIRST_DOWN, tileBase)
-        : imageLoad(target, p).rgb + bloomUpsample(source, (vec2(p) + 0.5) / vec2(imageSize(target)));
+    vec3 c;
+    if (MODE == MODE_FIRST_DOWN) {
+        c = downsampleFirst(p, tileBase);
+    } else if (MODE == MODE_DOWN) {
+        c = downsampleMip(p);
+    } else {
+        c = imageLoad(target, p).rgb + bloomUpsample(source, (vec2(p) + 0.5) / vec2(imageSize(target)));
+    }
     imageStore(target, p, vec4(c, 1.0));
 }

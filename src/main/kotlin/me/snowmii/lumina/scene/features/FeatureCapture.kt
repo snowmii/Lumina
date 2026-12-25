@@ -3,17 +3,17 @@ package me.snowmii.lumina.scene.features
 import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.QuadInstance
+import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
-import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.materials.TextureMaterials
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
-import me.snowmii.lumina.session.LuminaRenderState
 import me.snowmii.lumina.scene.terrain.MovingBlockQuads
+import me.snowmii.lumina.session.LuminaRenderState
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.textures.BindlessTextureRegistry
@@ -24,20 +24,22 @@ import net.fabricmc.fabric.impl.client.indigo.renderer.render.ExtendedBlockModel
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.model.Model
-import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.`object`.banner.BannerFlagModel
 import net.minecraft.client.model.`object`.equipment.ShieldModel
+import net.minecraft.client.model.geom.ModelPart
+import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.renderer.Sheets
 import net.minecraft.client.renderer.SubmitNodeCollector
+import net.minecraft.client.renderer.block.BlockModelRenderState
 import net.minecraft.client.renderer.block.MovingBlockRenderState
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
-import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.blockentity.BeaconRenderer
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState
 import net.minecraft.client.renderer.blockentity.state.SignRenderState
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.entity.state.EntityRenderState
 import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState
 import net.minecraft.client.renderer.feature.FeatureFrameContext
@@ -52,18 +54,21 @@ import net.minecraft.client.renderer.rendertype.RenderType
 import net.minecraft.client.renderer.rendertype.RenderTypes
 import net.minecraft.client.renderer.state.OptionsRenderState
 import net.minecraft.client.renderer.state.level.CameraRenderState
+import net.minecraft.client.renderer.state.level.LevelRenderState
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState
 import net.minecraft.client.renderer.texture.DynamicTexture
+import net.minecraft.client.renderer.texture.OverlayTexture
 import net.minecraft.client.renderer.texture.TextureAtlas
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.client.renderer.texture.TickableTexture
 import net.minecraft.client.renderer.texture.UvMapping
+import net.minecraft.client.resources.model.ModelBakery
 import net.minecraft.client.resources.model.geometry.ItemQuads
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.Style
 import net.minecraft.resources.Identifier
 import net.minecraft.util.ARGB
 import net.minecraft.util.FormattedCharSequence
-import net.minecraft.util.LightCoordsUtil
 import net.minecraft.util.Util
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.item.ItemDisplayContext
@@ -91,48 +96,83 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private val failed = HashSet<Class<*>>()
     private val rayOptions = OptionsRenderState().apply { ambientOcclusion = false }
     private val movingQuads = MovingBlockQuads()
+    private val textCache = TextShapeCache()
+    private var vanillaContext: FeatureFrameContext? = null
     private lateinit var stream: FeatureStream
     private lateinit var vanilla: FeatureFrameContext
     private lateinit var camera: CameraRenderState
     private lateinit var blockSprites: SpriteFinder
-    private var ownerLight = 0f
+    private var ownerLevel = 0
     private var floatingText = false
     private var outlinedText = false
     private var isViewer = false
+    private var ownsLight = true
+    private var onlyCracks = false
     private var patterned: PatternedSurface? = null
+    private val blockQuadRadiance: (FloatArray) -> Float = { uvs ->
+        val sprite = blockSprites.find((uvs[0] + uvs[4]) / 2f, (uvs[1] + uvs[5]) / 2f)
+        Emission.spriteRadiance(sprite, uvs)
+    }
 
     fun beginFrame() {
+        textCache.beginFrame()
         val frame = mc.gameRenderer.gameRenderState()
         camera = frame.levelRenderState.cameraRenderState
         blockSprites = (mc.textureManager.getTexture(TextureAtlas.LOCATION_BLOCKS) as TextureAtlas).spriteFinder()
-        rayOptions.cutoutLeaves = frame.optionsRenderState.cutoutLeaves
-        vanilla = FeatureFrameContext(
-            rayOptions, mc.font, mc.modelManager.blockStateModelSet, mc.blockColors, mc.textureManager, mc.atlasManager,
-            unusedByGeometry(), unusedByGeometry(),
-        )
+        val cutout = frame.optionsRenderState.cutoutLeaves
+        val cached = vanillaContext
+        if (cached == null || rayOptions.cutoutLeaves != cutout) {
+            rayOptions.cutoutLeaves = cutout
+            vanilla = FeatureFrameContext(
+                rayOptions, mc.font, mc.modelManager.blockStateModelSet, mc.blockColors, mc.textureManager, mc.atlasManager,
+                unusedByGeometry(), unusedByGeometry(),
+            ).also { vanillaContext = it }
+        } else {
+            vanilla = cached
+        }
     }
 
     fun forgetMaterials() {
-        materials.clear(); shapes.forgetMaterials()
+        materials.clear(); shapes.forgetMaterials(); textCache.clear(); vanillaContext = null
+    }
+
+    fun forgetTextures(changed: IntArray) {
+        var clearText = false
+        val it = materials.entries.iterator()
+        while (it.hasNext()) {
+            val mat = it.next().value ?: continue
+            for (idx in changed) if (mat.texture == idx) {
+                if (mat.text) clearText = true
+                it.remove()
+                break
+            }
+        }
+        if (clearText) textCache.clear()
     }
 
     fun rendererOf(be: BlockEntity): BlockEntityRenderer<BlockEntity, BlockEntityRenderState>? =
         mc.blockEntityRenderDispatcher.getRenderer<BlockEntity, BlockEntityRenderState>(be)
             ?.takeIf { !it.shouldRenderOffScreen() || it is BeaconRenderer<*> }
 
-    fun blockEntity(be: BlockEntity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream) {
+    /** [breaking] is the stage of the cracks to draw instead of the block itself. */
+    fun blockEntity(
+        be: BlockEntity, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream, breaking: Int? = null,
+    ) {
         if (!be.hasLevel() || !be.type.isValid(be.blockState)) return
         val renderer = rendererOf(be) ?: return
         val kind = if (be is PistonMovingBlockEntity) LightOwner.Kind.BLOCK else LightOwner.Kind.BLOCK_ENTITY
         capture(renderer, stream, kind, be.blockPos.asLong()) {
             sink.litBelow = (checkNotNull(be.level).maxY + 1 - originY).toFloat()
-            val state = renderer.createRenderState()
-            renderer.extractRenderState(be, state, partialTick, camera.pos, null)
-            state.lightCoords = 0
-            if (state is SignRenderState) state.drawOutline = true
-            ownerLight = Emission.levelFaceRadiance(be.blockState.lightEmission)
+            onlyCracks = breaking != null
             val pos = be.blockPos
             pose.translate((pos.x - originX).toFloat(), (pos.y - originY).toFloat(), (pos.z - originZ).toFloat())
+            val state = renderer.createRenderState()
+            renderer.extractRenderState(
+                be, state, partialTick, camera.pos, breaking?.let { ModelFeatureRenderer.CrumblingOverlay(it, pose.last().copy()) },
+            )
+            state.lightCoords = 0
+            if (state is SignRenderState) state.drawOutline = true
+            ownerLevel = be.blockState.lightEmission
             renderer.submit(state, pose, collector, camera)
         }
     }
@@ -142,6 +182,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     ) {
         val dispatcher = mc.entityRenderDispatcher
         capture(dispatcher.getRenderer(entity), stream, LightOwner.Kind.ENTITY, entity.id.toLong()) {
+            if (entity.tickCount == 0) entity.setOldPosAndRot()
             val state = dispatcher.extractEntity(entity, partialTick)
             if (state is TextDisplayEntityRenderState && LuminaConfig.floatingTextMode == FloatingTextMode.RASTERIZED) return@capture
             isViewer = viewer
@@ -149,30 +190,58 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         }
     }
 
-    fun particles(particles: QuadParticleRenderState, originX: Int, originY: Int, originZ: Int, stream: FeatureStream) {
-        val dx = (camera.pos.x - originX).toFloat()
-        val dy = (camera.pos.y - originY).toFloat()
-        val dz = (camera.pos.z - originZ).toFloat()
+    fun cracks(level: ClientLevel, frame: LevelRenderState, originX: Int, originY: Int, originZ: Int, partialTick: Float, stream: FeatureStream) {
+        if (frame.blockBreakingRenderStates.isEmpty()) return
+        for (breaking in frame.blockBreakingRenderStates) {
+            level.getBlockEntity(breaking.blockPos)?.let { blockEntity(it, originX, originY, originZ, partialTick, stream, breaking.progress) }
+        }
+        val renderer = mc.levelRenderer
+        aroundCamera(renderer, originX, originY, originZ, stream) { renderer.submitBlockDestroyAnimation(pose, collector, frame) }
+    }
+
+    fun particles(frame: LevelRenderState, originX: Int, originY: Int, originZ: Int, stream: FeatureStream) {
+        for (group in frame.particlesRenderState.particles) {
+            aroundCamera(group, originX, originY, originZ, stream) { group.submit(collector, camera) }
+        }
+    }
+
+    /** Vanilla places these from the camera. They are looked at but light nothing by aim. */
+    private inline fun aroundCamera(
+        renderer: Any, originX: Int, originY: Int, originZ: Int, stream: FeatureStream, crossinline submit: () -> Unit,
+    ) = capture(renderer, stream) {
+        ownsLight = false
+        sink.origin.set((camera.pos.x - originX).toFloat(), (camera.pos.y - originY).toFloat(), (camera.pos.z - originZ).toFloat())
+        submit()
+    }
+
+    private fun quadParticles(particles: QuadParticleRenderState) {
+        val at = sink.origin
         for ((layer, storage) in particles.particles) {
             val texture = textureIndex(layer.textureAtlasLocation()) ?: continue
-            val material = TriangleRecord.LAYER_CUTOUT or TriangleRecord.packFeatureMaterial(
+            val kind = if (layer.translucent()) TriangleRecord.LAYER_BLENDED else TriangleRecord.LAYER_CUTOUT
+            val material = kind or TriangleRecord.packFeatureMaterial(
                 texture, TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
             )
             storage.forEachParticle { x, y, z, qx, qy, qz, qw, scale, u0, u1, v0, v1, color, light ->
                 if (ARGB.alpha(color) != 0) stream.addParticle(
-                    x + dx, y + dy, z + dz, scale, qx, qy, qz, qw, u0, u1, v0, v1, material, ARGB.toABGR(color),
-                    TriangleRecord.packEmission(Emission.levelFaceRadiance(LightCoordsUtil.block(light))),
+                    x + at.x, y + at.y, z + at.z, scale, qx, qy, qz, qw, u0, u1, v0, v1, material, ARGB.toABGR(color),
+                    TriangleRecord.packEmission(Emission.drawnGlow(light)),
                 )
             }
         }
     }
 
     private inline fun capture(renderer: Any, stream: FeatureStream, kind: LightOwner.Kind, ownerId: Long, crossinline submit: () -> Unit) {
-        this.stream = stream
         stream.startOwner(kind, ownerId)
+        capture(renderer, stream, submit)
+    }
+
+    private inline fun capture(renderer: Any, stream: FeatureStream, crossinline submit: () -> Unit) {
+        this.stream = stream
         sink.begin(stream)
         pose.setIdentity()
-        ownerLight = 0f; floatingText = false; outlinedText = false; isViewer = false; patterned = null
+        ownerLevel = 0; floatingText = false; outlinedText = false; isViewer = false; patterned = null
+        ownsLight = true; onlyCracks = false
         try {
             LuminaRenderState.withOwnLightOnly(true) {
                 submit()
@@ -190,11 +259,15 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
 
     /** Loose surfaces have no inside to hide. */
     private fun select(material: FeatureMaterial?, light: Int = 0, radiance: Float = 0f, loose: Boolean = false): VertexConsumer {
-        if (material == null) return sink.select(null)
-        val unlit = if (!material.unlit) 0f else if (ownerLight > 0f) ownerLight else Emission.FULLY_LIT_RADIANCE
+        if (material == null || (onlyCracks && !material.darkens)) return sink.select(null)
+        val own = when {
+            !material.unlit -> 0f
+            ownerLevel > 0 -> Emission.colouredFaceRadiance(ownerLevel, material.defaultColor)
+            else -> Emission.FULLY_LIT_RADIANCE
+        }
         return sink.select(
-            material, maxOf(radiance, unlit, Emission.drawnGlow(light)), lightGlows = !floatingText,
-            bothSides = loose && material.unculled, givesLight = !outlinedText || material.raised,
+            material, maxOf(radiance, own, Emission.drawnGlow(light)), lightGlows = !floatingText,
+            bothSides = loose && material.unculled, givesLight = ownsLight && (!outlinedText || material.raised),
         )
     }
 
@@ -210,11 +283,13 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         val portal = pipeline === RenderPipelines.END_PORTAL || pipeline === RenderPipelines.END_GATEWAY
         val location = type.state.textures[COLOR_TEXTURE].takeIf { !portal }?.location()
         val texture = if (location == null) textures.whiteTextureIndex else textureIndex(location) ?: return null
-        val unlit = type.ignoresWorldLight()
+        val darkens = pipeline === RenderPipelines.CRUMBLING
+        val unlit = !darkens && type.ignoresWorldLight()
         val pattern = pipeline === RenderPipelines.BANNER_PATTERN
         val layer = when {
-            type.hasBlending() && !unlit && !pattern -> TriangleRecord.LAYER_TRANSLUCENT
-            type.hasBlending() || pattern || pipeline.shaderDefines.values().containsKey(ALPHA_CUTOUT) -> TriangleRecord.LAYER_CUTOUT
+            darkens -> TriangleRecord.LAYER_BLENDED
+            type.hasBlending() && !pattern -> if (unlit) TriangleRecord.LAYER_BLENDED else TriangleRecord.LAYER_TRANSLUCENT
+            pattern || pipeline.shaderDefines.values().containsKey(ALPHA_CUTOUT) -> TriangleRecord.LAYER_CUTOUT
             else -> TriangleRecord.LAYER_SOLID
         }
         return FeatureMaterial(
@@ -225,8 +300,9 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             unlit = unlit,
             unculled = !pipeline.isCull,
             text = pipeline in TEXT || pipeline in GRAYSCALE_TEXT,
-            raised = unlit || pipeline === RenderPipelines.TEXT_POLYGON_OFFSET || pipeline === RenderPipelines.TEXT_GRAYSCALE_POLYGON_OFFSET,
+            raised = (pipeline.depthStencilState?.depthBiasConstant() ?: 0f) > 0f,
             wrapsV = pipeline in BEAMS,
+            darkens = darkens,
             defaultColor = if (portal) PORTAL_COLOR else -1,
             glowSheet = location?.takeIf(Emission::sheetGlows),
             drawnTexels = location?.takeIf { unlit }?.let(::drawnTexels),
@@ -261,6 +337,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         root.translateAndRotate(pose)
         if (!root.skipDraw) for (cube in root.cubes) {
             val matrix = pose.last().pose()
+            sink.startBox(shapes.boundsOf(cube), matrix)
             val shape = if (sink.posesOnGpu && matrix.isFinite) unglowingShape(cube, mapping) else null
             val drawnTexels = sink.drawnTexels
             val drawnShape = if (shape == null && drawnTexels != null) shapes.cube(cube, mapping) else null
@@ -274,6 +351,14 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     }
 
     private fun materialFlag(texture: Int) = if (textures.hasSidecarTextures(texture)) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0
+
+    private inline fun withBlockSprites(draw: () -> Unit) {
+        sink.finish()
+        sink.quadRadiance = blockQuadRadiance
+        draw()
+        sink.finish()
+        sink.quadRadiance = null
+    }
 
     private fun flushPatterns() {
         val surface = patterned ?: return
@@ -291,22 +376,36 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     }
 
     private val flames = object : FlameFeatureRenderer() {
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type, radiance = 1f, loose = true)
-        fun draw(submit: Submit) = buildGroup(vanilla, listOf(submit))
+        private val single = ArrayList<Submit>(1)
+        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type, loose = true)
+        fun draw(submit: Submit) = withBlockSprites {
+            single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
+        }
     }
     private val leashes = object : LeashFeatureRenderer() {
+        private val single = ArrayList<Submit>(1)
         override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type, loose = true)
-        fun draw(submit: Submit) = buildGroup(vanilla, listOf(submit))
+        fun draw(submit: Submit) {
+            single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
+        }
     }
     private val texts = object : TextFeatureRenderer() {
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type)
-        fun draw(submit: Submit) = buildGroup(vanilla, listOf(submit))
+        private val single = ArrayList<Submit>(1)
+        var overrideSink: ((RenderType) -> VertexConsumer)? = null
+        override fun getVertexBuilder(type: RenderType): VertexConsumer = overrideSink?.invoke(type) ?: select(type)
+        fun draw(submit: Submit) {
+            single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
+        }
     }
     private val blockModels = object : ExtendedBlockModelFeatureRenderer() {
+        private val single = ArrayList<ExtendedBlockModelSubmit>(1)
         override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type)
-        fun draw(submit: ExtendedBlockModelSubmit) = buildGroup(vanilla, listOf(submit))
+        fun draw(submit: ExtendedBlockModelSubmit) {
+            single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
+        }
     }
     private val movingBlocks = object : MovingBlockFeatureRenderer() {
+        private val single = ArrayList<Submit>(1)
         override fun getVertexBuilder(type: RenderType): VertexConsumer = movingQuads.on(
             when (type) {
                 RenderTypes.translucentMovingBlock() -> ChunkSectionLayer.TRANSLUCENT
@@ -315,7 +414,9 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             },
         )
 
-        fun draw(submit: Submit) = buildGroup(vanilla, listOf(submit))
+        fun draw(submit: Submit) {
+            single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
+        }
     }
 
     private inner class Collector : SubmitNodeCollector {
@@ -329,13 +430,32 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         override fun <S : Any> submitCrumblingOverlay(
             model: Model<in S>, state: S, pose: PoseStack, renderType: RenderType, light: Int, overlay: Int, tint: Int,
             crumbling: ModelFeatureRenderer.CrumblingOverlay,
-        ) = Unit
+        ) {
+            if (!renderType.affectsCrumbling()) return
+            val cracks = select(ModelBakery.DESTROY_TYPES[crumbling.progress])
+            model.setupAnim(state)
+            model.renderToBuffer(pose, SheetedDecalTextureGenerator(cracks, crumbling.cameraPose, 1f), 0, overlay, tint)
+        }
 
         override fun submitBreakingBlockModel(
             pose: PoseStack, parts: List<BlockStateModelPart>, progress: Int, translucent: Boolean,
-        ) = Unit
+        ) = drawCracks(pose, parts, null, progress)
 
-        override fun submitQuadParticleGroup(particles: QuadParticleRenderState) = Unit
+        override fun submitBreakingBlockModel(
+            pose: PoseStack, parts: List<BlockStateModelPart>, mesh: Mesh, progress: Int, translucent: Boolean,
+        ) = drawCracks(pose, parts, mesh, progress)
+
+        private fun drawCracks(pose: PoseStack, parts: List<BlockStateModelPart>, mesh: Mesh?, progress: Int) {
+            val cracks = ModelBakery.DESTROY_TYPES[progress]
+            val at = pose.last().copy()
+            val submit = ExtendedBlockModelSubmit(
+                at, { cracks }, parts, mesh, BlockModelRenderState.EMPTY_TINTS, 0, OverlayTexture.NO_OVERLAY, -1, at,
+            )
+            sink.below { blockModels.draw(submit) }
+            blockModels.draw(submit)
+        }
+
+        override fun submitQuadParticleGroup(particles: QuadParticleRenderState) = quadParticles(particles)
 
         override fun submitFlame(pose: PoseStack, state: EntityRenderState, rotation: Quaternionf) =
             flames.draw(FlameFeatureRenderer.Submit(pose.last(), state, rotation))
@@ -360,10 +480,25 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             pose.last().rotate(camera.orientation)
             pose.scale(NAME_TAG_SCALE, -NAME_TAG_SCALE, NAME_TAG_SCALE)
             val background = ARGB.color(vanilla.options().getBackgroundOpacity(NAME_TAG_BACKGROUND), 0)
-            submitText(
-                pose, -mc.font.width(name) / 2f, offset.toFloat(), name.visualOrderText, false, Font.DisplayMode.NORMAL,
-                light, -1, background, 0,
+            val placed = sink.streamPosesOnGpu && pose.last().pose().isFinite && textCache.place(
+                NameTagKey(name, offset, background),
+                pose.last().pose(),
+                light = 0,
+                bake = {
+                    bakeTextRuns(
+                        TextFeatureRenderer.Submit(
+                            AT_REST, Font.DisplayMode.NORMAL, 0,
+                            TextFeatureRenderer.Content.Text(-mc.font.width(name) / 2f, offset.toFloat(), name.visualOrderText, false, -1, background, 0),
+                        ),
+                    )
+                },
             )
+            if (!placed) {
+                submitText(
+                    pose, -mc.font.width(name) / 2f, offset.toFloat(), name.visualOrderText, false, Font.DisplayMode.NORMAL,
+                    light, -1, background, 0,
+                )
+            }
             pose.popPose()
             floatingText = false
         }
@@ -372,6 +507,24 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             pose: PoseStack, x: Float, y: Float, text: FormattedCharSequence, dropShadow: Boolean, displayMode: Font.DisplayMode,
             light: Int, color: Int, backgroundColor: Int, outlineColor: Int,
         ) {
+            if (outlineColor == 0 && sink.streamPosesOnGpu && pose.last().pose().isFinite) {
+                textKeyProbe.fill(text, x, y, dropShadow, displayMode, color, backgroundColor)
+                val placed = textCache.place(
+                    textKeyProbe,
+                    pose.last().pose(),
+                    light = if (floatingText) 0 else light,
+                    freezeKey = textKeyProbe::freeze,
+                    bake = {
+                        bakeTextRuns(
+                            TextFeatureRenderer.Submit(
+                                AT_REST, displayMode, 0,
+                                TextFeatureRenderer.Content.Text(x, y, text, dropShadow, color, backgroundColor, 0),
+                            ),
+                        )
+                    },
+                )
+                if (placed) return
+            }
             outlinedText = outlineColor != 0
             texts.draw(
                 TextFeatureRenderer.Submit(
@@ -426,15 +579,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             mesh: Mesh?, tintLayers: IntArray, light: Int, overlay: Int, outline: Int,
         ) = drawBlockModel(ExtendedBlockModelSubmit(pose.last(), renderTypes::apply, parts, mesh, tintLayers, light, overlay, -1, null))
 
-        private fun drawBlockModel(submit: ExtendedBlockModelSubmit) {
-            sink.quadRadiance = { uvs ->
-                val sprite = blockSprites.find((uvs[0] + uvs[4]) / 2f, (uvs[1] + uvs[5]) / 2f)
-                Emission.spriteRadiance(sprite, uvs, EmissiveSprites.exclusiveSpriteEmission(sprite))
-            }
-            blockModels.draw(submit)
-            sink.finish()
-            sink.quadRadiance = null
-        }
+        private fun drawBlockModel(submit: ExtendedBlockModelSubmit) = withBlockSprites { blockModels.draw(submit) }
 
         override fun submitItem(
             pose: PoseStack, displayContext: ItemDisplayContext, light: Int, overlay: Int, outline: Int,
@@ -459,14 +604,14 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         ): Boolean {
             val matrix = pose.last().pose()
             val groups = shapes.item(quads)?.takeIf { matrix.isFinite } ?: return false
-            if (!sink.streamPosesOnGpu || Emission.drawnGlow(light) > 0f) return false
+            if (!sink.streamPosesOnGpu) return false
             for (group in groups) {
                 val mat = material(group.renderType(foil)) ?: continue
-                if (!mat.gpuPosable || mat.unlit || group.radiance > 0f) return false
+                if (!mat.gpuPosable || mat.drawnTexels != null) return false
             }
             for (group in groups) {
                 val mat = material(group.renderType(foil)) ?: continue
-                select(mat)
+                select(mat, light = light, radiance = group.radiance)
                 sink.place(group.shape, matrix, tintLayers.getOrElse(group.tintIndex) { -1 })
             }
             return true
@@ -482,6 +627,266 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
 
     private fun unglowingShape(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? = shapes.cube(cube, mapping)
         ?.takeUnless { shape -> sink.glowSheet?.let { shapes.glowsOn(it, shape) } == true }
+
+    private data class NameTagKey(val name: Component, val offset: Int, val background: Int)
+
+    private class FrozenFormattedTextKey(
+        val codePoints: IntArray,
+        val styles: Array<Style>,
+        val xBits: Int,
+        val yBits: Int,
+        val dropShadow: Boolean,
+        val displayMode: Font.DisplayMode,
+        val color: Int,
+        val backgroundColor: Int,
+        val hash: Int,
+    ) {
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean = when (other) {
+            this -> true
+            is FrozenFormattedTextKey -> hash == other.hash && xBits == other.xBits && yBits == other.yBits &&
+                dropShadow == other.dropShadow && displayMode == other.displayMode &&
+                color == other.color && backgroundColor == other.backgroundColor &&
+                codePoints.contentEquals(other.codePoints) && styles.contentEquals(other.styles)
+            is TextKeyProbe -> other.matches(this)
+            else -> false
+        }
+    }
+
+    private class TextKeyProbe {
+        var codePoints = IntArray(64)
+        var styles = arrayOfNulls<Style>(64)
+        var len = 0
+        var xBits = 0
+        var yBits = 0
+        var dropShadow = false
+        var displayMode = Font.DisplayMode.NORMAL
+        var color = 0
+        var backgroundColor = 0
+        var hash = 0
+
+        fun fill(
+            text: FormattedCharSequence, x: Float, y: Float, dropShadow: Boolean,
+            displayMode: Font.DisplayMode, color: Int, backgroundColor: Int,
+        ) {
+            len = 0
+            xBits = x.toRawBits(); yBits = y.toRawBits()
+            this.dropShadow = dropShadow; this.displayMode = displayMode
+            this.color = color; this.backgroundColor = backgroundColor
+            var h = xBits
+            h = 31 * h + yBits
+            h = 31 * h + if (dropShadow) 1231 else 1237
+            h = 31 * h + displayMode.ordinal
+            h = 31 * h + color
+            h = 31 * h + backgroundColor
+            text.accept { _, style, cp ->
+                if (len == codePoints.size) {
+                    val next = codePoints.size * 2
+                    codePoints = codePoints.copyOf(next)
+                    styles = styles.copyOf(next)
+                }
+                codePoints[len] = cp
+                styles[len] = style
+                len++
+                h = 31 * h + cp
+                h = 31 * h + style.hashCode()
+                true
+            }
+            hash = h
+        }
+
+        fun matches(other: FrozenFormattedTextKey): Boolean {
+            if (hash != other.hash || len != other.codePoints.size ||
+                xBits != other.xBits || yBits != other.yBits ||
+                dropShadow != other.dropShadow || displayMode != other.displayMode ||
+                color != other.color || backgroundColor != other.backgroundColor
+            ) return false
+            for (i in 0..<len) if (codePoints[i] != other.codePoints[i] || styles[i] != other.styles[i]) return false
+            return true
+        }
+
+        fun freeze(): FrozenFormattedTextKey = FrozenFormattedTextKey(
+            codePoints.copyOf(len),
+            Array(len) { checkNotNull(styles[it]) },
+            xBits, yBits, dropShadow, displayMode, color, backgroundColor, hash,
+        )
+
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean = other is FrozenFormattedTextKey && matches(other)
+    }
+
+    private val textKeyProbe = TextKeyProbe()
+    private class TextRun(val material: FeatureMaterial, val argbColor: Int, val shape: FeatureShape)
+    private class CachedTextEntry(var seenFrame: Int, var baked: Boolean = false, var runs: List<TextRun>? = null)
+
+    private inner class TextShapeCache {
+        private val entries = HashMap<Any, CachedTextEntry>()
+        private var frame = 0
+
+        fun clear() = entries.clear()
+
+        fun beginFrame() {
+            val prev = frame++
+            if (entries.isEmpty()) return
+            val it = entries.values.iterator()
+            while (it.hasNext()) if (it.next().seenFrame < prev) it.remove()
+        }
+
+        inline fun place(
+            key: Any, matrix: org.joml.Matrix4fc, light: Int,
+            freezeKey: () -> Any = { key }, bake: () -> List<TextRun>?,
+        ): Boolean {
+            val entry = entries[key]
+            if (entry == null) {
+                entries[freezeKey()] = CachedTextEntry(frame)
+                return false
+            }
+            entry.seenFrame = frame
+            if (!entry.baked) {
+                entry.baked = true
+                entry.runs = bake()
+            }
+            val runs = entry.runs ?: return false
+            for (run in runs) {
+                select(run.material, light = light)
+                sink.place(run.shape, matrix, run.argbColor)
+            }
+            return true
+        }
+    }
+
+    private class TextRunCollector : VertexConsumer {
+        private class QuadBuf(val material: FeatureMaterial, val argbColor: Int) {
+            var pos = FloatArray(12 * 8)
+            var uv = FloatArray(8 * 8)
+            var count = 0
+            fun add(p: FloatArray, u: FloatArray) {
+                val po = count * 12
+                val uo = count * 8
+                if (pos.size < po + 12) pos = pos.copyOf(pos.size * 2)
+                if (uv.size < uo + 8) uv = uv.copyOf(uv.size * 2)
+                p.copyInto(pos, po, 0, 12)
+                u.copyInto(uv, uo, 0, 8)
+                count++
+            }
+        }
+
+        private val pos = FloatArray(12)
+        private val uv = FloatArray(8)
+        private val col = IntArray(4)
+        private val corner = org.joml.Vector3f()
+        private var mat: FeatureMaterial? = null
+        private var corners = 0
+        private var open = false
+        var invalid = false
+        private val groups = ArrayList<QuadBuf>()
+
+        fun reset() {
+            mat = null; corners = 0; open = false; invalid = false; groups.clear()
+        }
+
+        fun selectMaterial(m: FeatureMaterial?): VertexConsumer {
+            finishVertex()
+            corners = 0
+            if (m != null && (m.topology != PrimitiveTopology.QUADS || m.wrapsV || m.defaultColor != -1)) {
+                invalid = true
+                mat = null
+                return this
+            }
+            mat = m
+            return this
+        }
+
+        fun finish() {
+            finishVertex()
+            corners = 0
+        }
+
+        fun buildRuns(): List<TextRun>? {
+            finish()
+            if (invalid) return null
+            val out = ArrayList<TextRun>(groups.size)
+            for (g in groups) {
+                val shape = FeatureShape.of(g.count) { face, c, put ->
+                    val po = face * 12 + c * 3
+                    val uo = face * 8 + c * 2
+                    put(g.pos[po], g.pos[po + 1], g.pos[po + 2], g.uv[uo], g.uv[uo + 1])
+                } ?: return null
+                out += TextRun(g.material, g.argbColor, shape)
+            }
+            return out
+        }
+
+        override fun addVertex(pose: org.joml.Matrix4fc, x: Float, y: Float, z: Float): VertexConsumer {
+            pose.transformPosition(x, y, z, corner)
+            return addVertex(corner.x, corner.y, corner.z)
+        }
+
+        override fun addVertex(x: Float, y: Float, z: Float): VertexConsumer {
+            finishVertex()
+            val m = mat ?: return this
+            pos[corners * 3] = x; pos[corners * 3 + 1] = y; pos[corners * 3 + 2] = z
+            uv[corners * 2] = 0f; uv[corners * 2 + 1] = 0f
+            col[corners] = m.defaultColor
+            open = true
+            return this
+        }
+
+        private fun finishVertex() {
+            if (!open) return
+            open = false
+            corners++
+            if (corners == 4) {
+                val m = mat
+                if (m != null) {
+                    val c = col[0]
+                    if (c != col[1] || c != col[2] || c != col[3]) {
+                        invalid = true
+                    } else {
+                        var buf: QuadBuf? = null
+                        for (i in groups.indices) {
+                            val g = groups[i]
+                            if (g.material === m && g.argbColor == c) {
+                                buf = g; break
+                            }
+                        }
+                        if (buf == null) buf = QuadBuf(m, c).also { groups += it }
+                        buf.add(pos, uv)
+                    }
+                }
+                corners = 0
+            }
+        }
+
+        override fun setColor(r: Int, g: Int, b: Int, a: Int): VertexConsumer = setColor(ARGB.color(a, r, g, b))
+        override fun setColor(color: Int): VertexConsumer {
+            col[corners] = color; return this
+        }
+
+        override fun setUv(u: Float, v: Float): VertexConsumer {
+            uv[corners * 2] = u.coerceIn(0f, 1f); uv[corners * 2 + 1] = v.coerceIn(0f, 1f); return this
+        }
+
+        override fun setUv2(u: Int, v: Int): VertexConsumer = this
+        override fun setUv1(u: Int, v: Int): VertexConsumer = this
+        override fun setUv3(u: Float, v: Float): VertexConsumer = this
+        override fun setNormal(x: Float, y: Float, z: Float): VertexConsumer = this
+        override fun setNormal(pose: PoseStack.Pose, x: Float, y: Float, z: Float): VertexConsumer = this
+        override fun setLineWidth(width: Float): VertexConsumer = this
+    }
+
+    private val textRunCollector = TextRunCollector()
+
+    private fun bakeTextRuns(submit: TextFeatureRenderer.Submit): List<TextRun>? {
+        textRunCollector.reset()
+        texts.overrideSink = { type -> textRunCollector.selectMaterial(material(type)) }
+        try {
+            texts.draw(submit)
+        } finally {
+            texts.overrideSink = null
+        }
+        return textRunCollector.buildRuns()
+    }
 
     private companion object {
         val logger = LoggerFactory.getLogger("lumina-capture")

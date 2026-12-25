@@ -83,28 +83,57 @@ bool aliveThroughput(vec3 tp) {
     return finiteVec3(tp) && max(max(tp.r, tp.g), tp.b) > 0.0;
 }
 
-const uint PRIMARY_RECORD_WORDS = 13u;
-const uint SHADOW_JOB_VECS = 4u;
+const uint PRIMARY_GLOW_WORD = 13u;
+const uint PRIMARY_RECORD_WORDS = PRIMARY_GLOW_WORD + 2u;
 const uint CONT_RAY_VECS = 3u;
 const uint RAYS_PER_PIXEL = 2u;
-const uint SHADOW_QUEUE_WORDS = PRIMARY_RECORD_WORDS;
-const uint CAMERA_QUEUE_WORDS = SHADOW_QUEUE_WORDS + SHADOW_JOB_VECS * 4u;
-const uint ACCUM_WORDS = CAMERA_QUEUE_WORDS + RAYS_PER_PIXEL * CONT_RAY_VECS * 4u;
+const uint SHADOW_JOB_VECS = 3u;
+const uint CAMERA_QUEUE_WORDS = RAYS_PER_PIXEL * CONT_RAY_VECS * 4u;
+const uint SHADOW_QUEUE_WORDS = CAMERA_QUEUE_WORDS + RAYS_PER_PIXEL * CONT_RAY_VECS * 4u;
+const uint ACCUM_WORDS = SHADOW_QUEUE_WORDS + SHADOW_JOB_VECS * 4u;
 const uint ARGS_WORDS = ACCUM_WORDS + 3u;
+const uint SHADOW_ARGS_GROUP_WORD = 68u;
+const uint SHADOW_ARGS_COUNT_WORD = 71u;
 const uint TEACH_COUNT_WORD = 72u;
 const uint TEACH_TABLE_WORD = 76u;
 const uint TEACH_WORDS = 3u;
 const uint TEACH_NONE = 0xFFFFFFFFu;
 
 uint queueBaseU4(uint stride, uint queueIndex) { return queueIndex == 0u ? (CAMERA_QUEUE_WORDS * stride) >> 2u : 0u; }
-uint primaryShadowQueueBaseU4(uint stride) { return (SHADOW_QUEUE_WORDS * stride) >> 2u; }
+uint shadowQueueBaseU4(uint stride) { return (SHADOW_QUEUE_WORDS * stride) >> 2u; }
 uint accumBaseU32(uint stride) { return ACCUM_WORDS * stride; }
 uint argsCountWord(uint stride, uint hopIndex) { return ARGS_WORDS * stride + hopIndex * 4u; }
-uint primaryShadowArgsGroupWord(uint stride) { return ARGS_WORDS * stride + 68u; }
-uint primaryShadowArgsCountWord(uint stride) { return primaryShadowArgsGroupWord(stride) + 3u; }
+uint shadowArgsGroupWord(uint stride) { return ARGS_WORDS * stride + SHADOW_ARGS_GROUP_WORD; }
+uint shadowArgsCountWord(uint stride) { return ARGS_WORDS * stride + SHADOW_ARGS_COUNT_WORD; }
 
 uint linearPixelIndex(ivec2 px, ivec2 sz) {
     return uint(px.y) * uint(sz.x) + uint(px.x);
+}
+
+uint tiledPixelIndex(ivec2 px, ivec2 sz) {
+    uint tilesX = (uint(sz.x) + 7u) >> 3u;
+    uint tile = (uint(px.y) >> 3u) * tilesX + (uint(px.x) >> 3u);
+    return (tile << 6u) | ((uint(px.y) & 7u) << 3u) | (uint(px.x) & 7u);
+}
+
+uint packRgb8e8(vec3 c) {
+    c = max(c, vec3(0.0));
+    float peak = max(c.r, max(c.g, c.b));
+    if (!(peak > 0.0) || isinf(peak)) return 0u;
+    uint bits = floatBitsToUint(peak);
+    int e = int((bits >> 23u) & 0xFFu) - 126;
+    if ((bits & 0x7FFFFFu) >= 0x7F8000u) ++e;
+    uint be = uint(clamp(e + 128, 9, 255));
+    float invScale = uintBitsToFloat((263u - be) << 23u);
+    uvec3 q = min(uvec3(c * invScale + 0.5), uvec3(255u));
+    return q.r | (q.g << 8u) | (q.b << 16u) | (be << 24u);
+}
+
+vec3 unpackRgb8e8(uint p) {
+    uint be = p >> 24u;
+    if (be == 0u) return vec3(0.0);
+    float scale = uintBitsToFloat((be - 9u) << 23u);
+    return vec3(p & 0xFFu, (p >> 8u) & 0xFFu, (p >> 16u) & 0xFFu) * scale;
 }
 
 vec3 blendReference(uint idx, vec3 mean) {
@@ -147,7 +176,8 @@ void initCameraRay(ivec2 pixel, ivec2 size, out uint seed, out vec3 eye, out vec
 }
 
 void storeDielectricSide(
-    uint stride, uint slot, vec3 hitPos, vec3 dir, vec3 tp, float coneW, uint seed, float reflLum, float glassD
+    uint stride, uint slot, vec3 hitPos, vec3 dir, vec3 tp, float coneW, uint seed, float reflLum, float glassD,
+    vec3 glow
 ) {
     uint base = ((5u * stride) >> 2u) + slot * 2u;
     vec3 cTp = clamp(tp, vec3(-HALF_MAX), vec3(HALF_MAX));
@@ -158,11 +188,15 @@ void storeDielectricSide(
         seed,
         packHalf2x16(vec2(min(reflLum, HALF_MAX), glassD))
     );
+    vec3 cGlow = min(glow, vec3(HALF_MAX));
+    uint glowBase = PRIMARY_GLOW_WORD * stride + slot * 2u;
+    primaryHits[glowBase] = packHalf2x16(cGlow.xy);
+    primaryHits[glowBase + 1u] = packHalf2x16(vec2(cGlow.z, 0.0));
 }
 
 void loadDielectricSide(
     uint stride, uint slot, out vec3 hitPos, out vec3 dir, out vec3 tp, out float coneW,
-    out uint seed, out float reflLum, out float glassD
+    out uint seed, out float reflLum, out float glassD, out vec3 glow
 ) {
     uint base = ((5u * stride) >> 2u) + slot * 2u;
     uvec4 w0 = primaryHits4[base];
@@ -176,6 +210,8 @@ void loadDielectricSide(
     seed = w1.z;
     reflLum = auxDepth.x;
     glassD = auxDepth.y;
+    uint glowBase = PRIMARY_GLOW_WORD * stride + slot * 2u;
+    glow = vec3(unpackHalf2x16(primaryHits[glowBase]), unpackHalf2x16(primaryHits[glowBase + 1u]).x);
 }
 
 struct ContinuationRay {
@@ -221,20 +257,18 @@ struct ShadowJob {
     uvec4 w0;
     uvec4 w1;
     uvec4 w2;
-    uvec4 w3;
 };
 
 ShadowJob emptyShadowJob() {
-    return ShadowJob(uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u));
+    return ShadowJob(uvec4(0u), uvec4(0u), uvec4(0u));
 }
 
 ShadowJob packShadowJob(
     ivec2 pixel, vec3 origin, vec3 dir, vec3 unshadowed, float dist,
     bool inMedium, bool inWater, bool distant,
     bool hasIrrTeach, bool hasListHit, bool listIsListed, bool listUnlistedTrain,
-    uint listedSlot, uint cell, uint packedLight, vec3 teachPayload, float listRatio
+    uint listedSlot, uint cell, uint packedLight, vec3 taught, float listRatio
 ) {
-    bool needsW3 = hasIrrTeach || hasListHit;
     uint flags = (inMedium ? SHADOW_IN_MEDIUM : 0u)
         | (inWater ? SHADOW_IN_WATER : 0u)
         | (distant ? SHADOW_DISTANT : 0u)
@@ -242,12 +276,11 @@ ShadowJob packShadowJob(
         | (hasListHit ? SHADOW_HAS_LIST_HIT : 0u)
         | (listIsListed ? SHADOW_LIST_IS_LISTED | ((listedSlot & SHADOW_LIST_SLOT_MASK) << SHADOW_LIST_SLOT_SHIFT) : 0u)
         | (listUnlistedTrain ? SHADOW_LIST_UNLISTED_TRAIN : 0u)
-        | (needsW3 ? ((cell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u);
+        | ((hasIrrTeach || hasListHit) ? ((cell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u);
     return ShadowJob(
-        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(origin)),
-        uvec4(encodeOctDirection(dir), floatBitsToUint(unshadowed)),
-        uvec4(floatBitsToUint(dist), flags, packedLight, 0u),
-        uvec4(floatBitsToUint(teachPayload), floatBitsToUint(listRatio))
+        uvec4(floatBitsToUint(origin), encodeOctDirection(dir)),
+        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(dist), packRgb8e8(unshadowed), flags),
+        uvec4(packedLight, packRgb8e8(taught), packHalf2x16(vec2(min(listRatio, HALF_MAX), 0.0)), 0u)
     );
 }
 
@@ -283,8 +316,7 @@ void appendShadowJob(bool emit, ShadowJob job, uint groupWord, uint queueBase) {
         uint idx = queueBase + entry * SHADOW_JOB_VECS;
         primaryHits4[idx] = job.w0;
         primaryHits4[idx + 1u] = job.w1;
-        primaryHits4[idx + 2u] = job.w2;
-        if ((job.w2.y & (SHADOW_HAS_IRR_TEACH | SHADOW_HAS_LIST_HIT)) != 0u) primaryHits4[idx + 3u] = job.w3;
+        if ((job.w1.w & (SHADOW_HAS_IRR_TEACH | SHADOW_HAS_LIST_HIT)) != 0u) primaryHits4[idx + 2u] = job.w2;
     }
 }
 #endif

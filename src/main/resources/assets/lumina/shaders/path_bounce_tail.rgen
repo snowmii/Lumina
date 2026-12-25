@@ -1,0 +1,193 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_shader_atomic_float : require
+
+#define LUMINA_RT_RAYGEN
+#define PATH_NO_QUEUE_APPEND
+#include "path/shading.glsl"
+#include "scene/transmission.glsl"
+
+vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPdf, TeachSample teach) {
+    vec3 env = skyEnvironment(dir);
+    vec3 sun = sunRadiance(dir);
+    vec3 moon = moonRadiance(dir);
+    bool mis = neeEnabled && bsdfPdf > 0.0;
+    bool teaching = teach.cell != CELL_NONE;
+    if (!mis && !teaching) return env + sun + moon;
+
+    float cPower = atTotalCelestialPower();
+    float exposure = max(cameraOffset.w, 0.0);
+    ivec3 hitSection = atHitSection(origin);
+    uint localCount = uint(bitCount(atLookupSectionHash(hitSection).x));
+    float lShare = cellListShare(cell);
+    bool hasSun = any(greaterThan(sun, vec3(0.0)));
+    bool hasMoon = !hasSun && any(greaterThan(moon, vec3(0.0)));
+
+    vec3 result = vec3(0.0);
+    for (uint i = 0u; i < (hasSun || hasMoon ? 2u : 1u); ++i) {
+        uint light = i == 0u ? atSkyOctant(dir) : (hasSun ? AT_SUN : AT_MOON);
+        vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
+        float dirPdf = i == 0u ? atSkyDirectionPdf(dir) : atDiscPdf();
+        float lightPdf = mis
+            ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
+            : 0.0;
+        bool luckyDisc = i == 1u && !mis;
+        if (teaching && !luckyDisc) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light), mis, bsdfPdf);
+        result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
+    }
+    return result;
+}
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
+    int startHop = stepHop();
+    uint inQueueIndex = uint(startHop - 1) & 1u;
+    uint base = queueBaseU4(stride, inQueueIndex) + gl_LaunchIDEXT.x * CONT_RAY_VECS;
+
+    bool irradianceCache = irradianceCacheEnabled();
+    uvec4 w0 = primaryHits4[base];
+    uvec4 w1 = primaryHits4[base + 1u];
+    uvec4 w2 = primaryHits4[base + 2u];
+    ivec2 pixel = ivec2(w0.x & 0xFFFFu, w0.x >> 16u);
+    bool seenByPixel = pixel != NO_PIXEL;
+    uint stateBits = w2.x;
+    int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
+    int diffuseEvents = int((stateBits >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK);
+    bool hasTeach = (stateBits & CONT_TEACH_BOUNCE) != 0u;
+    vec2 tpZCone = unpackHalf2x16(w1.z);
+    uint lightCell = (stateBits & CONT_HAS_LIGHT_CELL) != 0u ? (stateBits >> CONT_CELL_SHIFT) : CELL_NONE;
+    bool hasLightMis = (stateBits & CONT_LIGHT_MIS) != 0u;
+    uint lightLevel = (w2.z >> 16u) & 0xFFu;
+
+    PathRay r = PathRay(
+        uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), vec3(unpackHalf2x16(w1.y), tpZCone.x),
+        tpZCone.y, unpackHalf2x16(w2.w).x, unpackHalf2x16(w2.z).x,
+        hasLightMis ? uintBitsToFloat(w2.y) : 0.0,
+        (stateBits & CONT_IN_MEDIUM) != 0u,
+        w1.w, lightCell, lightLevel, startHop, diffuseEvents
+    );
+    TeachSample teach = hasTeach ? loadTeach(stride, (w2.w >> 16u) | ((w2.z >> 24u) << 16u)) : noTeach();
+    ShadingContext ctx = loadShadingContext(size);
+    vec3 radiance = vec3(0.0);
+
+    for (;;) {
+        bool lastHop = r.hop >= bounceLimit;
+        SceneHit hit = queryNearest(r.origin, r.dir, 0.0, r.remaining, r.inMedium, INSTANCE_MASK_BOUNCE);
+        if (hit.kind != HIT_TRIANGLE) {
+            radiance += r.throughput * weightedSky(r.lightCell, r.lightLevel, r.origin, r.dir, r.bsdfPdf, teach);
+            break;
+        }
+        if (hit.dielectric) {
+            float nextRem = r.remaining - hit.t;
+            if (lastHop || nextRem <= 0.0001 || nextRem >= r.remaining) break;
+            vec3 prevTp = r.throughput;
+            InterfaceStep step = InterfaceStep(r.origin, r.dir, r.throughput, vec3(1.0), r.coneWidth, 1.0, r.inMedium, false, r.seed);
+            InterfaceOutcome ev;
+            if (!stepInterface(hit, r.coneSpread, true, true, ctx.matAtlas, step, ev)) break;
+            if (teach.cell != CELL_NONE) {
+                teach.trans *= step.throughput / max(prevTp, vec3(1.0e-30));
+                if (ev.tookReflection) teach.pdf = 0.0;
+            }
+            r.origin = step.origin;
+            r.dir = step.dir;
+            r.throughput = step.throughput;
+            r.coneWidth = step.coneWidth;
+            r.seed = step.seed;
+            r.inMedium = step.inMedium;
+            r.bsdfPdf = ev.tookReflection ? 0.0 : r.bsdfPdf;
+            r.remaining = nextRem;
+            r.hop++;
+            continue;
+        }
+        GeometryInfo geom = geometry[hit.geomIndex];
+        if (geom.recordsAddress == uvec2(0u)) break;
+        float footprint = r.coneWidth + hit.t * r.coneSpread;
+        Surface s;
+        vec3 emission;
+        bool submerged;
+        if (lastHop && !irradianceCache) {
+            emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, ctx.blockAtlasSize, ctx.matAtlas, submerged);
+        } else {
+            bool sharedSecond;
+            TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex, sharedSecond);
+            float emStr;
+            s = decodeSurface(
+                geom, rec, sharedSecond, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
+                ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, r.diffuseEvents == 0, emStr
+            );
+            applyParticleSurface(geom, rec.uvFlags.w, emStr, s);
+            emission = s.emission;
+            submerged = s.submerged;
+        }
+        submerged = s.submerged = r.inMedium && (submerged || geometryIsIndexed(geom));
+        if (submerged) {
+            vec3 wt = waterBeerLambert(hit.t);
+            r.throughput *= wt;
+            if (teach.cell != CELL_NONE) teach.trans *= wt;
+        }
+        if (dot(emission, emission) > 0.0) {
+            bool mis = neeEnabled && r.bsdfPdf > 0.0;
+            uint light = AT_NONE;
+            float dirPdf = 0.0;
+            bool aimed = mis || (teach.cell != CELL_NONE && teach.pdf > 0.0);
+            float lPdf = aimed ? hitLightPdf(
+                r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin,
+                light, dirPdf
+            ) : 0.0;
+            if (!mis) lPdf = 0.0;
+            if (aimed && light == AT_NONE) {
+                emission = vec3(0.0);
+            } else if (teach.cell != CELL_NONE) {
+                teachLight(teach, emission, lPdf, dirPdf, light, light == AT_NONE ? 0u : packCellLightId(light), mis, r.bsdfPdf);
+            }
+            if (mis) emission *= r.bsdfPdf / (r.bsdfPdf + lPdf);
+        }
+        radiance += r.throughput * emission;
+        if ((lastHop && !irradianceCache) || r.remaining - hit.t <= 0.0001) break;
+
+        bool cacheable = scattersMostlyDiffuse(s);
+        bool readsCache = irradianceCache && cacheable;
+        bool teachesFromCell = cacheable && teach.cell != CELL_NONE;
+        vec4 cached = vec4(0.0);
+        if (readsCache || teachesFromCell) {
+            SurfaceTile tile = tileOf(s.position, s.geometricNormal, ctx.baseConeSpread);
+            uint cell = tileCell(tile, false);
+            readsCache = readsCache && (lastHop || footprint >= cellEdgeForLevel(tile.level));
+            if (readsCache || teachesFromCell) cached = cellIrradiance(cell);
+        }
+        bool known = irradianceKnown(cached);
+        vec3 reflectance = cacheReflectance(s.material);
+        if (teachesFromCell && known) {
+            stageIrradiance(teach.cell, teach.trans * reflectance * cached.rgb);
+            teach = noTeach();
+        }
+        bool pixelContinues = seenByPixel;
+        if (readsCache && known) {
+            radiance += r.throughput * reflectance * cached.rgb * INV_PI;
+            pixelContinues = false;
+        }
+        if (lastHop || (!pixelContinues && teach.cell == CELL_NONE)) break;
+
+        BsdfSample bs;
+        vec3 scatterWeight;
+        bool scattered = scatter(s, CELL_NONE, false, false, footprint, bounceLimit, false, r, bs, scatterWeight);
+        bool rideTeach = teach.cell != CELL_NONE;
+        if (scattered && !bs.exactDelta && !rideTeach && !survivesRussianRoulette(russianRouletteEnabled(), r.throughput, r.seed)) {
+            scattered = false;
+        }
+        if (!scattered) break;
+        if (rideTeach) teach = TeachSample(teach.slot, teach.cell, 0.0, teach.trans * scatterWeight);
+        r.remaining -= hit.t;
+    }
+
+    if (seenByPixel && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
+        && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
+        uint idx = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
+        atomicAdd(primaryHitsF[idx], radiance.r);
+        atomicAdd(primaryHitsF[idx + 1u], radiance.g);
+        atomicAdd(primaryHitsF[idx + 2u], radiance.b);
+    }
+}

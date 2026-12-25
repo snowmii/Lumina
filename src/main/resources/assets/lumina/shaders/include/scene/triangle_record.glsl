@@ -3,7 +3,7 @@
 
 struct TriangleRecord { uvec4 uvFlags, frame; };
 
-const uint TRI_LAYER_SOLID = 0u, TRI_LAYER_TRANSLUCENT = 1u, TRI_LAYER_CUTOUT = 2u, TRI_LAYER_MASK = 3u;
+const uint TRI_LAYER_SOLID = 0u, TRI_LAYER_TRANSLUCENT = 1u, TRI_LAYER_CUTOUT = 2u, TRI_LAYER_BLENDED = 3u, TRI_LAYER_MASK = 3u;
 const uint TRI_FLAG_LEFT_HANDED = 8u, TRI_FLAG_GLASS_SEAM = 16u, TRI_FLAG_THIN = 32u;
 const uint TRI_THICKNESS_SHIFT = 5u, TRI_THICKNESS_MASK = 15u, TRI_THICKNESS_PANE = 1u;
 const uint TRI_RELIEF_OPEN_SHIFT = 6u, TRI_RELIEF_OPEN_MASK = 15u;
@@ -11,6 +11,8 @@ const uint TRI_RELIEF_MODE_SHIFT = 10u, TRI_RELIEF_MODE_MASK = 3u;
 const uint TRI_FLAG_TANGENT = 4096u, TRI_FLAG_SUBMERGED = 1u << 13u;
 const uint TRI_FLAG_QUAD_SECOND_TRI = 1u << 14u, TRI_FLAG_WATER = 1u << 15u, TRI_RAIN_SHIFT = 16u;
 const uint TRI_FEATURE_MATERIAL_SHIFT = 4u, TRI_FEATURE_MATERIAL_MASK = 255u, TRI_FEATURE_TEXTURE_SHIFT = 16u;
+
+bool blends(uint flags) { return (flags & TRI_LAYER_MASK) == TRI_LAYER_BLENDED; }
 
 uint recordIndexOf(uint prim, uint quadCount, out bool sharedSecond) {
     uint pair = prim >> 1u;

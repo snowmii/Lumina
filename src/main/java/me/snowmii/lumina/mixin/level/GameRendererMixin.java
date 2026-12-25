@@ -9,7 +9,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.vk.debug.FrameInstrumentation;
-import me.snowmii.lumina.frame.WorldOverlayRenderer;
+import me.snowmii.lumina.frame.TracedLevelRenderer;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Minecraft;
@@ -55,7 +55,7 @@ public abstract class GameRendererMixin {
     )
     private void lumina$renderWorld(LevelRenderer renderer, GraphicsResourceAllocator allocator, boolean outline, CameraRenderState camera, GpuBufferSlice fog, Vector4f fogColor, boolean sky, boolean keepGizmoDepth, Operation<Void> original) {
         try (var cpu = FrameInstrumentation.cpu("world"); var gpu = FrameInstrumentation.gpu("world")) {
-            if (Lumina.session.skipsWorldRaster()) ((WorldOverlayRenderer) renderer).lumina$renderTracedWorld();
+            if (Lumina.session.skipsWorldRaster()) ((TracedLevelRenderer) renderer).lumina$renderTracedWorld();
             else original.call(renderer, allocator, outline, camera, fog, fogColor, sky, keepGizmoDepth);
         }
         Lumina.session.renderWorldIfNeeded();
@@ -66,6 +66,6 @@ public abstract class GameRendererMixin {
     private void lumina$drawWorldOverlays(CallbackInfo ci, @Local CameraRenderState camera, @Local GpuBufferSlice fog) {
         var target = ((GameRenderer) (Object) this).mainRenderTarget();
         Lumina.session.clearMainIfWorldLinear(target);
-        if (Lumina.session.skipsWorldRaster()) ((WorldOverlayRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
+        if (Lumina.session.skipsWorldRaster()) ((TracedLevelRenderer) Minecraft.getInstance().levelRenderer).lumina$drawWorldOverlays(target, camera, fog);
     }
 }

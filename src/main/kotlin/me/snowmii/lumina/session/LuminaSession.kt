@@ -53,7 +53,7 @@ import net.minecraft.client.renderer.block.BlockStateModelSet
 import net.minecraft.client.renderer.block.FluidStateModelSet
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
-import net.minecraft.client.renderer.state.level.QuadParticleRenderState
+import net.minecraft.client.renderer.state.level.LevelRenderState
 import net.minecraft.client.renderer.texture.SpriteLoader
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
@@ -111,7 +111,6 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
 
     fun install() {
         DisplayOutputPass.frameSource = this
-        FaceCamera.skipsWorldRaster = ::skipsWorldRaster
         bindConfig()
         FrameInstrumentation.install()
         MemoryLog.install()
@@ -135,7 +134,8 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                 LuminaConfig.Change.ENABLED -> {
                     visualRevision++
                     if (!LuminaConfig.enabled) {
-                        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+                        forgetTracedFrame()
+                        restartVanillaWorld()
                     }
                     requestHistoryReset()
                     if (dlssLoaded) {
@@ -177,6 +177,9 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             DebugOverlays,
         )
     }
+
+    /** Vanilla builds no part of the world while Lumina draws it. */
+    private fun restartVanillaWorld() = Minecraft.getInstance().levelExtractor.allChanged()
 
     private fun syncHdrConfig() = HdrDisplay.configure(
         LuminaConfig.hdrEnabled, LuminaConfig.hdrManualCalibration,
@@ -223,15 +226,15 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         if (level == null) {
             postProcess?.retireSdrTarget(); pathTracer.releaseWorldResources()
         }
-        tracedThisFrame = false; worldLinearValid = false; lastGuides = null; overlayDepthRequested =
-            false; historyResetPending = true
+        forgetTracedFrame()
+        overlayDepthRequested = false; historyResetPending = true
         overlayDepthJitterX = 0f; overlayDepthJitterY = 0f; scratchViewEyeOffset.zero()
     }
 
     fun beginResourceReload() {
         textures?.clear(); sceneAccel?.reset(); pathTracer.invalidateWorld()
         latchedBlockAtlas = null; latchedMatAtlas = null; latchedMatLookup = null
-        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+        forgetTracedFrame()
     }
 
     fun onResourceReload(resources: ResourceManager, blocks: SpriteLoader.Preparations) {
@@ -248,11 +251,15 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         BlockAtlasIngest.close()
         sectionCompiler = null; projectionCaptured = false
         latchedBlockAtlas = null; latchedMatAtlas = null; latchedMatLookup = null
-        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+        forgetTracedFrame()
     }
 
     override fun worldLinearView(): Long =
         if (worldLinearValid) postProcess?.worldLinear?.view ?: VK10.VK_NULL_HANDLE else VK10.VK_NULL_HANDLE
+
+    private fun forgetTracedFrame() {
+        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+    }
 
     fun skipsWorldRaster(): Boolean = LuminaConfig.enabled && tracedThisFrame
     fun worldOverlayProjection(): GpuBufferSlice? = if (dlssLoaded) DlssBridge.worldOverlayProjection() else null
@@ -321,13 +328,11 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             overlayDepthJitterY = 0f
         }
         projectionCaptured = false
-        val particles =
-            levelState.particlesRenderState.particles.firstOrNull { it is QuadParticleRenderState } as? QuadParticleRenderState
         return FrameInstrumentation.cpu("lumina").use {
             FrameInstrumentation.gpu("lumina").use {
                 renderWorldFrame(
                     level, camera.position(), levelState.worldPartialTicks, scratchViewToWorld, levelProjection,
-                    target.width, target.height, blockAtlas, compiler, particles, target,
+                    target.width, target.height, blockAtlas, compiler, levelState, target,
                 )
             }
         }
@@ -373,9 +378,9 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     fun renderWorldFrame(
         level: ClientLevel, cameraPos: Vec3, partialTick: Float, viewToWorld: Matrix4f, projection: Matrix4f,
         width: Int, height: Int, blockAtlas: GpuTextureView, compiler: SectionCompiler,
-        particles: QuadParticleRenderState? = null, sdrTarget: RenderTarget? = null,
+        drawn: LevelRenderState? = null, sdrTarget: RenderTarget? = null,
     ): Boolean {
-        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+        forgetTracedFrame()
         if (!LuminaConfig.enabled) return false
         onLevelChange(level)
         val ctx = context ?: return false
@@ -395,23 +400,19 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         }
         val renderDist = Minecraft.getInstance().options.effectiveRenderDistance
         var updated: SceneAccel.Bindings? = null
-        val frameToken = ctx.submitAheadOfFrame { cmd ->
-            updated = FrameInstrumentation.cpu("accel").use {
-                FrameInstrumentation.gpu(cmd, "accel-async").use {
-                    accel.update(
-                        cmd,
-                        level,
-                        cameraPos,
-                        compiler,
-                        renderDist,
-                        LuminaConfig.reliefMode,
-                        particles,
-                        closed + loaded,
-                    )
+        FrameInstrumentation.cpu("accel").use {
+            if (accel.prepareFrame(level, cameraPos, compiler, renderDist, LuminaConfig.reliefMode, drawn, closed + loaded)) {
+                val frameToken = ctx.submitAheadOfFrame { cmd ->
+                    FrameInstrumentation.gpu(cmd, "accel-async").use {
+                        updated = accel.recordFrameSync(cmd)
+                    }
                 }
+                accel.sealFrame(frameToken)
+            } else {
+                updated = accel.bindings()
             }
+            accel.submitBackgroundStatic(level)
         }
-        accel.sealFrame(frameToken)
         if (updated == null) return false
 
         val now = System.nanoTime()
@@ -440,9 +441,9 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val srActive = dlssLoaded && !rrActive && !LuminaConfig.referenceMode && sdrTarget != null
         pendingSdrTarget = if (srActive) imageBindingOf(sdrTarget.colorTextureView) else null
 
-        val sx = SectionPos.blockToSectionCoord(cameraPos.x)
-        val sy = SectionPos.blockToSectionCoord(cameraPos.y)
-        val sz = SectionPos.blockToSectionCoord(cameraPos.z)
+        val sx = accel.anchorX shr 4
+        val sy = accel.anchorY shr 4
+        val sz = accel.anchorZ shr 4
         val frame = PathTraceFrame(
             latchedMatAtlas!!,
             latchedMatLookup!!,
@@ -456,7 +457,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             sx,
             sy,
             sz,
-            Vector3f((cameraPos.x - sx * 16).toFloat(), (cameraPos.y - sy * 16).toFloat(), (cameraPos.z - sz * 16).toFloat()),
+            Vector3f((cameraPos.x - accel.anchorX).toFloat(), (cameraPos.y - accel.anchorY).toFloat(), (cameraPos.z - accel.anchorZ).toFloat()),
             scratchViewEyeOffset,
             SkyLighting(skyFrame.sunDirection, skyFrame.sunIntensity, skyFrame.moonIntensity, Skylight.SUN_ANGULAR_RADIUS),
             frameCounter++,
@@ -572,7 +573,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         )
         dummyWaterSampler = VK10.VK_NULL_HANDLE
         pathTracer.releaseWorldResources(); sceneAccel?.close(); sceneAccel = null; textures?.close(); textures = null
-        tracedThisFrame = false; worldLinearValid = false; lastGuides = null
+        forgetTracedFrame()
     }
 
     override fun close() {

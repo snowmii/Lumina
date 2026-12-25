@@ -1,6 +1,7 @@
 #ifndef LUMINA_SCENE_QUERY_GLSL
 #define LUMINA_SCENE_QUERY_GLSL
 
+#include "core/settings.glsl"
 #include "scene/geometry.glsl"
 
 const uint PATH_CODE_MISS = 0xFFFFFFu;
@@ -18,7 +19,7 @@ struct SceneHit {
     bool hasGlassTexel, dielectric, backFace;
 #ifdef PATH_CAMERA_PASS
     uint instanceId, reliefNormal;
-    bool isFeature;
+    bool isFeature, glow;
 #endif
 };
 
@@ -42,9 +43,25 @@ float proxyCandidateT(rayQueryEXT query, float tMin, float tMax) {
 }
 #endif
 
+/** A surface that covers a share of what is behind it stops that share of the rays. */
+#ifdef PATH_CAMERA_PASS
+const float GOLDEN_RATIO_FRACTION = 0.61803398875;
+
+/** Golden ratio steps spread a pixel's frames evenly, so the shares add up in as few frames as they can. */
+float blendThreshold(uint surface) {
+    uint seed = pcgHash(gl_GlobalInvocationID.x ^ pcgHash(gl_GlobalInvocationID.y ^ pcgHash(surface)));
+    return fract(nextFloat(seed) + float(uint(samplingInfo.y) & 0xFFFFu) * GOLDEN_RATIO_FRACTION);
+}
+#else
+float blendThreshold(vec2 bary, float hitT) {
+    uint seed = pcgHash(floatBitsToUint(hitT) ^ pcgHash(floatBitsToUint(bary.x) ^ pcgHash(uint(samplingInfo.y))));
+    return nextFloat(seed);
+}
+#endif
+
 SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inMedium, uint instanceMask) {
 #ifdef PATH_CAMERA_PASS
-    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false, 0u, NO_RELIEF_NORMAL, false);
+    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false, 0u, NO_RELIEF_NORMAL, false, false);
 #else
     SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false);
 #endif
@@ -100,20 +117,23 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
             meta = 4u | (front ? 0u : 1u) | (front && !water ? 2u : 0u);
         } else {
             if (!front) continue;
-            vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
-            if (!isFeature) {
-                if (blockTexel(uv).a < CUTOUT_ALPHA) continue;
-            } else {
-                uint matFlags = featureMaterialFlags(flags);
-                float alpha = featureColor(rec, matFlags, featureUv(matFlags, uv)).a;
-                if ((matFlags & GEOM_PARTICLE) != 0u) {
-                    if (alpha < VISIBLE_ALPHA) continue;
-                } else if (layer == 1u && alpha < FEATURE_OPAQUE_ALPHA) {
-                    if (alpha < VISIBLE_ALPHA || (hasCommitted && hitT >= committedT)) continue;
-                    meta = 4u;
-                } else if (layer != 1u && alpha < CUTOUT_ALPHA) {
-                    continue;
-                }
+            vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
+            float alpha = surfaceAlpha(rec, isFeature, bary);
+            uint matFlags = isFeature ? featureMaterialFlags(flags) : 0u;
+            if (layer == TRI_LAYER_BLENDED) {
+#ifdef PATH_CAMERA_PASS
+                if (depthOnly || addsKnownLight(rec, matFlags)) {
+                    if (alpha < (depthOnly ? CUTOUT_ALPHA : VISIBLE_ALPHA)) continue;
+                    if (!depthOnly && alpha <= GLASS_OPAQUE_ALPHA) meta = 8u;
+                } else if (alpha <= blendThreshold(pcgHash(geomIndex) ^ prim)) continue;
+#else
+                if (alpha <= blendThreshold(bary, hitT)) continue;
+#endif
+            } else if (layer == 1u && alpha < FEATURE_OPAQUE_ALPHA) {
+                if (alpha < VISIBLE_ALPHA || (hasCommitted && hitT >= committedT)) continue;
+                meta = 4u;
+            } else if (layer != 1u && alpha < cutoutAlpha(matFlags)) {
+                continue;
             }
         }
         trackedGeom = geomIndex;
@@ -144,7 +164,11 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
         res.primIndex = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
         res.bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
         res.t = rayQueryGetIntersectionTEXT(query, true);
-        res.dielectric = (dielectricMeta & 4u) != 0u && res.t == dielectricT && res.geomIndex == trackedGeom && res.primIndex == trackedPrim;
+        bool tracked = res.t == dielectricT && res.geomIndex == trackedGeom && res.primIndex == trackedPrim;
+        res.dielectric = tracked && (dielectricMeta & 4u) != 0u;
+#ifdef PATH_CAMERA_PASS
+        res.glow = tracked && (dielectricMeta & 8u) != 0u;
+#endif
         res.backFace = res.dielectric && (dielectricMeta & 1u) != 0u;
         if (res.dielectric && (dielectricMeta & 2u) != 0u) {
             GeometryInfo geom = geometry[res.geomIndex];

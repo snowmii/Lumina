@@ -285,35 +285,41 @@ float horizonOverlap(float elev, float r) {
     return clamp((acos(-d) + d * sqrt(max(0.0, 1.0 - d * d))) * INV_PI, 0.0, 1.0);
 }
 
-void measureEnvironment(uint lane) {
-    for (uint light = AT_SKY_FIRST; light < AT_FIRST_SURFACE; ++light) {
-        uint base = atSkyPatchBase(light);
-        float lum = 0.0;
-        if (lane < AT_PATCHES_PER_OCTANT) {
-            for (uint s = 0u; s < 16u; ++s) {
-                vec2 sub = (vec2(s & 3u, s >> 2u) + 0.5) * 0.25;
-                lum += max(luminance(skyEnvironment(atSkyPatchDirection(light, lane, sub))), 0.0);
-            }
-            lum *= 0.0625;
-            aliasScale[lane] = lum;
-            at[base + lane * AT_PATCH_WORDS + 1u] = floatBitsToUint(lum);
-        }
-        float total = scanFlux(lum, lane);
-        if (lane == 0u) at[at[AT_SKY] + light] = floatBitsToUint(total * AT_PATCH_SOLID_ANGLE);
-        buildVoseAlias(AT_PATCHES_PER_OCTANT, total, lane, base, AT_PATCH_WORDS);
+void measureOctant(uint octant, uint lane) {
+    uint light = AT_SKY_FIRST + octant;
+    uint base = atSkyPatchBase(light);
+    uint patchIdx = lane & 31u;
+    uint halfStart = (lane >> 5u) * 8u;
+    float part = 0.0;
+    for (uint s = halfStart; s < halfStart + 8u; ++s) {
+        vec2 sub = (vec2(s & 3u, s >> 2u) + 0.5) * 0.25;
+        part += max(luminance(skyEnvironment(atSkyPatchDirection(light, patchIdx, sub))), 0.0);
     }
-    if (lane == 0u) {
-        vec3 sunDir = normalize(sunDirection.xyz);
-        float sunPower = celestialParams.x * horizonOverlap(asin(sunDir.y), celestialParams.z)
-            * luminance(skyCacheRadiance[SKY_CACHE_CELESTIAL_IRRADIANCE].rgb);
-        float moonPower = luminance(moonRadiance(-sunDir))
-            * horizonOverlap(asin(-sunDir.y), celestialParams.z) * sunDiskSolidAngle();
-        at[at[AT_SKY] + AT_SUN] = floatBitsToUint(sunPower);
-        at[at[AT_SKY] + AT_MOON] = floatBitsToUint(moonPower);
-        float total = 0.0;
-        for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) total += atF(at[AT_SKY] + l);
-        at[at[AT_SKY] + AT_SKY_TOTAL] = floatBitsToUint(total);
+    fluxScan[lane] = part;
+    barrier();
+    float lum = 0.0;
+    if (lane < AT_PATCHES_PER_OCTANT) {
+        lum = (fluxScan[lane] + fluxScan[lane + 32u]) * 0.0625;
+        aliasScale[lane] = lum;
+        at[base + lane * AT_PATCH_WORDS + 1u] = floatBitsToUint(lum);
     }
+    float total = scanFlux(lum, lane);
+    if (lane == 0u) at[at[AT_SKY] + light] = floatBitsToUint(total * AT_PATCH_SOLID_ANGLE);
+    buildVoseAlias(AT_PATCHES_PER_OCTANT, total, lane, base, AT_PATCH_WORDS);
+}
+
+void measureEnvironmentTotal(uint lane) {
+    if (lane != 0u) return;
+    vec3 sunDir = normalize(sunDirection.xyz);
+    float sunPower = celestialParams.x * horizonOverlap(asin(sunDir.y), celestialParams.z)
+        * luminance(skyCacheRadiance[SKY_CACHE_CELESTIAL_IRRADIANCE].rgb);
+    float moonPower = luminance(moonRadiance(-sunDir))
+        * horizonOverlap(asin(-sunDir.y), celestialParams.z) * sunDiskSolidAngle();
+    at[at[AT_SKY] + AT_SUN] = floatBitsToUint(sunPower);
+    at[at[AT_SKY] + AT_MOON] = floatBitsToUint(moonPower);
+    float total = 0.0;
+    for (uint l = AT_SUN; l < AT_FIRST_SURFACE; ++l) total += atF(at[AT_SKY] + l);
+    at[at[AT_SKY] + AT_SKY_TOTAL] = floatBitsToUint(total);
 }
 
 void measureSection(uint sectionIdx, uint lane) {
@@ -405,8 +411,10 @@ void main() {
             at[at[AT_PREFIX] + idx] = floatBitsToUint(atF(at[AT_PREFIX] + idx) + atF(at[AT_GROUPS] + group));
         }
     } else if (atPhase == 5) {
-        measureEnvironment(lane);
+        if (group < AT_OCTANTS) measureOctant(group, lane);
     } else if (atPhase == 6) {
         if (group < at[AT_DIRTY_SECTION_COUNT]) measureSection(at[at[AT_DIRTY_SECTIONS] + group], lane);
+    } else if (atPhase == 7) {
+        measureEnvironmentTotal(lane);
     }
 }

@@ -93,12 +93,11 @@ bool prepareShadowRay(
     }
     if (!ok) return false;
 
-    vec2 lobePdf;
     float lightPdf = ch.pickPdf * ch.solidAnglePdf;
     vec3 scattering = evalLightScattering(
         s.material, s.shadingNormal, s.outgoing, ch.direction,
         diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf,
-        lobePdf
+        ch.unseen
     );
     float cosL = abs(dot(s.shadingNormal, ch.direction));
     float invLightPdf = cosL / max(lightPdf, 1.0e-30);
@@ -106,8 +105,9 @@ bool prepareShadowRay(
     STEP_LAP(STEP_CONTRIBUTION);
 
     float q = diffuseDirectionPdf(s.material, dot(s.shadingNormal, ch.direction));
-    float irrDen = max(lightPdf + q, 1.0e-30);
-    float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
+    float rayPdf = ch.unseen ? 0.0 : q;
+    float irrDen = max(lightPdf + rayPdf, 1.0e-30);
+    float listDen = max(ch.solidAnglePdf + rayPdf, 1.0e-30);
     bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
     bool fastDiscover = !trainSlot && !listIsListed && ch.listShare > 0.0;
     bool listHit = trainSlot || fastDiscover;
@@ -160,7 +160,10 @@ void storeTeach(uint stride, TeachSample t) {
 
 uint claimTeachSlot(uint stride) {
     uint capacity = (stride / uint(lightParams.y + 1)) * uint(lightParams.z + 1);
-    uint slot = atomicAdd(primaryHits[ARGS_WORDS * stride + TEACH_COUNT_WORD], 1u);
+    uvec4 ballot = subgroupBallot(true);
+    uint count = subgroupBallotBitCount(ballot);
+    uint base = subgroupElect() ? atomicAdd(primaryHits[ARGS_WORDS * stride + TEACH_COUNT_WORD], count) : 0u;
+    uint slot = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
     return slot < capacity ? slot : TEACH_NONE;
 }
 

@@ -17,13 +17,13 @@ struct GeometryInfo { uvec2 recordsAddress; uint lightBase, quadCountAndFlags; }
 layout(std430, set = 0, binding = 7) readonly buffer GeometryTable { GeometryInfo geometry[]; };
 
 const uint GEOM_INDEXED_TEXTURE_BIT = 1u << 31, GEOM_QUAD_COUNT_MASK = GEOM_INDEXED_TEXTURE_BIT - 1u;
-const uint GEOM_VERTEX_ALPHA = 2u, GEOM_GRAYSCALE = 4u, GEOM_MATERIAL_TEXTURES = 8u, GEOM_PARTICLE = 16u;
+const uint GEOM_VERTEX_ALPHA = 2u, GEOM_GRAYSCALE = 4u, GEOM_MATERIAL_TEXTURES = 8u, GEOM_PARTICLE = 16u, GEOM_DARKENS = 32u;
 const uint GEOM_REPEAT_V = 64u;
 const float REPEAT_V_SCALE = 32.0;
 const uint CUSTOM_INDEX_FEATURE_FLAG = 1u << 23, CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1u;
 const uint INSTANCE_MASK_PROXY = 0x20u, INSTANCE_MASK_BOUNCE = 0xFFu & ~INSTANCE_MASK_PROXY;
 const uint INSTANCE_MASK_VIEWER = 0x80u, INSTANCE_MASK_CAMERA = 0xFFu & ~INSTANCE_MASK_VIEWER;
-const float VISIBLE_ALPHA = 0.01, CUTOUT_ALPHA = 0.5, FEATURE_OPAQUE_ALPHA = 127.0 / 255.0, GLASS_OPAQUE_ALPHA = 0.99;
+const float VISIBLE_ALPHA = 0.01, DRAWN_ALPHA = 0.1, CUTOUT_ALPHA = 0.5, FEATURE_OPAQUE_ALPHA = 127.0 / 255.0, GLASS_OPAQUE_ALPHA = 0.99;
 const vec3 WATER_ABSORPTION = vec3(0.340, 0.0565, 0.00922);
 
 bool geometryIsIndexed(GeometryInfo geom) { return (geom.quadCountAndFlags & GEOM_INDEXED_TEXTURE_BIT) != 0u; }
@@ -41,10 +41,30 @@ vec4 featureTexel(uint flags, uint matFlags, vec2 uv) {
     return (matFlags & GEOM_GRAYSCALE) != 0u ? vec4(vec3(1.0), t.r) : t;
 }
 
+/** Vanilla multiplies the picture by twice this colour. Here it is a black film that lets the same share through. */
+vec4 darkeningFilm(vec4 c) {
+    return vec4(vec3(0.0), c.a < DRAWN_ALPHA ? 0.0 : 1.0 - luminance(srgbToLinear(min(c.rgb * 2.0, 1.0))));
+}
+
 vec4 featureColor(TriangleRecord rec, uint matFlags, vec2 uv) {
     vec4 tint = unpackUnorm4x8(rec.frame.z);
     if ((matFlags & GEOM_VERTEX_ALPHA) == 0u) tint.a = 1.0;
-    return featureTexel(rec.uvFlags.w, matFlags, uv) * tint;
+    vec4 color = featureTexel(rec.uvFlags.w, matFlags, uv) * tint;
+    return (matFlags & GEOM_DARKENS) != 0u ? darkeningFilm(color) : color;
+}
+
+float cutoutAlpha(uint matFlags) { return (matFlags & GEOM_PARTICLE) != 0u ? DRAWN_ALPHA : CUTOUT_ALPHA; }
+
+/** Its light is known from the record alone, so a camera ray can add it and go on. Anything else has to be lit first. */
+bool addsKnownLight(TriangleRecord rec, uint matFlags) {
+    return (rec.frame.w & 0xFFFFu) != 0u || (matFlags & GEOM_DARKENS) != 0u;
+}
+
+float surfaceAlpha(TriangleRecord rec, bool isFeature, vec2 bary) {
+    vec2 uv = decodeBarycentricUv(rec.uvFlags, bary);
+    if (!isFeature) return blockTexel(uv).a;
+    uint matFlags = featureMaterialFlags(rec.uvFlags.w);
+    return featureColor(rec, matFlags, featureUv(matFlags, uv)).a;
 }
 
 TriangleRecord loadTriangleRecord(GeometryInfo geom, uint prim, out bool sharedSecond) {

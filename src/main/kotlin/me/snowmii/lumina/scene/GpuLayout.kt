@@ -6,12 +6,14 @@ import kotlin.math.sqrt
 
 object TerrainLayout {
     const val BLOCK_ATLAS_TEXTURE_INDEX = 0
+    const val WHITE_TEXTURE_INDEX = 1
     const val GEOMETRY_INFO_BYTES = 16
     const val GEOM_INDEXED_TEXTURE_BIT = 1 shl 31
     const val VERTEX_ALPHA_FLAG = 2
     const val GRAYSCALE_TEXTURE_FLAG = 4
     const val MATERIAL_TEXTURES_FLAG = 8
     const val PARTICLE_FLAG = 16
+    const val DARKENS_FLAG = 32
     const val REPEAT_V_FLAG = 64
     const val REPEAT_V_SCALE = 32f
     const val CUSTOM_INDEX_FEATURE_FLAG = 1 shl 23
@@ -36,6 +38,8 @@ object TriangleRecord {
     const val LAYER_SOLID = 0
     const val LAYER_TRANSLUCENT = 1
     const val LAYER_CUTOUT = 2
+    /** Covers what is behind it by as much as its texture says. */
+    const val LAYER_BLENDED = 3
     const val LAYER_MASK = 3
     const val FLAG_LEFT_HANDED = 8
     const val FLAG_GLASS_SEAM = 16
@@ -106,7 +110,7 @@ object TriangleRecord {
     ) {
         val ml = layer and LAYER_MASK
         val allowed = when (ml) {
-            LAYER_TRANSLUCENT -> TRANSLUCENT_FLAGS_MASK; LAYER_CUTOUT -> CUTOUT_FLAGS_MASK; else -> SOLID_FLAGS_MASK
+            LAYER_TRANSLUCENT -> TRANSLUCENT_FLAGS_MASK; LAYER_CUTOUT, LAYER_BLENDED -> CUTOUT_FLAGS_MASK; else -> SOLID_FLAGS_MASK
         }
         require((faceFlags and allowed.inv()) == 0) { "Face flags 0x${faceFlags.toString(16)} incompatible with layer $ml" }
         var f = ml or (faceFlags and allowed) or (rainReach shl RAIN_SHIFT)

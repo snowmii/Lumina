@@ -1,4 +1,6 @@
 #version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
 layout(local_size_x = 64) in;
 
 #include "core/settings.glsl"
@@ -19,14 +21,14 @@ float sanitizePos(float x) {
 }
 
 float takeStaged(inout float staged) {
-    float v = sanitizePos(staged);
-    staged = 0.0;
-    return v;
+    float raw = staged;
+    if (raw != 0.0) staged = 0.0;
+    return sanitizePos(raw);
 }
 
 uint takeStagedU(inout uint staged) {
     uint v = staged;
-    staged = 0u;
+    if (v != 0u) staged = 0u;
     return v;
 }
 
@@ -127,9 +129,14 @@ bool anyLampSwitched(uint cell) {
 }
 
 uint claimDirtyCells(uint count) {
-    uint first = atomicAdd(dirtyDispatchArgs.w, count);
-    atomicMax(dirtyDispatchArgs.x, (first + count + gl_WorkGroupSize.x - 1u) / gl_WorkGroupSize.x);
-    return first;
+    uint total = subgroupAdd(count);
+    uint prefix = subgroupExclusiveAdd(count);
+    uint base = 0u;
+    if (subgroupElect()) {
+        base = atomicAdd(dirtyDispatchArgs.w, total);
+        atomicMax(dirtyDispatchArgs.x, (base + total + gl_WorkGroupSize.x - 1u) / gl_WorkGroupSize.x);
+    }
+    return subgroupBroadcastFirst(base) + prefix;
 }
 
 uint keptIds[CELL_LIGHTS];
@@ -330,6 +337,17 @@ void main() {
         if (id < CELL_BUCKETS) sweepBucket(id);
         return;
     }
-    if (id >= CELLS || (worldGridOccupied[id >> 5u] & (1u << (id & 31u))) == 0u) return;
-    if (anyLampSwitched(id)) dirtyCells[claimDirtyCells(1u)] = id;
+    if (id >= CELL_BUCKETS) return;
+    uint word = id >> 1u;
+    uint shift = (id & 1u) * CELL_BUCKET_SLOTS;
+    uint base = id * CELL_BUCKET_SLOTS;
+    uint kept = (worldGridOccupied[word] >> shift) & BUCKET_MASK;
+    uint switched = 0u;
+    for (uint s = kept; s != 0u; s &= s - 1u) {
+        uint slot = uint(findLSB(s));
+        if (anyLampSwitched(base + slot)) switched |= 1u << slot;
+    }
+    if (switched == 0u) return;
+    uint queued = claimDirtyCells(uint(bitCount(switched)));
+    for (uint s = switched; s != 0u; s &= s - 1u) dirtyCells[queued++] = base + uint(findLSB(s));
 }

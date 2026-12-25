@@ -25,7 +25,7 @@ class FeaturePoserVulkanTest {
     fun placedShapesAndParticlesMatchTheirInputs() = withTestGpu { gpu ->
         val ctx = gpu.context
         val stream = FeatureStream(posesOnGpu = true)
-        stream.opaque.add(shape, Matrix4f(), TriangleRecord.LAYER_SOLID, RED)
+        stream.opaque.add(shape, Matrix4f(), TriangleRecord.LAYER_SOLID, RED, TriangleRecord.packEmission(4f) or (7 shl 16))
         stream.opaque.add(shape, Matrix4f().translation(10f, 0f, 0f), TriangleRecord.LAYER_SOLID, BLUE)
         for ((x, tint) in listOf(20f to RED, 30f to BLUE)) stream.addParticle(
             x, 0f, 0f, 0.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, TriangleRecord.LAYER_CUTOUT, tint, TriangleRecord.packEmission(x),
@@ -67,7 +67,10 @@ class FeaturePoserVulkanTest {
                 assertEquals(face.toFloat(), p.get(face * 18 + 2), 1e-5f)
                 assertEquals(RED, tint(face)); assertEquals(BLUE, tint(FACES + face))
             }
+            assertEquals(4f, emission(0), 0.1f)
+            assertEquals(7, TriangleRecord.emitterOrdinal(recs, 0))
             assertEquals(0f, emission(FACES))
+            assertEquals(0, TriangleRecord.emitterOrdinal(recs, FACES * TriangleRecord.INTS))
             for ((i, x) in listOf(20f, 30f).withIndex()) {
                 val quad = 2 * FACES + i
                 val centre = (p.get(quad * 18) + p.get(quad * 18 + 6)) / 2f

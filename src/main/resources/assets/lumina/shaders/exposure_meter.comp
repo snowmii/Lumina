@@ -1,4 +1,6 @@
 #version 460
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int PASS = 0;
 
@@ -8,6 +10,7 @@ layout(set = 0, binding = 2, std430) writeonly buffer MeterResult { float log2Lu
 
 const int PASS_HISTOGRAM = 0;
 const uint THREADS = gl_WorkGroupSize.x * gl_WorkGroupSize.y;
+const uint MAX_SUBGROUPS = 16u;
 const uint HISTOGRAM_BINS = 256u;
 const uint BINS_PER_LANE = HISTOGRAM_BINS / THREADS;
 const float MIN_LOG_LUMINANCE = -24.0;
@@ -19,10 +22,8 @@ const float CENTER_SIGMA = 0.2;
 const float TRIM_FRACTION = 0.05;
 const float WEIGHT_SCALE = 16384.0;
 
-shared float tileSum[THREADS];
-shared uint tileCount[THREADS];
-shared uint prefixWeight[THREADS];
-shared float reduceSum[THREADS];
+shared float sgSum[MAX_SUBGROUPS];
+shared uint sgCount[MAX_SUBGROUPS];
 
 void buildHistogram() {
     ivec2 cell = ivec2(gl_WorkGroupID.xy);
@@ -43,29 +44,32 @@ void buildHistogram() {
         }
     }
 
-    uint i = gl_LocalInvocationIndex;
-    tileSum[i] = sum;
-    tileCount[i] = count;
+    float subSum = subgroupAdd(sum);
+    uint subCount = subgroupAdd(count);
+    if (subgroupElect()) {
+        sgSum[gl_SubgroupID] = subSum;
+        sgCount[gl_SubgroupID] = subCount;
+    }
     barrier();
 
-    for (uint stride = THREADS / 2u; stride > 0u; stride >>= 1u) {
-        if (i < stride) {
-            tileSum[i] += tileSum[i + stride];
-            tileCount[i] += tileCount[i + stride];
+    if (gl_LocalInvocationIndex == 0u) {
+        float totalSum = 0.0;
+        uint totalCount = 0u;
+        for (uint g = 0u; g < gl_NumSubgroups; ++g) {
+            totalSum += sgSum[g];
+            totalCount += sgCount[g];
         }
-        barrier();
-    }
-
-    if (i == 0u && tileCount[0] > 0u) {
-        float mean = tileSum[0] / float(tileCount[0]);
-        float logLum = clamp(log2(max(mean, SMALLEST_HALF)), MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE);
-        float logOffset = logLum - MIN_LOG_LUMINANCE;
-        vec2 d = (vec2(cell) + 0.5) / vec2(meterSize) - 0.5;
-        float gauss = exp(-dot(d, d) / (2.0 * CENTER_SIGMA * CENTER_SIGMA));
-        float w = (1.0 - CENTER_WEIGHT) + CENTER_WEIGHT * gauss;
-        uint bin = uint(clamp(int(logOffset * (float(HISTOGRAM_BINS) / LOG_RANGE)), 0, int(HISTOGRAM_BINS) - 1));
-        atomicAdd(bins[bin].x, uint(round(w * WEIGHT_SCALE)));
-        atomicAdd(bins[bin].y, uint(round(w * logOffset * WEIGHT_SCALE)));
+        if (totalCount > 0u) {
+            float mean = totalSum / float(totalCount);
+            float logLum = clamp(log2(max(mean, SMALLEST_HALF)), MIN_LOG_LUMINANCE, MAX_LOG_LUMINANCE);
+            float logOffset = logLum - MIN_LOG_LUMINANCE;
+            vec2 d = (vec2(cell) + 0.5) / vec2(meterSize) - 0.5;
+            float gauss = exp(-dot(d, d) / (2.0 * CENTER_SIGMA * CENTER_SIGMA));
+            float w = (1.0 - CENTER_WEIGHT) + CENTER_WEIGHT * gauss;
+            uint bin = uint(clamp(int(logOffset * (float(HISTOGRAM_BINS) / LOG_RANGE)), 0, int(HISTOGRAM_BINS) - 1));
+            atomicAdd(bins[bin].x, uint(round(w * WEIGHT_SCALE)));
+            atomicAdd(bins[bin].y, uint(round(w * logOffset * WEIGHT_SCALE)));
+        }
     }
 }
 
@@ -81,18 +85,22 @@ void reduceHistogram() {
         laneWeight += entry.x;
     }
 
-    prefixWeight[lane] = laneWeight;
+    uint subIncl = subgroupInclusiveAdd(laneWeight);
+    if (gl_SubgroupInvocationID == gl_SubgroupSize - 1u) {
+        sgCount[gl_SubgroupID] = subIncl;
+    }
     barrier();
 
-    for (uint offset = 1u; offset < THREADS; offset <<= 1u) {
-        uint add = lane >= offset ? prefixWeight[lane - offset] : 0u;
-        barrier();
-        prefixWeight[lane] += add;
-        barrier();
+    uint carry = 0u;
+    uint totalU = 0u;
+    for (uint g = 0u; g < gl_NumSubgroups; ++g) {
+        uint v = sgCount[g];
+        if (g < gl_SubgroupID) carry += v;
+        totalU += v;
     }
 
-    float total = float(prefixWeight[THREADS - 1u]);
-    float baseWeight = lane > 0u ? float(prefixWeight[lane - 1u]) : 0.0;
+    float total = float(totalU);
+    float baseWeight = float(carry + subIncl - laneWeight);
     float lo = total * TRIM_FRACTION;
     float hi = total - lo;
     float cursor = baseWeight;
@@ -108,19 +116,15 @@ void reduceHistogram() {
         }
     }
 
-    reduceSum[lane] = laneLogSum;
+    float subLogSum = subgroupAdd(laneLogSum);
+    if (subgroupElect()) sgSum[gl_SubgroupID] = subLogSum;
     barrier();
 
-    for (uint stride = THREADS / 2u; stride > 0u; stride >>= 1u) {
-        if (lane < stride) {
-            reduceSum[lane] += reduceSum[lane + stride];
-        }
-        barrier();
-    }
-
     if (lane == 0u) {
+        float finalSum = 0.0;
+        for (uint g = 0u; g < gl_NumSubgroups; ++g) finalSum += sgSum[g];
         log2Luminance = hi > lo
-            ? MIN_LOG_LUMINANCE + reduceSum[0] / (hi - lo)
+            ? MIN_LOG_LUMINANCE + finalSum / (hi - lo)
             : uintBitsToFloat(0x7FC00000u);
     }
 }

@@ -26,33 +26,17 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
     private val firstFace = Reference2IntOpenHashMap<FeatureShape>().apply { defaultReturnValue(-1) }
     private val newShapes = ArrayList<FeatureShape>()
     private val outgrown = ArrayList<DeviceBuffer>()
-    private val poses = ArrayList<Poses>()
+    private val queuedPoses = ArrayList<QueuedPose>()
     private val particles = ArrayList<Particles>()
 
-    private class Poses(val placements: Long, val chunks: Long, val chunkCount: Int)
+    private class QueuedPose(val placed: Placements, val positions: Long, val records: Long)
     private class Particles(val source: Long, val count: Int, val positions: Long, val records: Long)
+
+    val hasWork: Boolean get() = queuedPoses.isNotEmpty() || particles.isNotEmpty()
 
     fun queue(cmd: VkCommandBuffer, arenas: UploadArenas, placed: Placements, positions: Long, records: Long) {
         if (placed.shapes.isEmpty()) return
-        val chunks = placed.shapes.sumOf(::chunksOf)
-        val placementBytes = placed.shapes.size * PLACEMENT_BYTES
-        val bytes = placementBytes + chunks * CHUNK_BYTES
-        val stage = arenas.staging.allocate(bytes, 16L)
-        val dst = arenas.scratch.allocate(bytes, 16L)
-        val ints = stage.mapped().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
-        var position = positions
-        var record = records
-        placed.shapes.forEachIndexed { i, shape ->
-            val src = i * Placements.WORDS
-            ints.put(placed.words, src, 12).put(firstFaceOf(shape)).put(shape.faceCount)
-                .put(placed.words[src + 12]).put(placed.words[src + 13])
-                .put(position.toInt()).put((position ushr 32).toInt()).put(record.toInt()).put((record ushr 32).toInt())
-            position += shape.faceCount * 2 * TerrainLayout.TRIANGLE_VERTEX_BYTES
-            record += shape.faceCount.toLong() * TriangleRecord.BYTES
-        }
-        placed.shapes.forEachIndexed { i, shape -> repeat(chunksOf(shape)) { ints.put(i).put(it * FACES_PER_CHUNK) } }
-        cmd.copyBuffer(stage.buffer.handle(), dst.buffer.handle(), bytes, stage.offset, dst.offset)
-        poses += Poses(dst.address, dst.address + placementBytes, chunks)
+        queuedPoses += QueuedPose(placed, positions, records)
     }
 
     fun queueParticles(cmd: VkCommandBuffer, arenas: UploadArenas, stream: FeatureStream, positions: Long, records: Long) {
@@ -66,17 +50,56 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
     }
 
     fun flush(cmd: VkCommandBuffer, arenas: UploadArenas) {
-        if (poses.isEmpty() && particles.isEmpty()) return
+        if (queuedPoses.isEmpty() && particles.isEmpty()) return
+        var placementsAddr = 0L
+        var chunksAddr = 0L
+        var totalChunks = 0
+        if (queuedPoses.isNotEmpty()) {
+            var totalShapes = 0
+            for (q in queuedPoses) {
+                totalShapes += q.placed.shapes.size
+                for (shape in q.placed.shapes) totalChunks += chunksOf(shape)
+            }
+            val placementBytes = totalShapes * PLACEMENT_BYTES
+            val bytes = placementBytes + totalChunks * CHUNK_BYTES
+            val stage = arenas.staging.allocate(bytes, 16L)
+            val dst = arenas.scratch.allocate(bytes, 16L)
+            val ints = stage.mapped().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+            for (q in queuedPoses) {
+                var position = q.positions
+                var record = q.records
+                val placed = q.placed
+                placed.shapes.forEachIndexed { i, shape ->
+                    val src = i * Placements.WORDS
+                    ints.put(placed.words, src, 12).put(firstFaceOf(shape)).put(shape.faceCount)
+                        .put(placed.words[src + 12]).put(placed.words[src + 13])
+                        .put(position.toInt()).put((position ushr 32).toInt()).put(record.toInt()).put((record ushr 32).toInt())
+                        .put(placed.words[src + 14]).put(placed.words[src + 15]).put(0).put(0)
+                    position += shape.faceCount * 2 * TerrainLayout.TRIANGLE_VERTEX_BYTES
+                    record += shape.faceCount.toLong() * TriangleRecord.BYTES
+                }
+            }
+            var placementIdx = 0
+            for (q in queuedPoses) {
+                for (shape in q.placed.shapes) {
+                    repeat(chunksOf(shape)) { ints.put(placementIdx).put(it * FACES_PER_CHUNK) }
+                    placementIdx++
+                }
+            }
+            cmd.copyBuffer(stage.buffer.handle(), dst.buffer.handle(), bytes, stage.offset, dst.offset)
+            placementsAddr = dst.address
+            chunksAddr = dst.address + placementBytes
+        }
         uploadNewShapes(cmd, arenas)
         cmd.barrierAfterTransfer()
         pipeline.bind(cmd)
         MemoryStack.stackPush().use { stack ->
             val push = stack.malloc(PUSH_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-            for (p in poses) {
-                push.clear().putLong(p.placements).putLong(checkNotNull(shapes).deviceAddress(device)).putLong(p.chunks)
-                    .putInt(p.chunkCount).putInt(MODE_POSES).flip()
+            if (totalChunks > 0) {
+                push.clear().putLong(placementsAddr).putLong(checkNotNull(shapes).deviceAddress(device)).putLong(chunksAddr)
+                    .putInt(totalChunks).putInt(MODE_POSES).flip()
                 cmd.pushComputeConstants(pipeline.layout, push)
-                VK10.vkCmdDispatch(cmd, p.chunkCount, 1, 1)
+                VK10.vkCmdDispatch(cmd, totalChunks, 1, 1)
             }
             for (p in particles) {
                 push.clear().putLong(p.source).putLong(p.positions).putLong(p.records).putInt(p.count).putInt(MODE_PARTICLES).flip()
@@ -85,7 +108,7 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
             }
         }
         cmd.barrierAfterComputeWrites()
-        poses.clear(); particles.clear()
+        queuedPoses.clear(); particles.clear()
     }
 
     private fun chunksOf(shape: FeatureShape) = (shape.faceCount + FACES_PER_CHUNK - 1) / FACES_PER_CHUNK
@@ -142,7 +165,7 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
 
     companion object {
         private const val FACES_PER_CHUNK = 32
-        private const val PLACEMENT_BYTES = 80L
+        private const val PLACEMENT_BYTES = 96L
         private const val CHUNK_BYTES = 8L
         private const val FACE_BYTES = FeatureShape.FACE_WORDS * 4L
         private const val PUSH_BYTES = 32

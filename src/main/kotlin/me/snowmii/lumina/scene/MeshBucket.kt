@@ -59,6 +59,7 @@ class MeshBucketBuilder {
     private val opaque = Part()
     private val nonOpaque = Part()
     private val normal = FloatArray(3)
+    internal val layers = SurfaceLayers()
     /** Written where the light's number goes later, so triangles stay attributable until lights are numbered. */
     var ownerOrdinal = 0
     val isEmpty: Boolean get() = opaque.isEmpty && nonOpaque.isEmpty
@@ -93,14 +94,22 @@ class MeshBucketBuilder {
     }
 
     fun clear() {
-        opaque.clear(); nonOpaque.clear()
+        opaque.clear(); nonOpaque.clear(); layers.clear()
+    }
+
+    fun contentEquals(other: MeshBucketBuilder): Boolean =
+        opaque.contentEquals(other.opaque) && nonOpaque.contentEquals(other.nonOpaque)
+
+    fun appendFrom(other: MeshBucketBuilder, ownerOrdinalOverride: Int) {
+        opaque.appendFrom(other.opaque, ownerOrdinalOverride)
+        nonOpaque.appendFrom(other.nonOpaque, ownerOrdinalOverride)
     }
 
     fun addQuad(
         verts: FloatArray, uvs: FloatArray, layer: Int,
         emission: Float = 0f, tintR: Float = 1f, tintG: Float = 1f, tintB: Float = 1f,
         thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, lightLevel: Int = TriangleRecord.DEFAULT_LIGHT_LEVEL,
-        overlayOffset: Float = 0f,
+        decal: Boolean = false,
     ) {
         val part = if (layer == TriangleRecord.LAYER_SOLID) opaque else nonOpaque
         TriangleRecord.geometricNormal(
@@ -115,9 +124,10 @@ class MeshBucketBuilder {
             verts[8],
             normal,
         )
-        val dx = normal[0] * overlayOffset
-        val dy = normal[1] * overlayOffset
-        val dz = normal[2] * overlayOffset
+        val lift = maxOf(layers.below(verts), if (decal) 1 else 0) * SurfaceLayers.STEP
+        val dx = normal[0] * lift
+        val dy = normal[1] * lift
+        val dz = normal[2] * lift
         if (isPlanarParallelogram(verts, uvs)) {
             val base = part.allocQuad(verts, dx, dy, dz)
             TriangleRecord.write(
@@ -196,7 +206,7 @@ class MeshBucketBuilder {
 
     fun addFeatureQuad(
         verts: FloatArray, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
-        nonOpaqueLayer: Boolean, overlayOffset: Float = 0f,
+        nonOpaqueLayer: Boolean, layersBelow: Int = 0,
     ) {
         val part = if (nonOpaqueLayer) nonOpaque else opaque
         TriangleRecord.geometricNormal(
@@ -211,9 +221,10 @@ class MeshBucketBuilder {
             verts[8],
             normal,
         )
-        val dx = normal[0] * overlayOffset
-        val dy = normal[1] * overlayOffset
-        val dz = normal[2] * overlayOffset
+        val lift = layersBelow * SurfaceLayers.STEP
+        val dx = normal[0] * lift
+        val dy = normal[1] * lift
+        val dz = normal[2] * lift
         if (isPlanarParallelogram(verts, uvs)) {
             val base = part.allocQuad(verts, dx, dy, dz)
             TriangleRecord.writePackedTint(
@@ -242,15 +253,16 @@ class MeshBucketBuilder {
 
     fun addFeatureTriangle(
         verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
-        nonOpaqueLayer: Boolean, overlayOffset: Float = 0f,
+        nonOpaqueLayer: Boolean, layersBelow: Int = 0,
     ) {
         val ia = a * 3; val ib = b * 3; val ic = c * 3
         TriangleRecord.geometricNormal(
             verts[ia], verts[ia + 1], verts[ia + 2], verts[ib], verts[ib + 1], verts[ib + 2], verts[ic], verts[ic + 1], verts[ic + 2], normal,
         )
+        val lift = layersBelow * SurfaceLayers.STEP
         addFeatureTri(
             if (nonOpaqueLayer) nonOpaque else opaque, verts, ia, ib, ic, uvs, a * 2, b * 2, c * 2,
-            normal[0] * overlayOffset, normal[1] * overlayOffset, normal[2] * overlayOffset, packedFlags, packedTint, emission,
+            normal[0] * lift, normal[1] * lift, normal[2] * lift, packedFlags, packedTint, emission,
         )
     }
 
@@ -416,6 +428,53 @@ class MeshBucketBuilder {
             val tr = triCount * TriangleRecord.INTS
             qRecs.copyInto(outR, rOff, 0, qr); tRecs.copyInto(outR, rOff + qr, 0, tr)
             return (vOff + qv + tv) to (rOff + qr + tr)
+        }
+
+        fun contentEquals(other: Part): Boolean {
+            if (quadCount != other.quadCount || triCount != other.triCount) return false
+            if (!java.util.Arrays.equals(qVerts, 0, quadCount * 18, other.qVerts, 0, quadCount * 18)) return false
+            if (!java.util.Arrays.equals(qRecs, 0, quadCount * TriangleRecord.INTS, other.qRecs, 0, quadCount * TriangleRecord.INTS)) return false
+            if (!java.util.Arrays.equals(tVerts, 0, triCount * 9, other.tVerts, 0, triCount * 9)) return false
+            return java.util.Arrays.equals(tRecs, 0, triCount * TriangleRecord.INTS, other.tRecs, 0, triCount * TriangleRecord.INTS)
+        }
+
+        fun appendFrom(other: Part, ownerOrdinalOverride: Int) {
+            if (other.quadCount > 0) {
+                val addV = other.quadCount * 18
+                val addR = other.quadCount * TriangleRecord.INTS
+                val vb = quadCount * 18
+                val rb = quadCount * TriangleRecord.INTS
+                if (qVerts.size < vb + addV) qVerts = qVerts.copyOf(maxOf(vb + addV, qVerts.size * 2, 18 * 16))
+                if (qRecs.size < rb + addR) qRecs = qRecs.copyOf(maxOf(rb + addR, qRecs.size * 2, TriangleRecord.INTS * 16))
+                other.qVerts.copyInto(qVerts, vb, 0, addV)
+                other.qRecs.copyInto(qRecs, rb, 0, addR)
+                for (i in 0..<other.quadCount) {
+                    val rec = rb + i * TriangleRecord.INTS
+                    if ((qRecs[rec + TriangleRecord.EMISSION_WORD] ushr 16) != 0) {
+                        TriangleRecord.setEmitterOrdinal(qRecs, rec, ownerOrdinalOverride)
+                    }
+                }
+                quadCount += other.quadCount
+                recs = qRecs
+            }
+            if (other.triCount > 0) {
+                val addV = other.triCount * 9
+                val addR = other.triCount * TriangleRecord.INTS
+                val vb = triCount * 9
+                val rb = triCount * TriangleRecord.INTS
+                if (tVerts.size < vb + addV) tVerts = tVerts.copyOf(maxOf(vb + addV, tVerts.size * 2, 9 * 16))
+                if (tRecs.size < rb + addR) tRecs = tRecs.copyOf(maxOf(rb + addR, tRecs.size * 2, TriangleRecord.INTS * 16))
+                other.tVerts.copyInto(tVerts, vb, 0, addV)
+                other.tRecs.copyInto(tRecs, rb, 0, addR)
+                for (i in 0..<other.triCount) {
+                    val rec = rb + i * TriangleRecord.INTS
+                    if ((tRecs[rec + TriangleRecord.EMISSION_WORD] ushr 16) != 0) {
+                        TriangleRecord.setEmitterOrdinal(tRecs, rec, ownerOrdinalOverride)
+                    }
+                }
+                triCount += other.triCount
+                recs = tRecs
+            }
         }
     }
 }

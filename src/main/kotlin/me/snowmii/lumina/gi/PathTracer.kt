@@ -37,7 +37,9 @@ import kotlin.math.roundToInt
 import me.snowmii.dlss.api.ImageBinding as DlssImageBinding
 
 class PathTracer : AutoCloseable {
-    private enum class NeeAtPhase { BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS }
+    private enum class NeeAtPhase {
+        BAKE, CLASS_FLUX, WEIGHT_SUMS, GROUP_OFFSETS, WEIGHT_OFFSETS, ENVIRONMENT, SECTION_WEIGHTS, ENVIRONMENT_TOTAL,
+    }
     private enum class WorldGridPhase { BUCKETS, MERGE, CHECK_LAMPS }
 
     private class WaveStep(val pipeline: ComputePipeline, val specMask: Int)
@@ -63,6 +65,7 @@ class PathTracer : AutoCloseable {
             "true",
         ) != "false" && System.getenv("LUMINA_SER") != "0"
         val rt: RayGenPipeline = descriptors.createRayGen(selectBounceShader(serActive), RT_SPEC_MASK)
+        val rtTail: RayGenPipeline = descriptors.createRayGen("assets/lumina/shaders/path_bounce_tail_rgen.spv", RT_TAIL_SPEC_MASK)
         val standalone = listOf(sky, neeAtPrepare, worldGridResolve, irradianceCacheUpdate, specularMotion)
         val steps = listOf(camera, primary, shadow, resolve)
 
@@ -73,10 +76,13 @@ class PathTracer : AutoCloseable {
                 if (!s.pipeline.isCompiled(masked)) builds += { s.pipeline.compile(masked) }
             }
             if (!rt.isCompiled(spec)) builds += { rt.compile(spec) }
+            val tailSpec = spec and RT_TAIL_SPEC_MASK
+            if (!rtTail.isCompiled(tailSpec)) builds += { rtTail.compile(tailSpec) }
             if (builds.isNotEmpty()) builds.parallelStream().forEach { it() }
         }
 
         override fun close() {
+            rtTail.close()
             rt.close()
             steps.asReversed().forEach { it.pipeline.close() }
             standalone.asReversed().forEach { it.close() }
@@ -112,11 +118,16 @@ class PathTracer : AutoCloseable {
         pipelines = created
         pathOutput = ResizableImage(context, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, OUTPUT_USAGE)
         PathTraceLayout.GUIDE_FORMATS.forEach { (b, fmt) -> guideOutputs[b] = ResizableImage(context, fmt, OUTPUT_USAGE) }
-        val specs = listOf(
-            MODE_NEE,
-            MODE_NEE or MODE_BOUNCE_NEE,
-            MODE_NEE or MODE_RR_GUIDES,
-            MODE_NEE or MODE_BOUNCE_NEE or MODE_RR_GUIDES,
+        val active = pathSpec(nee = LuminaConfig.neeAt, rrGuides = true, bounceLimit = LuminaConfig.maxBounces, isRef = false)
+        val extra = (if (LuminaConfig.reliefMode != ReliefMode.OFF) MODE_RELIEF else 0) or
+            (if (LuminaConfig.reflectionGuides == ReflectionGuideMode.ALWAYS) MODE_REFLECTION_ALWAYS else 0)
+        val specs = linkedSetOf(
+            active,
+            active and MODE_RR_GUIDES.inv(),
+            MODE_NEE or extra,
+            MODE_NEE or MODE_BOUNCE_NEE or extra,
+            MODE_NEE or MODE_RR_GUIDES or extra,
+            MODE_NEE or MODE_BOUNCE_NEE or MODE_RR_GUIDES or extra,
         )
         precompile = CompletableFuture.runAsync { runCatching { specs.forEach(created::ensureCompiled) } }
     }
@@ -175,7 +186,7 @@ class PathTracer : AutoCloseable {
             val lights = if (refComplete || debugView) null else st.lightsForFrame(LuminaConfig.neeAt)
             val cmd = ctx.allocateRecordingCommandBuffer()
             val rrGuides = frame.specularReprojection != null && rrDisplay != null
-            val skyChanged = frame.sky != st.lastSky
+            val skyChanged = st.lastSky != frame.sky
             output.ensure(cmd, frame.width, frame.height)
             val color = checkNotNull(output.binding)
             val depthNeeded = overlayDepth || lights != null
@@ -276,7 +287,7 @@ class PathTracer : AutoCloseable {
                     recordNeeAt(cmd, active, lights, ctx.maxComputeWorkGroupCountX, barrier)
                 }
                 if (!refComplete && !debugView && lights?.lampsSwitched == true) FrameInstrumentation.gpu(cmd, "grid-lamps").use {
-                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.CHECK_LAMPS, SurfaceCells.CELLS, indBarrier)
+                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.CHECK_LAMPS, SurfaceCells.BUCKETS, indBarrier)
                 }
 
                 if (refComplete) {
@@ -326,15 +337,29 @@ class PathTracer : AutoCloseable {
                                         cmd,
                                         active.shadow.pipeline,
                                         st.shadowDispatchArgsBuffer(),
-                                        st.primaryShadowArgsOffset(),
+                                        st.shadowArgsOffset(),
                                         0,
                                         0,
                                     )
-                                    indBarrier(cmd)
+                                    barrier(cmd)
                                 }
-                                for (hop in 1..bounceLimit) FrameInstrumentation.gpu(cmd, HOP_ZONES[hop - 1]).use {
-                                    desc.traceIndirect(cmd, active.rt, spec, st.hopTraceArgsAddress(hop), s or (hop shl 16))
-                                    indBarrier(cmd)
+                                val lastAimed = PathTraceState.lastAimedBounce
+                                val wavefrontHops = minOf(bounceLimit, maxOf(LuminaConfig.diffuseMaxBounces, lastAimed))
+                                for (hop in 1..wavefrontHops) {
+                                    val hopSpec = if (hop <= lastAimed) spec else (spec and MODE_BOUNCE_NEE.inv())
+                                    FrameInstrumentation.gpu(cmd, HOP_ZONES[hop - 1]).use {
+                                        desc.traceIndirect(cmd, active.rt, hopSpec, st.hopTraceArgsAddress(hop), s or (hop shl 16))
+                                        (if (hop < bounceLimit) indBarrier else barrier)(cmd)
+                                    }
+                                }
+                                if (bounceLimit > wavefrontHops) {
+                                    val tailHop = wavefrontHops + 1
+                                    FrameInstrumentation.gpu(cmd, "bounce-tail").use {
+                                        desc.traceIndirect(
+                                            cmd, active.rtTail, spec and RT_TAIL_SPEC_MASK, st.hopTraceArgsAddress(tailHop), s or (tailHop shl 16),
+                                        )
+                                        barrier(cmd)
+                                    }
                                 }
                             }
                         }
@@ -346,16 +371,21 @@ class PathTracer : AutoCloseable {
                 }
                 if (!refComplete && accel.hasProxies) accel.recordProxyReadback(cmd)
                 if (rrGuides && !refComplete) FrameInstrumentation.gpu(cmd, "specular-motion").use {
-                    desc.dispatch(cmd, active.specularMotion, frame.width, frame.height); barrier(cmd)
+                    desc.dispatch(cmd, active.specularMotion, frame.width, frame.height)
                 }
-                if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "grid-merge").use {
-                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.BUCKETS, SurfaceCells.BUCKETS, indBarrier)
-                }
-                if (!refComplete && !debugView) FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
-                    desc.dispatchGroups(
-                        cmd, active.irradianceCacheUpdate, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, st.irradianceCache.frame,
-                    )
-                    barrier(cmd)
+                if (!refComplete && !debugView) {
+                    FrameInstrumentation.gpu(cmd, "grid-merge").use {
+                        resolveWorldGrid(
+                            cmd, active, st.worldGrid, WorldGridPhase.BUCKETS, SurfaceCells.BUCKETS, indBarrier,
+                            trailingBarrier = false,
+                        )
+                    }
+                    FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
+                        desc.dispatchGroups(
+                            cmd, active.irradianceCacheUpdate, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, st.irradianceCache.frame,
+                        )
+                        barrier(cmd)
+                    }
                 }
             }
             st.bounceSteps?.record(cmd)
@@ -381,7 +411,7 @@ class PathTracer : AutoCloseable {
             val token = ctx.enqueueOnEngineEncoder(cmd)
             accel.markSubmitted(token)
             lights?.submitted(token)
-            st.lastSky = frame.sky
+            if (skyChanged) st.lastSky = frame.sky
             renderedDepth = depthImg.takeIf { depthNeeded }
             lastOverlayDepth = outOverlay
             if (refTarget != null) st.reference.progress.submitted(refTarget)
@@ -430,15 +460,20 @@ class PathTracer : AutoCloseable {
             active.descriptors.dispatchGroups(cmd, active.neeAtPrepare, cols, rows, phase.ordinal, phase.ordinal)
             barrier(cmd)
         }
-        if (lights.environmentUpdateRequired) run(NeeAtPhase.ENVIRONMENT, 1)
+        if (lights.environmentUpdateRequired) {
+            run(NeeAtPhase.ENVIRONMENT, SKY_OCTANTS)
+            run(NeeAtPhase.ENVIRONMENT_TOTAL, 1)
+        }
         if (bake) {
             if (lights.tableCount > 0) run(NeeAtPhase.BAKE, lights.tableCount)
             if (surfaces) {
                 val groups = neeAtGroups(lights.lightCount)
                 if (lights.dirtyLightCount > 0) run(NeeAtPhase.CLASS_FLUX, neeAtGroups(lights.dirtyLightCount))
-                run(NeeAtPhase.WEIGHT_SUMS, groups)
-                run(NeeAtPhase.GROUP_OFFSETS, 1)
-                run(NeeAtPhase.WEIGHT_OFFSETS, groups)
+                if (lights.weightsUpdateRequired) {
+                    run(NeeAtPhase.WEIGHT_SUMS, groups)
+                    run(NeeAtPhase.GROUP_OFFSETS, 1)
+                    run(NeeAtPhase.WEIGHT_OFFSETS, groups)
+                }
                 if (lights.dirtySectionCount > 0) run(NeeAtPhase.SECTION_WEIGHTS, lights.dirtySectionCount)
             }
         }
@@ -451,6 +486,7 @@ class PathTracer : AutoCloseable {
         gather: WorldGridPhase,
         gatherCount: Int,
         barrier: (VkCommandBuffer) -> Unit,
+        trailingBarrier: Boolean = true,
     ) {
         val resolve = active.worldGridResolve
         grid.emptyDirtyQueue(cmd)
@@ -459,7 +495,7 @@ class PathTracer : AutoCloseable {
         active.descriptors.dispatchIndirect(
             cmd, resolve, grid.handle, SurfaceCells.DIRTY_DISPATCH_OFFSET, grid.frame, WorldGridPhase.MERGE.ordinal,
         )
-        barrier(cmd)
+        if (trailingBarrier) barrier(cmd)
     }
 
     private fun publishGuides(
@@ -596,6 +632,7 @@ class PathTracer : AutoCloseable {
 
     private companion object {
         val logger = LoggerFactory.getLogger("lumina-gi")
+        const val SKY_OCTANTS = 8
         const val OUTPUT_USAGE =
             VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         const val RW_ACCESS = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT
@@ -610,6 +647,7 @@ class PathTracer : AutoCloseable {
         const val MODE_DEBUG = 1 shl 16
         const val MODE_DEPTH_ONLY = 1 shl 17
         const val RT_SPEC_MASK = MODE_NEE or MODE_BOUNCE_NEE or MODE_MULTI_SAMPLE
+        const val RT_TAIL_SPEC_MASK = MODE_NEE or MODE_MULTI_SAMPLE
 
         fun selectBounceShader(ser: Boolean): String = when {
             BounceStepTiming.enabled && ser -> "assets/lumina/shaders/path_bounce_profile_ser_rgen.spv"

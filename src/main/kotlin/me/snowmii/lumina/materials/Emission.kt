@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.MultifaceBlock
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.material.FluidState
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
@@ -50,10 +51,11 @@ internal fun writeEmissionTexels(dst: EmissionTexels, ax: Int, ay: Int, fw: Int,
     }
 }
 
-internal fun glowTexel(argb: Int, pattern: Float): Int {
-    val peak = maxOf(SRGB_TO_LINEAR[argb ushr 16 and 0xFF], SRGB_TO_LINEAR[argb ushr 8 and 0xFF], SRGB_TO_LINEAR[argb and 0xFF])
-    return java.lang.Float.floatToFloat16(((argb ushr 24 and 0xFF) / 255f) * peak * pattern).toInt() and 0xFFFF
-}
+internal fun glowTexel(argb: Int, pattern: Float): Int =
+    java.lang.Float.floatToFloat16(((argb ushr 24 and 0xFF) / 255f) * linearPeak(argb) * pattern).toInt() and 0xFFFF
+
+private fun linearPeak(argb: Int): Float =
+    maxOf(SRGB_TO_LINEAR[argb ushr 16 and 0xFF], SRGB_TO_LINEAR[argb ushr 8 and 0xFF], SRGB_TO_LINEAR[argb and 0xFF])
 
 /** Mean glow of each texel over every frame of a sprite sheet, so a texel lit in any frame counts as an emitter. */
 internal fun glowAcrossFrames(pixels: IntArray, pattern: FloatArray, sheetW: Int, sheetH: Int, w: Int, h: Int): ShortArray {
@@ -122,7 +124,7 @@ object Emission {
     @Volatile
     private var atlas = EmissionAtlas.EMPTY
     private val otherAtlases = ConcurrentHashMap<Identifier, EmissionAtlas>()
-    /** Radiance of a white diffuse surface in full light: the glow of anything that has no block light level. */
+    /** Radiance of a white diffuse surface in full light. */
     const val FULLY_LIT_RADIANCE = (1.0 / PI).toFloat()
     val FULL_LEVEL_FACE_RADIANCE: Float = (1.0 / sqrt(2.0)).let { c -> (PI / (4.0 * c * atan(c))).toFloat() }
 
@@ -168,29 +170,40 @@ object Emission {
             )).coerceAtMost(MAX_QUAD_RADIANCE)
         }
 
-    fun terrainQuadRadiance(uvs: FloatArray, level: Int, state: BlockState? = null): Float {
-        if (level <= 0) return FULLY_LIT_RADIANCE
-        if (state != null && level > state.lightEmission) return levelFaceRadiance(level)
-        if (state != null && state.lightEmission == level) EmissiveSprites.blockRadiance(state).takeIf { it > 0f }
-            ?.let { return it }
-        return normalizedRadiance(level, meanQuadGlow(uvs))
+    /** A block light level shown by faces of this [color]: a dark one does not swallow the light. */
+    fun colouredFaceRadiance(level: Int, color: Int): Float = normalizedRadiance(level, linearPeak(color))
+
+    /** The glow of anything without a block light level: a white diffuse surface lit this brightly, whatever its size. */
+    fun diffuseGlow(brightness: Int): Float = brightness / MAX_BLOCK_LIGHT_F * FULLY_LIT_RADIANCE
+
+    /** A block light level spread over the glowing parts of its block, whose [measured] radiance is 0 while unknown. */
+    private fun levelGlow(level: Int, measured: Float, sheet: EmissionAtlas, uvs: FloatArray): Float = when {
+        level <= 0 -> 0f
+        measured > 0f -> measured
+        else -> normalizedRadiance(level, meanQuadGlow(sheet, uvs))
     }
 
-    /** A model part glows as strongly as its model says, or as the glowing block its sprite belongs to. */
-    fun bakedQuadRadiance(quad: BakedQuad): Float = quad.materialInfo().let {
-        spriteRadiance(
-            it.sprite(), unpackBakedQuadUvs(quad, uvScratch.get()),
-            maxOf(it.lightEmission(), EmissiveSprites.exclusiveSpriteEmission(it.sprite())),
+    /** [glow] is the light the quad was built with: its block's level, or more where the model marks it. */
+    fun terrainQuadRadiance(uvs: FloatArray, glow: Int, state: BlockState): Float {
+        if (!quadEmits(uvs, glow)) return 0f
+        if (glow <= 0) return FULLY_LIT_RADIANCE
+        return maxOf(
+            levelGlow(state.lightEmission, EmissiveSprites.blockRadiance(state), atlas, uvs),
+            if (glow > state.lightEmission) diffuseGlow(glow) else 0f,
         )
     }
 
-    internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray, level: Int): Float {
+    fun bakedQuadRadiance(quad: BakedQuad): Float = quad.materialInfo().let {
+        maxOf(spriteRadiance(it.sprite(), unpackBakedQuadUvs(quad, uvScratch.get())), diffuseGlow(it.lightEmission()))
+    }
+
+    /** A sprite that only glowing blocks use brings their light level along. */
+    internal fun spriteRadiance(sp: TextureAtlasSprite, uvs: FloatArray): Float {
         val location = sp.atlasLocation()
         val sheet = if (location == TextureAtlas.LOCATION_BLOCKS) atlas else otherAtlases[location] ?: EmissionAtlas.EMPTY
+        val level = EmissiveSprites.exclusiveSpriteEmission(sp)
         if (level <= 0) return if (quadEmits(sheet, uvs, 0)) FULLY_LIT_RADIANCE else 0f
-        if (EmissiveSprites.exclusiveSpriteEmission(sp) == level) EmissiveSprites.exclusiveSpriteRadiance(sp)
-            .takeIf { it > 0f }?.let { return it }
-        return normalizedRadiance(level, meanQuadGlow(sheet, uvs))
+        return levelGlow(level, EmissiveSprites.exclusiveSpriteRadiance(sp), sheet, uvs)
     }
 
     internal fun unpackBakedQuadUvs(quad: BakedQuad, out: FloatArray): FloatArray = out.also {
@@ -199,8 +212,7 @@ object Emission {
     }
 
     /** Radiance of a surface drawn as lit by [packedLight], whatever light really reaches it. */
-    fun drawnGlow(packedLight: Int): Float =
-        maxOf(LightCoordsUtil.block(packedLight), LightCoordsUtil.sky(packedLight)) / MAX_BLOCK_LIGHT_F * FULLY_LIT_RADIANCE
+    fun drawnGlow(packedLight: Int): Float = diffuseGlow(maxOf(LightCoordsUtil.block(packedLight), LightCoordsUtil.sky(packedLight)))
 
     internal fun sheetGlows(location: Identifier): Boolean = otherAtlases.containsKey(location)
 
@@ -307,6 +319,11 @@ object EmissiveSprites {
     fun isEmissive(state: BlockState, sprite: TextureAtlasSprite?): Boolean = glows(state) { it === sprite }
     @JvmStatic
     fun isEmissive(state: BlockState, u: Float, v: Float): Boolean = glows(state) { u in it.u0..it.u1 && v in it.v0..it.v1 }
+
+    /** Whether the block's own faces give out its light level. If not, something else has to. */
+    fun showsLight(state: BlockState): Boolean =
+        snapshot?.table?.let { it.getOrNull(Block.getId(state)) != null } ?: (state.renderShape == RenderShape.MODEL)
+
     private inline fun glows(state: BlockState, match: (TextureAtlasSprite) -> Boolean): Boolean =
         snapshot?.table?.let { it.getOrNull(Block.getId(state))?.any(match) == true } ?: true
 
@@ -371,7 +388,7 @@ object EmissiveSprites {
                 flux.addQuad(verts, Emission.meanQuadGlow(uvs))
             }
         }
-        st.fluidState.takeIf { !it.isEmpty && it.createLegacyBlock().lightEmission > 0 }?.let { fl ->
+        st.fluidState.takeIf(::shines)?.let { fl ->
             val sp = fluids.get(fl).stillMaterial().sprite()
             if (sp in glowing) {
                 uvs[0] = sp.u0; uvs[1] = sp.v0; uvs[2] = sp.u1; uvs[3] = sp.v0
@@ -381,6 +398,8 @@ object EmissiveSprites {
         }
         return flux.peak()
     }
+
+    private fun shines(fluid: FluidState) = !fluid.isEmpty && fluid.createLegacyBlock().lightEmission > 0
 
     private fun declaredSprites(model: BlockStateModel, rng: RandomSource): Set<TextureAtlasSprite> =
         LinkedHashSet<TextureAtlasSprite>().also { set ->
@@ -408,7 +427,7 @@ object EmissiveSprites {
                 LinkedHashSet<TextureAtlasSprite>().also { set -> forEachQuad(blocks.get(st), rng) { set += it.materialInfo().sprite() } }
             },
         )
-        if (!st.fluidState.isEmpty) fluids.get(st.fluidState).let { m ->
+        if (!st.fluidState.isEmpty && (st.lightEmission <= 0 || shines(st.fluidState))) fluids.get(st.fluidState).let { m ->
             addAll(
                 fCache.getOrPut(m) {
                     LinkedHashSet<TextureAtlasSprite>(3).apply {

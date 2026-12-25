@@ -102,6 +102,8 @@
   "options.lumina.section.debug": "Debug",
   "options.lumina.vramOverlay": "VRAM panel",
   "options.lumina.vramOverlay.tooltip": "Show a draggable panel with VRAM usage by owner. Drag panels while this settings screen is open; click a header or row to fold it.",
+  "options.lumina.captureImages": "Raw images in captures",
+  "options.lumina.captureImages.tooltip": "Also save the picture before denoising when an F8 capture ends. Only needed for judging noise; adds about 55 MB to each capture.",
   "options.lumina.timingOverlay": "Timing panel",
   "options.lumina.timingOverlay.tooltip": "Show a draggable panel with frame, CPU, sync and GPU timings as a foldable tree. Drag panels while this settings screen is open; click a header or row to fold it.",
   "options.lumina.debugView": "Debug view",

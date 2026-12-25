@@ -11,6 +11,7 @@ import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import me.snowmii.lumina.vk.commands.StagedRgba8Texture
+import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
 import me.snowmii.lumina.vk.commands.imageBindingOf
 import me.snowmii.lumina.vk.commands.memoryBarrier
@@ -202,7 +203,7 @@ internal class BindlessTextureRegistry(
     private class SidecarKey(val view: GpuTextureView, val index: Int)
     private class FreeRun(val start: Int, val count: Int)
 
-    val whiteTextureIndex = blockAtlasIndex + 1
+    val whiteTextureIndex = TerrainLayout.WHITE_TEXTURE_INDEX
     private val reserved = whiteTextureIndex + 1
     private val table = TextureTable(context, pushedDescriptors, requestedMaxCapacity, reserved)
     private val sidecarUploader = AsyncTextureUploader<SidecarKey>(context, executor)

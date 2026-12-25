@@ -10,6 +10,7 @@ import org.lwjgl.util.vma.VmaBudget
 import org.lwjgl.util.vma.VmaPoolCreateInfo
 import org.lwjgl.util.vma.VmaVulkanFunctions
 import org.lwjgl.vulkan.EXTOpacityMicromap
+import org.lwjgl.vulkan.KHRAccelerationStructure
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VK12
 import org.lwjgl.vulkan.VkBufferCreateInfo
@@ -283,7 +284,9 @@ class UploadArenas(device: VkDevice, sharedQueueFamilies: IntArray? = null) : Au
 
     private companion object {
         const val SCRATCH_USAGE =
-            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
+            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or
+                KHRAccelerationStructure.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
+                EXTOpacityMicromap.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT
     }
 }
 

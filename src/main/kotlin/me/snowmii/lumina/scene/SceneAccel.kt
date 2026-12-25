@@ -1,17 +1,15 @@
 package me.snowmii.lumina.scene
 
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap
-import it.unimi.dsi.fastutil.longs.LongArrayList
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.features.FeatureScene
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
+import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
-import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
-import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
@@ -21,7 +19,7 @@ import me.snowmii.lumina.vk.memory.VulkanMemory
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.chunk.RenderRegionCache
 import net.minecraft.client.renderer.chunk.SectionCompiler
-import net.minecraft.client.renderer.state.level.QuadParticleRenderState
+import net.minecraft.client.renderer.state.level.LevelRenderState
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.world.level.ChunkPos
@@ -55,6 +53,20 @@ class SceneAccel internal constructor(
         }
     }
 
+    private class PendingTerrainItem(
+        val key: Long,
+        val request: Long,
+        val emitters: SectionEmitters,
+        val blockEntities: List<net.minecraft.world.level.block.entity.BlockEntity>,
+    )
+
+    private class PendingBackground(
+        val token: CompletionToken,
+        val terrain: List<PendingTerrainItem>,
+        val still: List<FeatureScene.PendingStillMesh>,
+        val result: StaticBlasManager.BackgroundStaticResult,
+    )
+
     val sections = TerrainSections(lightSink)
     private val blasManager = StaticBlasManager(context)
     private val tlas = TlasRing(context)
@@ -62,11 +74,13 @@ class SceneAccel internal constructor(
     private val features = FeatureScene(context, lightSink, blasManager, textures)
     private val mesher = RequestedSectionMesher()
     private val arenas = UploadArenas(context.vkDevice, context.sharedComputeQueueFamilies)
+    private val bgArenas = UploadArenas(context.vkDevice, context.sharedComputeQueueFamilies)
     private val ommMaxLevel = maxOpacityMicromapLevel(context.vkDevice)
 
     var anchorX = 0; private set
     var anchorY = 0; private set
     var anchorZ = 0; private set
+    private var hasAnchor = false
     private var meshSettings: MeshSettings? = null
     private var columnTopologyRevision = 0L
     private var exhaustedPendingRev = -1L
@@ -84,6 +98,8 @@ class SceneAccel internal constructor(
     private var stillRowsRevision = -1L
     private var stillRowsGeoms = 0
     private var stillCompacted = false
+    private var lastTlasDynamicRevision = -1L
+    private var inFlightBackground: PendingBackground? = null
 
     fun onChunkLoaded(level: ClientLevel, chunk: ChunkPos) {
         columnTopologyRevision++
@@ -117,66 +133,52 @@ class SceneAccel internal constructor(
     fun markDirty(pos: BlockPos) = sections.markDirty(pos)
     fun blockEntityUpdated(pos: BlockPos) = features.refresh(SectionPos.asLong(pos))
 
-    fun update(
-        cmd: VkCommandBuffer,
+    /** Runs CPU scene preparation and lands completed background static builds. Returns true if frame-sync GPU work is needed. */
+    fun prepareFrame(
         level: ClientLevel,
         cameraPos: Vec3,
         compiler: SectionCompiler,
         renderDistanceChunks: Int,
         reliefMode: ReliefMode,
-        particles: QuadParticleRenderState?,
+        drawn: LevelRenderState?,
         changedTextures: IntArray,
-    ): Bindings? {
+    ): Boolean {
         val completed = context.completedToken()
         arenas.reclaim(completed)
         blasManager.reclaim(completed)
+
+        val completedAsync = context.asyncCompute().pollCompleted()
+        bgArenas.reclaim(completedAsync)
+        landBackground(completedAsync)
 
         val settings = MeshSettings(reliefMode, Emission.emitterAreaScaling)
         if (settings != meshSettings) {
             meshSettings = settings; sections.remeshAll(); features.refreshAllStill()
         }
 
-        anchorX = SectionPos.blockToSectionCoord(cameraPos.x) * 16
-        anchorY = SectionPos.blockToSectionCoord(cameraPos.y) * 16
-        anchorZ = SectionPos.blockToSectionCoord(cameraPos.z) * 16
+        val camSecX = SectionPos.blockToSectionCoord(cameraPos.x)
+        val camSecY = SectionPos.blockToSectionCoord(cameraPos.y)
+        val camSecZ = SectionPos.blockToSectionCoord(cameraPos.z)
+        if (!hasAnchor ||
+            kotlin.math.abs(camSecX - (anchorX shr 4)) > ANCHOR_RADIUS_SECTIONS ||
+            kotlin.math.abs(camSecY - (anchorY shr 4)) > ANCHOR_RADIUS_SECTIONS ||
+            kotlin.math.abs(camSecZ - (anchorZ shr 4)) > ANCHOR_RADIUS_SECTIONS
+        ) {
+            anchorX = camSecX * 16
+            anchorY = camSecY * 16
+            anchorZ = camSecZ * 16
+            hasAnchor = true
+        }
         if (sections.sections.isEmpty()) {
-            val ccx = SectionPos.blockToSectionCoord(cameraPos.x)
-            val ccz = SectionPos.blockToSectionCoord(cameraPos.z)
             for (dz in -renderDistanceChunks..renderDistanceChunks) for (dx in -renderDistanceChunks..renderDistanceChunks) {
-                val chunk = level.chunkSource.getChunkNow(ccx + dx, ccz + dz) ?: continue
+                val chunk = level.chunkSource.getChunkNow(camSecX + dx, camSecZ + dz) ?: continue
                 onChunkLoaded(level, chunk.pos)
             }
         }
 
         proxy.drainRequestedSlots(sections::rayHitSlot)
-        val builtBatch = ArrayList<Pair<MeshBucket, Int>>()
-        val builtKeys = LongArrayList()
-        val replaced = context.lastSubmittedToken()
-        FrameInstrumentation.begin("mesh-install")
-        for (res in mesher.drain()) {
-            if (!sections.isCurrent(res)) continue
-            features.install(res.key, res.blockEntities)
-            val pkt = res.packet
-            if (pkt == null) {
-                sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
-                lightSink.removeTerrainSection(res.key)
-            } else {
-                val lightBase = lightSink.putTerrainSection(res.key, pkt.emitters)
-                builtBatch += pkt.mesh to lightBase
-                builtKeys.add(res.key)
-            }
-        }
-        FrameInstrumentation.end()
-        if (builtBatch.isNotEmpty()) {
-            val blases = FrameInstrumentation.cpu("terrain-blas").use {
-                FrameInstrumentation.gpu(cmd, "terrain-blas").use { blasManager.buildBatchStatic(cmd, arenas, builtBatch) }
-            }
-            for (i in blases.indices) {
-                sections.install(builtKeys.getLong(i), blases[i], builtBatch[i].second)?.let { blasManager.retire(replaced, it) }
-            }
-        }
 
-        val budget = maxOf(0, MAX_INFLIGHT_MESH - mesher.meshingCount - mesher.readyCount)
+        val budget = minOf(mesher.workerCount, maxOf(0, MAX_INFLIGHT_MESH - mesher.meshingCount - mesher.readyCount))
         if (budget > 0 && sections.hasPending &&
             (sections.pendingRevision != exhaustedPendingRev || columnTopologyRevision != exhaustedTopologyRev)
         ) {
@@ -210,20 +212,109 @@ class SceneAccel internal constructor(
             }
         }
 
-        val dynamic = FrameInstrumentation.cpu("features").use {
-            features.recordFrame(
-                cmd, arenas, level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), particles, changedTextures,
-            )
+        FrameInstrumentation.cpu("features").use {
+            features.prepareFrame(level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), drawn, changedTextures)
         }
 
-        FrameInstrumentation.gpu(cmd, "compact").use {
-            blasManager.compact(cmd, completed) { blas ->
-                if (blas.feature) stillCompacted = true else sections.onBlasCompacted(blas.ownerKey, blas)
-            }
+        val terrainCount = sections.slotCount
+        val stillCount = features.stillCount
+        val hasDynamic = features.needsDynamicGpu || features.activeDynamicHandles().isNotEmpty()
+        if (terrainCount + stillCount == 0 && !hasDynamic) {
+            sections.clearDirtySlots()
+            stillCompacted = false
+            tlas.clearActive()
+            return false
         }
+
+        val layout = currentTlasLayout(terrainCount, stillCount)
+        val stillDirty = stillCompacted || stillRowsRevision != features.stillRevision
+        val dynamicChanged = features.needsDynamicGpu || lastTlasDynamicRevision != features.dynamicRevision
+        return sections.hasDirtySlots || stillDirty || dynamicChanged || !tlas.holds(layout)
+    }
+
+    /** Records ONLY frame-synchronous dynamic feature updates and TLAS update/build. */
+    fun recordFrameSync(cmd: VkCommandBuffer): Bindings? {
+        val dynamic = features.recordDynamic(cmd, arenas)
         val built = FrameInstrumentation.cpu("tlas").use { buildTlas(cmd, dynamic) }
         return if (built) bindings() else null
     }
+
+    /** Submits static terrain BLAS, OMM, still feature BLAS, and compaction off the frame critical path. */
+    fun submitBackgroundStatic(level: ClientLevel) {
+        if (inFlightBackground != null) return
+        val completedAsync = context.asyncCompute().pollCompleted()
+        bgArenas.reclaim(completedAsync)
+
+        val terrainItems = ArrayList<PendingTerrainItem>()
+        val terrainMeshes = ArrayList<MeshBucket>()
+        val replaced = context.lastSubmittedToken()
+        FrameInstrumentation.begin("mesh-install")
+        for (res in mesher.drain(mesher.workerCount)) {
+            if (!sections.isCurrent(res)) continue
+            val mesh = res.mesh
+            if (mesh == null) {
+                features.install(res.key, res.blockEntities)
+                sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
+                lightSink.putTerrainSection(res.key, res.emitters)
+            } else {
+                terrainItems += PendingTerrainItem(res.key, res.request, res.emitters, res.blockEntities)
+                terrainMeshes += mesh
+            }
+        }
+        FrameInstrumentation.end()
+
+        val stillPending = features.drainPendingStill(level)
+        val stillMeshes = if (stillPending.isEmpty()) emptyList() else stillPending.map { it.mesh }
+        val hasCompactions = blasManager.hasPendingCompactions(completedAsync)
+        if (terrainMeshes.isEmpty() && stillMeshes.isEmpty() && !hasCompactions) return
+
+        var bgResult: StaticBlasManager.BackgroundStaticResult? = null
+        val bgToken = context.asyncCompute().submit { cmd ->
+            FrameInstrumentation.gpu(cmd, "accel-bg").use {
+                bgResult = blasManager.recordBackgroundStatic(
+                    cmd, bgArenas, completedAsync, terrainMeshes, stillMeshes, mesher.workerCount,
+                )
+            }
+        }
+        val res = checkNotNull(bgResult)
+        bgArenas.seal(bgToken)
+        blasManager.sealBackground(bgToken, res.sizes)
+        inFlightBackground = PendingBackground(bgToken, terrainItems, stillPending, res)
+    }
+
+    private fun landBackground(completedAsync: CompletionToken) {
+        val bg = inFlightBackground ?: return
+        if (bg.token > completedAsync) return
+        inFlightBackground = null
+        val replaced = context.lastSubmittedToken()
+        for (i in bg.terrain.indices) {
+            val item = bg.terrain[i]
+            val blas = bg.result.terrainBlases[i]
+            if (!sections.isCurrent(item.key, item.request)) {
+                blas.retired = true; blas.close()
+                continue
+            }
+            val lightBase = lightSink.putTerrainSection(item.key, item.emitters)
+            blas.lightBase = lightBase
+            sections.install(item.key, blas, lightBase)?.let { blasManager.retire(replaced, it) }
+            features.install(item.key, item.blockEntities)
+        }
+        if (bg.still.isNotEmpty()) features.landStillBatch(bg.still, bg.result.stillBlases)
+        for (c in bg.result.compactions) {
+            if (c.blas.retired) {
+                c.copy.close()
+            } else {
+                blasManager.retire(replaced, c.blas.built)
+                c.blas.built = c.copy
+                if (c.blas.feature) stillCompacted = true else sections.onBlasCompacted(c.blas.ownerKey, c.blas)
+            }
+        }
+    }
+
+    private fun currentTlasLayout(terrainCount: Int, stillCount: Int) = TlasLayout(
+        sections.topologyRevision, terrainCount, anchorX, anchorY, anchorZ,
+        features.stillTopologyRevision, stillCount, FeatureScene.MAX_DYNAMIC_SLOTS,
+    )
 
     private fun neighbourhoodLoaded(level: ClientLevel, cx: Int, cz: Int): Boolean {
         for (dz in -1..1) for (dx in -1..1) level.chunkSource.getChunkNow(cx + dx, cz + dz) ?: return false
@@ -233,25 +324,29 @@ class SceneAccel internal constructor(
     private fun buildTlas(cmd: VkCommandBuffer, dynamic: List<DynamicBlasHandle>): Boolean {
         val terrainCount = sections.slotCount
         val stillCount = features.stillCount
-        val featureCount = stillCount + dynamic.size
-        if (terrainCount + featureCount == 0) {
+        val hasDynamic = dynamic.isNotEmpty()
+        if (terrainCount + stillCount == 0 && !hasDynamic) {
             sections.clearDirtySlots()
             stillCompacted = false
+            lastTlasDynamicRevision = features.dynamicRevision
             tlas.clearActive()
             return false
         }
 
-        val layout = TlasLayout(
-            sections.topologyRevision, terrainCount, anchorX, anchorY, anchorZ, features.stillRevision, stillCount, dynamic.size,
-        )
+        val dynamicSlots = FeatureScene.MAX_DYNAMIC_SLOTS
+        require(dynamic.size <= dynamicSlots) { "Dynamic BLAS count ${dynamic.size} exceeds $dynamicSlots" }
+        val featureCount = stillCount + dynamicSlots
+        val layout = currentTlasLayout(terrainCount, stillCount)
         val stillDirty = stillCompacted || stillRowsRevision != features.stillRevision
-        if (!sections.hasDirtySlots && !stillDirty && dynamic.isEmpty() && tlas.holds(layout)) return true
+        val dynamicChanged = lastTlasDynamicRevision != features.dynamicRevision
+        if (!sections.hasDirtySlots && !stillDirty && !dynamicChanged && tlas.holds(layout)) return true
+        lastTlasDynamicRevision = features.dynamicRevision
 
         val terrainRowsAddr = if (terrainCount > 0) syncTerrainRows(cmd, terrainCount) else 0L
         val terrainGeoms = terrainCount * TerrainSections.GEOMETRIES_PER_TERRAIN_SLOT
 
         if (stillDirty) rebuildStillRows(stillCount)
-        val featureGeoms = stillRowsGeoms + dynamic.sumOf { it.item.geometries.size }
+        val featureGeoms = stillRowsGeoms + dynamicSlots * GEOMETRIES_PER_DYNAMIC_SLOT
         val featureRowsDst = if (featureCount > 0) {
             val totalFeatureBytes = featureCount.toLong() * TerrainLayout.SLOT_ROW_BYTES
             val stage = arenas.staging.allocate(totalFeatureBytes, 16L)
@@ -262,16 +357,19 @@ class SceneAccel internal constructor(
                 stillView.position(0).limit(stillCount * TerrainLayout.SLOT_ROW_BYTES)
                 fBuf.put(stillView)
             }
-            var fGeom = stillRowsGeoms
-            for (h in dynamic) {
-                SlotRowWriter.writeDynamicBlas(fBuf, fGeom, h)
-                fGeom += h.item.geometries.size
+            val proxyAddr = proxy.deviceAddress
+            for (i in 0..<dynamicSlots) {
+                val fGeom = stillRowsGeoms + i * GEOMETRIES_PER_DYNAMIC_SLOT
+                if (i < dynamic.size) {
+                    SlotRowWriter.writeDynamicBlas(fBuf, fGeom, dynamic[i])
+                } else {
+                    SlotRowWriter.write(fBuf, anchorX, anchorY, anchorZ, fGeom, proxyAddr, 0L, 0, 0, geomCount = 0)
+                }
             }
             cmd.copyBuffer(stage.buffer.handle(), dst.buffer.handle(), totalFeatureBytes, stage.offset, dst.offset)
             dst
         } else null
 
-        cmd.barrierAfterTransfer()
         return FrameInstrumentation.gpu(cmd, "tlas").use {
             tlas.build(
                 cmd,
@@ -404,24 +502,39 @@ class SceneAccel internal constructor(
     }
 
     fun sealFrame(token: CompletionToken) {
-        arenas.seal(token); blasManager.seal(token); features.seal(token)
+        arenas.seal(token); features.seal(token)
         if (retiredTerrainBuffers.isNotEmpty()) {
             retiredTerrainBuffers.forEach { buf -> context.retire(token, buf::close) }
             retiredTerrainBuffers.clear()
         }
     }
 
+    private fun discardInFlightBackground() {
+        val bg = inFlightBackground ?: return
+        inFlightBackground = null
+        context.asyncCompute().waitIdle()
+        bgArenas.reclaim(context.asyncCompute().completedToken())
+        blasManager.discardBackground(bg.result)
+    }
+
     fun reset() {
+        discardInFlightBackground()
         val tok = context.lastSubmittedToken()
         sections.clear().forEach { blasManager.retire(tok, it) }
         features.clear(tok)
+        hasAnchor = false
         terrainRowsUploadedCount = 0
-        stillRowsRevision = -1L; stillRowsGeoms = 0; stillCompacted = false
+        stillRowsRevision = -1L; stillRowsGeoms = 0; stillCompacted = false; lastTlasDynamicRevision = -1L
         tlas.clearActive()
         columnTopologyRevision++; exhaustedPendingRev = -1L; exhaustedTopologyRev = -1L
     }
 
     override fun close() {
+        discardInFlightBackground()
+        if (context.hasAsyncCompute) {
+            context.asyncCompute().waitIdle()
+            bgArenas.reclaim(context.asyncCompute().completedToken())
+        }
         mesher.close()
         features.close()
         sections.clear().forEach(StaticBlas::close)
@@ -433,10 +546,16 @@ class SceneAccel internal constructor(
         arenas.reclaim(context.completedToken())
         blasManager.close()
         arenas.close()
+        bgArenas.close()
     }
 
     private companion object {
         const val MAX_INFLIGHT_MESH = 16
+        const val RAY_ORIGIN_EPSILON = 1e-4f
+        val ANCHOR_RADIUS_SECTIONS = generateSequence(1) { it + 1 }
+            .takeWhile { Math.ulp((it * SectionPos.SECTION_SIZE).toFloat()) <= RAY_ORIGIN_EPSILON / 8f }
+            .last()
+        const val GEOMETRIES_PER_DYNAMIC_SLOT = 2
         const val MIN_TERRAIN_SLOTS = 256
         const val COPY_REGION_BATCH = 256
     }

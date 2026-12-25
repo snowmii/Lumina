@@ -199,7 +199,7 @@ internal fun copyPbrAtlasBufferFrames(cmd: VkCommandBuffer, srcBuffer: Long, cop
             VK10.VK_ACCESS_TRANSFER_READ_BIT or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
         )
         val regions = VkBufferImageCopy.calloc(batchCap, stack)
-        for ((dst, group) in copies.groupBy { it.destination }) {
+        fun emitGroup(dst: Long, group: List<PbrAtlasBufferCopy>) {
             var count = 0
             fun flush() {
                 if (count > 0) {
@@ -229,6 +229,13 @@ internal fun copyPbrAtlasBufferFrames(cmd: VkCommandBuffer, srcBuffer: Long, cop
             }
             flush()
         }
+        val firstDst = copies[0].destination
+        var singleDst = true
+        for (i in 1..<copies.size) if (copies[i].destination != firstDst) {
+            singleDst = false; break
+        }
+        if (singleDst) emitGroup(firstDst, copies)
+        else for ((dst, group) in copies.groupBy { it.destination }) emitGroup(dst, group)
         cmd.memoryBarrier(
             VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,

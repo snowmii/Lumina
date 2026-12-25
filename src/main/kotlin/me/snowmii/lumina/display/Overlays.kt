@@ -4,6 +4,7 @@ import com.mojang.blaze3d.ProjectionType
 import com.mojang.blaze3d.buffers.Std140Builder
 import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.blaze3d.systems.RenderSystem
+import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.renderpearl.api.buffers.GpuBuffer
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor
@@ -18,18 +19,27 @@ import com.mojang.renderpearl.api.textures.GpuTextureView
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuSampler
 import com.mojang.renderpearl.backend.vulkan.VulkanRenderPipeline
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline
+import me.snowmii.lumina.Lumina
+import me.snowmii.lumina.mixin.accessor.EntityRendererInvoker
+import me.snowmii.lumina.setting.FloatingTextMode
+import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.BufferSlice
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.imageBindingOf
 import me.snowmii.lumina.vk.commands.memoryBarrier
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.pipeline.combinedImage
 import me.snowmii.lumina.vk.pipeline.uniformBuffer
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.renderer.SubmitNodeStorage
+import net.minecraft.client.renderer.entity.EntityRenderDispatcher
+import net.minecraft.client.renderer.entity.state.EntityRenderState
+import net.minecraft.client.renderer.entity.state.TextDisplayEntityRenderState
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives
 import net.minecraft.client.renderer.state.level.CameraRenderState
+import net.minecraft.client.renderer.state.level.LevelRenderState
 import net.minecraft.gizmos.SimpleGizmoCollector
 import net.minecraft.resources.Identifier
 import net.minecraft.util.Util
@@ -45,8 +55,6 @@ import org.lwjgl.vulkan.VkViewport
 import org.lwjgl.vulkan.VkWriteDescriptorSet
 import java.util.*
 import java.util.function.BiConsumer
-import java.util.function.BiPredicate
-import java.util.function.BooleanSupplier
 
 object OverlayDepth {
     private const val SETTINGS_BYTES = 4 * Float.SIZE_BYTES
@@ -140,68 +148,111 @@ object OverlayDepth {
     }
 }
 
-object WorldOverlays {
-    @JvmStatic
-    fun submitGizmos(gizmos: SimpleGizmoCollector, storage: SubmitNodeStorage, camera: CameraRenderState): Boolean {
-        val standard = DrawableGizmoPrimitives()
-        val onTop = DrawableGizmoPrimitives()
-        val now = Util.getMillis()
-        for (g in gizmos.drainGizmos()) g.gizmo().emit(if (g.isAlwaysOnTop) onTop else standard, g.getAlphaMultiplier(now))
-        standard.submit(storage, camera, false); onTop.submit(storage, camera, true)
-        return !onTop.isEmpty
-    }
-
-    @JvmStatic
+class WorldOverlays private constructor(
+    private val frame: FeatureRenderDispatcher.PreparedFrame,
+    private val projection: GpuBufferSlice?,
+    private val hasOnTopGizmos: Boolean,
+) : AutoCloseable by frame {
     fun draw(
-        frame: FeatureRenderDispatcher.PreparedFrame, target: RenderTarget, camera: CameraRenderState,
-        fog: GpuBufferSlice, projection: GpuBufferSlice?, hasOnTopGizmos: Boolean, copyOverlayDepth: BooleanSupplier,
-        renderNativeSeeThrough: BiPredicate<RenderTarget, FeatureRenderDispatcher.PreparedFrame>?,
+        target: RenderTarget, camera: CameraRenderState, fog: GpuBufferSlice,
         executeSeeThrough: BiConsumer<FeatureRenderDispatcher.PreparedFrame, RenderTarget>,
     ) {
-        frame.use {
-            val colorView = target.colorTextureView ?: return
-            val depthView = target.depthTextureView ?: return
-            if (!copyOverlayDepth.asBoolean) return
-            val view = RenderSystem.getModelViewStack()
-            val prevFog = RenderSystem.getShaderFog()
-            val prevProj = RenderSystem.getProjectionMatrixBuffer()
-            val prevType = RenderSystem.getProjectionType()
-            view.pushMatrix().mul(camera.viewRotationMatrix)
-            RenderSystem.setShaderFog(fog)
-            if (projection != null) RenderSystem.setProjectionMatrix(projection, ProjectionType.PERSPECTIVE)
-            try {
-                val encoder = RenderSystem.getDevice().createCommandEncoder()
+        val colorView = target.colorTextureView ?: return
+        val depthView = target.depthTextureView ?: return
+        if (!Lumina.session.copyOverlayDepth(target)) return
+        val view = RenderSystem.getModelViewStack()
+        val prevFog = RenderSystem.getShaderFog()
+        val prevProj = RenderSystem.getProjectionMatrixBuffer()
+        val prevType = RenderSystem.getProjectionType()
+        view.pushMatrix().mul(camera.viewRotationMatrix)
+        RenderSystem.setShaderFog(fog)
+        if (projection != null) RenderSystem.setProjectionMatrix(projection, ProjectionType.PERSPECTIVE)
+        try {
+            val encoder = RenderSystem.getDevice().createCommandEncoder()
+            encoder.createRenderPass(
+                RenderPassDescriptor.builder { "Lumina world overlays" }.withColorAttachment(colorView)
+                    .withDepthAttachment(depthView).build(),
+            ).use { pass ->
+                RenderSystem.bindDefaultUniforms(pass)
+                frame.executeSolid(pass); frame.executeTranslucent(pass); frame.executeTranslucentAfterTerrain(pass)
+            }
+            if (frame.hasAnySeeThrough() && !Lumina.session.renderNativeSeeThrough(target, frame)) {
+                executeSeeThrough.accept(frame, target)
+            }
+            if (hasOnTopGizmos) {
                 encoder.createRenderPass(
-                    RenderPassDescriptor.builder { "Lumina world overlays" }.withColorAttachment(colorView)
-                        .withDepthAttachment(depthView).build(),
+                    { "Lumina always-on-top overlays" },
+                    colorView,
+                    Optional.empty(),
+                    depthView,
+                    OptionalDouble.of(0.0),
                 ).use { pass ->
                     RenderSystem.bindDefaultUniforms(pass)
-                    frame.executeSolid(pass); frame.executeTranslucent(pass); frame.executeTranslucentAfterTerrain(pass)
+                    frame.executeAlwaysOnTop(pass)
                 }
-                if (frame.hasAnySeeThrough() && (renderNativeSeeThrough == null || !renderNativeSeeThrough.test(
-                        target,
-                        frame,
-                    ))
-                ) {
-                    executeSeeThrough.accept(frame, target)
+            }
+        } finally {
+            if (projection != null && prevProj != null) RenderSystem.setProjectionMatrix(prevProj, prevType)
+            if (prevFog != null) RenderSystem.setShaderFog(prevFog)
+            view.popMatrix()
+        }
+    }
+
+    companion object {
+        @JvmStatic
+        fun prepare(
+            features: FeatureRenderDispatcher, storage: SubmitNodeStorage, gizmos: SimpleGizmoCollector,
+            entities: EntityRenderDispatcher, state: LevelRenderState,
+        ): WorldOverlays? {
+            val camera = state.cameraRenderState
+            storage.setUseImprovedTransparency(false)
+            val hasOnTopGizmos = FrameInstrumentation.cpu("world-overlays").use {
+                if (LuminaConfig.floatingTextMode == FloatingTextMode.RASTERIZED) {
+                    val pose = PoseStack()
+                    for (entity in state.entityRenderStates) submitText(entity, entities, pose, storage, camera)
                 }
-                if (hasOnTopGizmos) {
-                    encoder.createRenderPass(
-                        { "Lumina always-on-top overlays" },
-                        colorView,
-                        Optional.empty(),
-                        depthView,
-                        OptionalDouble.of(0.0),
-                    ).use { pass ->
-                        RenderSystem.bindDefaultUniforms(pass)
-                        frame.executeAlwaysOnTop(pass)
-                    }
-                }
+                submitGizmos(gizmos, storage, camera)
+            }
+            val view = RenderSystem.getModelViewStack()
+            view.pushMatrix().mul(camera.viewRotationMatrix)
+            val frame = try {
+                features.prepareFrame(storage)
             } finally {
-                if (projection != null && prevProj != null) RenderSystem.setProjectionMatrix(prevProj, prevType)
-                if (prevFog != null) RenderSystem.setShaderFog(prevFog)
                 view.popMatrix()
             }
+            if (frame.isEmpty) {
+                frame.close()
+                return null
+            }
+            Lumina.session.requestOverlayDepth()
+            return WorldOverlays(frame, Lumina.session.worldOverlayProjection(), hasOnTopGizmos)
+        }
+
+        private fun submitText(
+            entity: EntityRenderState, entities: EntityRenderDispatcher, pose: PoseStack,
+            storage: SubmitNodeStorage, camera: CameraRenderState,
+        ) {
+            val isTextDisplay = entity is TextDisplayEntityRenderState
+            val hasName = entity.nameTagAttachment != null && (entity.nameTag != null || entity.scoreText != null)
+            if (!isTextDisplay && !hasName) return
+            val renderer = entities.getRenderer(entity)
+            val offset = renderer.getRenderOffset(entity)
+            pose.pushPose()
+            pose.translate(
+                entity.x - camera.pos.x + offset.x, entity.y - camera.pos.y + offset.y, entity.z - camera.pos.z + offset.z,
+            )
+            if (isTextDisplay) renderer.submit(entity, pose, storage, camera)
+            else (renderer as EntityRendererInvoker).`lumina$submitNameDisplay`(entity, pose, storage, camera)
+            pose.popPose()
+        }
+
+        private fun submitGizmos(gizmos: SimpleGizmoCollector, storage: SubmitNodeStorage, camera: CameraRenderState): Boolean {
+            val standard = DrawableGizmoPrimitives()
+            val onTop = DrawableGizmoPrimitives()
+            val now = Util.getMillis()
+            for (g in gizmos.drainGizmos()) g.gizmo().emit(if (g.isAlwaysOnTop) onTop else standard, g.getAlphaMultiplier(now))
+            standard.submit(storage, camera, false); onTop.submit(storage, camera, true)
+            return !onTop.isEmpty
         }
     }
 }

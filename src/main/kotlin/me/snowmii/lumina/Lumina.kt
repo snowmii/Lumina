@@ -13,8 +13,5 @@ object Lumina : ClientModInitializer {
     @JvmStatic
     fun id(path: String): Identifier = Identifier.fromNamespaceAndPath(MOD_ID, path)
 
-    @JvmStatic
-    fun skipsWorldRaster(): Boolean = session.skipsWorldRaster()
-
     override fun onInitializeClient() = session.install()
 }

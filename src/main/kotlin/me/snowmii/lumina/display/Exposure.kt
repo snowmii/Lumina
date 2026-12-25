@@ -136,9 +136,9 @@ class ExposureMeter(context: VulkanContext) : AutoCloseable {
             )
         }
         command.memoryBarrier(
-            VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK10.VK_ACCESS_MEMORY_WRITE_BIT,
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT,
             rw,
         )
         pipeline.bind(command, PASS_HISTOGRAM)

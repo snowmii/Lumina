@@ -229,7 +229,7 @@ void main() {
                     float dirPdf = 0.0;
                     bool aimed = mis || (teach.cell != CELL_NONE && teach.pdf > 0.0);
                     float lPdf = aimed ? hitLightPdf(
-                        r.lightCell, r.lightLevel, geom, hit.primIndex, emission, r.origin + r.dir * hit.t, r.origin,
+                        r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin,
                         light, dirPdf
                     ) : 0.0;
                     if (!mis) lPdf = 0.0;
@@ -365,7 +365,7 @@ void main() {
     PATH_NOTE(stepLap = clockRealtimeEXT());
     if (seenByPixel && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
         && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
-        uint idx = accumBaseU32(stride) + linearPixelIndex(pixel, size) * 3u;
+        uint idx = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
         atomicAdd(primaryHitsF[idx], radiance.r);
         atomicAdd(primaryHitsF[idx + 1u], radiance.g);
         atomicAdd(primaryHitsF[idx + 2u], radiance.b);

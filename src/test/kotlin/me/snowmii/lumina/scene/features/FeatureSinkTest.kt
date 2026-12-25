@@ -4,11 +4,13 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.SectionEmitters
+import me.snowmii.lumina.scene.SurfaceLayers
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.scene.quads
 import net.minecraft.core.BlockPos
 import net.minecraft.util.LightCoordsUtil
+import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import kotlin.math.abs
@@ -65,6 +67,42 @@ class FeatureSinkTest {
             quad(-1, LightCoordsUtil.FULL_BRIGHT)
         }
         assertEquals(0f, mesh.emission(0))
+    }
+
+    @Test
+    fun cracksLieOnTopOfEverySurfaceTheBrokenBlockAlreadyHas() {
+        val cracks = FeatureMaterial(1, TriangleRecord.LAYER_BLENDED, raised = true, darkens = true)
+        fun face(sink: FeatureSink, z: Float = 0f) = with(sink) {
+            for ((x, y) in corners) addVertex(x, y, z).setColor(-1).setUv(-x, y - 3f).setLight(0)
+        }
+        val mesh = capture {
+            select(cracks)
+            below { face(this); face(this) }
+            face(this)
+        }
+        assertEquals(1, mesh.recordCount)
+        assertTrue(mesh.vertices[2] > 2.5f * SurfaceLayers.STEP)
+        assertEquals(setOf(0f, 1f), (0..2).flatMap { listOf(TriangleRecord.u(mesh.records[it]), TriangleRecord.v(mesh.records[it])) }.toSet())
+    }
+
+    @Test
+    fun aSeeThroughSurfaceAddsItsLightOnlyWhenItGlows() {
+        val mesh = capture {
+            select(FeatureMaterial(1, TriangleRecord.LAYER_TRANSLUCENT))
+            quad(0x40FFFFFF); quad(0x40FFFFFF, LightCoordsUtil.FULL_BRIGHT, z = 1f)
+        }
+        fun layer(record: Int) = TriangleRecord.flags(mesh.records, record * TriangleRecord.INTS) and TriangleRecord.LAYER_MASK
+        assertEquals(listOf(TriangleRecord.LAYER_TRANSLUCENT, TriangleRecord.LAYER_BLENDED), listOf(layer(0), layer(1)))
+    }
+
+    @Test
+    fun whatIsPlacedFromTheCameraEndsUpWhereTheCameraIs() {
+        val mesh = capture {
+            origin.set(10f, 20f, 30f)
+            select(FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT))
+            quad(-1)
+        }
+        assertEquals(listOf(11f, 20f, 30f), mesh.vertices.take(3))
     }
 
     @Test
@@ -134,5 +172,43 @@ class FeatureSinkTest {
             assertEquals(16 * 2.5f, copies, 1e-2f)
             assertTrue(face.tiles >= copies && face.tiles <= copies + 1)
         }
+    }
+
+    @Test
+    fun gpuPosedGlowingShapeProducesSameLightAsCpuQuad() {
+        val shape = checkNotNull(FeatureShape.of(1) { _, c, put ->
+            val (x, y) = corners[c]
+            put(x, y, 0f, x, 1f - y)
+        })
+        val m = Matrix4f().translation(3.25f, 1.5f, -2.75f).rotateXYZ(0.4f, 1.1f, -0.3f).scale(0.8f)
+        val mat = FeatureMaterial(1, TriangleRecord.LAYER_CUTOUT)
+        val tint = 0xFF33AAEE.toInt()
+        val cpuStream = FeatureStream(posesOnGpu = false).apply { startOwner(beacon.kind, beacon.id) }
+        FeatureSink().apply {
+            begin(cpuStream)
+            select(mat, emission = 4f)
+            face(shape, 0, m, 0, tint)
+            finish()
+        }
+        val gpuStream = FeatureStream(posesOnGpu = true).apply { startOwner(beacon.kind, beacon.id) }
+        FeatureSink().apply {
+            begin(gpuStream)
+            select(mat, emission = 4f)
+            place(shape, m, tint)
+            finish()
+        }
+        val anchor = BlockPos(10, 20, -5)
+        val cpuLight = SectionEmitters.collect(anchor) {
+            cpuStream.builder.collectEmitters(this, feature = true, cpuStream::ownerAt)
+        }.lights.single()
+        val gpuLight = SectionEmitters.collect(anchor) {
+            addPlacements(gpuStream.nonOpaque, gpuStream::ownerAt)
+        }.lights.single()
+        assertEquals(cpuLight.owner, gpuLight.owner)
+        assertEquals(cpuLight.origin, gpuLight.origin)
+        assertEquals(cpuLight.faces.count, gpuLight.faces.count)
+        assertTrue(cpuLight.faces.ints.contentEquals(gpuLight.faces.ints))
+        for (i in cpuLight.faces.floats.indices) assertEquals(cpuLight.faces.floats[i], gpuLight.faces.floats[i], 1e-5f)
+        assertEquals(1, gpuStream.nonOpaque.words[14] ushr 16)
     }
 }

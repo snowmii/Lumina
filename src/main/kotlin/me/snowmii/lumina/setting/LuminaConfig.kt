@@ -119,6 +119,7 @@ object LuminaConfig : Settings() {
 
     var vramOverlay by setting(false)
     var timingOverlay by setting(false)
+    var captureImages by setting(false)
     var debugView by setting(DebugView.OFF)
 
     fun loadConfig() {

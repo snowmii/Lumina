@@ -52,4 +52,27 @@ class MeshBucketTest {
         assertEquals(2, mesh.nonOpaqueTriCount)
         assertEquals(TriangleRecord.LAYER_TRANSLUCENT, mesh.recordFlags(0) and TriangleRecord.LAYER_MASK)
     }
+
+    @Test
+    fun contentEqualsAndAppendFromPreserveZeroOrdinalsAndOverrideNonZero() {
+        val a = MeshBucketBuilder()
+        val b = MeshBucketBuilder()
+        a.ownerOrdinal = 1
+        a.addQuad(unitQuad, unitUv, TriangleRecord.LAYER_SOLID, emission = 4f)
+        a.ownerOrdinal = 0
+        a.addQuad(unitQuad, unitUv, TriangleRecord.LAYER_CUTOUT, emission = 4f)
+        b.ownerOrdinal = 1
+        b.addQuad(unitQuad, unitUv, TriangleRecord.LAYER_SOLID, emission = 4f)
+        b.ownerOrdinal = 0
+        b.addQuad(unitQuad, unitUv, TriangleRecord.LAYER_CUTOUT, emission = 4f)
+        assertTrue(a.contentEquals(b))
+
+        val combined = MeshBucketBuilder()
+        combined.appendFrom(a, ownerOrdinalOverride = 7)
+        val mesh = combined.build()
+        assertEquals(2, mesh.opaqueTriCount)
+        assertEquals(2, mesh.nonOpaqueTriCount)
+        assertEquals(7, mesh.records[mesh.recordOffset(0) + TriangleRecord.EMISSION_WORD] ushr 16)
+        assertEquals(0, mesh.records[mesh.recordOffset(2) + TriangleRecord.EMISSION_WORD] ushr 16)
+    }
 }

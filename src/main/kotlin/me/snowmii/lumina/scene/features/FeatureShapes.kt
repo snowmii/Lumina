@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.objects.Reference2BooleanFunction
 import it.unimi.dsi.fastutil.objects.Reference2BooleanOpenHashMap
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.scene.SurfaceLayers
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.model.geom.builders.UVPair
@@ -13,12 +14,75 @@ import net.minecraft.client.renderer.texture.UvMapping
 import net.minecraft.client.resources.model.geometry.BakedQuad
 import net.minecraft.client.resources.model.geometry.ItemQuads
 import net.minecraft.resources.Identifier
+import org.joml.Vector3f
 import java.util.BitSet
 import kotlin.math.ceil
 
 /** Local-space quads the GPU poses: per face 4 corner positions, then 4 packed UVs. */
 internal class FeatureShape private constructor(val words: IntArray) {
+    class LocalEmitters(val count: Int, val floats: FloatArray, val lone: BooleanArray, val tiles: IntArray)
+
     val faceCount: Int get() = words.size / FACE_WORDS
+    private var cachedEmitters: LocalEmitters? = null
+
+    fun localEmitters(): LocalEmitters = cachedEmitters ?: buildLocalEmitters().also { cachedEmitters = it }
+
+    private fun buildLocalEmitters(): LocalEmitters {
+        val faces = faceCount
+        var floats = FloatArray(faces * LOCAL_STRIDE)
+        var lone = BooleanArray(faces)
+        var tiles = IntArray(faces)
+        var count = 0
+        fun append(
+            ox: Float, oy: Float, oz: Float,
+            e1x: Float, e1y: Float, e1z: Float,
+            e2x: Float, e2y: Float, e2z: Float,
+            u0: Float, v0: Float, du1: Float, dv1: Float, du2: Float, dv2: Float,
+            isLone: Boolean,
+        ) {
+            val det = du1 * dv2 - dv1 * du2
+            if (det == 0f || !det.isFinite()) return
+            if (count >= lone.size) {
+                floats = floats.copyOf(floats.size * 2)
+                lone = lone.copyOf(lone.size * 2)
+                tiles = tiles.copyOf(tiles.size * 2)
+            }
+            val fo = count * LOCAL_STRIDE
+            floats[fo] = ox; floats[fo + 1] = oy; floats[fo + 2] = oz
+            floats[fo + 3] = e1x; floats[fo + 4] = e1y; floats[fo + 5] = e1z
+            floats[fo + 6] = e2x; floats[fo + 7] = e2y; floats[fo + 8] = e2z
+            floats[fo + 9] = u0; floats[fo + 10] = v0
+            floats[fo + 11] = du1; floats[fo + 12] = dv1; floats[fo + 13] = du2; floats[fo + 14] = dv2
+            lone[count] = isLone
+            tiles[count] = ceil(v0 + maxOf(0f, dv1, dv2, if (isLone) 0f else dv1 + dv2)).toInt().coerceIn(1, 1 shl 9)
+            count++
+        }
+        for (face in 0..<faces) {
+            val base = face * FACE_WORDS
+            val x0 = Float.fromBits(words[base]); val y0 = Float.fromBits(words[base + 1]); val z0 = Float.fromBits(words[base + 2])
+            val x1 = Float.fromBits(words[base + 3]); val y1 = Float.fromBits(words[base + 4]); val z1 = Float.fromBits(words[base + 5])
+            val x2 = Float.fromBits(words[base + 6]); val y2 = Float.fromBits(words[base + 7]); val z2 = Float.fromBits(words[base + 8])
+            val x3 = Float.fromBits(words[base + 9]); val y3 = Float.fromBits(words[base + 10]); val z3 = Float.fromBits(words[base + 11])
+            val p0 = words[base + POSITION_WORDS]; val p1 = words[base + POSITION_WORDS + 1]
+            val p2 = words[base + POSITION_WORDS + 2]; val p3 = words[base + POSITION_WORDS + 3]
+            val u0 = TriangleRecord.u(p0); val v0 = TriangleRecord.v(p0)
+            val u1 = TriangleRecord.u(p1); val v1 = TriangleRecord.v(p1)
+            val u2 = TriangleRecord.u(p2); val v2 = TriangleRecord.v(p2)
+            val u3 = TriangleRecord.u(p3); val v3 = TriangleRecord.v(p3)
+            val rounding = maxOf(kotlin.math.abs(x2 - x0), kotlin.math.abs(y2 - y0), kotlin.math.abs(z2 - z0)) * (1f / (1 shl 11))
+            if (kotlin.math.abs(x3 - (x0 + x2 - x1)) <= rounding &&
+                kotlin.math.abs(y3 - (y0 + y2 - y1)) <= rounding &&
+                kotlin.math.abs(z3 - (z0 + z2 - z1)) <= rounding &&
+                u3 == u0 + u2 - u1 && v3 == v0 + v2 - v1
+            ) {
+                append(x1, y1, z1, x2 - x1, y2 - y1, z2 - z1, x0 - x1, y0 - y1, z0 - z1, u1, v1, u2 - u1, v2 - v1, u0 - u1, v0 - v1, false)
+            } else {
+                append(x0, y0, z0, x1 - x0, y1 - y0, z1 - z0, x2 - x0, y2 - y0, z2 - z0, u0, v0, u1 - u0, v1 - v0, u2 - u0, v2 - v0, true)
+                append(x2, y2, z2, x3 - x2, y3 - y2, z3 - z2, x0 - x2, y0 - y2, z0 - z2, u2, v2, u3 - u2, v3 - v2, u0 - u2, v0 - v2, true)
+            }
+        }
+        return LocalEmitters(count, floats.copyOf(count * LOCAL_STRIDE), lone.copyOf(count), tiles.copyOf(count))
+    }
 
     fun uvs(face: Int): FloatArray = FloatArray(CORNERS * 2) { i ->
         val packed = words[face * FACE_WORDS + POSITION_WORDS + i / 2]
@@ -40,6 +104,7 @@ internal class FeatureShape private constructor(val words: IntArray) {
         private const val CORNERS = 4
         private const val POSITION_WORDS = CORNERS * 3
         const val FACE_WORDS = POSITION_WORDS + CORNERS
+        const val LOCAL_STRIDE = 15
 
         /** Null when a face cannot share one triangle record between its two halves. */
         fun of(faceCount: Int, corner: (face: Int, corner: Int, put: (Float, Float, Float, Float, Float) -> Unit) -> Unit): FeatureShape? {
@@ -102,9 +167,10 @@ internal class FeatureShapes {
     private val glowing = HashMap<Identifier, Reference2BooleanOpenHashMap<FeatureShape>>()
     private val drawn = Reference2ObjectOpenHashMap<DrawnTexels, Reference2ObjectOpenHashMap<FeatureShape, IntArray>>()
     private val items = Reference2ObjectOpenHashMap<ItemQuads, List<ItemShape>?>()
+    private val bounds = Reference2ObjectOpenHashMap<ModelPart.Cube, FloatArray>()
 
     fun clear() {
-        cubes.clear(); forgetMaterials()
+        cubes.clear(); bounds.clear(); forgetMaterials()
     }
 
     fun forgetMaterials() {
@@ -118,6 +184,19 @@ internal class FeatureShapes {
 
     fun facesDrawnBy(texels: DrawnTexels, shape: FeatureShape): IntArray = drawn.getOrPut(texels) { Reference2ObjectOpenHashMap() }
         .getOrPut(shape) { (0..<shape.faceCount).filter { texels.within(shape.uvs(it)) }.toIntArray() }
+
+    fun boundsOf(cube: ModelPart.Cube): FloatArray = bounds.getOrPut(cube) {
+        FloatArray(6) { side ->
+            val along = cube.polygons.flatMap { it.vertices().asList() }.map {
+                when (side % 3) {
+                    0 -> it.worldX()
+                    1 -> it.worldY()
+                    else -> it.worldZ()
+                }
+            }
+            if (side < 3) along.min() else along.max()
+        }
+    }
 
     fun cube(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
         val byMapping = cubes.getOrPut(cube) { Reference2ObjectOpenHashMap(1) }
@@ -141,7 +220,27 @@ internal class FeatureShapes {
         val plain: RenderType, val glint: RenderType, val special: RenderType, val tint: Int, val radiance: Float,
     )
 
-    private fun group(itemQuads: ItemQuads): List<ItemShape>? = itemQuads.all().groupBy { quad ->
+    private class LayeredQuad(val quad: BakedQuad, layersBelow: Int, corners: FloatArray) {
+        private val lift = FloatArray(3).also {
+            TriangleRecord.geometricNormal(
+                corners[0], corners[1], corners[2], corners[3], corners[4], corners[5], corners[6], corners[7], corners[8], it,
+            )
+            for (axis in 0..2) it[axis] *= layersBelow * SurfaceLayers.STEP
+        }
+
+        fun corner(corner: Int): Vector3f = quad.position(corner).add(lift[0], lift[1], lift[2], Vector3f())
+    }
+
+    private fun layered(quads: List<BakedQuad>): List<LayeredQuad> {
+        val layers = SurfaceLayers()
+        return quads.map { quad ->
+            val corners = FloatArray(12) { quad.position(it / 3).get(it % 3) }
+            LayeredQuad(quad, layers.below(corners), corners)
+        }
+    }
+
+    private fun group(itemQuads: ItemQuads): List<ItemShape>? = layered(itemQuads.all()).groupBy { layer ->
+        val quad = layer.quad
         val info = quad.materialInfo()
         ItemKey(
             info.itemRenderType(), info.itemGlintRenderType(), info.itemGlintSpecialRenderType(), info.tintIndex(),
@@ -149,9 +248,9 @@ internal class FeatureShapes {
         )
     }.map { (key, quads) -> ItemShape(key.plain, key.glint, key.special, key.tint, key.radiance, shapeOf(quads) ?: return null) }
 
-    private fun shapeOf(quads: List<BakedQuad>): FeatureShape? = FeatureShape.of(quads.size) { face, corner, put ->
-        val p = quads[face].position(corner)
-        val uv = quads[face].packedUV(corner)
-        put(p.x(), p.y(), p.z(), UVPair.unpackU(uv), UVPair.unpackV(uv))
+    private fun shapeOf(quads: List<LayeredQuad>): FeatureShape? = FeatureShape.of(quads.size) { face, corner, put ->
+        val p = quads[face].corner(corner)
+        val uv = quads[face].quad.packedUV(corner)
+        put(p.x, p.y, p.z, UVPair.unpackU(uv), UVPair.unpackV(uv))
     }
 }

@@ -10,6 +10,23 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class EmissionTest {
+    private companion object {
+        init {
+            SharedConstants.tryDetectVersion()
+            Bootstrap.bootStrap()
+        }
+
+        const val NEIGHBOUR_CENTRE_DISTANCE = 0.5
+        const val WHITE = -0x1
+        const val BLACK = -0x1000000
+        const val PURE_BLUE = -0xFFFF01
+        const val CLEAR = 0xFFFFFF
+        val WHOLE_ATLAS = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+        val STONE = Blocks.STONE.defaultBlockState()
+        val GLOWSTONE = Blocks.GLOWSTONE.defaultBlockState()
+        val TORCH = Blocks.TORCH.defaultBlockState()
+    }
+
     @Test
     fun vertexLightPackAndUnpackRoundTripLowFourBitsAndPreserveRest() {
         val base = 0x00F0_00A0
@@ -84,7 +101,7 @@ class EmissionTest {
             glow[0, 0] = glowTexel(PURE_BLUE, 1f)
         })
         try {
-            val scale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 15)
+            val scale = Emission.terrainQuadRadiance(WHOLE_ATLAS, glow = 15, GLOWSTONE)
             assertEquals(Emission.FULL_LEVEL_FACE_RADIANCE, scale, Emission.FULL_LEVEL_FACE_RADIANCE * 1e-2f)
         } finally {
             Emission.clearAtlas()
@@ -100,8 +117,8 @@ class EmissionTest {
             glow[1, 0] = 0
         })
         try {
-            assertEquals(Emission.FULLY_LIT_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 0))
-            val litScale = Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 14)
+            assertEquals(Emission.FULLY_LIT_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, glow = 0, STONE))
+            val litScale = Emission.terrainQuadRadiance(WHOLE_ATLAS, glow = 14, TORCH)
             val expected = Emission.normalizedRadiance(14, 0.25f)
             assertEquals(expected, litScale, expected * 1e-2f)
         } finally {
@@ -110,12 +127,30 @@ class EmissionTest {
     }
 
     @Test
+    fun whatGlowsWithoutABlockLightLevelIsDiffuseWhateverItsSize() {
+        val flower = Blocks.OPEN_EYEBLOSSOM.defaultBlockState()
+        assertEquals(0, flower.lightEmission)
+        for (texels in listOf(listOf(WHITE, WHITE), listOf(WHITE, BLACK))) {
+            Emission.setAtlas(EmissionTexels(2, 1).apply {
+                texels.forEachIndexed { x, argb ->
+                    emission[x, 0] = ATLAS_EMISSION_MASKED or ATLAS_EMISSION_LIT
+                    glow[x, 0] = glowTexel(argb, 1f)
+                }
+            })
+            try {
+                assertEquals(Emission.FULLY_LIT_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, glow = 15, flower))
+            } finally {
+                Emission.clearAtlas()
+            }
+        }
+        assertEquals(Emission.FULLY_LIT_RADIANCE / 3f, Emission.diffuseGlow(5), 1e-6f)
+    }
+
+    @Test
     fun aGlowTheModelMarksIsNotWeakenedByTheBlocksOwnFaintLight() {
-        SharedConstants.tryDetectVersion()
-        Bootstrap.bootStrap()
         val bush = Blocks.FIREFLY_BUSH.defaultBlockState()
-        assertTrue(bush.lightEmission < Emission.MAX_BLOCK_LIGHT)
-        assertEquals(Emission.levelFaceRadiance(15), Emission.terrainQuadRadiance(WHOLE_ATLAS, level = 15, state = bush))
+        assertTrue(bush.lightEmission in 1..<Emission.MAX_BLOCK_LIGHT)
+        assertEquals(Emission.FULLY_LIT_RADIANCE, Emission.terrainQuadRadiance(WHOLE_ATLAS, glow = 15, bush))
     }
 
     @Test
@@ -144,14 +179,5 @@ class EmissionTest {
         val torchDefaultRad = Emission.normalizedRadiance(14, torch.peak())
         val torchConstantFluxRad = Emission.normalizedRadiance(14, torch.peak(), areaExponent = 1f)
         assertEquals(true, torchDefaultRad > Emission.levelFaceRadiance(14) && torchDefaultRad < torchConstantFluxRad)
-    }
-
-    private companion object {
-        const val NEIGHBOUR_CENTRE_DISTANCE = 0.5
-        const val WHITE = -0x1
-        const val BLACK = -0x1000000
-        const val PURE_BLUE = -0xFFFF01
-        const val CLEAR = 0xFFFFFF
-        val WHOLE_ATLAS = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
     }
 }

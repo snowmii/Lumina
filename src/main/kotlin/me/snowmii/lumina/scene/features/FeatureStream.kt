@@ -14,15 +14,27 @@ internal class Placements {
         shapes.clear(); faces = 0
     }
 
-    fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int) {
+    fun contentEquals(other: Placements): Boolean {
+        val count = shapes.size
+        if (count != other.shapes.size || faces != other.faces) return false
+        for (i in 0..<count) if (shapes[i] !== other.shapes[i]) return false
+        return java.util.Arrays.equals(words, 0, count * WORDS, other.words, 0, count * WORDS)
+    }
+
+    fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int, emissionWord: Int = 0, liftBits: Int = 0) {
         val base = shapes.size * WORDS
         if (words.size < base + WORDS) words = words.copyOf(maxOf(base + WORDS, words.size * 2))
         row(base, m.m00(), m.m10(), m.m20(), m.m30())
         row(base + 4, m.m01(), m.m11(), m.m21(), m.m31())
         row(base + 8, m.m02(), m.m12(), m.m22(), m.m32())
-        words[base + 12] = flags; words[base + 13] = tint
+        words[base + 12] = flags; words[base + 13] = tint; words[base + 14] = emissionWord; words[base + 15] = liftBits
         shapes += shape
         faces += shape.faceCount
+    }
+
+    fun setEmitterOrdinal(placementIndex: Int, ordinal: Int) {
+        val at = placementIndex * WORDS + 14
+        words[at] = (words[at] and 0xFFFF) or ((ordinal and 0xFFFF) shl 16)
     }
 
     private fun row(at: Int, x: Float, y: Float, z: Float, w: Float) {
@@ -30,7 +42,7 @@ internal class Placements {
     }
 
     companion object {
-        const val WORDS = 14
+        const val WORDS = 16
     }
 }
 
@@ -92,6 +104,10 @@ internal class FeatureStream(val posesOnGpu: Boolean) {
         w[base + 8] = u0.toRawBits(); w[base + 9] = u1.toRawBits(); w[base + 10] = v0.toRawBits(); w[base + 11] = v1.toRawBits()
         w[base + 12] = material; w[base + 13] = tint; w[base + 14] = emission; w[base + 15] = 0
     }
+
+    fun particlesEqual(other: FeatureStream): Boolean =
+        particleCount == other.particleCount &&
+            java.util.Arrays.equals(particleWords, 0, particleCount * PARTICLE_WORDS, other.particleWords, 0, particleCount * PARTICLE_WORDS)
 
     companion object {
         const val PARTICLE_WORDS = 16

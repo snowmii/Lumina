@@ -20,8 +20,7 @@ import me.snowmii.lumina.vk.accel.triangleBlasSizes
 import me.snowmii.lumina.vk.commands.barrierAfterAccelerationStructureBuild
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
-import me.snowmii.lumina.vk.memory.DeviceBuffer
-import me.snowmii.lumina.vk.memory.FrameArena
+import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.memory.UploadArenas
 import org.lwjgl.system.MemoryStack
@@ -63,7 +62,7 @@ internal class StaticBlas(
     val geomCount: Int,
     val hasSolid: Boolean,
     val hasNonOpaque: Boolean,
-    val lightBase: Int,
+    var lightBase: Int,
     val feature: Boolean,
     private val owned: List<AutoCloseable>,
 ) : AutoCloseable {
@@ -75,10 +74,44 @@ internal class StaticBlas(
     }
 }
 
+internal class DynamicBlasItem(
+    val geometries: List<BlasGeometry>,
+    val positionsAddress: Long,
+    val recordsAddress: Long,
+    val lightBase: Int,
+    val mask: Int,
+    val blockX: Int,
+    val blockY: Int,
+    val blockZ: Int,
+)
+
+internal class DynamicBlasHandle(
+    val item: DynamicBlasItem,
+    val structure: AccelerationStructure,
+)
+
+internal class CachedDynamicBlas(
+    val handle: DynamicBlasHandle,
+    private val recordsSlice: GpuBufferPool.Slice,
+    private val storageSlice: GpuBufferPool.Slice,
+) : AutoCloseable {
+    override fun close() {
+        handle.structure.close()
+        storageSlice.close()
+        recordsSlice.close()
+    }
+}
+
+internal class DynamicBuildRequest(
+    val item: DynamicBlasItem,
+    val recordsSlice: GpuBufferPool.Slice,
+)
+
 internal class StaticBlasManager(private val context: VulkanContext) : AutoCloseable {
     private val device: VkDevice = context.vkDevice
     private val pool = blasPool("lumina:blas_built")
     private val compactedPool = blasPool("lumina:blas_compacted")
+    private val dynamicPool = blasPool("lumina:blas_dynamic")
     private val dataPool = GpuBufferPool(
         device,
         VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -86,11 +119,8 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
         "lumina:blas_records",
         sharedQueueFamilies = context.sharedComputeQueueFamilies,
     )
-    private val dynamicRing = DynamicBlasRing(context)
     private val sizeQueries = CompactedSizeQueries(device)
-    private val unsealedSizes = ArrayList<PendingSizes>()
     private val pendingSizes = ArrayDeque<Pair<CompletionToken, PendingSizes>>()
-    private val replaced = ArrayList<AutoCloseable>()
     private val retired = ArrayList<Pair<CompletionToken, AutoCloseable>>()
     private var micromap: SharedMicromap? = null
 
@@ -102,17 +132,39 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
         sharedQueueFamilies = context.sharedComputeQueueFamilies,
     )
 
-    private class PendingSizes(val blases: List<StaticBlas>, val batch: CompactedSizeQueries.Batch)
+    internal class PendingSizes(val blases: List<StaticBlas>, val batch: CompactedSizeQueries.Batch) {
+        var sizes: LongArray? = null
+        var cursor = 0
+    }
 
-    fun buildBatchStatic(
-        cmd: VkCommandBuffer, arenas: UploadArenas, items: List<Pair<MeshBucket, Int>>, feature: Boolean = false,
-    ): List<StaticBlas> {
-        if (items.isEmpty()) return emptyList()
-        val out = ArrayList<StaticBlas>(items.size)
-        val builds = ArrayList<TriangleBlasBuild>(items.size)
+    internal class PendingCompaction(val blas: StaticBlas, val copy: BuiltBlas)
+
+    internal class BackgroundStaticResult(
+        val terrainBlases: List<StaticBlas>,
+        val stillBlases: List<StaticBlas>,
+        val compactions: List<PendingCompaction>,
+        val sizes: PendingSizes?,
+    )
+
+    fun allocateDynamicRecords(bytes: Long): GpuBufferPool.Slice = dataPool.allocate(bytes, 32L)
+
+    fun hasPendingCompactions(completedAsync: CompletionToken): Boolean =
+        pendingSizes.firstOrNull()?.let { it.first <= completedAsync } == true
+
+    fun recordBackgroundStatic(
+        cmd: VkCommandBuffer,
+        arenas: UploadArenas,
+        completedAsync: CompletionToken,
+        terrainMeshes: List<MeshBucket>,
+        stillMeshes: List<MeshBucket>,
+        maxCompactions: Int,
+    ): BackgroundStaticResult {
+        val terrainOut = ArrayList<StaticBlas>(terrainMeshes.size)
+        val stillOut = ArrayList<StaticBlas>(stillMeshes.size)
+        val builds = ArrayList<TriangleBlasBuild>(terrainMeshes.size + stillMeshes.size)
         val micromaps = ArrayList<OpacityMicromap.Build>()
-        for ((mesh, lightBase) in items) {
-            if (mesh.triangleCount == 0) continue
+
+        fun stageMesh(mesh: MeshBucket, feature: Boolean, dest: MutableList<StaticBlas>) {
             val geoms = ArrayList<BlasGeometry>(2)
             if (mesh.hasSolid) geoms += BlasGeometry(mesh.opaqueTriCount, true, mesh.opaqueQuadCount, false)
             if (mesh.hasNonOpaque) geoms += BlasGeometry(mesh.nonOpaqueTriCount, false, mesh.nonOpaqueQuadCount, false)
@@ -132,17 +184,84 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
             val built = createBlas(pool, sizes.structure)
             val scratch = arenas.scratch.allocate(sizes.buildScratch, context.scratchAlignment)
             builds += TriangleBlasBuild(built.handle, geoms, dstPos.address, scratch.address, STATIC_BLAS_FLAGS, extension)
-            out += StaticBlas(
+            dest += StaticBlas(
                 built, dstRec.deviceAddress(), mesh.opaqueTriCount, mesh.opaqueQuadCount, mesh.nonOpaqueQuadCount,
-                geoms.size, mesh.hasSolid, mesh.hasNonOpaque, lightBase, feature, listOfNotNull(dstRec, shared?.retain()),
+                geoms.size, mesh.hasSolid, mesh.hasNonOpaque, 0, feature, listOfNotNull(dstRec, shared?.retain()),
             )
         }
-        cmd.barrierAfterTransfer()
+
+        for (mesh in terrainMeshes) if (mesh.triangleCount > 0) stageMesh(mesh, false, terrainOut)
+        for (mesh in stillMeshes) if (mesh.triangleCount > 0) stageMesh(mesh, true, stillOut)
+
+        if (builds.isNotEmpty()) cmd.barrierAfterTransfer()
+        if (micromaps.isNotEmpty()) cmd.buildOpacityMicromaps(micromaps)
+
+        val compactions = ArrayList<PendingCompaction>()
+        var budget = maxCompactions
+        while (budget > 0 && pendingSizes.firstOrNull()?.let { it.first <= completedAsync } == true) {
+            val finished = pendingSizes.first().second
+            val sizes = finished.sizes ?: sizeQueries.read(finished.batch).also { finished.sizes = it }
+            while (finished.cursor < finished.blases.size && budget > 0) {
+                val i = finished.cursor++
+                val blas = finished.blases[i]
+                if (blas.retired || sizes[i] >= blas.built.bytes) continue
+                val copy = createBlas(compactedPool, sizes[i])
+                cmd.compactAccelerationStructure(blas.built.handle, copy.handle)
+                compactions += PendingCompaction(blas, copy)
+                budget--
+            }
+            if (finished.cursor >= finished.blases.size) pendingSizes.removeFirst()
+        }
+
+        var sizesBatch: PendingSizes? = null
         if (builds.isNotEmpty()) {
-            cmd.buildOpacityMicromaps(micromaps)
+            FrameInstrumentation.gpu(cmd, "static-blas").use {
+                cmd.buildTriangleBlases(builds, TerrainLayout.POSITION_BYTES) { MemoryStack.stackGet() }
+                cmd.barrierAfterAccelerationStructureBuild()
+            }
+            val allBuilt = ArrayList<StaticBlas>(terrainOut.size + stillOut.size).apply {
+                addAll(terrainOut); addAll(stillOut)
+            }
+            sizesBatch = PendingSizes(allBuilt, sizeQueries.record(cmd, LongArray(allBuilt.size) { allBuilt[it].built.handle }))
+        } else if (compactions.isNotEmpty()) {
+            cmd.barrierAfterAccelerationStructureBuild()
+        }
+
+        return BackgroundStaticResult(terrainOut, stillOut, compactions, sizesBatch)
+    }
+
+    fun sealBackground(bgToken: CompletionToken, sizes: PendingSizes?) {
+        if (sizes != null) pendingSizes.addLast(bgToken to sizes)
+    }
+
+    fun discardBackground(result: BackgroundStaticResult) {
+        result.terrainBlases.forEach { it.retired = true; it.close() }
+        result.stillBlases.forEach { it.retired = true; it.close() }
+        result.compactions.forEach { it.copy.close() }
+    }
+
+    fun buildDynamicBatch(
+        cmd: VkCommandBuffer,
+        arenas: UploadArenas,
+        requests: List<DynamicBuildRequest>,
+    ): List<CachedDynamicBlas> {
+        if (requests.isEmpty()) return emptyList()
+        val out = ArrayList<CachedDynamicBlas>(requests.size)
+        val builds = ArrayList<TriangleBlasBuild>(requests.size)
+        for (req in requests) {
+            val item = req.item
+            val sizes = queryBlasSizing(device, item.geometries, DYNAMIC_BLAS_FLAGS)
+            val storageSlice = dynamicPool.allocate(sizes.structure, 256L)
+            val structure = AccelerationStructure.create(
+                device, storageSlice.buffer, AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizes.structure,
+            )
+            val scratch = arenas.scratch.allocate(maxOf(1L, sizes.buildScratch), context.scratchAlignment)
+            builds += TriangleBlasBuild(structure.handle(), item.geometries, item.positionsAddress, scratch.address, DYNAMIC_BLAS_FLAGS)
+            out += CachedDynamicBlas(DynamicBlasHandle(item, structure), req.recordsSlice, storageSlice)
+        }
+        if (builds.isNotEmpty()) {
             cmd.buildTriangleBlases(builds, TerrainLayout.POSITION_BYTES) { MemoryStack.stackGet() }
             cmd.barrierAfterAccelerationStructureBuild()
-            unsealedSizes += PendingSizes(out, sizeQueries.record(cmd, LongArray(out.size) { out[it].built.handle }))
         }
         return out
     }
@@ -184,34 +303,12 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
         return OpacityMicromapData.attach(opacity.levelUsage, indices.address, shared.handle, cutoutGeometry)
     }
 
-    fun compact(cmd: VkCommandBuffer, completed: CompletionToken, onCompacted: (StaticBlas) -> Unit) {
-        val before = replaced.size
-        while (pendingSizes.firstOrNull()?.let { it.first <= completed } == true) {
-            val finished = pendingSizes.removeFirst().second
-            val sizes = sizeQueries.read(finished.batch)
-            finished.blases.forEachIndexed { i, blas ->
-                if (blas.retired || sizes[i] >= blas.built.bytes) return@forEachIndexed
-                val copy = createBlas(compactedPool, sizes[i])
-                cmd.compactAccelerationStructure(blas.built.handle, copy.handle)
-                replaced += blas.built
-                blas.built = copy
-                onCompacted(blas)
-            }
-        }
-        if (replaced.size > before) cmd.barrierAfterAccelerationStructureBuild()
-    }
-
-    fun buildDynamicBatch(
-        cmd: VkCommandBuffer, arenas: UploadArenas, items: List<DynamicBlasItem>,
-    ): List<DynamicBlasHandle> = dynamicRing.build(cmd, arenas, items)
-
-    fun retire(token: CompletionToken, blas: StaticBlas) {
-        blas.retired = true
-        retired += token to blas
+    fun retire(token: CompletionToken, resource: AutoCloseable) {
+        if (resource is StaticBlas) resource.retired = true
+        retired += token to resource
     }
 
     fun reclaim(completed: CompletionToken) {
-        dynamicRing.reclaim(completed)
         retired.removeAll { (t, r) ->
             if (t <= completed) {
                 r.close(); true
@@ -219,95 +316,11 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
         }
     }
 
-    fun seal(token: CompletionToken) {
-        dynamicRing.seal(token)
-        unsealedSizes.mapTo(pendingSizes) { token to it }; unsealedSizes.clear()
-        replaced.mapTo(retired) { token to it }; replaced.clear()
-    }
-
     override fun close() {
         retired.forEach { it.second.close() }; retired.clear()
-        replaced.forEach(AutoCloseable::close); replaced.clear()
+        pendingSizes.clear()
         micromap?.release()
         sizeQueries.close()
-        dynamicRing.close()
-        dataPool.close(); compactedPool.close(); pool.close()
-    }
-}
-
-internal class DynamicBlasItem(
-    val geometries: List<BlasGeometry>,
-    val positionsAddress: Long,
-    val recordsAddress: Long,
-    val lightBase: Int,
-    val mask: Int,
-    val blockX: Int,
-    val blockY: Int,
-    val blockZ: Int,
-)
-
-internal class DynamicBlasHandle(
-    val item: DynamicBlasItem,
-    val structure: AccelerationStructure,
-)
-
-internal class DynamicBlasRing(private val context: VulkanContext) : AutoCloseable {
-    private val device = context.vkDevice
-    private val arena = FrameArena(
-        create = { size ->
-            DeviceBuffer.createDeviceLocal(
-                device, size,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or AS.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
-                deviceAddress = true, sharedQueueFamilies = context.sharedComputeQueueFamilies,
-            )
-        },
-        base = { it.deviceAddress(device) },
-    )
-    private val openStructures = ArrayList<AccelerationStructure>()
-    private val sealedStructures = ArrayDeque<Pair<CompletionToken, List<AccelerationStructure>>>()
-
-    fun build(cmd: VkCommandBuffer, arenas: UploadArenas, items: List<DynamicBlasItem>): List<DynamicBlasHandle> {
-        if (items.isEmpty()) return emptyList()
-        val handles = ArrayList<DynamicBlasHandle>(items.size)
-        val builds = ArrayList<TriangleBlasBuild>(items.size)
-        for (item in items) {
-            if (item.geometries.isEmpty()) continue
-            val sizes = queryBlasSizing(device, item.geometries, DYNAMIC_BLAS_FLAGS)
-            val storage = arena.allocate(sizes.structure, 256L)
-            val scratch = arenas.scratch.allocate(sizes.buildScratch, context.scratchAlignment)
-            val structure = AccelerationStructure.createOnHandle(
-                device, storage.buffer.handle(), sizes.structure,
-                AS.VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, storage.offset,
-            )
-            openStructures += structure
-            builds += TriangleBlasBuild(structure.handle(), item.geometries, item.positionsAddress, scratch.address, DYNAMIC_BLAS_FLAGS)
-            handles += DynamicBlasHandle(item, structure)
-        }
-        if (builds.isNotEmpty()) {
-            cmd.buildTriangleBlases(builds, TerrainLayout.POSITION_BYTES) { MemoryStack.stackGet() }
-            cmd.barrierAfterAccelerationStructureBuild()
-        }
-        return handles
-    }
-
-    fun seal(token: CompletionToken) {
-        if (openStructures.isNotEmpty()) {
-            sealedStructures.addLast(token to ArrayList(openStructures))
-            openStructures.clear()
-        }
-        arena.seal(token)
-    }
-
-    fun reclaim(completed: CompletionToken) {
-        while (sealedStructures.firstOrNull()?.first?.let { it <= completed } == true) {
-            sealedStructures.removeFirst().second.forEach(AccelerationStructure::close)
-        }
-        arena.reclaim(completed)
-    }
-
-    override fun close() {
-        openStructures.forEach(AccelerationStructure::close); openStructures.clear()
-        sealedStructures.forEach { it.second.forEach(AccelerationStructure::close) }; sealedStructures.clear()
-        arena.close()
+        dataPool.close(); dynamicPool.close(); compactedPool.close(); pool.close()
     }
 }

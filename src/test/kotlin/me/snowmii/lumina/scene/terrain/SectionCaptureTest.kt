@@ -9,6 +9,7 @@ import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.TriangleRecord
+import me.snowmii.lumina.scene.quads
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.SharedConstants
 import net.minecraft.client.renderer.block.BlockAndTintGetter
@@ -16,13 +17,19 @@ import net.minecraft.client.renderer.block.MovingBlockRenderState
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer
 import net.minecraft.client.renderer.chunk.SectionCompiler
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
 import net.minecraft.server.Bootstrap
 import net.minecraft.util.ARGB
 import net.minecraft.util.LightCoordsUtil
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.MultifaceBlock
+import net.minecraft.world.level.block.entity.BlockEntity
+import net.minecraft.world.level.block.entity.TheEndPortalBlockEntity
+import net.minecraft.world.level.block.state.BlockState
 import org.joml.Matrix4f
+import org.joml.Vector3f
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -55,17 +62,27 @@ class SectionCaptureTest {
     private val south = floatArrayOf(4f, 5f, 5f, 4f, 4f, 5f, 5f, 4f, 5f, 5f, 5f, 5f)
     private val uvs = floatArrayOf(0.25f, 0.25f, 0.25f, 0.5f, 0.5f, 0.5f, 0.5f, 0.25f)
 
-    private fun capture(blocks: Map<BlockPos, Block>, vararg faces: Face, rain: RainProbe = dry): MeshBucket {
+    private fun capture(blocks: Map<BlockPos, Block>, vararg faces: Face, rain: RainProbe = dry): MeshBucket =
+        captureSection(blocks, faces, rain).mesh
+
+    private fun captureSection(
+        blocks: Map<BlockPos, Block>, faces: Array<out Face> = emptyArray(), rain: RainProbe = dry, drawn: List<BlockEntity> = emptyList(),
+    ) = captureStates(blocks.mapValues { it.value.defaultBlockState() }, faces, rain, drawn)
+
+    private fun captureStates(
+        blocks: Map<BlockPos, BlockState>, faces: Array<out Face>, rain: RainProbe = dry, drawn: List<BlockEntity> = emptyList(),
+    ): SectionBuildPacket {
         val region = Proxy.newProxyInstance(
             BlockAndTintGetter::class.java.classLoader, arrayOf(BlockAndTintGetter::class.java),
         ) { _, method, args ->
             when (method.name) {
-                "getBlockState" -> (blocks[(args[0] as BlockPos).immutable()] ?: Blocks.AIR).defaultBlockState()
+                "getBlockState" -> blocks[(args[0] as BlockPos).immutable()] ?: Blocks.AIR.defaultBlockState()
                 "getBrightness" -> 0
                 else -> error("unexpected ${method.name}")
             }
         } as BlockAndTintGetter
         val results = SectionCompiler.Results()
+        results.blockEntities += drawn
         val storage = ArrayList<ByteBufferBuilder>()
         try {
             for ((layer, quads) in faces.groupBy { it.layer }) {
@@ -80,7 +97,7 @@ class SectionCaptureTest {
             }
             return SectionCapture.capture(
                 SectionPos.asLong(0, 0, 0), 0L, region, rain, results, null, ReliefMode.OFF, CaptureScratch(),
-            ).mesh
+            )
         } finally {
             results.release()
             storage.forEach(ByteBufferBuilder::close)
@@ -100,6 +117,63 @@ class SectionCaptureTest {
             assertEquals(0xC08040, TriangleRecord.tint(mesh.records, 0) and 0xFFFFFF)
             assertTrue(TriangleRecord.emission(mesh.records, 0) > 0f)
         }
+    }
+
+    @Test
+    fun aLightLevelThatNothingShowsStillLightsItsSurroundings() {
+        val lamp = captureSection(mapOf(block to Blocks.LIGHT))
+        assertEquals(0, lamp.mesh.triangleCount)
+        val light = lamp.emitters.lights.single()
+        assertEquals(block, light.origin)
+        assertEquals(LightOwner(LightOwner.Kind.BLOCK, block.asLong()), light.owner)
+        val towards = light.quads.map { Vector3f(it.e1).cross(it.e2) }
+        for (axis in 0..2) for (side in listOf(-1f, 1f)) {
+            val flux = towards.zip(light.quads) { n, quad -> maxOf(0f, n[axis] * side) * quad.emission }.sum()
+            assertEquals(Emission.levelFaceRadiance(15), flux, 1e-4f)
+        }
+    }
+
+    @Test
+    fun lichenGlowsIntoTheRoomAsBrightAsTowardsWhatItGrowsOn() {
+        val gap = 0.1f / 16f
+        for ((side, height) in listOf(Direction.DOWN to 4f + gap, Direction.UP to 5f - gap)) {
+            val lichen = Blocks.GLOW_LICHEN.defaultBlockState().setValue(MultifaceBlock.getFaceProperty(side), true)
+            val up = top.copyOf().also { for (c in 0..<4) it[c * 3 + 1] = height }
+            val down = FloatArray(12) { up[(3 - it / 3) * 3 + it % 3] }
+            val mesh = captureStates(
+                mapOf(block to lichen, block.relative(side) to Blocks.STONE.defaultBlockState()),
+                arrayOf(Face(ChunkSectionLayer.CUTOUT, up, lichen.lightEmission), Face(ChunkSectionLayer.CUTOUT, down, lichen.lightEmission)),
+            ).mesh
+            for (record in 0..1) {
+                assertEquals(Emission.levelFaceRadiance(lichen.lightEmission), TriangleRecord.emission(mesh.records, record * TriangleRecord.INTS), 1e-3f)
+            }
+        }
+    }
+
+    @Test
+    fun aGlowingLayerLiesOnTopOfTheLayerItCovers() {
+        val bush = capture(
+            mapOf(block to Blocks.FIREFLY_BUSH), Face(ChunkSectionLayer.CUTOUT, top), Face(ChunkSectionLayer.CUTOUT, top, glow = 15),
+        )
+        val (leaves, fireflies) = (0..1).map { bush.vertices[it * 18 + 1] }
+        assertTrue(fireflies > leaves)
+        assertTrue(TriangleRecord.emission(bush.records, TriangleRecord.INTS) > 0f)
+    }
+
+    @Test
+    fun aBlockEntityShowsTheLightOfItsBlockItself() {
+        val portal = TheEndPortalBlockEntity(block, Blocks.END_PORTAL.defaultBlockState())
+        assertEquals(1, captureSection(mapOf(block to Blocks.END_PORTAL)).emitters.lights.size)
+        assertTrue(captureSection(mapOf(block to Blocks.END_PORTAL), drawn = listOf(portal)).emitters.lights.isEmpty())
+    }
+
+    @Test
+    fun aSeeThroughLightIsBlendedAndGlassStaysGlass() {
+        fun layerOf(shown: Block) =
+            capture(mapOf(block to shown), Face(ChunkSectionLayer.TRANSLUCENT, top, glow = 11)).flags() and TriangleRecord.LAYER_MASK
+        assertEquals(TriangleRecord.LAYER_BLENDED, layerOf(Blocks.NETHER_PORTAL))
+        assertEquals(TriangleRecord.LAYER_TRANSLUCENT, layerOf(Blocks.STAINED_GLASS.red()))
+        assertEquals(TriangleRecord.LAYER_TRANSLUCENT, layerOf(Blocks.WATER))
     }
 
     @Test
