@@ -12,14 +12,14 @@ layout(std430, set = 0, binding = 25) readonly buffer NeeAtRecords { uvec4 at4[]
 struct LightSample {
     uint light;
     vec3 direction;
+    /** Leads from the shaded point to just above the glowing face, so whatever covers that face is in the way. */
+    vec3 reach;
     vec3 emitted;
-    float distance;
     float pickPdf;
     float solidAnglePdf;
     float listShare;
     uint listSlot;
     bool fromCell;
-    bool unseen;
 };
 
 float atPatchDirectionPdf(uint light, uint patchIdx) {
@@ -272,18 +272,18 @@ bool atSampleBlockPoint(
 
     vec3 d = uintBitsToFloat(q0.xyz) + e1 * st.x + e2 * st.y - local;
     float dist2 = dot(d, d);
-    if (dist2 <= 1.0e-8 || dist2 > maxDist2 || (!backSide && dot(geomN, d) <= 0.0)) return false;
+    if (dist2 <= RAY_ORIGIN_EPSILON * RAY_ORIGIN_EPSILON || dist2 > maxDist2 || (!backSide && dot(geomN, d) <= 0.0)) return false;
 
     float invD = inversesqrt(dist2);
     s.direction = d * invD;
-    s.distance = dist2 * invD;
-    float cosL = -dot(normalize(cross(e1, e2)), s.direction);
+    vec3 facing = normalize(cross(e1, e2));
+    s.reach = d + facing * RAY_ORIGIN_EPSILON;
+    float cosL = -dot(facing, s.direction);
     vec3 rawEm = atUnpackRgb9e5(at[entries + entry * AT_PIXEL_WORDS + 2u]) * atQuadLevel(q2.w);
     float emLum = luminance(rawEm);
     if (!(cosL > 0.0) || !(emLum > 0.0) || !(exposure > 0.0)) return false;
 
     s.emitted = rawEm * exposure;
-    s.unseen = (q2.w & AT_UNSEEN) != 0u;
     s.solidAnglePdf = emLum * height / total * dist2 / cosL;
     return s.solidAnglePdf > 0.0 && !isinf(s.solidAnglePdf);
 }
@@ -295,7 +295,6 @@ bool chooseLight(
     chosen.light = AT_NONE;
     chosen.listSlot = CELL_LIST_SLOT_NONE;
     chosen.fromCell = false;
-    chosen.unseen = false;
     float exposure = max(cameraOffset.w, 0.0);
     float maxDist = remaining + 2.0 * RAY_ORIGIN_EPSILON;
     bool backSide = mat.transmissionWeight > 0.0;
@@ -373,7 +372,6 @@ bool chooseLight(
     if (chosen.light >= AT_FIRST_SURFACE) {
         ok = atSampleBlockPoint(chosen.light, pos, geomN, backSide, maxDist * maxDist, exposure, chosen, seed);
     } else {
-        chosen.distance = remaining;
         if (chosen.light <= AT_MOON) {
             chosen.direction = sampleDiskDirection(chosen.light == AT_SUN ? sunDirection.xyz : -sunDirection.xyz, seed);
             chosen.solidAnglePdf = atDiscPdf();
@@ -386,6 +384,7 @@ bool chooseLight(
             chosen.emitted = skyEnvironment(chosen.direction);
             ok = chosen.solidAnglePdf > 0.0 && atCelestialPower(chosen.light) > 0.0;
         }
+        chosen.reach = chosen.direction * remaining;
         ok = ok && (backSide || dot(geomN, chosen.direction) > 0.0);
     }
     if (!ok) return false;

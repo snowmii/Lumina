@@ -163,7 +163,7 @@ void main() {
 
         if (hit.dielectric) {
             float nextRem = r.remaining - hit.t;
-            if (!lastHop && nextRem > 0.0001 && nextRem < r.remaining) {
+            if (!lastHop && nextRem > RAY_ORIGIN_EPSILON && nextRem < r.remaining) {
                 vec3 prevTp = r.throughput;
                 InterfaceStep step = InterfaceStep(r.origin, r.dir, r.throughput, vec3(1.0), r.coneWidth, 1.0, r.inMedium, false, r.seed);
                 InterfaceOutcome ev;
@@ -246,7 +246,7 @@ void main() {
                 radiance += r.throughput * emission;
                 STEP_LAP(STEP_HIT_WEIGHT);
 
-                if ((lastHop && !irradianceCache) || r.remaining - hit.t <= 0.0001) {
+                if ((lastHop && !irradianceCache) || r.remaining - hit.t <= RAY_ORIGIN_EPSILON) {
                     PATH_NOTE(pathEnd = lastHop ? PATH_END_BOUNCE_LIMIT : PATH_END_DISTANCE);
                 } else {
                     sampledLights = !lastHop && vertexSamplesLights(s, hop, primarySurface);
@@ -334,8 +334,9 @@ void main() {
         bool hasShadow = prepareShadowRay(s, cell, trainSlot, bounceLimit, primarySurface, r, shadow);
         STEP_LAP(STEP_PREPARE_RETURN);
         if (hasShadow) {
+            float dist = length(shadow.reach);
             vec3 trans = shadowTransmittance(
-                shadow.origin, shadow.dir, shadow.dist, shadow.inMedium, shadow.inWater, shadow.distant, INSTANCE_MASK_BOUNCE
+                shadow.origin, shadow.reach / dist, dist, shadow.inMedium, shadow.inWater, shadow.distant, INSTANCE_MASK_BOUNCE
             );
             STEP_LAP(STEP_SHADOW_TRACE);
             if (any(notEqual(trans, vec3(0.0)))) {

@@ -29,8 +29,8 @@ struct PathRay {
 };
 
 struct ShadowRay {
-    vec3 origin, dir, unshadowed, reflected, taught, listIrr;
-    float dist, listRatio;
+    vec3 origin, reach, unshadowed, reflected, taught, listIrr;
+    float listRatio;
     bool inMedium, inWater, distant;
     bool listHit, listIsListed, listUnlistedTrain;
     uint cell, listSlot, packedLight;
@@ -96,8 +96,7 @@ bool prepareShadowRay(
     float lightPdf = ch.pickPdf * ch.solidAnglePdf;
     vec3 scattering = evalLightScattering(
         s.material, s.shadingNormal, s.outgoing, ch.direction,
-        diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf,
-        ch.unseen
+        diffuseBounceLimit(totalBounceLimit()) - r.diffuseEvents, bounceLimit - r.hop, primarySurface, lightPdf
     );
     float cosL = abs(dot(s.shadingNormal, ch.direction));
     float invLightPdf = cosL / max(lightPdf, 1.0e-30);
@@ -105,22 +104,20 @@ bool prepareShadowRay(
     STEP_LAP(STEP_CONTRIBUTION);
 
     float q = diffuseDirectionPdf(s.material, dot(s.shadingNormal, ch.direction));
-    float rayPdf = ch.unseen ? 0.0 : q;
-    float irrDen = max(lightPdf + rayPdf, 1.0e-30);
-    float listDen = max(ch.solidAnglePdf + rayPdf, 1.0e-30);
+    float irrDen = max(lightPdf + q, 1.0e-30);
+    float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
     bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
     bool fastDiscover = !trainSlot && !listIsListed && ch.listShare > 0.0;
     bool listHit = trainSlot || fastDiscover;
     bool listUnlistedTrain = trainSlot && !ch.fromCell && !listIsListed;
-    float margin = 10.0 * RAY_ORIGIN_EPSILON;
+    vec3 offset = rayOffset(s.geometricNormal, ch.direction);
     sh = ShadowRay(
-        offsetRayOrigin(s.position, s.geometricNormal, ch.direction),
-        ch.direction,
+        s.position + offset,
+        ch.reach - offset,
         r.throughput * contrib,
         contrib,
         trainSlot ? ch.emitted * (PI * q / irrDen) : vec3(0.0),
         listHit ? ch.emitted * (cosL / listDen) : vec3(0.0),
-        min(r.remaining, max(ch.distance * (1.0 - margin), ch.distance - margin)),
         irrDen / listDen,
         r.inMedium,
         s.submerged,

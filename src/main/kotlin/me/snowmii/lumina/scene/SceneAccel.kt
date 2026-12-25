@@ -557,7 +557,6 @@ class SceneAccel internal constructor(
 
     private companion object {
         const val MAX_INFLIGHT_MESH = 16
-        const val RAY_ORIGIN_EPSILON = 1e-4f
         val ANCHOR_RADIUS_SECTIONS = generateSequence(1) { it + 1 }
             .takeWhile { Math.ulp((it * SectionPos.SECTION_SIZE).toFloat()) <= RAY_ORIGIN_EPSILON / 8f }
             .last()

@@ -22,7 +22,7 @@ const float AT_PATCH_SOLID_ANGLE = (4.0 * PI) / 256.0, AT_ALIAS_PROB_SCALE = 655
 const uint AT_ALIAS_CAPACITY = 256u, AT_LIGHT_WORDS = 8u, AT_QUAD_WORDS = 16u, AT_SIDE_WORDS = 4u;
 const uint AT_PIXEL_WORDS = 3u, AT_PIXEL_HEADER_WORDS = 2u * AT_PIXEL_WORDS;
 const uint AT_BAKE_WORDS = 9u, AT_PATCH_WORDS = 2u, AT_SKY_TOTAL = 10u + 256u * 2u;
-const uint AT_UNSEEN = 1u << 3u, AT_LONE = 1u << 4u, AT_HAS_PIXELS = 1u << 6u, AT_TILES_SHIFT = 7u, AT_TILES_MASK = 511u, AT_GENERATION_MASK = 0xfffu;
+const uint AT_LONE = 1u << 4u, AT_HAS_PIXELS = 1u << 6u, AT_TILES_SHIFT = 7u, AT_TILES_MASK = 511u, AT_GENERATION_MASK = 0xfffu;
 
 float atF(uint word) { return uintBitsToFloat(at[word]); }
 float atCelestialPower(uint light) { return atF(at[AT_SKY] + light); }

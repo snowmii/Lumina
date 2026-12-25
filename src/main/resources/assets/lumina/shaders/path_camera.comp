@@ -183,7 +183,7 @@ bool stepDielectric(SceneHit hit, float coneSpread, MaterialAtlasInfo matAtlas, 
     }
 
     st.iorLum = packHalf2x16(vec2(s.mediumIor, min(iorLum.y, HALF_MAX)));
-    return ok && st.maxDist > 0.0001;
+    return ok && st.maxDist > RAY_ORIGIN_EPSILON;
 }
 
 void main() {
@@ -216,7 +216,7 @@ void main() {
             uvec3(packHalf2x16(vec2(1.0)), 0u, packHalf2x16(vec2(1.0, 0.0))),
             0xFFFFFFFFu, packHalf2x16(vec2(inWater ? WATER_IOR : 1.0, 0.0)), 0u, 0u, seed,
             inWater ? DIEL_IN_MEDIUM : 0u,
-            max(traceParams.x, 0.001), 1.0e-5, 0.0, 0.0, 0.0
+            traceParams.x, 1.0e-5, 0.0, 0.0, 0.0
         );
 
         SceneHit hit;
@@ -275,7 +275,7 @@ void main() {
                 reflRay = packContinuationRay(
                     pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, coneSpread, pcgHash(st.seed),
                     reflLimit, 0, (st.bits & DIEL_REFL_IN_MED) != 0u, true, rrGuides && stepSample() == 0u,
-                    0xFFFFFFFFu, false, TEACH_NONE, 0.0, max(traceParams.x, 0.001), glassDepth, 0xFFu
+                    0xFFFFFFFFu, false, TEACH_NONE, 0.0, traceParams.x, glassDepth, 0xFFu
                 );
                 if (waterGlint) reflRay.w2.x |= CONT_WATER_SUN_GLINT;
             }

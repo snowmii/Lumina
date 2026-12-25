@@ -115,8 +115,8 @@ bool stepInterface(
         outEv.candDir = reflected;
         outEv.candWeight = st.throughput * ev.reflectance * (!water && !pane && back ? st.glassVolumeTint : vec3(1.0));
         if (water && !back) {
-            bool hasSun = celestialParams.x > 0.0 && sunDirection.y > -0.07;
-            bool hasMoon = !hasSun && celestialParams.y > 0.0 && -sunDirection.y > -0.07;
+            bool hasSun = celestialParams.x > 0.0 && sunDirection.y > HORIZON_OFFSET;
+            bool hasMoon = !hasSun && celestialParams.y > 0.0 && -sunDirection.y > HORIZON_OFFSET;
             if (hasSun || hasMoon) {
                 vec3 celDir = normalize(sunDirection.xyz) * (hasSun ? 1.0 : -1.0);
                 vec3 flatRefl = reflect(st.dir, facing);

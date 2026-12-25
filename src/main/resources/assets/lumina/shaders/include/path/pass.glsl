@@ -264,7 +264,7 @@ ShadowJob emptyShadowJob() {
 }
 
 ShadowJob packShadowJob(
-    ivec2 pixel, vec3 origin, vec3 dir, vec3 unshadowed, float dist,
+    ivec2 pixel, vec3 origin, vec3 reach, vec3 unshadowed,
     bool inMedium, bool inWater, bool distant,
     bool hasIrrTeach, bool hasListHit, bool listIsListed, bool listUnlistedTrain,
     uint listedSlot, uint cell, uint packedLight, vec3 taught, float listRatio
@@ -278,9 +278,9 @@ ShadowJob packShadowJob(
         | (listUnlistedTrain ? SHADOW_LIST_UNLISTED_TRAIN : 0u)
         | ((hasIrrTeach || hasListHit) ? ((cell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u);
     return ShadowJob(
-        uvec4(floatBitsToUint(origin), encodeOctDirection(dir)),
-        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(dist), packRgb8e8(unshadowed), flags),
-        uvec4(packedLight, packRgb8e8(taught), packHalf2x16(vec2(min(listRatio, HALF_MAX), 0.0)), 0u)
+        uvec4(floatBitsToUint(origin), floatBitsToUint(reach.x)),
+        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(reach.yz), flags),
+        uvec4(packedLight, packRgb8e8(taught), packHalf2x16(vec2(min(listRatio, HALF_MAX), 0.0)), packRgb8e8(unshadowed))
     );
 }
 
@@ -316,7 +316,7 @@ void appendShadowJob(bool emit, ShadowJob job, uint groupWord, uint queueBase) {
         uint idx = queueBase + entry * SHADOW_JOB_VECS;
         primaryHits4[idx] = job.w0;
         primaryHits4[idx + 1u] = job.w1;
-        if ((job.w1.w & (SHADOW_HAS_IRR_TEACH | SHADOW_HAS_LIST_HIT)) != 0u) primaryHits4[idx + 2u] = job.w2;
+        primaryHits4[idx + 2u] = job.w2;
     }
 }
 #endif

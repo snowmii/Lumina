@@ -134,7 +134,7 @@ object OpacityMicromapData {
     private const val STATE_OPAQUE = 1
     private const val STATE_UNKNOWN = 2
     private const val STATES_PER_BYTE = 4
-    private const val ALPHA_CUTOFF = 128
+    internal const val ALPHA_CUTOFF = 128
 
     /** One small triangle per texel along the longest side. */
     fun levelFor(mask: AtlasAlphaMask, uvs: FloatArray, maxLevel: Int): Int {

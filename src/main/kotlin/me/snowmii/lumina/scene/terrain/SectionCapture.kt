@@ -4,18 +4,16 @@ import com.mojang.blaze3d.vertex.VertexSorting
 import me.snowmii.lumina.materials.AtlasAlphaMask
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
-import me.snowmii.lumina.materials.EmissiveSprites
 import me.snowmii.lumina.materials.RELIEF_NONE
 import me.snowmii.lumina.materials.RELIEF_SHARP
 import me.snowmii.lumina.materials.RELIEF_SMOOTH
 import me.snowmii.lumina.materials.ReliefSpriteTable
 import me.snowmii.lumina.scene.EmitterCollector
+import me.snowmii.lumina.scene.FACE_PROBE
 import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import me.snowmii.lumina.scene.SectionEmitters
-import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TriangleRecord
-import me.snowmii.lumina.scene.UnseenLamp
 import me.snowmii.lumina.setting.ReliefMode
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -32,7 +30,6 @@ import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LightLayer
 import net.minecraft.world.level.biome.Biome
-import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.lighting.LightEngine
@@ -141,7 +138,6 @@ internal class LevelRain(private val level: Level) : RainProbe {
 }
 
 internal object SectionCapture {
-    private const val FACE_PROBE = 1f / 32f
     /** Reaches past the rounding of a corner, but not across the gap between lichen and the block it grows on. */
     private val OWNER_PROBE = 16 * Math.ulp(SectionPos.SECTION_SIZE.toFloat())
     private const val RAIN_DRIFT_BLOCKS = 8f
@@ -201,21 +197,7 @@ internal object SectionCapture {
         }
         val bucket = builder.build(opacityRegistry)
         val emitters = scratch.emitterCollector.collect(origin) { add(bucket, feature = false) }
-        val unseen = unseenLamps(region, origin, results.blockEntities)
-        return SectionBuildPacket(key, request, bucket, if (unseen.isEmpty()) emitters else SectionEmitters(emitters.lights + unseen))
-    }
-
-    /** What a block entity in [drawn] shows of its light is up to its own model. */
-    private fun unseenLamps(region: BlockGetter, origin: BlockPos, drawn: List<BlockEntity>): List<SurfaceLight> {
-        val lamps = ArrayList<SurfaceLight>(0)
-        val far = SectionPos.SECTION_SIZE - 1
-        for (pos in BlockPos.betweenClosed(origin, origin.offset(far, far, far))) {
-            val state = region.getBlockState(pos)
-            if (state.lightEmission > 0 && !EmissiveSprites.showsLight(state) && drawn.none { it.blockPos == pos }) {
-                lamps += UnseenLamp.at(pos, state.lightEmission)
-            }
-        }
-        return lamps
+        return SectionBuildPacket(key, request, bucket, emitters)
     }
 
     /** Takes the quad in [scratch], its corners relative to [origin]. A [pose] moves it after its surroundings are read. */
@@ -240,6 +222,7 @@ internal object SectionCapture {
         )
         owner.setAlongNormal(-OWNER_PROBE)
         front.setAlongNormal(FACE_PROBE)
+        if (front != owner && region.getBlockState(front).isSolidRender) return
         val state = region.getBlockState(owner)
         val triLayer = when (layer) {
             ChunkSectionLayer.TRANSLUCENT ->

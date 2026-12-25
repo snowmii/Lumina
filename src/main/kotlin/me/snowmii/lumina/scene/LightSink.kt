@@ -82,7 +82,6 @@ internal class EmissiveQuads {
     companion object {
         /** Half floats, which place a texture pixel on a face, keep 11 bits. */
         private const val STORED_EDGE_ROUNDING = 1f / (1 shl 11)
-        const val UNSEEN = 1 shl 3
         const val LONE = 1 shl 4
         const val CUTOUT = 1 shl 5
         const val TILES_SHIFT = 7
@@ -152,31 +151,6 @@ data class LightOwner(val kind: Kind, val id: Long, val part: Int = 0) {
 }
 
 data class SurfaceLight(val owner: LightOwner, val origin: BlockPos, val faces: EmitterFaces)
-
-/** The light level of a block that nothing shows: six faces crossing in its middle, which rays aim at but never hit. */
-internal object UnseenLamp {
-    private const val WIDTH = 0.5f
-    private val faces = Array(Emission.MAX_BLOCK_LIGHT + 1, ::facesOf)
-
-    fun at(pos: BlockPos, level: Int) =
-        SurfaceLight(LightOwner(LightOwner.Kind.BLOCK, pos.asLong()), pos.immutable(), faces[level])
-
-    /** As strong from afar as a whole glowing block. */
-    private fun facesOf(level: Int): EmitterFaces {
-        val radiance = Emission.levelFaceRadiance(level) / (WIDTH * WIDTH)
-        val floats = ArrayList<Float>()
-        for (axis in 0..2) for (turned in listOf(false, true)) {
-            val u = List(3) { if (it == (axis + 1) % 3) WIDTH else 0f }
-            val v = List(3) { if (it == (axis + 2) % 3) WIDTH else 0f }
-            floats += List(3) { if (it == axis) 0.5f else (1f - WIDTH) / 2f }
-            floats += if (turned) v + u else u + v
-            floats += listOf(0f, 0f, 1f, 0f, 0f, 1f, radiance)
-        }
-        val count = floats.size / EmitterFaces.FLOAT_STRIDE
-        val ints = List(count) { listOf(-1, TerrainLayout.WHITE_TEXTURE_INDEX, EmissiveQuads.UNSEEN) }.flatten()
-        return EmitterFaces(count, floats.toFloatArray(), ints.toIntArray())
-    }
-}
 
 class SectionEmitters(val lights: List<SurfaceLight>) {
     companion object {
@@ -366,9 +340,9 @@ internal class EmitterCollector {
                 val isLone = lLone[f]
                 val g = group ?: run {
                     val s = if (isLone) 1f / 3f else 0.5f
-                    val bx = anchorX + floor(ox + (e1x + e2x) * s - nx * invLen * (1f / 32f)).toInt()
-                    val by = anchorY + floor(oy + (e1y + e2y) * s - ny * invLen * (1f / 32f)).toInt()
-                    val bz = anchorZ + floor(oz + (e1z + e2z) * s - nz * invLen * (1f / 32f)).toInt()
+                    val bx = anchorX + floor(ox + (e1x + e2x) * s - nx * invLen * FACE_PROBE).toInt()
+                    val by = anchorY + floor(oy + (e1y + e2y) * s - ny * invLen * FACE_PROBE).toInt()
+                    val bz = anchorZ + floor(oz + (e1z + e2z) * s - nz * invLen * FACE_PROBE).toInt()
                     allocGroup(baseOwner, bx, by, bz).also { group = it }
                 }
                 val qFlags = (if (cutout) EmissiveQuads.CUTOUT else 0) or
@@ -460,7 +434,7 @@ internal class EmitterCollector {
         val s = if (quads.ints[EmitterFaces.FLAGS] and EmissiveQuads.LONE != 0) 1f / 3f else 0.5f
         val normal = when (axis) { 0 -> nx; 1 -> ny; else -> nz }
         val anchor = when (axis) { 0 -> anchorX; 1 -> anchorY; else -> anchorZ }
-        val coord = anchor + floor(f[axis] + (f[3 + axis] + f[6 + axis]) * s - normal * invLen * (1f / 32f)).toInt()
+        val coord = anchor + floor(f[axis] + (f[3 + axis] + f[6 + axis]) * s - normal * invLen * FACE_PROBE).toInt()
         if (!clamped) return coord
         val low = anchor and -SectionPos.SECTION_SIZE
         return coord.coerceIn(low, low + SectionPos.SECTION_SIZE - 1)

@@ -12,7 +12,6 @@ layout(std430, set = 0, binding = 22) readonly buffer SkyCache { vec4 skyCacheRa
 
 const ivec2 SKY_CACHE_SIZE = ivec2(256, 129);
 const int SKY_CACHE_CELESTIAL_IRRADIANCE = 256 * 129;
-const float HORIZON_OFFSET = -0.07;
 
 #ifndef SKY_CACHE_WRITE
 vec3 skyEnvironment(vec3 dir) {

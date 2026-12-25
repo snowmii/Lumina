@@ -102,7 +102,8 @@ internal class SurfaceLayers {
     }
 
     companion object {
-        const val STEP = 2e-4f
+        /** A ray leaves up to two epsilons above a surface and stops one above a lamp, so the next layer has to be further up. */
+        const val STEP = 3 * RAY_ORIGIN_EPSILON
         private const val CORNERS = 4
         private const val INITIAL_CAPACITY = 32
 

@@ -19,6 +19,7 @@ layout(set = 0, binding = 0) uniform PathSettings {
     vec4 blockAtlasInfo;
 };
 
+const float HORIZON_OFFSET = -0.07;
 bool russianRouletteEnabled() { return (samplingInfo.z & 8) != 0; }
 bool cameraInWater() { return (samplingInfo.z & 16) != 0; }
 bool overlayDepthEnabled() { return (samplingInfo.z & 32) != 0; }

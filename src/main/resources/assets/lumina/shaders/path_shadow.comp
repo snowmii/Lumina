@@ -23,8 +23,10 @@ void main() {
         uvec4 w0 = primaryHits4[base];
         uvec4 w1 = primaryHits4[base + 1u];
         uint f = w1.w;
+        vec3 reach = uintBitsToFloat(uvec3(w0.w, w1.yz));
+        float dist = length(reach);
         trans = shadowTransmittance(
-            uintBitsToFloat(w0.xyz), decodeOctDirection(w0.w), uintBitsToFloat(w1.y),
+            uintBitsToFloat(w0.xyz), reach / dist, dist,
             (f & SHADOW_IN_MEDIUM) != 0u, (f & SHADOW_IN_WATER) != 0u, (f & SHADOW_DISTANT) != 0u,
             INSTANCE_MASK_BOUNCE | INSTANCE_MASK_PROXY
         );
@@ -32,9 +34,10 @@ void main() {
     if (all(equal(trans, vec3(0.0)))) return;
 
     uvec4 w1 = primaryHits4[base + 1u];
+    uvec4 w2 = primaryHits4[base + 2u];
     uint packedPixel = w1.x;
     if (debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID) {
-        vec3 direct = unpackRgb8e8(w1.z) * trans;
+        vec3 direct = unpackRgb8e8(w2.w) * trans;
         if (finiteVec3(direct) && dot(direct, direct) > 0.0) {
             ivec2 pixel = ivec2(packedPixel & 0xFFFFu, packedPixel >> 16u);
             uint acc = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
@@ -48,7 +51,6 @@ void main() {
     bool hasIrrTeach = (flags & SHADOW_HAS_IRR_TEACH) != 0u;
     bool hasListHit = (flags & SHADOW_HAS_LIST_HIT) != 0u;
     if (hasIrrTeach || hasListHit) {
-        uvec4 w2 = primaryHits4[base + 2u];
         uint cell = flags >> SHADOW_CELL_SHIFT;
         vec3 taught = unpackRgb8e8(w2.y) * trans;
         if (hasIrrTeach && finiteVec3(taught)) stageIrradiance(cell, taught);

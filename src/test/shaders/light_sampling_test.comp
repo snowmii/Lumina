@@ -5,12 +5,14 @@ layout(local_size_x = 1) in;
 
 const uint TRIES = 4096u;
 
-struct Viewpoint { vec3 pos; uint light; float missed, mismatch, received, unused; };
+struct Viewpoint { vec3 pos; uint light; float missed, mismatch, received, strayed; };
 layout(std430, set = 0, binding = 28) buffer Viewpoints { Viewpoint viewpoints[]; };
 
-vec3 normalOfFaceAt(uint light, vec3 point) {
+/** The face seen from [eye] that is nearest to [point], and how far above it that is. */
+vec3 normalOfFaceAt(uint light, vec3 point, vec3 eye, out float height) {
+    height = 0.0;
     uint base = atLightBase(light);
-    vec3 local = point - atLightOrigin(base);
+    vec3 local = point - atLightOrigin(base), seenFrom = eye - atLightOrigin(base);
     uint last = atSideBase(at[base + 7u] + (at[base + 4u] >> 16u) - 1u);
     uint quads = (at[last + 3u] & 0xffffu) + (at[last + 3u] >> 16u);
     vec3 best = vec3(0.0);
@@ -20,12 +22,15 @@ vec3 normalOfFaceAt(uint light, vec3 point) {
         vec3 origin = vec3(atF(q), atF(q + 1u), atF(q + 2u));
         vec3 e1 = vec3(atF(q + 3u), atF(q + 4u), atF(q + 5u));
         vec3 e2 = vec3(atF(q + 6u), atF(q + 7u), atF(q + 8u));
+        vec3 normal = normalize(cross(e1, e2));
+        if (dot(seenFrom - origin, normal) <= 0.0) continue;
         vec3 p = local - origin;
         vec2 st = clamp(vec2(dot(p, e1) / dot(e1, e1), dot(p, e2) / dot(e2, e2)), 0.0, 1.0);
         float away = distance(p, e1 * st.x + e2 * st.y);
         if (away < nearest) {
             nearest = away;
-            best = cross(e1, e2);
+            best = normal;
+            height = dot(p, normal);
         }
     }
     return decodeOctDirection(encodeOctDirection(best));
@@ -35,20 +40,24 @@ void main() {
     uint index = gl_GlobalInvocationID.x;
     Viewpoint v = viewpoints[index];
     uint seed = pcgHash(index);
-    float missed = 0.0, mismatch = 0.0, received = 0.0;
+    float missed = 0.0, mismatch = 0.0, received = 0.0, strayed = 0.0;
     for (uint i = 0u; i < TRIES; ++i) {
         LightSample s;
         if (!atSampleBlockPoint(v.light, v.pos, vec3(0.0), true, 1.0e6, 1.0, s, seed)) {
             missed += 1.0;
             continue;
         }
-        vec3 point = v.pos + s.direction * s.distance;
-        float hitPdf = atFaceDirectionPdf(v.light, v.pos, point, normalOfFaceAt(v.light, point), luminance(s.emitted));
+        vec3 point = v.pos + s.reach;
+        float height;
+        vec3 normal = normalOfFaceAt(v.light, point, v.pos, height);
+        float hitPdf = atFaceDirectionPdf(v.light, v.pos, point, normal, luminance(s.emitted));
         float light = luminance(s.emitted) / s.solidAnglePdf;
         mismatch += light * abs(s.solidAnglePdf / hitPdf - 1.0);
+        strayed += light * abs(height / RAY_ORIGIN_EPSILON - 1.0);
         received += light;
     }
     viewpoints[index].missed = missed / float(TRIES);
     viewpoints[index].mismatch = received > 0.0 ? mismatch / received : 0.0;
     viewpoints[index].received = received / float(TRIES);
+    viewpoints[index].strayed = received > 0.0 ? strayed / received : 0.0;
 }

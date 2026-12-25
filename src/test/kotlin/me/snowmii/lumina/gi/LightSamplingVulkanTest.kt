@@ -138,6 +138,7 @@ class LightSamplingVulkanTest {
             for (view in views[i]) {
                 assertEquals(faces.sumOf { solidAngle(it, view.from) }.toFloat(), view.received, view.received * 0.05f, "$name from ${view.from}")
                 assertTrue(view.received == 0f || view.missed < EDGE_ROUNDING, "$name from ${view.from} misses ${view.missed}")
+                assertTrue(view.strayed < 0.05f, "$name from ${view.from}: rays end ${view.strayed} epsilons away from their place above the lamp")
                 assertTrue(view.mismatch < 1e-3f, "$name from ${view.from} odds differ by ${view.mismatch}")
             }
         }
@@ -285,7 +286,7 @@ class LightSamplingVulkanTest {
                         ctx.waitForDeviceIdle()
                         from.forEachIndexed { i, p ->
                             val o = i * VIEWPOINT_WORDS
-                            val view = View(p, values.get(o + 4), values.get(o + 5), values.get(o + 6))
+                            val view = View(p, values.get(o + 4), values.get(o + 5), values.get(o + 6), values.get(o + 7))
                             val localP = Vector3f(p).sub(expectedOrigin.x.toFloat(), expectedOrigin.y.toFloat(), expectedOrigin.z.toFloat())
                             val expected = expectedFaces.sumOf { solidAngle(it, localP) }.toFloat()
                             assertEquals(expected, view.received, maxOf(expected * 0.05f, 1e-4f), "$label from $p")
@@ -300,7 +301,7 @@ class LightSamplingVulkanTest {
         }
     }
 
-    private class View(val from: Vector3f, val missed: Float, val mismatch: Float, val received: Float)
+    private class View(val from: Vector3f, val missed: Float, val mismatch: Float, val received: Float, val strayed: Float)
 
     private fun face(origin: Vector3f, e1: Vector3f, e2: Vector3f, from: Vector2f, to: Vector2f, tiles: Int = 1) = EmitterFace(
         origin, e1, e2, from, Vector2f(to.x - from.x, 0f), Vector2f(0f, to.y - from.y),
@@ -427,7 +428,7 @@ class LightSamplingVulkanTest {
                     return lamps.indices.map { lamp ->
                         from.mapIndexed { i, p ->
                             val o = (lamp * VIEWPOINTS + i) * VIEWPOINT_WORDS
-                            View(p, values.get(o + 4), values.get(o + 5), values.get(o + 6))
+                            View(p, values.get(o + 4), values.get(o + 5), values.get(o + 6), values.get(o + 7))
                         }
                     }
                 } finally {

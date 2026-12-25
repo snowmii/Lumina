@@ -362,7 +362,7 @@ class MeshBucketBuilder {
     }
 
     private fun isPlanarParallelogram(v: FloatArray, uv: FloatArray): Boolean {
-        for (i in 0..2) if (abs(v[9 + i] - (v[i] + v[6 + i] - v[3 + i])) > 1e-4f) return false
+        for (i in 0..2) if (abs(v[9 + i] - (v[i] + v[6 + i] - v[3 + i])) > RAY_ORIGIN_EPSILON / 2) return false
         return TriangleRecord.packUv(uv[6], uv[7]) ==
             (TriangleRecord.packUv(uv[0], uv[1]) xor TriangleRecord.packUv(uv[2], uv[3]) xor TriangleRecord.packUv(
                 uv[4],

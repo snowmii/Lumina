@@ -320,10 +320,6 @@ object EmissiveSprites {
     @JvmStatic
     fun isEmissive(state: BlockState, u: Float, v: Float): Boolean = glows(state) { u in it.u0..it.u1 && v in it.v0..it.v1 }
 
-    /** Whether the block's own faces give out its light level. If not, something else has to. */
-    fun showsLight(state: BlockState): Boolean =
-        snapshot?.table?.let { it.getOrNull(Block.getId(state)) != null } ?: (state.renderShape == RenderShape.MODEL)
-
     private inline fun glows(state: BlockState, match: (TextureAtlasSprite) -> Boolean): Boolean =
         snapshot?.table?.let { it.getOrNull(Block.getId(state))?.any(match) == true } ?: true
 

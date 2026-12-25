@@ -91,7 +91,7 @@ void main() {
         bool staticSpecDist = writeGuides && (debugMode || (geomFlags & PATH_HAS_REFL_BRANCH) == 0u);
 
         PathRay r = PathRay(
-            vec3(0.0), vec3(0.0), vec3(1.0), 1.0e-5, ctx.baseConeSpread, max(traceParams.x, 0.001), 0.0,
+            vec3(0.0), vec3(0.0), vec3(1.0), 1.0e-5, ctx.baseConeSpread, traceParams.x, 0.0,
             (geomFlags & PATH_IN_MEDIUM) != 0u, 0u, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
         );
         vec3 dielPos = vec3(0.0);
@@ -171,7 +171,7 @@ void main() {
                 writeOutputColor(pixel, dbg);
             } else {
                 bounceLimit = totalBounceLimit() - int(crossings);
-                bool alive = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > 0.0001;
+                bool alive = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > RAY_ORIGIN_EPSILON;
                 bool sampledLights = alive && vertexSamplesLights(s, 0, true);
                 trainSlot = sampledLights && cellTrainSlot(r.seed);
                 uint view = debugView();
@@ -235,7 +235,7 @@ void main() {
             ShadowRay shadow;
             if (prepareShadowRay(s, cell, trainSlot, bounceLimit, true, sr, shadow)) {
                 shadowJob = packShadowJob(
-                    pixel, shadow.origin, shadow.dir, shadow.unshadowed, shadow.dist,
+                    pixel, shadow.origin, shadow.reach, shadow.unshadowed,
                     shadow.inMedium, shadow.inWater, shadow.distant,
                     teachIrr, shadow.listHit, shadow.listIsListed, shadow.listUnlistedTrain,
                     shadow.listSlot, shadow.cell, shadow.packedLight,
