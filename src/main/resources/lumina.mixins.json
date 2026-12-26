@@ -9,6 +9,8 @@
     "level.ClientPacketListenerMixin",
     "level.EntityRendererEmissionMixin",
     "level.GameRendererMixin",
+    "level.ItemStackRenderStateMixin",
+    "level.LevelExtractorMixin",
     "level.LevelRendererMixin",
     "level.MinecraftMixin",
     "level.ParticleEmissionMixin",

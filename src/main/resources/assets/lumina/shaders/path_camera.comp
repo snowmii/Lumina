@@ -114,16 +114,18 @@ float apparentDistance(DielectricState st, float t) {
     return min(st.apparent + t * (cameraInWater() ? WATER_IOR : 1.0) / unpackHalf2x16(st.iorLum).x, SPECULAR_SKY_DISTANCE);
 }
 
-/** Adds the light of a blended surface and dims what is behind it. The one covering most of the pixel gives its depth. */
+/** Adds the light of a blended surface and dims what is behind it, unless the surface is nothing but light. The one covering most of the pixel gives its depth. */
 void passBlended(SceneHit hit, MaterialAtlasInfo matAtlas, inout DielectricState st, inout vec3 glow, inout float coveredAt) {
     GeometryInfo geom = geometry[hit.geomIndex];
     bool submerged;
     vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, blockAtlasInfo.xy, matAtlas, submerged);
-    float alpha = surfaceAlpha(loadTriangleRecord(geom, hit.primIndex), hit.isFeature, hit.bary);
+    TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex);
+    float alpha = surfaceAlpha(rec, hit.isFeature, hit.bary);
+    bool unlit = hit.isFeature && (featureMaterialFlags(rec.uvFlags.w) & GEOM_UNLIT) != 0u;
     if ((st.bits & DIEL_IN_MEDIUM) != 0u && (submerged || hit.isFeature)) emission *= waterBeerLambert(hit.t);
     vec3 throughput = unpackTp(st.colorHalf);
     glow += throughput * alpha * emission;
-    packTp(st.colorHalf, throughput * (1.0 - alpha));
+    if (!unlit) packTp(st.colorHalf, throughput * (1.0 - alpha));
     if (coveredAt < 0.0 && alpha > CUTOUT_ALPHA) coveredAt = apparentDistance(st, hit.t);
     countCrossing(st);
 }

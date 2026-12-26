@@ -248,7 +248,7 @@ uint quadCount(LightSides sides) {
 void storeLightFlux(uint light, float flux) {
     uint base = atLightBase(light);
     at[base + 5u] = floatBitsToUint(flux);
-    at[base + 6u] = floatBitsToUint(flux > 0.0 ? pow(flux, 0.8) : 0.0);
+    at[base + 6u] = floatBitsToUint(flux > 0.0 ? pow(flux, AT_FLUX_EXPONENT) : 0.0);
 }
 
 float weighSmallSides(LightSides sides, uint start, uint stride) {

@@ -47,7 +47,7 @@ class SurfaceCells(private val context: VulkanContext, private val bytes: Long) 
         private val EMPTY_DIRTY_QUEUE: ByteBuffer = ByteBuffer.allocateDirect(DIRTY_DISPATCH_BYTES)
             .order(ByteOrder.nativeOrder()).putInt(0).putInt(1).putInt(1).putInt(0).flip()
         private const val BITSET_BYTES = CELLS / 8L
-        private const val LIGHT_LIST_CELL_BYTES = (8 + 4 + 4) + (16 * 4 + 8) + (16 * 12 + 8) + (32 + 24 + 3) * 4
+        private const val LIGHT_LIST_CELL_BYTES = (8 + 4 + 4) + (16 * 4 + 4) + (16 * 12 + 8) + (16 * 6 + 2) * 4
         private const val IRRADIANCE_CELL_BYTES = 4 + (4 + 12) + 8 + 16
 
         fun lightLists(context: VulkanContext) =

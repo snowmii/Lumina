@@ -16,6 +16,7 @@ object TerrainLayout {
     const val DARKENS_FLAG = 32
     const val REPEAT_V_FLAG = 64
     const val REPEAT_V_SCALE = 32f
+    const val UNLIT_FLAG = 128
     const val CUSTOM_INDEX_FEATURE_FLAG = 1 shl 23
     const val CUSTOM_INDEX_GEOM_MASK = CUSTOM_INDEX_FEATURE_FLAG - 1
     const val INSTANCE_MASK_OPAQUE = 0xFF

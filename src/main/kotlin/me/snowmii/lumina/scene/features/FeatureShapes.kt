@@ -161,19 +161,36 @@ internal class ItemShape(
     }
 }
 
-internal class CubeInfo(val boundsHash: Long, val shape: FeatureShape?)
+internal class CompiledCube(val cube: ModelPart.Cube, val boundsHash: Long, val shape: FeatureShape?)
+
+internal class CompiledPart(
+    val part: ModelPart,
+    val cubes: Array<CompiledCube>,
+    val children: Array<CompiledPart>,
+    val allParts: Array<ModelPart>,
+) {
+    fun visibilityMask(): Long {
+        var mask = 0L
+        val parts = allParts
+        for (i in parts.indices) {
+            val p = parts[i]
+            if (p.visible) mask = mask or (1L shl (i * 2))
+            if (p.skipDraw) mask = mask or (1L shl (i * 2 + 1))
+        }
+        return mask
+    }
+}
 
 /** Shapes keyed by the vanilla model objects they come from; a resource reload makes new objects. */
 internal class FeatureShapes {
-    private val cubeInfos = Reference2ObjectOpenHashMap<ModelPart.Cube, CubeInfo>()
+    private val compiledRoots = Reference2ObjectOpenHashMap<ModelPart, CompiledPart>()
     private val mappedCubes = Reference2ObjectOpenHashMap<ModelPart.Cube, Reference2ObjectOpenHashMap<UvMapping, Any>>()
     private val glowing = HashMap<Identifier, Reference2BooleanOpenHashMap<FeatureShape>>()
     private val drawn = Reference2ObjectOpenHashMap<DrawnTexels, Reference2ObjectOpenHashMap<FeatureShape, IntArray>>()
     private val items = Reference2ObjectOpenHashMap<ItemQuads, Any>()
-    private val childrenCache = Reference2ObjectOpenHashMap<ModelPart, Array<ModelPart>>()
 
     fun clear() {
-        cubeInfos.clear(); mappedCubes.clear(); childrenCache.clear(); forgetMaterials()
+        compiledRoots.clear(); mappedCubes.clear(); forgetMaterials()
     }
 
     fun forgetMaterials() {
@@ -188,14 +205,28 @@ internal class FeatureShapes {
     fun facesDrawnBy(texels: DrawnTexels, shape: FeatureShape): IntArray = drawn.getOrPut(texels) { Reference2ObjectOpenHashMap() }
         .getOrPut(shape) { (0..<shape.faceCount).filter { texels.within(shape.uvs(it)) }.toIntArray() }
 
-    fun childrenOf(part: ModelPart): Array<ModelPart> = childrenCache[part] ?: run {
-        val values = part.children.values
-        val arr = if (values.isEmpty()) EMPTY_PARTS else values.toTypedArray()
-        childrenCache[part] = arr
-        arr
+    fun compiled(root: ModelPart): CompiledPart = compiledRoots[root] ?: run {
+        val parts = ArrayList<ModelPart>()
+        val node = compileNode(root, parts)
+        val compiled = CompiledPart(node.part, node.cubes, node.children, parts.toTypedArray())
+        compiledRoots[root] = compiled
+        compiled
     }
 
-    fun cubeInfo(cube: ModelPart.Cube): CubeInfo = cubeInfos[cube] ?: run {
+    private fun compileNode(part: ModelPart, allParts: ArrayList<ModelPart>): CompiledPart {
+        allParts += part
+        val srcCubes = part.cubes
+        val cubes = if (srcCubes.isEmpty()) EMPTY_CUBES else Array(srcCubes.size) { i -> compileCube(srcCubes[i]) }
+        val childList = ArrayList<CompiledPart>(part.children.size)
+        for (child in part.children.values) {
+            val c = compileNode(child, allParts)
+            if (c.cubes.isNotEmpty() || c.children.isNotEmpty()) childList += c
+        }
+        val children = if (childList.isEmpty()) EMPTY_COMPILED_PARTS else childList.toTypedArray()
+        return CompiledPart(part, cubes, children, EMPTY_PARTS)
+    }
+
+    private fun compileCube(cube: ModelPart.Cube): CompiledCube {
         var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
         for (poly in cube.polygons) {
@@ -205,13 +236,11 @@ internal class FeatureShapes {
                 if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z
             }
         }
-        val info = CubeInfo(SurfaceLayers.hashBounds(minX, minY, minZ, maxX, maxY, maxZ), buildCubeShape(cube, null))
-        cubeInfos[cube] = info
-        info
+        return CompiledCube(cube, SurfaceLayers.hashBounds(minX, minY, minZ, maxX, maxY, maxZ), buildCubeShape(cube, null))
     }
 
     fun cube(cube: ModelPart.Cube, mapping: UvMapping?): FeatureShape? {
-        if (mapping == null) return cubeInfo(cube).shape
+        if (mapping == null) return buildCubeShape(cube, null)
         val byMapping = mappedCubes[cube] ?: Reference2ObjectOpenHashMap<UvMapping, Any>(1).also { mappedCubes[cube] = it }
         val cached = byMapping[mapping]
         if (cached != null) return if (cached === NO_SHAPE) null else cached as FeatureShape
@@ -241,6 +270,8 @@ internal class FeatureShapes {
     private companion object {
         val NO_SHAPE = Any()
         val EMPTY_PARTS = emptyArray<ModelPart>()
+        val EMPTY_CUBES = emptyArray<CompiledCube>()
+        val EMPTY_COMPILED_PARTS = emptyArray<CompiledPart>()
     }
 
     private data class ItemKey(

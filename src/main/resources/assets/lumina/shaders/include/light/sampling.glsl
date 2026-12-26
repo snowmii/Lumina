@@ -76,6 +76,12 @@ uint atNthSetBit(uint mask, uint n) {
 
 const uint DEFAULT_LIGHT_LEVEL = 0xFFu;
 
+/** Vanilla light loses one level per block, so a level tells how far away its source is at least. */
+float inverseSquareAtLevel(uint level) {
+    float blocks = float(16u - level);
+    return 1.0 / (blocks * blocks);
+}
+
 void atExploreShares(
     float cPower, uint localCount, float exposure, uint lightLevel,
     out float celestialProb, out float localProb, out float globalProb
@@ -83,20 +89,23 @@ void atExploreShares(
     bool hasCelestial = cPower > 0.0;
     bool hasLocal = localCount > 0u && exposure > 0.0;
     bool hasGlobal = at[AT_COUNT] > 0u && atF(AT_WEIGHT_TOTAL) > 0.0 && exposure > 0.0;
-    float skyW = hasCelestial ? float((lightLevel & 0xFu) + 1u) : 0.0;
-    float blockLevel = float(((lightLevel >> 4u) & 0xFu) + 1u);
-    float blockW = (hasLocal || hasGlobal) ? blockLevel : 0.0;
-    float total = skyW + blockW;
+    uint blockLevel = (lightLevel >> 4u) & 0xFu;
+    float skyIrradiance = hasCelestial ? cPower * inverseSquareAtLevel(lightLevel & 0xFu) : 0.0;
+    float blockIrradiance = (hasLocal || hasGlobal) ? exposure * atTypicalFlux() * inverseSquareAtLevel(blockLevel) : 0.0;
+    float total = skyIrradiance + blockIrradiance;
     if (!(total > 0.0)) {
         celestialProb = 0.0;
         localProb = 0.0;
         globalProb = 0.0;
         return;
     }
-    celestialProb = skyW / total;
-    float blockProb = blockW / total;
+    celestialProb = skyIrradiance / total;
+    if (skyIrradiance > 0.0 && blockIrradiance > 0.0) {
+        celestialProb = clamp(celestialProb, globalDiscoveryFloor(), 1.0 - globalDiscoveryFloor());
+    }
+    float blockProb = 1.0 - celestialProb;
     if (hasLocal && hasGlobal) {
-        float localShare = blockLevel / (blockLevel + 1.0);
+        float localShare = float(blockLevel + 1u) / float(blockLevel + 2u);
         localProb = blockProb * localShare;
         globalProb = blockProb - localProb;
     } else {
@@ -361,7 +370,7 @@ bool chooseLight(
     STEP_LAP(STEP_CHOOSE_PICK);
     if (chosen.light == AT_NONE) return false;
 
-    if (!fromCell && listKnown(cell)) listPdf = cellListPdf(cell, chosen.light, chosen.listSlot);
+    if (!fromCell) listPdf = cellListPdf(cell, chosen.light, chosen.listSlot);
     chosen.pickPdf = lShare * listPdf + (1.0 - lShare) * atExploreLightPdf(
         chosen.light, hitSection, hitSecHash, pickedSec, pickedSecHash, localCount, cPower, exposure, lightLevel
     );

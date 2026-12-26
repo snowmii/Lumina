@@ -17,6 +17,7 @@ class SurfaceGapsTest {
         assertEquals(RAY_ORIGIN_EPSILON, constant("core/math.glsl", "RAY_ORIGIN_EPSILON"))
         assertEquals(MAX_RELIEF_DEPTH, constant("scene/query.glsl", "MAX_RELIEF_DEPTH"))
         assertEquals(TerrainLayout.REPEAT_V_SCALE, constant("scene/geometry.glsl", "REPEAT_V_SCALE"))
+        assertEquals(TerrainLayout.UNLIT_FLAG.toFloat(), constant("scene/geometry.glsl", "GEOM_UNLIT"))
     }
 
     @Test

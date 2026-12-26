@@ -72,9 +72,8 @@ const uint SHADOW_IN_MEDIUM = 1u << 0u;
 const uint SHADOW_IN_WATER = 1u << 1u;
 const uint SHADOW_DISTANT = 1u << 2u;
 const uint SHADOW_HAS_IRR_TEACH = 1u << 3u;
-const uint SHADOW_HAS_LIST_HIT = 1u << 4u;
-const uint SHADOW_LIST_IS_LISTED = 1u << 5u;
-const uint SHADOW_LIST_UNLISTED_TRAIN = 1u << 6u;
+const uint SHADOW_TEACHES_LIST = 1u << 4u;
+const uint SHADOW_IS_LISTED = 1u << 5u;
 const uint SHADOW_LIST_SLOT_SHIFT = 8u;
 const uint SHADOW_LIST_SLOT_MASK = 0xFu;
 const uint SHADOW_CELL_SHIFT = 16u;
@@ -266,21 +265,20 @@ ShadowJob emptyShadowJob() {
 ShadowJob packShadowJob(
     ivec2 pixel, vec3 origin, vec3 reach, vec3 unshadowed,
     bool inMedium, bool inWater, bool distant,
-    bool hasIrrTeach, bool hasListHit, bool listIsListed, bool listUnlistedTrain,
-    uint listedSlot, uint cell, uint packedLight, vec3 taught, float listRatio
+    bool hasIrrTeach, bool teachesList, bool listed,
+    uint listSlot, uint cell, uint packedLight, vec3 taught, float listRatio, float searchRatio
 ) {
     uint flags = (inMedium ? SHADOW_IN_MEDIUM : 0u)
         | (inWater ? SHADOW_IN_WATER : 0u)
         | (distant ? SHADOW_DISTANT : 0u)
         | (hasIrrTeach ? SHADOW_HAS_IRR_TEACH : 0u)
-        | (hasListHit ? SHADOW_HAS_LIST_HIT : 0u)
-        | (listIsListed ? SHADOW_LIST_IS_LISTED | ((listedSlot & SHADOW_LIST_SLOT_MASK) << SHADOW_LIST_SLOT_SHIFT) : 0u)
-        | (listUnlistedTrain ? SHADOW_LIST_UNLISTED_TRAIN : 0u)
-        | ((hasIrrTeach || hasListHit) ? ((cell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u);
+        | (teachesList ? SHADOW_TEACHES_LIST : 0u)
+        | (listed ? SHADOW_IS_LISTED | ((listSlot & SHADOW_LIST_SLOT_MASK) << SHADOW_LIST_SLOT_SHIFT) : 0u)
+        | ((hasIrrTeach || teachesList) ? ((cell & 0xFFFFu) << SHADOW_CELL_SHIFT) : 0u);
     return ShadowJob(
         uvec4(floatBitsToUint(origin), floatBitsToUint(reach.x)),
         uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), floatBitsToUint(reach.yz), flags),
-        uvec4(packedLight, packRgb8e8(taught), packHalf2x16(vec2(min(listRatio, HALF_MAX), 0.0)), packRgb8e8(unshadowed))
+        uvec4(packedLight, packRgb8e8(taught), packHalf2x16(vec2(listRatio, searchRatio)), packRgb8e8(unshadowed))
     );
 }
 

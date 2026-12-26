@@ -1,5 +1,6 @@
 package me.snowmii.lumina.scene.features
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.MeshBucketBuilder
 import org.joml.Matrix4fc
@@ -8,10 +9,11 @@ import org.joml.Matrix4fc
 internal class Placements {
     var words = IntArray(0); private set
     val shapes = ArrayList<FeatureShape>()
+    val emissive = IntArrayList()
     var faces = 0; private set
 
     fun clear() {
-        shapes.clear(); faces = 0
+        shapes.clear(); emissive.clear(); faces = 0
     }
 
     fun contentEquals(other: Placements): Boolean {
@@ -22,12 +24,14 @@ internal class Placements {
     }
 
     fun add(shape: FeatureShape, m: Matrix4fc, flags: Int, tint: Int, emissionWord: Int = 0, liftBits: Int = 0) {
-        val base = shapes.size * WORDS
+        val idx = shapes.size
+        val base = idx * WORDS
         if (words.size < base + WORDS) words = words.copyOf(maxOf(base + WORDS, words.size * 2))
         row(base, m.m00(), m.m10(), m.m20(), m.m30())
         row(base + 4, m.m01(), m.m11(), m.m21(), m.m31())
         row(base + 8, m.m02(), m.m12(), m.m22(), m.m32())
         words[base + 12] = flags; words[base + 13] = tint; words[base + 14] = emissionWord; words[base + 15] = liftBits
+        if ((emissionWord and 0xFFFF) in 1..<0x7C00) emissive.add(idx)
         shapes += shape
         faces += shape.faceCount
     }
@@ -44,21 +48,28 @@ internal class Placements {
         if (needed > 0) System.arraycopy(other.words, 0, words, 0, needed)
         shapes.clear()
         if (count > 0) shapes.addAll(other.shapes)
+        emissive.clear()
+        if (!other.emissive.isEmpty) emissive.addAll(other.emissive)
         faces = other.faces
     }
 
     fun appendFrom(other: Placements, ownerOrdinalOverride: Int) {
         val count = other.shapes.size
         if (count == 0) return
-        val base = shapes.size * WORDS
+        val baseIdx = shapes.size
+        val base = baseIdx * WORDS
         val add = count * WORDS
         if (words.size < base + add) words = words.copyOf(maxOf(base + add, words.size * 2))
         System.arraycopy(other.words, 0, words, base, add)
-        val shifted = (ownerOrdinalOverride and 0xFFFF) shl 16
-        for (i in 0..<count) {
-            val emIdx = base + i * WORDS + 14
-            val w = words[emIdx]
-            if ((w ushr 16) != 0) words[emIdx] = (w and 0xFFFF) or shifted
+        if (!other.emissive.isEmpty) {
+            val shifted = (ownerOrdinalOverride and 0xFFFF) shl 16
+            for (i in 0..<other.emissive.size) {
+                val idx = baseIdx + other.emissive.getInt(i)
+                val emIdx = idx * WORDS + 14
+                val w = words[emIdx]
+                if ((w ushr 16) != 0) words[emIdx] = (w and 0xFFFF) or shifted
+                emissive.add(idx)
+            }
         }
         shapes.addAll(other.shapes)
         faces += other.faces

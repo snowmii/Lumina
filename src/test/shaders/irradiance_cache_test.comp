@@ -10,9 +10,11 @@ layout(std430, set = 0, binding = 28) buffer Report { float report[]; };
 
 const uint PATCHES = 1024u, PATCHES_PER_ROW = 32u;
 const uint SAMPLES = 8u;
-const uint MODE_SHIFT = 28u;
+const uint MODE_SHIFT = 24u;
 const uint TEACH_CHAIN = 0u, READ = 1u, TEACH_BRIGHT = 2u, TEACH_DIM = 3u, TEACH_STRIPES = 4u, TEACH_BY_CHANCE = 5u;
 const uint LIGHT_LAMPS = 6u, STRONG_LAMP_OUT = 7u, LEARN_LAMPS = 8u, READ_STRONG = 9u, READ_FAINT = 10u;
+const uint SEE_ONE_LAMP = 11u, SEE_FULL_LIST = 12u, FIND_ANOTHER = 13u, READ_SHARE = 14u, SEE_LAMP_IN_HALF = 15u, IDLE = 16u;
+const float RARE_PICK = 0.005;
 const uint FAINT_LAMPS = CELL_LIGHTS, STRONG_LAMP = AT_FIRST_SURFACE + FAINT_LAMPS;
 
 SurfaceTile patchTile(uint patchIndex, uint link) {
@@ -38,7 +40,7 @@ void learnLamp(uint cell, uint light, float weight) {
     uint slot;
     cellListPdf(cell, light, slot);
     if (slot == CELL_LIST_SLOT_NONE) {
-        stageDiscoverLight(cell, light + 1u, weight);
+        stageFoundLight(cell, light + 1u, weight, 0.0);
     } else {
         stageListedLightTry(cell, slot);
         stageListedLightHit(cell, slot, weight);
@@ -54,6 +56,7 @@ void teach(uint cell, inout uint seed, float brightness, float chance) {
 void main() {
     uint mode = modeAndFrame >> MODE_SHIFT;
     uint patchIndex = gl_GlobalInvocationID.x, link = gl_GlobalInvocationID.y;
+    if (mode == IDLE) return;
     if (mode == LIGHT_LAMPS || mode == STRONG_LAMP_OUT) {
         if (gl_GlobalInvocationID.xy == uvec2(0u)) setLamps(mode == LIGHT_LAMPS);
         return;
@@ -67,6 +70,19 @@ void main() {
         report[base + 2u] = cell != CELL_NONE ? 1.0 : 0.0;
         return;
     }
+    if (mode == READ_SHARE) {
+        uint cell = patchCell(patchIndex, link, false);
+        uint base = (link * PATCHES + patchIndex) * 3u;
+        uint entries = 0u;
+        if (cell != CELL_NONE) {
+            for (uint i = 0u; i < CELL_LIGHTS; ++i) entries += cellLightRead[cell * CELL_READ_VECS + (i >> 2u)][i & 3u] != 0u ? 1u : 0u;
+        }
+        report[base] = cellListShare(cell);
+        report[base + 1u] = entries == 1u ? 1.0 : 0.0;
+        report[base + 2u] = cell != CELL_NONE ? 1.0 : 0.0;
+        return;
+    }
+    if (mode == SEE_LAMP_IN_HALF && (patchIndex & 1u) == 0u) return;
     if (mode == READ) {
         uint cell = patchCell(patchIndex, link, false);
         vec4 light = cellIrradiance(cell);
@@ -80,9 +96,23 @@ void main() {
     if (mode == TEACH_BY_CHANCE && nextFloat(seed) >= IRR_MIN_DIFFUSE_SHARE / float(lightParams.y + 1)) return;
     uint cell = patchCell(patchIndex, link, true);
     if (cell == CELL_NONE) return;
-    if (mode == LEARN_LAMPS) {
+    if (mode == SEE_ONE_LAMP || mode == SEE_LAMP_IN_HALF || mode == SEE_FULL_LIST || mode == FIND_ANOTHER) {
         touchCell(cell);
-        countListSample(cell);
+        for (uint i = 0u; i < SAMPLES; ++i) {
+            stageExploreTry(cell);
+        }
+        uint light = AT_FIRST_SURFACE;
+        if (mode == FIND_ANOTHER) {
+            light = STRONG_LAMP;
+            uint slot;
+            cellListPdf(cell, light, slot);
+            if (slot == CELL_LIST_SLOT_NONE) stageShadowHit(cell, false, 0u, light + 1u, 1.0, 1.0 / RARE_PICK);
+        }
+        uint known = mode == SEE_FULL_LIST ? FAINT_LAMPS : 1u;
+        for (uint i = 0u; i < known && mode != FIND_ANOTHER; ++i) learnLamp(cell, AT_FIRST_SURFACE + i, 2.0);
+    } else if (mode == LEARN_LAMPS) {
+        touchCell(cell);
+        for (uint i = 0u; i < SAMPLES; ++i) stageExploreTry(cell);
         learnLamp(cell, STRONG_LAMP, 1.0);
         for (uint i = modeAndFrame & 3u; i < FAINT_LAMPS; i += 4u) learnLamp(cell, AT_FIRST_SURFACE + i, 0.5);
     } else if (mode == TEACH_BRIGHT || mode == TEACH_DIM) {

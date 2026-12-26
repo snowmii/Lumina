@@ -73,6 +73,13 @@ internal class BlockAllocator {
     fun free(block: Block) {
         free[Integer.numberOfTrailingZeros(block.size)].add(block.first)
     }
+
+    companion object {
+        fun blockSize(count: Int): Int {
+            require(count > 0)
+            return 1 shl (32 - Integer.numberOfLeadingZeros(count - 1))
+        }
+    }
 }
 
 /**
@@ -259,7 +266,7 @@ internal class LightArena(private val numbers: LightNumbers) {
 
     private fun sameLights(a: List<SurfaceLight>, b: List<SurfaceLight>): Boolean {
         if (a.size != b.size) return false
-        for (i in a.indices) if (a[i] != b[i]) return false
+        for (i in a.indices) if (a[i] !== b[i] && a[i] != b[i]) return false
         return true
     }
 
@@ -353,15 +360,36 @@ private class LightSide(var nx: Float = 0f, var ny: Float = 0f, var nz: Float = 
     }
 }
 
-private data class SpritePixels(
-    val texture: Int, val size: Int, val left: Float, val top: Float, val right: Float, val bottom: Float,
-    val tint: Int, val lit: Boolean, val cutout: Boolean,
+private class SpritePixels(
+    var texture: Int, var size: Int, var left: Float, var top: Float, var right: Float, var bottom: Float,
+    var tint: Int, var lit: Boolean, var cutout: Boolean,
 ) {
     val x: Int get() = left.toInt()
     val y: Int get() = top.toInt()
     val width: Int get() = ceil(right).toInt() - x
     val height: Int get() = ceil(bottom).toInt() - y
     val entries: Int get() = Math.multiplyExact(width, height) + PIXEL_HEADER_ENTRIES
+
+    fun copy() = SpritePixels(texture, size, left, top, right, bottom, tint, lit, cutout)
+
+    fun matches(o: SpritePixels): Boolean =
+        texture == o.texture && size == o.size && left == o.left && top == o.top && right == o.right && bottom == o.bottom &&
+            tint == o.tint && lit == o.lit && cutout == o.cutout
+
+    override fun equals(other: Any?): Boolean = other === this || (other is SpritePixels && matches(other))
+
+    override fun hashCode(): Int {
+        var h = texture
+        h = 31 * h + size
+        h = 31 * h + left.toBits()
+        h = 31 * h + top.toBits()
+        h = 31 * h + right.toBits()
+        h = 31 * h + bottom.toBits()
+        h = 31 * h + tint
+        h = 31 * h + (if (lit) 1231 else 1237)
+        h = 31 * h + (if (cutout) 1231 else 1237)
+        return h
+    }
 
     fun bakeAt(t: IntArray, o: Int, pool: Int) {
         t[o] = if (cutout) texture or CUTOUT_TEX else texture; t[o + 1] = size
@@ -370,7 +398,7 @@ private data class SpritePixels(
     }
 }
 
-private fun spriteOf(faces: EmitterFaces, i: Int, size: Int): SpritePixels? {
+private fun fillSpriteProbe(faces: EmitterFaces, i: Int, size: Int, out: SpritePixels): Boolean {
     val w = (size ushr 16).toFloat(); val h = (size and HALF_MASK).toFloat()
     val far = if (faces.lone(i)) 0f else 1f
     val f = i * EmitterFaces.FLOAT_STRIDE; val fl = faces.floats
@@ -381,12 +409,15 @@ private fun spriteOf(faces: EmitterFaces, i: Int, size: Int): SpritePixels? {
     val t = if (tiled) 0f else ((uvy + minOf(0f, dv1, dv2, far * (dv1 + dv2))) * h).coerceIn(0f, h)
     val r = ((uvx + maxOf(0f, du1, du2, far * (du1 + du2))) * w).coerceIn(0f, w)
     val b = if (tiled) h else ((uvy + maxOf(0f, dv1, dv2, far * (dv1 + dv2))) * h).coerceIn(0f, h)
-    if (!(r > l && b > t)) return null
+    if (!(r > l && b > t)) return false
     val k = i * EmitterFaces.INT_STRIDE
-    return SpritePixels(
-        faces.ints[k + EmitterFaces.TEXTURE], size, l, t, r, b, faces.ints[k + EmitterFaces.TINT], fl[f + 15] > 0f,
-        faces.ints[k + EmitterFaces.FLAGS] and EmissiveQuads.CUTOUT != 0,
-    )
+    out.texture = faces.ints[k + EmitterFaces.TEXTURE]
+    out.size = size
+    out.left = l; out.top = t; out.right = r; out.bottom = b
+    out.tint = faces.ints[k + EmitterFaces.TINT]
+    out.lit = fl[f + 15] > 0f
+    out.cutout = faces.ints[k + EmitterFaces.FLAGS] and EmissiveQuads.CUTOUT != 0
+    return true
 }
 
 private fun writeQuad(faces: EmitterFaces, i: Int, sp: SpritePixels?, size: Int, t: IntArray, o: Int, pool: Int) {
@@ -412,13 +443,15 @@ private class SpritePixelTablePool {
     class Table(val pixels: SpritePixels, val block: BlockAllocator.Block, val animated: Boolean, val ephemeral: Boolean, var refs: Int = 1)
 
     val allocator = BlockAllocator()
+    val probe = SpritePixels(0, 0, 0f, 0f, 0f, 0f, 0, false, false)
     private val tables = HashMap<SpritePixels, Table>()
     private val animated = LinkedHashSet<Table>()
     private val nonBlock = LinkedHashSet<Table>()
     private val added = LinkedHashSet<Table>()
     private var animatedWordsCache: IntArray? = null
 
-    fun retain(px: SpritePixels, textureAnimates: (Int, Int, Int, Int, Int) -> Boolean): Table = tables[px]?.also { it.refs++ } ?: run {
+    fun retain(keyProbe: SpritePixels, textureAnimates: (Int, Int, Int, Int, Int) -> Boolean): Table = tables[keyProbe]?.also { it.refs++ } ?: run {
+        val px = keyProbe.copy()
         val texIdx = px.texture and TEX_MASK
         val isBlock = texIdx == TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX
         val anim = if (isBlock) BlockAtlasIngest.animatesPixels(px.x, px.y, px.width, px.height)
@@ -534,8 +567,8 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         }
     }
     private class Allocation(
-        val light: SurfaceLight, val quads: BlockAllocator.Block, val sides: BlockAllocator.Block,
-        val tables: List<SpritePixelTablePool.Table>, val sectionKey: Long,
+        var light: SurfaceLight, var quads: BlockAllocator.Block, var sides: BlockAllocator.Block,
+        var tables: List<SpritePixelTablePool.Table>, var sectionKey: Long,
     )
 
     private class SectionEntry(
@@ -783,13 +816,15 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
         val faces = light.faces
         val sides = sideScratch.collect(faces)
         val quadCount = minOf(faces.count, MAX_LIGHT_QUADS)
-        val quads = quadBlocks.allocate(quadCount)
-        val sideBlock = sideBlocks.allocate(sides.size)
+        val quads = if (old != null && old.quads.size == BlockAllocator.blockSize(quadCount)) old.quads else quadBlocks.allocate(quadCount)
+        val sideBlock = if (old != null && old.sides.size == BlockAllocator.blockSize(sides.size)) old.sides else sideBlocks.allocate(sides.size)
         val quadOff = writes.alloc(Region.QUADS, quads.first, quadCount * QUAD_WORDS)
         val sideOff = writes.alloc(Region.SIDES, sideBlock.first, sides.size * SIDE_WORDS)
         val lightOff = writes.alloc(Region.LIGHTS, id - FIRST_SURFACE, LIGHT_WORDS)
         val buf = writes.words
-        val tables = ArrayList<SpritePixelTablePool.Table>(quadCount)
+        val oldTables = old?.tables
+        var newTables: ArrayList<SpritePixelTablePool.Table>? = if (oldTables == null) ArrayList(quadCount) else null
+        var matchedTables = 0
         var anyAnimated = false
         var quad = 0
         for (i in 0..<sides.size) {
@@ -802,15 +837,30 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             for (k in 0..<side.faces.size) {
                 val face = side.faces.getInt(k)
                 val size = texSize(faces.ints[face * EmitterFaces.INT_STRIDE + EmitterFaces.TEXTURE])
-                val sprite = spriteOf(faces, face, size)
-                val table = sprite?.let { pool.retain(it, textureAnimates) }?.also {
-                    tables += it
-                    if (it.animated) anyAnimated = true
+                val table = if (!fillSpriteProbe(faces, face, size, pool.probe)) null else {
+                    val nt = newTables
+                    if (nt == null && matchedTables < oldTables!!.size && oldTables[matchedTables].pixels.matches(pool.probe)) {
+                        oldTables[matchedTables++]
+                    } else {
+                        val list = nt ?: ArrayList<SpritePixelTablePool.Table>(quadCount).also { dst ->
+                            for (m in 0..<matchedTables) dst.add(oldTables!![m].also { it.refs++ })
+                            newTables = dst
+                        }
+                        pool.retain(pool.probe, textureAnimates).also { list += it }
+                    }
                 }
+                if (table != null && table.animated) anyAnimated = true
                 val qo = quadOff + quad++ * QUAD_WORDS
                 buf[qo + 9] = 0; buf[qo + 10] = 0; buf[qo + 11] = 0
                 buf[qo + 12] = 0; buf[qo + 13] = 0; buf[qo + 14] = 0; buf[qo + 15] = 0
-                writeQuad(faces, face, sprite, size, buf, qo, table?.block?.first ?: 0)
+                writeQuad(faces, face, table?.pixels, size, buf, qo, table?.block?.first ?: 0)
+            }
+        }
+        val tables: List<SpritePixelTablePool.Table> = newTables ?: if (matchedTables == oldTables!!.size) {
+            oldTables
+        } else {
+            ArrayList<SpritePixelTablePool.Table>(matchedTables).also { dst ->
+                for (m in 0..<matchedTables) dst.add(oldTables[m].also { it.refs++ })
             }
         }
         buf[lightOff] = light.origin.x
@@ -834,8 +884,14 @@ class NeeAtLights(private val context: VulkanContext) : AutoCloseable {
             animatedIdsCache = null
             if (old == null || old.sectionKey == sectionKey) decAnimatedSection(sectionKey)
         }
-        allocations.put(id, Allocation(light, quads, sideBlock, tables, sectionKey))
-        old?.let(::freeAllocation)
+        if (old != null) {
+            if (old.quads !== quads) quadBlocks.free(old.quads)
+            if (old.sides !== sideBlock) sideBlocks.free(old.sides)
+            if (old.tables !== tables) old.tables.forEach(pool::release)
+            old.light = light; old.quads = quads; old.sides = sideBlock; old.tables = tables; old.sectionKey = sectionKey
+        } else {
+            allocations.put(id, Allocation(light, quads, sideBlock, tables, sectionKey))
+        }
     }
 
     private fun incAnimatedSection(sk: Long) {

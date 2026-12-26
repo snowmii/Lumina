@@ -157,7 +157,7 @@ class SectionEmitters(val lights: List<SurfaceLight>) {
         val EMPTY = SectionEmitters(emptyList())
 
         internal fun collect(anchor: BlockPos, collect: EmitterCollector.() -> Unit): SectionEmitters =
-            EmitterCollector().collect(anchor, collect)
+            EmitterCollector().collect(anchor, block = collect)
     }
 }
 
@@ -262,11 +262,18 @@ internal class EmitterCollector {
             ints[io] = tint; ints[io + 1] = texInfo; ints[io + 2] = flags
             count++
         }
+
+        fun matches(light: SurfaceLight): Boolean {
+            if (count != light.faces.count || bx != light.origin.x || by != light.origin.y || bz != light.origin.z) return false
+            return java.util.Arrays.equals(floats, 0, count * EmitterFaces.FLOAT_STRIDE, light.faces.floats, 0, count * EmitterFaces.FLOAT_STRIDE) &&
+                java.util.Arrays.equals(ints, 0, count * EmitterFaces.INT_STRIDE, light.faces.ints, 0, count * EmitterFaces.INT_STRIDE)
+        }
     }
 
     private var anchorX = 0; private var anchorY = 0; private var anchorZ = 0
     private var hasTerrainBlocks = false
     private val groups = LinkedHashMap<LightOwner, Group>()
+    private val prevByOwner = HashMap<LightOwner, SurfaceLight>()
     private val groupPool = ArrayList<Group>()
     private var poolUsed = 0
     private val meshes = ArrayList<IntArray>()
@@ -279,21 +286,33 @@ internal class EmitterCollector {
     private val terrainOwners = ArrayList<LightOwner>()
     private val terrainGroups = ArrayList<Group>()
 
-    fun collect(anchor: BlockPos, block: EmitterCollector.() -> Unit): SectionEmitters {
+    fun collect(
+        anchor: BlockPos, previous: List<SurfaceLight> = emptyList(), block: EmitterCollector.() -> Unit,
+    ): SectionEmitters {
         anchorX = anchor.x; anchorY = anchor.y; anchorZ = anchor.z
         hasTerrainBlocks = false
-        groups.clear(); poolUsed = 0; meshes.clear(); placementLists.clear()
+        groups.clear(); prevByOwner.clear(); poolUsed = 0; meshes.clear(); placementLists.clear()
+        if (previous.isNotEmpty()) {
+            for (i in previous.indices) {
+                val light = previous[i]
+                prevByOwner[light.owner] = light
+            }
+        }
         block()
-        return finish()
+        val result = finish()
+        prevByOwner.clear()
+        return result
     }
 
     fun addPlacements(placements: Placements, ownerByOrdinal: (Int) -> LightOwner?) {
-        val count = placements.shapes.size
+        val emissive = placements.emissive
+        val count = emissive.size
         if (count == 0) return
         val plListIndex = placementLists.size
         placementLists += placements
         val w = placements.words
-        for (i in 0..<count) {
+        for (e in 0..<count) {
+            val i = emissive.getInt(e)
             val base = i * Placements.WORDS
             val emWord = w[base + 14]
             val emHalf = emWord and 0xFFFF
@@ -379,6 +398,22 @@ internal class EmitterCollector {
         )
     }
 
+    fun addIndices(
+        vertices: FloatArray, records: IntArray, indices: IntArrayList,
+        shared: Boolean, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)?,
+    ) {
+        val count = indices.size
+        if (count == 0) return
+        val meshIndex = meshes.size
+        meshes += records
+        val vertStride = if (shared) 18 else 9
+        val cornerCount = if (shared) 6 else 3
+        for (e in 0..<count) {
+            val i = indices.getInt(e)
+            addRecord(vertices, records, meshIndex, i * vertStride, i * TriangleRecord.INTS, cornerCount, shared, feature, ownerByOrdinal)
+        }
+    }
+
     fun addRange(
         vertices: FloatArray, records: IntArray, vertStart: Int, recStart: Int, count: Int,
         shared: Boolean, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)?,
@@ -389,42 +424,50 @@ internal class EmitterCollector {
         val vertStride = if (shared) 18 else 9
         val cornerCount = if (shared) 6 else 3
         for (i in 0..<count) {
-            val rec = recStart + i * TriangleRecord.INTS
-            val emWord = records[rec + TriangleRecord.EMISSION_WORD]
-            val emHalf = emWord and 0xFFFF
-            val named = emWord ushr 16
-            if (named != 0) records[rec + TriangleRecord.EMISSION_WORD] = emHalf
-            if (emHalf == 0 || emHalf >= 0x7C00 || (ownerByOrdinal != null && named == 0)) continue
-            val em = java.lang.Float.float16ToFloat(emHalf.toShort())
-            val flags = TriangleRecord.flags(records, rec)
-            val material = if (feature) TriangleRecord.featureMaterialFlags(flags) else 0
-            val tint = TriangleRecord.tint(records, rec)
-            val cutout = flags and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
-            val vScale = if (material and TerrainLayout.REPEAT_V_FLAG != 0) TerrainLayout.REPEAT_V_SCALE else 1f
-            val vBase = vertStart + i * vertStride
-            for (c in 0..<cornerCount) quads.recordCorner(
-                c, vertices, vBase + c * 3, TriangleRecord.packedUv(records, rec, c % 3, c >= 3), vScale,
+            addRecord(
+                vertices, records, meshIndex, vertStart + i * vertStride, recStart + i * TriangleRecord.INTS,
+                cornerCount, shared, feature, ownerByOrdinal,
             )
-            quads.clear()
-            val texture = if (feature) featureEmitterTexInfo(flags) else EmissiveQuads.TERRAIN_TEX
-            if (shared) quads.pair(em, tint, texture, cutout) else quads.lone(em, tint, texture, cutout)
-            if (quads.count == 0) continue
-
-            val baseOwner = if (ownerByOrdinal != null) ownerByOrdinal(named) ?: continue else null
-            val group = if (baseOwner != null && material and TerrainLayout.REPEAT_V_FLAG == 0) {
-                groups[baseOwner] ?: allocGroup(baseOwner, blockCoord(0, false), blockCoord(1, false), blockCoord(2, false))
-            } else {
-                val clamped = baseOwner == null
-                val bx = blockCoord(0, clamped); val by = blockCoord(1, clamped); val bz = blockCoord(2, clamped)
-                val owner = if (baseOwner == null) {
-                    hasTerrainBlocks = true
-                    LightOwner(LightOwner.Kind.BLOCK, BlockPos.asLong(bx, by, bz))
-                } else baseOwner.copy(part = SectionPos.blockToSectionCoord(by))
-                groups[owner] ?: allocGroup(owner, bx, by, bz)
-            }
-            group.append(quads, (anchorX - group.bx).toFloat(), (anchorY - group.by).toFloat(), (anchorZ - group.bz).toFloat())
-            group.stampMesh.add(meshIndex); group.stampRec.add(rec)
         }
+    }
+
+    private fun addRecord(
+        vertices: FloatArray, records: IntArray, meshIndex: Int, vBase: Int, rec: Int,
+        cornerCount: Int, shared: Boolean, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)?,
+    ) {
+        val emWord = records[rec + TriangleRecord.EMISSION_WORD]
+        val emHalf = emWord and 0xFFFF
+        val named = emWord ushr 16
+        if (named != 0) records[rec + TriangleRecord.EMISSION_WORD] = emHalf
+        if (emHalf == 0 || emHalf >= 0x7C00 || (ownerByOrdinal != null && named == 0)) return
+        val em = java.lang.Float.float16ToFloat(emHalf.toShort())
+        val flags = TriangleRecord.flags(records, rec)
+        val material = if (feature) TriangleRecord.featureMaterialFlags(flags) else 0
+        val tint = TriangleRecord.tint(records, rec)
+        val cutout = flags and TriangleRecord.LAYER_MASK == TriangleRecord.LAYER_CUTOUT
+        val vScale = if (material and TerrainLayout.REPEAT_V_FLAG != 0) TerrainLayout.REPEAT_V_SCALE else 1f
+        for (c in 0..<cornerCount) quads.recordCorner(
+            c, vertices, vBase + c * 3, TriangleRecord.packedUv(records, rec, c % 3, c >= 3), vScale,
+        )
+        quads.clear()
+        val texture = if (feature) featureEmitterTexInfo(flags) else EmissiveQuads.TERRAIN_TEX
+        if (shared) quads.pair(em, tint, texture, cutout) else quads.lone(em, tint, texture, cutout)
+        if (quads.count == 0) return
+
+        val baseOwner = if (ownerByOrdinal != null) ownerByOrdinal(named) ?: return else null
+        val group = if (baseOwner != null && material and TerrainLayout.REPEAT_V_FLAG == 0) {
+            groups[baseOwner] ?: allocGroup(baseOwner, blockCoord(0, false), blockCoord(1, false), blockCoord(2, false))
+        } else {
+            val clamped = baseOwner == null
+            val bx = blockCoord(0, clamped); val by = blockCoord(1, clamped); val bz = blockCoord(2, clamped)
+            val owner = if (baseOwner == null) {
+                hasTerrainBlocks = true
+                LightOwner(LightOwner.Kind.BLOCK, BlockPos.asLong(bx, by, bz))
+            } else baseOwner.copy(part = SectionPos.blockToSectionCoord(by))
+            groups[owner] ?: allocGroup(owner, bx, by, bz)
+        }
+        group.append(quads, (anchorX - group.bx).toFloat(), (anchorY - group.by).toFloat(), (anchorZ - group.bz).toFloat())
+        group.stampMesh.add(meshIndex); group.stampRec.add(rec)
     }
 
     private fun blockCoord(axis: Int, clamped: Boolean): Int {
@@ -459,6 +502,11 @@ internal class EmitterCollector {
         val ordinal = out.size + 1
         for (k in 0..<group.stampRec.size) TriangleRecord.setEmitterOrdinal(meshes[group.stampMesh.getInt(k)], group.stampRec.getInt(k), ordinal)
         for (k in 0..<group.stampPlIdx.size) placementLists[group.stampPlList.getInt(k)].setEmitterOrdinal(group.stampPlIdx.getInt(k), ordinal)
+        val prev = prevByOwner[owner]
+        if (prev != null && group.matches(prev)) {
+            out += prev
+            return
+        }
         val fl = group.floats.copyOf(group.count * EmitterFaces.FLOAT_STRIDE)
         val il = group.ints.copyOf(group.count * EmitterFaces.INT_STRIDE)
         out += SurfaceLight(owner, BlockPos(group.bx, group.by, group.bz), EmitterFaces(group.count, fl, il))

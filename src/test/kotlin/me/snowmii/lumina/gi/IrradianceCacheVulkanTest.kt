@@ -111,6 +111,60 @@ class IrradianceCacheVulkanTest {
         assertTrue(patches.all { it.light == 16f }, "${patches.groupingBy { it.light }.eachCount()}")
     }
 
+    @Test
+    fun findingAnotherLampDoesNotMakeAPatchDoubtItsList() = withTestGpu { gpu ->
+        val settled = arrayOf(Step(LIGHT_LAMPS, 1), Step(SEE_ONE_LAMP, 200))
+        val before = run(gpu.context, *settled, read = READ_SHARE).minOf { it.light }
+        val after = run(gpu.context, *settled, Step(FIND_ANOTHER, 1), Step(SEE_ONE_LAMP, 1), read = READ_SHARE).minOf { it.light }
+        assertEquals(before, after, 0.01f)
+    }
+
+    @Test
+    fun aFullListThatTurnsALampAwayTrustsItselfLess() = withTestGpu { gpu ->
+        val settled = arrayOf(Step(LIGHT_LAMPS, 1), Step(SEE_FULL_LIST, 200))
+        val before = run(gpu.context, *settled, read = READ_SHARE).minOf { it.light }
+        val after = run(gpu.context, *settled, Step(FIND_ANOTHER, 40), read = READ_SHARE).maxOf { it.light }
+        assertTrue(after < before - 0.1f, "$before before, $after after")
+    }
+
+    @Test
+    fun aPatchKeepsSearchingUntilItHasLookedAround() = withTestGpu { gpu ->
+        val shares = listOf(1, 10, 200).map { frames ->
+            run(gpu.context, Step(LIGHT_LAMPS, 1), Step(SEE_ONE_LAMP, frames), read = READ_SHARE).map { it.light }.average()
+        }
+        assertTrue(shares[0] in 0.4..0.7 && shares[0] < shares[1] && shares[1] < shares[2], "$shares")
+        assertEquals(0.9, shares[2], 0.01)
+    }
+
+    @Test
+    fun aLampSeenByBothTheOldAndTheNewPatchIsListedOnce() = withTestGpu { gpu ->
+        val patches = run(gpu.context, Step(LIGHT_LAMPS, 1), Step(SEE_LAMP_IN_HALF, 40, NEAR), Step(SEE_ONE_LAMP, 1, FAR), read = READ_SHARE)
+        assertTrue(patches.all { it.known }, "${patches.count { !it.known }} patches list the lamp twice")
+    }
+
+    @Test
+    fun aPatchKeepsItsLampListWhileOutOfView() = withTestGpu { gpu ->
+        val settled = run(gpu.context, Step(LIGHT_LAMPS, 1), Step(SEE_ONE_LAMP, 200), read = READ_SHARE).minOf { it.light }
+        val returned = run(gpu.context, Step(LIGHT_LAMPS, 1), Step(SEE_ONE_LAMP, 200), Step(IDLE, 60), read = READ_SHARE)
+        assertTrue(returned.all { it.exists && it.known })
+        assertEquals(settled, returned.minOf { it.light }, 0.01f)
+    }
+
+    @Test
+    fun aReturningPatchWithoutLightAdoptsLightFromAnotherSize() = withTestGpu { gpu ->
+        val light = run(
+            gpu.context, Step(LIGHT_LAMPS, 1, NEAR), Step(SEE_ONE_LAMP, 40, NEAR),
+            Step(TEACH_BRIGHT, 60, FAR), Step(READ, 1, NEAR), read = READ,
+        )
+        assertTrue(light.all { it.exists && it.known })
+        assertEquals(1.0, light.map { it.light }.average(), 0.05)
+        val share = run(
+            gpu.context, Step(LIGHT_LAMPS, 1, NEAR), Step(SEE_ONE_LAMP, 40, NEAR),
+            Step(TEACH_BRIGHT, 60, FAR), Step(READ, 1, NEAR), read = READ_SHARE,
+        )
+        assertTrue(share.all { it.exists && it.known && it.light > 0.7f })
+    }
+
     private class Step(val mode: Int, val frames: Int, val eyeHeight: Float = NEAR)
     private class Patch(val light: Float, val known: Boolean, val exists: Boolean)
 
@@ -212,7 +266,7 @@ class IrradianceCacheVulkanTest {
     private companion object {
         const val PATCHES = 1024
         const val LINKS = 5
-        const val MODE_SHIFT = 28
+        const val MODE_SHIFT = 24
         const val TEACH_CHAIN = 0
         const val READ = 1
         const val TEACH_BRIGHT = 2
@@ -225,6 +279,12 @@ class IrradianceCacheVulkanTest {
         const val LEARN_LAMPS = 8
         const val READ_STRONG = 9
         const val READ_FAINT = 10
+        const val SEE_ONE_LAMP = 11
+        const val SEE_FULL_LIST = 12
+        const val FIND_ANOTHER = 13
+        const val READ_SHARE = 14
+        const val SEE_LAMP_IN_HALF = 15
+        const val IDLE = 16
         const val LAMP_BYTES = 4096L
 
         const val PHASE_BUCKETS = 0

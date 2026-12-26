@@ -95,6 +95,13 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
     private val pose = PoseStack()
     private val fallbackPose = PoseStack()
     private var modelMatrices = arrayOfNulls<Matrix4f>(16)
+    private var lastModel: Model<*>? = null
+    private var lastState: Any? = null
+    private var lastVisMask = 0L
+    private val lastModelRoot = Matrix4f()
+    private var posedCubes = arrayOfNulls<CompiledCube>(32)
+    private var posedMatrices = Array(32) { Matrix4f() }
+    private var posedCount = 0
     private val quadInstance = QuadInstance()
     private val materials = IdentityHashMap<RenderType, FeatureMaterial>()
     private val materialsBySpec = HashMap<MaterialSpec, FeatureMaterial>()
@@ -255,6 +262,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         pose.setIdentity()
         ownerLevel = 0; floatingText = false; outlinedText = false; isViewer = false; patterned = null
         ownsLight = true; onlyCracks = false; lastCaptureCameraDependent = false
+        lastModel = null; lastState = null; posedCount = 0
         try {
             LuminaRenderState.runWithOwnLightOnly(true) {
                 submit()
@@ -319,7 +327,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         val pattern = pipeline === RenderPipelines.BANNER_PATTERN
         val layer = when {
             darkens -> TriangleRecord.LAYER_BLENDED
-            type.hasBlending() && !pattern -> if (unlit) TriangleRecord.LAYER_BLENDED else TriangleRecord.LAYER_TRANSLUCENT
+            type.hasBlending() && !pattern -> TriangleRecord.LAYER_TRANSLUCENT
             pattern || pipeline.shaderDefines.values().containsKey(ALPHA_CUTOUT) -> TriangleRecord.LAYER_CUTOUT
             else -> TriangleRecord.LAYER_SOLID
         }
@@ -369,12 +377,39 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         }
     }
 
-    private fun drawModel(root: ModelPart, pose: PoseStack, mapping: UvMapping?, light: Int, overlay: Int, color: Int) =
-        drawModel(root, pose.last().pose(), 0, mapping, light, overlay, color)
+    private fun recordPosedCube(cube: CompiledCube, matrix: Matrix4f) {
+        val idx = posedCount++
+        if (idx >= posedCubes.size) {
+            val next = posedCubes.size * 2
+            posedCubes = posedCubes.copyOf(next)
+            posedMatrices = Array(next) { i -> if (i < posedMatrices.size) posedMatrices[i] else Matrix4f() }
+        }
+        posedCubes[idx] = cube
+        posedMatrices[idx].set(matrix)
+    }
+
+    private fun emitCube(
+        compiled: CompiledCube, matrix: Matrix4f, mapping: UvMapping?, light: Int, overlay: Int, color: Int,
+    ) {
+        sink.startBox(compiled.boundsHash, matrix)
+        val baseShape = if (mapping == null) compiled.shape else shapes.cube(compiled.cube, mapping)
+        val shape = if (sink.posesOnGpu && matrix.isFinite) unglowingShape(baseShape) else null
+        val drawnTexels = sink.drawnTexels
+        val drawnShape = if (shape == null && drawnTexels != null) baseShape else null
+        if (shape != null) sink.place(shape, matrix, color)
+        else if (drawnShape != null && drawnTexels != null) {
+            val faces = shapes.facesDrawnBy(drawnTexels, drawnShape)
+            for (f in faces.indices) sink.face(drawnShape, faces[f], matrix, light, color)
+        } else {
+            fallbackPose.last().pose().set(matrix)
+            compiled.cube.compile(fallbackPose.last(), mapping?.wrap(sink) ?: sink, light, overlay, color)
+        }
+    }
 
     private fun drawModel(
-        part: ModelPart, parent: Matrix4f, depth: Int, mapping: UvMapping?, light: Int, overlay: Int, color: Int,
+        compiled: CompiledPart, parent: Matrix4f, depth: Int, mapping: UvMapping?, light: Int, overlay: Int, color: Int, record: Boolean,
     ) {
+        val part = compiled.part
         if (!part.visible) return
         if (depth >= modelMatrices.size) modelMatrices = modelMatrices.copyOf(modelMatrices.size * 2)
         val matrix = (modelMatrices[depth] ?: Matrix4f().also { modelMatrices[depth] = it }).set(parent)
@@ -382,27 +417,15 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         if (part.xRot != 0f || part.yRot != 0f || part.zRot != 0f) matrix.rotateZYX(part.zRot, part.yRot, part.xRot)
         if (part.xScale != 1f || part.yScale != 1f || part.zScale != 1f) matrix.scale(part.xScale, part.yScale, part.zScale)
         if (!part.skipDraw) {
-            val cubes = part.cubes
-            for (i in 0..<cubes.size) {
+            val cubes = compiled.cubes
+            for (i in cubes.indices) {
                 val cube = cubes[i]
-                val info = shapes.cubeInfo(cube)
-                sink.startBox(info.boundsHash, matrix)
-                val baseShape = if (mapping == null) info.shape else shapes.cube(cube, mapping)
-                val shape = if (sink.posesOnGpu && matrix.isFinite) unglowingShape(baseShape) else null
-                val drawnTexels = sink.drawnTexels
-                val drawnShape = if (shape == null && drawnTexels != null) baseShape else null
-                if (shape != null) sink.place(shape, matrix, color)
-                else if (drawnShape != null && drawnTexels != null) {
-                    val faces = shapes.facesDrawnBy(drawnTexels, drawnShape)
-                    for (f in faces.indices) sink.face(drawnShape, faces[f], matrix, light, color)
-                } else {
-                    fallbackPose.last().pose().set(matrix)
-                    cube.compile(fallbackPose.last(), mapping?.wrap(sink) ?: sink, light, overlay, color)
-                }
+                if (record) recordPosedCube(cube, matrix)
+                emitCube(cube, matrix, mapping, light, overlay, color)
             }
         }
-        val children = shapes.childrenOf(part)
-        for (i in children.indices) drawModel(children[i], matrix, depth + 1, mapping, light, overlay, color)
+        val children = compiled.children
+        for (i in children.indices) drawModel(children[i], matrix, depth + 1, mapping, light, overlay, color, record)
     }
 
     private fun materialFlag(texture: Int) = if (textures.hasSidecarTextures(texture)) TerrainLayout.MATERIAL_TEXTURES_FLAG else 0
@@ -423,9 +446,10 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         val layer = if (surface.base != null) TriangleRecord.LAYER_SOLID else TriangleRecord.LAYER_CUTOUT
         select(if (texture != null) FeatureMaterial(texture, layer, materialFlag(texture)) else bottom.material, surface.light)
         @Suppress("UNCHECKED_CAST") (surface.model as Model<Any>).setupAnim(surface.state)
+        lastModel = null; lastState = null; posedCount = 0
         drawModel(
-            surface.model.root(), surface.pose.pose(), 0, if (texture != null) null else bottom.sprite, surface.light, surface.overlay,
-            if (texture != null) -1 else bottom.tint,
+            shapes.compiled(surface.model.root()), surface.pose.pose(), 0, if (texture != null) null else bottom.sprite, surface.light, surface.overlay,
+            if (texture != null) -1 else bottom.tint, record = false,
         )
     }
 
@@ -608,8 +632,29 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             flushPatterns()
             val material = material(renderType) ?: return
             select(material, light)
-            model.setupAnim(state)
-            drawModel(model.root(), pose, uvMapping, light, overlay, tint)
+            val compiled = shapes.compiled(model.root())
+            val rootPose = pose.last().pose()
+            val canCache = compiled.allParts.size <= 32
+            if (canCache) {
+                val visMask = compiled.visibilityMask()
+                if (model === lastModel && state === lastState && visMask == lastVisMask && rootPose == lastModelRoot) {
+                    for (i in 0..<posedCount) {
+                        emitCube(checkNotNull(posedCubes[i]), posedMatrices[i], uvMapping, light, overlay, tint)
+                    }
+                    return
+                }
+                model.setupAnim(state)
+                lastModel = model
+                lastState = state
+                lastVisMask = visMask
+                lastModelRoot.set(rootPose)
+                posedCount = 0
+                drawModel(compiled, rootPose, 0, uvMapping, light, overlay, tint, record = true)
+            } else {
+                lastModel = null; lastState = null; posedCount = 0
+                model.setupAnim(state)
+                drawModel(compiled, rootPose, 0, uvMapping, light, overlay, tint, record = false)
+            }
         }
 
         private fun collectPattern(

@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.longs.LongArrayList
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import me.snowmii.lumina.scene.BlasGeometry
 import me.snowmii.lumina.scene.CachedDynamicBlas
@@ -19,6 +20,7 @@ import me.snowmii.lumina.scene.MeshBucketBuilder
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.StaticBlas
 import me.snowmii.lumina.scene.StaticBlasManager
+import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.scene.VersionedEntityData
@@ -143,6 +145,8 @@ internal class FeatureScene(
         var state = EntityCacheState.PROBING_SUBTICK
         var entity: Entity? = null
         var seenFrame = 0
+        var checkedTick = Int.MIN_VALUE
+        var checkedEpoch = 0
         var capturedTick = Int.MIN_VALUE
         var capturedPartialTick = Float.NaN
         var anchorX = 0; var anchorY = 0; var anchorZ = 0
@@ -201,13 +205,16 @@ internal class FeatureScene(
             blocks?.let { if (!it.isEmpty) dst.blocks.appendFrom(it, ord) }
         }
 
+        fun sameCamera(camQ: Quaternionfc): Boolean =
+            !cameraDependent || (camQx == camQ.x() && camQy == camQ.y() && camQz == camQ.z() && camQw == camQ.w())
+
         fun matches(e: Entity, anchor: BlockPos, dataVer: Int, pktVer: Int, camQ: Quaternionfc): Boolean {
             if (entity !== e || anchorX != anchor.x || anchorY != anchor.y || anchorZ != anchor.z ||
                 dataVersion != dataVer || packetVersion != pktVer ||
                 x != e.x || y != e.y || z != e.z || xo != e.xo || yo != e.yo || zo != e.zo ||
                 yRot != e.yRot || yRotO != e.yRotO || xRot != e.xRot || xRotO != e.xRotO
             ) return false
-            if (cameraDependent && (camQx != camQ.x() || camQy != camQ.y() || camQz != camQ.z() || camQw != camQ.w())) return false
+            if (!sameCamera(camQ)) return false
             if (e is LivingEntity) {
                 val flags = livingFlagsOf(e)
                 if (livingFlags != flags ||
@@ -270,6 +277,7 @@ internal class FeatureScene(
     private val probeStream0 = FeatureStream(posesOnGpu = false)
     private val probeStream1 = FeatureStream(posesOnGpu = false)
     private val emitterCollector = EmitterCollector()
+    private var lastMovingLights: List<SurfaceLight> = emptyList()
     private val dynamicSlots = Array(MAX_DYNAMIC_SLOTS) { DynamicSlotCache() }
     private val activeHandles = ArrayList<DynamicBlasHandle>(MAX_DYNAMIC_SLOTS)
     private val unsealedDynamicRetires = ArrayList<CachedDynamicBlas>(MAX_DYNAMIC_SLOTS)
@@ -287,6 +295,7 @@ internal class FeatureScene(
     private val dirtyEntitySections = LongOpenHashSet()
     private val stillTextureRefs = Int2IntOpenHashMap()
     private val stale = LongOpenHashSet()
+    private val sectionsToRecheck = LongArrayList()
     private val pendingBlockEventSections = LongOpenHashSet()
     private var pendingBlockEventTick = Int.MIN_VALUE
     private var awaitedSlots = 0
@@ -333,6 +342,7 @@ internal class FeatureScene(
 
     fun entityMutated(entityId: Int) {
         entityMutationVersions.addTo(entityId, 1)
+        VersionedEntityData.bumpClientEpoch()
     }
 
     fun refreshAllStill() {
@@ -449,7 +459,8 @@ internal class FeatureScene(
             stale.addAll(pendingBlockEventSections)
             pendingBlockEventSections.clear()
         }
-        classifyStaleBlockEntities(level)
+        val recheck = nextSectionToRecheck(cameraPos)
+        classifyStaleBlockEntities(level, if (recheck != NO_SECTION && stale.add(recheck)) recheck else NO_SECTION)
 
         dynamicStream.clear(); viewerStream.clear()
         FrameInstrumentation.cpu("entities").use { captureEntities(level, cameraPos, anchor) }
@@ -461,7 +472,7 @@ internal class FeatureScene(
         }
 
         FrameInstrumentation.cpu("emitters").use {
-            val emitters = emitterCollector.collect(anchor) {
+            val emitters = emitterCollector.collect(anchor, lastMovingLights) {
                 dynamicStream.builder.collectEmitters(this, feature = true, dynamicStream::ownerAt)
                 dynamicStream.blocks.collectEmitters(this, feature = false, dynamicStream::ownerAt)
                 addPlacements(dynamicStream.opaque, dynamicStream::ownerAt)
@@ -471,6 +482,7 @@ internal class FeatureScene(
                 addPlacements(viewerStream.opaque, viewerStream::ownerAt)
                 addPlacements(viewerStream.nonOpaque, viewerStream::ownerAt)
             }
+            lastMovingLights = emitters.lights
             preparedLightBase = lightSink.putMoving(emitters)
         }
         preparedViewerMask = if (LuminaConfig.selfMode == SelfMode.FULL) TerrainLayout.INSTANCE_MASK_OPAQUE else TerrainLayout.INSTANCE_MASK_VIEWER
@@ -514,7 +526,16 @@ internal class FeatureScene(
         if (anyRevisionChange) dynamicRevision++
     }
 
-    private fun classifyStaleBlockEntities(level: ClientLevel) {
+    /** A block entity can start to move with no word from the game, so the sections in sight are looked at again in turn, one per frame. */
+    private fun nextSectionToRecheck(cameraPos: Vec3): Long {
+        if (sectionsToRecheck.isEmpty) for (e in owners.long2ObjectEntrySet()) {
+            if (e.value.any { capture.rendererOf(it)?.shouldRender(it, cameraPos) == true }) sectionsToRecheck.add(e.longKey)
+        }
+        return if (sectionsToRecheck.isEmpty) NO_SECTION else sectionsToRecheck.popLong()
+    }
+
+    /** In the [recheck] section nothing goes from moving to still: its still mesh lands frames later, so it would blink. */
+    private fun classifyStaleBlockEntities(level: ClientLevel, recheck: Long = NO_SECTION) {
         if (stale.isEmpty()) return
         val token = context.lastSubmittedToken()
         FrameInstrumentation.cpu("still-features").use {
@@ -529,10 +550,14 @@ internal class FeatureScene(
                 }
                 textures.takeCompositeMisses()
                 val origin = SectionPos.of(key).origin()
+                val moving = if (key == recheck) sections.get(key)?.animated.orEmpty() else emptyList()
                 val animated = ArrayList<BlockEntity>()
                 stillStream.clear()
                 for (be in list) {
                     if (capture.rendererOf(be) == null) continue
+                    if (be in moving) {
+                        animated += be; continue
+                    }
                     probeStream0.clear()
                     capture.blockEntity(be, origin.x, origin.y, origin.z, 0f, probeStream0)
                     if (!probeStream0.blocks.isEmpty) {
@@ -558,6 +583,9 @@ internal class FeatureScene(
                         awaitedSlots++; section.awaited = awaited
                     }
                 } else {
+                    val emitters = emitterCollector.collect(origin) {
+                        stillStream.builder.collectEmitters(this, feature = true, stillStream::ownerAt)
+                    }
                     val mesh = stillStream.builder.build()
                     val prev = section.stillSnapshot
                     if (section.still != null && prev != null &&
@@ -569,7 +597,6 @@ internal class FeatureScene(
                         continue
                     }
                     section.stillSnapshot = mesh
-                    val emitters = emitterCollector.collect(origin) { add(mesh, feature = true, stillStream::ownerAt) }
                     queuedStillBlockEntities.put(
                         key,
                         PendingStillMesh(section, key, false, mesh, emitters, collectUsedTextures(mesh), awaited, emptyList()),
@@ -606,6 +633,10 @@ internal class FeatureScene(
                     capture.entity(c.entity, origin.x, origin.y, origin.z, partialTick = 1f, stillStream, viewer = false)
                     included += c
                 }
+                val emitters = if (stillStream.builder.isEmpty) SectionEmitters.EMPTY
+                else emitterCollector.collect(origin) {
+                    stillStream.builder.collectEmitters(this, feature = true, stillStream::ownerAt)
+                }
                 val mesh = stillStream.builder.build()
                 val awaited = textures.takeCompositeMisses()
                 if (mesh.triangleCount == 0) {
@@ -615,7 +646,6 @@ internal class FeatureScene(
                         awaitedSlots++; section.awaited = awaited
                     }
                 } else {
-                    val emitters = emitterCollector.collect(origin) { add(mesh, feature = true, stillStream::ownerAt) }
                     out += PendingStillMesh(section, key, true, mesh, emitters, collectUsedTextures(mesh), awaited, included)
                 }
             }
@@ -850,20 +880,34 @@ internal class FeatureScene(
     }
 
     private fun captureDynamicEntity(
-        entity: Entity, anchor: BlockPos, partialTick: Float, tick: Int, frame: Int, camQ: Quaternionfc,
+        entity: Entity, anchor: BlockPos, partialTick: Float, tick: Int, epoch: Int, frame: Int, camQ: Quaternionfc,
     ) {
         val id = entity.id
+        val existing = dynamicEntityCache.get(id)
+        if (existing != null && existing.state == EntityCacheState.TIME_CONSTANT &&
+            existing.entity === entity && existing.checkedTick == tick && existing.checkedEpoch == epoch &&
+            existing.anchorX == anchor.x && existing.anchorY == anchor.y && existing.anchorZ == anchor.z &&
+            existing.sameCamera(camQ)
+        ) {
+            existing.seenFrame = frame
+            existing.appendTo(dynamicStream, id.toLong())
+            return
+        }
         if (entity.tickCount == 0 || entity.isPassenger || (entity as? Leashable)?.leashHolder != null) {
-            dynamicEntityCache.remove(id)?.let(::releaseCachedEntityMeta)
+            if (existing != null) {
+                dynamicEntityCache.remove(id)
+                releaseCachedEntityMeta(existing)
+            }
             capture.entity(entity, anchor.x, anchor.y, anchor.z, partialTick, dynamicStream, false)
             return
         }
         val dataVer = (entity.entityData as VersionedEntityData).`lumina$version`()
-        val pktVer = entityMutationVersions.get(id)
-        val existing = dynamicEntityCache.get(id)
+        val pktVer = if (entityMutationVersions.isEmpty()) 0 else entityMutationVersions.get(id)
         val sameState = existing != null && existing.matches(entity, anchor, dataVer, pktVer, camQ)
         if (sameState) {
             existing.seenFrame = frame
+            existing.checkedTick = tick
+            existing.checkedEpoch = epoch
             when (existing.state) {
                 EntityCacheState.TIME_CONSTANT -> {
                     existing.appendTo(dynamicStream, id.toLong())
@@ -900,6 +944,8 @@ internal class FeatureScene(
             entry.record(entity, anchor, dataVer, pktVer, tick, partialTick, camDep, camQ)
             entry.state = EntityCacheState.PROBING_SUBTICK
             entry.seenFrame = frame
+            entry.checkedTick = tick
+            entry.checkedEpoch = epoch
         } else {
             val entry = checkNotNull(existing)
             val identical = entry.contentEquals(entityScratchStream)
@@ -926,6 +972,8 @@ internal class FeatureScene(
             }
             entry.capturedTick = tick
             entry.capturedPartialTick = partialTick
+            entry.checkedTick = tick
+            entry.checkedEpoch = epoch
             entry.cameraDependent = camDep
             if (camDep) {
                 entry.camQx = camQ.x(); entry.camQy = camQ.y(); entry.camQz = camQ.z(); entry.camQw = camQ.w()
@@ -947,6 +995,7 @@ internal class FeatureScene(
         }
         val frame = ++entityFrame
         val tick = mc.gui.hud.guiTicks
+        val epoch = VersionedEntityData.clientEpoch()
         val pruneTick = tick != lastAnimatedPruneTick
         if (pruneTick) {
             lastAnimatedPruneTick = tick
@@ -970,13 +1019,13 @@ internal class FeatureScene(
                 continue
             }
             if (animatedEntities.contains(entity.id)) {
-                captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+                captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
                 continue
             }
             val resting = restingEntity(entity)
             if (resting != null && resting.entity === entity && resting.checkedTick == tick) {
                 resting.seenFrame = frame
-                if (!resting.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+                if (!resting.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
                 continue
             }
             val key = staticKey(entity, level, partialTick, textMode)
@@ -987,7 +1036,7 @@ internal class FeatureScene(
                 val existing = if (prevSecKey == secKey) staticEntities.get(secKey)?.entities?.get(id) else null
                 if (existing != null && existing.key == key) {
                     existing.entity = entity; existing.seenFrame = frame; existing.checkedTick = tick
-                    if (!existing.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+                    if (!existing.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
                     continue
                 }
                 if (prevSecKey != NO_SECTION) {
@@ -995,13 +1044,13 @@ internal class FeatureScene(
                     entitySectionById.remove(id)
                     dirtyEntitySections.add(prevSecKey)
                     animatedEntities.add(id)
-                    captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+                    captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
                     continue
                 }
                 val sec = staticEntities.get(secKey) ?: EntitySection().also { staticEntities.put(secKey, it) }
                 sec.entities.put(id, CachedEntity(entity, key, frame, tick, inStillBlas = false))
                 entitySectionById.put(id, secKey); dirtyEntitySections.add(secKey)
-                captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+                captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
                 continue
             }
             val id = entity.id
@@ -1012,7 +1061,7 @@ internal class FeatureScene(
                     animatedEntities.add(id)
                 }
             }
-            captureDynamicEntity(entity, anchor, partialTick, tick, frame, camQ)
+            captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
         }
         if (!entitySectionById.isEmpty()) {
             val it = entitySectionById.int2LongEntrySet().fastIterator()
@@ -1146,6 +1195,7 @@ internal class FeatureScene(
         unsealedDynamicRetires.clear()
         sections.clear(); staticEntities.clear(); entitySectionById.clear(); animatedEntities.clear(); dirtyEntitySections.clear()
         clearDynamicEntityCache(); entityMutationVersions.clear(); pendingBlockEventSections.clear()
+        lastMovingLights = emptyList()
         stillTextureRefs.clear(); owners.clear(); stale.clear(); queuedStillBlockEntities.clear(); awaitedSlots = 0; stillCount = 0; stillRevision++; stillTopologyRevision++
         dynamicRevision++; needsDynamicGpu = false
         capture.forgetMaterials(); shapes.clear(); poser.forgetShapes()

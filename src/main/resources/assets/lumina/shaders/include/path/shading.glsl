@@ -29,10 +29,10 @@ struct PathRay {
 };
 
 struct ShadowRay {
-    vec3 origin, reach, unshadowed, reflected, taught, listIrr;
-    float listRatio;
+    vec3 origin, reach, unshadowed, reflected, taught;
+    float listRatio, searchRatio;
     bool inMedium, inWater, distant;
-    bool listHit, listIsListed, listUnlistedTrain;
+    bool teachesList, listed;
     uint cell, listSlot, packedLight;
 };
 
@@ -83,14 +83,12 @@ bool prepareShadowRay(
     Surface s, uint cell, bool trainSlot, int bounceLimit, bool primarySurface,
     inout PathRay r, out ShadowRay sh
 ) {
-    if (trainSlot) countListSample(cell);
-
     LightSample ch;
     bool ok = chooseLight(cell, s.lightLevel, s.position, s.shadingNormal, s.geometricNormal, s.material, r.remaining, ch, r.seed);
-    if (trainSlot) {
-        if (ch.listSlot != CELL_LIST_SLOT_NONE) stageListedLightTry(cell, ch.listSlot);
-        if (!ch.fromCell) stageUnlistedTry(cell);
-    }
+    bool listed = ch.listSlot != CELL_LIST_SLOT_NONE;
+    bool teachesList = cell != CELL_NONE && (trainSlot || !ch.fromCell);
+    if (teachesList && listed) stageListedLightTry(cell, ch.listSlot);
+    if (!ch.fromCell) stageExploreTry(cell);
     if (!ok) return false;
 
     float lightPdf = ch.pickPdf * ch.solidAnglePdf;
@@ -106,27 +104,23 @@ bool prepareShadowRay(
     float q = diffuseDirectionPdf(s.material, dot(s.shadingNormal, ch.direction));
     float irrDen = max(lightPdf + q, 1.0e-30);
     float listDen = max(ch.solidAnglePdf + q, 1.0e-30);
-    bool listIsListed = ch.listSlot != CELL_LIST_SLOT_NONE;
-    bool fastDiscover = !trainSlot && !listIsListed && ch.listShare > 0.0;
-    bool listHit = trainSlot || fastDiscover;
-    bool listUnlistedTrain = trainSlot && !ch.fromCell && !listIsListed;
+    float gainFromSearchingMore = (1.0 - ch.listShare) * sqrt(max(lightPdf - q, 0.0) / irrDen);
     vec3 offset = rayOffset(s.geometricNormal, ch.direction);
     sh = ShadowRay(
         s.position + offset,
         ch.reach - offset,
         r.throughput * contrib,
         contrib,
-        trainSlot ? ch.emitted * (PI * q / irrDen) : vec3(0.0),
-        listHit ? ch.emitted * (cosL / listDen) : vec3(0.0),
+        teachesList ? ch.emitted * (PI * q / irrDen) : vec3(0.0),
         irrDen / listDen,
+        gainFromSearchingMore,
         r.inMedium,
         s.submerged,
         ch.light < AT_FIRST_SURFACE,
-        listHit,
-        listIsListed,
-        listUnlistedTrain,
+        teachesList,
+        listed,
         cell,
-        listIsListed ? ch.listSlot : 0u,
+        listed ? ch.listSlot : 0u,
         packCellLightId(ch.light)
     );
     STEP_LAP(STEP_PREPARE_TAIL);
@@ -178,20 +172,63 @@ bool beginTeach(uint cell, bool scattered, float pdf, uint stride, out TeachSamp
 }
 
 void teachLight(
-    TeachSample t, vec3 emitted, float lightPdf, float dirPdf, uint light, uint packedLight, bool mis, float bsdfPdf
+    TeachSample t, vec3 emitted, float lightPdf, float dirPdf, uint light, uint packedLight
 ) {
-    if (t.pdf > 0.0) {
-        vec3 b = t.trans * (PI * t.pdf / (t.pdf + lightPdf)) * emitted;
-        stageIrradiance(t.cell, b);
-        if (packedLight != 0u && cellListPdf(t.cell, light) == 0.0) {
-            float cosL = t.pdf * PI;
-            float listY = luminance(emitted * t.trans) * (cosL / max(dirPdf + t.pdf, 1.0e-30));
-            stageDiscoverLight(t.cell, packedLight, listY);
-        }
-    } else {
-        vec3 b = t.trans * PI * emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
-        stageIrradiance(t.cell, b);
+    if (!(t.pdf > 0.0)) return;
+    vec3 b = t.trans * (PI * t.pdf / (t.pdf + lightPdf)) * emitted;
+    stageIrradiance(t.cell, b);
+    uint listSlot;
+    cellListPdf(t.cell, light, listSlot);
+    if (listSlot == CELL_LIST_SLOT_NONE) {
+        float cosL = t.pdf * PI;
+        float listY = luminance(emitted * t.trans) * (cosL / max(dirPdf + t.pdf, 1.0e-30));
+        stageFoundLight(t.cell, packedLight, listY, 0.0);
     }
+}
+
+PathRay loadPathRay(uvec4 w0, uvec4 w1, uvec4 w2, int hop) {
+    uint state = w2.x;
+    vec2 tpZCone = unpackHalf2x16(w1.z);
+    return PathRay(
+        uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), vec3(unpackHalf2x16(w1.y), tpZCone.x),
+        tpZCone.y, unpackHalf2x16(w2.w).x, unpackHalf2x16(w2.z).x,
+        (state & CONT_LIGHT_MIS) != 0u ? uintBitsToFloat(w2.y) : 0.0,
+        (state & CONT_IN_MEDIUM) != 0u, w1.w,
+        (state & CONT_HAS_LIGHT_CELL) != 0u ? (state >> CONT_CELL_SHIFT) : CELL_NONE,
+        (w2.z >> 16u) & 0xFFu, hop, int((state >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK)
+    );
+}
+
+TeachSample loadRayTeach(uint stride, uvec4 w2) {
+    return (w2.x & CONT_TEACH_BOUNCE) != 0u ? loadTeach(stride, (w2.w >> 16u) | ((w2.z >> 24u) << 16u)) : noTeach();
+}
+
+/** The share of a surface's light that a ray meeting it by chance brings back, next to rays aimed at it. */
+vec3 weightedEmission(PathRay r, TeachSample teach, GeometryInfo geom, SceneHit hit, vec3 emission, float coverage) {
+    if (!(dot(emission, emission) > 0.0)) return vec3(0.0);
+    bool mis = neeEnabled && r.bsdfPdf > 0.0;
+    bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
+    vec3 seen = emission * coverage;
+    if (!mis && !teaching) return seen;
+    uint light;
+    float dirPdf;
+    float lightPdf = hitLightPdf(
+        r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin, light, dirPdf
+    );
+    if (light == AT_NONE) return vec3(0.0);
+    if (!mis) lightPdf = 0.0;
+    if (teaching) teachLight(teach, seen, lightPdf, dirPdf, light, packCellLightId(light));
+    return mis ? seen * (r.bsdfPdf / (r.bsdfPdf + lightPdf)) : seen;
+}
+
+vec3 lightPassedThrough(PathRay r, TeachSample teach, SceneHit hit) {
+    GeometryInfo geom = geometry[hit.geomIndex];
+    bool submerged;
+    vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, blockAtlasInfo.xy, loadMaterialAtlasInfo(), submerged);
+    vec3 absorbed = r.inMedium ? waterBeerLambert(hit.t) : vec3(1.0);
+    teach.trans *= absorbed;
+    float alpha = surfaceAlpha(loadTriangleRecord(geom, hit.primIndex), true, hit.bary);
+    return absorbed * weightedEmission(r, teach, geom, hit, emission, alpha);
 }
 
 bool scattersMostlyDiffuse(Surface s) {

@@ -6,6 +6,7 @@ import me.snowmii.lumina.scene.MeshBucket
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLayers
 import me.snowmii.lumina.scene.SurfaceLight
+import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
 import me.snowmii.lumina.scene.quads
 import net.minecraft.core.BlockPos
@@ -16,6 +17,7 @@ import org.joml.Vector3f
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FeatureSinkTest {
@@ -58,6 +60,23 @@ class FeatureSinkTest {
         assertEquals(0f, mesh.emission(0))
         assertEquals(mesh.emission(2) / 3f, mesh.emission(1), mesh.emission(2) * 1e-3f)
         assertEquals(2, lightsOf(mesh).single().quads.size)
+    }
+
+    @Test
+    fun onlyWhatVanillaDrawsWithoutWorldLightIsMarkedUnlit() {
+        fun marked(material: FeatureMaterial, argb: Int): Boolean {
+            val flags = TriangleRecord.flags(capture { select(material, emission = 1f); quad(argb) }.records, 0)
+            return TriangleRecord.featureMaterialFlags(flags) and TerrainLayout.UNLIT_FLAG != 0
+        }
+        for (layer in listOf(TriangleRecord.LAYER_SOLID, TriangleRecord.LAYER_CUTOUT, TriangleRecord.LAYER_BLENDED)) {
+            for (argb in listOf(-1, 0x80FFFFFF.toInt())) {
+                val light = FeatureMaterial(1, layer, unlit = true)
+                assertTrue(marked(light, argb))
+                assertFalse(light.isOpaque(alpha = false))
+                assertEquals(TriangleRecord.LAYER_BLENDED, light.flags(alpha = false, glows = true) and TriangleRecord.LAYER_MASK)
+                assertFalse(marked(FeatureMaterial(1, layer), argb))
+            }
+        }
     }
 
     @Test
@@ -255,5 +274,51 @@ class FeatureSinkTest {
         }.lights.single()
         assertEquals(cpuLight.faces.count, gpuLight.faces.count)
         for (i in cpuLight.faces.floats.indices) assertEquals(cpuLight.faces.floats[i], gpuLight.faces.floats[i], 1e-5f)
+    }
+
+    @Test
+    fun emitterCollectorReusesUnchangedLightsAndPreservesAppendFromOrdinals() {
+        val shape = checkNotNull(FeatureShape.of(1) { _, c, put ->
+            val (x, y) = corners[c]
+            put(x, y, 0f, x, 1f - y)
+        })
+        val mat = FeatureMaterial(1, TriangleRecord.LAYER_SOLID)
+        val m = Matrix4f().translation(1f, 2f, 3f)
+
+        val cached = FeatureStream(posesOnGpu = true).apply { startOwner(beacon.kind, beacon.id) }
+        FeatureSink().apply {
+            begin(cached)
+            select(mat, emission = 0f)
+            place(shape, m, -1)
+            face(shape, 0, m, 0, -1)
+            select(mat, emission = 3f)
+            place(shape, m, -1)
+            face(shape, 0, m, 0, -1)
+            finish()
+        }
+        assertEquals(0, cached.opaque.words[14])
+        assertEquals(0, cached.builder.build().records[TriangleRecord.EMISSION_WORD])
+
+        val collector = me.snowmii.lumina.scene.EmitterCollector()
+        fun collectFrame(prev: List<me.snowmii.lumina.scene.SurfaceLight>): Pair<FeatureStream, List<me.snowmii.lumina.scene.SurfaceLight>> {
+            val frame = FeatureStream(posesOnGpu = true)
+            frame.appendFrom(cached, beacon.kind, beacon.id)
+            val lights = collector.collect(BlockPos.ZERO, prev) {
+                frame.builder.collectEmitters(this, feature = true, frame::ownerAt)
+                addPlacements(frame.opaque, frame::ownerAt)
+            }.lights
+            return frame to lights
+        }
+
+        val (frame1, lights1) = collectFrame(emptyList())
+        val (frame2, lights2) = collectFrame(lights1)
+        assertEquals(1, lights1.size)
+        assertEquals(1, lights2.size)
+        assertTrue(lights1[0] === lights2[0])
+        assertEquals(0, frame2.opaque.words[14])
+        assertEquals(1, frame2.opaque.words[Placements.WORDS + 14] ushr 16)
+        val built2 = frame2.builder.build()
+        assertEquals(0, built2.records[TriangleRecord.EMISSION_WORD])
+        assertEquals(1, built2.records[TriangleRecord.INTS + TriangleRecord.EMISSION_WORD] ushr 16)
     }
 }

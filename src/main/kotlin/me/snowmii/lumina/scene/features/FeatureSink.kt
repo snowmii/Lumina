@@ -40,17 +40,18 @@ internal class FeatureMaterial(
 ) {
     val gpuPosable = topology == PrimitiveTopology.QUADS && !text && !unlit && !raised && !wrapsV && defaultColor == -1
 
-    fun isOpaque(alpha: Boolean) = layer == TriangleRecord.LAYER_SOLID && !alpha
+    fun isOpaque(alpha: Boolean) = !unlit && layer == TriangleRecord.LAYER_SOLID && !alpha
     fun flags(alpha: Boolean, glows: Boolean): Int = layerWhen(glows) or TriangleRecord.packFeatureMaterial(
         texture,
         textureFlags or (if (wrapsV) TerrainLayout.REPEAT_V_FLAG else 0) or
             (if (darkens) TerrainLayout.DARKENS_FLAG else 0) or
+            (if (unlit) TerrainLayout.UNLIT_FLAG else 0) or
             if (alpha) TerrainLayout.VERTEX_ALPHA_FLAG else 0,
     )
 
     /** Tinted light passes through a dark see-through surface, but one that glows adds its own light in front. */
     private fun layerWhen(glows: Boolean) =
-        if (glows && layer == TriangleRecord.LAYER_TRANSLUCENT) TriangleRecord.LAYER_BLENDED else layer
+        if (unlit || (glows && layer == TriangleRecord.LAYER_TRANSLUCENT)) TriangleRecord.LAYER_BLENDED else layer
 }
 
 /** Turns vanilla vertices into triangle records. A vertex is complete only once the next one starts or the batch ends. */
@@ -142,10 +143,11 @@ internal class FeatureSink : VertexConsumer {
         val st = checkNotNull(stream)
         val target = if (m.isOpaque(alpha)) st.opaque else st.nonOpaque
         val em = glow()
-        val emWord = if (em > 0f) TriangleRecord.packEmission(em) or ((st.builder.ownerOrdinal and 0xFFFF) shl 16) else 0
+        val emHalf = if (em > 0f) TriangleRecord.packEmission(em) else 0
+        val emWord = if (emHalf in 1..<0x7C00) emHalf or ((st.builder.ownerOrdinal and 0xFFFF) shl 16) else 0
         val lift = layersBelow(m) * SurfaceLayers.STEP
         val liftBits = if (lift != 0f) lift.toRawBits() else 0
-        target.add(shape, moved.translation(origin).mul(matrix), m.flags(alpha, em > 0f), ARGB.toABGR(color), emWord, liftBits)
+        target.add(shape, moved.translation(origin).mul(matrix), m.flags(alpha, emHalf in 1..<0x7C00), ARGB.toABGR(color), emWord, liftBits)
     }
 
     override fun addVertex(pose: Matrix4fc, x: Float, y: Float, z: Float): VertexConsumer {

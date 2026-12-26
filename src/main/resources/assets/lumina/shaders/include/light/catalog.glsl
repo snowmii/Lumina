@@ -25,10 +25,13 @@ const uint AT_BAKE_WORDS = 9u, AT_PATCH_WORDS = 2u, AT_SKY_TOTAL = 10u + 256u * 
 const uint AT_LONE = 1u << 4u, AT_HAS_PIXELS = 1u << 6u, AT_TILES_SHIFT = 7u, AT_TILES_MASK = 511u, AT_GENERATION_MASK = 0xfffu;
 
 float atF(uint word) { return uintBitsToFloat(at[word]); }
+const float AT_FLUX_EXPONENT = 0.8;
+
 float atCelestialPower(uint light) { return atF(at[AT_SKY] + light); }
 uint atQuadBase(uint quad) { return at[AT_QUADS] + quad * AT_QUAD_WORDS; }
 uint atSideBase(uint side) { return at[AT_SIDES] + side * AT_SIDE_WORDS; }
 float atLightFlux(uint lightBase) { return atF(lightBase + 5u); }
+float atTypicalFlux() { return pow(atF(AT_WEIGHT_TOTAL) / float(at[AT_COUNT]), 1.0 / AT_FLUX_EXPONENT); }
 float atQuadLevel(uint flags) { return unpackHalf2x16(flags).y; }
 uint atQuadTiles(uint flags) { return ((flags >> AT_TILES_SHIFT) & AT_TILES_MASK) + 1u; }
 uint atLightGeneration(uint lightBase) { return at[lightBase + 4u] & AT_GENERATION_MASK; }

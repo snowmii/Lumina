@@ -16,10 +16,10 @@ struct SceneHit {
     uint kind, geomIndex, primIndex, glassTexelPacked;
     vec2 bary;
     float t;
-    bool hasGlassTexel, dielectric, backFace;
+    bool hasGlassTexel, dielectric, backFace, glow;
 #ifdef PATH_CAMERA_PASS
     uint instanceId, reliefNormal;
-    bool isFeature, glow;
+    bool isFeature;
 #endif
 };
 
@@ -61,9 +61,9 @@ float blendThreshold(vec2 bary, float hitT) {
 
 SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inMedium, uint instanceMask) {
 #ifdef PATH_CAMERA_PASS
-    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false, 0u, NO_RELIEF_NORMAL, false, false);
+    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false, false, 0u, NO_RELIEF_NORMAL, false);
 #else
-    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false);
+    SceneHit res = SceneHit(HIT_MISS, PATH_CODE_MISS, 0u, 0u, vec2(0.0), 0.0, false, false, false, false);
 #endif
     float dielectricT = -1.0;
     uint dielectricMeta = 0u;
@@ -121,13 +121,15 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
             float alpha = surfaceAlpha(rec, isFeature, bary);
             uint matFlags = isFeature ? featureMaterialFlags(flags) : 0u;
             if (layer == TRI_LAYER_BLENDED) {
+                bool unlit = (matFlags & GEOM_UNLIT) != 0u;
 #ifdef PATH_CAMERA_PASS
                 if (depthOnly || addsKnownLight(rec, matFlags)) {
                     if (alpha < (depthOnly ? CUTOUT_ALPHA : VISIBLE_ALPHA)) continue;
-                    if (!depthOnly && alpha <= GLASS_OPAQUE_ALPHA) meta = 8u;
+                    if (!depthOnly && (unlit || alpha <= GLASS_OPAQUE_ALPHA)) meta = 8u;
                 } else if (alpha <= blendThreshold(pcgHash(geomIndex) ^ prim)) continue;
 #else
-                if (alpha <= blendThreshold(bary, hitT)) continue;
+                if (alpha <= (unlit ? VISIBLE_ALPHA : blendThreshold(bary, hitT))) continue;
+                if (unlit) meta = 8u;
 #endif
             } else if (layer == 1u && alpha < FEATURE_OPAQUE_ALPHA) {
                 if (alpha < VISIBLE_ALPHA || (hasCommitted && hitT >= committedT)) continue;
@@ -166,9 +168,7 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
         res.t = rayQueryGetIntersectionTEXT(query, true);
         bool tracked = res.t == dielectricT && res.geomIndex == trackedGeom && res.primIndex == trackedPrim;
         res.dielectric = tracked && (dielectricMeta & 4u) != 0u;
-#ifdef PATH_CAMERA_PASS
         res.glow = tracked && (dielectricMeta & 8u) != 0u;
-#endif
         res.backFace = res.dielectric && (dielectricMeta & 1u) != 0u;
         if (res.dielectric && (dielectricMeta & 2u) != 0u) {
             GeometryInfo geom = geometry[res.geomIndex];

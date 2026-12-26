@@ -177,7 +177,7 @@ void main() {
                 uint view = debugView();
                 bool debugGridView = view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
                 if (sampledLights || debugGridView) {
-                    cell = tileCell(tileOf(s.position, s.geometricNormal, ctx.baseConeSpread), trainSlot);
+                    cell = tileCell(tileOf(s.position, s.geometricNormal, ctx.baseConeSpread), sampledLights);
                 }
                 trainSlot = trainSlot && cell != CELL_NONE;
                 vec3 outColor = glow + r.throughput * s.emission;
@@ -237,10 +237,8 @@ void main() {
                 shadowJob = packShadowJob(
                     pixel, shadow.origin, shadow.reach, shadow.unshadowed,
                     shadow.inMedium, shadow.inWater, shadow.distant,
-                    teachIrr, shadow.listHit, shadow.listIsListed, shadow.listUnlistedTrain,
-                    shadow.listSlot, shadow.cell, shadow.packedLight,
-                    (teachIrr || shadow.listHit) ? shadow.taught : vec3(0.0),
-                    shadow.listHit ? shadow.listRatio : 0.0
+                    teachIrr, shadow.teachesList, shadow.listed,
+                    shadow.listSlot, shadow.cell, shadow.packedLight, shadow.taught, shadow.listRatio, shadow.searchRatio
                 );
                 emitShadow = true;
             }

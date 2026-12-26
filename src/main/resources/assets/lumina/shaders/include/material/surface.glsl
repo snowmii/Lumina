@@ -129,6 +129,11 @@ Surface decodeSurface(
         thin && !pack.conductor ? (pack.subsurface > 0.0 ? pack.subsurface : THIN_SHEET_TRANSMISSION) : 0.0
     );
 
+    if ((matFlags & GEOM_UNLIT) != 0u) {
+        mat.diffuseAlbedo = vec3(0.0);
+        mat.specularF0 = vec3(0.0);
+    }
+
     float rainW = float((uint(samplingInfo.x) >> 16u) & 255u) * (1.0 / 255.0);
     if (matTex == 0u && !submerged && rainW > 0.0) {
         float facing = geomN.y >= 0.0 ? mix(0.3, 1.0, geomN.y) : 0.3 * (1.0 + geomN.y);

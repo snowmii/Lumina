@@ -1,5 +1,6 @@
 package me.snowmii.lumina.scene
 
+import it.unimi.dsi.fastutil.ints.IntArrayList
 import me.snowmii.lumina.scene.terrain.AtlasOpacityRegistry
 import me.snowmii.lumina.scene.terrain.OpacityIndices
 import java.nio.ByteBuffer
@@ -73,10 +74,10 @@ class MeshBucketBuilder {
     internal fun collectEmitters(
         collector: EmitterCollector, feature: Boolean, ownerByOrdinal: ((Int) -> LightOwner?)? = null,
     ) {
-        collector.addRange(opaque.qVerts, opaque.qRecs, 0, 0, opaque.quadCount, true, feature, ownerByOrdinal)
-        collector.addRange(opaque.tVerts, opaque.tRecs, 0, 0, opaque.triCount, false, feature, ownerByOrdinal)
-        collector.addRange(nonOpaque.qVerts, nonOpaque.qRecs, 0, 0, nonOpaque.quadCount, true, feature, ownerByOrdinal)
-        collector.addRange(nonOpaque.tVerts, nonOpaque.tRecs, 0, 0, nonOpaque.triCount, false, feature, ownerByOrdinal)
+        if (!opaque.quadEmissive.isEmpty) collector.addIndices(opaque.qVerts, opaque.qRecs, opaque.quadEmissive, true, feature, ownerByOrdinal)
+        if (!opaque.triEmissive.isEmpty) collector.addIndices(opaque.tVerts, opaque.tRecs, opaque.triEmissive, false, feature, ownerByOrdinal)
+        if (!nonOpaque.quadEmissive.isEmpty) collector.addIndices(nonOpaque.qVerts, nonOpaque.qRecs, nonOpaque.quadEmissive, true, feature, ownerByOrdinal)
+        if (!nonOpaque.triEmissive.isEmpty) collector.addIndices(nonOpaque.tVerts, nonOpaque.tRecs, nonOpaque.triEmissive, false, feature, ownerByOrdinal)
     }
 
     fun writePositions(out: ByteBuffer) {
@@ -153,7 +154,7 @@ class MeshBucketBuilder {
                 lightLevel,
             )
             TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
-            TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
+            part.stampEmissiveQuad(base, ownerOrdinal)
         } else {
             addTriangleRaw(
                 part,
@@ -244,7 +245,7 @@ class MeshBucketBuilder {
                 emission,
             )
             TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
-            TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
+            part.stampEmissiveQuad(base, ownerOrdinal)
         } else {
             addFeatureTri(part, verts, 0, 3, 6, uvs, 0, 2, 4, dx, dy, dz, packedFlags, packedTint, emission)
             addFeatureTri(part, verts, 6, 9, 0, uvs, 4, 6, 0, dx, dy, dz, packedFlags, packedTint, emission)
@@ -321,7 +322,7 @@ class MeshBucketBuilder {
             lightLevel,
         )
         TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
-        TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
+        part.stampEmissiveTri(base, ownerOrdinal)
     }
 
     private fun addFeatureTri(
@@ -358,7 +359,7 @@ class MeshBucketBuilder {
             em,
         )
         TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
-        TriangleRecord.setEmitterOrdinal(part.recs, base, ownerOrdinal)
+        part.stampEmissiveTri(base, ownerOrdinal)
     }
 
     private fun isPlanarParallelogram(v: FloatArray, uv: FloatArray): Boolean {
@@ -377,11 +378,29 @@ class MeshBucketBuilder {
         var tVerts = FloatArray(0)
         var tRecs = IntArray(0)
         var triCount = 0
+        val quadEmissive = IntArrayList()
+        val triEmissive = IntArrayList()
         var recs: IntArray = qRecs
         val isEmpty: Boolean get() = quadCount + triCount == 0
 
         fun clear() {
-            quadCount = 0; triCount = 0
+            quadCount = 0; triCount = 0; quadEmissive.clear(); triEmissive.clear()
+        }
+
+        fun stampEmissiveQuad(base: Int, ownerOrdinal: Int) {
+            val emHalf = qRecs[base + TriangleRecord.EMISSION_WORD]
+            if (emHalf in 1..<0x7C00) {
+                if (ownerOrdinal != 0) TriangleRecord.setEmitterOrdinal(qRecs, base, ownerOrdinal)
+                quadEmissive.add(quadCount - 1)
+            }
+        }
+
+        fun stampEmissiveTri(base: Int, ownerOrdinal: Int) {
+            val emHalf = tRecs[base + TriangleRecord.EMISSION_WORD]
+            if (emHalf in 1..<0x7C00) {
+                if (ownerOrdinal != 0) TriangleRecord.setEmitterOrdinal(tRecs, base, ownerOrdinal)
+                triEmissive.add(triCount - 1)
+            }
         }
 
         fun allocQuad(v: FloatArray, dx: Float, dy: Float, dz: Float): Int {
@@ -440,37 +459,43 @@ class MeshBucketBuilder {
 
         fun appendFrom(other: Part, ownerOrdinalOverride: Int) {
             if (other.quadCount > 0) {
+                val baseQuad = quadCount
                 val addV = other.quadCount * 18
                 val addR = other.quadCount * TriangleRecord.INTS
-                val vb = quadCount * 18
-                val rb = quadCount * TriangleRecord.INTS
+                val vb = baseQuad * 18
+                val rb = baseQuad * TriangleRecord.INTS
                 if (qVerts.size < vb + addV) qVerts = qVerts.copyOf(maxOf(vb + addV, qVerts.size * 2, 18 * 16))
                 if (qRecs.size < rb + addR) qRecs = qRecs.copyOf(maxOf(rb + addR, qRecs.size * 2, TriangleRecord.INTS * 16))
                 other.qVerts.copyInto(qVerts, vb, 0, addV)
                 other.qRecs.copyInto(qRecs, rb, 0, addR)
-                for (i in 0..<other.quadCount) {
-                    val rec = rb + i * TriangleRecord.INTS
+                for (i in 0..<other.quadEmissive.size) {
+                    val dstIdx = baseQuad + other.quadEmissive.getInt(i)
+                    val rec = dstIdx * TriangleRecord.INTS
                     if ((qRecs[rec + TriangleRecord.EMISSION_WORD] ushr 16) != 0) {
                         TriangleRecord.setEmitterOrdinal(qRecs, rec, ownerOrdinalOverride)
                     }
+                    quadEmissive.add(dstIdx)
                 }
                 quadCount += other.quadCount
                 recs = qRecs
             }
             if (other.triCount > 0) {
+                val baseTri = triCount
                 val addV = other.triCount * 9
                 val addR = other.triCount * TriangleRecord.INTS
-                val vb = triCount * 9
-                val rb = triCount * TriangleRecord.INTS
+                val vb = baseTri * 9
+                val rb = baseTri * TriangleRecord.INTS
                 if (tVerts.size < vb + addV) tVerts = tVerts.copyOf(maxOf(vb + addV, tVerts.size * 2, 9 * 16))
                 if (tRecs.size < rb + addR) tRecs = tRecs.copyOf(maxOf(rb + addR, tRecs.size * 2, TriangleRecord.INTS * 16))
                 other.tVerts.copyInto(tVerts, vb, 0, addV)
                 other.tRecs.copyInto(tRecs, rb, 0, addR)
-                for (i in 0..<other.triCount) {
-                    val rec = rb + i * TriangleRecord.INTS
+                for (i in 0..<other.triEmissive.size) {
+                    val dstIdx = baseTri + other.triEmissive.getInt(i)
+                    val rec = dstIdx * TriangleRecord.INTS
                     if ((tRecs[rec + TriangleRecord.EMISSION_WORD] ushr 16) != 0) {
                         TriangleRecord.setEmitterOrdinal(tRecs, rec, ownerOrdinalOverride)
                     }
+                    triEmissive.add(dstIdx)
                 }
                 triCount += other.triCount
                 recs = tRecs

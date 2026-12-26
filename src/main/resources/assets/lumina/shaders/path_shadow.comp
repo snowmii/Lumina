@@ -49,22 +49,15 @@ void main() {
 
     uint flags = w1.w;
     bool hasIrrTeach = (flags & SHADOW_HAS_IRR_TEACH) != 0u;
-    bool hasListHit = (flags & SHADOW_HAS_LIST_HIT) != 0u;
-    if (hasIrrTeach || hasListHit) {
+    bool teachesList = (flags & SHADOW_TEACHES_LIST) != 0u;
+    if (hasIrrTeach || teachesList) {
         uint cell = flags >> SHADOW_CELL_SHIFT;
         vec3 taught = unpackRgb8e8(w2.y) * trans;
         if (hasIrrTeach && finiteVec3(taught)) stageIrradiance(cell, taught);
-        if (hasListHit && finiteVec3(taught)) {
-            float taughtY = luminance(taught);
-            float listRatio = unpackHalf2x16(w2.z).x;
+        if (teachesList && finiteVec3(taught)) {
+            vec2 seen = luminance(taught) * unpackHalf2x16(w2.z);
             stageShadowHit(
-                cell,
-                (flags & SHADOW_LIST_IS_LISTED) != 0u,
-                (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK,
-                w2.x,
-                (flags & SHADOW_LIST_UNLISTED_TRAIN) != 0u,
-                taughtY * listRatio,
-                taughtY
+                cell, (flags & SHADOW_IS_LISTED) != 0u, (flags >> SHADOW_LIST_SLOT_SHIFT) & SHADOW_LIST_SLOT_MASK, w2.x, seen.x, seen.y
             );
         }
     }

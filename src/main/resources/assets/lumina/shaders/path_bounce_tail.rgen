@@ -14,7 +14,7 @@ vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPd
     vec3 sun = sunRadiance(dir);
     vec3 moon = moonRadiance(dir);
     bool mis = neeEnabled && bsdfPdf > 0.0;
-    bool teaching = teach.cell != CELL_NONE;
+    bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
     if (!mis && !teaching) return env + sun + moon;
 
     float cPower = atTotalCelestialPower();
@@ -33,8 +33,7 @@ vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPd
         float lightPdf = mis
             ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
             : 0.0;
-        bool luckyDisc = i == 1u && !mis;
-        if (teaching && !luckyDisc) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light), mis, bsdfPdf);
+        if (teaching) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light));
         result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
     }
     return result;
@@ -55,27 +54,21 @@ void main() {
     bool seenByPixel = pixel != NO_PIXEL;
     uint stateBits = w2.x;
     int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
-    int diffuseEvents = int((stateBits >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK);
-    bool hasTeach = (stateBits & CONT_TEACH_BOUNCE) != 0u;
-    vec2 tpZCone = unpackHalf2x16(w1.z);
-    uint lightCell = (stateBits & CONT_HAS_LIGHT_CELL) != 0u ? (stateBits >> CONT_CELL_SHIFT) : CELL_NONE;
-    bool hasLightMis = (stateBits & CONT_LIGHT_MIS) != 0u;
-    uint lightLevel = (w2.z >> 16u) & 0xFFu;
-
-    PathRay r = PathRay(
-        uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), vec3(unpackHalf2x16(w1.y), tpZCone.x),
-        tpZCone.y, unpackHalf2x16(w2.w).x, unpackHalf2x16(w2.z).x,
-        hasLightMis ? uintBitsToFloat(w2.y) : 0.0,
-        (stateBits & CONT_IN_MEDIUM) != 0u,
-        w1.w, lightCell, lightLevel, startHop, diffuseEvents
-    );
-    TeachSample teach = hasTeach ? loadTeach(stride, (w2.w >> 16u) | ((w2.z >> 24u) << 16u)) : noTeach();
+    PathRay r = loadPathRay(w0, w1, w2, startHop);
+    TeachSample teach = loadRayTeach(stride, w2);
     ShadingContext ctx = loadShadingContext(size);
     vec3 radiance = vec3(0.0);
 
+    float tMin = 0.0;
     for (;;) {
         bool lastHop = r.hop >= bounceLimit;
-        SceneHit hit = queryNearest(r.origin, r.dir, 0.0, r.remaining, r.inMedium, INSTANCE_MASK_BOUNCE);
+        SceneHit hit = queryNearest(r.origin, r.dir, tMin, r.remaining, r.inMedium, INSTANCE_MASK_BOUNCE);
+        if (hit.glow) {
+            radiance += r.throughput * lightPassedThrough(r, teach, hit);
+            tMin = uintBitsToFloat(floatBitsToUint(hit.t) + 1u);
+            continue;
+        }
+        tMin = 0.0;
         if (hit.kind != HIT_TRIANGLE) {
             radiance += r.throughput * weightedSky(r.lightCell, r.lightLevel, r.origin, r.dir, r.bsdfPdf, teach);
             break;
@@ -128,23 +121,7 @@ void main() {
             r.throughput *= wt;
             if (teach.cell != CELL_NONE) teach.trans *= wt;
         }
-        if (dot(emission, emission) > 0.0) {
-            bool mis = neeEnabled && r.bsdfPdf > 0.0;
-            uint light = AT_NONE;
-            float dirPdf = 0.0;
-            bool aimed = mis || (teach.cell != CELL_NONE && teach.pdf > 0.0);
-            float lPdf = aimed ? hitLightPdf(
-                r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin,
-                light, dirPdf
-            ) : 0.0;
-            if (!mis) lPdf = 0.0;
-            if (aimed && light == AT_NONE) {
-                emission = vec3(0.0);
-            } else if (teach.cell != CELL_NONE) {
-                teachLight(teach, emission, lPdf, dirPdf, light, light == AT_NONE ? 0u : packCellLightId(light), mis, r.bsdfPdf);
-            }
-            if (mis) emission *= r.bsdfPdf / (r.bsdfPdf + lPdf);
-        }
+        emission = weightedEmission(r, teach, geom, hit, emission, 1.0);
         radiance += r.throughput * emission;
         if ((lastHop && !irradianceCache) || r.remaining - hit.t <= RAY_ORIGIN_EPSILON) break;
 

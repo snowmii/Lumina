@@ -4,14 +4,12 @@
 #include "light/cells.glsl"
 
 const uint CELL_LIGHTS = 16u;
-const uint CELL_DISCOVER_LIGHTS = 8u;
 const uint CELL_LIST_SLOT_NONE = 0xFFFFFFFFu;
 const uint CELL_READ_VECS = 4u;
 const uint CELL_ID_MASK = 0xFFFFFu;
 const uint CELL_GEN_SHIFT = 20u;
 const uint CELL_PROB_SHIFT = 20u;
 const uint CELL_PROB_SCALE = 4095u;
-const float LIST_MAX_N = 1024.0;
 
 layout(std430, set = 0, binding = 23) buffer WorldGrid {
     uvec4 dirtyDispatchArgs;
@@ -23,29 +21,29 @@ layout(std430, set = 0, binding = 23) buffer WorldGrid {
     uint dirtyCells[CELLS];
 
     uvec4 cellLightRead[CELLS * CELL_READ_VECS];
-    vec2 cellListMeta[CELLS];
+    float cellShare[CELLS];
 
     uint cellLightIds[CELLS * CELL_LIGHTS];
     float cellLightSecondMoment[CELLS * CELL_LIGHTS];
     float cellLightInertia[CELLS * CELL_LIGHTS];
-    vec2 cellUnlisted[CELLS];
+    vec2 cellTurnedAway[CELLS];
 
     float stageListedSum[CELLS * CELL_LIGHTS];
     uint stageListedTries[CELLS * CELL_LIGHTS];
-    uint stageDiscoverIds[CELLS * CELL_DISCOVER_LIGHTS];
-    float stageDiscoverSum[CELLS * CELL_DISCOVER_LIGHTS];
-    uint stageDiscoverCount[CELLS * CELL_DISCOVER_LIGHTS];
-    float stageUnlistedSum[CELLS];
-    uint stageUnlistedTries[CELLS];
-    uint stageListSamples[CELLS];
+    uint stageFoundIds[CELLS * CELL_LIGHTS];
+    float stageFoundSum[CELLS * CELL_LIGHTS];
+    float stageFoundExploredSum[CELLS * CELL_LIGHTS];
+    uint stageFoundCount[CELLS * CELL_LIGHTS];
+    float stageTurnedAwaySum[CELLS];
+    uint stageExploreTries[CELLS];
 };
 
 bool listKnown(uint cell) {
-    return cell != CELL_NONE && cellListMeta[cell].y > 0.0;
+    return cell != CELL_NONE && cellLightRead[cell * CELL_READ_VECS].x != 0u;
 }
 
 float cellListShare(uint cell) {
-    return cell != CELL_NONE ? cellListMeta[cell].x : 0.0;
+    return cell != CELL_NONE ? cellShare[cell] : 0.0;
 }
 
 float cellListPdf(uint cell, uint light, out uint slot) {
@@ -116,15 +114,6 @@ void markCellDirty(uint cell) {
     }
 }
 
-void countListSample(uint cell) {
-    if (cell == CELL_NONE) return;
-    uint count = electedKeyCount(cell);
-    if (count > 0u) {
-        atomicAdd(stageListSamples[cell], count);
-        markCellDirty(cell);
-    }
-}
-
 void stageListedLightTry(uint cell, uint slot) {
     if (cell == CELL_NONE || slot >= CELL_LIGHTS) return;
     uint idx = cell * CELL_LIGHTS + slot;
@@ -142,44 +131,31 @@ void stageListedLightHit(uint cell, uint slot, float y) {
     markCellDirty(cell);
 }
 
-void stageDiscoverLight(uint cell, uint packedId, float y) {
-    float squared = y * y;
-    if (cell == CELL_NONE || packedId == 0u || !(squared > 0.0) || isinf(squared)) return;
-    uint base = cell * CELL_DISCOVER_LIGHTS;
-    for (uint i = 0u; i < CELL_DISCOVER_LIGHTS; ++i) {
-        uint cur = stageDiscoverIds[base + i];
-        if (cur == 0u) cur = atomicCompSwap(stageDiscoverIds[base + i], 0u, packedId);
+void stageFoundLight(uint cell, uint packedId, float y, float exploredY) {
+    float squared = y * y, exploredSquared = exploredY * exploredY;
+    if (cell == CELL_NONE || packedId == 0u || !(squared > 0.0) || isinf(squared) || isinf(exploredSquared)) return;
+    markCellDirty(cell);
+    uint base = cell * CELL_LIGHTS;
+    for (uint i = 0u; i < CELL_LIGHTS; ++i) {
+        uint cur = stageFoundIds[base + i];
+        if (cur == 0u) cur = atomicCompSwap(stageFoundIds[base + i], 0u, packedId);
         if (cur == 0u || cur == packedId) {
-            atomicAdd(stageDiscoverSum[base + i], squared);
-            atomicAdd(stageDiscoverCount[base + i], 1u);
-            markCellDirty(cell);
+            atomicAdd(stageFoundSum[base + i], squared);
+            if (exploredSquared > 0.0) atomicAdd(stageFoundExploredSum[base + i], exploredSquared);
+            atomicAdd(stageFoundCount[base + i], 1u);
             return;
         }
     }
+    atomicAdd(stageTurnedAwaySum[cell], exploredSquared);
 }
 
-void stageUnlistedTry(uint cell) {
+void stageExploreTry(uint cell) {
     if (cell == CELL_NONE) return;
     uint count = electedKeyCount(cell);
     if (count > 0u) {
-        atomicAdd(stageUnlistedTries[cell], count);
+        atomicAdd(stageExploreTries[cell], count);
         markCellDirty(cell);
     }
-}
-
-void stageUnlistedHit(uint cell, float y) {
-    float squared = y * y;
-    if (cell == CELL_NONE || !(squared > 0.0) || isinf(squared)) return;
-    atomicAdd(stageUnlistedSum[cell], squared);
-    markCellDirty(cell);
-}
-
-float listExploreFloor() {
-    return globalDiscoveryFloor();
-}
-
-float listMaxInertia() {
-    return 1.0 / (listExploreFloor() * listExploreFloor());
 }
 
 void touchCell(uint cell) {
@@ -239,13 +215,9 @@ uint tileCell(SurfaceTile tile, bool insert) {
     return before;
 }
 
-void stageShadowHit(uint cell, bool listed, uint slot, uint packedLight, bool trainsUnlisted, float listY, float taughtY) {
-    if (listed) {
-        stageListedLightHit(cell, slot, listY);
-        return;
-    }
-    stageDiscoverLight(cell, packedLight, listY);
-    if (trainsUnlisted) stageUnlistedHit(cell, taughtY * (1.0 - cellListShare(cell)));
+void stageShadowHit(uint cell, bool listed, uint slot, uint packedLight, float y, float exploredY) {
+    if (listed) stageListedLightHit(cell, slot, y);
+    else stageFoundLight(cell, packedLight, y, exploredY);
 }
 
 #endif

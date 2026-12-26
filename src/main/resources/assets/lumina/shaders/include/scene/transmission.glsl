@@ -184,7 +184,7 @@ vec3 shadowTransmittance(
                 vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
                 vec4 c = featureColor(rec, mf, featureUv(mf, uv));
                 if (blends(flags)) {
-                    trans *= 1.0 - c.a;
+                    if ((mf & GEOM_UNLIT) == 0u) trans *= 1.0 - c.a;
                 } else if ((flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
                     if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
                 } else if (c.a >= cutoutAlpha(mf)) {

@@ -27,7 +27,7 @@ vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPd
     vec3 sun = sunRadiance(dir);
     vec3 moon = moonRadiance(dir);
     bool mis = neeEnabled && bsdfPdf > 0.0;
-    bool teaching = teach.cell != CELL_NONE;
+    bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
     if (!mis && !teaching) return env + sun + moon;
 
     float cPower = atTotalCelestialPower();
@@ -46,8 +46,7 @@ vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPd
         float lightPdf = mis
             ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
             : 0.0;
-        bool luckyDisc = i == 1u && !mis;
-        if (teaching && !luckyDisc) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light), mis, bsdfPdf);
+        if (teaching) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light));
         result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
     }
     return result;
@@ -64,6 +63,7 @@ void main() {
 
     bool irradianceCache = irradianceCacheEnabled();
     SceneHit hit;
+    vec3 passedLight = vec3(0.0);
     bool likelyCacheEnd = false;
     {
         uvec4 w0 = primaryHits4[base];
@@ -75,7 +75,11 @@ void main() {
         float remaining = unpackHalf2x16(w2.z).x;
         STEP_LAP(STEP_LOAD);
 
-        hit = queryNearest(rayOrigin, rayDir, 0.0, remaining, (stateBits & CONT_IN_MEDIUM) != 0u, INSTANCE_MASK_BOUNCE);
+        for (float tMin = 0.0;; tMin = uintBitsToFloat(floatBitsToUint(hit.t) + 1u)) {
+            hit = queryNearest(rayOrigin, rayDir, tMin, remaining, (stateBits & CONT_IN_MEDIUM) != 0u, INSTANCE_MASK_BOUNCE);
+            if (!hit.glow) break;
+            passedLight += lightPassedThrough(loadPathRay(w0, w1, w2, hop), loadRayTeach(stride, w2), hit);
+        }
         STEP_LAP(STEP_TRACE);
 
         if ((stateBits & CONT_TRACK_SPECULAR) != 0u) {
@@ -115,28 +119,11 @@ void main() {
     bool seenByPixel = pixel != NO_PIXEL;
     uint stateBits = w2.x;
     int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
-    int diffuseEvents = int((stateBits >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK);
     bool primarySurface = (stateBits & CONT_PRIMARY_SURFACE) != 0u;
-    bool hasTeach = (stateBits & CONT_TEACH_BOUNCE) != 0u;
     bool lastHop = hop >= bounceLimit;
-    vec2 tpZCone = unpackHalf2x16(w1.z);
-    float coneSpread = unpackHalf2x16(w2.w).x;
-    uint lightCell = (stateBits & CONT_HAS_LIGHT_CELL) != 0u ? (stateBits >> CONT_CELL_SHIFT) : CELL_NONE;
-
-    bool hasLightMis = (stateBits & CONT_LIGHT_MIS) != 0u;
-    uint lightLevel = (w2.z >> 16u) & 0xFFu;
-
-    PathRay r = PathRay(
-        uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), vec3(unpackHalf2x16(w1.y), tpZCone.x),
-        tpZCone.y, coneSpread, unpackHalf2x16(w2.z).x,
-        hasLightMis ? uintBitsToFloat(w2.y) : 0.0,
-        (stateBits & CONT_IN_MEDIUM) != 0u,
-        w1.w, lightCell, lightLevel, hop, diffuseEvents
-    );
-
-    TeachSample teach = hasTeach ? loadTeach(stride, (w2.w >> 16u) | ((w2.z >> 24u) << 16u)) : noTeach();
-
-    vec3 radiance = vec3(0.0);
+    PathRay r = loadPathRay(w0, w1, w2, hop);
+    TeachSample teach = loadRayTeach(stride, w2);
+    vec3 radiance = r.throughput * passedLight;
     PATH_NOTE(uint pathEnd = PATH_END_BOUNCE_LIMIT);
     PATH_NOTE(uvec4 pathEvents = uvec4(0u));
 
@@ -223,26 +210,7 @@ void main() {
                     r.throughput *= wt;
                     if (teach.cell != CELL_NONE) teach.trans *= wt;
                 }
-                if (dot(emission, emission) > 0.0) {
-                    bool mis = neeEnabled && r.bsdfPdf > 0.0;
-                    uint light = AT_NONE;
-                    float dirPdf = 0.0;
-                    bool aimed = mis || (teach.cell != CELL_NONE && teach.pdf > 0.0);
-                    float lPdf = aimed ? hitLightPdf(
-                        r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin,
-                        light, dirPdf
-                    ) : 0.0;
-                    if (!mis) lPdf = 0.0;
-                    if (aimed && light == AT_NONE) {
-                        emission = vec3(0.0);
-                    } else if (teach.cell != CELL_NONE) {
-                        teachLight(
-                            teach, emission, lPdf, dirPdf, light,
-                            light == AT_NONE ? 0u : packCellLightId(light), mis, r.bsdfPdf
-                        );
-                    }
-                    if (mis) emission *= r.bsdfPdf / (r.bsdfPdf + lPdf);
-                }
+                emission = weightedEmission(r, teach, geom, hit, emission, 1.0);
                 radiance += r.throughput * emission;
                 STEP_LAP(STEP_HIT_WEIGHT);
 
@@ -342,17 +310,15 @@ void main() {
             if (any(notEqual(trans, vec3(0.0)))) {
                 if (teachIrr) {
                     stageIrradiance(nextTeach.cell, shadow.taught * trans);
-                } else if (teach.cell != CELL_NONE) {
+                } else if (teach.cell != CELL_NONE && preDiff < diffuseBounceLimit(totalBounceLimit())) {
                     stageIrradiance(teach.cell, teach.trans * PI * shadow.reflected * trans);
                 }
-                if (shadow.listHit) {
-                    vec3 listHitIrr = shadow.listIrr * trans;
-                    if (finiteVec3(listHitIrr)) {
-                        stageShadowHit(
-                            cell, shadow.listIsListed, shadow.listSlot, shadow.packedLight, shadow.listUnlistedTrain,
-                            luminance(listHitIrr), luminance(shadow.taught * trans)
-                        );
-                    }
+                vec3 taught = shadow.taught * trans;
+                if (shadow.teachesList && finiteVec3(taught)) {
+                    float seen = luminance(taught);
+                    stageShadowHit(
+                        cell, shadow.listed, shadow.listSlot, shadow.packedLight, seen * shadow.listRatio, seen * shadow.searchRatio
+                    );
                 }
                 STEP_LAP(STEP_SHADOW_TRAIN);
                 if (!teachOnly) radiance += shadow.unshadowed * trans;
