@@ -33,6 +33,7 @@ import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
 import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
+import me.snowmii.lumina.vk.memory.GpuBufferPool
 import me.snowmii.lumina.vk.memory.UploadArenas
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
@@ -63,21 +64,52 @@ internal class FeatureScene(
     private val blasManager: StaticBlasManager,
     private val textures: BindlessTextureRegistry,
 ) : AutoCloseable {
+    /** A capture that is out of date when one of its [textures] changes or an [awaited] one is ready. */
+    internal open class TextureUser(var textures: IntOpenHashSet = EMPTY_INT_SET, var awaited: List<Any> = emptyList())
+
+    private class TextureUsers {
+        private val counts = Int2IntOpenHashMap()
+        var waiting = 0; private set
+
+        fun holds(index: Int) = counts.get(index) > 0
+
+        fun attach(user: TextureUser, used: IntOpenHashSet, awaited: List<Any>) {
+            release(user)
+            user.textures = used; user.awaited = awaited
+            val it = used.iterator()
+            while (it.hasNext()) counts.addTo(it.nextInt(), 1)
+            if (awaited.isNotEmpty()) waiting++
+        }
+
+        fun release(user: TextureUser) {
+            val it = user.textures.iterator()
+            while (it.hasNext()) counts.addTo(it.nextInt(), -1)
+            if (user.awaited.isNotEmpty()) waiting--
+            user.textures = EMPTY_INT_SET; user.awaited = emptyList()
+        }
+
+        fun clear() {
+            counts.clear(); waiting = 0
+        }
+    }
+
     internal class PendingStillMesh(
         val slot: StillSlot,
         val key: Long,
         val isEntity: Boolean,
         val mesh: MeshBucket,
         val emitters: SectionEmitters,
-        val usedTextures: IntOpenHashSet,
-        val awaited: List<Any>,
+        usedTextures: IntOpenHashSet,
+        awaited: List<Any>,
         val includedEntities: List<CachedEntity>,
-    )
+    ) : TextureUser(usedTextures, awaited) {
+        private val drops = slot.drops
+        val isCurrent: Boolean get() = slot.drops == drops
+    }
 
-    internal open class StillSlot {
+    internal open class StillSlot : TextureUser() {
         var still: StaticBlas? = null
-        var textures: IntOpenHashSet = EMPTY_INT_SET
-        var awaited: List<Any> = emptyList()
+        var drops = 0
     }
 
     private class Section(var animated: List<BlockEntity>) : StillSlot() {
@@ -99,49 +131,61 @@ internal class FeatureScene(
         val mainHand: ItemKey?, val offHand: ItemKey?, val feet: ItemKey?, val legs: ItemKey?, val chest: ItemKey?, val headItem: ItemKey?,
     )
 
-    private class DynamicSlotCache {
-        var blas: CachedDynamicBlas? = null
-        var anchorX = 0
-        var anchorY = 0
-        var anchorZ = 0
-        var lightBase = 0
-        var mask = 0
-        var dirty = false
-        var nonEmpty = false
-        var hasSnapshot = false
+    /** What is captured this frame, and what the dynamic BLASes on the GPU were built from. */
+    private class StreamPair(val viewer: Boolean) {
+        var current = FeatureStream(posesOnGpu = true); private set
+        var built = FeatureStream(posesOnGpu = true); private set
 
-        fun matches(
-            srcMesh: MeshBucketBuilder?, prevMesh: MeshBucketBuilder?,
-            srcPosed: FeatureStream?, prevPosed: FeatureStream?, particlesOnly: Boolean,
-            ax: Int, ay: Int, az: Int, light: Int, m: Int,
-        ): Boolean {
-            if (blas == null || !hasSnapshot) return false
-            if (anchorX != ax || anchorY != ay || anchorZ != az || lightBase != light || mask != m) return false
-            if (particlesOnly) {
-                return srcPosed != null && prevPosed != null && prevPosed.particlesEqual(srcPosed)
+        fun swap() {
+            val captured = current
+            current = built; built = captured
+        }
+    }
+
+    private enum class SlotPart { MODELS, BLOCKS, PARTICLES }
+
+    private class DynamicSlot(val streams: StreamPair, val part: SlotPart) {
+        var blas: CachedDynamicBlas? = null
+        private var anchor = BlockPos.ZERO
+        private var lightBase = 0
+        private var mask = 0
+        var dirty = false
+
+        val triangleCount: Int
+            get() = streams.current.let {
+                when (part) {
+                    SlotPart.MODELS -> it.builder.triangleCount + (it.opaque.faces + it.nonOpaque.faces) * 2
+                    SlotPart.BLOCKS -> it.blocks.triangleCount
+                    SlotPart.PARTICLES -> it.particleCount * 2
+                }
             }
-            if (srcMesh != null && prevMesh != null && !prevMesh.contentEquals(srcMesh)) return false
-            if (srcPosed != null && prevPosed != null) {
-                if (!prevPosed.opaque.contentEquals(srcPosed.opaque)) return false
-                if (!prevPosed.nonOpaque.contentEquals(srcPosed.nonOpaque)) return false
+
+        private fun sameGeometry(): Boolean {
+            val now = streams.current
+            val built = streams.built
+            return when (part) {
+                SlotPart.MODELS -> built.builder.contentEquals(now.builder) &&
+                    built.opaque.contentEquals(now.opaque) && built.nonOpaque.contentEquals(now.nonOpaque)
+                SlotPart.BLOCKS -> built.blocks.contentEquals(now.blocks)
+                SlotPart.PARTICLES -> built.particlesEqual(now)
             }
-            return true
         }
 
-        fun recordMeta(ax: Int, ay: Int, az: Int, light: Int, m: Int) {
-            anchorX = ax; anchorY = ay; anchorZ = az; lightBase = light; mask = m; hasSnapshot = true
+        fun matches(anchor: BlockPos, lightBase: Int, mask: Int): Boolean =
+            blas != null && this.anchor == anchor && this.lightBase == lightBase && this.mask == mask && sameGeometry()
+
+        fun recordMeta(anchor: BlockPos, lightBase: Int, mask: Int) {
+            this.anchor = anchor; this.lightBase = lightBase; this.mask = mask
         }
     }
 
     private enum class EntityCacheState { PROBING_SUBTICK, PROBING_TICK, TICK_ANIMATED, TIME_CONSTANT, SUBTICK_ANIMATED }
 
-    private class CachedDynamicEntity {
+    private class CachedDynamicEntity : TextureUser() {
         val opaque = Placements()
         val nonOpaque = Placements()
         var builder: MeshBucketBuilder? = null
         var blocks: MeshBucketBuilder? = null
-        var textures: IntOpenHashSet = EMPTY_INT_SET
-        var awaited: List<Any> = emptyList()
         var state = EntityCacheState.PROBING_SUBTICK
         var entity: Entity? = null
         var seenFrame = 0
@@ -268,42 +312,43 @@ internal class FeatureScene(
     private val shapes = FeatureShapes()
     private val capture = FeatureCapture(textures, shapes)
     private val poser = FeaturePoser(context)
-    private var dynamicStream = FeatureStream(posesOnGpu = true)
-    private var prevDynamicStream = FeatureStream(posesOnGpu = true)
-    private var viewerStream = FeatureStream(posesOnGpu = true)
-    private var prevViewerStream = FeatureStream(posesOnGpu = true)
+    private val worldStreams = StreamPair(viewer = false)
+    private val viewerStreams = StreamPair(viewer = true)
+    private val dynamicStream get() = worldStreams.current
+    private val viewerStream get() = viewerStreams.current
     private val entityScratchStream = FeatureStream(posesOnGpu = true)
     private val stillStream = FeatureStream(posesOnGpu = false)
     private val probeStream0 = FeatureStream(posesOnGpu = false)
     private val probeStream1 = FeatureStream(posesOnGpu = false)
     private val emitterCollector = EmitterCollector()
     private var lastMovingLights: List<SurfaceLight> = emptyList()
-    private val dynamicSlots = Array(MAX_DYNAMIC_SLOTS) { DynamicSlotCache() }
+    private val dynamicSlots = listOf(
+        DynamicSlot(worldStreams, SlotPart.MODELS), DynamicSlot(worldStreams, SlotPart.BLOCKS),
+        DynamicSlot(viewerStreams, SlotPart.MODELS), DynamicSlot(viewerStreams, SlotPart.BLOCKS),
+        DynamicSlot(worldStreams, SlotPart.PARTICLES),
+    )
     private val activeHandles = ArrayList<DynamicBlasHandle>(MAX_DYNAMIC_SLOTS)
     private val unsealedDynamicRetires = ArrayList<CachedDynamicBlas>(MAX_DYNAMIC_SLOTS)
     private val queuedStillBlockEntities = Long2ObjectOpenHashMap<PendingStillMesh>()
+    private var stillInBuild: List<PendingStillMesh> = emptyList()
     private val owners = Long2ObjectOpenHashMap<List<BlockEntity>>()
     private val sections = Long2ObjectOpenHashMap<Section>()
     private val staticEntities = Long2ObjectOpenHashMap<EntitySection>()
     private val entitySectionById = Int2LongOpenHashMap().apply { defaultReturnValue(NO_SECTION) }
     private val animatedEntities = IntOpenHashSet()
     private val dynamicEntityCache = Int2ObjectOpenHashMap<CachedDynamicEntity>()
-    private val cachedEntityTextureRefs = Int2IntOpenHashMap()
-    private var cachedEntityAwaited = 0
+    private val entityTextures = TextureUsers()
     private val entityMutationVersions = Int2IntOpenHashMap()
     private var lastAnimatedPruneTick = Int.MIN_VALUE
     private val dirtyEntitySections = LongOpenHashSet()
-    private val stillTextureRefs = Int2IntOpenHashMap()
+    private val stillTextures = TextureUsers()
     private val stale = LongOpenHashSet()
     private val sectionsToRecheck = LongArrayList()
     private val pendingBlockEventSections = LongOpenHashSet()
     private var pendingBlockEventTick = Int.MIN_VALUE
-    private var awaitedSlots = 0
     private var entityFrame = 0
     private var lastFloatingTextMode = LuminaConfig.floatingTextMode
-    private var preparedAnchorX = 0
-    private var preparedAnchorY = 0
-    private var preparedAnchorZ = 0
+    private var preparedAnchor = BlockPos.ZERO
     private var preparedLightBase = 0
     private var preparedViewerMask = TerrainLayout.INSTANCE_MASK_VIEWER
 
@@ -359,60 +404,18 @@ internal class FeatureScene(
         }
     }
 
-    private fun releaseSlotMeta(slot: StillSlot) {
-        if (slot.textures.isNotEmpty()) {
-            val it = slot.textures.iterator()
-            while (it.hasNext()) {
-                val idx = it.nextInt()
-                if (stillTextureRefs.addTo(idx, -1) <= 1) stillTextureRefs.remove(idx)
-            }
-            slot.textures = EMPTY_INT_SET
-        }
-        if (slot.awaited.isNotEmpty()) {
-            awaitedSlots--
-            slot.awaited = emptyList()
-        }
-    }
-
     private fun dropSlot(slot: StillSlot, token: CompletionToken, removeLights: (() -> Unit)?) {
-        releaseSlotMeta(slot)
+        slot.drops++
+        stillTextures.release(slot)
         slot.still?.let {
             blasManager.retire(token, it); removeLights?.invoke(); slot.still = null; stillCount--; stillRevision++
             if (removeLights != null) stillTopologyRevision++
         }
     }
 
-    private fun releaseCachedEntityMeta(entry: CachedDynamicEntity) {
-        if (entry.textures.isNotEmpty()) {
-            val it = entry.textures.iterator()
-            while (it.hasNext()) {
-                val idx = it.nextInt()
-                if (cachedEntityTextureRefs.addTo(idx, -1) <= 1) cachedEntityTextureRefs.remove(idx)
-            }
-            entry.textures = EMPTY_INT_SET
-        }
-        if (entry.awaited.isNotEmpty()) {
-            cachedEntityAwaited--
-            entry.awaited = emptyList()
-        }
-    }
-
-    private fun attachCachedEntityMeta(entry: CachedDynamicEntity, stream: FeatureStream, awaited: List<Any>) {
-        releaseCachedEntityMeta(entry)
-        val used = collectStreamTextures(stream)
-        entry.textures = used
-        if (used.isNotEmpty()) {
-            val it = used.iterator()
-            while (it.hasNext()) cachedEntityTextureRefs.addTo(it.nextInt(), 1)
-        }
-        entry.awaited = awaited
-        if (awaited.isNotEmpty()) cachedEntityAwaited++
-    }
-
     private fun clearDynamicEntityCache() {
         dynamicEntityCache.clear()
-        cachedEntityTextureRefs.clear()
-        cachedEntityAwaited = 0
+        entityTextures.clear()
     }
 
     private fun collectStreamTextures(stream: FeatureStream): IntOpenHashSet {
@@ -451,7 +454,7 @@ internal class FeatureScene(
     ) {
         capture.beginFrame()
         val retired = textures.retireUnusedComposites { index ->
-            stillTextureRefs.get(index) > 0 || cachedEntityTextureRefs.get(index) > 0
+            stillTextures.holds(index) || entityTextures.holds(index) || stillOnTheWay().any { it.textures.contains(index) }
         }
         refreshTextures(if (retired.isEmpty()) changedTextures else changedTextures + retired)
         val tick = Minecraft.getInstance().gui.hud.guiTicks
@@ -460,7 +463,7 @@ internal class FeatureScene(
             pendingBlockEventSections.clear()
         }
         val recheck = nextSectionToRecheck(cameraPos)
-        classifyStaleBlockEntities(level, if (recheck != NO_SECTION && stale.add(recheck)) recheck else NO_SECTION)
+        classifyStaleBlockEntities(if (recheck != NO_SECTION && stale.add(recheck)) recheck else NO_SECTION)
 
         dynamicStream.clear(); viewerStream.clear()
         FrameInstrumentation.cpu("entities").use { captureEntities(level, cameraPos, anchor) }
@@ -486,44 +489,17 @@ internal class FeatureScene(
             preparedLightBase = lightSink.putMoving(emitters)
         }
         preparedViewerMask = if (LuminaConfig.selfMode == SelfMode.FULL) TerrainLayout.INSTANCE_MASK_OPAQUE else TerrainLayout.INSTANCE_MASK_VIEWER
-        preparedAnchorX = anchor.x; preparedAnchorY = anchor.y; preparedAnchorZ = anchor.z
+        preparedAnchor = anchor
 
-        var anyGpu = false
-        var anyRevisionChange = false
+        needsDynamicGpu = false
         FrameInstrumentation.cpu("dynamic-diff").use {
-            for (slotIdx in 0..<MAX_DYNAMIC_SLOTS) {
-                val slot = dynamicSlots[slotIdx]
-                val particlesOnly = slotIdx == PARTICLE_SLOT
-                val srcMesh = slotMesh(slotIdx, current = true)
-                val prevMesh = slotMesh(slotIdx, current = false)
-                val srcPosed = slotPosed(slotIdx, current = true)
-                val prevPosed = slotPosed(slotIdx, current = false)
-                val mask = slotMask(slotIdx)
-                val light = if (particlesOnly) 0 else preparedLightBase
-                val triCount = if (particlesOnly) {
-                    (srcPosed?.particleCount ?: 0) * 2
-                } else {
-                    (srcMesh?.triangleCount ?: 0) + (srcPosed?.let { (it.opaque.faces + it.nonOpaque.faces) * 2 } ?: 0)
-                }
-                slot.nonEmpty = triCount > 0
-                if (triCount == 0) {
-                    slot.dirty = slot.blas != null
-                    if (slot.dirty) anyRevisionChange = true
-                } else {
-                    val unchanged = slot.matches(
-                        srcMesh, prevMesh, srcPosed, prevPosed, particlesOnly,
-                        preparedAnchorX, preparedAnchorY, preparedAnchorZ, light, mask,
-                    )
-                    slot.dirty = !unchanged
-                    if (!unchanged) {
-                        anyGpu = true
-                        anyRevisionChange = true
-                    }
-                }
+            for (slot in dynamicSlots) {
+                val empty = slot.triangleCount == 0
+                slot.dirty = if (empty) slot.blas != null else !slot.matches(anchor, lightBaseOf(slot), maskOf(slot))
+                if (slot.dirty && !empty) needsDynamicGpu = true
             }
         }
-        needsDynamicGpu = anyGpu
-        if (anyRevisionChange) dynamicRevision++
+        if (dynamicSlots.any { it.dirty }) dynamicRevision++
     }
 
     /** A block entity can start to move with no word from the game, so the sections in sight are looked at again in turn, one per frame. */
@@ -535,7 +511,7 @@ internal class FeatureScene(
     }
 
     /** In the [recheck] section nothing goes from moving to still: its still mesh lands frames later, so it would blink. */
-    private fun classifyStaleBlockEntities(level: ClientLevel, recheck: Long = NO_SECTION) {
+    private fun classifyStaleBlockEntities(recheck: Long) {
         if (stale.isEmpty()) return
         val token = context.lastSubmittedToken()
         FrameInstrumentation.cpu("still-features").use {
@@ -579,9 +555,7 @@ internal class FeatureScene(
                     queuedStillBlockEntities.remove(key)
                     section.stillSnapshot = null
                     dropSlot(section, token) { lightSink.removeFeatureSection(key) }
-                    if (awaited.isNotEmpty()) {
-                        awaitedSlots++; section.awaited = awaited
-                    }
+                    stillTextures.attach(section, EMPTY_INT_SET, awaited)
                 } else {
                     val emitters = emitterCollector.collect(origin) {
                         stillStream.builder.collectEmitters(this, feature = true, stillStream::ownerAt)
@@ -607,8 +581,7 @@ internal class FeatureScene(
         }
     }
 
-    fun drainPendingStill(level: ClientLevel): List<PendingStillMesh> {
-        classifyStaleBlockEntities(level)
+    fun takeStillMeshes(): List<PendingStillMesh> {
         if (queuedStillBlockEntities.isEmpty() && dirtyEntitySections.isEmpty()) return emptyList()
         val token = context.lastSubmittedToken()
         val out = ArrayList<PendingStillMesh>(queuedStillBlockEntities.size + dirtyEntitySections.size)
@@ -642,43 +615,36 @@ internal class FeatureScene(
                 if (mesh.triangleCount == 0) {
                     dropSlot(section, token) { lightSink.removeEntitySection(key) }
                     for (c in included) c.inStillBlas = true
-                    if (awaited.isNotEmpty()) {
-                        awaitedSlots++; section.awaited = awaited
-                    }
+                    stillTextures.attach(section, EMPTY_INT_SET, awaited)
                 } else {
                     out += PendingStillMesh(section, key, true, mesh, emitters, collectUsedTextures(mesh), awaited, included)
                 }
             }
             dirtyEntitySections.clear()
         }
+        stillInBuild = out
         return out
     }
 
     fun landStillBatch(pending: List<PendingStillMesh>, blases: List<StaticBlas>) {
         val replaced = context.lastSubmittedToken()
+        stillInBuild = emptyList()
         for (i in pending.indices) {
             val item = pending[i]
             val blas = blases[i]
-            val liveSlot: StillSlot? = if (item.isEntity) staticEntities.get(item.key) else sections.get(item.key)
-            if (liveSlot !== item.slot) {
+            if (!item.isCurrent) {
                 blas.retired = true; blas.close()
                 continue
             }
+            val liveSlot = item.slot
             val hadPrev = liveSlot.still != null
-            releaseSlotMeta(liveSlot)
+            stillTextures.attach(liveSlot, item.textures, item.awaited)
             liveSlot.still?.let { blasManager.retire(replaced, it) }
             val lightBase = if (item.isEntity) lightSink.putEntitySection(item.key, item.emitters)
             else lightSink.putFeatureSection(item.key, item.emitters)
             blas.lightBase = lightBase
             blas.ownerKey = item.key
             liveSlot.still = blas
-            liveSlot.textures = item.usedTextures
-            if (item.usedTextures.isNotEmpty()) {
-                val tit = item.usedTextures.iterator()
-                while (tit.hasNext()) stillTextureRefs.addTo(tit.nextInt(), 1)
-            }
-            liveSlot.awaited = item.awaited
-            if (item.awaited.isNotEmpty()) awaitedSlots++
             for (c in item.includedEntities) c.inStillBlas = true
             if (!hadPrev) {
                 stillCount++
@@ -690,54 +656,32 @@ internal class FeatureScene(
 
     fun recordDynamic(cmd: VkCommandBuffer, arenas: UploadArenas): List<DynamicBlasHandle> {
         val requests = ArrayList<DynamicBuildRequest>(MAX_DYNAMIC_SLOTS)
-        val requestSlots = IntArray(MAX_DYNAMIC_SLOTS)
-        var reqCount = 0
+        val requestSlots = ArrayList<DynamicSlot>(MAX_DYNAMIC_SLOTS)
         var copiedDirect = false
-
-        var dynamicChanged = false
-        var viewerChanged = false
         FrameInstrumentation.cpu("feature-upload").use {
-            for (slotIdx in 0..<MAX_DYNAMIC_SLOTS) {
-                val slot = dynamicSlots[slotIdx]
+            for (slot in dynamicSlots) {
                 if (!slot.dirty) continue
-                val particlesOnly = slotIdx == PARTICLE_SLOT
-                if (slotIdx < 2 || particlesOnly) dynamicChanged = true else viewerChanged = true
-                if (!slot.nonEmpty) {
+                if (slot.triangleCount == 0) {
                     slot.blas?.let { unsealedDynamicRetires += it }
                     slot.blas = null
-                    slot.hasSnapshot = false
-                    slot.dirty = false
                     continue
                 }
-                val mask = slotMask(slotIdx)
-                val light = if (particlesOnly) 0 else preparedLightBase
-                val built = if (particlesOnly) {
-                    stageParticlesSlot(cmd, arenas, checkNotNull(slotPosed(slotIdx, current = true)), mask)
-                } else {
-                    val srcMesh = checkNotNull(slotMesh(slotIdx, current = true))
-                    val srcPosed = slotPosed(slotIdx, current = true)
-                    if (srcMesh.triangleCount > 0) copiedDirect = true
-                    stageDynamicSlot(cmd, arenas, srcMesh, srcPosed, light, mask)
+                val mask = maskOf(slot)
+                val light = lightBaseOf(slot)
+                val stream = slot.streams.current
+                val (item, records) = when (slot.part) {
+                    SlotPart.PARTICLES -> stageParticlesSlot(cmd, arenas, stream, mask)
+                    SlotPart.MODELS -> stageDynamicSlot(cmd, arenas, stream.builder, stream, light, mask)
+                    SlotPart.BLOCKS -> stageDynamicSlot(cmd, arenas, stream.blocks, null, light, mask)
                 }
-                if (built != null) {
-                    requests += DynamicBuildRequest(built.first, built.second)
-                    requestSlots[reqCount++] = slotIdx
-                    slot.recordMeta(preparedAnchorX, preparedAnchorY, preparedAnchorZ, light, mask)
-                }
-                slot.dirty = false
+                if (slot.part == SlotPart.BLOCKS || slot.part == SlotPart.MODELS && !stream.builder.isEmpty) copiedDirect = true
+                requests += DynamicBuildRequest(item, records)
+                requestSlots += slot
+                slot.recordMeta(preparedAnchor, light, mask)
             }
         }
-        if (dynamicChanged) {
-            val tmp = dynamicStream; dynamicStream = prevDynamicStream; prevDynamicStream = tmp
-            if (!dynamicSlots[0].nonEmpty) dynamicSlots[0].hasSnapshot = false
-            if (!dynamicSlots[1].nonEmpty) dynamicSlots[1].hasSnapshot = false
-            if (!dynamicSlots[PARTICLE_SLOT].nonEmpty) dynamicSlots[PARTICLE_SLOT].hasSnapshot = false
-        }
-        if (viewerChanged) {
-            val tmp = viewerStream; viewerStream = prevViewerStream; prevViewerStream = tmp
-            if (!dynamicSlots[2].nonEmpty) dynamicSlots[2].hasSnapshot = false
-            if (!dynamicSlots[3].nonEmpty) dynamicSlots[3].hasSnapshot = false
-        }
+        for (streams in listOf(worldStreams, viewerStreams)) if (dynamicSlots.any { it.dirty && it.streams === streams }) streams.swap()
+        dynamicSlots.forEach { it.dirty = false }
 
         if (requests.isNotEmpty()) {
             if (poser.hasWork) {
@@ -748,10 +692,9 @@ internal class FeatureScene(
             val builtBlases = FrameInstrumentation.gpu(cmd, "feature-blas").use {
                 blasManager.buildDynamicBatch(cmd, arenas, requests)
             }
-            for (i in 0..<reqCount) {
-                val slot = dynamicSlots[requestSlots[i]]
+            for ((slot, blas) in requestSlots.zip(builtBlases)) {
                 slot.blas?.let { unsealedDynamicRetires += it }
-                slot.blas = builtBlases[i]
+                slot.blas = blas
             }
         }
         return activeDynamicHandles()
@@ -763,69 +706,23 @@ internal class FeatureScene(
         return activeHandles
     }
 
-    private fun slotMesh(slotIdx: Int, current: Boolean): MeshBucketBuilder? = when (slotIdx) {
-        0 -> if (current) dynamicStream.builder else prevDynamicStream.builder
-        1 -> if (current) dynamicStream.blocks else prevDynamicStream.blocks
-        2 -> if (current) viewerStream.builder else prevViewerStream.builder
-        3 -> if (current) viewerStream.blocks else prevViewerStream.blocks
-        else -> null
-    }
+    private fun maskOf(slot: DynamicSlot): Int = if (slot.streams.viewer) preparedViewerMask else TerrainLayout.INSTANCE_MASK_OPAQUE
 
-    private fun slotPosed(slotIdx: Int, current: Boolean): FeatureStream? = when (slotIdx) {
-        0, PARTICLE_SLOT -> if (current) dynamicStream else prevDynamicStream
-        2 -> if (current) viewerStream else prevViewerStream
-        else -> null
-    }
+    private fun lightBaseOf(slot: DynamicSlot): Int = if (slot.part == SlotPart.PARTICLES) 0 else preparedLightBase
 
-    private fun slotMask(slotIdx: Int): Int = when (slotIdx) {
-        2, 3 -> preparedViewerMask
-        else -> TerrainLayout.INSTANCE_MASK_OPAQUE
-    }
+    private fun stillOnTheWay() = queuedStillBlockEntities.values.asSequence() + stillInBuild
 
     private fun refreshTextures(changed: IntArray) {
+        fun redrawn(user: TextureUser) = changed.any { user.textures.contains(it) }
+        fun outdated(user: TextureUser) = redrawn(user) || user.awaited.any(textures::isCompositeReady)
         if (changed.isNotEmpty()) capture.forgetTextures(changed)
-        if ((changed.isNotEmpty() || cachedEntityAwaited > 0) && !dynamicEntityCache.isEmpty()) {
-            val dit = dynamicEntityCache.int2ObjectEntrySet().fastIterator()
-            while (dit.hasNext()) {
-                val entry = dit.next().value
-                var hit = false
-                if (changed.isNotEmpty() && !entry.textures.isEmpty()) {
-                    for (idx in changed) if (entry.textures.contains(idx)) {
-                        hit = true; break
-                    }
-                }
-                if (!hit && entry.awaited.isNotEmpty()) {
-                    for (a in entry.awaited) if (textures.isCompositeReady(a)) {
-                        hit = true; break
-                    }
-                }
-                if (hit) {
-                    releaseCachedEntityMeta(entry)
-                    dit.remove()
-                }
-            }
+        if (changed.isNotEmpty() || entityTextures.waiting > 0) {
+            dynamicEntityCache.values.removeIf { entry -> outdated(entry).also { if (it) entityTextures.release(entry) } }
         }
-        if (changed.isEmpty() && awaitedSlots <= 0) return
-        fun check(map: Long2ObjectOpenHashMap<out StillSlot>, dirty: LongOpenHashSet) {
-            val it = map.long2ObjectEntrySet().fastIterator()
-            while (it.hasNext()) {
-                val e = it.next()
-                val s = e.value
-                var hit = false
-                if (changed.isNotEmpty() && !s.textures.isEmpty()) {
-                    for (idx in changed) if (s.textures.contains(idx)) {
-                        hit = true; break
-                    }
-                }
-                if (!hit && s.awaited.isNotEmpty()) {
-                    for (a in s.awaited) if (textures.isCompositeReady(a)) {
-                        hit = true; break
-                    }
-                }
-                if (hit) dirty.add(e.longKey)
-            }
-        }
-        check(sections, stale); check(staticEntities, dirtyEntitySections)
+        if (changed.isEmpty() && stillTextures.waiting == 0) return
+        for (e in sections.long2ObjectEntrySet()) if (outdated(e.value)) stale.add(e.longKey)
+        for (e in staticEntities.long2ObjectEntrySet()) if (outdated(e.value)) dirtyEntitySections.add(e.longKey)
+        for (item in stillOnTheWay()) if (redrawn(item)) (if (item.isEntity) dirtyEntitySections else stale).add(item.key)
     }
 
     private fun itemKey(stack: ItemStack) = if (stack.isEmpty) null else ItemKey(stack.item, stack.count, stack.componentsPatch)
@@ -896,7 +793,7 @@ internal class FeatureScene(
         if (entity.tickCount == 0 || entity.isPassenger || (entity as? Leashable)?.leashHolder != null) {
             if (existing != null) {
                 dynamicEntityCache.remove(id)
-                releaseCachedEntityMeta(existing)
+                entityTextures.release(existing)
             }
             capture.entity(entity, anchor.x, anchor.y, anchor.z, partialTick, dynamicStream, false)
             return
@@ -940,7 +837,7 @@ internal class FeatureScene(
         if (!sameState) {
             val entry = existing ?: CachedDynamicEntity().also { dynamicEntityCache.put(id, it) }
             entry.copyFrom(entityScratchStream)
-            attachCachedEntityMeta(entry, entityScratchStream, awaited)
+            entityTextures.attach(entry, collectStreamTextures(entityScratchStream), awaited)
             entry.record(entity, anchor, dataVer, pktVer, tick, partialTick, camDep, camQ)
             entry.state = EntityCacheState.PROBING_SUBTICK
             entry.seenFrame = frame
@@ -956,7 +853,7 @@ internal class FeatureScene(
                     } else {
                         entry.state = EntityCacheState.SUBTICK_ANIMATED
                         entry.clearGeometry()
-                        releaseCachedEntityMeta(entry)
+                        entityTextures.release(entry)
                     }
                 }
                 EntityCacheState.PROBING_TICK, EntityCacheState.TICK_ANIMATED -> {
@@ -964,7 +861,7 @@ internal class FeatureScene(
                         entry.state = EntityCacheState.TIME_CONSTANT
                     } else {
                         entry.copyFrom(entityScratchStream)
-                        attachCachedEntityMeta(entry, entityScratchStream, awaited)
+                        entityTextures.attach(entry, collectStreamTextures(entityScratchStream), awaited)
                         entry.state = EntityCacheState.TICK_ANIMATED
                     }
                 }
@@ -1078,7 +975,7 @@ internal class FeatureScene(
             while (dit.hasNext()) {
                 val entry = dit.next().value
                 if (entry.seenFrame != frame) {
-                    releaseCachedEntityMeta(entry)
+                    entityTextures.release(entry)
                     dit.remove()
                 }
             }
@@ -1098,16 +995,15 @@ internal class FeatureScene(
         arenas: UploadArenas,
         posed: FeatureStream,
         mask: Int,
-    ): Pair<DynamicBlasItem, me.snowmii.lumina.vk.memory.GpuBufferPool.Slice>? {
+    ): Pair<DynamicBlasItem, GpuBufferPool.Slice> {
         val count = posed.particleCount
-        if (count == 0) return null
         val triangles = count * 2
         val positions = arenas.scratch.allocate(triangles * TerrainLayout.TRIANGLE_VERTEX_BYTES, 16L)
         val recordsSlice = blasManager.allocateDynamicRecords(count * TriangleRecord.BYTES.toLong())
         val recordsAddr = recordsSlice.deviceAddress()
         poser.queueParticles(cmd, arenas, posed, positions.address, recordsAddr)
         val geom = BlasGeometry(triangles, false, count, true)
-        return DynamicBlasItem(listOf(geom), positions.address, recordsAddr, 0, mask, preparedAnchorX, preparedAnchorY, preparedAnchorZ) to recordsSlice
+        return DynamicBlasItem(listOf(geom), positions.address, recordsAddr, 0, mask, preparedAnchor.x, preparedAnchor.y, preparedAnchor.z) to recordsSlice
     }
 
     /** Per geometry: captured quads, posed quads, then loose triangles; the shared records need quads first. */
@@ -1118,14 +1014,13 @@ internal class FeatureScene(
         posed: FeatureStream?,
         lightBase: Int,
         mask: Int,
-    ): Pair<DynamicBlasItem, me.snowmii.lumina.vk.memory.GpuBufferPool.Slice>? {
+    ): Pair<DynamicBlasItem, GpuBufferPool.Slice> {
         val feature = posed != null
         val solidGpuQuads = posed?.opaque?.faces ?: 0
         val otherGpuQuads = posed?.nonOpaque?.faces ?: 0
         val solid = BlasGeometry(mesh.opaqueTriCount + solidGpuQuads * 2, true, mesh.opaqueQuadCount + solidGpuQuads, feature)
         val other = BlasGeometry(mesh.nonOpaqueTriCount + otherGpuQuads * 2, false, mesh.nonOpaqueQuadCount + otherGpuQuads, feature)
         val triangles = solid.triangleCount + other.triangleCount
-        if (triangles == 0) return null
         val positions = arenas.scratch.allocate(triangles * TerrainLayout.TRIANGLE_VERTEX_BYTES, 16L)
         val recordsSlice = blasManager.allocateDynamicRecords((triangles - solid.quadCount - other.quadCount) * TriangleRecord.BYTES.toLong())
         val recordsAddr = recordsSlice.deviceAddress()
@@ -1161,14 +1056,14 @@ internal class FeatureScene(
         if (posed != null) {
             fun positionAt(triangle: Int) = positions.address + triangle * TerrainLayout.TRIANGLE_VERTEX_BYTES
             fun recordAt(record: Int) = recordsAddr + record * TriangleRecord.BYTES.toLong()
-            poser.queue(cmd, arenas, posed.opaque, positionAt(mesh.opaqueQuadCount * 2), recordAt(mesh.opaqueQuadCount))
+            poser.queue(posed.opaque, positionAt(mesh.opaqueQuadCount * 2), recordAt(mesh.opaqueQuadCount))
             val otherRecords = solid.triangleCount - solid.quadCount + mesh.nonOpaqueQuadCount
             val otherTriangles = solid.triangleCount + mesh.nonOpaqueQuadCount * 2
-            poser.queue(cmd, arenas, posed.nonOpaque, positionAt(otherTriangles), recordAt(otherRecords))
+            poser.queue(posed.nonOpaque, positionAt(otherTriangles), recordAt(otherRecords))
         }
         val geoms = if (solid.triangleCount > 0 && other.triangleCount > 0) listOf(solid, other)
         else if (solid.triangleCount > 0) listOf(solid) else listOf(other)
-        return DynamicBlasItem(geoms, positions.address, recordsAddr, lightBase, mask, preparedAnchorX, preparedAnchorY, preparedAnchorZ) to recordsSlice
+        return DynamicBlasItem(geoms, positions.address, recordsAddr, lightBase, mask, preparedAnchor.x, preparedAnchor.y, preparedAnchor.z) to recordsSlice
     }
 
     fun forEachStill(action: (Long, StaticBlas) -> Unit) {
@@ -1189,14 +1084,14 @@ internal class FeatureScene(
         staticEntities.values.forEach { s -> s.still?.let { blasManager.retire(token, it) } }
         for (slot in dynamicSlots) {
             slot.blas?.let { blasManager.retire(token, it) }
-            slot.blas = null; slot.dirty = false; slot.nonEmpty = false; slot.hasSnapshot = false
+            slot.blas = null; slot.dirty = false
         }
         for (old in unsealedDynamicRetires) blasManager.retire(token, old)
         unsealedDynamicRetires.clear()
         sections.clear(); staticEntities.clear(); entitySectionById.clear(); animatedEntities.clear(); dirtyEntitySections.clear()
         clearDynamicEntityCache(); entityMutationVersions.clear(); pendingBlockEventSections.clear()
         lastMovingLights = emptyList()
-        stillTextureRefs.clear(); owners.clear(); stale.clear(); queuedStillBlockEntities.clear(); awaitedSlots = 0; stillCount = 0; stillRevision++; stillTopologyRevision++
+        stillTextures.clear(); owners.clear(); stale.clear(); queuedStillBlockEntities.clear(); stillInBuild = emptyList(); stillCount = 0; stillRevision++; stillTopologyRevision++
         dynamicRevision++; needsDynamicGpu = false
         capture.forgetMaterials(); shapes.clear(); poser.forgetShapes()
         lightSink.clearFeatures()
@@ -1210,13 +1105,12 @@ internal class FeatureScene(
         }
         unsealedDynamicRetires.forEach(CachedDynamicBlas::close); unsealedDynamicRetires.clear()
         sections.clear(); staticEntities.clear(); entitySectionById.clear(); animatedEntities.clear(); dirtyEntitySections.clear()
-        stillTextureRefs.clear(); queuedStillBlockEntities.clear(); awaitedSlots = 0
+        stillTextures.clear(); queuedStillBlockEntities.clear(); stillInBuild = emptyList()
         poser.close()
     }
 
     companion object {
         const val MAX_DYNAMIC_SLOTS = 5
-        private const val PARTICLE_SLOT = 4
         private const val NO_SECTION = Long.MIN_VALUE
         private val EMPTY_INT_SET = IntOpenHashSet(0)
     }

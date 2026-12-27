@@ -7,17 +7,6 @@
 #include "path/pass.glsl"
 #include "material/dielectric.glsl"
 
-struct ShadingContext {
-    vec2 blockAtlasSize;
-    float maxBlockLod;
-    float baseConeSpread;
-    MaterialAtlasInfo matAtlas;
-};
-
-ShadingContext loadShadingContext(ivec2 size) {
-    return ShadingContext(blockAtlasInfo.xy, blockAtlasInfo.z, cameraConeSpread(size), loadMaterialAtlasInfo());
-}
-
 const ivec2 NO_PIXEL = ivec2(0xFFFF);
 
 struct PathRay {
@@ -224,7 +213,7 @@ vec3 weightedEmission(PathRay r, TeachSample teach, GeometryInfo geom, SceneHit 
 vec3 lightPassedThrough(PathRay r, TeachSample teach, SceneHit hit) {
     GeometryInfo geom = geometry[hit.geomIndex];
     bool submerged;
-    vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, blockAtlasInfo.xy, loadMaterialAtlasInfo(), submerged);
+    vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, submerged);
     vec3 absorbed = r.inMedium ? waterBeerLambert(hit.t) : vec3(1.0);
     teach.trans *= absorbed;
     float alpha = surfaceAlpha(loadTriangleRecord(geom, hit.primIndex), true, hit.bary);
@@ -263,5 +252,47 @@ bool vertexSamplesLights(Surface s, int hop, bool primarySurface) {
     return neeEnabled && (lightParams.x & 1) != 0 && !isExactDelta(s.material)
         && (primarySurface || (bounceNee && hop <= lightParams.z));
 }
+
+#ifdef LUMINA_RT_RAYGEN
+vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPdf, TeachSample teach) {
+    vec3 env = skyEnvironment(dir);
+    vec3 sun = sunRadiance(dir);
+    vec3 moon = moonRadiance(dir);
+    bool mis = neeEnabled && bsdfPdf > 0.0;
+    bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
+    if (!mis && !teaching) return env + sun + moon;
+
+    float cPower = atTotalCelestialPower();
+    float exposure = max(cameraOffset.w, 0.0);
+    ivec3 hitSection = atHitSection(origin);
+    uint localCount = uint(bitCount(atLookupSectionHash(hitSection).x));
+    float lShare = cellListShare(cell);
+    bool hasSun = any(greaterThan(sun, vec3(0.0)));
+    bool hasMoon = !hasSun && any(greaterThan(moon, vec3(0.0)));
+
+    vec3 result = vec3(0.0);
+    for (uint i = 0u; i < (hasSun || hasMoon ? 2u : 1u); ++i) {
+        uint light = i == 0u ? atSkyOctant(dir) : (hasSun ? AT_SUN : AT_MOON);
+        vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
+        float dirPdf = i == 0u ? atSkyDirectionPdf(dir) : atDiscPdf();
+        float lightPdf = mis
+            ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
+            : 0.0;
+        if (teaching) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light));
+        result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
+    }
+    return result;
+}
+
+void accumulatePixelRadiance(ivec2 pixel, ivec2 size, uint stride, vec3 radiance) {
+    if (pixel != NO_PIXEL && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
+        && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
+        uint idx = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
+        atomicAdd(primaryHitsF[idx], radiance.r);
+        atomicAdd(primaryHitsF[idx + 1u], radiance.g);
+        atomicAdd(primaryHitsF[idx + 2u], radiance.b);
+    }
+}
+#endif
 
 #endif

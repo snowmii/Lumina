@@ -154,9 +154,7 @@ class TerrainSections(private val lightSink: LightSink) {
         return request
     }
 
-    internal fun isCurrent(result: MeshResult): Boolean = isCurrent(result.key, result.request)
-
-    internal fun isCurrent(key: Long, request: Long): Boolean = sections.get(key)?.request == request
+    internal fun isCurrent(result: MeshResult): Boolean = sections.get(result.key)?.request == result.request
 
     internal fun install(key: Long, blas: StaticBlas?, lightBase: Int): StaticBlas? {
         val sec = checkNotNull(sections.get(key))

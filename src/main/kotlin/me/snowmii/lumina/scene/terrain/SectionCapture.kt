@@ -373,16 +373,20 @@ internal class RequestedSectionMesher : AutoCloseable {
         inFlight.incrementAndGet()
         val omm = if (ommMaxLevel > 0) AtlasOpacityRegistry.forMask(AtlasAlphaMask.current, ommMaxLevel) else null
         pool.execute {
+            val pack = packLocal.get()
             try {
-                val pack = packLocal.get()
                 val results = compiler.compile(SectionPos.of(key), region, VertexSorting.ORTHOGRAPHIC_Z, pack)
-                val packet = SectionCapture.capture(key, request, region, LevelRain(level), results, omm, reliefMode, scratchLocal.get())
-                results.release(); pack.clearAll()
-                ready.add(MeshResult(key, request, packet, results.blockEntities))
+                try {
+                    val packet = SectionCapture.capture(key, request, region, LevelRain(level), results, omm, reliefMode, scratchLocal.get())
+                    ready.add(MeshResult(key, request, packet, results.blockEntities))
+                } finally {
+                    results.release()
+                }
             } catch (failure: Exception) {
                 if (!pool.isShutdown) logger.warn("Section {} left empty: meshing failed", SectionPos.of(key), failure)
                 ready.add(MeshResult(key, request, null, emptyList()))
             } finally {
+                pack.clearAll()
                 inFlight.decrementAndGet()
             }
         }

@@ -26,11 +26,12 @@ void main() {
     if (index >= directions.length()) return;
     vec3 direction = normalize(directions[index].xyz);
     vec3 sun = normalize(sunDirection.xyz);
-    results[index * 2] = vec4(atmosphereScattering(direction, sun, celestialParams.x, -sun, celestialParams.y), 1);
+    float toPaperWhite = PI / luminance(celestialTransmittance(vec3(0.0, 1.0, 0.0)));
+    results[index * 2] = vec4(atmosphereScattering(direction, sun, celestialParams.x * toPaperWhite, -sun, celestialParams.y * toPaperWhite), 1);
     results[index * 2 + 1] = vec4(skyEnvironment(direction), 1);
     if (index == 0u) {
-        results[directions.length() * 2] = vec4(celestialTransmittance(sun), 0);
-        results[directions.length() * 2 + 1] = vec4(celestialTransmittance(-sun), 0);
+        results[directions.length() * 2] = vec4(celestialTransmittance(sun) * toPaperWhite, 0);
+        results[directions.length() * 2 + 1] = vec4(celestialTransmittance(-sun) * toPaperWhite, 0);
     }
 }
 """)

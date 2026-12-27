@@ -9,36 +9,6 @@
 #include "path/shading.glsl"
 #include "scene/transmission.glsl"
 
-vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPdf, TeachSample teach) {
-    vec3 env = skyEnvironment(dir);
-    vec3 sun = sunRadiance(dir);
-    vec3 moon = moonRadiance(dir);
-    bool mis = neeEnabled && bsdfPdf > 0.0;
-    bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
-    if (!mis && !teaching) return env + sun + moon;
-
-    float cPower = atTotalCelestialPower();
-    float exposure = max(cameraOffset.w, 0.0);
-    ivec3 hitSection = atHitSection(origin);
-    uint localCount = uint(bitCount(atLookupSectionHash(hitSection).x));
-    float lShare = cellListShare(cell);
-    bool hasSun = any(greaterThan(sun, vec3(0.0)));
-    bool hasMoon = !hasSun && any(greaterThan(moon, vec3(0.0)));
-
-    vec3 result = vec3(0.0);
-    for (uint i = 0u; i < (hasSun || hasMoon ? 2u : 1u); ++i) {
-        uint light = i == 0u ? atSkyOctant(dir) : (hasSun ? AT_SUN : AT_MOON);
-        vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
-        float dirPdf = i == 0u ? atSkyDirectionPdf(dir) : atDiscPdf();
-        float lightPdf = mis
-            ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
-            : 0.0;
-        if (teaching) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light));
-        result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
-    }
-    return result;
-}
-
 void main() {
     ivec2 size = imageSize(outputColor);
     uint stride = paddedPixelCount(size);
@@ -56,7 +26,7 @@ void main() {
     int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
     PathRay r = loadPathRay(w0, w1, w2, startHop);
     TeachSample teach = loadRayTeach(stride, w2);
-    ShadingContext ctx = loadShadingContext(size);
+    float baseConeSpread = cameraConeSpread(size);
     vec3 radiance = vec3(0.0);
 
     float tMin = 0.0;
@@ -79,7 +49,7 @@ void main() {
             vec3 prevTp = r.throughput;
             InterfaceStep step = InterfaceStep(r.origin, r.dir, r.throughput, vec3(1.0), r.coneWidth, 1.0, r.inMedium, false, r.seed);
             InterfaceOutcome ev;
-            if (!stepInterface(hit, r.coneSpread, true, true, ctx.matAtlas, step, ev)) break;
+            if (!stepInterface(hit, r.coneSpread, true, step, ev)) break;
             if (teach.cell != CELL_NONE) {
                 teach.trans *= step.throughput / max(prevTp, vec3(1.0e-30));
                 if (ev.tookReflection) teach.pdf = 0.0;
@@ -102,14 +72,14 @@ void main() {
         vec3 emission;
         bool submerged;
         if (lastHop && !irradianceCache) {
-            emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, ctx.blockAtlasSize, ctx.matAtlas, submerged);
+            emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, submerged);
         } else {
             bool sharedSecond;
             TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex, sharedSecond);
             float emStr;
             s = decodeSurface(
                 geom, rec, sharedSecond, hit.bary, NO_RELIEF_NORMAL, hitPoint(r.origin, r.dir, hit.t), r.dir, footprint,
-                ctx.blockAtlasSize, ctx.maxBlockLod, ctx.matAtlas, r.diffuseEvents == 0, emStr
+                r.diffuseEvents == 0, emStr
             );
             applyParticleSurface(geom, rec.uvFlags.w, emStr, s);
             emission = s.emission;
@@ -130,7 +100,7 @@ void main() {
         bool teachesFromCell = cacheable && teach.cell != CELL_NONE;
         vec4 cached = vec4(0.0);
         if (readsCache || teachesFromCell) {
-            SurfaceTile tile = tileOf(s.position, s.geometricNormal, ctx.baseConeSpread);
+            SurfaceTile tile = tileOf(s.position, s.geometricNormal, baseConeSpread);
             uint cell = tileCell(tile, false);
             readsCache = readsCache && (lastHop || footprint >= cellEdgeForLevel(tile.level));
             if (readsCache || teachesFromCell) cached = cellIrradiance(cell);
@@ -160,11 +130,5 @@ void main() {
         r.remaining -= hit.t;
     }
 
-    if (seenByPixel && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID
-        && finiteVec3(radiance) && dot(radiance, radiance) > 0.0) {
-        uint idx = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
-        atomicAdd(primaryHitsF[idx], radiance.r);
-        atomicAdd(primaryHitsF[idx + 1u], radiance.g);
-        atomicAdd(primaryHitsF[idx + 2u], radiance.b);
-    }
+    accumulatePixelRadiance(pixel, size, stride, radiance);
 }

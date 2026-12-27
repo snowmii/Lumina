@@ -32,7 +32,14 @@ class PathIndirectVulkanTest {
                 val shadow = descriptors.createCompute("assets/lumina/shaders/path_shadow.spv")
                 val resolve = descriptors.createCompute("assets/lumina/shaders/path_resolve.spv")
                 val rt = if (ctx.rayTracingPipelineEnabled) descriptors.createRayGen("assets/lumina/shaders/path_bounce_rgen.spv", (1 shl 0) or (1 shl 10) or (1 shl 12)) else null
+                val rtSer = if (ctx.invocationReorderEnabled) descriptors.createRayGen("assets/lumina/shaders/path_bounce_ser_rgen.spv", (1 shl 0) or (1 shl 10) or (1 shl 12)) else null
+                val rtTail = if (ctx.rayTracingPipelineEnabled) descriptors.createRayGen("assets/lumina/shaders/path_bounce_tail_rgen.spv", (1 shl 0) or (1 shl 12)) else null
                 try {
+                    camera.compile((1 shl 1) or (1 shl 14))
+                    primary.compile((1 shl 0) or (1 shl 1))
+                    rt?.compile((1 shl 0) or (1 shl 10))
+                    rtSer?.compile((1 shl 0) or (1 shl 10))
+                    rtTail?.compile(1 shl 0)
                     val skyBuf = DeviceBuffer.createDeviceLocal(ctx.vkDevice, PathTraceLayout.SKY_CACHE_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT or VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)
                     val readback = DeviceBuffer.createHostVisible(ctx.vkDevice, 64L, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true)
                     val dummyImg = GpuImage.create2D(ctx.vkDevice, 1, 1, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT, arrayView = true)
@@ -70,7 +77,7 @@ class PathIndirectVulkanTest {
                         dummyStorage.close(); dummyImg.close(); readback.close(); skyBuf.close()
                     }
                 } finally {
-                    rt?.close(); resolve.close(); shadow.close(); primary.close(); camera.close()
+                    rtTail?.close(); rtSer?.close(); rt?.close(); resolve.close(); shadow.close(); primary.close(); camera.close()
                     specMotion.close(); gridPipe.close(); neePipe.close(); skyPipe.close()
                 }
             }

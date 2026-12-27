@@ -3,6 +3,7 @@ package me.snowmii.lumina.scene
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.scene.features.FeatureScene
+import me.snowmii.lumina.scene.terrain.MeshResult
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
 import me.snowmii.lumina.setting.ReliefMode
@@ -53,16 +54,9 @@ class SceneAccel internal constructor(
         }
     }
 
-    private class PendingTerrainItem(
-        val key: Long,
-        val request: Long,
-        val emitters: SectionEmitters,
-        val blockEntities: List<net.minecraft.world.level.block.entity.BlockEntity>,
-    )
-
     private class PendingBackground(
         val token: CompletionToken,
-        val terrain: List<PendingTerrainItem>,
+        val terrain: List<MeshResult>,
         val still: List<FeatureScene.PendingStillMesh>,
         val result: StaticBlasManager.BackgroundStaticResult,
     )
@@ -100,6 +94,8 @@ class SceneAccel internal constructor(
     private var stillCompacted = false
     private var lastTlasDynamicRevision = -1L
     private var inFlightBackground: PendingBackground? = null
+    private var terrainToBuild: List<MeshResult> = emptyList()
+    private var stillToBuild: List<FeatureScene.PendingStillMesh> = emptyList()
 
     fun onChunkLoaded(level: ClientLevel, chunk: ChunkPos) {
         columnTopologyRevision++
@@ -135,7 +131,7 @@ class SceneAccel internal constructor(
     fun blockEventReceived(pos: BlockPos) = features.blockEvent(pos)
     fun entityMutated(entityId: Int) = features.entityMutated(entityId)
 
-    /** Runs CPU scene preparation and lands completed background static builds. Returns true if frame-sync GPU work is needed. */
+    /** Everything that changes the scene or its lights happens here. Returns true if frame-sync GPU work is needed. */
     fun prepareFrame(
         level: ClientLevel,
         cameraPos: Vec3,
@@ -153,6 +149,7 @@ class SceneAccel internal constructor(
             val completedAsync = context.asyncCompute().pollCompleted()
             bgArenas.reclaim(completedAsync)
             landBackground(completedAsync)
+            terrainToBuild = if (inFlightBackground == null) landEmptySections(mesher.drain(mesher.workerCount)) else emptyList()
         }
 
         val settings = MeshSettings(reliefMode, Emission.emitterAreaScaling)
@@ -186,12 +183,9 @@ class SceneAccel internal constructor(
         if (budget > 0 && sections.hasPending &&
             (sections.pendingRevision != exhaustedPendingRev || columnTopologyRevision != exhaustedTopologyRev)
         ) {
-            val cx = SectionPos.blockToSectionCoord(cameraPos.x)
-            val cy = SectionPos.blockToSectionCoord(cameraPos.y)
-            val cz = SectionPos.blockToSectionCoord(cameraPos.z)
             val nearest = FrameInstrumentation.cpu("mesh-select").use {
                 columnReady.clear()
-                sections.nextToMesh(cx, cy, cz, budget) { key ->
+                sections.nextToMesh(camSecX, camSecY, camSecZ, budget) { key ->
                     val sx = SectionPos.x(key)
                     val sz = SectionPos.z(key)
                     val col = ChunkPos.pack(sx, sz)
@@ -218,6 +212,7 @@ class SceneAccel internal constructor(
 
         FrameInstrumentation.cpu("features").use {
             features.prepareFrame(level, cameraPos, BlockPos(anchorX, anchorY, anchorZ), drawn, changedTextures)
+            stillToBuild = if (inFlightBackground == null) features.takeStillMeshes() else emptyList()
         }
 
         val terrainCount = sections.slotCount
@@ -244,40 +239,19 @@ class SceneAccel internal constructor(
     }
 
     /** Submits static terrain BLAS, OMM, still feature BLAS, and compaction off the frame critical path. */
-    fun submitBackgroundStatic(level: ClientLevel) {
+    fun submitBackgroundStatic() {
         if (inFlightBackground != null) return
         val completedAsync = context.asyncCompute().pollCompleted()
         bgArenas.reclaim(completedAsync)
-
-        val terrainItems = ArrayList<PendingTerrainItem>()
-        val terrainMeshes = ArrayList<MeshBucket>()
-        val replaced = context.lastSubmittedToken()
-        FrameInstrumentation.begin("mesh-install")
-        for (res in mesher.drain(mesher.workerCount)) {
-            if (!sections.isCurrent(res)) continue
-            val mesh = res.mesh
-            if (mesh == null) {
-                features.install(res.key, res.blockEntities)
-                sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
-                lightSink.putTerrainSection(res.key, res.emitters)
-            } else {
-                terrainItems += PendingTerrainItem(res.key, res.request, res.emitters, res.blockEntities)
-                terrainMeshes += mesh
-            }
-        }
-        FrameInstrumentation.end()
-
-        val stillPending = features.drainPendingStill(level)
-        val stillMeshes = if (stillPending.isEmpty()) emptyList() else stillPending.map { it.mesh }
-        val hasCompactions = blasManager.hasPendingCompactions(completedAsync)
-        if (terrainMeshes.isEmpty() && stillMeshes.isEmpty() && !hasCompactions) return
+        if (terrainToBuild.isEmpty() && stillToBuild.isEmpty() && !blasManager.hasPendingCompactions(completedAsync)) return
 
         var bgResult: StaticBlasManager.BackgroundStaticResult? = null
         val bgToken = FrameInstrumentation.cpu("accel-bg").use {
             context.asyncCompute().submit { cmd ->
                 FrameInstrumentation.gpu(cmd, "accel-bg").use {
                     bgResult = blasManager.recordBackgroundStatic(
-                        cmd, bgArenas, completedAsync, terrainMeshes, stillMeshes, mesher.workerCount,
+                        cmd, bgArenas, completedAsync,
+                        terrainToBuild.mapNotNull { it.mesh }, stillToBuild.map { it.mesh }, mesher.workerCount,
                     )
                 }
             }
@@ -285,7 +259,20 @@ class SceneAccel internal constructor(
         val res = checkNotNull(bgResult)
         bgArenas.seal(bgToken)
         blasManager.sealBackground(bgToken, res.sizes)
-        inFlightBackground = PendingBackground(bgToken, terrainItems, stillPending, res)
+        inFlightBackground = PendingBackground(bgToken, terrainToBuild, stillToBuild, res)
+        terrainToBuild = emptyList(); stillToBuild = emptyList()
+    }
+
+    /** Installs the sections that came back with nothing to draw and returns the ones that still need a BLAS. */
+    private fun landEmptySections(results: List<MeshResult>): List<MeshResult> {
+        val replaced = context.lastSubmittedToken()
+        val (empty, drawn) = results.filter(sections::isCurrent).partition { it.mesh == null }
+        for (res in empty) {
+            features.install(res.key, res.blockEntities)
+            sections.install(res.key, null, 0)?.let { blasManager.retire(replaced, it) }
+            lightSink.putTerrainSection(res.key, res.emitters)
+        }
+        return drawn
     }
 
     private fun landBackground(completedAsync: CompletionToken) {
@@ -296,7 +283,7 @@ class SceneAccel internal constructor(
         for (i in bg.terrain.indices) {
             val item = bg.terrain[i]
             val blas = bg.result.terrainBlases[i]
-            if (!sections.isCurrent(item.key, item.request)) {
+            if (!sections.isCurrent(item)) {
                 blas.retired = true; blas.close()
                 continue
             }
@@ -525,6 +512,7 @@ class SceneAccel internal constructor(
 
     fun reset() {
         discardInFlightBackground()
+        terrainToBuild = emptyList(); stillToBuild = emptyList()
         val tok = context.lastSubmittedToken()
         sections.clear().forEach { blasManager.retire(tok, it) }
         features.clear(tok)

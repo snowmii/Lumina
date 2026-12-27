@@ -112,95 +112,12 @@ class MeshBucketBuilder {
         thin: Boolean = false, faceFlags: Int = 0, rainReach: Int = 0, lightLevel: Int = TriangleRecord.DEFAULT_LIGHT_LEVEL,
         decal: Boolean = false,
     ) {
-        val part = if (layer == TriangleRecord.LAYER_SOLID) opaque else nonOpaque
-        TriangleRecord.geometricNormal(
-            verts[0],
-            verts[1],
-            verts[2],
-            verts[3],
-            verts[4],
-            verts[5],
-            verts[6],
-            verts[7],
-            verts[8],
-            normal,
-        )
         val lift = maxOf(layers.below(verts), if (decal) 1 else 0) * SurfaceLayers.STEP
-        val dx = normal[0] * lift
-        val dy = normal[1] * lift
-        val dz = normal[2] * lift
-        if (isPlanarParallelogram(verts, uvs)) {
-            val base = part.allocQuad(verts, dx, dy, dz)
+        addFace(if (layer == TriangleRecord.LAYER_SOLID) opaque else nonOpaque, verts, uvs, lift) { recs, base, a, b, c, second ->
             TriangleRecord.write(
-                part.recs,
-                base,
-                layer,
-                uvs[0],
-                uvs[1],
-                uvs[2],
-                uvs[3],
-                uvs[4],
-                uvs[5],
-                normal[0],
-                normal[1],
-                normal[2],
-                emission,
-                tintR,
-                tintG,
-                tintB,
-                thin,
-                faceFlags,
-                rainReach,
-                lightLevel,
-            )
-            TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
-            part.stampEmissiveQuad(base, ownerOrdinal)
-        } else {
-            addTriangleRaw(
-                part,
-                verts,
-                0,
-                3,
-                6,
-                uvs,
-                0,
-                2,
-                4,
-                dx,
-                dy,
-                dz,
-                layer,
-                emission,
-                tintR,
-                tintG,
-                tintB,
-                thin,
-                faceFlags,
-                rainReach,
-                lightLevel,
-            )
-            addTriangleRaw(
-                part,
-                verts,
-                6,
-                9,
-                0,
-                uvs,
-                4,
-                6,
-                0,
-                dx,
-                dy,
-                dz,
-                layer,
-                emission,
-                tintR,
-                tintG,
-                tintB,
-                thin,
-                faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI,
-                rainReach,
-                lightLevel,
+                recs, base, layer, uvs[a * 2], uvs[a * 2 + 1], uvs[b * 2], uvs[b * 2 + 1], uvs[c * 2], uvs[c * 2 + 1],
+                normal[0], normal[1], normal[2], emission, tintR, tintG, tintB, thin,
+                if (second) faceFlags or TriangleRecord.FLAG_QUAD_SECOND_TRI else faceFlags, rainReach, lightLevel,
             )
         }
     }
@@ -208,63 +125,19 @@ class MeshBucketBuilder {
     fun addFeatureQuad(
         verts: FloatArray, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
         nonOpaqueLayer: Boolean, layersBelow: Int = 0,
-    ) {
-        val part = if (nonOpaqueLayer) nonOpaque else opaque
-        TriangleRecord.geometricNormal(
-            verts[0],
-            verts[1],
-            verts[2],
-            verts[3],
-            verts[4],
-            verts[5],
-            verts[6],
-            verts[7],
-            verts[8],
-            normal,
-        )
-        val lift = layersBelow * SurfaceLayers.STEP
-        val dx = normal[0] * lift
-        val dy = normal[1] * lift
-        val dz = normal[2] * lift
-        if (isPlanarParallelogram(verts, uvs)) {
-            val base = part.allocQuad(verts, dx, dy, dz)
-            TriangleRecord.writePackedTint(
-                part.recs,
-                base,
-                packedFlags,
-                uvs[0],
-                uvs[1],
-                uvs[2],
-                uvs[3],
-                uvs[4],
-                uvs[5],
-                normal[0],
-                normal[1],
-                normal[2],
-                packedTint,
-                emission,
-            )
-            TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
-            part.stampEmissiveQuad(base, ownerOrdinal)
-        } else {
-            addFeatureTri(part, verts, 0, 3, 6, uvs, 0, 2, 4, dx, dy, dz, packedFlags, packedTint, emission)
-            addFeatureTri(part, verts, 6, 9, 0, uvs, 4, 6, 0, dx, dy, dz, packedFlags, packedTint, emission)
-        }
+    ) = addFace(if (nonOpaqueLayer) nonOpaque else opaque, verts, uvs, layersBelow * SurfaceLayers.STEP) { recs, base, a, b, c, _ ->
+        writeFeatureRecord(recs, base, uvs, a, b, c, packedFlags, packedTint, emission)
     }
 
     fun addFeatureTriangle(
         verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, packedFlags: Int, packedTint: Int, emission: Float,
         nonOpaqueLayer: Boolean, layersBelow: Int = 0,
     ) {
-        val ia = a * 3; val ib = b * 3; val ic = c * 3
-        TriangleRecord.geometricNormal(
-            verts[ia], verts[ia + 1], verts[ia + 2], verts[ib], verts[ib + 1], verts[ib + 2], verts[ic], verts[ic + 1], verts[ic + 2], normal,
-        )
+        findNormal(verts, a, b, c)
         val lift = layersBelow * SurfaceLayers.STEP
-        addFeatureTri(
-            if (nonOpaqueLayer) nonOpaque else opaque, verts, ia, ib, ic, uvs, a * 2, b * 2, c * 2,
-            normal[0] * lift, normal[1] * lift, normal[2] * lift, packedFlags, packedTint, emission,
-        )
+        addTriangle(if (nonOpaqueLayer) nonOpaque else opaque, verts, uvs, a, b, c, normal[0] * lift, normal[1] * lift, normal[2] * lift) { recs, base ->
+            writeFeatureRecord(recs, base, uvs, a, b, c, packedFlags, packedTint, emission)
+        }
     }
 
     fun build(opacityRegistry: AtlasOpacityRegistry? = null): MeshBucket {
@@ -281,86 +154,48 @@ class MeshBucketBuilder {
         return MeshBucket(verts, recs, opaque.quadCount, oTri, nonOpaque.quadCount, nTri, opacityRegistry)
     }
 
-    private fun addTriangleRaw(
-        part: Part, verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, ua: Int, ub: Int, uc: Int,
-        dx: Float, dy: Float, dz: Float, layer: Int, em: Float, tr: Float, tg: Float, tb: Float,
-        thin: Boolean, faceFlags: Int, rainReach: Int, lightLevel: Int,
+    /** One quad when its two halves share a plane and a texture mapping, otherwise two triangles. */
+    private inline fun addFace(
+        part: Part, verts: FloatArray, uvs: FloatArray, lift: Float,
+        writeRecord: (recs: IntArray, base: Int, a: Int, b: Int, c: Int, second: Boolean) -> Unit,
     ) {
-        TriangleRecord.geometricNormal(
-            verts[a] + dx,
-            verts[a + 1] + dy,
-            verts[a + 2] + dz,
-            verts[b] + dx,
-            verts[b + 1] + dy,
-            verts[b + 2] + dz,
-            verts[c] + dx,
-            verts[c + 1] + dy,
-            verts[c + 2] + dz,
-            normal,
-        )
-        val base = part.allocTri(verts, a, b, c, dx, dy, dz)
-        TriangleRecord.write(
-            part.recs,
-            base,
-            layer,
-            uvs[ua],
-            uvs[ua + 1],
-            uvs[ub],
-            uvs[ub + 1],
-            uvs[uc],
-            uvs[uc + 1],
-            normal[0],
-            normal[1],
-            normal[2],
-            em,
-            tr,
-            tg,
-            tb,
-            thin,
-            faceFlags,
-            rainReach,
-            lightLevel,
-        )
-        TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
+        findNormal(verts, 0, 1, 2)
+        val dx = normal[0] * lift
+        val dy = normal[1] * lift
+        val dz = normal[2] * lift
+        if (isPlanarParallelogram(verts, uvs)) {
+            val base = part.allocQuad(verts, dx, dy, dz)
+            writeRecord(part.recs, base, 0, 1, 2, false)
+            TriangleRecord.writeTangent(part.recs, base, verts, 0, 3, 6, uvs, 0, 2, 4)
+            part.stampEmissiveQuad(base, ownerOrdinal)
+        } else {
+            addTriangle(part, verts, uvs, 0, 1, 2, dx, dy, dz) { recs, base -> writeRecord(recs, base, 0, 1, 2, false) }
+            addTriangle(part, verts, uvs, 2, 3, 0, dx, dy, dz) { recs, base -> writeRecord(recs, base, 2, 3, 0, true) }
+        }
+    }
+
+    private inline fun addTriangle(
+        part: Part, verts: FloatArray, uvs: FloatArray, a: Int, b: Int, c: Int, dx: Float, dy: Float, dz: Float,
+        writeRecord: (recs: IntArray, base: Int) -> Unit,
+    ) {
+        findNormal(verts, a, b, c)
+        val base = part.allocTri(verts, a * 3, b * 3, c * 3, dx, dy, dz)
+        writeRecord(part.recs, base)
+        TriangleRecord.writeTangent(part.recs, base, verts, a * 3, b * 3, c * 3, uvs, a * 2, b * 2, c * 2)
         part.stampEmissiveTri(base, ownerOrdinal)
     }
 
-    private fun addFeatureTri(
-        part: Part, verts: FloatArray, a: Int, b: Int, c: Int, uvs: FloatArray, ua: Int, ub: Int, uc: Int,
-        dx: Float, dy: Float, dz: Float, flags: Int, tint: Int, em: Float,
-    ) {
-        TriangleRecord.geometricNormal(
-            verts[a] + dx,
-            verts[a + 1] + dy,
-            verts[a + 2] + dz,
-            verts[b] + dx,
-            verts[b + 1] + dy,
-            verts[b + 2] + dz,
-            verts[c] + dx,
-            verts[c + 1] + dy,
-            verts[c + 2] + dz,
-            normal,
-        )
-        val base = part.allocTri(verts, a, b, c, dx, dy, dz)
-        TriangleRecord.writePackedTint(
-            part.recs,
-            base,
-            flags,
-            uvs[ua],
-            uvs[ua + 1],
-            uvs[ub],
-            uvs[ub + 1],
-            uvs[uc],
-            uvs[uc + 1],
-            normal[0],
-            normal[1],
-            normal[2],
-            tint,
-            em,
-        )
-        TriangleRecord.writeTangent(part.recs, base, verts, a, b, c, uvs, ua, ub, uc)
-        part.stampEmissiveTri(base, ownerOrdinal)
-    }
+    private fun writeFeatureRecord(
+        recs: IntArray, base: Int, uvs: FloatArray, a: Int, b: Int, c: Int, flags: Int, tint: Int, emission: Float,
+    ) = TriangleRecord.writePackedTint(
+        recs, base, flags, uvs[a * 2], uvs[a * 2 + 1], uvs[b * 2], uvs[b * 2 + 1], uvs[c * 2], uvs[c * 2 + 1],
+        normal[0], normal[1], normal[2], tint, emission,
+    )
+
+    private fun findNormal(verts: FloatArray, a: Int, b: Int, c: Int) = TriangleRecord.geometricNormal(
+        verts[a * 3], verts[a * 3 + 1], verts[a * 3 + 2], verts[b * 3], verts[b * 3 + 1], verts[b * 3 + 2],
+        verts[c * 3], verts[c * 3 + 1], verts[c * 3 + 2], normal,
+    )
 
     private fun isPlanarParallelogram(v: FloatArray, uv: FloatArray): Boolean {
         for (i in 0..2) if (abs(v[9 + i] - (v[i] + v[6 + i] - v[3 + i])) > RAY_ORIGIN_EPSILON / 2) return false

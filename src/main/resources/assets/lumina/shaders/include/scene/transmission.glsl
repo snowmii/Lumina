@@ -38,7 +38,7 @@ vec3 glassTint(vec4 texel, TriangleRecord rec, float dist) {
 }
 
 bool stepInterface(
-    SceneHit hit, float coneSpread, bool stochasticReflect, bool hasAtlas, MaterialAtlasInfo matAtlas,
+    SceneHit hit, float coneSpread, bool stochasticReflect,
     inout InterfaceStep st, out InterfaceOutcome outEv
 ) {
     outEv = InterfaceOutcome(false, false, false, st.origin + st.dir * hit.t, vec3(0.0), vec3(0.0), vec3(0.0));
@@ -79,15 +79,14 @@ bool stepInterface(
         return aliveThroughput(st.throughput);
     }
 
-    MaterialAtlasInfo atlas = hasAtlas ? matAtlas : loadMaterialAtlasInfo();
     float gIor = activeGlassIor();
     vec3 normal = facing;
     if (water && waterWaveNormals()) {
         vec3 n = waterWaveNormal(outEv.hitPos, rawN, st.dir, st.coneWidth) * (dot(facing, rawN) < 0.0 ? -1.0 : 1.0);
         if (dot(n, -st.dir) > 0.0) normal = n;
     } else {
-        float mip = clamp(log2(max(st.coneWidth * 16.0, 1.0)), 0.0, atlas.maxLod);
-        SampledMaterial sm = sampleMaterial(atlas, 0u, uv, uv, mip, true);
+        float mip = clamp(log2(max(st.coneWidth * 16.0, 1.0)), 0.0, cacheParams.w);
+        SampledMaterial sm = sampleMaterial(0u, uv, uv, mip, true);
         if (sm.mapped) {
             vec2 xy = sm.normalAo.rg * 2.0 - 1.0;
             if (dot(xy, xy) >= 0.0001) {

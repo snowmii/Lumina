@@ -42,10 +42,7 @@ vec2 clampBlockAtlasUv0(vec2 uv, vec2 uvMin, vec2 uvMax, vec2 atlasSz) {
     return clamp(uv, uvMin + inset, uvMax - inset);
 }
 
-vec3 decodeEmissionOnly(
-    GeometryInfo geom, uint prim, vec2 bary,
-    vec2 blockAtlasSize, MaterialAtlasInfo matAtlas, out bool submerged
-) {
+vec3 decodeEmissionOnly(GeometryInfo geom, uint prim, vec2 bary, out bool submerged) {
     TriangleRecord rec = loadTriangleRecord(geom, prim);
     uint flags = rec.uvFlags.w, matTex = resolveMaterialTexture(geom, flags);
     bool isFeature = geometryIsIndexed(geom);
@@ -59,14 +56,14 @@ vec3 decodeEmissionOnly(
     if (matTex == 0u) {
         vec2 uvMin = min(uv0, min(uv1, uv2)), uvMax = max(uv0, max(uv1, uv2));
         lookupUv = (uvMin + uvMax) * 0.5;
-        uv = clampBlockAtlasUv0(uv, uvMin, uvMax, blockAtlasSize);
-        uv = (floor(uv * blockAtlasSize) + 0.5) / blockAtlasSize;
+        uv = clampBlockAtlasUv0(uv, uvMin, uvMax, blockAtlasInfo.xy);
+        uv = (floor(uv * blockAtlasInfo.xy) + 0.5) / blockAtlasInfo.xy;
     } else {
         uv = featureUv(featureMaterialFlags(flags), uv);
         vec2 sz = vec2(textureSize(sampler2D(textures[nonuniformEXT(flags >> TRI_FEATURE_TEXTURE_SHIFT)], tracerTextureSampler), 0));
         uv = (floor(uv * sz) + 0.5) / sz;
     }
-    SampledMaterial sm = sampleMaterial(matAtlas, matTex, lookupUv, uv, 0.0, false);
+    SampledMaterial sm = sampleMaterial(matTex, lookupUv, uv, 0.0, false);
     if (!sm.mapped && level <= 0.0) return vec3(0.0);
     float atlasEm = sm.mapped ? sm.props.g : 1.0;
     float strength = emissionStrengthOf(atlasEm, level, lightScale);
@@ -77,7 +74,7 @@ vec3 decodeEmissionOnly(
 
 Surface decodeSurface(
     GeometryInfo geom, TriangleRecord rec, bool sharedSecond, vec2 bary, uint reliefNormal, vec3 pos, vec3 dir, float footprint,
-    vec2 blockAtlasSize, float maxBlockLod, MaterialAtlasInfo matAtlas, bool detailed, out float emStr
+    bool detailed, out float emStr
 ) {
     vec2 uv0 = decodeRecordUv(rec.uvFlags.x), uv1 = decodeRecordUv(rec.uvFlags.y), uv2 = decodeRecordUv(rec.uvFlags.z);
     vec2 rawUv = uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
@@ -93,14 +90,14 @@ Surface decodeSurface(
     float lod = 0.0;
     vec4 texel;
     if (matTex == 0u) {
-        computeBlockUvLod(uvMin, uvMax, blockAtlasSize, maxBlockLod, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
+        computeBlockUvLod(uvMin, uvMax, blockAtlasInfo.xy, blockAtlasInfo.z, lidN, dir, footprint, detailed ? viewEyeOffset.w : 1.0, uv, lod);
         texel = textureLod(sampler2D(textures[0], tracerTextureSampler), uv, lod);
     } else {
         uv = featureUv(matFlags, uv);
         texel = featureTexel(flags, matFlags, uv);
     }
 
-    SampledMaterial sm = sampleMaterial(matAtlas, matTex, (uvMin + uvMax) * 0.5, uv, lod, detailed);
+    SampledMaterial sm = sampleMaterial(matTex, (uvMin + uvMax) * 0.5, uv, lod, detailed);
     vec4 normalAo = sm.normalAo;
     vec4 props = sm.props;
 
@@ -154,9 +151,9 @@ Surface decodeSurface(
         )
     );
     if (mayEmit && matTex == 0u && lod > 0.0) {
-        vec2 emUv = clampBlockAtlasUv0(rawUv, uvMin, uvMax, blockAtlasSize);
-        emUv = (floor(emUv * blockAtlasSize) + 0.5) / blockAtlasSize;
-        emAtlas = sm.mapped ? sampleBlockEmission(matAtlas, emUv, 0.0, sm.delta) : 1.0;
+        vec2 emUv = clampBlockAtlasUv0(rawUv, uvMin, uvMax, blockAtlasInfo.xy);
+        emUv = (floor(emUv * blockAtlasInfo.xy) + 0.5) / blockAtlasInfo.xy;
+        emAtlas = sm.mapped ? sampleBlockEmission(emUv, 0.0, sm.delta) : 1.0;
         emTexel = textureLod(sampler2D(textures[0], tracerTextureSampler), emUv, 0.0);
     }
     emStr = mayEmit ? emissionStrengthOf(emAtlas, triLevel, lightScale) : 0.0;

@@ -421,7 +421,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
             } else {
                 updated = accel.bindings()
             }
-            accel.submitBackgroundStatic(level)
+            accel.submitBackgroundStatic()
         }
         if (updated == null) return false
 

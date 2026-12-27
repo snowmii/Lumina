@@ -83,7 +83,6 @@ bool aliveThroughput(vec3 tp) {
 }
 
 const uint PRIMARY_GLOW_WORD = 13u;
-const uint PRIMARY_RECORD_WORDS = PRIMARY_GLOW_WORD + 2u;
 const uint CONT_RAY_VECS = 3u;
 const uint RAYS_PER_PIXEL = 2u;
 const uint SHADOW_JOB_VECS = 3u;

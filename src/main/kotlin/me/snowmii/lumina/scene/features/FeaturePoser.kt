@@ -34,7 +34,7 @@ internal class FeaturePoser(private val context: VulkanContext) : AutoCloseable 
 
     val hasWork: Boolean get() = queuedPoses.isNotEmpty() || particles.isNotEmpty()
 
-    fun queue(cmd: VkCommandBuffer, arenas: UploadArenas, placed: Placements, positions: Long, records: Long) {
+    fun queue(placed: Placements, positions: Long, records: Long) {
         if (placed.shapes.isEmpty()) return
         queuedPoses += QueuedPose(placed, positions, records)
     }

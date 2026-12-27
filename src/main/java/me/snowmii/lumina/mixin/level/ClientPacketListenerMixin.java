@@ -68,6 +68,6 @@ public abstract class ClientPacketListenerMixin {
     @WrapOperation(method = "handleTakeItemEntity", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;extractEntity(Lnet/minecraft/world/entity/Entity;F)Lnet/minecraft/client/renderer/entity/state/EntityRenderState;"))
     private EntityRenderState lumina$ownGlowOnly(EntityRenderDispatcher dispatcher, Entity item, float partialTick, Operation<EntityRenderState> original) {
-        return LuminaRenderState.withOwnLightOnly(Lumina.session.skipsWorldRaster(), () -> original.call(dispatcher, item, partialTick));
+        return LuminaRenderState.runWithOwnLightOnly(Lumina.session.skipsWorldRaster(), () -> original.call(dispatcher, item, partialTick));
     }
 }

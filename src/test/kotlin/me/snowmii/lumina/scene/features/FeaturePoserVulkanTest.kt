@@ -44,7 +44,7 @@ class FeaturePoserVulkanTest {
             val cmd = ctx.allocateRecordingCommandBuffer()
             val posAddress = positions.deviceAddress(ctx.vkDevice)
             val recAddress = records.deviceAddress(ctx.vkDevice)
-            poser.queue(cmd, arenas, stream.opaque, posAddress, recAddress)
+            poser.queue(stream.opaque, posAddress, recAddress)
             poser.queueParticles(
                 cmd, arenas, stream, posAddress + 4L * FACES * TerrainLayout.TRIANGLE_VERTEX_BYTES, recAddress + 2L * FACES * TriangleRecord.BYTES,
             )

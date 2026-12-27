@@ -66,9 +66,8 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
     vec2 uvMin = min(uv0, min(uv1, uv2));
     vec2 uvMax = max(uv0, max(uv1, uv2));
     vec2 atlasSz = blockAtlasInfo.xy;
-    MaterialAtlasInfo matAtlas = loadMaterialAtlasInfo();
     ivec2 matDelta;
-    if (!lookupMaterialDelta(matAtlas, uvMin + 0.5 / atlasSz, matDelta)) return false;
+    if (!lookupMaterialDelta(uvMin + 0.5 / atlasSz, matDelta)) return false;
 
     vec3 lidN, tangent, bitangent;
     buildFaceFrame(rec.frame, rec.uvFlags.w, -dir, lidN, tangent, bitangent);
@@ -76,8 +75,8 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
     if (nDotIn <= 1.0e-5) return false;
 
     ivec2 spriteSz = max(ivec2(round((uvMax - uvMin) * atlasSz)), ivec2(1));
-    ivec2 matOrigin = ivec2(round(uvMin * vec2(matAtlas.grid.xy))) + matDelta;
-    int mip = reliefMipLevel(matOrigin, spriteSz, footprint, nDotIn, int(matAtlas.maxLod));
+    ivec2 matOrigin = ivec2(round(uvMin * vec2(atlasGrid.xy))) + matDelta;
+    int mip = reliefMipLevel(matOrigin, spriteSz, footprint, nDotIn, int(cacheParams.w));
     ivec2 mipOrigin = matOrigin >> mip;
     ivec2 mipSz = spriteSz >> mip;
 
@@ -115,10 +114,10 @@ float apparentDistance(DielectricState st, float t) {
 }
 
 /** Adds the light of a blended surface and dims what is behind it, unless the surface is nothing but light. The one covering most of the pixel gives its depth. */
-void passBlended(SceneHit hit, MaterialAtlasInfo matAtlas, inout DielectricState st, inout vec3 glow, inout float coveredAt) {
+void passBlended(SceneHit hit, inout DielectricState st, inout vec3 glow, inout float coveredAt) {
     GeometryInfo geom = geometry[hit.geomIndex];
     bool submerged;
-    vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, blockAtlasInfo.xy, matAtlas, submerged);
+    vec3 emission = decodeEmissionOnly(geom, hit.primIndex, hit.bary, submerged);
     TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex);
     float alpha = surfaceAlpha(rec, hit.isFeature, hit.bary);
     bool unlit = hit.isFeature && (featureMaterialFlags(rec.uvFlags.w) & GEOM_UNLIT) != 0u;
@@ -130,7 +129,7 @@ void passBlended(SceneHit hit, MaterialAtlasInfo matAtlas, inout DielectricState
     countCrossing(st);
 }
 
-bool stepDielectric(SceneHit hit, float coneSpread, MaterialAtlasInfo matAtlas, inout DielectricState st) {
+bool stepDielectric(SceneHit hit, float coneSpread, inout DielectricState st) {
     vec2 iorLum = unpackHalf2x16(st.iorLum);
     st.unfolded += hit.t;
     st.apparent += hit.t * (cameraInWater() ? WATER_IOR : 1.0) / iorLum.x;
@@ -145,7 +144,7 @@ bool stepDielectric(SceneHit hit, float coneSpread, MaterialAtlasInfo matAtlas, 
         st.coneWidth, iorLum.x, prevInMed, (st.bits & DIEL_HAD_TIR) != 0u, st.seed
     );
     InterfaceOutcome ev;
-    bool ok = stepInterface(hit, coneSpread, false, true, matAtlas, s, ev);
+    bool ok = stepInterface(hit, coneSpread, false, s, ev);
 
     st.origin = s.origin;
     st.dir = s.dir;
@@ -226,8 +225,6 @@ void main() {
         float tMin = 0.0;
         float coveredAt = -1.0;
         vec3 glow = vec3(0.0);
-        bool hasAtlas = false;
-        MaterialAtlasInfo matAtlas;
         for (;;) {
             uint mask = (st.bits & DIEL_HAD_TIR) != 0u ? 0xFFu : INSTANCE_MASK_CAMERA;
             bool inMed = (st.bits & DIEL_IN_MEDIUM) != 0u;
@@ -240,17 +237,13 @@ void main() {
             if (hit.kind == HIT_PROXY) requestSection(hit.instanceId);
             bool mayCross = int(cameraCrossings(st)) < totalBounceLimit();
             if (hit.kind != HIT_TRIANGLE || !(hit.dielectric || (hit.glow && mayCross))) break;
-            if (!hasAtlas) {
-                matAtlas = loadMaterialAtlasInfo();
-                hasAtlas = true;
-            }
             if (hit.glow) {
-                passBlended(hit, matAtlas, st, glow, coveredAt);
+                passBlended(hit, st, glow, coveredAt);
                 tMin = uintBitsToFloat(floatBitsToUint(hit.t) + 1u);
                 continue;
             }
             tMin = 0.0;
-            if (!mayCross || !stepDielectric(hit, coneSpread, matAtlas, st)) {
+            if (!mayCross || !stepDielectric(hit, coneSpread, st)) {
                 hit.kind = HIT_MISS;
                 packTp(st.colorHalf, vec3(0.0));
                 break;

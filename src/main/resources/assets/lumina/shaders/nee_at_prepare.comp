@@ -17,8 +17,7 @@ shared uint aliasStack[AT_ALIAS_CAPACITY];
 shared float fluxScan[64];
 shared float subgroupTotals[4];
 shared uint groupLights[64];
-shared uint largeMaskLow;
-shared uint largeMaskHigh;
+shared uint largeMask[2];
 
 uvec2 atChunk(uint count, uint lane) {
     uint len = (count + 63u) >> 6u;
@@ -126,8 +125,7 @@ void bakePixels(uint table, uint lane) {
             atlasEm = textureLod(nonuniformEXT(sampler2D(textures[nonuniformEXT(texIdx + 2u)], tracerTextureSampler)), uv, 0.0).g;
         } else if ((texInfo & (1u << 27u)) != 0u) {
             ivec2 md;
-            MaterialAtlasInfo atlas = loadMaterialAtlasInfo();
-            if (lookupMaterialDelta(atlas, uv, md)) atlasEm = sampleBlockEmission(atlas, uv, 0.0, md);
+            if (lookupMaterialDelta(uv, md)) atlasEm = sampleBlockEmission(uv, 0.0, md);
         }
 
         vec3 rad = ((texInfo & (1u << 28u)) != 0u && texel.a < CUTOUT_ALPHA)
@@ -364,28 +362,20 @@ void main() {
             lightQuads = quadCount(sides);
             if (lightQuads <= MAX_LANE_QUADS) storeLightFlux(light, weighSmallSides(sides, 0u, 1u));
         }
-        if (lane == 0u) {
-            largeMaskLow = 0u;
-            largeMaskHigh = 0u;
-        }
+        if (lane < 2u) largeMask[lane] = 0u;
         barrier();
         if (idx < dirtyCount && lightQuads > MAX_LANE_QUADS) {
             groupLights[lane] = light;
-            if (lane < 32u) atomicOr(largeMaskLow, 1u << lane);
-            else atomicOr(largeMaskHigh, 1u << (lane - 32u));
+            atomicOr(largeMask[lane >> 5u], 1u << (lane & 31u));
         }
         barrier();
-        uint maskLo = largeMaskLow;
-        while (maskLo != 0u) {
-            uint l = uint(findLSB(maskLo));
-            maskLo &= maskLo - 1u;
-            measureLightTogether(groupLights[l], lane);
-        }
-        uint maskHi = largeMaskHigh;
-        while (maskHi != 0u) {
-            uint l = uint(findLSB(maskHi));
-            maskHi &= maskHi - 1u;
-            measureLightTogether(groupLights[32u + l], lane);
+        for (uint halfIdx = 0u; halfIdx < 2u; ++halfIdx) {
+            uint mask = largeMask[halfIdx];
+            while (mask != 0u) {
+                uint l = uint(findLSB(mask));
+                mask &= mask - 1u;
+                measureLightTogether(groupLights[halfIdx * 32u + l], lane);
+            }
         }
     } else if (atPhase == 2) {
         if (group >= groups) return;
