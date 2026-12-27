@@ -108,7 +108,7 @@ void main() {
     float footprint = 0.0;
 
     if (hit.kind != HIT_TRIANGLE) {
-        radiance += r.throughput * weightedSky(r.lightCell, r.lightLevel, r.origin, r.dir, r.bsdfPdf, teach);
+        radiance += r.throughput * weightedSky(r, teach);
         if ((stateBits & (CONT_TRACK_SPECULAR | CONT_WATER_SUN_GLINT)) == (CONT_TRACK_SPECULAR | CONT_WATER_SUN_GLINT)) {
             imageStore(outputBiasCurrentColor, pixel, vec4(1.0));
         }
@@ -136,7 +136,7 @@ void main() {
                     nextRay = packContinuationRay(
                         pixel, step.origin, step.dir, step.throughput, step.coneWidth, r.coneSpread, step.seed,
                         bounceLimit, r.diffuseEvents, step.inMedium, false, false,
-                        r.lightCell, nextBsdfPdf > 0.0, teach.slot, nextBsdfPdf, nextRem, 0.0, r.lightLevel
+                        r.lightCell, nextBsdfPdf > 0.0, teach.slot, nextBsdfPdf, r.scatterDistance + hit.t, nextRem, 0.0, r.lightLevel
                     );
                     emitNext = true;
                     PATH_NOTE(pathEvents[PATH_EVENT_GLASS]++);
@@ -251,7 +251,7 @@ void main() {
             nextRay = packContinuationRay(
                 nextPixel, r.origin, r.dir, r.throughput, r.coneWidth, r.coneSpread, r.seed,
                 bounceLimit, r.diffuseEvents, r.inMedium, false, false,
-                r.lightCell, sampledLights, nextTeach.slot, r.bsdfPdf, r.remaining - hit.t, 0.0, r.lightLevel
+                r.lightCell, sampledLights, nextTeach.slot, r.bsdfPdf, r.scatterDistance, r.remaining - hit.t, 0.0, r.lightLevel
             );
             emitNext = true;
         } else {

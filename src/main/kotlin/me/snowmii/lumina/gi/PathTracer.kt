@@ -210,7 +210,8 @@ class PathTracer : AutoCloseable {
                 StorageBufferBinding(st.primaryHits(frame.width, frame.height))
             extraStorageMap[PathTraceLayout.STEP_TIMING_BINDING] =
                 StorageBufferBinding(st.bounceSteps?.handle() ?: st.unusedStorage.handle())
-            if (!refComplete && accel.hasProxies) accel.clearProxyRequests(cmd)
+            val findsSections = accel.hasProxies && (refTarget == null || st.reference.progress.priorSamples < 0)
+            if (findsSections) accel.clearProxyRequests(cmd)
             st.worldGrid.prepare(cmd)
             st.irradianceCache.prepare(cmd)
             st.bounceSteps?.clearOnce(cmd)
@@ -369,7 +370,7 @@ class PathTracer : AutoCloseable {
                         barrier(cmd)
                     }
                 }
-                if (!refComplete && accel.hasProxies) accel.recordProxyReadback(cmd)
+                if (findsSections) accel.recordProxyReadback(cmd)
                 if (rrGuides && !refComplete) FrameInstrumentation.gpu(cmd, "specular-motion").use {
                     desc.dispatch(cmd, active.specularMotion, frame.width, frame.height)
                 }

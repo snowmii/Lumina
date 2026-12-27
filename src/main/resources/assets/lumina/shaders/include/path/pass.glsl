@@ -222,10 +222,21 @@ ContinuationRay emptyContinuationRay() {
     return ContinuationRay(uvec4(0u), uvec4(0u), uvec4(0u));
 }
 
+const uint PDF_BITS = 0xFFFF0000u;
+
+/** Rounds the pdf to its upper half, which keeps its whole exponent: near-mirrors go far past what a half float holds. */
+uint packScatter(float pdf, float distanceSince) {
+    return ((floatBitsToUint(pdf) + 0x8000u) & PDF_BITS) | packHalf2x16(vec2(min(distanceSince, HALF_MAX), 0.0));
+}
+
+vec2 unpackScatter(uint word) {
+    return vec2(uintBitsToFloat(word & PDF_BITS), unpackHalf2x16(word).x);
+}
+
 ContinuationRay packContinuationRay(
     ivec2 pixel, vec3 origin, vec3 dir, vec3 tp, float coneWidth, float coneSpread, uint seed,
     int bounceLimit, int diffuseEvents, bool inMedium, bool primarySurface, bool trackSpecular,
-    uint lightCell, bool lightMis, uint teachSlot, float bsdfPdf, float remaining, float glassDepth, uint lightLevel
+    uint lightCell, bool lightMis, uint teachSlot, float bsdfPdf, float scatterDistance, float remaining, float glassDepth, uint lightLevel
 ) {
     vec3 cTp = clamp(tp, vec3(-HALF_MAX), vec3(HALF_MAX));
     uint state = (uint(clamp(bounceLimit, 0, 31)) & CONT_BOUNCE_MASK)
@@ -244,7 +255,7 @@ ContinuationRay packContinuationRay(
         uvec4(encodeOctDirection(dir), packHalf2x16(cTp.xy), packHalf2x16(vec2(cTp.z, coneWidth)), seed),
         uvec4(
             state,
-            floatBitsToUint(bsdfPdf),
+            packScatter(bsdfPdf, scatterDistance),
             remainingHalf | ((lightLevel & 0xFFu) << 16u) | ((teachSlot >> 16u) << 24u),
             spreadHalf | ((trackSpecular ? glassHalf : teachSlot & 0xFFFFu) << 16u)
         )

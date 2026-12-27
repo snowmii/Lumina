@@ -126,21 +126,23 @@ class TerrainSectionsTest {
         sections.install(built, solidBlas(), 0)
 
         sections.remeshAll()
-        assertEquals(listOf(built, meshing, waiting), sections.nextToMesh(0, 0, 0, 16) { true }.toList())
+        assertEquals(listOf(built, meshing), sections.nextToMesh(0, 0, 0, 16) { true }.toList())
         assertEquals(setOf(built), sections.builtKeys.toSet())
     }
 
     @Test
-    fun sectionsRaysHitBySlotAreMeshedBeforeNearerOnes() {
+    fun onlySectionsRaysHitAreMeshedEvenWhenHiddenOnesChange() {
         val sections = TerrainSections(NoOpLightSink)
-        val near = SectionPos.asLong(1, 0, 0)
+        val hidden = SectionPos.asLong(1, 0, 0)
         val visible = SectionPos.asLong(9, 0, 0)
         val air = SectionPos.asLong(0, 9, 0)
-        for (key in listOf(near, visible)) sections.load(key, onlyAir = false)
+        for (key in listOf(hidden, visible)) sections.load(key, onlyAir = false)
         sections.load(air, onlyAir = true)
         assertEquals(2, sections.slotCount)
+        sections.markDirty(BlockPos(16 + 8, 8, 8))
+        assertEquals(0, sections.nextToMesh(0, 0, 0, 16) { true }.size)
         sections.rayHitSlot(1)
-        assertEquals(listOf(visible, near), sections.nextToMesh(0, 0, 0, 16) { true }.toList())
+        assertEquals(listOf(visible), sections.nextToMesh(0, 0, 0, 16) { true }.toList())
 
         sections.markDirty(BlockPos(8, 9 * 16 + 8, 8))
         assertEquals(2, sections.slotCount)

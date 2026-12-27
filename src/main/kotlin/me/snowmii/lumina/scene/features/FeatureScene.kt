@@ -964,9 +964,10 @@ internal class FeatureScene(
             val it = entitySectionById.int2LongEntrySet().fastIterator()
             while (it.hasNext()) {
                 val e = it.next()
-                val sec = staticEntities.get(e.longValue)
+                val secKey = e.longValue
+                val sec = staticEntities.get(secKey)
                 if (sec?.entities?.get(e.intKey)?.seenFrame != frame) {
-                    sec?.entities?.remove(e.intKey); it.remove(); dirtyEntitySections.add(e.longValue)
+                    sec?.entities?.remove(e.intKey); dirtyEntitySections.add(secKey); it.remove()
                 }
             }
         }

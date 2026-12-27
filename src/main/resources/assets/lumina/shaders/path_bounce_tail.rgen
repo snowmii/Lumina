@@ -40,7 +40,7 @@ void main() {
         }
         tMin = 0.0;
         if (hit.kind != HIT_TRIANGLE) {
-            radiance += r.throughput * weightedSky(r.lightCell, r.lightLevel, r.origin, r.dir, r.bsdfPdf, teach);
+            radiance += r.throughput * weightedSky(r, teach);
             break;
         }
         if (hit.dielectric) {
@@ -61,6 +61,7 @@ void main() {
             r.seed = step.seed;
             r.inMedium = step.inMedium;
             r.bsdfPdf = ev.tookReflection ? 0.0 : r.bsdfPdf;
+            r.scatterDistance += hit.t;
             r.remaining = nextRem;
             r.hop++;
             continue;

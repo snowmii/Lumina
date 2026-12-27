@@ -270,7 +270,7 @@ void main() {
                 reflRay = packContinuationRay(
                     pixel, st.reflOrigin, decodeOctDirection(st.reflDirOct), rw / p, cu.x, coneSpread, pcgHash(st.seed),
                     reflLimit, 0, (st.bits & DIEL_REFL_IN_MED) != 0u, true, rrGuides && stepSample() == 0u,
-                    0xFFFFFFFFu, false, TEACH_NONE, 0.0, traceParams.x, glassDepth, 0xFFu
+                    0xFFFFFFFFu, false, TEACH_NONE, 0.0, 0.0, traceParams.x, glassDepth, 0xFFu
                 );
                 if (waterGlint) reflRay.w2.x |= CONT_WATER_SUN_GLINT;
             }

@@ -91,7 +91,7 @@ void main() {
         bool staticSpecDist = writeGuides && (debugMode || (geomFlags & PATH_HAS_REFL_BRANCH) == 0u);
 
         PathRay r = PathRay(
-            vec3(0.0), vec3(0.0), vec3(1.0), 1.0e-5, baseConeSpread, traceParams.x, 0.0,
+            vec3(0.0), vec3(0.0), vec3(1.0), 1.0e-5, baseConeSpread, traceParams.x, 0.0, 0.0,
             (geomFlags & PATH_IN_MEDIUM) != 0u, 0u, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
         );
         vec3 dielPos = vec3(0.0);
@@ -211,7 +211,7 @@ void main() {
                         bounceRay = packContinuationRay(
                             pixel, r.origin, r.dir, r.throughput, r.coneWidth, r.coneSpread, r.seed,
                             bounceLimit, r.diffuseEvents, r.inMedium, false, trackedSpec,
-                            r.lightCell, sampledLights, teach.slot, r.bsdfPdf, r.remaining - hitT, glassDepth, r.lightLevel
+                            r.lightCell, sampledLights, teach.slot, r.bsdfPdf, r.scatterDistance, r.remaining - hitT, glassDepth, r.lightLevel
                         );
                         emitBounce = true;
                     }
@@ -229,7 +229,7 @@ void main() {
         ShadowJob shadowJob = emptyShadowJob();
         if (doShadow) {
             PathRay sr = PathRay(
-                vec3(0.0), vec3(0.0), preTp, 0.0, 0.0, preRem, 0.0,
+                vec3(0.0), vec3(0.0), preTp, 0.0, 0.0, preRem, 0.0, 0.0,
                 preInMed, preSeed, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
             );
             ShadowRay shadow;

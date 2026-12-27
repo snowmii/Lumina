@@ -12,6 +12,8 @@ const ivec2 NO_PIXEL = ivec2(0xFFFF);
 struct PathRay {
     vec3 origin, dir, throughput;
     float coneWidth, coneSpread, remaining, bsdfPdf;
+    /** How far the ray has come through glass and water since the surface that scattered it. */
+    float scatterDistance;
     bool inMedium;
     uint seed, lightCell, lightLevel;
     int hop, diffuseEvents;
@@ -63,6 +65,7 @@ bool scatter(
     r.coneSpread += coneSpreadGrowth(bs.exactDelta ? 0.0 : bs.pdf);
     r.hop++;
     r.bsdfPdf = sampledLights ? bs.pdf : 0.0;
+    r.scatterDistance = 0.0;
     r.lightCell = cell;
     r.lightLevel = s.lightLevel;
     return true;
@@ -178,10 +181,11 @@ void teachLight(
 PathRay loadPathRay(uvec4 w0, uvec4 w1, uvec4 w2, int hop) {
     uint state = w2.x;
     vec2 tpZCone = unpackHalf2x16(w1.z);
+    vec2 scattered = unpackScatter(w2.y);
     return PathRay(
         uintBitsToFloat(w0.yzw), decodeOctDirection(w1.x), vec3(unpackHalf2x16(w1.y), tpZCone.x),
         tpZCone.y, unpackHalf2x16(w2.w).x, unpackHalf2x16(w2.z).x,
-        (state & CONT_LIGHT_MIS) != 0u ? uintBitsToFloat(w2.y) : 0.0,
+        (state & CONT_LIGHT_MIS) != 0u ? scattered.x : 0.0, scattered.y,
         (state & CONT_IN_MEDIUM) != 0u, w1.w,
         (state & CONT_HAS_LIGHT_CELL) != 0u ? (state >> CONT_CELL_SHIFT) : CELL_NONE,
         (w2.z >> 16u) & 0xFFu, hop, int((state >> CONT_DIFFUSE_SHIFT) & CONT_DIFFUSE_MASK)
@@ -190,6 +194,11 @@ PathRay loadPathRay(uvec4 w0, uvec4 w1, uvec4 w2, int hop) {
 
 TeachSample loadRayTeach(uint stride, uvec4 w2) {
     return (w2.x & CONT_TEACH_BOUNCE) != 0u ? loadTeach(stride, (w2.w >> 16u) | ((w2.z >> 24u) << 16u)) : noTeach();
+}
+
+/** Rays aimed at lights start here, so the odds of a chance hit are measured from here too. */
+vec3 scatterPoint(PathRay r) {
+    return r.origin - r.dir * r.scatterDistance;
 }
 
 /** The share of a surface's light that a ray meeting it by chance brings back, next to rays aimed at it. */
@@ -202,7 +211,7 @@ vec3 weightedEmission(PathRay r, TeachSample teach, GeometryInfo geom, SceneHit 
     uint light;
     float dirPdf;
     float lightPdf = hitLightPdf(
-        r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, r.origin, light, dirPdf
+        r.lightCell, r.lightLevel, geom, hit.primIndex, hit.bary, emission, r.origin + r.dir * hit.t, scatterPoint(r), light, dirPdf
     );
     if (light == AT_NONE) return vec3(0.0);
     if (!mis) lightPdf = 0.0;
@@ -254,32 +263,32 @@ bool vertexSamplesLights(Surface s, int hop, bool primarySurface) {
 }
 
 #ifdef LUMINA_RT_RAYGEN
-vec3 weightedSky(uint cell, uint lightLevel, vec3 origin, vec3 dir, float bsdfPdf, TeachSample teach) {
-    vec3 env = skyEnvironment(dir);
-    vec3 sun = sunRadiance(dir);
-    vec3 moon = moonRadiance(dir);
-    bool mis = neeEnabled && bsdfPdf > 0.0;
+vec3 weightedSky(PathRay r, TeachSample teach) {
+    vec3 env = skyEnvironment(r.dir);
+    vec3 sun = sunRadiance(r.dir);
+    vec3 moon = moonRadiance(r.dir);
+    bool mis = neeEnabled && r.bsdfPdf > 0.0;
     bool teaching = teach.cell != CELL_NONE && teach.pdf > 0.0;
     if (!mis && !teaching) return env + sun + moon;
 
     float cPower = atTotalCelestialPower();
     float exposure = max(cameraOffset.w, 0.0);
-    ivec3 hitSection = atHitSection(origin);
+    ivec3 hitSection = atHitSection(scatterPoint(r));
     uint localCount = uint(bitCount(atLookupSectionHash(hitSection).x));
-    float lShare = cellListShare(cell);
+    float lShare = cellListShare(r.lightCell);
     bool hasSun = any(greaterThan(sun, vec3(0.0)));
     bool hasMoon = !hasSun && any(greaterThan(moon, vec3(0.0)));
 
     vec3 result = vec3(0.0);
     for (uint i = 0u; i < (hasSun || hasMoon ? 2u : 1u); ++i) {
-        uint light = i == 0u ? atSkyOctant(dir) : (hasSun ? AT_SUN : AT_MOON);
+        uint light = i == 0u ? atSkyOctant(r.dir) : (hasSun ? AT_SUN : AT_MOON);
         vec3 emitted = i == 0u ? env : (hasSun ? sun : moon);
-        float dirPdf = i == 0u ? atSkyDirectionPdf(dir) : atDiscPdf();
+        float dirPdf = i == 0u ? atSkyDirectionPdf(r.dir) : atDiscPdf();
         float lightPdf = mis
-            ? dirPdf * pickLightPdf(cell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, lightLevel))
+            ? dirPdf * pickLightPdf(r.lightCell, lShare, light, atExploreLightPdf(light, hitSection, localCount, cPower, exposure, r.lightLevel))
             : 0.0;
         if (teaching) teachLight(teach, emitted, lightPdf, dirPdf, light, packCellLightId(light));
-        result += emitted * (mis ? bsdfPdf / (bsdfPdf + lightPdf) : 1.0);
+        result += emitted * (mis ? r.bsdfPdf / (r.bsdfPdf + lightPdf) : 1.0);
     }
     return result;
 }

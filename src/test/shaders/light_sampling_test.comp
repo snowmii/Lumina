@@ -1,11 +1,14 @@
 #version 460
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
 layout(local_size_x = 1) in;
 
-#include "light/sampling.glsl"
+#include "path/shading.glsl"
 
 const uint TRIES = 4096u;
+const float NEAR_MIRROR = 1.0e6;
 
-struct Viewpoint { vec3 pos; uint light; float missed, mismatch, received, strayed; };
+struct Viewpoint { vec3 pos; uint light; float missed, mismatch, received, strayed, glassMismatch; };
 layout(std430, set = 0, binding = 28) buffer Viewpoints { Viewpoint viewpoints[]; };
 
 /** The face seen from [eye] that is nearest to [point], and how far above it that is. */
@@ -36,11 +39,21 @@ vec3 normalOfFaceAt(uint light, vec3 point, vec3 eye, out float height) {
     return decodeOctDirection(encodeOctDirection(best));
 }
 
+/** A ray scattered at [eye] that has met glass halfway to [point], as the next bounce reads it back. */
+PathRay behindGlass(vec3 eye, vec3 point, float pdf) {
+    vec3 halfway = 0.5 * (point - eye);
+    ContinuationRay ray = packContinuationRay(
+        NO_PIXEL, eye + halfway, normalize(halfway), vec3(1.0), 0.0, 0.0, 0u, 1, 0, false, false, false,
+        CELL_NONE, true, TEACH_NONE, pdf, length(halfway), length(halfway), 0.0, DEFAULT_LIGHT_LEVEL
+    );
+    return loadPathRay(ray.w0, ray.w1, ray.w2, 1);
+}
+
 void main() {
     uint index = gl_GlobalInvocationID.x;
     Viewpoint v = viewpoints[index];
     uint seed = pcgHash(index);
-    float missed = 0.0, mismatch = 0.0, received = 0.0, strayed = 0.0;
+    float missed = 0.0, mismatch = 0.0, received = 0.0, strayed = 0.0, glassMismatch = 0.0;
     for (uint i = 0u; i < TRIES; ++i) {
         LightSample s;
         if (!atSampleBlockPoint(v.light, v.pos, vec3(0.0), true, 1.0e6, 1.0, s, seed)) {
@@ -53,6 +66,9 @@ void main() {
         float hitPdf = atFaceDirectionPdf(v.light, v.pos, point, normal, luminance(s.emitted));
         float light = luminance(s.emitted) / s.solidAnglePdf;
         mismatch += light * abs(s.solidAnglePdf / hitPdf - 1.0);
+        PathRay glass = behindGlass(v.pos, point, s.solidAnglePdf * NEAR_MIRROR);
+        float glassPdf = atFaceDirectionPdf(v.light, scatterPoint(glass), point, normal, luminance(s.emitted));
+        glassMismatch += light * abs(glassPdf * NEAR_MIRROR / glass.bsdfPdf - 1.0);
         strayed += light * abs(height / RAY_ORIGIN_EPSILON - 1.0);
         received += light;
     }
@@ -60,4 +76,5 @@ void main() {
     viewpoints[index].mismatch = received > 0.0 ? mismatch / received : 0.0;
     viewpoints[index].received = received / float(TRIES);
     viewpoints[index].strayed = received > 0.0 ? strayed / received : 0.0;
+    viewpoints[index].glassMismatch = received > 0.0 ? glassMismatch / received : 0.0;
 }

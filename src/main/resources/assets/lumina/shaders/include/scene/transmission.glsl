@@ -159,10 +159,18 @@ vec3 shadowTransmittance(
     while (true) {
         rayQueryEXT query;
         rayQueryInitializeEXT(query, sceneTlas, gl_RayFlagsTerminateOnFirstHitEXT | facing, instanceMask, origin, 0.0, dir, maxDist);
+#ifdef TRACE_PROXIES
+        float proxyT = maxDist;
+        uint proxySection = 0u;
+#endif
         while (rayQueryProceedEXT(query)) {
 #ifdef TRACE_PROXIES
             if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
-                if (proxyCandidateT(query, 0.0, maxDist) >= 0.0) requestSection(uint(rayQueryGetIntersectionInstanceIdEXT(query, false)));
+                float t = proxyCandidateT(query, 0.0, proxyT);
+                if (t >= 0.0 && t < proxyT) {
+                    proxyT = t;
+                    proxySection = uint(rayQueryGetIntersectionInstanceIdEXT(query, false));
+                }
                 continue;
             }
 #endif
@@ -225,7 +233,11 @@ vec3 shadowTransmittance(
             }
             if (all(equal(trans, vec3(0.0)))) rayQueryTerminateEXT(query);
         }
-        if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
+        bool blocked = rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+#ifdef TRACE_PROXIES
+        if (proxyT < (blocked ? rayQueryGetIntersectionTEXT(query, true) : maxDist)) requestSection(proxySection);
+#endif
+        if (blocked) return vec3(0.0);
         if (facing != gl_RayFlagsCullBackFacingTrianglesEXT || waterDist == 0.0) break;
         facing = gl_RayFlagsCullFrontFacingTrianglesEXT | gl_RayFlagsCullOpaqueEXT;
     }

@@ -69,8 +69,8 @@ class TerrainSections(private val lightSink: LightSink) {
     internal val sections = Long2ObjectOpenHashMap<Section>()
     internal val builtKeys = LongOpenHashSet()
     private val unmeshed = LongOpenHashSet()
-    private val seen = LongOpenHashSet()
-    private val waiting = LongOpenHashSet()
+    private val unseen = LongOpenHashSet()
+    private val wanted = LongOpenHashSet()
     private var slotKeys = LongArray(INITIAL_SLOT_CAPACITY)
     private val slotOccupied = BitSet()
     private val freeSlots = IntArrayList()
@@ -84,7 +84,7 @@ class TerrainSections(private val lightSink: LightSink) {
         private set
     var pendingRevision: Long = 0L
         private set
-    val hasPending: Boolean get() = !seen.isEmpty() || !waiting.isEmpty()
+    val hasPending: Boolean get() = !wanted.isEmpty()
     val hasProxies: Boolean get() = !unmeshed.isEmpty()
     val hasDirtySlots: Boolean get() = !dirtySlots.isEmpty
 
@@ -94,27 +94,26 @@ class TerrainSections(private val lightSink: LightSink) {
         sections.put(key, section)
         if (onlyAir) return
         section.slot = allocateSlot(key)
-        unmeshed.add(key); waiting.add(key)
-        revision++; pendingRevision++
+        unmeshed.add(key); unseen.add(key)
+        revision++
     }
 
     internal fun remesh(key: Long) {
-        if (!sections.containsKey(key)) return
-        waiting.remove(key)
-        if (seen.add(key)) pendingRevision++
+        if (!sections.containsKey(key) || key in unseen) return
+        if (wanted.add(key)) pendingRevision++
     }
 
     internal fun remeshAll() {
-        seen.addAll(builtKeys)
-        unmeshed.forEach { if (it !in waiting) seen.add(it) }
+        wanted.addAll(builtKeys)
+        unmeshed.forEach { if (it !in unseen) wanted.add(it) }
         pendingRevision++
     }
 
     fun markDirty(pos: BlockPos) = sectionsTouchedBy(pos).forEach(::remesh)
 
     internal fun rayHit(key: Long) {
-        if (waiting.remove(key)) {
-            seen.add(key); pendingRevision++
+        if (unseen.remove(key)) {
+            wanted.add(key); pendingRevision++
         }
     }
 
@@ -124,21 +123,15 @@ class TerrainSections(private val lightSink: LightSink) {
 
     internal fun isMeshed(key: Long): Boolean = sections.containsKey(key) && key !in unmeshed
 
-    internal fun nextToMesh(cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean): LongArray {
-        if (limit <= 0 || !hasPending) return EMPTY_LONGS
-        val first = if (seen.isEmpty()) EMPTY_LONGS else nearestSections(seen.iterator(), cx, cy, cz, limit, eligible)
-        val remaining = limit - first.size
-        if (remaining <= 0 || waiting.isEmpty()) return first
-        val second = nearestSections(waiting.iterator(), cx, cy, cz, remaining, eligible)
-        return if (first.isEmpty()) second else if (second.isEmpty()) first else first + second
-    }
+    internal fun nextToMesh(cx: Int, cy: Int, cz: Int, limit: Int, eligible: (Long) -> Boolean): LongArray =
+        nearestSections(wanted.iterator(), cx, cy, cz, limit, eligible)
 
     internal fun unloadColumn(chunk: ChunkPos, sectionYs: IntRange): List<StaticBlas> {
         val removed = ArrayList<StaticBlas>()
         for (sy in sectionYs) {
             val key = SectionPos.asLong(chunk.x(), sy, chunk.z())
             val section = sections.remove(key) ?: continue
-            unmeshed.remove(key); seen.remove(key); waiting.remove(key); builtKeys.remove(key)
+            unmeshed.remove(key); unseen.remove(key); wanted.remove(key); builtKeys.remove(key)
             if (section.slot != NO_SLOT) freeSlot(section.slot)
             section.blas?.let { removed += it }
             lightSink.removeTerrainSection(key)
@@ -150,7 +143,7 @@ class TerrainSections(private val lightSink: LightSink) {
     internal fun takeRequestToken(key: Long): Long {
         val request = nextRequest++
         checkNotNull(sections.get(key)).request = request
-        seen.remove(key); waiting.remove(key)
+        unseen.remove(key); wanted.remove(key)
         return request
     }
 
@@ -217,7 +210,7 @@ class TerrainSections(private val lightSink: LightSink) {
         val old = ArrayList<StaticBlas>()
         for (s in sections.values) s.blas?.let { old += it }
         sections.clear()
-        unmeshed.clear(); seen.clear(); waiting.clear(); builtKeys.clear()
+        unmeshed.clear(); unseen.clear(); wanted.clear(); builtKeys.clear()
         slotOccupied.clear(); freeSlots.clear(); dirtySlots.clear(); slotCount = 0
         lightSink.clearTerrain()
         revision++; topologyRevision++; pendingRevision++
@@ -245,6 +238,5 @@ class TerrainSections(private val lightSink: LightSink) {
         internal const val NO_SLOT = -1
         internal const val GEOMETRIES_PER_TERRAIN_SLOT = 2
         private const val INITIAL_SLOT_CAPACITY = 256
-        private val EMPTY_LONGS = LongArray(0)
     }
 }
