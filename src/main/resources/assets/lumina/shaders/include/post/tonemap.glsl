@@ -1,3 +1,5 @@
+#include "core/math.glsl"
+
 const int TONEMAP_ACES = 0;
 const int TONEMAP_REINHARD = 1;
 const int TONEMAP_REINHARD_MODIFIED = 2;
@@ -68,11 +70,11 @@ vec3 toneMap(vec3 c, int op, float r) {
     if (op == TONEMAP_REINHARD) {
         c *= 1.3;
         vec3 tc = c / (1.0 + c / r);
-        return clamp(mix(c / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722)) / r), tc, tc / r), 0.0, r);
+        return clamp(mix(c / (1.0 + luminance(c) / r), tc, tc / r), 0.0, r);
     }
     if (op == TONEMAP_REINHARD_MODIFIED) {
         c *= 1.3;
-        float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float lum = luminance(c);
         return lum <= 1.0e-6 ? vec3(0.0) : clamp(c * ((1.0 + lum / (12.25 * r)) / (1.0 + lum / r)), 0.0, r);
     }
     if (op == TONEMAP_HABLE_UC2) {
@@ -130,9 +132,17 @@ vec3 toneMapLinear(vec3 radiance, float exposure, int op, float headroom) {
     return max(toneMap(exposed, op, r), vec3(0.0));
 }
 
+vec3 encodeSrgb(vec3 c) {
+    vec3 a = clamp(c, 0.0, 1.0);
+    return mix(1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055, a * 12.92, lessThanEqual(a, vec3(0.0031308)));
+}
+
+/** Interleaved gradient noise. */
+float ditherNoise(ivec2 pixel) {
+    return fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715))));
+}
+
 vec3 displayColorSdr(vec3 radiance, float exposure, int op, ivec2 pixel) {
     vec3 color = toneMapLinear(radiance, exposure, op, 1.0);
-    vec3 srgb = mix(1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, color * 12.92, lessThanEqual(color, vec3(0.0031308)));
-    float dither = fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715))));
-    return clamp(srgb + (dither - 0.5) / 255.0, 0.0, 1.0);
+    return clamp(encodeSrgb(color) + (ditherNoise(pixel) - 0.5) / 255.0, 0.0, 1.0);
 }

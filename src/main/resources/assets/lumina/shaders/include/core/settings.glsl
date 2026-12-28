@@ -24,6 +24,7 @@ bool russianRouletteEnabled() { return (samplingInfo.z & 8) != 0; }
 bool cameraInWater() { return (samplingInfo.z & 16) != 0; }
 bool overlayDepthEnabled() { return (samplingInfo.z & 32) != 0; }
 bool irradianceCacheEnabled() { return (samplingInfo.z & 64) != 0; }
+const uint DEBUG_VIEW_SHADING_NORMAL = 1u, DEBUG_VIEW_GEOMETRIC_NORMAL = 2u, DEBUG_VIEW_ALBEDO = 3u, DEBUG_VIEW_ROUGHNESS = 4u;
 const uint DEBUG_VIEW_WORLD_GRID = 5u;
 const uint DEBUG_VIEW_IRRADIANCE_CACHE = 6u;
 float cacheTolerance() { return cacheParams.x; }

@@ -54,7 +54,7 @@ class TriangleBlasBuild(
 
 class AccelerationSizes(val structure: Long, val buildScratch: Long, val updateScratch: Long)
 
-fun fillTriangleGeometry(
+private fun fillTriangleGeometry(
     stack: MemoryStack,
     geometry: VkAccelerationStructureGeometryKHR,
     vertexAddress: Long,

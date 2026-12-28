@@ -9,8 +9,8 @@ import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.gi.BounceStepTiming
 import me.snowmii.lumina.gi.RadianceReadback
 import me.snowmii.lumina.setting.LuminaConfig
+import me.snowmii.lumina.setting.LuminaUi
 import me.snowmii.lumina.setting.PanelRow
-import me.snowmii.lumina.ui.LuminaUi
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.debug.FrameInstrumentation.FrameSample
 import me.snowmii.lumina.vk.debug.Profiler.ProfileSpan

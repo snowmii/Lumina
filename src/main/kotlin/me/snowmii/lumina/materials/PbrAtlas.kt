@@ -150,6 +150,8 @@ internal class PreparedPbrSprite(
     val animation: AnimationMetadataSection?,
 )
 
+private const val RGBA8_BYTES = 4L
+
 internal data class PbrAtlasBufferCopy(
     val bufferOffset: Long,
     val destination: Long,
@@ -159,7 +161,6 @@ internal data class PbrAtlasBufferCopy(
     val height: Int,
     val mipLevels: Int,
     val layer: Int,
-    val bytesPerPixel: Int,
 )
 
 internal fun writePaddedPbrFrame(
@@ -224,7 +225,7 @@ internal fun copyPbrAtlasBufferFrames(cmd: VkCommandBuffer, srcBuffer: Long, cop
                                 .baseArrayLayer(copy.layer).layerCount(1)
                         }
                         .also { it.imageOffset().set(copy.x shr level, copy.y shr level, 0); it.imageExtent().set(mw, mh, 1) }
-                    off += mw.toLong() * mh.toLong() * copy.bytesPerPixel.toLong()
+                    off += mw.toLong() * mh.toLong() * RGBA8_BYTES
                 }
             }
             flush()
@@ -400,7 +401,7 @@ internal class PbrAtlas : AutoCloseable {
                             c += (fw + mp * 2) * (fh + mp * 2) * 4
                         }
                         mapped.position(off.toInt()).put(scratch, 0, c)
-                        if (w.init) copies += PbrAtlasBufferCopy(off, dstImage, w.x, w.y, w.pw, w.ph, mipLevels, w.layer, 4)
+                        if (w.init) copies += PbrAtlasBufferCopy(off, dstImage, w.x, w.y, w.pw, w.ph, mipLevels, w.layer)
                     }
                     val cmd = context.allocateRecordingCommandBuffer()
                     if (!transitioned) {
@@ -453,7 +454,6 @@ internal class PbrAtlas : AutoCloseable {
             r.height,
             r.mipLevels,
             r.layer,
-            4,
         )
         if (pendingCopies.isEmpty()) return
         val cmd = context.allocateRecordingCommandBuffer()

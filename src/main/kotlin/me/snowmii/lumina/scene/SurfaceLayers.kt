@@ -3,6 +3,12 @@ package me.snowmii.lumina.scene
 import it.unimi.dsi.fastutil.HashCommon
 import org.joml.Matrix4fc
 
+/** How far from a surface a ray starts and stops, the same as in math.glsl. */
+internal const val RAY_ORIGIN_EPSILON = 1e-4f
+
+/** How far to look past a face for the block on that side of it. */
+internal const val FACE_PROBE = 1f / 32f
+
 /**
  * Vanilla puts clothes, cracks, trims and glowing parts on something by drawing the same surface again. Drawing order decides
  * there, but a ray meets both at once, so every surface is lifted by one [STEP] for each one already drawn in its place.
@@ -35,10 +41,7 @@ internal class SurfaceLayers {
         return increment(place)
     }
 
-    /** How many boxes with these [bounds] already stand where [m] puts this one. */
-    fun below(bounds: FloatArray, m: Matrix4fc): Int =
-        below(hashBounds(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]), m)
-
+    /** How many boxes with these bounds already stand where [m] puts this one. */
     fun below(boundsHash: Long, m: Matrix4fc): Int {
         var place = boundsHash
         place = mix(mix(mix(mix(place, m.m00()), m.m01()), m.m02()), m.m10())

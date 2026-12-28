@@ -7,7 +7,7 @@ import me.snowmii.lumina.scene.terrain.MeshResult
 import me.snowmii.lumina.scene.terrain.RequestedSectionMesher
 import me.snowmii.lumina.scene.terrain.TerrainSections
 import me.snowmii.lumina.setting.ReliefMode
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.maxOpacityMicromapLevel
@@ -219,14 +219,12 @@ class SceneAccel internal constructor(
         val stillCount = features.stillCount
         val hasDynamic = features.needsDynamicGpu || features.activeDynamicHandles().isNotEmpty()
         if (terrainCount + stillCount == 0 && !hasDynamic) {
-            sections.clearDirtySlots()
-            stillCompacted = false
-            tlas.clearActive()
+            clearTlas()
             return false
         }
 
         val layout = currentTlasLayout(terrainCount, stillCount)
-        val stillDirty = stillCompacted || stillRowsRevision != features.stillRevision
+        val stillDirty = stillRowsOutdated
         val dynamicChanged = features.needsDynamicGpu || lastTlasDynamicRevision != features.dynamicRevision
         return sections.hasDirtySlots || stillDirty || dynamicChanged || !tlas.holds(layout)
     }
@@ -304,6 +302,14 @@ class SceneAccel internal constructor(
         }
     }
 
+    private val stillRowsOutdated get() = stillCompacted || stillRowsRevision != features.stillRevision
+
+    private fun clearTlas() {
+        sections.clearDirtySlots()
+        stillCompacted = false
+        tlas.clearActive()
+    }
+
     private fun currentTlasLayout(terrainCount: Int, stillCount: Int) = TlasLayout(
         sections.topologyRevision, terrainCount, anchorX, anchorY, anchorZ,
         features.stillTopologyRevision, stillCount, FeatureScene.MAX_DYNAMIC_SLOTS,
@@ -319,10 +325,8 @@ class SceneAccel internal constructor(
         val stillCount = features.stillCount
         val hasDynamic = dynamic.isNotEmpty()
         if (terrainCount + stillCount == 0 && !hasDynamic) {
-            sections.clearDirtySlots()
-            stillCompacted = false
             lastTlasDynamicRevision = features.dynamicRevision
-            tlas.clearActive()
+            clearTlas()
             return false
         }
 
@@ -330,7 +334,7 @@ class SceneAccel internal constructor(
         require(dynamic.size <= dynamicSlots) { "Dynamic BLAS count ${dynamic.size} exceeds $dynamicSlots" }
         val featureCount = stillCount + dynamicSlots
         val layout = currentTlasLayout(terrainCount, stillCount)
-        val stillDirty = stillCompacted || stillRowsRevision != features.stillRevision
+        val stillDirty = stillRowsOutdated
         val dynamicChanged = lastTlasDynamicRevision != features.dynamicRevision
         if (!sections.hasDirtySlots && !stillDirty && !dynamicChanged && tlas.holds(layout)) return true
         lastTlasDynamicRevision = features.dynamicRevision

@@ -7,7 +7,7 @@
 	"authors": [
 		"snowmii"
 	],
-	"license": "CC0-1.0",
+	"license": "MIT",
 	"icon": "assets/lumina/icon.png",
 	"environment": "client",
 	"entrypoints": {
@@ -21,7 +21,6 @@
 	"mixins": [
 		"lumina.mixins.json"
 	],
-	"accessWidener": "lumina.classtweaker",
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.3",

@@ -1,7 +1,6 @@
-package me.snowmii.lumina.frame
+package me.snowmii.lumina.session
 
 import me.snowmii.lumina.display.ExposureState
-import me.snowmii.lumina.session.Skylight
 import net.minecraft.world.level.MoonPhase
 import kotlin.math.abs
 import kotlin.math.log2

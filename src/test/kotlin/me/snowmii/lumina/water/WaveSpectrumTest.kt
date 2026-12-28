@@ -1,5 +1,6 @@
 package me.snowmii.lumina.water
 
+import me.snowmii.lumina.materials.water.WaveSpectrum
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot

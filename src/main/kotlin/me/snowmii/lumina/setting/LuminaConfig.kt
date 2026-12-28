@@ -139,7 +139,6 @@ object LuminaConfig : Settings() {
 }
 
 val Enum<*>.id: String get() = name.lowercase()
-inline fun <reified E : Enum<E>> enumById(id: String): E = enumValues<E>().first { it.id.equals(id, ignoreCase = true) }
 
 enum class FloatingTextMode { RASTERIZED, RAYTRACED }
 enum class WaterNormalMode { PACK, NOISE }

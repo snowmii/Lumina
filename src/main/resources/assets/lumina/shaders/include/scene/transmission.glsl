@@ -192,12 +192,12 @@ vec3 shadowTransmittance(
                 vec4 c = featureColor(rec, mf, featureUv(mf, uv));
                 if (blends(flags)) {
                     if ((mf & GEOM_UNLIT) == 0u) trans *= 1.0 - c.a;
-                } else if ((flags & 3u) == 1u && c.a < FEATURE_OPAQUE_ALPHA) {
+                } else if ((flags & TRI_LAYER_MASK) == TRI_LAYER_TRANSLUCENT && c.a < FEATURE_OPAQUE_ALPHA) {
                     if (c.a >= VISIBLE_ALPHA) trans *= translucentTint(c);
                 } else if (c.a >= cutoutAlpha(mf)) {
                     rayQueryConfirmIntersectionEXT(query);
                 }
-            } else if ((flags & 3u) != 1u) {
+            } else if ((flags & TRI_LAYER_MASK) != TRI_LAYER_TRANSLUCENT) {
                 vec2 uv = decodeBarycentricUv(rec.uvFlags, rayQueryGetIntersectionBarycentricsEXT(query, false));
                 float alpha = front ? blockTexel(uv).a : 0.0;
                 if (blends(flags)) trans *= 1.0 - alpha;

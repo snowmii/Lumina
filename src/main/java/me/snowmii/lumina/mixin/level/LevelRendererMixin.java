@@ -2,12 +2,13 @@ package me.snowmii.lumina.mixin.level;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.display.WorldOverlays;
-import me.snowmii.lumina.frame.TracedLevelRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
@@ -32,6 +33,7 @@ public abstract class LevelRendererMixin implements TracedLevelRenderer {
     @Unique private @Nullable WorldOverlays lumina$overlays;
 
     @Shadow private void executeSeeThrough(FeatureRenderDispatcher.PreparedFrame frame, RenderTarget target) { throw new AssertionError(); }
+    @Shadow private void submitBlockDestroyAnimation(PoseStack pose, SubmitNodeCollector collector, LevelRenderState state) { throw new AssertionError(); }
 
     @Override
     public void lumina$renderTracedWorld() {
@@ -63,5 +65,10 @@ public abstract class LevelRendererMixin implements TracedLevelRenderer {
             lumina$overlays = null;
             if (overlays != null) overlays.draw(target, camera, fog, this::executeSeeThrough);
         }
+    }
+
+    @Override
+    public void lumina$submitBlockDestroyAnimation(PoseStack pose, SubmitNodeCollector collector, LevelRenderState state) {
+        submitBlockDestroyAnimation(pose, collector, state);
     }
 }

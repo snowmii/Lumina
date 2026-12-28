@@ -25,6 +25,11 @@ class MeshBucket internal constructor(
     val hasNonOpaque: Boolean get() = nonOpaqueTriCount > 0
     val opacity: OpacityIndices? = opacityRegistry?.buildIndices(this)
 
+    fun contentEquals(other: MeshBucket): Boolean =
+        opaqueQuadCount == other.opaqueQuadCount && opaqueTriCount == other.opaqueTriCount &&
+            nonOpaqueQuadCount == other.nonOpaqueQuadCount && nonOpaqueTriCount == other.nonOpaqueTriCount &&
+            vertices.contentEquals(other.vertices) && records.contentEquals(other.records)
+
     fun recordOffset(tri: Int): Int {
         if (tri < opaqueTriCount) {
             val pair = tri ushr 1

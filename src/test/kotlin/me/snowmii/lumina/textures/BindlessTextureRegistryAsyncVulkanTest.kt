@@ -1,9 +1,10 @@
 package me.snowmii.lumina.textures
 
-import com.mojang.renderpearl.api.GpuFormat
 import com.mojang.renderpearl.api.textures.GpuTexture
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import me.snowmii.lumina.scene.TerrainLayout
+import me.snowmii.lumina.vk.BindlessTextureRegistry
+import me.snowmii.lumina.vk.PatchedTextureSpec
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import me.snowmii.lumina.vk.commands.createWhiteSampledTexture
@@ -31,7 +32,13 @@ class BindlessTextureRegistryAsyncVulkanTest {
         val sample = ctx.createWhiteSampledTexture().also { shared.cleanup.addFirst { it.close() } }
         val binding = ImageBinding(sample.view, sample.image, VK10.VK_FORMAT_R8G8B8A8_UNORM)
         val queued = ArrayDeque<Runnable>()
-        BindlessTextureRegistry(ctx, 4, 256, TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX, executor = queued::addLast).use { reg ->
+        BindlessTextureRegistry(
+            ctx,
+            4,
+            256,
+            TerrainLayout.BLOCK_ATLAS_TEXTURE_INDEX,
+            executor = queued::addLast
+        ).use { reg ->
             val v1 = FakeView()
             val v2 = FakeView()
             val nBytes = byteArrayOf(0x80.toByte(), 0x80.toByte(), 0xFF.toByte(), 0xFF.toByte())
@@ -40,8 +47,8 @@ class BindlessTextureRegistryAsyncVulkanTest {
                 PatchedTextureSpec(1, 1, 0xFF8080FF.toInt(), listOf(Rgba8Patch(0, 0, 1, 1, nBytes))),
                 PatchedTextureSpec(1, 1, 0x93FFFF0A.toInt(), listOf(Rgba8Patch(0, 0, 1, 1, mBytes))),
             )
-            val idx1 = reg.register(v1, binding, sidecarCount = 2) { { specs } }
-            val idx2 = reg.register(v2, binding, sidecarCount = 2) { { null } }
+            val idx1 = reg.register(v1, sidecarCount = 2, image = binding) { { specs } }
+            val idx2 = reg.register(v2, sidecarCount = 2, image = binding) { { null } }
             assertFalse(reg.hasSidecarTextures(idx1))
             assertFalse(reg.hasSidecarTextures(idx2))
             while (queued.isNotEmpty()) queued.removeFirst().run()

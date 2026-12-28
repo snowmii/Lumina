@@ -6,7 +6,7 @@ import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.SectionEmitters
 import me.snowmii.lumina.scene.SurfaceLight
 import me.snowmii.lumina.scene.surfaceLight
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.accel.AccelerationStructure
 import me.snowmii.lumina.vk.accel.tlasSizes
@@ -189,7 +189,7 @@ class LightSamplingVulkanTest {
         val sink = SceneLightSink()
         TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
             textures.resize(16, 0)
-            PathTraceLayout.createDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
+            PathTraceDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
                 val skyPipe = set.createCompute("assets/lumina/shaders/sky_cache_build.spv")
                 val prepare = set.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
                 val sample = set.createCompute("light_sampling_test.spv")
@@ -369,7 +369,7 @@ class LightSamplingVulkanTest {
         val storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
             textures.resize(16, 0)
-            PathTraceLayout.createDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
+            PathTraceDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
                 val prepare = set.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
                 val sample = set.createCompute("light_sampling_test.spv")
                 val lights = NeeAtLights(ctx)

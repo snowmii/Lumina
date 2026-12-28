@@ -1,6 +1,5 @@
-package me.snowmii.lumina.frame
+package me.snowmii.lumina.session
 
-import me.snowmii.lumina.session.RainWetness
 import net.minecraft.SharedConstants
 import kotlin.test.Test
 import kotlin.test.assertEquals

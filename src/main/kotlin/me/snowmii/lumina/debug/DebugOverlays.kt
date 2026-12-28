@@ -2,9 +2,9 @@ package me.snowmii.lumina.debug
 
 import me.snowmii.lumina.Lumina
 import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.ui.LuminaUi
-import me.snowmii.lumina.ui.OverlayMouseHandler
-import me.snowmii.lumina.ui.roundedRect
+import me.snowmii.lumina.setting.LuminaUi
+import me.snowmii.lumina.setting.OverlayMouseHandler
+import me.snowmii.lumina.setting.roundedRect
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.debug.ZoneHistory
@@ -15,7 +15,6 @@ import net.minecraft.client.DeltaTracker
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
-import net.minecraft.resources.Identifier
 import java.util.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -90,7 +89,7 @@ object DebugOverlays : HudElement, OverlayMouseHandler {
     private var cachedVramAt = 0L
 
     fun install() {
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("lumina", "debug"), this)
+        HudElementRegistry.addLast(Lumina.id("debug"), this)
     }
 
     override fun extractRenderState(graphics: GuiGraphicsExtractor, deltaTracker: DeltaTracker) {

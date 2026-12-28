@@ -1,24 +1,37 @@
 package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.backend.vulkan.VulkanFeatureSets
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.VulkanMemory
+import me.snowmii.lumina.vk.pipeline.ComputePipeline
+import me.snowmii.lumina.vk.pipeline.PushLayout
+import me.snowmii.lumina.vk.pipeline.storageBuffer
 import org.junit.Assume.assumeTrue
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.EXTDebugUtils
 import org.lwjgl.vulkan.EXTValidationFeatures
 import org.lwjgl.vulkan.KHRSurface
+import org.lwjgl.vulkan.VK10.VK_ACCESS_HOST_READ_BIT
+import org.lwjgl.vulkan.VK10.VK_ACCESS_SHADER_WRITE_BIT
+import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
 import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT
 import org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
 import org.lwjgl.vulkan.VK10.VK_COMMAND_BUFFER_LEVEL_PRIMARY
 import org.lwjgl.vulkan.VK10.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+import org.lwjgl.vulkan.VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
 import org.lwjgl.vulkan.VK10.VK_FALSE
 import org.lwjgl.vulkan.VK10.VK_NULL_HANDLE
+import org.lwjgl.vulkan.VK10.VK_PIPELINE_BIND_POINT_COMPUTE
+import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+import org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_HOST_BIT
 import org.lwjgl.vulkan.VK10.VK_QUEUE_COMPUTE_BIT
 import org.lwjgl.vulkan.VK10.VK_QUEUE_GRAPHICS_BIT
+import org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_COMPUTE_BIT
 import org.lwjgl.vulkan.VK10.VK_SUCCESS
 import org.lwjgl.vulkan.VK10.vkAllocateCommandBuffers
 import org.lwjgl.vulkan.VK10.vkBeginCommandBuffer
+import org.lwjgl.vulkan.VK10.vkCmdDispatch
 import org.lwjgl.vulkan.VK10.vkCreateCommandPool
 import org.lwjgl.vulkan.VK10.vkCreateDevice
 import org.lwjgl.vulkan.VK10.vkCreateInstance
@@ -52,6 +65,8 @@ import org.lwjgl.vulkan.VkQueue
 import org.lwjgl.vulkan.VkQueueFamilyProperties
 import org.lwjgl.vulkan.VkSubmitInfo
 import org.lwjgl.vulkan.VkValidationFeaturesEXT
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Collections
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -67,6 +82,49 @@ class TestGpu(val context: VulkanContext, val cleanup: ArrayDeque<() -> Unit>, p
 
     internal fun retired() {
         if (!held) finish()
+    }
+
+    fun runStorageCompute(
+        shaderResource: String,
+        inputBytes: Long,
+        outputBytes: Long,
+        groupsX: Int,
+        fillInput: (ByteBuffer) -> Unit,
+        readOutput: (ByteBuffer) -> Unit,
+    ) {
+        val input = DeviceBuffer.createHostVisible(device, inputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            .also { cleanup.addFirst { it.close() } }
+        val output = DeviceBuffer.createHostVisible(device, outputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            .also { cleanup.addFirst { it.close() } }
+        val hostIn = ByteBuffer.allocateDirect(inputBytes.toInt()).order(ByteOrder.nativeOrder())
+        fillInput(hostIn)
+        hostIn.flip()
+        input.write(hostIn)
+
+        val layout = PushLayout(
+            context, VK_SHADER_STAGE_COMPUTE_BIT, listOf(0, 1),
+            listOf(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        ).also { cleanup.addFirst { it.close() } }
+        val pipeline = ComputePipeline(context, shaderResource, layout.handle, VK_NULL_HANDLE)
+            .also { cleanup.addFirst { it.close() } }
+
+        val cmd = context.allocateRecordingCommandBuffer()
+        pipeline.bind(cmd)
+        layout.pushDescriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, 2) { stack, writes ->
+            writes.get().storageBuffer(stack, 0, input.handle(), 0L, inputBytes)
+            writes.get().storageBuffer(stack, 1, output.handle(), 0L, outputBytes)
+        }
+        vkCmdDispatch(cmd, groupsX, 1, 1)
+        cmd.memoryBarrier(
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+        )
+        context.enqueueOnEngineEncoder(cmd)
+
+        val hostOut = ByteBuffer.allocateDirect(outputBytes.toInt()).order(ByteOrder.nativeOrder())
+        output.read(hostOut)
+        hostOut.rewind()
+        readOutput(hostOut)
     }
 }
 

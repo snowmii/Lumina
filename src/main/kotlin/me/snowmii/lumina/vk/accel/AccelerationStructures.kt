@@ -30,24 +30,12 @@ class AccelerationStructure private constructor(
         @JvmStatic
         fun create(device: VkDevice, storage: DeviceBuffer, type: Int, size: Long = storage.size()): AccelerationStructure {
             require(size in 1L..storage.size()) { "Acceleration structure size $size exceeds storage buffer ${storage.size()}" }
-            return createOnHandle(device, storage.handle(), size, type)
-        }
-
-        @JvmStatic
-        fun createOnHandle(
-            device: VkDevice,
-            bufferHandle: Long,
-            size: Long,
-            type: Int,
-            offset: Long = 0L,
-        ): AccelerationStructure {
-            require(size > 0L) { "Acceleration structure size must be positive" }
             var handle = 0L
             try {
                 return MemoryStack.stackPush().use { stack ->
                     val info = VkAccelerationStructureCreateInfoKHR.calloc(stack)
                         .sType(AS.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR)
-                        .buffer(bufferHandle).offset(offset).size(size).type(type)
+                        .buffer(storage.handle()).offset(0L).size(size).type(type)
                     val out = stack.mallocLong(1)
                     VulkanMemory.checkVk(
                         AS.vkCreateAccelerationStructureKHR(device, info, null, out),

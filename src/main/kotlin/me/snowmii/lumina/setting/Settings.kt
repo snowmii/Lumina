@@ -59,7 +59,6 @@ abstract class Settings {
             { if (it.isNumber) it.asInt else null },
             ::JsonPrimitive,
             onChange,
-            range,
         ),
         visible,
     ) { key, s ->
@@ -87,7 +86,6 @@ abstract class Settings {
             { if (it.isNumber) it.asDouble else null },
             ::JsonPrimitive,
             onChange,
-            range,
         )
         return declare(s, visible) { key, _ ->
             PanelRow.Slider(
@@ -138,7 +136,7 @@ abstract class Settings {
 
     protected class Setting<T : Any>(
         private val default: T, private val clean: (T) -> T, private val decode: (JsonPrimitive) -> T?,
-        private val encode: (T) -> JsonPrimitive, private val onChange: () -> Unit, val range: ClosedRange<*>? = null,
+        private val encode: (T) -> JsonPrimitive, private val onChange: () -> Unit,
     ) : ReadWriteProperty<Settings, T> {
         var value: T = default
             set(next) {

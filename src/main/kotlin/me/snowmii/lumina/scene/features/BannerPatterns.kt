@@ -3,7 +3,7 @@ package me.snowmii.lumina.scene.features
 import com.mojang.blaze3d.vertex.PoseStack
 import me.snowmii.lumina.mixin.accessor.SpriteContentsAccessor
 import me.snowmii.lumina.materials.TextureMaterials
-import me.snowmii.lumina.textures.CompositeTextureData
+import me.snowmii.lumina.vk.CompositeTextureData
 import net.minecraft.client.model.Model
 import net.minecraft.client.renderer.texture.TextureAtlasSprite
 import net.minecraft.resources.Identifier

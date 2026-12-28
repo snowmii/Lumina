@@ -9,7 +9,6 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.vk.debug.FrameInstrumentation;
-import me.snowmii.lumina.frame.TracedLevelRenderer;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;
 import net.minecraft.client.Minecraft;

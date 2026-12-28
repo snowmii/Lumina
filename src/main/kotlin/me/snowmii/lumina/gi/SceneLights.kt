@@ -35,7 +35,7 @@ import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
-private const val SKY_OCTANTS = 8
+internal const val SKY_OCTANTS = 8
 private const val SKY_PATCHES = 32
 private const val FIRST_SURFACE = 2 + SKY_OCTANTS
 private const val ID_LIMIT = (1 shl 20) - 1
@@ -482,27 +482,18 @@ private class SpritePixelTablePool {
     }
 
     fun drainBakeWords(tick: Boolean): IntArray {
-        if (!tick) {
-            if (added.isEmpty()) return EMPTY_WORDS
-            val words = IntArray(added.size * BAKE_WORDS)
-            var i = 0
-            for (t in added) t.pixels.bakeAt(words, i++ * BAKE_WORDS, t.block.first)
-            added.clear()
-            return words
-        }
         if (added.isEmpty()) {
-            if (animated.isEmpty()) return EMPTY_WORDS
-            return animatedWordsCache ?: IntArray(animated.size * BAKE_WORDS).also { words ->
-                var i = 0
-                for (t in animated) t.pixels.bakeAt(words, i++ * BAKE_WORDS, t.block.first)
-                animatedWordsCache = words
-            }
+            if (!tick || animated.isEmpty()) return EMPTY_WORDS
+            return animatedWordsCache ?: bakeWords(animated).also { animatedWordsCache = it }
         }
-        added.addAll(animated)
-        val words = IntArray(added.size * BAKE_WORDS)
+        if (tick) added.addAll(animated)
+        return bakeWords(added).also { added.clear() }
+    }
+
+    private fun bakeWords(tables: Set<Table>): IntArray {
+        val words = IntArray(tables.size * BAKE_WORDS)
         var i = 0
-        for (t in added) t.pixels.bakeAt(words, i++ * BAKE_WORDS, t.block.first)
-        added.clear()
+        for (t in tables) t.pixels.bakeAt(words, i++ * BAKE_WORDS, t.block.first)
         return words
     }
 

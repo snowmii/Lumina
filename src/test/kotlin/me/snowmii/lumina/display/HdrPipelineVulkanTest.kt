@@ -1,30 +1,16 @@
-package me.snowmii.lumina.frame
+package me.snowmii.lumina.display
 
-import me.snowmii.lumina.display.DisplayOutputPass
-import me.snowmii.lumina.display.HdrDisplay
-import me.snowmii.lumina.display.WindowsHdrDisplay
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageTransition
 import me.snowmii.lumina.vk.commands.imageBarriers
+import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.Platform
 import org.lwjgl.vulkan.VK10.*
 import org.lwjgl.vulkan.VkBufferImageCopy
-import org.lwjgl.vulkan.VkComputePipelineCreateInfo
-import org.lwjgl.vulkan.VkDescriptorBufferInfo
-import org.lwjgl.vulkan.VkDescriptorPoolCreateInfo
-import org.lwjgl.vulkan.VkDescriptorPoolSize
-import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo
-import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding
-import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo
-import org.lwjgl.vulkan.VkMemoryBarrier
-import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo
-import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo
-import org.lwjgl.vulkan.VkShaderModuleCreateInfo
-import org.lwjgl.vulkan.VkWriteDescriptorSet
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -284,11 +270,9 @@ class HdrPipelineVulkanTest {
                 vkCmdCopyImageToBuffer(cmd, pq10Dst.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pq10Readback.handle(), copy)
                 vkCmdCopyImageToBuffer(cmd, uiDst.image, VK_IMAGE_LAYOUT_GENERAL, uiReadback.handle(), copy)
 
-                val memBar = VkMemoryBarrier.calloc(1, stack).`sType$Default`()
-                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK_ACCESS_HOST_READ_BIT)
-                vkCmdPipelineBarrier(
-                    cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                    0, memBar, null, null,
+                cmd.memoryBarrier(
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
                 )
                 gpu.context.enqueueOnEngineEncoder(cmd)
             }
@@ -333,109 +317,33 @@ class HdrPipelineVulkanTest {
     }
 
     private fun runTonemapCases(cases: List<TonemapCase>): List<TonemapOutput> {
-        val spirv = checkNotNull(javaClass.classLoader.getResourceAsStream("hdr_tonemap_test.spv")) {
-            "Missing compiled hdr_tonemap_test.spv test resource"
-        }.use { it.readBytes() }
-
         val out = ArrayList<TonemapOutput>(cases.size)
         withTestGpu { gpu ->
-            val device = gpu.device
-            val cleanup = gpu.cleanup
-            MemoryStack.stackPush().use { stack ->
-                val handle = stack.mallocLong(1)
-                val caseBytes = cases.size * 32L
-                val resultBytes = cases.size * 32L
-                val caseBuffer = DeviceBuffer.createHostVisible(device, caseBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                val resultBuffer = DeviceBuffer.createHostVisible(device, resultBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                cleanup.addFirst { caseBuffer.close() }
-                cleanup.addFirst { resultBuffer.close() }
-
-                val hostCases = ByteBuffer.allocateDirect(caseBytes.toInt()).order(ByteOrder.nativeOrder())
-                for (c in cases) {
-                    hostCases.putFloat(c.r).putFloat(c.g).putFloat(c.b).putFloat(c.headroom)
-                    hostCases.putInt(c.mode).putInt(0).putInt(0).putInt(0)
-                }
-                hostCases.flip()
-                caseBuffer.write(hostCases)
-
-                val bindings = VkDescriptorSetLayoutBinding.calloc(2, stack)
-                bindings[0].binding(0).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
-                bindings[1].binding(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_COMPUTE_BIT)
-                val dslInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack).`sType$Default`().pBindings(bindings)
-                assertEquals(VK_SUCCESS, vkCreateDescriptorSetLayout(device, dslInfo, null, handle))
-                val setLayout = handle[0]
-                cleanup.addFirst { vkDestroyDescriptorSetLayout(device, setLayout, null) }
-
-                val poolSizes = VkDescriptorPoolSize.calloc(1, stack)
-                poolSizes[0].type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(2)
-                val poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).`sType$Default`().maxSets(1).pPoolSizes(poolSizes)
-                assertEquals(VK_SUCCESS, vkCreateDescriptorPool(device, poolInfo, null, handle))
-                val descPool = handle[0]
-                cleanup.addFirst { vkDestroyDescriptorPool(device, descPool, null) }
-
-                val allocSetInfo = VkDescriptorSetAllocateInfo.calloc(stack).`sType$Default`()
-                    .descriptorPool(descPool).pSetLayouts(stack.longs(setLayout))
-                assertEquals(VK_SUCCESS, vkAllocateDescriptorSets(device, allocSetInfo, handle))
-                val descSet = handle[0]
-
-                val buf0 = VkDescriptorBufferInfo.calloc(1, stack).buffer(caseBuffer.handle()).range(caseBytes)
-                val buf1 = VkDescriptorBufferInfo.calloc(1, stack).buffer(resultBuffer.handle()).range(resultBytes)
-                val writes = VkWriteDescriptorSet.calloc(2, stack)
-                writes[0].`sType$Default`().dstSet(descSet).dstBinding(0).descriptorCount(1)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(buf0)
-                writes[1].`sType$Default`().dstSet(descSet).dstBinding(1).descriptorCount(1)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(buf1)
-                vkUpdateDescriptorSets(device, writes, null)
-
-                val pipeLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).`sType$Default`()
-                    .pSetLayouts(stack.longs(setLayout))
-                assertEquals(VK_SUCCESS, vkCreatePipelineLayout(device, pipeLayoutInfo, null, handle))
-                val pipeLayout = handle[0]
-                cleanup.addFirst { vkDestroyPipelineLayout(device, pipeLayout, null) }
-
-                val codeBuf = ByteBuffer.allocateDirect(spirv.size).put(spirv).flip()
-                val modInfo = VkShaderModuleCreateInfo.calloc(stack).`sType$Default`().pCode(codeBuf)
-                assertEquals(VK_SUCCESS, vkCreateShaderModule(device, modInfo, null, handle))
-                val shaderModule = handle[0]
-                cleanup.addFirst { vkDestroyShaderModule(device, shaderModule, null) }
-
-                val stage = VkPipelineShaderStageCreateInfo.calloc(stack).`sType$Default`()
-                    .stage(VK_SHADER_STAGE_COMPUTE_BIT).module(shaderModule).pName(stack.UTF8("main"))
-                val pipeInfo = VkComputePipelineCreateInfo.calloc(1, stack)
-                pipeInfo[0].`sType$Default`().stage(stage).layout(pipeLayout)
-                assertEquals(VK_SUCCESS, vkCreateComputePipelines(device, VK_NULL_HANDLE, pipeInfo, null, handle))
-                val pipeline = handle[0]
-                cleanup.addFirst { vkDestroyPipeline(device, pipeline, null) }
-
-                val cmd = gpu.context.allocateRecordingCommandBuffer()
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline)
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout, 0, stack.longs(descSet), null)
-                vkCmdDispatch(cmd, cases.size, 1, 1)
-                val memBar = VkMemoryBarrier.calloc(1, stack).`sType$Default`()
-                    .srcAccessMask(VK_ACCESS_SHADER_WRITE_BIT).dstAccessMask(VK_ACCESS_HOST_READ_BIT)
-                vkCmdPipelineBarrier(
-                    cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                    0, memBar, null, null,
-                )
-                gpu.context.enqueueOnEngineEncoder(cmd)
-
-                val readBuf = ByteBuffer.allocateDirect(resultBytes.toInt()).order(ByteOrder.nativeOrder())
-                resultBuffer.read(readBuf)
-                readBuf.rewind()
-                repeat(cases.size) {
-                    val mr = readBuf.getFloat()
-                    val mg = readBuf.getFloat()
-                    val mb = readBuf.getFloat()
-                    readBuf.getFloat()
-                    val er = readBuf.getFloat()
-                    val eg = readBuf.getFloat()
-                    val eb = readBuf.getFloat()
-                    readBuf.getFloat()
-                    out += TonemapOutput(mr, mg, mb, er, eg, eb)
-                }
-            }
+            gpu.runStorageCompute(
+                shaderResource = "hdr_tonemap_test.spv",
+                inputBytes = cases.size * 32L,
+                outputBytes = cases.size * 32L,
+                groupsX = cases.size,
+                fillInput = { buf ->
+                    for (c in cases) {
+                        buf.putFloat(c.r).putFloat(c.g).putFloat(c.b).putFloat(c.headroom)
+                        buf.putInt(c.mode).putInt(0).putInt(0).putInt(0)
+                    }
+                },
+                readOutput = { buf ->
+                    repeat(cases.size) {
+                        val mr = buf.getFloat()
+                        val mg = buf.getFloat()
+                        val mb = buf.getFloat()
+                        buf.getFloat()
+                        val er = buf.getFloat()
+                        val eg = buf.getFloat()
+                        val eb = buf.getFloat()
+                        buf.getFloat()
+                        out += TonemapOutput(mr, mg, mb, er, eg, eb)
+                    }
+                },
+            )
         }
         return out
     }

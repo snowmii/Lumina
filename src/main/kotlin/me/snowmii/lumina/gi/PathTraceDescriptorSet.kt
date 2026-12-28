@@ -84,9 +84,6 @@ object PathTraceLayout {
         }
     }
     val TEXTURE_SLOT_COUNT: Int = BINDING_TYPES.count { it == VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER }
-
-    fun createDescriptorSet(context: VulkanContext, textureSetLayout: Long, textureSet: () -> Long) =
-        PathTraceDescriptorSet(context, textureSetLayout, textureSet)
 }
 
 class PathTraceDescriptorSet(

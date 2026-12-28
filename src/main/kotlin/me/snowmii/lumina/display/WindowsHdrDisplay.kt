@@ -126,7 +126,7 @@ internal object WindowsHdrDisplay {
         }.getOrNull()
     }
 
-    internal fun queryForMonitor(hMonitor: MemorySegment): WindowsHdrMetrics? {
+    private fun queryForMonitor(hMonitor: MemorySegment): WindowsHdrMetrics? {
         val deviceName = monitorDeviceName(hMonitor)
         val displayConfig = deviceName?.let(::queryDisplayConfigHdr)
         val dxgiInfo = queryDxgiOutput6(hMonitor)

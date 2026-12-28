@@ -5,8 +5,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class SurfaceLayersTest {
-    private val body = floatArrayOf(-4f, 0f, -2f, 4f, 12f, 2f)
-    private val armor = floatArrayOf(-5f, -1f, -3f, 5f, 13f, 3f)
+    private val body = SurfaceLayers.hashBounds(-4f, 0f, -2f, 4f, 12f, 2f)
+    private val armor = SurfaceLayers.hashBounds(-5f, -1f, -3f, 5f, 13f, 3f)
     private val leaf = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f)
 
     @Test

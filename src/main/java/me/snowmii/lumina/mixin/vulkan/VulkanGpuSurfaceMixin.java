@@ -38,10 +38,9 @@ public abstract class VulkanGpuSurfaceMixin {
         this.lumina$present = new SwapchainPresent(device, windowHandle);
     }
 
-    @Inject(method = "pickSwapchainSurfaceFormat", at = @At("RETURN"), cancellable = true)
+    @Inject(method = "pickSwapchainSurfaceFormat", at = @At("RETURN"))
     private void lumina$pickSurfaceFormat(VkSurfaceFormatKHR.Buffer formats, CallbackInfoReturnable<VkSurfaceFormatKHR> cir) {
-        VkSurfaceFormatKHR chosen = lumina$present.pickSurfaceFormat(surface, formats, cir.getReturnValue());
-        if (chosen != null) cir.setReturnValue(chosen);
+        lumina$present.pickSurfaceFormat(surface, formats, cir.getReturnValue());
     }
 
     @Inject(method = "configure(Lcom/mojang/renderpearl/api/device/GpuSurface$Configuration;)V", at = @At("HEAD"))

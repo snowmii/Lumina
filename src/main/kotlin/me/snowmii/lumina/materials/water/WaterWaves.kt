@@ -1,4 +1,4 @@
-package me.snowmii.lumina.water
+package me.snowmii.lumina.materials.water
 
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage

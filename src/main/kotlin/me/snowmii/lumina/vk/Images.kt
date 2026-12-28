@@ -104,10 +104,10 @@ class ResizableImage(
     private val dstStage: Int = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
     private val dstAccess: Int = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
 ) : AutoCloseable {
-    var current: GpuImage? = null; private set
-    var width: Int = 0; private set
-    var height: Int = 0; private set
-    var format: Int = VK10.VK_FORMAT_UNDEFINED; private set
+    private var current: GpuImage? = null
+    private var width: Int = 0
+    private var height: Int = 0
+    private var format: Int = VK10.VK_FORMAT_UNDEFINED
     val binding: ImageBinding? get() = current?.let { ImageBinding(it.view, it.image, format) }
     fun bindingOrCreateDummy(command: VkCommandBuffer): ImageBinding =
         binding ?: run { ensure(command, 1, 1); checkNotNull(binding) }

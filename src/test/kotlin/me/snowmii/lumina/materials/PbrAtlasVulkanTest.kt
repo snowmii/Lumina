@@ -39,8 +39,8 @@ class PbrAtlasVulkanTest {
 
             val layerOffset = (8 * 8 + 4 * 4 + 2 * 2) * 4L
             val copies = listOf(
-                PbrAtlasBufferCopy(0L, destination.image, 8, 4, 8, 8, 3, 0, 4),
-                PbrAtlasBufferCopy(layerOffset, destination.image, 8, 4, 8, 8, 3, 1, 4),
+                PbrAtlasBufferCopy(0L, destination.image, 8, 4, 8, 8, 3, 0),
+                PbrAtlasBufferCopy(layerOffset, destination.image, 8, 4, 8, 8, 3, 1),
             )
             copyPbrAtlasBufferFrames(cmd, strip.handle(), copies)
 
@@ -116,7 +116,7 @@ class PbrAtlasVulkanTest {
                     PbrAtlasBufferCopy(
                         i * frameBytes, destination.image,
                         (i % cols) * tileSize, (i / cols) * tileSize,
-                        tileSize, tileSize, mips, 0, 4,
+                        tileSize, tileSize, mips, 0,
                     ),
                 )
             }

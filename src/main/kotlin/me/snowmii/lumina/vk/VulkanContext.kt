@@ -46,22 +46,6 @@ import java.util.TreeMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import java.util.function.Supplier
-import kotlin.collections.ArrayDeque
-import kotlin.collections.ArrayList
-import kotlin.collections.Set
-import kotlin.collections.component1
-import kotlin.collections.component2
-import kotlin.collections.emptySet
-import kotlin.collections.fold
-import kotlin.collections.forEach
-import kotlin.collections.isNotEmpty
-import kotlin.collections.listOf
-import kotlin.collections.map
-import kotlin.collections.mapOf
-import kotlin.collections.plusAssign
-import kotlin.collections.setOf
-import kotlin.collections.toMutableList
-import kotlin.collections.toSet
 
 internal inline fun <R> withStack(block: (MemoryStack) -> R): R = MemoryStack.stackPush().use(block)
 
@@ -174,7 +158,7 @@ class CompletionQueue(val contextId: Long) {
     fun lastSubmittedToken(): CompletionToken = CompletionToken(contextId, submitted.get())
     fun completedToken(): CompletionToken = CompletionToken(contextId, completed.get())
     fun isComplete(token: CompletionToken): Boolean = requireOwnToken(token).let { completed.get() >= token.value }
-    fun requireOwnToken(token: CompletionToken) =
+    private fun requireOwnToken(token: CompletionToken) =
         require(token.contextId == contextId && token.value <= submitted.get()) { "Invalid token" }
 
     fun retire(token: CompletionToken, action: Runnable) {
@@ -257,9 +241,7 @@ class AsyncComputeQueue(
         return completedToken()
     }
 
-    fun submit(record: (VkCommandBuffer) -> Unit): CompletionToken = checkNotNull(submitIfNonEmpty { record(it); true })
-
-    fun submitIfNonEmpty(record: (VkCommandBuffer) -> Boolean): CompletionToken? {
+    fun submit(record: (VkCommandBuffer) -> Unit): CompletionToken {
         pollCompleted()
         val slot = free.removeFirstOrNull() ?: withStack { s ->
             val out = s.mallocPointer(1)
@@ -287,11 +269,8 @@ class AsyncComputeQueue(
         }
         val value = nextValue + 1L
         try {
-            val nonEmpty = record(slot.cmd)
+            record(slot.cmd)
             VulkanMemory.checkVk(VK10.vkEndCommandBuffer(slot.cmd), "vkEndCommandBuffer")
-            if (!nonEmpty) {
-                free.addLast(slot); return null
-            }
             withStack { s ->
                 val tl = VkTimelineSemaphoreSubmitInfo.calloc(s).sType(VK12.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
                     .pSignalSemaphoreValues(s.longs(value))

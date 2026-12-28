@@ -1,6 +1,5 @@
-package me.snowmii.lumina.vk.device
+package me.snowmii.lumina.vk
 
-import me.snowmii.lumina.vk.CompletionQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

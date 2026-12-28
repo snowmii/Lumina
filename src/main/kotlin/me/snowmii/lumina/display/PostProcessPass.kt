@@ -149,19 +149,15 @@ class PostProcessPass(private val context: VulkanContext) : AutoCloseable {
             recordBloom(command, radianceView, exposure)
             bloomView = levels.first().view
             bloomLevelCount = levels.size
-            command.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            )
         } else {
             ensureDummyBloom(command)
             bloomView = dummyBloom.view
             bloomLevelCount = 1
-            command.memoryBarrier(
-                VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
-            )
         }
+        command.memoryBarrier(
+            VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
+        )
         pipeline.bind(command)
         tonemapLayout.pushDescriptors(command, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, 3) { stack, writes ->
             writes.get().storageImage(stack, 0, radianceView)

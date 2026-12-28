@@ -1,7 +1,8 @@
 package me.snowmii.lumina.materials
 
 import com.mojang.blaze3d.platform.NativeImage
-import me.snowmii.lumina.textures.PatchedTextureSpec
+import me.snowmii.lumina.mixin.accessor.TextureAtlasAccessor
+import me.snowmii.lumina.vk.PatchedTextureSpec
 import me.snowmii.lumina.vk.commands.Rgba8Patch
 import net.minecraft.client.renderer.texture.AbstractTexture
 import net.minecraft.client.renderer.texture.TextureAtlas
@@ -25,7 +26,7 @@ internal object TextureMaterials {
         val height = texture.textureView.getHeight(0)
         if (texture !is TextureAtlas) return ofFile(resources, location, width, height)
         val glow = BlockAtlasIngest.packGlow
-        val regions = texture.texturesByName.values.mapNotNull { sprite ->
+        val regions = (texture as TextureAtlasAccessor).`lumina$sprites`().mapNotNull { sprite ->
             val id = sprite.contents().name()
             if (!BlockAtlasIngest.mayHaveCompanion(resources, id) && glow.alphasOf(resources, id).isEmpty()) null
             else Region(

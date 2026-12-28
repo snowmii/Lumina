@@ -9,6 +9,7 @@ layout(push_constant) uniform BloomStep {
     float exposure;
 };
 
+#include "core/math.glsl"
 #include "post/bloom.glsl"
 
 const int MODE_FIRST_DOWN = 0, MODE_DOWN = 1;
@@ -42,7 +43,7 @@ vec3 tileCorner(ivec2 q, ivec2 tileBase) {
 }
 
 float karisWeight(vec3 exposed) {
-    return 1.0 / (1.0 + dot(exposed, vec3(0.2126, 0.7152, 0.0722)));
+    return 1.0 / (1.0 + luminance(exposed));
 }
 
 vec3 downsampleFirst(ivec2 p, ivec2 tileBase) {

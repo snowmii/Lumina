@@ -10,6 +10,7 @@ const uint NO_RELIEF_NORMAL = 0x80008000u;
 const uint HIT_MISS = 0u;
 const uint HIT_PROXY = 1u;
 const uint HIT_TRIANGLE = 2u;
+const uint META_BACK_FACE = 1u, META_GLASS_FRONT = 2u, META_DIELECTRIC = 4u, META_GLOW = 8u;
 const float MAX_RELIEF_DEPTH = 0.5;
 
 struct SceneHit {
@@ -108,13 +109,13 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
         uint prim = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
         TriangleRecord rec = loadTriangleRecord(geom, prim);
         uint flags = rec.uvFlags.w;
-        uint layer = flags & 3u;
+        uint layer = flags & TRI_LAYER_MASK;
         uint meta = 0u;
 
-        if (!isFeature && layer == 1u) {
+        if (!isFeature && layer == TRI_LAYER_TRANSLUCENT) {
             bool water = (flags & TRI_FLAG_WATER) != 0u;
             if ((!front && (flags & TRI_FLAG_GLASS_SEAM) != 0u) || (hasCommitted && hitT >= committedT)) continue;
-            meta = 4u | (front ? 0u : 1u) | (front && !water ? 2u : 0u);
+            meta = META_DIELECTRIC | (front ? 0u : META_BACK_FACE) | (front && !water ? META_GLASS_FRONT : 0u);
         } else {
             if (!front) continue;
             vec2 bary = rayQueryGetIntersectionBarycentricsEXT(query, false);
@@ -125,16 +126,16 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
 #ifdef PATH_CAMERA_PASS
                 if (depthOnly || addsKnownLight(rec, matFlags)) {
                     if (alpha < (depthOnly ? CUTOUT_ALPHA : VISIBLE_ALPHA)) continue;
-                    if (!depthOnly && (unlit || alpha <= GLASS_OPAQUE_ALPHA)) meta = 8u;
+                    if (!depthOnly && (unlit || alpha <= GLASS_OPAQUE_ALPHA)) meta = META_GLOW;
                 } else if (alpha <= blendThreshold(pcgHash(geomIndex) ^ prim)) continue;
 #else
                 if (alpha <= (unlit ? VISIBLE_ALPHA : blendThreshold(bary, hitT))) continue;
-                if (unlit) meta = 8u;
+                if (unlit) meta = META_GLOW;
 #endif
-            } else if (layer == 1u && alpha < FEATURE_OPAQUE_ALPHA) {
+            } else if (layer == TRI_LAYER_TRANSLUCENT && alpha < FEATURE_OPAQUE_ALPHA) {
                 if (alpha < VISIBLE_ALPHA || (hasCommitted && hitT >= committedT)) continue;
-                meta = 4u;
-            } else if (layer != 1u && alpha < cutoutAlpha(matFlags)) {
+                meta = META_DIELECTRIC;
+            } else if (layer != TRI_LAYER_TRANSLUCENT && alpha < cutoutAlpha(matFlags)) {
                 continue;
             }
         }
@@ -167,10 +168,10 @@ SceneHit queryNearest(vec3 origin, vec3 dir, float tMin, float maxDist, bool inM
         res.bary = rayQueryGetIntersectionBarycentricsEXT(query, true);
         res.t = rayQueryGetIntersectionTEXT(query, true);
         bool tracked = res.t == dielectricT && res.geomIndex == trackedGeom && res.primIndex == trackedPrim;
-        res.dielectric = tracked && (dielectricMeta & 4u) != 0u;
-        res.glow = tracked && (dielectricMeta & 8u) != 0u;
-        res.backFace = res.dielectric && (dielectricMeta & 1u) != 0u;
-        if (res.dielectric && (dielectricMeta & 2u) != 0u) {
+        res.dielectric = tracked && (dielectricMeta & META_DIELECTRIC) != 0u;
+        res.glow = tracked && (dielectricMeta & META_GLOW) != 0u;
+        res.backFace = res.dielectric && (dielectricMeta & META_BACK_FACE) != 0u;
+        if (res.dielectric && (dielectricMeta & META_GLASS_FRONT) != 0u) {
             GeometryInfo geom = geometry[res.geomIndex];
             if (geom.recordsAddress != uvec2(0u)) {
                 vec4 texel = blockTexel(decodeBarycentricUv(loadTriangleRecord(geom, res.primIndex).uvFlags, res.bary));

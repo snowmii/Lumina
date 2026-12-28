@@ -198,7 +198,7 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
 
         val compactions = ArrayList<PendingCompaction>()
         var budget = maxCompactions
-        while (budget > 0 && pendingSizes.firstOrNull()?.let { it.first <= completedAsync } == true) {
+        while (budget > 0 && hasPendingCompactions(completedAsync)) {
             val finished = pendingSizes.first().second
             val sizes = finished.sizes ?: sizeQueries.read(finished.batch).also { finished.sizes = it }
             while (finished.cursor < finished.blases.size && budget > 0) {
@@ -259,10 +259,8 @@ internal class StaticBlasManager(private val context: VulkanContext) : AutoClose
             builds += TriangleBlasBuild(structure.handle(), item.geometries, item.positionsAddress, scratch.address, DYNAMIC_BLAS_FLAGS)
             out += CachedDynamicBlas(DynamicBlasHandle(item, structure), req.recordsSlice, storageSlice)
         }
-        if (builds.isNotEmpty()) {
-            cmd.buildTriangleBlases(builds, TerrainLayout.POSITION_BYTES) { MemoryStack.stackGet() }
-            cmd.barrierAfterAccelerationStructureBuild()
-        }
+        cmd.buildTriangleBlases(builds, TerrainLayout.POSITION_BYTES) { MemoryStack.stackGet() }
+        cmd.barrierAfterAccelerationStructureBuild()
         return out
     }
 

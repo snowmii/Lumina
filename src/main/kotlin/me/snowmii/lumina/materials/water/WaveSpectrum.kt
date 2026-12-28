@@ -1,4 +1,4 @@
-package me.snowmii.lumina.water
+package me.snowmii.lumina.materials.water
 
 import net.minecraft.SharedConstants
 import java.nio.ByteBuffer

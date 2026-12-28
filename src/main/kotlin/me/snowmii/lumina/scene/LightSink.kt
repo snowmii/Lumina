@@ -200,12 +200,16 @@ internal class EmitterCollector {
             return minU < other.maxU && other.minU < maxU && minV < other.maxV && other.minV < maxV
         }
 
-        fun appendGroup(other: Group, dx: Float, dy: Float, dz: Float) {
-            val add = other.count
+        private fun reserve(add: Int) {
             val nf = (count + add) * EmitterFaces.FLOAT_STRIDE
             if (floats.size < nf) floats = floats.copyOf(maxOf(nf, floats.size * 2))
             val ni = (count + add) * EmitterFaces.INT_STRIDE
             if (ints.size < ni) ints = ints.copyOf(maxOf(ni, ints.size * 2))
+        }
+
+        fun appendGroup(other: Group, dx: Float, dy: Float, dz: Float) {
+            val add = other.count
+            reserve(add)
             val fo = count * EmitterFaces.FLOAT_STRIDE
             other.floats.copyInto(floats, fo, 0, add * EmitterFaces.FLOAT_STRIDE)
             other.ints.copyInto(ints, count * EmitterFaces.INT_STRIDE, 0, add * EmitterFaces.INT_STRIDE)
@@ -224,10 +228,7 @@ internal class EmitterCollector {
 
         fun append(quads: EmissiveQuads, dx: Float, dy: Float, dz: Float) {
             val add = quads.count
-            val nf = (count + add) * EmitterFaces.FLOAT_STRIDE
-            if (floats.size < nf) floats = floats.copyOf(maxOf(nf, floats.size * 2))
-            val ni = (count + add) * EmitterFaces.INT_STRIDE
-            if (ints.size < ni) ints = ints.copyOf(maxOf(ni, ints.size * 2))
+            reserve(add)
             val fo = count * EmitterFaces.FLOAT_STRIDE
             quads.floats.copyInto(floats, fo, 0, add * EmitterFaces.FLOAT_STRIDE)
             quads.ints.copyInto(ints, count * EmitterFaces.INT_STRIDE, 0, add * EmitterFaces.INT_STRIDE)
@@ -247,10 +248,7 @@ internal class EmitterCollector {
             u: Float, v: Float, du1: Float, dv1: Float, du2: Float, dv2: Float,
             level: Float, tint: Int, texInfo: Int, flags: Int,
         ) {
-            val nf = (count + 1) * EmitterFaces.FLOAT_STRIDE
-            if (floats.size < nf) floats = floats.copyOf(maxOf(nf, floats.size * 2))
-            val ni = (count + 1) * EmitterFaces.INT_STRIDE
-            if (ints.size < ni) ints = ints.copyOf(maxOf(ni, ints.size * 2))
+            reserve(1)
             val fo = count * EmitterFaces.FLOAT_STRIDE
             floats[fo] = ox; floats[fo + 1] = oy; floats[fo + 2] = oz
             floats[fo + 3] = e1x; floats[fo + 4] = e1y; floats[fo + 5] = e1z

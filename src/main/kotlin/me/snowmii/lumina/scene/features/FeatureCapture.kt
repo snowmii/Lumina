@@ -10,6 +10,8 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline
 import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.TextureMaterials
+import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
+import me.snowmii.lumina.mixin.level.TracedLevelRenderer
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord
@@ -17,7 +19,7 @@ import me.snowmii.lumina.scene.terrain.MovingBlockQuads
 import me.snowmii.lumina.session.LuminaRenderState
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.Mesh
 import net.fabricmc.fabric.api.client.renderer.v1.render.submit.ExtendedBlockModelSubmit
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder
@@ -27,7 +29,6 @@ import net.minecraft.client.gui.Font
 import net.minecraft.client.model.Model
 import net.minecraft.client.model.`object`.banner.BannerFlagModel
 import net.minecraft.client.model.`object`.equipment.ShieldModel
-import net.minecraft.client.model.geom.ModelPart
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector
 import net.minecraft.client.renderer.RenderPipelines
@@ -79,14 +80,20 @@ import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
 import net.minecraft.world.phys.Vec3
 import net.minecraft.world.phys.shapes.VoxelShape
 import org.joml.Matrix4f
+import org.joml.Matrix4fc
 import org.joml.Quaternionf
+import org.joml.Vector3f
 import org.slf4j.LoggerFactory
 import java.util.IdentityHashMap
 import java.util.concurrent.CompletableFuture
 import java.util.function.Function
 
+private val RenderType.setup: RenderSetupAccess
+    get() = (this as RenderTypeAccessor).`lumina$state`() as RenderSetupAccess
+
 /** Vanilla draws these at full brightness wherever they are: eyes, beams, lightning, energy. */
-internal fun RenderType.ignoresWorldLight(): Boolean = !state.useLightmap || "EMISSIVE" in pipeline().shaderDefines.flags()
+internal fun RenderType.ignoresWorldLight(useLightmap: Boolean = setup.`lumina$useLightmap`()): Boolean =
+    !useLightmap || "EMISSIVE" in pipeline().shaderDefines.flags()
 
 internal class FeatureCapture(private val textures: BindlessTextureRegistry, private val shapes: FeatureShapes) {
     private val mc = Minecraft.getInstance()
@@ -216,7 +223,9 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             level.getBlockEntity(breaking.blockPos)?.let { blockEntity(it, originX, originY, originZ, partialTick, stream, breaking.progress) }
         }
         val renderer = mc.levelRenderer
-        aroundCamera(renderer, originX, originY, originZ, stream) { renderer.submitBlockDestroyAnimation(pose, collector, frame) }
+        aroundCamera(renderer, originX, originY, originZ, stream) {
+            (renderer as TracedLevelRenderer).`lumina$submitBlockDestroyAnimation`(pose, collector, frame)
+        }
     }
 
     fun particles(frame: LevelRenderState, originX: Int, originY: Int, originZ: Int, stream: FeatureStream) {
@@ -236,13 +245,14 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
 
     private fun quadParticles(particles: QuadParticleRenderState) {
         val at = sink.origin
-        for ((layer, storage) in particles.particles) {
+        val access = particles as QuadParticleRenderStateAccess
+        for (layer in particles.layers()) {
             val texture = textureIndex(layer.textureAtlasLocation()) ?: continue
             val kind = if (layer.translucent()) TriangleRecord.LAYER_BLENDED else TriangleRecord.LAYER_CUTOUT
             val material = kind or TriangleRecord.packFeatureMaterial(
                 texture, TerrainLayout.PARTICLE_FLAG or TerrainLayout.VERTEX_ALPHA_FLAG,
             )
-            storage.forEachParticle { x, y, z, qx, qy, qz, qw, scale, u0, u1, v0, v1, color, light ->
+            access.`lumina$forEachParticle`(layer) { x, y, z, qx, qy, qz, qw, scale, u0, u1, v0, v1, color, light ->
                 if (ARGB.alpha(color) != 0) stream.addParticle(
                     x + at.x, y + at.y, z + at.z, scale, qx, qy, qz, qw, u0, u1, v0, v1, material, ARGB.toABGR(color),
                     TriangleRecord.packEmission(Emission.drawnGlow(light)),
@@ -301,29 +311,31 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         val useLightmap: Boolean,
     )
 
+    private fun RenderPipeline.isPortal() = this === RenderPipelines.END_PORTAL || this === RenderPipelines.END_GATEWAY
+
     private fun material(type: RenderType): FeatureMaterial? {
         val cached = materials[type]
         if (cached != null) return if (cached === UNTRACED_MATERIAL) null else cached
         val pipeline = type.pipeline()
         val topology = type.primitiveTopology()
-        val portal = pipeline === RenderPipelines.END_PORTAL || pipeline === RenderPipelines.END_GATEWAY
-        val location = type.state.textures[COLOR_TEXTURE].takeIf { !portal }?.location()
-        val spec = MaterialSpec(pipeline, topology, location, type.isOutline, type.hasBlending(), type.state.useLightmap)
-        val entry = materialsBySpec[spec] ?: (resolve(type, pipeline, topology, location) ?: UNTRACED_MATERIAL).also {
+        val setup = type.setup
+        val location = if (!pipeline.isPortal()) setup.`lumina$textureLocation`(COLOR_TEXTURE) else null
+        val useLightmap = setup.`lumina$useLightmap`()
+        val spec = MaterialSpec(pipeline, topology, location, type.isOutline, type.hasBlending(), useLightmap)
+        val entry = materialsBySpec[spec] ?: (resolve(type, pipeline, topology, location, useLightmap) ?: UNTRACED_MATERIAL).also {
             materialsBySpec[spec] = it
         }
-        if (type.state.textureTransform === TextureTransform.DEFAULT_TEXTURING) materials[type] = entry
+        if (setup.`lumina$textureTransform`() === TextureTransform.DEFAULT_TEXTURING) materials[type] = entry
         return if (entry === UNTRACED_MATERIAL) null else entry
     }
 
     private fun resolve(
-        type: RenderType, pipeline: RenderPipeline, topology: PrimitiveTopology, location: Identifier?,
+        type: RenderType, pipeline: RenderPipeline, topology: PrimitiveTopology, location: Identifier?, useLightmap: Boolean,
     ): FeatureMaterial? {
         if (type.isOutline || pipeline in UNTRACED || topology !in TRACED_TOPOLOGIES) return null
-        val portal = pipeline === RenderPipelines.END_PORTAL || pipeline === RenderPipelines.END_GATEWAY
         val texture = if (location == null) textures.whiteTextureIndex else textureIndex(location) ?: return null
         val darkens = pipeline === RenderPipelines.CRUMBLING
-        val unlit = !darkens && type.ignoresWorldLight()
+        val unlit = !darkens && type.ignoresWorldLight(useLightmap)
         val pattern = pipeline === RenderPipelines.BANNER_PATTERN
         val layer = when {
             darkens -> TriangleRecord.LAYER_BLENDED
@@ -342,7 +354,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             raised = (pipeline.depthStencilState?.depthBiasConstant() ?: 0f) > 0f,
             wrapsV = pipeline in BEAMS,
             darkens = darkens,
-            defaultColor = if (portal) PORTAL_COLOR else -1,
+            defaultColor = if (pipeline.isPortal()) PORTAL_COLOR else -1,
             glowSheet = location?.takeIf(Emission::sheetGlows),
             drawnTexels = location?.takeIf { unlit }?.let(::drawnTexels),
         )
@@ -453,38 +465,38 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         )
     }
 
-    private val flames = object : FlameFeatureRenderer() {
+    private val flames = object : FlameFeatureRenderer(), VertexBuilderOverride {
         private val single = ArrayList<Submit>(1)
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type, loose = true)
+        override fun `lumina$vertexBuilder`(type: RenderType): VertexConsumer = select(type, loose = true)
         fun draw(submit: Submit) = withBlockSprites {
             single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
         }
     }
-    private val leashes = object : LeashFeatureRenderer() {
+    private val leashes = object : LeashFeatureRenderer(), VertexBuilderOverride {
         private val single = ArrayList<Submit>(1)
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type, loose = true)
+        override fun `lumina$vertexBuilder`(type: RenderType): VertexConsumer = select(type, loose = true)
         fun draw(submit: Submit) {
             single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
         }
     }
-    private val texts = object : TextFeatureRenderer() {
+    private val texts = object : TextFeatureRenderer(), VertexBuilderOverride {
         private val single = ArrayList<Submit>(1)
         var overrideSink: ((RenderType) -> VertexConsumer)? = null
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = overrideSink?.invoke(type) ?: select(type)
+        override fun `lumina$vertexBuilder`(type: RenderType): VertexConsumer = overrideSink?.invoke(type) ?: select(type)
         fun draw(submit: Submit) {
             single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
         }
     }
-    private val blockModels = object : ExtendedBlockModelFeatureRenderer() {
+    private val blockModels = object : ExtendedBlockModelFeatureRenderer(), VertexBuilderOverride {
         private val single = ArrayList<ExtendedBlockModelSubmit>(1)
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = select(type)
+        override fun `lumina$vertexBuilder`(type: RenderType): VertexConsumer = select(type)
         fun draw(submit: ExtendedBlockModelSubmit) {
             single.clear(); single.add(submit); buildGroup(vanilla, single); single.clear()
         }
     }
-    private val movingBlocks = object : MovingBlockFeatureRenderer() {
+    private val movingBlocks = object : MovingBlockFeatureRenderer(), VertexBuilderOverride {
         private val single = ArrayList<Submit>(1)
-        override fun getVertexBuilder(type: RenderType): VertexConsumer = movingQuads.on(
+        override fun `lumina$vertexBuilder`(type: RenderType): VertexConsumer = movingQuads.on(
             when (type) {
                 RenderTypes.translucentMovingBlock() -> ChunkSectionLayer.TRANSLUCENT
                 RenderTypes.cutoutMovingBlock() -> ChunkSectionLayer.CUTOUT
@@ -835,7 +847,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         }
 
         inline fun place(
-            key: Any, matrix: org.joml.Matrix4fc, light: Int,
+            key: Any, matrix: Matrix4fc, light: Int,
             freezeKey: () -> Any = { key }, bake: () -> List<TextRun>?,
         ): Boolean {
             val entry = entries[key]
@@ -876,7 +888,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
         private val pos = FloatArray(12)
         private val uv = FloatArray(8)
         private val col = IntArray(4)
-        private val corner = org.joml.Vector3f()
+        private val corner = Vector3f()
         private var mat: FeatureMaterial? = null
         private var corners = 0
         private var open = false
@@ -919,7 +931,7 @@ internal class FeatureCapture(private val textures: BindlessTextureRegistry, pri
             return out
         }
 
-        override fun addVertex(pose: org.joml.Matrix4fc, x: Float, y: Float, z: Float): VertexConsumer {
+        override fun addVertex(pose: Matrix4fc, x: Float, y: Float, z: Float): VertexConsumer {
             pose.transformPosition(x, y, z, corner)
             return addVertex(corner.x, corner.y, corner.z)
         }

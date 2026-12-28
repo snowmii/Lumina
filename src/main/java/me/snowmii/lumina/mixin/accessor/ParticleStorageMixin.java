@@ -1,0 +1,15 @@
+package me.snowmii.lumina.mixin.accessor;
+
+import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+
+@Mixin(targets = "net.minecraft.client.renderer.state.level.QuadParticleRenderState$Storage")
+public abstract class ParticleStorageMixin implements ParticleStorageAccess {
+    @Shadow public abstract void forEachParticle(QuadParticleRenderState.ParticleConsumer consumer);
+
+    @Override
+    public void lumina$forEachParticle(QuadParticleRenderState.ParticleConsumer consumer) {
+        forEachParticle(consumer);
+    }
+}

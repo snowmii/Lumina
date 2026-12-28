@@ -50,13 +50,3 @@ def expand(path, seen=None):
 def load(name, root=SHADERS, includes=True):
     path = root / name
     return port(expand(path) if includes else path.read_text(encoding="utf-8"))
-
-
-def function(source, signature):
-    start = source.index(signature)
-    end = source.index("{", start)
-    depth = 1
-    while depth:
-        end += 1
-        depth += (source[end] == "{") - (source[end] == "}")
-    return source[start:end + 1]

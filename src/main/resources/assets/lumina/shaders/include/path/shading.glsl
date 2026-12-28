@@ -1,7 +1,6 @@
 #ifndef LUMINA_PATH_SHADING_GLSL
 #define LUMINA_PATH_SHADING_GLSL
 
-#include "path/russian_roulette.glsl"
 #include "light/sampling.glsl"
 #include "light/irradiance_cache.glsl"
 #include "path/pass.glsl"

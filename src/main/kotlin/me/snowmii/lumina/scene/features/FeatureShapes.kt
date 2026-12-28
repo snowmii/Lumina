@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.objects.Reference2BooleanFunction
 import it.unimi.dsi.fastutil.objects.Reference2BooleanOpenHashMap
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap
 import me.snowmii.lumina.materials.Emission
+import me.snowmii.lumina.mixin.accessor.ModelPartAccessor
 import me.snowmii.lumina.scene.SurfaceLayers
 import me.snowmii.lumina.scene.TriangleRecord
 import net.minecraft.client.model.geom.ModelPart
@@ -215,10 +216,12 @@ internal class FeatureShapes {
 
     private fun compileNode(part: ModelPart, allParts: ArrayList<ModelPart>): CompiledPart {
         allParts += part
-        val srcCubes = part.cubes
+        val access = part as ModelPartAccessor
+        val srcCubes = access.`lumina$cubes`()
         val cubes = if (srcCubes.isEmpty()) EMPTY_CUBES else Array(srcCubes.size) { i -> compileCube(srcCubes[i]) }
-        val childList = ArrayList<CompiledPart>(part.children.size)
-        for (child in part.children.values) {
+        val partChildren = access.`lumina$children`()
+        val childList = ArrayList<CompiledPart>(partChildren.size)
+        for (child in partChildren.values) {
             val c = compileNode(child, allParts)
             if (c.cubes.isNotEmpty() || c.children.isNotEmpty()) childList += c
         }

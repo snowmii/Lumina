@@ -164,10 +164,10 @@ void main() {
                 if (staticSpecDist) imageStore(specularHitDistance, pixel, vec4(0.0, 0.0, glassDepth, 0.0));
                 uint view = debugView();
                 vec3 dbg = vec3(0.0);
-                if (view == 1u) dbg = s.shadingNormal * 0.5 + 0.5;
-                else if (view == 2u) dbg = s.geometricNormal * 0.5 + 0.5;
-                else if (view == 3u) dbg = s.material.diffuseAlbedo;
-                else if (view == 4u) dbg = vec3(sqrt(clamp(s.material.roughness, 0.0, 1.0)));
+                if (view == DEBUG_VIEW_SHADING_NORMAL) dbg = s.shadingNormal * 0.5 + 0.5;
+                else if (view == DEBUG_VIEW_GEOMETRIC_NORMAL) dbg = s.geometricNormal * 0.5 + 0.5;
+                else if (view == DEBUG_VIEW_ALBEDO) dbg = s.material.diffuseAlbedo;
+                else if (view == DEBUG_VIEW_ROUGHNESS) dbg = vec3(sqrt(clamp(s.material.roughness, 0.0, 1.0)));
                 writeOutputColor(pixel, dbg);
             } else {
                 bounceLimit = totalBounceLimit() - int(crossings);

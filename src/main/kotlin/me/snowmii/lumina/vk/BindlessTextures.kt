@@ -1,12 +1,10 @@
-package me.snowmii.lumina.textures
+package me.snowmii.lumina.vk
 
 import com.mojang.renderpearl.api.textures.GpuTextureView
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
-import me.snowmii.lumina.vk.CompletionToken
-import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.Rgba8Patch
@@ -26,33 +24,6 @@ import org.slf4j.LoggerFactory
 import java.util.IdentityHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.collections.ArrayDeque
-import kotlin.collections.ArrayList
-import kotlin.collections.HashMap
-import kotlin.collections.HashSet
-import kotlin.collections.List
-import kotlin.collections.buildList
-import kotlin.collections.component1
-import kotlin.collections.component2
-import kotlin.collections.contains
-import kotlin.collections.emptyList
-import kotlin.collections.filter
-import kotlin.collections.flatMap
-import kotlin.collections.forEach
-import kotlin.collections.forEachIndexed
-import kotlin.collections.indexOfFirst
-import kotlin.collections.isNotEmpty
-import kotlin.collections.listOf
-import kotlin.collections.listOfNotNull
-import kotlin.collections.map
-import kotlin.collections.mapNotNull
-import kotlin.collections.orEmpty
-import kotlin.collections.plus
-import kotlin.collections.plusAssign
-import kotlin.collections.set
-import kotlin.collections.single
-import kotlin.collections.sumOf
-import kotlin.collections.toList
 
 internal class PatchedTextureSpec(val width: Int, val height: Int, val clearArgb: Int, val patches: List<Rgba8Patch>)
 internal class CompositeTextureData(val width: Int, val height: Int, val rgba: ByteArray, val sidecars: List<PatchedTextureSpec>)
@@ -213,7 +184,6 @@ internal class BindlessTextureRegistry(
     val set: Long get() = table.set
     val capacity: Int get() = table.capacity
     val usedCount: Int get() = (nextIndex - freeRuns.sumOf { it.count }).coerceAtLeast(0)
-    var invalidationEpoch = 0L; private set
 
     private var whiteTexture: GpuImage? = null
     private var blockAtlasView = VK10.VK_NULL_HANDLE
@@ -248,9 +218,9 @@ internal class BindlessTextureRegistry(
     fun takeCompositeMisses(): List<Any> =
         if (compositeMisses.isEmpty()) emptyList() else compositeMisses.toList().also { compositeMisses.clear() }
 
-    fun setBlockAtlas(view: GpuTextureView) = setBlockAtlas(requireBinding(view), view.getWidth(0), view.getHeight(0))
-    fun setBlockAtlas(atlas: ImageBinding, width: Int, height: Int) {
-        sizes.put(blockAtlasIndex, packSize(width, height))
+    fun setBlockAtlas(view: GpuTextureView) {
+        val atlas = requireBinding(view)
+        sizes.put(blockAtlasIndex, packSize(view.getWidth(0), view.getHeight(0)))
         if (blockAtlasView == atlas.view) return
         check(blockAtlasView == VK10.VK_NULL_HANDLE || context.isComplete(context.lastSubmittedToken())) { "Cannot replace block atlas while work is in flight" }
         ensureDescriptors(); table.writeImage(blockAtlasIndex, atlas.view); blockAtlasView = atlas.view
@@ -261,16 +231,7 @@ internal class BindlessTextureRegistry(
         sidecarCount: Int = 0,
         dynamic: Boolean = false,
         animatedSprites: List<IntArray> = emptyList(),
-        sidecars: () -> (() -> List<PatchedTextureSpec>?)? = { null },
-    ): Int =
-        register(view, requireBinding(view), sidecarCount, dynamic, animatedSprites, sidecars)
-
-    fun register(
-        view: GpuTextureView,
-        image: ImageBinding,
-        sidecarCount: Int = 0,
-        dynamic: Boolean = false,
-        animatedSprites: List<IntArray> = emptyList(),
+        image: ImageBinding = requireBinding(view),
         sidecars: () -> (() -> List<PatchedTextureSpec>?)? = { null },
     ): Int {
         check(!view.isClosed) { "Cannot register closed texture view" }
@@ -384,7 +345,6 @@ internal class BindlessTextureRegistry(
             it.remove()
         }
         if (closed.size == 0) return EMPTY
-        invalidationEpoch++
         return closed.toIntArray()
     }
 
@@ -414,7 +374,7 @@ internal class BindlessTextureRegistry(
             table.writeImage(whiteTextureIndex, it.view)
         }
         indices.clear(); dynamicTextures.clear(); animatedBounds.clear(); retiredRuns.clear(); freeRuns.clear()
-        nextIndex = reserved; blockAtlasView = VK10.VK_NULL_HANDLE; invalidationEpoch++
+        nextIndex = reserved; blockAtlasView = VK10.VK_NULL_HANDLE
     }
 
     private fun allocateRun(count: Int): Int {

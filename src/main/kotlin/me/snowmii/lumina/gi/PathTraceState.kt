@@ -11,6 +11,7 @@ import me.snowmii.lumina.vk.commands.copyImageToBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transferBetweenShaders
 import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.pipeline.AsyncGpuReadback
 import org.joml.Matrix4f
 import org.joml.Vector3d
 import org.joml.Vector3f
@@ -23,7 +24,7 @@ data class SkyLighting(
     val sunDirection: Vector3f,
     val sunIntensity: Float,
     val moonIntensity: Float,
-    val sunAngularRadius: Float = 0.00465f,
+    val sunAngularRadius: Float,
 )
 
 data class PathTraceFrame(
@@ -224,7 +225,7 @@ class ReferenceAccumulation(private val context: VulkanContext) : AutoCloseable 
 class RadianceReadback(context: VulkanContext) : AutoCloseable {
     class Image(val name: String, val width: Int, val height: Int, val halfFloats: ByteArray)
 
-    private val buffer = me.snowmii.lumina.vk.pipeline.AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+    private val buffer = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
     private var names = emptyList<String>()
     private var width = 0
     private var height = 0

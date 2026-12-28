@@ -32,7 +32,7 @@ import me.snowmii.lumina.setting.ConfigPanel
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.PanelRow
 import me.snowmii.lumina.setting.WaterNormalMode
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageBinding
@@ -41,8 +41,8 @@ import me.snowmii.lumina.vk.commands.imageBindingOf
 import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.debug.FrameInstrumentation
 import me.snowmii.lumina.vk.pipeline.createSampler
-import me.snowmii.lumina.water.WaterWaves
-import me.snowmii.lumina.water.WaveSpectrum
+import me.snowmii.lumina.materials.water.WaterWaves
+import me.snowmii.lumina.materials.water.WaveSpectrum
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.fabricmc.loader.api.FabricLoader
@@ -94,7 +94,6 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
     private var visualRevision = 0L
     private var frameCounter = 0
     private var lastTickNanos = 0L
-    private var pendingSdrTarget: ImageBinding? = null
     private var lastGuides: RayReconstructionGuides? = null
     private var latchedBlockAtlas: GpuTextureView? = null
     private var latchedMatAtlas: GpuTextureView? = null
@@ -449,7 +448,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
         val specReproj = if (dlssLoaded) DlssBridge.specularReprojection() else null
         val rrActive = dlssLoaded && specReproj != null && !LuminaConfig.referenceMode
         val srActive = dlssLoaded && !rrActive && !LuminaConfig.referenceMode && sdrTarget != null
-        pendingSdrTarget = if (srActive) imageBindingOf(sdrTarget.colorTextureView) else null
+        val pendingSdrTarget = if (srActive) imageBindingOf(sdrTarget.colorTextureView) else null
 
         val sx = accel.anchorX shr 4
         val sy = accel.anchorY shr 4
@@ -518,7 +517,7 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                             post.recordToSdr(
                                 c,
                                 out.color,
-                                pendingSdrTarget!!,
+                                pendingSdrTarget,
                                 out.width,
                                 out.height,
                                 exposure,
@@ -544,7 +543,6 @@ class LuminaSession : DisplayFrameSource, AutoCloseable {
                 onSubmitted = { token -> meter.submitted(token) },
             )
         }
-        pendingSdrTarget = null
         tracedThisFrame = ok
         if (!ok) {
             worldLinearValid = false; lastGuides = null

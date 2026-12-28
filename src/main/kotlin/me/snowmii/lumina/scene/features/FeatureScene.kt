@@ -27,7 +27,7 @@ import me.snowmii.lumina.scene.VersionedEntityData
 import me.snowmii.lumina.setting.FloatingTextMode
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.setting.SelfMode
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.barrierAfterTransfer
@@ -562,14 +562,7 @@ internal class FeatureScene(
                     }
                     val mesh = stillStream.builder.build()
                     val prev = section.stillSnapshot
-                    if (section.still != null && prev != null &&
-                        prev.opaqueQuadCount == mesh.opaqueQuadCount && prev.opaqueTriCount == mesh.opaqueTriCount &&
-                        prev.nonOpaqueQuadCount == mesh.nonOpaqueQuadCount && prev.nonOpaqueTriCount == mesh.nonOpaqueTriCount &&
-                        prev.vertices.contentEquals(mesh.vertices) && prev.records.contentEquals(mesh.records) &&
-                        section.awaited == awaited
-                    ) {
-                        continue
-                    }
+                    if (section.still != null && prev != null && prev.contentEquals(mesh) && section.awaited == awaited) continue
                     section.stillSnapshot = mesh
                     queuedStillBlockEntities.put(
                         key,
@@ -911,18 +904,19 @@ internal class FeatureScene(
             if (!isViewer && !entity.shouldRender(cameraPos.x, cameraPos.y, cameraPos.z)) continue
             if (entity is Display.TextDisplay && textMode == FloatingTextMode.RASTERIZED) continue
             val partialTick = mc.deltaTracker.getGameTimeDeltaPartialTick(!level.tickRateManager().isEntityFrozen(entity))
+            fun captureMoving() = captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
             if (isViewer) {
                 capture.entity(entity, anchor.x, anchor.y, anchor.z, partialTick, viewerStream, true)
                 continue
             }
             if (animatedEntities.contains(entity.id)) {
-                captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+                captureMoving()
                 continue
             }
             val resting = restingEntity(entity)
             if (resting != null && resting.entity === entity && resting.checkedTick == tick) {
                 resting.seenFrame = frame
-                if (!resting.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+                if (!resting.inStillBlas) captureMoving()
                 continue
             }
             val key = staticKey(entity, level, partialTick, textMode)
@@ -933,7 +927,7 @@ internal class FeatureScene(
                 val existing = if (prevSecKey == secKey) staticEntities.get(secKey)?.entities?.get(id) else null
                 if (existing != null && existing.key == key) {
                     existing.entity = entity; existing.seenFrame = frame; existing.checkedTick = tick
-                    if (!existing.inStillBlas) captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+                    if (!existing.inStillBlas) captureMoving()
                     continue
                 }
                 if (prevSecKey != NO_SECTION) {
@@ -941,13 +935,13 @@ internal class FeatureScene(
                     entitySectionById.remove(id)
                     dirtyEntitySections.add(prevSecKey)
                     animatedEntities.add(id)
-                    captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+                    captureMoving()
                     continue
                 }
                 val sec = staticEntities.get(secKey) ?: EntitySection().also { staticEntities.put(secKey, it) }
                 sec.entities.put(id, CachedEntity(entity, key, frame, tick, inStillBlas = false))
                 entitySectionById.put(id, secKey); dirtyEntitySections.add(secKey)
-                captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+                captureMoving()
                 continue
             }
             val id = entity.id
@@ -958,7 +952,7 @@ internal class FeatureScene(
                     animatedEntities.add(id)
                 }
             }
-            captureDynamicEntity(entity, anchor, partialTick, tick, epoch, frame, camQ)
+            captureMoving()
         }
         if (!entitySectionById.isEmpty()) {
             val it = entitySectionById.int2LongEntrySet().fastIterator()
@@ -1080,33 +1074,30 @@ internal class FeatureScene(
         }
     }
 
-    fun clear(token: CompletionToken) {
-        sections.values.forEach { s -> s.still?.let { blasManager.retire(token, it) } }
-        staticEntities.values.forEach { s -> s.still?.let { blasManager.retire(token, it) } }
+    private fun releaseScene(release: (AutoCloseable) -> Unit) {
+        forEachStill { _, blas -> release(blas) }
         for (slot in dynamicSlots) {
-            slot.blas?.let { blasManager.retire(token, it) }
+            slot.blas?.let(release)
             slot.blas = null; slot.dirty = false
         }
-        for (old in unsealedDynamicRetires) blasManager.retire(token, old)
+        for (old in unsealedDynamicRetires) release(old)
         unsealedDynamicRetires.clear()
         sections.clear(); staticEntities.clear(); entitySectionById.clear(); animatedEntities.clear(); dirtyEntitySections.clear()
+        stillTextures.clear(); queuedStillBlockEntities.clear(); stillInBuild = emptyList()
+    }
+
+    fun clear(token: CompletionToken) {
+        releaseScene { blasManager.retire(token, it) }
         clearDynamicEntityCache(); entityMutationVersions.clear(); pendingBlockEventSections.clear()
         lastMovingLights = emptyList()
-        stillTextures.clear(); owners.clear(); stale.clear(); queuedStillBlockEntities.clear(); stillInBuild = emptyList(); stillCount = 0; stillRevision++; stillTopologyRevision++
+        owners.clear(); stale.clear(); stillCount = 0; stillRevision++; stillTopologyRevision++
         dynamicRevision++; needsDynamicGpu = false
         capture.forgetMaterials(); shapes.clear(); poser.forgetShapes()
         lightSink.clearFeatures()
     }
 
     override fun close() {
-        sections.values.forEach { it.still?.close() }
-        staticEntities.values.forEach { it.still?.close() }
-        for (slot in dynamicSlots) {
-            slot.blas?.close(); slot.blas = null
-        }
-        unsealedDynamicRetires.forEach(CachedDynamicBlas::close); unsealedDynamicRetires.clear()
-        sections.clear(); staticEntities.clear(); entitySectionById.clear(); animatedEntities.clear(); dirtyEntitySections.clear()
-        stillTextures.clear(); queuedStillBlockEntities.clear(); stillInBuild = emptyList()
+        releaseScene(AutoCloseable::close)
         poser.close()
     }
 

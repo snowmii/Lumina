@@ -1,6 +1,5 @@
 package me.snowmii.lumina.display
 
-import me.snowmii.lumina.display.DisplayOutputPass
 import me.snowmii.lumina.setting.LuminaConfig
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.GpuImage
@@ -15,7 +14,6 @@ import org.lwjgl.vulkan.VkBufferImageCopy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class DisplayPipelineReproTest {

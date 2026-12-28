@@ -16,6 +16,15 @@ float nextFloat(inout uint seed) { return float(pcg32(seed) >> 8u) * (1.0 / 1677
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 bool finiteVec3(vec3 v) { return !any(isnan(v)) && !any(isinf(v)); }
 
+bool survivesRussianRoulette(bool enabled, inout vec3 tp, inout uint seed) {
+    float s = max(max(tp.r, tp.g), tp.b);
+    float surv = max(s, 0.05);
+    if (!enabled || s >= 1.0) return true;
+    if (nextFloat(seed) >= surv) return false;
+    tp /= surv;
+    return true;
+}
+
 vec3 srgbToLinear(vec3 c) {
     return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
 }

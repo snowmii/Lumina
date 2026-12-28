@@ -185,7 +185,7 @@ class IrradianceCacheVulkanTest {
         val reportBytes = PATCHES * LINKS * 3 * 4L
         TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { textures ->
             textures.resize(16, 0)
-            PathTraceLayout.createDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
+            PathTraceDescriptorSet(ctx, textures.layout) { textures.set }.use { set ->
                 val stage = set.createCompute("irradiance_cache_test.spv")
                 val resolve = set.createCompute("assets/lumina/shaders/world_grid_resolve.spv")
                 val update = set.createCompute("assets/lumina/shaders/irradiance_cache_update.spv")

@@ -181,7 +181,7 @@ class SwapchainPresent(private val device: VulkanDevice, private val windowHandl
     private var swapchainViews: LongArray? = null
     private var swapchainViewsFormat = VK10.VK_FORMAT_UNDEFINED
 
-    fun pickSurfaceFormat(surface: Long, formats: VkSurfaceFormatKHR.Buffer, chosen: VkSurfaceFormatKHR?): VkSurfaceFormatKHR? {
+    fun pickSurfaceFormat(surface: Long, formats: VkSurfaceFormatKHR.Buffer, chosen: VkSurfaceFormatKHR?) {
         sdrFormat = chosen?.format() ?: formats[0].format()
         sdrColorSpace = chosen?.colorSpace() ?: formats[0].colorSpace()
         var hasHdr10 = false
@@ -192,7 +192,6 @@ class SwapchainPresent(private val device: VulkanDevice, private val windowHandl
         }
         hdrSwapchain = HdrDisplay.probeSurface(hasHdr10, windowHandle)
         swapchainStorage = probeStorage(surface, if (hdrSwapchain) HdrDisplay.HDR_SWAPCHAIN_FORMAT else sdrFormat)
-        return null
     }
 
     fun reconcileMode() {

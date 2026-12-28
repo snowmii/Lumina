@@ -31,12 +31,10 @@ object HdrDisplay {
     @JvmStatic
     @Volatile
     var active = false; private set
-    @JvmStatic
     @Volatile
-    var autoPaperWhiteNits = WindowsHdrDisplay.DEFAULT_PAPER_WHITE_NITS; private set
-    @JvmStatic
+    private var autoPaperWhiteNits = WindowsHdrDisplay.DEFAULT_PAPER_WHITE_NITS
     @Volatile
-    var autoPeakNits = WindowsHdrDisplay.DEFAULT_PEAK_NITS; private set
+    private var autoPeakNits = WindowsHdrDisplay.DEFAULT_PEAK_NITS
 
     fun configure(enabled: Boolean, manualCalibration: Boolean, paperWhiteNits: Float, peakNits: Float) {
         this.hdrEnabled = enabled

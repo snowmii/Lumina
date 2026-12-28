@@ -43,9 +43,8 @@ class Profiler private constructor(private val context: VulkanContext, config: C
     }
 
     data class ProfileSnapshot(
-        @get:JvmName("sequence") val sequence: Long, @get:JvmName("gpuNanosPerTick") val gpuNanosPerTick: Double,
-        @get:JvmName("spans") val spans: List<ProfileSpan>, @get:JvmName("pendingGpuSpans") val pendingGpuSpans: Int,
-        @get:JvmName("droppedGpuSpans") val droppedGpuSpans: Long,
+        @get:JvmName("gpuNanosPerTick") val gpuNanosPerTick: Double,
+        @get:JvmName("spans") val spans: List<ProfileSpan>,
     )
 
     @JvmRecord
@@ -143,26 +142,20 @@ class Profiler private constructor(private val context: VulkanContext, config: C
     }
     @Volatile
     private var frame = 0L
-    private var sequence = 0L
-    private var droppedGpuSpans = 0L
 
     @Volatile
     private var closed = false
 
-    fun label(name: String?): ProfileLabel = requireNotNull(name).let {
-        require(it.isNotBlank()); labels.computeIfAbsent(it) { n ->
-        ProfileLabel(
-            nextLabel.getAndIncrement(),
-            n,
-        )
-    }
+    fun label(name: String): ProfileLabel {
+        require(name.isNotBlank())
+        return labels.computeIfAbsent(name) { n -> ProfileLabel(nextLabel.getAndIncrement(), n) }
     }
 
     fun advanceFrame(frame: Long) {
         check(!closed); this.frame = frame
     }
 
-    fun gpuElapsedNanos(beginTick: Long, endTick: Long): Long =
+    private fun gpuElapsedNanos(beginTick: Long, endTick: Long): Long =
         (((endTick - beginTick) and timestampMask) * timestampPeriod).toLong()
 
     fun cpu(label: ProfileLabel): Scope {
@@ -188,7 +181,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         check(!closed)
         val slot = queryState.indexOf(QUERY_FREE)
         if (slot < 0) {
-            droppedGpuSpans++; gpuFrames.getOrPut(frame, ::GpuFrameState).dropped = true; return droppedGpuSpan
+            gpuFrames.getOrPut(frame, ::GpuFrameState).dropped = true; return droppedGpuSpan
         }
         val stack = gpuStack.get()
         val state = GpuState(nextSpan.getAndIncrement(), frame, label, stack.peekLast()?.id ?: 0L, slot, stack)
@@ -209,13 +202,7 @@ class Profiler private constructor(private val context: VulkanContext, config: C
         while (iter.hasNext()) {
             val (id, f) = iter.next(); if (id == frame || f.pending != 0) continue; if (!f.dropped) out.addAll(f.spans); iter.remove()
         }
-        return ProfileSnapshot(
-            ++sequence,
-            timestampPeriod,
-            out.toList(),
-            queryState.count { it != QUERY_FREE },
-            droppedGpuSpans,
-        )
+        return ProfileSnapshot(timestampPeriod, out.toList())
     }
 
     private fun pollGpu() = withStack { s ->

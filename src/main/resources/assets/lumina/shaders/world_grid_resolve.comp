@@ -294,6 +294,12 @@ void resolveCellList(uint cell) {
     cellShare[cell] = trustInList(listedWeight, cellTurnedAway[cell]);
 }
 
+void queueCells(uint base, uint slots) {
+    if (slots == 0u) return;
+    uint queued = claimDirtyCells(uint(bitCount(slots)));
+    for (uint s = slots; s != 0u; s &= s - 1u) dirtyCells[queued++] = base + uint(findLSB(s));
+}
+
 void sweepBucket(uint bucket) {
     uint word = bucket >> 1u;
     uint shift = (bucket & 1u) * CELL_BUCKET_SLOTS;
@@ -326,9 +332,7 @@ void sweepBucket(uint bucket) {
     }
 
     uint dirty = (atomicAnd(worldGridDirty[word], ~(BUCKET_MASK << shift)) >> shift) & kept;
-    if (dirty == 0u) return;
-    uint queued = claimDirtyCells(uint(bitCount(dirty)));
-    for (uint s = dirty; s != 0u; s &= s - 1u) dirtyCells[queued++] = base + uint(findLSB(s));
+    queueCells(base, dirty);
 }
 
 void main() {
@@ -351,7 +355,5 @@ void main() {
         uint slot = uint(findLSB(s));
         if (anyLampSwitched(base + slot)) switched |= 1u << slot;
     }
-    if (switched == 0u) return;
-    uint queued = claimDirtyCells(uint(bitCount(switched)));
-    for (uint s = switched; s != 0u; s &= s - 1u) dirtyCells[queued++] = base + uint(findLSB(s));
+    queueCells(base, switched);
 }

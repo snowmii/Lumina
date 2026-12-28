@@ -1,7 +1,5 @@
 package me.snowmii.lumina.gi
 
-import me.snowmii.lumina.scene.TerrainLayout
-import me.snowmii.lumina.textures.BindlessTextureRegistry
 import me.snowmii.lumina.vk.commands.GpuImage
 import me.snowmii.lumina.vk.commands.ImageBinding
 import me.snowmii.lumina.vk.commands.clearColorImage
@@ -9,6 +7,7 @@ import me.snowmii.lumina.vk.commands.copyBuffer
 import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.commands.transitionToGeneral
 import me.snowmii.lumina.vk.memory.DeviceBuffer
+import me.snowmii.lumina.vk.pipeline.TextureTable
 import me.snowmii.lumina.vk.withTestGpu
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
@@ -20,9 +19,9 @@ class PathIndirectVulkanTest {
     @Test
     fun pathTracerInitializesAllWavefrontPipelinesAndExecutesSkyCache() = withTestGpu { gpu ->
         val ctx = gpu.context
-        me.snowmii.lumina.vk.pipeline.TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { table ->
+        TextureTable(ctx, PathTraceLayout.PRESENT_BINDINGS.size, 128, 16).use { table ->
             table.resize(16, 0)
-            PathTraceLayout.createDescriptorSet(ctx, table.layout) { table.set }.use { descriptors ->
+            PathTraceDescriptorSet(ctx, table.layout) { table.set }.use { descriptors ->
                 val skyPipe = descriptors.createCompute("assets/lumina/shaders/sky_cache_build.spv")
                 val neePipe = descriptors.createCompute("assets/lumina/shaders/nee_at_prepare.spv")
                 val gridPipe = descriptors.createCompute("assets/lumina/shaders/world_grid_resolve.spv")

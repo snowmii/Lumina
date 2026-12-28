@@ -52,7 +52,7 @@ bool reliefPassesThrough(inout SceneHit hit, vec3 dir, float coneWidth, float co
 
     TriangleRecord rec = loadTriangleRecord(geom, hit.primIndex);
     uint rMode = (rec.uvFlags.w >> TRI_RELIEF_MODE_SHIFT) & TRI_RELIEF_MODE_MASK;
-    if ((rec.uvFlags.w & 3u) != 0u || rMode == RELIEF_MODE_NONE || dot(decodeOctDirection(rec.frame.x), dir) >= 0.0) {
+    if ((rec.uvFlags.w & TRI_LAYER_MASK) != TRI_LAYER_SOLID || rMode == RELIEF_MODE_NONE || dot(decodeOctDirection(rec.frame.x), dir) >= 0.0) {
         return false;
     }
 

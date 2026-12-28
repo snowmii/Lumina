@@ -14,8 +14,10 @@ import me.snowmii.lumina.vk.commands.memoryBarrier
 import me.snowmii.lumina.vk.memory.DeviceBuffer
 import me.snowmii.lumina.vk.memory.UploadArenas
 import me.snowmii.lumina.vk.memory.VulkanMemory
+import me.snowmii.lumina.vk.pipeline.AsyncGpuReadback
 import me.snowmii.lumina.vk.pipeline.ComputePipeline
 import me.snowmii.lumina.vk.pipeline.pushComputeConstants
+import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.VK10
 import org.lwjgl.vulkan.VkCommandBuffer
 import java.nio.ByteBuffer
@@ -148,7 +150,7 @@ internal class TlasRing(private val context: VulkanContext) : AutoCloseable {
             AS.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR or VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
             VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT,
         )
-        org.lwjgl.system.MemoryStack.stackPush().use { stack ->
+        MemoryStack.stackPush().use { stack ->
             val push = stack.malloc(PUSH_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(terrainRowsAddr).putLong(featureRowsAddr)
                 .putLong(slot.instances.deviceAddress(device)).putLong(slot.geometry.deviceAddress(device))
@@ -239,7 +241,7 @@ internal class ProxyAabbBlas(private val context: VulkanContext) : AutoCloseable
         false,
         context.sharedComputeQueueFamilies,
     )
-    private val readback = me.snowmii.lumina.vk.pipeline.AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+    private val readback = AsyncGpuReadback(context, VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
     val deviceAddress: Long get() = blas.deviceAddress()
 
     init {

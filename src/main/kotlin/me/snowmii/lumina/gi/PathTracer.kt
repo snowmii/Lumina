@@ -14,7 +14,7 @@ import me.snowmii.lumina.setting.ReflectionGuideMode
 import me.snowmii.lumina.setting.ReliefMode
 import me.snowmii.lumina.setting.SubsurfaceMode
 import me.snowmii.lumina.setting.WaterNormalMode
-import me.snowmii.lumina.textures.BindlessTextureRegistry
+import me.snowmii.lumina.vk.BindlessTextureRegistry
 import me.snowmii.lumina.vk.CompletionToken
 import me.snowmii.lumina.vk.VulkanContext
 import me.snowmii.lumina.vk.commands.ImageBinding
@@ -109,7 +109,7 @@ class PathTracer : AutoCloseable {
 
     fun initialize(context: VulkanContext, textureSetLayout: Long, textureSet: () -> Long) {
         this.context = context
-        val descriptors = PathTraceLayout.createDescriptorSet(context, textureSetLayout, textureSet)
+        val descriptors = PathTraceDescriptorSet(context, textureSetLayout, textureSet)
         val created = try {
             Pipelines(context, descriptors)
         } catch (t: Throwable) {
@@ -288,13 +288,13 @@ class PathTracer : AutoCloseable {
                     recordNeeAt(cmd, active, lights, ctx.maxComputeWorkGroupCountX, barrier)
                 }
                 if (!refComplete && !debugView && lights?.lampsSwitched == true) FrameInstrumentation.gpu(cmd, "grid-lamps").use {
-                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.CHECK_LAMPS, SurfaceCells.BUCKETS, indBarrier)
+                    resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.CHECK_LAMPS, indBarrier)
                 }
 
+                val primarySpec =
+                    if (debugView) (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG else spec and active.primary.specMask
                 if (refComplete) {
-                    val pSpec =
-                        if (debugView) (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG else spec and active.primary.specMask
-                    desc.dispatch(cmd, active.primary.pipeline, frame.width, frame.height, 0, pSpec)
+                    desc.dispatch(cmd, active.primary.pipeline, frame.width, frame.height, 0, primarySpec)
                     barrier(cmd)
                 } else {
                     for (s in 0..<samples) {
@@ -317,7 +317,7 @@ class PathTracer : AutoCloseable {
                                 frame.width,
                                 frame.height,
                                 s,
-                                (spec and (MODE_RR_GUIDES or MODE_MULTI_SAMPLE)) or MODE_DEBUG,
+                                primarySpec,
                             )
                             barrier(cmd)
                         } else {
@@ -376,10 +376,7 @@ class PathTracer : AutoCloseable {
                 }
                 if (!refComplete && !debugView) {
                     FrameInstrumentation.gpu(cmd, "grid-merge").use {
-                        resolveWorldGrid(
-                            cmd, active, st.worldGrid, WorldGridPhase.BUCKETS, SurfaceCells.BUCKETS, indBarrier,
-                            trailingBarrier = false,
-                        )
+                        resolveWorldGrid(cmd, active, st.worldGrid, WorldGridPhase.BUCKETS, indBarrier, trailingBarrier = false)
                     }
                     FrameInstrumentation.gpu(cmd, "irradiance-cache").use {
                         desc.dispatchGroups(
@@ -485,13 +482,12 @@ class PathTracer : AutoCloseable {
         active: Pipelines,
         grid: SurfaceCells,
         gather: WorldGridPhase,
-        gatherCount: Int,
         barrier: (VkCommandBuffer) -> Unit,
         trailingBarrier: Boolean = true,
     ) {
         val resolve = active.worldGridResolve
         grid.emptyDirtyQueue(cmd)
-        active.descriptors.dispatchGroups(cmd, resolve, gatherCount / SurfaceCells.GROUP_SIZE, 1, grid.frame, gather.ordinal)
+        active.descriptors.dispatchGroups(cmd, resolve, SurfaceCells.BUCKETS / SurfaceCells.GROUP_SIZE, 1, grid.frame, gather.ordinal)
         barrier(cmd)
         active.descriptors.dispatchIndirect(
             cmd, resolve, grid.handle, SurfaceCells.DIRTY_DISPATCH_OFFSET, grid.frame, WorldGridPhase.MERGE.ordinal,
@@ -601,7 +597,7 @@ class PathTracer : AutoCloseable {
         if (LuminaConfig.reflectionGuides == ReflectionGuideMode.ALWAYS) s = s or MODE_REFLECTION_ALWAYS
         if (bounceLimit <= 0) s = s or MODE_NO_BOUNCES
         if (nee && bounceLimit > 0 && PathTraceState.lastAimedBounce > 0) s = s or MODE_BOUNCE_NEE
-        if (!isRef && LuminaConfig.samplesPerPixel > 1 || isRef) s = s or MODE_MULTI_SAMPLE
+        if (isRef || LuminaConfig.samplesPerPixel > 1) s = s or MODE_MULTI_SAMPLE
         if (LuminaConfig.reliefMode != ReliefMode.OFF) s = s or MODE_RELIEF
         return s
     }
@@ -633,7 +629,6 @@ class PathTracer : AutoCloseable {
 
     private companion object {
         val logger = LoggerFactory.getLogger("lumina-gi")
-        const val SKY_OCTANTS = 8
         const val OUTPUT_USAGE =
             VK10.VK_IMAGE_USAGE_STORAGE_BIT or VK10.VK_IMAGE_USAGE_SAMPLED_BIT or VK10.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         const val RW_ACCESS = VK10.VK_ACCESS_SHADER_READ_BIT or VK10.VK_ACCESS_SHADER_WRITE_BIT

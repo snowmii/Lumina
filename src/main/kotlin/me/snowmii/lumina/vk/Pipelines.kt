@@ -76,11 +76,10 @@ fun VulkanContext.createSampler(
     mipmapMode: Int = VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST,
     addressMode: Int = VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     maxLod: Float = 0f,
-    addressModeW: Int = VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
 ): Long = withStack { s ->
     val info = VkSamplerCreateInfo.calloc(s).sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
         .magFilter(filter).minFilter(filter).mipmapMode(mipmapMode).maxLod(maxLod)
-        .addressModeU(addressMode).addressModeV(addressMode).addressModeW(addressModeW)
+        .addressModeU(addressMode).addressModeV(addressMode).addressModeW(addressMode)
     s.mallocLong(1).also { VulkanMemory.checkVk(VK10.vkCreateSampler(vkDevice, info, null, it), "vkCreateSampler") }[0]
 }
 
@@ -128,7 +127,7 @@ fun VkWriteDescriptorSet.accelerationStructure(stack: MemoryStack, binding: Int,
 
 class PushLayout(
     context: VulkanContext, val stage: Int, bindings: List<Int>, types: List<Int>,
-    val pushBytes: Int = 0, extraSetLayout: Long = VK10.VK_NULL_HANDLE, withCache: Boolean = false,
+    pushBytes: Int = 0, extraSetLayout: Long = VK10.VK_NULL_HANDLE, withCache: Boolean = false,
 ) : AutoCloseable {
     private val device = context.vkDevice
     private val descriptorLayout: Long = withStack { s ->
@@ -219,7 +218,7 @@ fun VkCommandBuffer.pushComputeConstants(layout: Long, data: ByteBuffer) {
 
 sealed class ShaderPipeline<P : Any>(
     protected val context: VulkanContext,
-    val shaderResource: String,
+    protected val shaderResource: String,
     val layout: Long,
     protected val cache: Long,
     private val specMask: Int,

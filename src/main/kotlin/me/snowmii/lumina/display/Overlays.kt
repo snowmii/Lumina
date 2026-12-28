@@ -41,7 +41,6 @@ import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives
 import net.minecraft.client.renderer.state.level.CameraRenderState
 import net.minecraft.client.renderer.state.level.LevelRenderState
 import net.minecraft.gizmos.SimpleGizmoCollector
-import net.minecraft.resources.Identifier
 import net.minecraft.util.Util
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.vulkan.KHRDynamicRendering
@@ -69,9 +68,9 @@ object OverlayDepth {
             .build()
         RenderPipelines.register(
             RenderPipeline.builder()
-                .withLocation(Identifier.fromNamespaceAndPath("lumina", "pipeline/overlay_depth"))
+                .withLocation(Lumina.id("pipeline/overlay_depth"))
                 .withVertexShader("core/screenquad")
-                .withFragmentShader(Identifier.fromNamespaceAndPath("lumina", "overlay_depth"))
+                .withFragmentShader(Lumina.id("overlay_depth"))
                 .withBindGroupLayout(inputs)
                 .withDepthStencilState(DepthStencilState(CompareOp.ALWAYS_PASS, true))
                 .withCull(false)
