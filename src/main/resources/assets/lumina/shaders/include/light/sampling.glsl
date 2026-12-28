@@ -314,7 +314,6 @@ bool chooseLight(
     uint localCount = uint(bitCount(localMask));
     float lShare = cellListShare(cell);
     chosen.listShare = lShare;
-    STEP_LAP(STEP_CHOOSE_SETUP);
 
     float u = nextFloat(seed);
     float listPdf = 0.0;
@@ -367,14 +366,12 @@ bool chooseLight(
             }
         }
     }
-    STEP_LAP(STEP_CHOOSE_PICK);
     if (chosen.light == AT_NONE) return false;
 
     if (!fromCell) listPdf = cellListPdf(cell, chosen.light, chosen.listSlot);
     chosen.pickPdf = lShare * listPdf + (1.0 - lShare) * atExploreLightPdf(
         chosen.light, hitSection, hitSecHash, pickedSec, pickedSecHash, localCount, cPower, exposure, lightLevel
     );
-    STEP_LAP(STEP_CHOOSE_PDF);
     if (!(chosen.pickPdf > 0.0)) return false;
 
     bool ok;
@@ -397,10 +394,7 @@ bool chooseLight(
         ok = ok && (backSide || dot(geomN, chosen.direction) > 0.0);
     }
     if (!ok) return false;
-    STEP_LAP(STEP_CHOOSE_POINT);
-    if (!bsdfDirectionValid(mat, normal, geomN, chosen.direction)) return false;
-    STEP_LAP(STEP_CHOOSE_POINT_CHECK);
-    return true;
+    return bsdfDirectionValid(mat, normal, geomN, chosen.direction);
 }
 
 uint packCellLightId(uint light) {

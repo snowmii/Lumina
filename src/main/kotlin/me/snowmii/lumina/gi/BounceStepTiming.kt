@@ -70,10 +70,7 @@ class BounceStepTiming(private val context: VulkanContext) : AutoCloseable {
         private const val BYTES = WARP_SLOTS.toLong() * STEP_SLOTS * 16L
         private val LAPS = listOf(
             "total", "load", "trace", "specular-distance", "sky", "context", "glass", "decode", "hit-weight", "grid",
-            "prepare/choose/setup", "prepare/choose/pick", "prepare/choose/pdf",
-            "prepare/choose/point", "prepare/choose/point-check", "prepare/contribution",
-            "prepare/tail", "prepare/return", "scatter", "shadow/trace", "shadow/train", "shadow/return",
-            "idle", "output",
+            "scatter", "idle", "output",
         )
         private val PATH_ENDS = listOf(
             "sky",

@@ -288,13 +288,15 @@ void main() {
                 flags |= PATH_HAS_RELIEF_NORMAL;
                 primaryHits[PRIMARY_RELIEF_NORMAL * stride + pixelSlot] = hit.reliefNormal;
             }
-            primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (hit.geomIndex & PRIMARY_HIT_CODE_MASK) | flags;
-            primaryHits[PRIMARY_PRIM * stride + pixelSlot] = hit.primIndex;
-            primaryHits[PRIMARY_BARY * stride + pixelSlot] = packSnorm2x16(hit.bary);
-            primaryHits[PRIMARY_T * stride + pixelSlot] = floatBitsToUint(hit.t);
+            primaryHits4[pixelSlot] = uvec4(
+                (hit.geomIndex & PRIMARY_HIT_CODE_MASK) | flags,
+                hit.primIndex,
+                packSnorm2x16(hit.bary),
+                floatBitsToUint(hit.t)
+            );
         } else {
             uint code = hit.kind == HIT_PROXY ? PATH_CODE_PROXY : PATH_CODE_MISS;
-            primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot] = (code & PRIMARY_HIT_CODE_MASK) | flags;
+            primaryHits4[pixelSlot] = uvec4((code & PRIMARY_HIT_CODE_MASK) | flags, 0u, 0u, 0u);
         }
 
         if (stepSample() == 0u && (rrGuides || overlayDepthEnabled())) {

@@ -316,6 +316,103 @@ class HdrPipelineVulkanTest {
         }
     }
 
+    @Test
+    fun compositeSdrToBgraSwapchainPreservesRedAndBlue() {
+        withTestGpu { gpu ->
+            val width = 4
+            val height = 1
+            val worldImg = GpuImage.create2D(
+                gpu.context.vkDevice, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_SAMPLED_BIT,
+            )
+            val uiImg = GpuImage.create2D(
+                gpu.context.vkDevice, width, height, VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_SAMPLED_BIT,
+            )
+            val bgraDst = GpuImage.create2D(
+                gpu.context.vkDevice, width, height, VK_FORMAT_B8G8R8A8_UNORM,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT or VK_IMAGE_USAGE_TRANSFER_DST_BIT or VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            )
+            val worldStaging = DeviceBuffer.createHostVisible(gpu.context.vkDevice, width * 8L, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+            val uiStaging = DeviceBuffer.createHostVisible(gpu.context.vkDevice, width * 4L, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+            val readback = DeviceBuffer.createHostVisible(gpu.context.vkDevice, width * 4L, VK_BUFFER_USAGE_TRANSFER_DST_BIT, preferCached = true)
+            val pass = DisplayOutputPass(gpu.context)
+            try {
+                val hostWorld = ByteBuffer.allocateDirect(width * 8).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(width) {
+                    hostWorld.putShort(java.lang.Float.floatToFloat16(1f))
+                    hostWorld.putShort(java.lang.Float.floatToFloat16(0f))
+                    hostWorld.putShort(java.lang.Float.floatToFloat16(0f))
+                    hostWorld.putShort(java.lang.Float.floatToFloat16(1f))
+                }
+                hostWorld.flip()
+                worldStaging.write(hostWorld)
+
+                val hostUi = ByteBuffer.allocateDirect(width * 4).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(width) { hostUi.putInt(0) }
+                hostUi.flip()
+                uiStaging.write(hostUi)
+
+                MemoryStack.stackPush().use { stack ->
+                    val cmd = gpu.context.allocateRecordingCommandBuffer()
+                    cmd.imageBarriers(
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        listOf(
+                            ImageTransition(worldImg.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT),
+                            ImageTransition(uiImg.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT),
+                            ImageTransition(bgraDst.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT),
+                        ),
+                    )
+                    val copy = VkBufferImageCopy.calloc(1, stack)
+                    copy[0].imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1)
+                    copy[0].imageExtent().set(width, height, 1)
+                    vkCmdCopyBufferToImage(cmd, worldStaging.handle(), worldImg.image, VK_IMAGE_LAYOUT_GENERAL, copy)
+                    vkCmdCopyBufferToImage(cmd, uiStaging.handle(), uiImg.image, VK_IMAGE_LAYOUT_GENERAL, copy)
+
+                    pass.encodeToSwapchainImage(
+                        cmd, DisplayOutputPass.Mode.COMPOSITE_SDR,
+                        worldImg.view, uiImg.view, bgraDst.image,
+                        VK_FORMAT_B8G8R8A8_UNORM, width, height,
+                        paperWhiteNits = 128f, headroom = 1f, dither = false,
+                    )
+                    cmd.imageBarriers(
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        listOf(
+                            ImageTransition(bgraDst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+                        ),
+                    )
+                    vkCmdCopyImageToBuffer(cmd, bgraDst.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), copy)
+                    cmd.memoryBarrier(
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+                    )
+                    gpu.context.enqueueOnEngineEncoder(cmd)
+                }
+
+                val out = ByteBuffer.allocateDirect(width * 4).order(ByteOrder.LITTLE_ENDIAN)
+                readback.read(out)
+                val b = out.get(0).toInt() and 0xFF
+                val g = out.get(1).toInt() and 0xFF
+                val r = out.get(2).toInt() and 0xFF
+                val a = out.get(3).toInt() and 0xFF
+                assertEquals(0, b, "BGRA byte 0 (Blue) should be 0, got B=$b G=$g R=$r A=$a")
+                assertEquals(0, g, "BGRA byte 1 (Green) should be 0, got B=$b G=$g R=$r A=$a")
+                assertEquals(255, r, "BGRA byte 2 (Red) should be 255, got B=$b G=$g R=$r A=$a")
+                assertEquals(255, a, "BGRA byte 3 (Alpha) should be 255, got B=$b G=$g R=$r A=$a")
+            } finally {
+                pass.close()
+                readback.close()
+                uiStaging.close()
+                worldStaging.close()
+                bgraDst.close()
+                uiImg.close()
+                worldImg.close()
+            }
+        }
+    }
+
     private fun runTonemapCases(cases: List<TonemapCase>): List<TonemapOutput> {
         val out = ArrayList<TonemapOutput>(cases.size)
         withTestGpu { gpu ->

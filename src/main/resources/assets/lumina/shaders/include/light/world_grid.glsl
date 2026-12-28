@@ -73,7 +73,7 @@ float cellListPdf(uint cell, uint light) {
 void cellListPick(uint cell, float u, out uint light, out float prob, out uint slot) {
     uint base = cell * CELL_READ_VECS;
     uint target = min(uint(clamp(u, 0.0, 1.0) * float(CELL_PROB_SCALE)), CELL_PROB_SCALE - 1u);
-    uint last = cellLightRead[base].x;
+    uint last = 0u;
     uint lastSlot = 0u;
     for (uint v = 0u; v < CELL_READ_VECS; ++v) {
         uvec4 w = cellLightRead[base + v];
@@ -171,11 +171,11 @@ void touchCell(uint cell) {
 
 uint findCellSlot(uint64_t key, bool insert) {
     uint bucket = pcgHash(uint(key) ^ pcgHash(uint(key >> 32))) & (CELL_BUCKETS - 1u);
-    uint occWord = bucket >> 1u;
-    uint occShift = (bucket & 1u) * CELL_BUCKET_SLOTS;
-    uint occMask = (worldGridOccupied[occWord] >> occShift) & 0xFFFFu;
+    uint occWord = bucket >> CELL_BUCKETS_PER_WORD_SHIFT;
+    uint occShift = (bucket & CELL_BUCKETS_PER_WORD_MASK) * CELL_BUCKET_SLOTS;
+    uint occMask = (worldGridOccupied[occWord] >> occShift) & CELL_BUCKET_MASK;
     uint base = bucket * CELL_BUCKET_SLOTS;
-    uint unnamed = ~occMask & 0xFFFFu;
+    uint unnamed = ~occMask & CELL_BUCKET_MASK;
 
     for (uint s = occMask; s != 0u; s &= s - 1u) {
         uint i = uint(findLSB(s));
@@ -203,8 +203,8 @@ bool cellReady(uint cell) {
     return cell != CELL_NONE && worldGridLastHit[cell] != 0u;
 }
 
-uint tileCell(SurfaceTile tile, bool insert) {
-    uint own = findCellSlot(tileKey(tile, tile.level), insert);
+uint tileCellRaw(SurfaceTile tile, uint64_t ownKey, bool insert) {
+    uint own = findCellSlot(ownKey, insert);
     if (own != CELL_NONE) touchCell(own);
     if (cellReady(own)) return own;
     uint before = CELL_NONE;
@@ -213,6 +213,18 @@ uint tileCell(SurfaceTile tile, bool insert) {
     if (!cellReady(before)) return own;
     touchCell(before);
     return before;
+}
+
+uint tileCell(SurfaceTile tile, bool insert) {
+    uint64_t ownKey = tileKey(tile, tile.level);
+#ifdef LUMINA_SUBGROUP_COALESCE
+    uvec2 k2 = uvec2(uint(ownKey), uint(ownKey >> 32));
+    if (subgroupAllEqual(k2) && subgroupAllEqual(insert)) {
+        uint res = subgroupElect() ? tileCellRaw(tile, ownKey, insert) : CELL_NONE;
+        return subgroupBroadcastFirst(res);
+    }
+#endif
+    return tileCellRaw(tile, ownKey, insert);
 }
 
 void stageShadowHit(uint cell, bool listed, uint slot, uint packedLight, float y, float exploredY) {

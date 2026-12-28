@@ -90,7 +90,6 @@ bool prepareShadowRay(
     float cosL = abs(dot(s.shadingNormal, ch.direction));
     float invLightPdf = cosL / max(lightPdf, 1.0e-30);
     vec3 contrib = ch.emitted * scattering * invLightPdf;
-    STEP_LAP(STEP_CONTRIBUTION);
 
     float q = diffuseDirectionPdf(s.material, dot(s.shadingNormal, ch.direction));
     float irrDen = max(lightPdf + q, 1.0e-30);
@@ -114,7 +113,6 @@ bool prepareShadowRay(
         listed ? ch.listSlot : 0u,
         packCellLightId(ch.light)
     );
-    STEP_LAP(STEP_PREPARE_TAIL);
     return true;
 }
 

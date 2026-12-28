@@ -101,7 +101,7 @@ class DisplayOutputPass(private val context: VulkanContext) : AutoCloseable {
             command,
             width,
             height,
-            if (mode.pq10Destination) HdrDisplay.HDR_SWAPCHAIN_FORMAT else swapchainFormat,
+            if (mode.pq10Destination) HdrDisplay.HDR_SWAPCHAIN_FORMAT else VK10.VK_FORMAT_R8G8B8A8_UNORM,
         )
         encode(
             command,
@@ -230,7 +230,11 @@ class SwapchainPresent(private val device: VulkanDevice, private val windowHandl
         val paperWhite = HdrDisplay.effectivePaperWhiteNits()
         MemoryStack.stackPush().use { stack ->
             val dstView =
-                if (swapchainStorage) viewFor(currentImageIndex, image, swapchainImages.size, format) else VK10.VK_NULL_HANDLE
+                if (swapchainStorage && !DisplayOutputPass.isBgra(format)) {
+                    viewFor(currentImageIndex, image, swapchainImages.size, format)
+                } else {
+                    VK10.VK_NULL_HANDLE
+                }
             if (dstView != VK10.VK_NULL_HANDLE) {
                 transition(
                     cmd,
@@ -254,7 +258,6 @@ class SwapchainPresent(private val device: VulkanDevice, private val windowHandl
                     paperWhite,
                     headroom,
                     dither = true,
-                    swapRedBlue = !mode.pq10Destination && DisplayOutputPass.isBgra(format),
                 )
                 transition(
                     cmd,

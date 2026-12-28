@@ -73,6 +73,7 @@ val productionShaderTasks = listOf(
     registerPass("compilePathCameraShader", "path_camera.comp"),
     registerPass("compilePathPrimaryShader", "path_primary.comp"),
     registerPass("compilePathShadowShader", "path_shadow.comp"),
+    registerPass("compilePathBounceNeeShader", "path_bounce_nee.comp"),
     registerPass("compilePathResolveShader", "path_resolve.comp"),
     registerPass("compileWorldGridResolveShader", "world_grid_resolve.comp"),
     registerPass("compileIrradianceCacheUpdateShader", "irradiance_cache_update.comp"),

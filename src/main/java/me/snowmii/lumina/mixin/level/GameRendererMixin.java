@@ -8,6 +8,7 @@ import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import me.snowmii.lumina.Lumina;
+import me.snowmii.lumina.session.TracedLevelRenderer;
 import me.snowmii.lumina.vk.debug.FrameInstrumentation;
 import me.snowmii.lumina.setting.LuminaConfig;
 import me.snowmii.lumina.setting.SelfMode;

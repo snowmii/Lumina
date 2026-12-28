@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin.accessor;
 
+import me.snowmii.lumina.scene.features.ParticleStorageAccess;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;

@@ -11,7 +11,7 @@ import me.snowmii.lumina.materials.BlockAtlasIngest
 import me.snowmii.lumina.materials.Emission
 import me.snowmii.lumina.materials.TextureMaterials
 import me.snowmii.lumina.mixin.accessor.RenderTypeAccessor
-import me.snowmii.lumina.mixin.level.TracedLevelRenderer
+import me.snowmii.lumina.session.TracedLevelRenderer
 import me.snowmii.lumina.scene.LightOwner
 import me.snowmii.lumina.scene.TerrainLayout
 import me.snowmii.lumina.scene.TriangleRecord

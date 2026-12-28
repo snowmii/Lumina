@@ -94,11 +94,25 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         }
     }
 
+    fun recordBounceNeeReset(cmd: VkCommandBuffer) {
+        primaryHits?.let { buf ->
+            BOUNCE_NEE_RESET.clear(); cmd.transferBetweenShaders(context.shaderStages) {
+            VK10.vkCmdUpdateBuffer(
+                cmd,
+                buf.handle(),
+                bounceNeeArgsOffset(),
+                BOUNCE_NEE_RESET,
+            )
+        }
+        }
+    }
+
     fun hopTraceArgsAddress(hop: Int): Long =
         queueArgsAddress + (hop - 1).toLong() * INDIRECT_SLOT_BYTES.also { require(hop in 1..MAX_BOUNCE_HOPS) { "Invalid hop $hop" } }
 
     fun shadowDispatchArgsBuffer(): Long = checkNotNull(primaryHits).handle()
     fun shadowArgsOffset(): Long = queueArgsOffset + BOUNCE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
+    fun bounceNeeArgsOffset(): Long = queueArgsOffset + (BOUNCE_ARGS_SLOTS + SHADOW_ARGS_SLOTS).toLong() * INDIRECT_SLOT_BYTES
 
     fun lightsForFrame(enabled: Boolean): NeeAtLights? {
         if (enabled) return neeAtLights ?: NeeAtLights(context).also { neeAtLights = it }
@@ -119,14 +133,20 @@ class PathTraceState(private val context: VulkanContext) : AutoCloseable {
         const val MAX_BOUNCE_HOPS = 16
         private const val BOUNCE_ARGS_SLOTS = MAX_BOUNCE_HOPS + 1
         private const val SHADOW_ARGS_SLOTS = 1
+        private const val BOUNCE_NEE_ARGS_SLOTS = 1
         private const val TEACH_COUNT_SLOTS = 1
-        private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + SHADOW_ARGS_SLOTS + TEACH_COUNT_SLOTS
+        private const val QUEUE_ARGS_SLOTS = BOUNCE_ARGS_SLOTS + SHADOW_ARGS_SLOTS + BOUNCE_NEE_ARGS_SLOTS + TEACH_COUNT_SLOTS
         private const val INDIRECT_SLOT_BYTES = 16L
         private const val QUEUE_ARGS_BYTES = QUEUE_ARGS_SLOTS.toLong() * INDIRECT_SLOT_BYTES
         private val QUEUE_RESET =
             ByteBuffer.allocateDirect(QUEUE_ARGS_BYTES.toInt()).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
-                repeat(BOUNCE_ARGS_SLOTS + SHADOW_ARGS_SLOTS) { put(0).put(1).put(1).put(0) }
+                repeat(BOUNCE_ARGS_SLOTS + SHADOW_ARGS_SLOTS + BOUNCE_NEE_ARGS_SLOTS) { put(0).put(1).put(1).put(0) }
                 put(0).put(0).put(0).put(0)
+                flip()
+            }
+        private val BOUNCE_NEE_RESET =
+            ByteBuffer.allocateDirect(INDIRECT_SLOT_BYTES.toInt()).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
+                put(0).put(1).put(1).put(0)
                 flip()
             }
 

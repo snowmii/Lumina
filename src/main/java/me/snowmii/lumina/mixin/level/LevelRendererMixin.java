@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import me.snowmii.lumina.Lumina;
 import me.snowmii.lumina.display.WorldOverlays;
+import me.snowmii.lumina.session.TracedLevelRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
 import net.minecraft.client.renderer.SubmitNodeCollector;

@@ -14,7 +14,6 @@ const int RESOLVE_CHECK_LAMPS = 2;
 layout(push_constant) uniform Frame { uint frame; };
 
 const float DARK_LAMP_KEEPS = 1024.0 / 1025.0;
-const uint BUCKET_MASK = (1u << CELL_BUCKET_SLOTS) - 1u;
 
 float sanitizePos(float x) {
     return x > 0.0 && !isinf(x) ? x : 0.0;
@@ -301,11 +300,11 @@ void queueCells(uint base, uint slots) {
 }
 
 void sweepBucket(uint bucket) {
-    uint word = bucket >> 1u;
-    uint shift = (bucket & 1u) * CELL_BUCKET_SLOTS;
+    uint word = bucket >> CELL_BUCKETS_PER_WORD_SHIFT;
+    uint shift = (bucket & CELL_BUCKETS_PER_WORD_MASK) * CELL_BUCKET_SLOTS;
     uint base = bucket * CELL_BUCKET_SLOTS;
-    uint kept = (worldGridOccupied[word] >> shift) & BUCKET_MASK;
-    uint visited = (atomicAnd(worldGridVisited[word], ~(BUCKET_MASK << shift)) >> shift) & kept;
+    uint kept = (worldGridOccupied[word] >> shift) & CELL_BUCKET_MASK;
+    uint visited = (atomicAnd(worldGridVisited[word], ~(CELL_BUCKET_MASK << shift)) >> shift) & kept;
     for (uint s = visited; s != 0u; s &= s - 1u) {
         uint cell = base + uint(findLSB(s));
         uint lastHit = worldGridLastHit[cell];
@@ -314,7 +313,7 @@ void sweepBucket(uint bucket) {
         worldGridLastHit[cell] = frame;
     }
 
-    if (kept == BUCKET_MASK) {
+    if (kept == CELL_BUCKET_MASK) {
         uint oldest = CELL_NONE;
         uint oldestAge = 0u;
         for (uint s = kept; s != 0u; s &= s - 1u) {
@@ -331,7 +330,7 @@ void sweepBucket(uint bucket) {
         }
     }
 
-    uint dirty = (atomicAnd(worldGridDirty[word], ~(BUCKET_MASK << shift)) >> shift) & kept;
+    uint dirty = (atomicAnd(worldGridDirty[word], ~(CELL_BUCKET_MASK << shift)) >> shift) & kept;
     queueCells(base, dirty);
 }
 
@@ -346,10 +345,10 @@ void main() {
         return;
     }
     if (id >= CELL_BUCKETS) return;
-    uint word = id >> 1u;
-    uint shift = (id & 1u) * CELL_BUCKET_SLOTS;
+    uint word = id >> CELL_BUCKETS_PER_WORD_SHIFT;
+    uint shift = (id & CELL_BUCKETS_PER_WORD_MASK) * CELL_BUCKET_SLOTS;
     uint base = id * CELL_BUCKET_SLOTS;
-    uint kept = (worldGridOccupied[word] >> shift) & BUCKET_MASK;
+    uint kept = (worldGridOccupied[word] >> shift) & CELL_BUCKET_MASK;
     uint switched = 0u;
     for (uint s = kept; s != 0u; s &= s - 1u) {
         uint slot = uint(findLSB(s));

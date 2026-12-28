@@ -70,22 +70,15 @@ void main() {
     uint stride = paddedPixelCount(size);
     bool emitBounce = false;
     ContinuationRay bounceRay = emptyContinuationRay();
-    bool doShadow = false;
-    Surface s;
-    uint cell = CELL_NONE;
-    bool trainSlot = false;
-    bool teachIrr = false;
-    int bounceLimit = 0;
-    vec3 preTp = vec3(1.0);
-    float preRem = 0.0;
-    bool preInMed = false;
-    uint preSeed = 0u;
+    bool emitShadow = false;
+    ShadowJob shadowJob = emptyShadowJob();
 
     if (inBounds) {
         uint pixelSlot = workgroupTilePixel();
         float baseConeSpread = cameraConeSpread(size);
         bool writeGuides = rrGuides && stepSample() == 0u;
-        uint geomFlags = primaryHits[PRIMARY_GEOM_FLAGS * stride + pixelSlot];
+        uvec4 hitPack = primaryHits4[pixelSlot];
+        uint geomFlags = hitPack.x;
         bool crossed = (geomFlags & PATH_CAMERA_DIELECTRIC) != 0u;
         uint crossings = crossed ? (((geomFlags >> PATH_CAMERA_CROSSINGS_SHIFT) & 0xFu) + 1u) : 0u;
         bool staticSpecDist = writeGuides && (debugMode || (geomFlags & PATH_HAS_REFL_BRANCH) == 0u);
@@ -123,12 +116,12 @@ void main() {
             bool directOutput = noBounces || debugMode || view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
             writePrimaryRadiance(pixel, size, stride, glow + (sky ? r.throughput * sampleSky(r.dir) : vec3(0.0)), directOutput);
         } else {
-            uint hitPrim = primaryHits[PRIMARY_PRIM * stride + pixelSlot];
-            vec2 hitBary = unpackSnorm2x16(primaryHits[PRIMARY_BARY * stride + pixelSlot]);
+            uint hitPrim = hitPack.y;
+            vec2 hitBary = unpackSnorm2x16(hitPack.z);
             uint hitRelief = (geomFlags & PATH_HAS_RELIEF_NORMAL) != 0u
                 ? primaryHits[PRIMARY_RELIEF_NORMAL * stride + pixelSlot]
                 : NO_RELIEF_NORMAL;
-            float hitT = uintBitsToFloat(primaryHits[PRIMARY_T * stride + pixelSlot]);
+            float hitT = uintBitsToFloat(hitPack.w);
             float footprint = r.coneWidth + hitT * baseConeSpread;
 
             vec3 hitPos = crossed ? dielPos : hitPoint(r.origin, r.dir, hitT);
@@ -136,7 +129,7 @@ void main() {
             TriangleRecord rec = loadTriangleRecord(geom, hitPrim, sharedSecond);
             if (hitRelief != NO_RELIEF_NORMAL) hitPos = liftOffReliefFace(rec, hitPos, r.dir);
             float emStr;
-            s = decodeSurface(
+            Surface s = decodeSurface(
                 geom, rec, sharedSecond, hitBary, hitRelief, hitPos,
                 r.dir, footprint, true, emStr
             );
@@ -170,12 +163,13 @@ void main() {
                 else if (view == DEBUG_VIEW_ROUGHNESS) dbg = vec3(sqrt(clamp(s.material.roughness, 0.0, 1.0)));
                 writeOutputColor(pixel, dbg);
             } else {
-                bounceLimit = totalBounceLimit() - int(crossings);
+                int bounceLimit = totalBounceLimit() - int(crossings);
                 bool alive = !noBounces && bounceLimit > 0 && (r.remaining - hitT) > RAY_ORIGIN_EPSILON;
                 bool sampledLights = alive && vertexSamplesLights(s, 0, true);
-                trainSlot = sampledLights && cellTrainSlot(r.seed);
+                bool trainSlot = sampledLights && cellTrainSlot(r.seed);
                 uint view = debugView();
                 bool debugGridView = view == DEBUG_VIEW_IRRADIANCE_CACHE || view == DEBUG_VIEW_WORLD_GRID;
+                uint cell = CELL_NONE;
                 if (sampledLights || debugGridView) {
                     cell = tileCell(tileOf(s.position, s.geometricNormal, baseConeSpread), sampledLights);
                 }
@@ -195,14 +189,15 @@ void main() {
 
                 bool trackedSpec = false;
                 if (alive) {
-                    preTp = r.throughput;
-                    preRem = r.remaining;
-                    preInMed = r.inMedium;
+                    vec3 preTp = r.throughput;
+                    float preRem = r.remaining;
+                    bool preInMed = r.inMedium;
                     BsdfSample bs;
                     vec3 unusedScatterWeight;
                     bool scattered = scatter(s, cell, hitRelief != NO_RELIEF_NORMAL, sampledLights, footprint, bounceLimit, true, r, bs, unusedScatterWeight);
                     bool wantIrr = irradianceCacheEnabled() || view == DEBUG_VIEW_IRRADIANCE_CACHE;
                     TeachSample teach = noTeach();
+                    bool teachIrr = false;
                     if (wantIrr && trainSlot && bs.diffusePick) {
                         teachIrr = beginTeach(cell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, teach);
                     }
@@ -215,8 +210,22 @@ void main() {
                         );
                         emitBounce = true;
                     }
-                    preSeed = r.seed;
-                    doShadow = sampledLights;
+                    if (sampledLights) {
+                        PathRay sr = PathRay(
+                            vec3(0.0), vec3(0.0), preTp, 0.0, 0.0, preRem, 0.0, 0.0,
+                            preInMed, r.seed, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
+                        );
+                        ShadowRay shadow;
+                        if (prepareShadowRay(s, cell, trainSlot, bounceLimit, true, sr, shadow)) {
+                            shadowJob = packShadowJob(
+                                pixel, shadow.origin, shadow.reach, shadow.unshadowed,
+                                shadow.inMedium, shadow.inWater, shadow.distant,
+                                teachIrr, shadow.teachesList, shadow.listed,
+                                shadow.listSlot, shadow.cell, shadow.packedLight, shadow.taught, shadow.listRatio, shadow.searchRatio
+                            );
+                            emitShadow = true;
+                        }
+                    }
                 }
                 if (staticSpecDist && !trackedSpec) imageStore(specularHitDistance, pixel, vec4(0.0, 0.0, glassDepth, 0.0));
             }
@@ -225,24 +234,6 @@ void main() {
 
     if (!debugMode) {
         appendContinuationRay(emitBounce, bounceRay, argsCountWord(stride, 0u), queueBaseU4(stride, 0u));
-        bool emitShadow = false;
-        ShadowJob shadowJob = emptyShadowJob();
-        if (doShadow) {
-            PathRay sr = PathRay(
-                vec3(0.0), vec3(0.0), preTp, 0.0, 0.0, preRem, 0.0, 0.0,
-                preInMed, preSeed, CELL_NONE, DEFAULT_LIGHT_LEVEL, 0, 0
-            );
-            ShadowRay shadow;
-            if (prepareShadowRay(s, cell, trainSlot, bounceLimit, true, sr, shadow)) {
-                shadowJob = packShadowJob(
-                    pixel, shadow.origin, shadow.reach, shadow.unshadowed,
-                    shadow.inMedium, shadow.inWater, shadow.distant,
-                    teachIrr, shadow.teachesList, shadow.listed,
-                    shadow.listSlot, shadow.cell, shadow.packedLight, shadow.taught, shadow.listRatio, shadow.searchRatio
-                );
-                emitShadow = true;
-            }
-        }
         appendShadowJob(emitShadow, shadowJob, shadowArgsGroupWord(stride), shadowQueueBaseU4(stride));
     }
 }

@@ -1,4 +1,4 @@
-package me.snowmii.lumina.mixin.level;
+package me.snowmii.lumina.session;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.vertex.PoseStack;

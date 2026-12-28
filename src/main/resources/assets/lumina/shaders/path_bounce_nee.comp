@@ -1,0 +1,94 @@
+#version 460
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_atomic_float : require
+layout(local_size_x = 64) in;
+
+#define PATH_NO_QUEUE_APPEND
+#include "path/shading.glsl"
+#include "scene/transmission.glsl"
+
+void main() {
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
+    uint idx = gl_GlobalInvocationID.x;
+    uint count = min(primaryHits[bounceNeeArgsCountWord(stride)], stride);
+    if (idx >= count) return;
+
+    uint base = shadowQueueBaseU4(stride) + idx * BOUNCE_NEE_JOB_VECS;
+    uvec4 w0 = primaryHits4[base];
+    uvec4 w1 = primaryHits4[base + 1u];
+    uvec4 w2 = primaryHits4[base + 2u];
+    uvec4 w3 = primaryHits4[base + 3u];
+
+    vec4 diff = unpackUnorm4x8(w1.z);
+    vec4 spec = unpackUnorm4x8(w1.w);
+    vec2 remTrans = unpackHalf2x16(w3.x);
+    uint flagsCell = w2.w;
+    uint cell = (flagsCell & BNEE_HAS_CELL) != 0u ? (flagsCell >> 16u) : CELL_NONE;
+    uint packMeta = w3.y;
+    uint lightLevel = packMeta & 0xFFu;
+    int preDiff = int((packMeta >> 8u) & 0xFu);
+    int bounceLimit = int((packMeta >> 12u) & 0x1Fu);
+    int hop = int((packMeta >> 17u) & 0x1Fu);
+
+    Surface s = Surface(
+        uintBitsToFloat(w0.xyz),
+        decodeOctDirection(w1.x),
+        decodeOctDirection(w0.w),
+        decodeOctDirection(w1.y),
+        vec3(0.0),
+        Material(diff.rgb, spec.rgb, spec.a, diff.a, remTrans.y),
+        (flagsCell & BNEE_SUBMERGED) != 0u,
+        lightLevel
+    );
+
+    bool trainSlot = (flagsCell & BNEE_TRAIN_SLOT) != 0u;
+    bool primarySurface = (flagsCell & BNEE_PRIMARY_SURFACE) != 0u;
+    bool teachOnly = (flagsCell & BNEE_TEACH_ONLY) != 0u;
+    bool teachIrr = (flagsCell & BNEE_TEACH_IRR) != 0u;
+    bool rideIrr = (flagsCell & BNEE_RIDE_IRR) != 0u;
+
+    PathRay r = PathRay(
+        vec3(0.0), vec3(0.0), unpackRgb8e8(w2.z), 0.0, 0.0, remTrans.x, 0.0, 0.0,
+        (flagsCell & BNEE_IN_MEDIUM) != 0u, w2.y, CELL_NONE, lightLevel, hop, preDiff
+    );
+
+    ShadowRay shadow;
+    if (!prepareShadowRay(s, cell, trainSlot, bounceLimit, primarySurface, r, shadow)) return;
+
+    float dist = length(shadow.reach);
+    vec3 trans = shadowTransmittance(
+        shadow.origin, shadow.reach / dist, dist,
+        shadow.inMedium, shadow.inWater, shadow.distant, INSTANCE_MASK_BOUNCE
+    );
+    if (all(equal(trans, vec3(0.0)))) return;
+
+    if (teachIrr) {
+        stageIrradiance(w3.z, shadow.taught * trans);
+    } else if (rideIrr) {
+        vec3 rideTrans = unpackRgb8e8(w3.w);
+        stageIrradiance(w3.z, rideTrans * PI * shadow.reflected * trans);
+    }
+
+    vec3 taught = shadow.taught * trans;
+    if (shadow.teachesList && finiteVec3(taught)) {
+        float seen = luminance(taught);
+        stageShadowHit(
+            cell, shadow.listed, shadow.listSlot, shadow.packedLight, seen * shadow.listRatio, seen * shadow.searchRatio
+        );
+    }
+
+    uint packedPixel = w2.x;
+    if (!teachOnly && packedPixel != 0xFFFFFFFFu && debugView() != DEBUG_VIEW_IRRADIANCE_CACHE && debugView() != DEBUG_VIEW_WORLD_GRID) {
+        vec3 direct = shadow.unshadowed * trans;
+        if (finiteVec3(direct) && dot(direct, direct) > 0.0) {
+            ivec2 pixel = ivec2(packedPixel & 0xFFFFu, packedPixel >> 16u);
+            uint acc = accumBaseU32(stride) + tiledPixelIndex(pixel, size) * 3u;
+            atomicAdd(primaryHitsF[acc], direct.r);
+            atomicAdd(primaryHitsF[acc + 1u], direct.g);
+            atomicAdd(primaryHitsF[acc + 2u], direct.b);
+        }
+    }
+}

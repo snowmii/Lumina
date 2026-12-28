@@ -7,8 +7,11 @@
 #include "core/math.glsl"
 #include "core/settings.glsl"
 
-const uint CELL_BUCKETS = 4096u;
-const uint CELL_BUCKET_SLOTS = 16u;
+const uint CELL_BUCKETS = 8192u;
+const uint CELL_BUCKET_SLOTS = 8u;
+const uint CELL_BUCKET_MASK = (1u << CELL_BUCKET_SLOTS) - 1u;
+const uint CELL_BUCKETS_PER_WORD_SHIFT = 2u;
+const uint CELL_BUCKETS_PER_WORD_MASK = (1u << CELL_BUCKETS_PER_WORD_SHIFT) - 1u;
 const uint CELLS = CELL_BUCKETS * CELL_BUCKET_SLOTS;
 const uint CELL_BITSET_WORDS = CELLS / 32u;
 const uint CELL_NONE = 0xFFFFFFFFu;

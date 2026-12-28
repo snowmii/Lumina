@@ -1,4 +1,4 @@
-package me.snowmii.lumina.mixin.accessor;
+package me.snowmii.lumina.scene.features;
 
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 

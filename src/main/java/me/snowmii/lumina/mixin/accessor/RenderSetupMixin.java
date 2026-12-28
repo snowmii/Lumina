@@ -1,6 +1,7 @@
 package me.snowmii.lumina.mixin.accessor;
 
 import me.snowmii.lumina.scene.features.RenderSetupAccess;
+import me.snowmii.lumina.scene.features.TextureBindingAccess;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.TextureTransform;
 import net.minecraft.resources.Identifier;

@@ -59,6 +59,7 @@ class PathTracer : AutoCloseable {
             MODE_NEE or MODE_RR_GUIDES or MODE_NO_BOUNCES or MODE_MULTI_SAMPLE or MODE_DEBUG,
         )
         val shadow = WaveStep(descriptors.createCompute("assets/lumina/shaders/path_shadow.spv"), 0)
+        val bounceNee = WaveStep(descriptors.createCompute("assets/lumina/shaders/path_bounce_nee.spv"), MODE_NEE)
         val resolve = WaveStep(descriptors.createCompute("assets/lumina/shaders/path_resolve.spv"), MODE_MULTI_SAMPLE)
         val serActive = context.invocationReorderEnabled && System.getProperty(
             "lumina.ser",
@@ -67,7 +68,7 @@ class PathTracer : AutoCloseable {
         val rt: RayGenPipeline = descriptors.createRayGen(selectBounceShader(serActive), RT_SPEC_MASK)
         val rtTail: RayGenPipeline = descriptors.createRayGen("assets/lumina/shaders/path_bounce_tail_rgen.spv", RT_TAIL_SPEC_MASK)
         val standalone = listOf(sky, neeAtPrepare, worldGridResolve, irradianceCacheUpdate, specularMotion)
-        val steps = listOf(camera, primary, shadow, resolve)
+        val steps = listOf(camera, primary, shadow, bounceNee, resolve)
 
         fun ensureCompiled(spec: Int) {
             val builds = ArrayList<() -> Unit>()
@@ -346,11 +347,25 @@ class PathTracer : AutoCloseable {
                                 }
                                 val lastAimed = PathTraceState.lastAimedBounce
                                 val wavefrontHops = minOf(bounceLimit, maxOf(LuminaConfig.diffuseMaxBounces, lastAimed))
+                                val hasBounceNee = (spec and MODE_BOUNCE_NEE) != 0 && lastAimed > 0
+                                val flushBounceNeePerHop = hasBounceNee && (!LuminaConfig.irradianceCache || refTarget != null)
                                 for (hop in 1..wavefrontHops) {
                                     val hopSpec = if (hop <= lastAimed) spec else (spec and MODE_BOUNCE_NEE.inv())
+                                    val hopHasNee = (hopSpec and MODE_BOUNCE_NEE) != 0
                                     FrameInstrumentation.gpu(cmd, HOP_ZONES[hop - 1]).use {
                                         desc.traceIndirect(cmd, active.rt, hopSpec, st.hopTraceArgsAddress(hop), s or (hop shl 16))
-                                        (if (hop < bounceLimit) indBarrier else barrier)(cmd)
+                                        (if (hop < bounceLimit || hasBounceNee) indBarrier else barrier)(cmd)
+                                    }
+                                    if (flushBounceNeePerHop && hopHasNee) FrameInstrumentation.gpu(cmd, "bounce-nee").use {
+                                        desc.dispatchIndirect(
+                                            cmd,
+                                            active.bounceNee.pipeline,
+                                            st.shadowDispatchArgsBuffer(),
+                                            st.bounceNeeArgsOffset(),
+                                            s,
+                                            spec and active.bounceNee.specMask,
+                                        )
+                                        st.recordBounceNeeReset(cmd)
                                     }
                                 }
                                 if (bounceLimit > wavefrontHops) {
@@ -359,8 +374,19 @@ class PathTracer : AutoCloseable {
                                         desc.traceIndirect(
                                             cmd, active.rtTail, spec and RT_TAIL_SPEC_MASK, st.hopTraceArgsAddress(tailHop), s or (tailHop shl 16),
                                         )
-                                        barrier(cmd)
+                                        (if (hasBounceNee && !flushBounceNeePerHop) indBarrier else barrier)(cmd)
                                     }
+                                }
+                                if (hasBounceNee && !flushBounceNeePerHop) FrameInstrumentation.gpu(cmd, "bounce-nee").use {
+                                    desc.dispatchIndirect(
+                                        cmd,
+                                        active.bounceNee.pipeline,
+                                        st.shadowDispatchArgsBuffer(),
+                                        st.bounceNeeArgsOffset(),
+                                        s,
+                                        spec and active.bounceNee.specMask,
+                                    )
+                                    barrier(cmd)
                                 }
                             }
                         }

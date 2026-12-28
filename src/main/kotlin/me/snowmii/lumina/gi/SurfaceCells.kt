@@ -39,8 +39,8 @@ class SurfaceCells(private val context: VulkanContext, private val bytes: Long) 
     override fun close() = buffer.close()
 
     companion object {
-        const val BUCKETS = 4096
-        const val CELLS = BUCKETS * 16
+        const val BUCKETS = 8192
+        const val CELLS = BUCKETS * 8
         const val GROUP_SIZE = 64
         const val DIRTY_DISPATCH_OFFSET = 0L
         private const val DIRTY_DISPATCH_BYTES = 16

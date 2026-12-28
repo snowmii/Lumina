@@ -24,18 +24,20 @@
 
 void main() {
     STEP_BEGIN(launchStart);
-    ivec2 size = imageSize(outputColor);
-    uint stride = paddedPixelCount(size);
-    int hop = stepHop();
-    uint inQueueIndex = uint(hop - 1) & 1u;
-    uint outQueueIndex = uint(hop) & 1u;
-    uint base = queueBaseU4(stride, inQueueIndex) + gl_LaunchIDEXT.x * CONT_RAY_VECS;
-
-    bool irradianceCache = irradianceCacheEnabled();
-    SceneHit hit;
-    vec3 passedLight = vec3(0.0);
-    bool likelyCacheEnd = false;
+    uint base;
+    uint hitGeomFlags;
+    uint hitPrim;
+    uint hitBaryPacked;
+    uint hitTBits;
+    uint hitGlassTexel;
+    uint passedLightPacked;
     {
+        ivec2 size = imageSize(outputColor);
+        uint stride = paddedPixelCount(size);
+        int hop = stepHop();
+        uint inQueueIndex = uint(hop - 1) & 1u;
+        base = queueBaseU4(stride, inQueueIndex) + gl_LaunchIDEXT.x * CONT_RAY_VECS;
+
         uvec4 w0 = primaryHits4[base];
         uvec4 w1 = primaryHits4[base + 1u];
         uvec4 w2 = primaryHits4[base + 2u];
@@ -45,6 +47,8 @@ void main() {
         float remaining = unpackHalf2x16(w2.z).x;
         STEP_LAP(STEP_LOAD);
 
+        SceneHit hit;
+        vec3 passedLight = vec3(0.0);
         for (float tMin = 0.0;; tMin = uintBitsToFloat(floatBitsToUint(hit.t) + 1u)) {
             hit = queryNearest(rayOrigin, rayDir, tMin, remaining, (stateBits & CONT_IN_MEDIUM) != 0u, INSTANCE_MASK_BOUNCE);
             if (!hit.glow) break;
@@ -61,26 +65,58 @@ void main() {
         }
         STEP_LAP(STEP_SPECULAR_DISTANCE);
 
+        bool likelyCacheEnd = false;
         int bounceLimit = int(stateBits & CONT_BOUNCE_MASK);
         if (hit.kind == HIT_TRIANGLE && !hit.dielectric) {
             if (hop >= bounceLimit) {
                 likelyCacheEnd = true;
-            } else if (irradianceCache && !cellTrainSlot(w1.w)) {
+            } else if (irradianceCacheEnabled() && !cellTrainSlot(w1.w)) {
                 float coneW = unpackHalf2x16(w1.z).y;
                 float coneSp = unpackHalf2x16(w2.w).x;
                 float approxEdge = cellEdgeForLevel(levelAtDistance(distance(rayOrigin + rayDir * hit.t, cameraEye()), cameraConeSpread(size)));
                 likelyCacheEnd = (coneW + hit.t * coneSp) >= approxEdge;
             }
         }
+
+        uint hitClass = hit.kind != HIT_TRIANGLE ? 0u
+            : (hit.dielectric ? 1u
+            : (likelyCacheEnd ? 2u : 3u));
+        uint postHint = hitClass << 6u;
+        if (hitClass >= 2u) postHint |= (hit.geomIndex & 0x3Fu);
+        else if (hitClass == 1u) postHint |= (hit.backFace ? 1u : 0u) | ((hit.geomIndex & 0x1Fu) << 1u);
+
+        hitGeomFlags = (hit.geomIndex & PRIMARY_HIT_CODE_MASK)
+            | (hit.kind == HIT_TRIANGLE ? (1u << 24u) : 0u)
+            | (hit.dielectric ? (1u << 25u) : 0u)
+            | (hit.backFace ? (1u << 26u) : 0u)
+            | (hit.hasGlassTexel ? (1u << 27u) : 0u)
+            | (likelyCacheEnd ? (1u << 28u) : 0u);
+        hitPrim = hit.primIndex;
+        hitBaryPacked = packSnorm2x16(hit.bary);
+        hitTBits = floatBitsToUint(hit.t);
+        hitGlassTexel = hit.glassTexelPacked;
+        passedLightPacked = packRgb8e8(passedLight);
+        SER_REORDER(postHint, 8u);
     }
 
-    uint hitClass = hit.kind != HIT_TRIANGLE ? 0u
-        : (hit.dielectric ? 1u
-        : (likelyCacheEnd ? 2u : 3u));
-    uint postHint = hitClass << 6u;
-    if (hitClass >= 2u) postHint |= (hit.geomIndex & 0x3Fu);
-    else if (hitClass == 1u) postHint |= (hit.backFace ? 1u : 0u) | ((hit.geomIndex & 0x1Fu) << 1u);
-    SER_REORDER(postHint, 8u);
+    ivec2 size = imageSize(outputColor);
+    uint stride = paddedPixelCount(size);
+    int hop = stepHop();
+    uint outQueueIndex = uint(hop) & 1u;
+    bool irradianceCache = irradianceCacheEnabled();
+    SceneHit hit = SceneHit(
+        (hitGeomFlags & (1u << 24u)) != 0u ? HIT_TRIANGLE : HIT_MISS,
+        hitGeomFlags & PRIMARY_HIT_CODE_MASK,
+        hitPrim,
+        hitGlassTexel,
+        unpackSnorm2x16(hitBaryPacked),
+        uintBitsToFloat(hitTBits),
+        (hitGeomFlags & (1u << 27u)) != 0u,
+        (hitGeomFlags & (1u << 25u)) != 0u,
+        (hitGeomFlags & (1u << 26u)) != 0u,
+        false
+    );
+    bool likelyCacheEnd = (hitGeomFlags & (1u << 28u)) != 0u;
 
     uvec4 w0 = primaryHits4[base];
     uvec4 w1 = primaryHits4[base + 1u];
@@ -93,7 +129,7 @@ void main() {
     bool lastHop = hop >= bounceLimit;
     PathRay r = loadPathRay(w0, w1, w2, hop);
     TeachSample teach = loadRayTeach(stride, w2);
-    vec3 radiance = r.throughput * passedLight;
+    vec3 radiance = r.throughput * unpackRgb8e8(passedLightPacked);
     PATH_NOTE(uint pathEnd = PATH_END_BOUNCE_LIMIT);
     PATH_NOTE(uvec4 pathEvents = uvec4(0u));
 
@@ -222,10 +258,10 @@ void main() {
         }
     }
 
-    bool teachIrr = false;
-    TeachSample nextTeach = noTeach();
     vec3 preTp = r.throughput;
     int preDiff = r.diffuseEvents;
+    bool teachIrr = false;
+    uint irrCell = CELL_NONE;
     if (alive) {
         BsdfSample bs;
         vec3 scatterWeight;
@@ -239,12 +275,15 @@ void main() {
         }
         STEP_LAP(STEP_SCATTER);
 
+        TeachSample nextTeach = noTeach();
         if (teachIrr) {
             teachIrr = beginTeach(cell, scattered, diffuseDirectionPdf(s.material, dot(s.shadingNormal, bs.direction)), stride, nextTeach);
+            irrCell = nextTeach.cell;
         } else if (rideTeach && scattered) {
             nextTeach = TeachSample(teach.slot, teach.cell, 0.0, teach.trans * scatterWeight);
             storeTeach(stride, nextTeach);
         }
+
         ivec2 nextPixel = teachOnly ? NO_PIXEL : pixel;
         if (scattered && (nextPixel != NO_PIXEL || nextTeach.slot != TEACH_NONE)) {
             PATH_NOTE(pathEvents[pathScatterKind]++);
@@ -261,37 +300,23 @@ void main() {
 
     appendContinuationRay(emitNext, nextRay, argsCountWord(stride, uint(hop)), queueBaseU4(stride, outQueueIndex));
 
-    if (alive && sampledLights) {
-        r.throughput = preTp;
-        r.diffuseEvents = preDiff;
-        r.hop = hop;
-        ShadowRay shadow;
-        bool hasShadow = prepareShadowRay(s, cell, trainSlot, bounceLimit, primarySurface, r, shadow);
-        STEP_LAP(STEP_PREPARE_RETURN);
-        if (hasShadow) {
-            float dist = length(shadow.reach);
-            vec3 trans = shadowTransmittance(
-                shadow.origin, shadow.reach / dist, dist, shadow.inMedium, shadow.inWater, shadow.distant, INSTANCE_MASK_BOUNCE
+    if (neeEnabled && bounceNee) {
+        bool emitNee = alive && sampledLights;
+        BounceNeeJob neeJob = emptyBounceNeeJob();
+        if (emitNee) {
+            bool rideIrr = !teachIrr && teach.cell != CELL_NONE && preDiff < diffuseBounceLimit(totalBounceLimit());
+            uint dstIrrCell = teachIrr ? irrCell : (rideIrr ? teach.cell : CELL_NONE);
+            neeJob = packBounceNeeJob(
+                teachOnly ? NO_PIXEL : pixel,
+                s.position, s.shadingNormal, s.geometricNormal, s.outgoing,
+                s.material.diffuseAlbedo, s.material.diffuseWeight,
+                s.material.specularF0, s.material.roughness, s.material.transmissionWeight,
+                preTp, r.remaining, r.seed, cell, s.lightLevel,
+                preDiff, bounceLimit, hop, trainSlot, primarySurface, r.inMedium, s.submerged,
+                teachOnly, teachIrr, rideIrr, dstIrrCell, rideIrr ? teach.trans : vec3(0.0)
             );
-            STEP_LAP(STEP_SHADOW_TRACE);
-            if (any(notEqual(trans, vec3(0.0)))) {
-                if (teachIrr) {
-                    stageIrradiance(nextTeach.cell, shadow.taught * trans);
-                } else if (teach.cell != CELL_NONE && preDiff < diffuseBounceLimit(totalBounceLimit())) {
-                    stageIrradiance(teach.cell, teach.trans * PI * shadow.reflected * trans);
-                }
-                vec3 taught = shadow.taught * trans;
-                if (shadow.teachesList && finiteVec3(taught)) {
-                    float seen = luminance(taught);
-                    stageShadowHit(
-                        cell, shadow.listed, shadow.listSlot, shadow.packedLight, seen * shadow.listRatio, seen * shadow.searchRatio
-                    );
-                }
-                STEP_LAP(STEP_SHADOW_TRAIN);
-                if (!teachOnly) radiance += shadow.unshadowed * trans;
-            }
         }
-        STEP_LAP(STEP_SHADOW_RETURN);
+        appendBounceNeeJob(emitNee, neeJob, stride);
     }
 
     STEP_LAP(STEP_IDLE);

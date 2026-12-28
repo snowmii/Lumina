@@ -43,10 +43,6 @@ layout(std430, set = 0, binding = 13) buffer ReferenceStorage { vec4 referenceMe
 layout(set = 0, binding = 29, rgba16f) uniform writeonly image2D specularHitDistance;
 layout(set = 0, binding = 30, r8) uniform writeonly image2D outputBiasCurrentColor;
 
-const uint PRIMARY_GEOM_FLAGS = 0u;
-const uint PRIMARY_PRIM = 1u;
-const uint PRIMARY_BARY = 2u;
-const uint PRIMARY_T = 3u;
 const uint PRIMARY_RELIEF_NORMAL = 4u;
 
 const uint PRIMARY_HIT_CODE_MASK = 0xFFFFFFu;
@@ -86,14 +82,17 @@ const uint PRIMARY_GLOW_WORD = 13u;
 const uint CONT_RAY_VECS = 3u;
 const uint RAYS_PER_PIXEL = 2u;
 const uint SHADOW_JOB_VECS = 3u;
+const uint BOUNCE_NEE_JOB_VECS = 4u;
 const uint CAMERA_QUEUE_WORDS = RAYS_PER_PIXEL * CONT_RAY_VECS * 4u;
 const uint SHADOW_QUEUE_WORDS = CAMERA_QUEUE_WORDS + RAYS_PER_PIXEL * CONT_RAY_VECS * 4u;
-const uint ACCUM_WORDS = SHADOW_QUEUE_WORDS + SHADOW_JOB_VECS * 4u;
+const uint ACCUM_WORDS = SHADOW_QUEUE_WORDS + BOUNCE_NEE_JOB_VECS * 4u;
 const uint ARGS_WORDS = ACCUM_WORDS + 3u;
 const uint SHADOW_ARGS_GROUP_WORD = 68u;
 const uint SHADOW_ARGS_COUNT_WORD = 71u;
-const uint TEACH_COUNT_WORD = 72u;
-const uint TEACH_TABLE_WORD = 76u;
+const uint BOUNCE_NEE_ARGS_GROUP_WORD = 72u;
+const uint BOUNCE_NEE_ARGS_COUNT_WORD = 75u;
+const uint TEACH_COUNT_WORD = 76u;
+const uint TEACH_TABLE_WORD = 80u;
 const uint TEACH_WORDS = 3u;
 const uint TEACH_NONE = 0xFFFFFFFFu;
 
@@ -103,6 +102,8 @@ uint accumBaseU32(uint stride) { return ACCUM_WORDS * stride; }
 uint argsCountWord(uint stride, uint hopIndex) { return ARGS_WORDS * stride + hopIndex * 4u; }
 uint shadowArgsGroupWord(uint stride) { return ARGS_WORDS * stride + SHADOW_ARGS_GROUP_WORD; }
 uint shadowArgsCountWord(uint stride) { return ARGS_WORDS * stride + SHADOW_ARGS_COUNT_WORD; }
+uint bounceNeeArgsGroupWord(uint stride) { return ARGS_WORDS * stride + BOUNCE_NEE_ARGS_GROUP_WORD; }
+uint bounceNeeArgsCountWord(uint stride) { return ARGS_WORDS * stride + BOUNCE_NEE_ARGS_COUNT_WORD; }
 
 uint linearPixelIndex(ivec2 px, ivec2 sz) {
     return uint(px.y) * uint(sz.x) + uint(px.x);
@@ -292,6 +293,63 @@ ShadowJob packShadowJob(
     );
 }
 
+const uint BNEE_HAS_CELL = 1u << 0u;
+const uint BNEE_TRAIN_SLOT = 1u << 1u;
+const uint BNEE_PRIMARY_SURFACE = 1u << 2u;
+const uint BNEE_IN_MEDIUM = 1u << 3u;
+const uint BNEE_SUBMERGED = 1u << 4u;
+const uint BNEE_TEACH_ONLY = 1u << 5u;
+const uint BNEE_TEACH_IRR = 1u << 6u;
+const uint BNEE_RIDE_IRR = 1u << 7u;
+
+struct BounceNeeJob {
+    uvec4 w0;
+    uvec4 w1;
+    uvec4 w2;
+    uvec4 w3;
+};
+
+BounceNeeJob emptyBounceNeeJob() {
+    return BounceNeeJob(uvec4(0u), uvec4(0u), uvec4(0u), uvec4(0u));
+}
+
+BounceNeeJob packBounceNeeJob(
+    ivec2 pixel, vec3 pos, vec3 shadingN, vec3 geomN, vec3 outgoing,
+    vec3 diffAlbedo, float diffWeight, vec3 specF0, float roughness, float transWeight,
+    vec3 preTp, float remaining, uint seed, uint cell, uint lightLevel,
+    int preDiff, int bounceLimit, int hop, bool trainSlot, bool primarySurface, bool inMedium, bool submerged,
+    bool teachOnly, bool teachIrr, bool rideIrr, uint irrCell, vec3 rideTrans
+) {
+    uint flags = (cell != 0xFFFFFFFFu ? BNEE_HAS_CELL | ((cell & 0xFFFFu) << 16u) : 0u)
+        | (trainSlot ? BNEE_TRAIN_SLOT : 0u)
+        | (primarySurface ? BNEE_PRIMARY_SURFACE : 0u)
+        | (inMedium ? BNEE_IN_MEDIUM : 0u)
+        | (submerged ? BNEE_SUBMERGED : 0u)
+        | (teachOnly ? BNEE_TEACH_ONLY : 0u)
+        | (teachIrr ? BNEE_TEACH_IRR : 0u)
+        | (rideIrr ? BNEE_RIDE_IRR : 0u);
+    uint meta = (lightLevel & 0xFFu)
+        | ((uint(clamp(preDiff, 0, 15)) & 0xFu) << 8u)
+        | ((uint(clamp(bounceLimit, 0, 31)) & 0x1Fu) << 12u)
+        | ((uint(clamp(hop, 0, 31)) & 0x1Fu) << 17u);
+    return BounceNeeJob(
+        uvec4(floatBitsToUint(pos), encodeOctDirection(shadingN)),
+        uvec4(
+            encodeOctDirection(geomN),
+            encodeOctDirection(outgoing),
+            packUnorm4x8(vec4(clamp(diffAlbedo, 0.0, 1.0), clamp(diffWeight, 0.0, 1.0))),
+            packUnorm4x8(vec4(clamp(specF0, 0.0, 1.0), clamp(roughness, 0.0, 1.0)))
+        ),
+        uvec4(uint(pixel.x) | (uint(pixel.y) << 16u), seed, packRgb8e8(preTp), flags),
+        uvec4(
+            packHalf2x16(vec2(min(remaining, HALF_MAX), clamp(transWeight, 0.0, 1.0))),
+            meta,
+            irrCell,
+            rideIrr ? packRgb8e8(rideTrans) : 0u
+        )
+    );
+}
+
 #ifndef PATH_NO_QUEUE_APPEND
 void appendContinuationRay(bool emit, ContinuationRay ray, uint countWord, uint queueBase) {
     if (noBounces) return;
@@ -325,6 +383,29 @@ void appendShadowJob(bool emit, ShadowJob job, uint groupWord, uint queueBase) {
         primaryHits4[idx] = job.w0;
         primaryHits4[idx + 1u] = job.w1;
         primaryHits4[idx + 2u] = job.w2;
+    }
+}
+
+void appendBounceNeeJob(bool emit, BounceNeeJob job, uint stride) {
+    if (!neeEnabled || !bounceNee || noBounces) return;
+    uvec4 ballot = subgroupBallot(emit);
+    uint count = subgroupBallotBitCount(ballot);
+    if (count == 0u) return;
+    uint groupWord = bounceNeeArgsGroupWord(stride);
+    uint countWord = bounceNeeArgsCountWord(stride);
+    uint base = 0u;
+    if (subgroupElect()) {
+        base = atomicAdd(primaryHits[countWord], count);
+        uint clamped = min(base + count, stride);
+        atomicMax(primaryHits[groupWord], (clamped + 63u) >> 6u);
+    }
+    uint entry = subgroupBroadcastFirst(base) + subgroupBallotExclusiveBitCount(ballot);
+    if (emit && entry < stride) {
+        uint idx = shadowQueueBaseU4(stride) + entry * BOUNCE_NEE_JOB_VECS;
+        primaryHits4[idx] = job.w0;
+        primaryHits4[idx + 1u] = job.w1;
+        primaryHits4[idx + 2u] = job.w2;
+        primaryHits4[idx + 3u] = job.w3;
     }
 }
 #endif

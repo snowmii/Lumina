@@ -18,7 +18,7 @@ void updateCell(uint cell) {
 
 void main() {
     uint bucket = gl_GlobalInvocationID.x;
-    uint occupied = (worldGridOccupied[bucket >> 1u] >> ((bucket & 1u) * CELL_BUCKET_SLOTS)) & 0xFFFFu;
+    uint occupied = (worldGridOccupied[bucket >> CELL_BUCKETS_PER_WORD_SHIFT] >> ((bucket & CELL_BUCKETS_PER_WORD_MASK) * CELL_BUCKET_SLOTS)) & CELL_BUCKET_MASK;
     for (uint s = occupied; s != 0u; s &= s - 1u) {
         uint cell = bucket * CELL_BUCKET_SLOTS + uint(findLSB(s));
         if (irrStagedCount[cell] > 0u) updateCell(cell);

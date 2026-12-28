@@ -1,5 +1,6 @@
 package me.snowmii.lumina.mixin.accessor;
 
+import me.snowmii.lumina.scene.features.ParticleStorageAccess;
 import me.snowmii.lumina.scene.features.QuadParticleRenderStateAccess;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
