@@ -1,6 +1,6 @@
 # Lumina
 
-Lumina enables Real-Time Hardware PTGI (Path Tracing Global Illumination) for Minecraft Java Edition,\
+Lumina enables Real-Time Hardware PTGI (Path-Traced Global Illumination) for Minecraft Java Edition,\
 Only [mc-dlss](https://github.com/snowmii/mc-dlss) denoising is supported for now.\
 Conventional Minecraft optimization mods (Sodium, entity culling, etc.) are **not needed** as path tracing requires a very different sets of optimizations.\
 Lumina will support all versions of java edition from 26.3 and onwards.
